@@ -6,6 +6,6 @@ Each document is published at a stable URL and linked from the app and from demi
 |---|---|---|
 | [Privacy policy](privacy-policy.md) | https://demios.io/privacy | Final text |
 | [Accessibility statement](accessibility.md) | https://demios.io/accessibility | Final text |
-| [Legal notice (Impressum)](impressum.md) | https://demios.io/impressum | Not published yet: the authorised representative and the register or state of incorporation are still to be confirmed by the owner |
+| [Legal notice (Impressum)](impressum.md) | https://demios.io/impressum | Final text, pending the owner's approval |
 
-Publisher and controller: DigiNote Inc., [address removed], Germany. Contact: mahdi@demios.io.
+Publisher and controller: DigiNote, Inc., [address removed], Germany. Contact: mahdi@demios.io.
