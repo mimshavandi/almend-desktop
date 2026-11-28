@@ -549,7 +549,13 @@ export type McpTransportView =
       type: "streamable_http";
       url: string;
       headers: McpValueView[];
-      oauth: { scopes: string[]; client_id: string | null; signed_in: boolean } | null;
+      oauth: {
+        scopes: string[];
+        client_id: string | null;
+        /** A client secret is saved for this client (never the secret itself). */
+        client_secret_stored: boolean;
+        signed_in: boolean;
+      } | null;
     };
 
 export interface McpServerView {
@@ -604,6 +610,8 @@ export type McpTransportInput =
       oauth: boolean;
       scopes: string[];
       client_id: string | null;
+      /** The pre-registered client's secret; omitted or null keeps a stored one. */
+      client_secret?: string | null;
     };
 
 export interface McpServerInput {

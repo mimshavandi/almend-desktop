@@ -303,6 +303,7 @@ impl Entry {
                 oauth: matches!(self.sign_in, SignIn::Oauth),
                 scopes: self.scopes.clone(),
                 client_id: None,
+                client_secret: None,
             },
         }
     }
@@ -504,7 +505,9 @@ mod tests {
                 oauth,
                 scopes,
                 client_id,
+                client_secret,
             } => {
+                assert_eq!(client_secret, None);
                 assert_eq!(url, "https://mcp.northwind.example/mcp");
                 assert!(headers.is_empty());
                 assert!(oauth);
