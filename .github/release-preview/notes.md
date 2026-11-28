@@ -5,9 +5,9 @@ These installers are for trying the app early. Please know that:
 - **They don't update themselves.** A preview build never checks for updates. To get a newer preview, download it and install it over this one.
 - **Reinstall once signed builds arrive.** Signed releases will be able to update themselves; a preview can't move to them on its own. When they are out, install the signed build over the preview.
 - **Your chats and settings are kept** when you install a newer preview or a signed build over this one, on every OS (tested on each installer before this release). They live outside the app:
-  - macOS: `~/Library/Application Support/io.almend.app`
-  - Windows: `%LOCALAPPDATA%\io.almend.app`
-  - Linux: `~/.local/share/io.almend.app`
+  - macOS: `~/Library/Application Support/ai.almend.app`
+  - Windows: `%LOCALAPPDATA%\ai.almend.app`
+  - Linux: `~/.local/share/ai.almend.app`
 
   Uninstalling also keeps them (on Windows, unless you tick "Delete the application data" in the uninstaller). To remove everything, use Settings › General › **Delete all local data** first. Provider keys are in your system keychain, not in that folder.
 - **Almend Desktop is a new app id.** Chats, settings and downloaded models from the earlier Demios Desktop preview aren't carried over. Remove the old app (and its data folder) when you no longer need it. The old app keeps its data here:

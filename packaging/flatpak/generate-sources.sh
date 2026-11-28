@@ -5,7 +5,7 @@
 # flatpak-builder downloads all of these up front and checks each against its sha256.
 #
 # The output is not committed (it is large and changes with every lockfile change): CI runs
-# this script, and a Flathub submission commits its output to the flathub/io.almend.app repo.
+# this script, and a Flathub submission commits its output to the flathub/ai.almend.app repo.
 #
 # Needs: git, python3 (3.9+), curl, and network access to GitHub, crates.io and PyPI.
 # Usage: packaging/flatpak/generate-sources.sh

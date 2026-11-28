@@ -3,7 +3,7 @@
   "productName": "Almend Desktop",
   "mainBinaryName": "almend-desktop",
   "version": "0.1.0",
-  "identifier": "io.almend.app",
+  "identifier": "ai.almend.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",

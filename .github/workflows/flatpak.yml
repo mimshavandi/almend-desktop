@@ -38,15 +38,15 @@ jobs:
       - name: Generate offline sources
         run: packaging/flatpak/generate-sources.sh > /dev/null
       - name: Validate metainfo
-        run: flatpak run --command=appstreamcli org.flatpak.Builder validate --no-net --explain packaging/flatpak/io.almend.app.metainfo.xml
+        run: flatpak run --command=appstreamcli org.flatpak.Builder validate --no-net --explain packaging/flatpak/ai.almend.app.metainfo.xml
       - name: Validate desktop file
-        run: flatpak run --command=desktop-file-validate org.flatpak.Builder packaging/flatpak/io.almend.app.desktop
+        run: flatpak run --command=desktop-file-validate org.flatpak.Builder packaging/flatpak/ai.almend.app.desktop
       - name: Lint manifest
-        run: flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flatpak/io.almend.app.yml
+        run: flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flatpak/ai.almend.app.yml
       - uses: actions/cache@v4
         with:
           path: packaging/flatpak/.flatpak-builder
-          key: flatpak-builder-${{ hashFiles('Cargo.lock', 'apps/desktop/package-lock.json', 'ui/artifact-sandbox/package-lock.json', 'packaging/flatpak/io.almend.app.yml') }}
+          key: flatpak-builder-${{ hashFiles('Cargo.lock', 'apps/desktop/package-lock.json', 'ui/artifact-sandbox/package-lock.json', 'packaging/flatpak/ai.almend.app.yml') }}
           restore-keys: flatpak-builder-
       - name: Build
         working-directory: packaging/flatpak
@@ -57,7 +57,7 @@ jobs:
           dbus-run-session -- flatpak run org.flatpak.Builder --user --force-clean --disable-rofiles-fuse \
             --install-deps-from=flathub --ccache \
             --mirror-screenshots-url=https://dl.flathub.org/media/ \
-            --repo=repo build-dir io.almend.app.yml
+            --repo=repo build-dir ai.almend.app.yml
       # #190: the app is built with llama.cpp's Vulkan backend, so it links the Vulkan loader.
       # A build that silently fell back to the CPU-only backend would not.
       - name: Check the Vulkan build
@@ -89,9 +89,9 @@ jobs:
           fi
       - name: Bundle
         working-directory: packaging/flatpak
-        run: flatpak build-bundle repo io.almend.app.flatpak io.almend.app
+        run: flatpak build-bundle repo ai.almend.app.flatpak ai.almend.app
       - uses: actions/upload-artifact@v4
         with:
-          name: io.almend.app.flatpak
-          path: packaging/flatpak/io.almend.app.flatpak
+          name: ai.almend.app.flatpak
+          path: packaging/flatpak/ai.almend.app.flatpak
           retention-days: 7

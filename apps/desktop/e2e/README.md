@@ -54,7 +54,7 @@ Evidence from CI:
 - Launched by hand with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`,
   nothing listens on 9333.
 - `WEBVIEW2_USER_DATA_FOLDER` *is* honoured: the profile lands there, not in
-  `%LOCALAPPDATA%\io.almend.app\EBWebView`. So it was never a user-data-folder mismatch.
+  `%LOCALAPPDATA%\ai.almend.app\EBWebView`. So it was never a user-data-folder mismatch.
 - `ms:edgeOptions.args` (`tauri:options.args`) are passed to the app's command line, not to
   WebView2, so they can't carry the switches either.
 

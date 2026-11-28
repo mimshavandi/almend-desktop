@@ -66,7 +66,7 @@ MSIX redirects the app's writes to `%APPDATA%` into the package's own folder:
 - the database and settings;
 - caches written by MCP servers the app starts.
 
-That folder is `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Roaming\io.almend.app\`.
+That folder is `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Roaming\ai.almend.app\`.
 
 - Settings › About may show the unredirected path.
 - The `dn` command-line tool, run outside the package, won't see the same database.

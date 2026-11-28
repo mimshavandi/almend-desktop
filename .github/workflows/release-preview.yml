@@ -142,7 +142,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          data="$HOME/Library/Application Support/io.almend.app"
+          data="$HOME/Library/Application Support/ai.almend.app"
           rm -rf "$data"
           cat > windows.swift <<'EOF'
           import CoreGraphics
@@ -290,7 +290,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-          $data = Join-Path $env:LOCALAPPDATA 'io.almend.app'
+          $data = Join-Path $env:LOCALAPPDATA 'ai.almend.app'
           Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
           $log = @()
           function Launch([string]$exe, [string]$tag) {
@@ -460,7 +460,7 @@ jobs:
           DEMIOS_E2E_APP="$out/$PREFIX-linux-x86_64.AppImage" xvfb-run -a npm run smoke
           echo "AppImage: tauri-driver smoke passed (main UI rendered)" | tee -a smoke.txt
           # Reinstall: run the installed app once on the real data dir, then reinstall the deb.
-          data="${XDG_DATA_HOME:-$HOME/.local/share}/io.almend.app"
+          data="${XDG_DATA_HOME:-$HOME/.local/share}/ai.almend.app"
           rm -rf "$data"
           # Startup under xvfb takes ~30 s (AT-SPI bus timeout), so wait for the database.
           xvfb-run -an almend-desktop > app.log 2>&1 &
@@ -491,7 +491,7 @@ jobs:
             echo "rpm: installed $(rpm -q "$(rpm -qp --qf "%{NAME}" "$RPM")") on $(. /etc/os-release; echo "$PRETTY_NAME")"
             Xvfb :99 > /dev/null 2>&1 & export DISPLAY=:99
             almend-desktop > /tmp/app.log 2>&1 & pid=$!
-            db="$HOME/.local/share/io.almend.app/almend.sqlite3"
+            db="$HOME/.local/share/ai.almend.app/almend.sqlite3"
             for i in $(seq 1 45); do [ -f "$db" ] && break; kill -0 $pid || { cat /tmp/app.log; exit 1; }; sleep 2; done
             sleep 3
             kill -0 $pid || { echo "app exited"; cat /tmp/app.log; exit 1; }
