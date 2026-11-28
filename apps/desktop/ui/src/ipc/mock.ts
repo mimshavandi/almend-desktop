@@ -220,7 +220,7 @@ export function createMockApi(): Api {
         type: "streamable_http",
         url: "https://mcp.tracker.example/mcp",
         headers: [{ name: "X-Workspace-Token", secret: true, value: null, stored: true }],
-        oauth: { scopes: ["read"], client_id: null, signed_in: false },
+        oauth: { scopes: ["read"], client_id: null, client_secret_stored: false, signed_in: false },
       },
     },
   ];
@@ -1004,7 +1004,7 @@ export function createMockApi(): Api {
         id: e.id,
         name: e.service,
         status: null,
-        transport: { type: "streamable_http", url: e.url, headers: [], oauth: { scopes: [], client_id: null, signed_in: false } },
+        transport: { type: "streamable_http", url: e.url, headers: [], oauth: { scopes: [], client_id: null, client_secret_stored: false, signed_in: false } },
       };
       mcpServers = [...mcpServers, server];
       mcpSet(server, "needs_auth");
@@ -1034,7 +1034,7 @@ export function createMockApi(): Api {
                 url: input.transport.url,
                 headers: vals(input.transport.headers, prev),
                 oauth: input.transport.oauth
-                  ? { scopes: input.transport.scopes, client_id: input.transport.client_id, signed_in: false }
+                  ? { scopes: input.transport.scopes, client_id: input.transport.client_id, client_secret_stored: false, signed_in: false }
                   : null,
               },
       };

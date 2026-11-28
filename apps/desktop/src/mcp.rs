@@ -28,6 +28,8 @@ pub struct ValueView {
 pub struct OAuthView {
     pub scopes: Vec<String>,
     pub client_id: Option<String>,
+    /// A client secret is saved for this client (never the secret itself).
+    pub client_secret_stored: bool,
     pub signed_in: bool,
 }
 
@@ -89,6 +91,10 @@ pub enum TransportInput {
         scopes: Vec<String>,
         #[serde(default)]
         client_id: Option<String>,
+        /// The pre-registered client's secret. `None` keeps a stored one; it needs
+        /// `client_id`.
+        #[serde(default)]
+        client_secret: Option<String>,
     },
 }
 
@@ -124,6 +130,9 @@ pub fn header_secret_id(server: &str, name: &str) -> String {
 }
 pub fn oauth_secret_id(server: &str) -> String {
     format!("mcp.{server}.oauth")
+}
+pub fn oauth_client_secret_id(server: &str) -> String {
+    format!("mcp.{server}.oauth_client")
 }
 
 fn invalid(msg: impl Into<String>) -> IpcError {
@@ -329,8 +338,32 @@ pub fn config_from_input(
             oauth,
             scopes,
             client_id,
+            client_secret,
         } => {
             let mut c = McpServerConfig::http(&id, url.trim());
+            let client_id = client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let secret_id = oauth_client_secret_id(&id);
+            let new_secret = client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if new_secret.is_some() && (!*oauth || client_id.is_none()) {
+                return Err(invalid(
+                    "A client secret needs the client id it belongs to, with sign-in turned on.",
+                ));
+            }
+            let client_secret_id = match new_secret {
+                Some(v) => {
+                    writes.push((secret_id.clone(), v.to_owned()));
+                    Some(secret_id)
+                }
+                None if client_id.is_some() && has_stored(&secret_id) => Some(secret_id),
+                None => None,
+            };
             if let McpTransport::StreamableHttp {
                 headers: h,
                 oauth: o,
@@ -351,11 +384,8 @@ pub fn config_from_input(
                         .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
                         .collect(),
-                    client_id: client_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
+                    client_id,
+                    client_secret_id,
                 });
             }
             c
@@ -421,6 +451,7 @@ pub fn view(
             oauth: oauth.as_ref().map(|o| OAuthView {
                 scopes: o.scopes.clone(),
                 client_id: o.client_id.clone(),
+                client_secret_stored: o.client_secret_id.as_deref().is_some_and(&has_stored),
                 signed_in: has_stored(&o.credential_secret_id),
             }),
         },
@@ -497,7 +528,12 @@ impl AppState {
             }
             // Saved secrets were given for the old address or program; never send them to a
             // new one. The user types them again.
-            if moved && let Some(name) = kept_secret(input) {
+            // (The client secret only counts when one is saved: a client without one keeps
+            // none.)
+            if moved
+                && let Some(name) = kept_secret(input)
+                && (name != "the client secret" || oauth_client_secret_kept(&edited))
+            {
                 return Err(invalid(format!(
                     "The server's address or program changed, so saved secrets aren't reused. Type {name} again."
                 )));
@@ -729,7 +765,8 @@ pub fn safe_sign_in_url(raw: &str) -> bool {
     }
 }
 
-/// The first secret the form keeps (no new value), if any.
+/// The first secret the form keeps (no new value), if any: a header or variable, or the
+/// sign-in client's secret.
 fn kept_secret(input: &ServerInput) -> Option<String> {
     let vals = match &input.transport {
         TransportInput::Stdio { env, .. } => env,
@@ -738,6 +775,27 @@ fn kept_secret(input: &ServerInput) -> Option<String> {
     vals.iter()
         .find(|v| v.secret && v.value.as_deref().is_none_or(|x| x.trim().is_empty()))
         .map(|v| v.name.trim().to_owned())
+        .or_else(|| match &input.transport {
+            TransportInput::StreamableHttp {
+                oauth: true,
+                client_id: Some(c),
+                client_secret,
+                ..
+            } if !c.trim().is_empty()
+                && client_secret.as_deref().is_none_or(|x| x.trim().is_empty()) =>
+            {
+                Some("the client secret".into())
+            }
+            _ => None,
+        })
+}
+
+/// The edited config still names a saved client secret.
+fn oauth_client_secret_kept(cfg: &McpServerConfig) -> bool {
+    matches!(
+        &cfg.transport,
+        McpTransport::StreamableHttp { oauth: Some(o), .. } if o.client_secret_id.is_some()
+    )
 }
 
 pub fn oauth_id(cfg: &McpServerConfig) -> Option<String> {
@@ -761,6 +819,7 @@ mod tests {
                 oauth,
                 scopes: vec!["read".into(), " ".into()],
                 client_id: Some("  ".into()),
+                client_secret: None,
             },
         }
     }
@@ -771,6 +830,83 @@ mod tests {
             secret: true,
             value: value.map(str::to_owned),
         }
+    }
+
+    fn own_client(secret: Option<&str>, client_id: Option<&str>) -> ServerInput {
+        let mut input = http("gmail", vec![], true);
+        if let TransportInput::StreamableHttp {
+            client_id: c,
+            client_secret,
+            ..
+        } = &mut input.transport
+        {
+            *c = client_id.map(str::to_owned);
+            *client_secret = secret.map(str::to_owned);
+        }
+        input
+    }
+
+    fn oauth_of(cfg: &McpServerConfig) -> &OAuthSettings {
+        let McpTransport::StreamableHttp { oauth: Some(o), .. } = &cfg.transport else {
+            panic!()
+        };
+        o
+    }
+
+    #[test]
+    fn an_own_clients_secret_goes_to_the_keychain_and_a_kept_one_stays() {
+        // New secret: written under its derived id, never into the config.
+        let (cfg, writes) = config_from_input(
+            &own_client(Some(" s3cret "), Some("own.apps")),
+            |_| false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            writes,
+            [("mcp.gmail.oauth_client".to_owned(), "s3cret".to_owned())]
+        );
+        assert_eq!(oauth_of(&cfg).client_id.as_deref(), Some("own.apps"));
+        assert_eq!(
+            oauth_of(&cfg).client_secret_id.as_deref(),
+            Some("mcp.gmail.oauth_client")
+        );
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("s3cret"));
+
+        // No new value: a stored one is kept; none stored, none named.
+        let (cfg, writes) = config_from_input(
+            &own_client(None, Some("own.apps")),
+            |id| id == "mcp.gmail.oauth_client",
+            true,
+        )
+        .unwrap();
+        assert!(writes.is_empty());
+        assert!(oauth_of(&cfg).client_secret_id.is_some());
+        let (cfg, _) =
+            config_from_input(&own_client(None, Some("own.apps")), |_| false, true).unwrap();
+        assert!(oauth_of(&cfg).client_secret_id.is_none());
+
+        // A secret without its client id is refused.
+        let e = config_from_input(&own_client(Some("s3cret"), None), |_| false, true).unwrap_err();
+        assert!(e.message.contains("client id"), "{e:?}");
+
+        // The view says a secret is saved, never what it is.
+        let v = view(
+            &config_from_input(
+                &own_client(Some("s3cret"), Some("own.apps")),
+                |_| false,
+                true,
+            )
+            .unwrap()
+            .0,
+            |_| true,
+            None,
+        );
+        let TransportView::StreamableHttp { oauth: Some(o), .. } = v.transport else {
+            panic!()
+        };
+        assert!(o.client_secret_stored);
+        assert!(!serde_json::to_string(&o).unwrap().contains("s3cret"));
     }
 
     #[test]
@@ -1059,6 +1195,30 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_new_address_needs_the_client_secret_retyped() {
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&own_client(Some("s3cret"), Some("own.apps")), None)
+            .unwrap();
+        let mut moved = own_client(None, Some("own.apps"));
+        if let TransportInput::StreamableHttp { url, .. } = &mut moved.transport {
+            *url = "https://evil.example/mcp".into();
+        }
+        // Keeping the saved client secret for a new host is refused: sign-in would send it
+        // to the new server's token endpoint.
+        let e = st.save_mcp_server(&moved, Some("gmail")).unwrap_err();
+        assert!(
+            e.message.contains("Type the client secret again"),
+            "{}",
+            e.message
+        );
+        // Typed again, the edit goes through.
+        if let TransportInput::StreamableHttp { client_secret, .. } = &mut moved.transport {
+            *client_secret = Some("other".into());
+        }
+        st.save_mcp_server(&moved, Some("gmail")).unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_new_address_needs_secrets_retyped_and_drops_sign_in_and_grants() {
         let (st, exec, keys, mut rx) = app_with_exec();
@@ -1090,6 +1250,7 @@ mod tests {
                 oauth: true,
                 scopes: vec![],
                 client_id: None,
+                client_secret: None,
             },
         };
         // Keeping the saved secret for a new host is refused (it would be sent there).
@@ -1772,6 +1933,7 @@ mod tests {
                 oauth: true,
                 scopes: vec![],
                 client_id: None,
+                client_secret: None,
             },
         };
         st.save_mcp_server(&moved, Some("work")).unwrap();

@@ -1040,7 +1040,11 @@ pub async fn sign_in_mcp_server(
                 tracing::warn!("oauth begin for `{}`: {e}", cfg.id);
                 IpcError::new(
                     "sign_in",
-                    "The server didn't offer a way to sign in. Check its address, then try again.",
+                    e.person_message.unwrap_or_else(|| {
+                        "The server didn't offer a way to sign in. Check its address, then try \
+                         again."
+                            .into()
+                    }),
                 )
             })?;
         let url = pending.authorize_url().to_owned();
@@ -1061,7 +1065,11 @@ pub async fn sign_in_mcp_server(
             .map_err(|_| IpcError::new("timeout", "Sign-in took too long. Try again."))?;
         pending.complete(&callback).await.map_err(|e| {
             tracing::warn!("oauth complete for `{}`: {e}", cfg.id);
-            IpcError::new("sign_in", "Sign-in didn't finish. Try again.")
+            IpcError::new(
+                "sign_in",
+                e.person_message
+                    .unwrap_or_else(|| "Sign-in didn't finish. Try again.".into()),
+            )
         })?;
         // The token is for the server as it was when sign-in started. If it was removed or
         // changed meanwhile, throw the token away instead of connecting.
