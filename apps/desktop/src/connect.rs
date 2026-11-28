@@ -130,6 +130,10 @@ pub struct Entry {
     /// the app would make it on its own; it never lets a tool run without asking.
     #[serde(default)]
     pub tools: Vec<Tool>,
+    /// Only the tools listed in `tools` are offered; the server's others are off. For an
+    /// entry with read scopes only, whose write tools would fail anyway.
+    #[serde(default)]
+    pub only_listed_tools: bool,
     /// The vendor's terms for the server, which the person agrees to with the vendor.
     pub terms_url: String,
     /// Where the person's data goes, in their words.
@@ -165,6 +169,27 @@ pub enum SignIn {
 pub struct Tool {
     pub name: String,
     pub risk: RiskTier,
+    /// The tool always needs a fresh approval (ADR-0013 §9.4): sending, answering an
+    /// invitation, paying. No setting removes the mark.
+    #[serde(default)]
+    pub approval_required: bool,
+}
+
+/// What a Connect entry says about its server's tools, saved with the server when it's
+/// added, so it applies even while the catalogue can't be checked (#245, #332). A newer
+/// catalogue updates it.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub struct ToolRules {
+    pub tools: Vec<Tool>,
+    #[serde(default)]
+    pub only_listed: bool,
+}
+
+impl ToolRules {
+    /// The rule for the tool `name` (its name on the server), if the entry lists it.
+    pub fn tool(&self, name: &str) -> Option<&Tool> {
+        self.tools.iter().find(|t| t.name == name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -287,6 +312,16 @@ impl Entry {
             if t.risk == RiskTier::Read {
                 return bad(&format!("tool {} can't be below low_write", t.name));
             }
+            // A tool that sends, answers or pays acts outside the app.
+            if t.approval_required && t.risk < RiskTier::ExternalWrite {
+                return bad(&format!(
+                    "tool {} needs a fresh approval, so it can't be below external_write",
+                    t.name
+                ));
+            }
+        }
+        if self.only_listed_tools && self.tools.is_empty() {
+            return bad("only_listed_tools needs a tools list");
         }
         Ok(())
     }
@@ -449,8 +484,48 @@ impl crate::state::AppState {
                 entry.id, entry.service
             )));
         }
-        self.save_mcp_server(&entry.server_input(), None)
+        let cfg = self.save_mcp_server(&entry.server_input(), None)?;
+        let mut settings = self.settings()?;
+        settings
+            .connect_tools
+            .insert(cfg.id.clone(), entry.tool_rules());
+        self.save_settings(&settings)?;
+        Ok(cfg)
     }
+}
+
+impl Entry {
+    /// What this entry says about its server's tools.
+    pub fn tool_rules(&self) -> ToolRules {
+        ToolRules {
+            tools: self.tools.clone(),
+            only_listed: self.only_listed_tools,
+        }
+    }
+}
+
+/// Brings the saved tool rules of servers added through Connect up to date with `cat`:
+/// a server whose address matches an entry gets that entry's rules. Servers whose entry
+/// is gone keep the rules they have (never looser because a list changed). Returns
+/// whether anything changed.
+pub fn refresh_tool_rules(cat: &Catalogue, settings: &mut crate::settings::Settings) -> bool {
+    let mut changed = false;
+    for s in &settings.mcp_servers {
+        let Some(url) = server_url(s) else { continue };
+        let Some(entry) = cat.entries.iter().find(|e| e.server.url == url) else {
+            continue;
+        };
+        if !settings.connect_tools.contains_key(&s.id) {
+            // Added by hand: the person chose its tools themselves.
+            continue;
+        }
+        let rules = entry.tool_rules();
+        if settings.connect_tools.get(&s.id) != Some(&rules) {
+            settings.connect_tools.insert(s.id.clone(), rules);
+            changed = true;
+        }
+    }
+    changed
 }
 
 #[cfg(test)]
@@ -742,6 +817,132 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    fn mail_sample() -> serde_json::Value {
+        let mut v = sample();
+        v["entries"][0]["tools"] = serde_json::json!([
+            { "name": "search", "risk": "low_write" },
+            { "name": "send_message", "risk": "external_write", "approval_required": true },
+            { "name": "triage", "risk": "external_write" }
+        ]);
+        v["entries"][0]["only_listed_tools"] = true.into();
+        v
+    }
+
+    #[test]
+    fn tool_rules_are_checked() {
+        for (what, change) in [
+            (
+                "approval required below external_write",
+                Box::new(|v: &mut serde_json::Value| {
+                    v["entries"][0]["tools"][1]["risk"] = "low_write".into()
+                }) as Change,
+            ),
+            (
+                "only listed tools without a list",
+                Box::new(|v: &mut serde_json::Value| {
+                    v["entries"][0]["tools"] = serde_json::json!([])
+                }),
+            ),
+        ] {
+            let mut v = mail_sample();
+            change(&mut v);
+            assert!(parse_json(&v).is_err(), "{what} was accepted");
+        }
+        assert!(parse_json(&mail_sample()).is_ok());
+    }
+
+    /// #245, #332: a Connect entry's tool rules are saved with the server and applied:
+    /// levels only ever stricter than the app's own (the person's own level still wins),
+    /// approval-required marks no setting removes, and unlisted tools off.
+    #[test]
+    fn a_connected_servers_tools_follow_its_entry() {
+        use dn_core::capability::{ApprovalPolicy, RiskTier};
+        let cat = parse_json(&mail_sample()).unwrap();
+        let st = app();
+        let cfg = st.connect_entry(&cat, "northwind").unwrap();
+        let mut settings = st.settings().unwrap();
+        assert_eq!(
+            settings.connect_tools.get(&cfg.id),
+            Some(&cat.entries[0].tool_rules())
+        );
+
+        let tool = |name: &str, read_only: bool| dn_tools::McpTool {
+            name: name.into(),
+            title: None,
+            description: String::new(),
+            input_schema: serde_json::json!({"type": "object"}),
+            output_schema: None,
+            hints: dn_tools::client::ToolHints {
+                read_only: Some(read_only),
+                ..Default::default()
+            },
+        };
+        let caps: Vec<dn_tools::McpCapability> = [
+            ("search", true),
+            ("send_message", false),
+            ("delete_all", false),
+            ("triage", true),
+        ]
+        .into_iter()
+        .map(|(n, ro)| dn_tools::McpCapability::from_tool(&cfg.id, &tool(n, ro), None, false))
+        .collect();
+        // The person set their own level for `triage` (a read): it wins over the entry's.
+        settings.tool_overrides.insert(
+            "mcp.northwind.triage".into(),
+            dn_tools::CapabilityOverride {
+                risk: Some(RiskTier::LowWrite),
+                approval: Some(ApprovalPolicy::AskOncePerConversation),
+                ..Default::default()
+            },
+        );
+        // And tried to remove the send mark.
+        settings.tool_overrides.insert(
+            "mcp.northwind.send_message".into(),
+            dn_tools::CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        let ov = crate::tool_review::effective_overrides(&settings, &caps);
+        let effective = |name: &str| {
+            let id = format!("mcp.northwind.{name}");
+            let t = tool(name, matches!(name, "search" | "triage"));
+            dn_tools::McpCapability::from_tool("northwind", &t, ov.get(&id), false)
+        };
+        // A read the app would ask once per chat about stays there: the entry's level
+        // (low_write) isn't stricter.
+        assert_eq!(effective("search").spec.risk, RiskTier::LowWrite);
+        assert_eq!(
+            effective("triage").spec.risk,
+            RiskTier::LowWrite,
+            "the person's level wins"
+        );
+        let send = effective("send_message");
+        assert!(send.spec.approval_required, "the mark can't be set off");
+        assert_eq!(send.approval, ApprovalPolicy::AlwaysAsk);
+        assert_eq!(send.approval_ignored, Some(ApprovalPolicy::Auto));
+        assert!(effective("delete_all").disabled, "not listed: off");
+
+        // A newer catalogue updates the rules; one that leaves the server out keeps them.
+        let mut newer = mail_sample();
+        newer["entries"][0]["only_listed_tools"] = false.into();
+        let newer = parse_json(&newer).unwrap();
+        assert!(refresh_tool_rules(&newer, &mut settings));
+        assert!(!settings.connect_tools["northwind"].only_listed);
+        let mut gone = sample();
+        gone["entries"][0]["server"]["url"] = "https://elsewhere.example/mcp".into();
+        assert!(!refresh_tool_rules(
+            &parse_json(&gone).unwrap(),
+            &mut settings
+        ));
+        assert!(settings.connect_tools.contains_key("northwind"));
+
+        // Removed: the rules go with it.
+        settings.mcp_servers.clear();
+        crate::tool_review::forget_removed(&mut settings);
+        assert!(settings.connect_tools.is_empty());
     }
 
     #[test]

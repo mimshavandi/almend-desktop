@@ -8,7 +8,7 @@ out is refused as a whole: no entries and no older copy.
 - **Format:** `format`, `serial` (higher with every published catalogue), `published`, and
   `entries`. Each entry has the service, the vendor, `kind` (only `vendor_remote` for now), the
   server's HTTPS address, its sign-in (`oauth`: the app registers itself, with no client secret),
-  the scopes, optional tool risk levels (only stricter than the app's own), the vendor's terms,
+  the scopes, optional tools, each with a risk level (only stricter than the app's own) and `approval_required` for tools that send, answer or pay (always ask fresh; no setting removes it), `only_listed_tools` to offer just those, the vendor's terms,
   where data goes, and the review (date, the vendor page checked, and `reviewed` or
   `no_longer_reviewed`). `connect.rs` checks every field.
 - **Review:** before an entry is listed, the vendor's own docs must confirm that it runs the
@@ -30,3 +30,6 @@ out is refused as a whole: no entries and no older copy.
   editing the catalogue, run `node scripts/connect/sign-catalogue.mjs --test`: it makes a new
   key pair, writes `catalogue.json.test-sig` and `test-key.pub`, and drops the private half. A
   test fails until you do.
+- **Tool rules:** when Connect adds a server, the entry's tool rules are saved with it
+  (`Settings::connect_tools`), so they still apply while the catalogue can't be checked. A
+  newer catalogue updates them; an entry that disappears leaves them as they are.

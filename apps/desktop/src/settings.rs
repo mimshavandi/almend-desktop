@@ -167,6 +167,10 @@ pub struct Settings {
     /// counts). Tools that are new or differ always ask until reviewed (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_tools: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per server added through Connect, what its catalogue entry says about its tools
+    /// (risk levels, approval-required marks, only listed tools). #245, #332.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connect_tools: BTreeMap<String, crate::connect::ToolRules>,
     /// OpenAI-compatible servers (T-PRV-05); their keys are in the keychain
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
