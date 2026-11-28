@@ -162,6 +162,19 @@ pub enum SignIn {
     /// OAuth in the browser with the vendor; the client registers itself (dynamic client
     /// registration or a client id metadata document). Demios holds no client secret.
     Oauth,
+    /// OAuth in the browser with the person's own app at the provider (ADR-0018 §2.4, §3):
+    /// the provider has no self-registration, so the person creates a client in their own
+    /// Google Cloud project or Microsoft Entra and pastes its id (and Google's secret,
+    /// kept in the keychain). Offered once the guided setup exists (#478).
+    OwnClient { provider: OwnClientProvider },
+}
+
+/// Where the person creates their own app.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnClientProvider {
+    Google,
+    Microsoft,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
@@ -323,6 +336,10 @@ impl Entry {
         if self.only_listed_tools && self.tools.is_empty() {
             return bad("only_listed_tools needs a tools list");
         }
+        // The person's own app asks for exactly what the entry lists: no server defaults.
+        if matches!(self.sign_in, SignIn::OwnClient { .. }) && self.scopes.is_empty() {
+            return bad("an entry with the person's own app lists its scopes");
+        }
         Ok(())
     }
 
@@ -335,7 +352,7 @@ impl Entry {
             transport: TransportInput::StreamableHttp {
                 url: self.server.url.clone(),
                 headers: Vec::new(),
-                oauth: matches!(self.sign_in, SignIn::Oauth),
+                oauth: true,
                 scopes: self.scopes.clone(),
                 client_id: None,
             },
@@ -343,7 +360,9 @@ impl Entry {
     }
 
     pub fn offered(&self) -> bool {
-        self.review.status == ReviewStatus::Reviewed
+        // An entry that signs in with the person's own app needs the guided setup to be
+        // added (#478); until then it's reviewed and listed in the catalogue, not offered.
+        self.review.status == ReviewStatus::Reviewed && self.sign_in == SignIn::Oauth
     }
 }
 
@@ -743,7 +762,54 @@ mod tests {
         assert!(!cat.entries.is_empty());
         for e in &cat.entries {
             assert_eq!(e.kind, Kind::VendorRemote, "{}", e.id);
-            assert!(e.offered(), "{}", e.id);
+            // Own-app entries wait for the guided setup (#478); the rest are offered.
+            let own = matches!(e.sign_in, SignIn::OwnClient { .. });
+            assert_eq!(e.offered(), !own, "{}", e.id);
+        }
+    }
+
+    /// Gmail and Google Calendar: Google's own MCP servers, the person's own app, read
+    /// scopes only, and only their read tools offered (#474).
+    #[test]
+    fn the_google_entries_are_read_only() {
+        let cat = parse(SHIPPED).unwrap();
+        for id in ["gmail", "google-calendar"] {
+            let e = cat.entries.iter().find(|e| e.id == id).unwrap();
+            assert_eq!(
+                e.sign_in,
+                SignIn::OwnClient {
+                    provider: OwnClientProvider::Google
+                }
+            );
+            assert!(
+                e.server.url.starts_with("https://") && e.server.url.contains(".googleapis.com/")
+            );
+            assert!(e.only_listed_tools, "{id}: unlisted (write) tools are off");
+            assert!(
+                e.scopes
+                    .iter()
+                    .all(|s| s.ends_with(".readonly") || s.ends_with("calendar.freebusy")),
+                "{id}: {:?}",
+                e.scopes
+            );
+            for t in &e.tools {
+                assert!(
+                    ![
+                        "send_message",
+                        "reply",
+                        "forward",
+                        "create_draft",
+                        "respond_to_event",
+                        "create_event",
+                        "delete_event",
+                        "trash_thread"
+                    ]
+                    .contains(&t.name.as_str()),
+                    "{id}: {} isn't a read",
+                    t.name
+                );
+                assert!(!t.approval_required);
+            }
         }
     }
 
