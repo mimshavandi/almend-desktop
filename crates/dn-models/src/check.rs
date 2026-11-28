@@ -1278,16 +1278,14 @@ fn reference_findings(
             f.severity = Severity::Info;
             f
         }));
+        if entry.is_none() && g.layout.tokenizer_sha256.is_some() {
+            findings.push(tokenizer_unverified(&sha));
+        }
         return None;
     }
     if known(&sha) {
         if entry.is_none() && g.layout.tokenizer_sha256.is_some() {
-            findings.push(Finding::new(
-                "tokenizer.unverified",
-                Severity::Info,
-                "The chat template is a known original's, but this model isn't one Almend knows, so its tokenizer isn't compared.",
-                format!("template {sha}"),
-            ));
+            findings.push(tokenizer_unverified(&sha));
         }
         return None;
     }
@@ -1324,6 +1322,17 @@ fn reference_findings(
     // Unverified: anything the scan finds is a stop.
     findings.extend(blocked_scan(&template));
     None
+}
+
+/// The note that only the template was verified: the model isn't one Almend knows, so its
+/// tokenizer isn't compared.
+fn tokenizer_unverified(template_sha: &str) -> Finding {
+    Finding::new(
+        "tokenizer.unverified",
+        Severity::Info,
+        "The chat template is a known original's, but this model isn't one Almend knows, so its tokenizer isn't compared.",
+        format!("template {template_sha}"),
+    )
 }
 
 /// The scan's findings for a template nothing verified, each a stop.
@@ -1795,6 +1804,43 @@ mod tests {
         )
         .unwrap();
         assert_eq!(check_model(&m, &o, |_| {}).state, State::Blocked);
+
+        // With a vocabulary: the tokenizer isn't compared, and that's said.
+        let with_tokens = |tokens: &[&str]| {
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(tpl)),
+                ("tokenizer.ggml.tokens", V::StrArr(tokens)),
+            ])
+        };
+        std::fs::write(&m, with_tokens(&["a", "b"])).unwrap();
+        let r = check_model(&m, &o, |_| {});
+        assert!(
+            codes(&r.findings).contains(&"tokenizer.unverified"),
+            "{r:?}"
+        );
+
+        // A catalogue copy with an official template but another tokenizer is still Blocked.
+        let snap = dir.join("models--org--m").join("snapshots").join("abc");
+        std::fs::create_dir_all(&snap).unwrap();
+        let good = with_tokens(&["a", "b"]);
+        let mut e = crate::Catalog::builtin().models.remove(0);
+        e.repo = "org/m".into();
+        e.file = "m.gguf".into();
+        e.template_sha256 = Some(template_sha256(tpl));
+        e.tokenizer_sha256 = Gguf::read(std::io::Cursor::new(&good), good.len() as u64)
+            .unwrap()
+            .layout
+            .tokenizer_sha256;
+        o.catalog = Some(crate::Catalog {
+            version: 1,
+            models: vec![e],
+        });
+        let copy = snap.join("m.gguf");
+        std::fs::write(&copy, with_tokens(&["a", "c"])).unwrap();
+        let r = check_model(&copy, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"tokenizer.changed"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
