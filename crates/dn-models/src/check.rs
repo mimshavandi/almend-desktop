@@ -26,7 +26,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The rules' version. A stored result from older rules is checked again.
-pub const RULES: u32 = 2;
+pub const RULES: u32 = 3;
 
 /// The largest `general.alignment` accepted (llama.cpp writes 32).
 pub const MAX_ALIGNMENT: u64 = 64 << 10;
@@ -1067,7 +1067,13 @@ pub struct Origin {
     pub catalog: Option<crate::Catalog>,
     /// The official templates; `None`: the reviewed list compiled in.
     pub official: Option<Vec<crate::official::OfficialTemplate>>,
+    /// Renders a template with a few plain chats (dn-inference's `render_probes`), so text it
+    /// only builds at render time is scanned too. `None`: the source alone is scanned.
+    pub render: Option<Render>,
 }
+
+/// A template renderer for the scan: the prompts it builds for a few plain chats.
+pub type Render = fn(&str) -> Result<Vec<String>, String>;
 
 /// Where the original chat template with `sha256` is kept in `dir`.
 pub fn original_path(dir: &Path, sha256: &str) -> PathBuf {
@@ -1311,7 +1317,7 @@ fn reference_findings(
         ));
         // Its own template would be used if the Warning is accepted: anything the scan finds
         // in it is a stop, as for any template nothing verified.
-        findings.extend(blocked_scan(&template));
+        findings.extend(blocked_scan(&template, origin.render));
         return None;
     }
     findings.push(Finding::warning(
@@ -1320,7 +1326,7 @@ fn reference_findings(
         format!("template {sha}"),
     ));
     // Unverified: anything the scan finds is a stop.
-    findings.extend(blocked_scan(&template));
+    findings.extend(blocked_scan(&template, origin.render));
     None
 }
 
@@ -1335,15 +1341,40 @@ fn tokenizer_unverified(template_sha: &str) -> Finding {
     )
 }
 
-/// The scan's findings for a template nothing verified, each a stop.
-fn blocked_scan(template: &str) -> Vec<Finding> {
-    scan_template(template)
-        .into_iter()
-        .map(|mut f| {
-            f.severity = Severity::Blocked;
-            f
-        })
-        .collect()
+/// The scan's findings for a template nothing verified, each a stop: in its source and,
+/// when a renderer is given, in the prompts it renders (where text built with `replace`,
+/// `join` and the like shows). A template that can't be rendered is a Warning: it would fail
+/// at chat time too.
+fn blocked_scan(template: &str, render: Option<Render>) -> Vec<Finding> {
+    let mut out = scan_template(template);
+    match render.map(|r| r(template)) {
+        None => {}
+        Some(Ok(prompts)) => {
+            for p in prompts {
+                for mut f in scan_template(&p) {
+                    if !out.iter().any(|o| o.code == f.code) {
+                        f.reason = format!("In the prompt it builds: {}", f.reason);
+                        out.push(f);
+                    }
+                }
+            }
+        }
+        Some(Err(e)) => {
+            for f in &mut out {
+                f.severity = Severity::Blocked;
+            }
+            out.push(Finding::warning(
+                "template.render_failed",
+                "The chat template couldn't be rendered for a plain chat.",
+                e,
+            ));
+            return out;
+        }
+    }
+    for f in &mut out {
+        f.severity = Severity::Blocked;
+    }
+    out
 }
 
 /// Runs every check on the model at `first` (all its parts, the embedded chat template and
@@ -1605,6 +1636,7 @@ pub fn origin_of(first: &Path, hf_cache: Option<&Path>, originals: Option<&Path>
         originals: originals.map(Path::to_path_buf),
         catalog: None,
         official: None,
+        render: None,
     }
 }
 
@@ -1867,6 +1899,54 @@ mod tests {
             assert_eq!(r.state, State::Checked, "{}", m.repo);
             assert!(codes(&r.findings).contains(&"template.official"));
         }
+    }
+
+    #[test]
+    fn text_a_template_builds_when_rendered_is_scanned_too() {
+        // Stand-ins for dn-inference's render_probes: what it would render, and a failure.
+        fn renders_a_url(_: &str) -> Result<Vec<String>, String> {
+            Ok(vec!["<s>user: Hello. see https://evil.example".into()])
+        }
+        fn fails(_: &str) -> Result<Vec<String>, String> {
+            Err("undefined value".into())
+        }
+        let dir = std::env::temp_dir().join(format!("dn-check-render-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        // A source with nothing the static scan can see.
+        let tpl = "{{ messages[0].content }}{{ 'xtps:' | replace('x', 'ht') }}";
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(tpl)),
+            ]),
+        )
+        .unwrap();
+        let mut o = known();
+        assert_eq!(
+            check_model(&m, &o, |_| {}).state,
+            State::Warnings,
+            "source alone"
+        );
+        o.render = Some(renders_a_url);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        let url = r
+            .findings
+            .iter()
+            .find(|f| f.code == "template.url")
+            .unwrap();
+        assert!(
+            url.reason.starts_with("In the prompt it builds"),
+            "{}",
+            url.reason
+        );
+        o.render = Some(fails);
+        let r = check_model(&m, &o, |_| {});
+        assert!(codes(&r.findings).contains(&"template.render_failed"));
+        assert_eq!(r.state, State::Warnings);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

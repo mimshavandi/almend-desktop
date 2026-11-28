@@ -436,11 +436,12 @@ pub fn resolve_model(s: &str) -> Result<PathBuf, String> {
 pub async fn check_model(path: &std::path::Path, accept_warnings: bool) -> Result<Checked, String> {
     let dir = dn_models::download::default_models_dir();
     let cache = dn_models::check::CheckCache::open(Some(dir.join(".model-checks.json")));
-    let origin = dn_models::check::origin_of(
+    let mut origin = dn_models::check::origin_of(
         path,
         dn_models::cache::hf_cache_dir().as_deref(),
         Some(&dir),
     );
+    origin.render = Some(dn_inference::llamacpp::render_probes);
     match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
         Ok(hub) => {
             if let Err(e) = dn_models::check::ensure_original(path, &origin, &hub).await {

@@ -120,6 +120,32 @@ impl ChatTemplate {
     }
 }
 
+/// The prompts `source` builds for a few plain chats (a user message; a system message and a
+/// user message; a two-turn chat), rendered in this same sandbox, for the model check to
+/// scan (#421, #461). The messages are bland, so whatever the scan finds in the output came
+/// from the template: text it builds at render time, such as with `replace` or `join`, that
+/// a reading of its source can't see.
+pub fn render_probes(source: &str) -> Result<Vec<String>, String> {
+    let t = ChatTemplate::new(source, "<s>", "</s>").map_err(|e| e.to_string())?;
+    let turn = |role, content: &str| Turn {
+        role,
+        content: content.to_string(),
+    };
+    let chats = [
+        vec![turn("user", "Hello.")],
+        vec![turn("system", "Be brief."), turn("user", "Hello.")],
+        vec![
+            turn("user", "Hello."),
+            turn("assistant", "Hi."),
+            turn("user", "Thanks."),
+        ],
+    ];
+    chats
+        .iter()
+        .map(|c| t.render(c).map_err(|e| e.to_string()))
+        .collect()
+}
+
 /// Python string, list and dict methods through minijinja-contrib's `pycompat`, except
 /// `str.format`: it pads to any width or precision the template asks for before minijinja
 /// charges fuel, so `'{:>1000000000000000}'.format('')` would abort the process on the
@@ -320,6 +346,19 @@ mod tests {
         );
         let t = ChatTemplate::new(&nested, "", "");
         assert!(t.is_err() || t.unwrap().render(&[turn("user", "a")]).is_err());
+    }
+
+    #[test]
+    fn render_probes_show_what_a_template_builds() {
+        // A URL built with replace: invisible in the source, there in the prompt.
+        let p = render_probes(
+            "{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}{{ 'xtps://x' | replace('x', 'ht', 1) }}",
+        )
+        .unwrap();
+        assert_eq!(p.len(), 3);
+        assert!(p.iter().all(|s| s.contains("https://x")), "{p:?}");
+        assert!(p[1].contains("system: Be brief."));
+        assert!(render_probes("{{ raise_exception('no') }}").is_err());
     }
 
     #[test]
