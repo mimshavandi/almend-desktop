@@ -7,13 +7,13 @@ out is refused as a whole: no entries and no older copy.
 
 - **Format:** `format`, `serial` (higher with every published catalogue), `published`, and
   `entries`. Each entry has the service, the vendor, `kind` (only `vendor_remote` for now), the
-  server's HTTPS address, its sign-in (`oauth`: the app registers itself, with no client secret),
+  server's HTTPS address, its sign-in (`oauth`: the app registers itself, with no client secret; or `own_client` with a `provider`, `google` or `microsoft`: the person creates their own app and pastes its id, and Google's secret goes to the keychain; offered once the guided setup exists, #478),
   the scopes, optional tools, each with a risk level (only stricter than the app's own) and `approval_required` for tools that send, answer or pay (always ask fresh; no setting removes it), `only_listed_tools` to offer just those, the vendor's terms,
   where data goes, and the review (date, the vendor page checked, and `reviewed` or
   `no_longer_reviewed`). `connect.rs` checks every field.
 - **Review:** before an entry is listed, the vendor's own docs must confirm that it runs the
   server and how sign-in works, and the vendor's OAuth metadata must allow a client to register
-  itself. `review.source` and `review.date` record what was checked.
+  itself (or, for `own_client`, the provider's docs must say how a person's own app signs in). `review.source` and `review.date` record what was checked.
 - **Files:** `catalogue.json.sig` is the owner's signature, made by hand. `catalogue.pub` is the
   owner's public key, which every build compiles in; it is empty until the owner makes one, and
   `build.rs` refuses anything but empty or 64 hex digits. `catalogue.json.test-sig` is the test
