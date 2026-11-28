@@ -463,7 +463,7 @@ jobs:
           data="${XDG_DATA_HOME:-$HOME/.local/share}/ai.almend.app"
           rm -rf "$data"
           # Startup under xvfb takes ~30 s (AT-SPI bus timeout), so wait for the database.
-          xvfb-run -an almend-desktop > app.log 2>&1 &
+          xvfb-run -a almend-desktop > app.log 2>&1 &
           run=$!
           for i in $(seq 1 45); do [ -f "$data/almend.sqlite3" ] && break; sleep 2; done
           sleep 3
