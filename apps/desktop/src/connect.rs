@@ -336,6 +336,11 @@ impl Entry {
         if self.only_listed_tools && self.tools.is_empty() {
             return bad("only_listed_tools needs a tools list");
         }
+        // The mark follows a tool's name. If the vendor renamed a send tool, an entry that
+        // let unlisted tools through would offer it unmarked; with only listed tools it's off.
+        if self.tools.iter().any(|t| t.approval_required) && !self.only_listed_tools {
+            return bad("an entry with an approval-required tool sets only_listed_tools");
+        }
         // The person's own app asks for exactly what the entry lists: no server defaults.
         if matches!(self.sign_in, SignIn::OwnClient { .. }) && self.scopes.is_empty() {
             return bad("an entry with the person's own app lists its scopes");
@@ -343,10 +348,30 @@ impl Entry {
         Ok(())
     }
 
-    /// The ordinary tool server this entry adds: the server's address with sign-in in the
-    /// browser, no headers, no client id, no secrets.
-    pub fn server_input(&self) -> ServerInput {
-        ServerInput {
+    /// The tool server this entry adds. An entry that signs in with the person's own app
+    /// needs that app's client ID: without one, it's refused rather than left to try
+    /// registering a client itself, which Google and Microsoft don't allow.
+    pub fn server_input(
+        &self,
+        own_client_id: Option<&str>,
+    ) -> Result<ServerInput, crate::error::IpcError> {
+        let client_id = match (&self.sign_in, own_client_id.map(str::trim)) {
+            (SignIn::Oauth, None) => None,
+            (SignIn::Oauth, Some(_)) => {
+                return Err(crate::error::IpcError::invalid(format!(
+                    "{} signs in without your own app.",
+                    self.service
+                )));
+            }
+            (SignIn::OwnClient { .. }, Some(id)) if !id.is_empty() => Some(id.to_string()),
+            (SignIn::OwnClient { .. }, _) => {
+                return Err(crate::error::IpcError::invalid(format!(
+                    "{} needs your own app's client ID. Set up your app first.",
+                    self.service
+                )));
+            }
+        };
+        Ok(ServerInput {
             id: self.id.clone(),
             name: Some(self.service.clone()),
             transport: TransportInput::StreamableHttp {
@@ -354,9 +379,9 @@ impl Entry {
                 headers: Vec::new(),
                 oauth: true,
                 scopes: self.scopes.clone(),
-                client_id: None,
+                client_id,
             },
-        }
+        })
     }
 
     pub fn offered(&self) -> bool {
@@ -503,7 +528,7 @@ impl crate::state::AppState {
                 entry.id, entry.service
             )));
         }
-        let cfg = self.save_mcp_server(&entry.server_input(), None)?;
+        let cfg = self.save_mcp_server(&entry.server_input(None)?, None)?;
         let mut settings = self.settings()?;
         settings
             .connect_tools
@@ -585,7 +610,7 @@ mod tests {
         let cat = parse_json(&sample()).unwrap();
         let e = &cat.entries[0];
         assert!(e.offered());
-        let input = e.server_input();
+        let input = e.server_input(None).unwrap();
         assert_eq!(input.id, "northwind");
         assert_eq!(input.name.as_deref(), Some("Northwind Issues"));
         match input.transport {
@@ -785,7 +810,7 @@ mod tests {
             assert!(
                 e.scopes
                     .iter()
-                    .all(|s| s.ends_with(".readonly") || s.ends_with("calendar.freebusy")),
+                    .all(|s| s.ends_with(".readonly") || s.ends_with("calendar.events.freebusy")),
                 "{id}: {:?}",
                 e.scopes
             );
@@ -810,6 +835,31 @@ mod tests {
         }
     }
 
+    #[test]
+    fn an_own_app_entry_needs_its_client_id() {
+        let cat = parse(SHIPPED).unwrap();
+        let gmail = cat.entries.iter().find(|e| e.id == "gmail").unwrap();
+        // No client ID: refused, never left to register a client itself.
+        assert_eq!(gmail.server_input(None).unwrap_err().code, "invalid_input");
+        assert_eq!(
+            gmail.server_input(Some("  ")).unwrap_err().code,
+            "invalid_input"
+        );
+        let id = "1234-abc.apps.googleusercontent.com";
+        match gmail.server_input(Some(id)).unwrap().transport {
+            TransportInput::StreamableHttp {
+                client_id, oauth, ..
+            } => {
+                assert!(oauth);
+                assert_eq!(client_id.as_deref(), Some(id));
+            }
+            other => panic!("{other:?}"),
+        }
+        // An entry that registers itself takes no client ID.
+        let oauth = parse_json(&sample()).unwrap();
+        assert!(oauth.entries[0].server_input(Some(id)).is_err());
+    }
+
     fn app() -> std::sync::Arc<crate::state::AppState> {
         let conn = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
         std::sync::Arc::new(crate::state::AppState::new(
@@ -830,7 +880,7 @@ mod tests {
 
         // The same config as adding the same address by hand.
         let by_hand = app()
-            .save_mcp_server(&cat.entries[0].server_input(), None)
+            .save_mcp_server(&cat.entries[0].server_input(None).unwrap(), None)
             .unwrap();
         assert_eq!(cfg, by_hand);
         assert!(
@@ -901,6 +951,12 @@ mod tests {
                 Box::new(|v: &mut serde_json::Value| {
                     v["entries"][0]["tools"][1]["risk"] = "low_write".into()
                 }) as Change,
+            ),
+            (
+                "an approval-required tool with unlisted tools allowed",
+                Box::new(|v: &mut serde_json::Value| {
+                    v["entries"][0]["only_listed_tools"] = false.into()
+                }),
             ),
             (
                 "only listed tools without a list",
@@ -990,10 +1046,15 @@ mod tests {
 
         // A newer catalogue updates the rules; one that leaves the server out keeps them.
         let mut newer = mail_sample();
-        newer["entries"][0]["only_listed_tools"] = false.into();
+        newer["entries"][0]["tools"][0]["risk"] = "external_write".into();
         let newer = parse_json(&newer).unwrap();
         assert!(refresh_tool_rules(&newer, &mut settings));
-        assert!(!settings.connect_tools["northwind"].only_listed);
+        assert_eq!(
+            settings.connect_tools["northwind"]
+                .tool("search")
+                .map(|t| t.risk),
+            Some(RiskTier::ExternalWrite)
+        );
         let mut gone = sample();
         gone["entries"][0]["server"]["url"] = "https://elsewhere.example/mcp".into();
         assert!(!refresh_tool_rules(
@@ -1037,7 +1098,7 @@ mod tests {
         let cat = parse_json(&sample()).unwrap();
         let st = app();
         // The same address under another id: shown as added, not added twice.
-        let mut by_hand = cat.entries[0].server_input();
+        let mut by_hand = cat.entries[0].server_input(None).unwrap();
         by_hand.id = "my-tracker".into();
         st.save_mcp_server(&by_hand, None).unwrap();
         let v = view(&cat, &st.settings().unwrap().mcp_servers);
@@ -1046,7 +1107,7 @@ mod tests {
 
         // The id taken by another server: refused, with a way out.
         let st = app();
-        let mut other = cat.entries[0].server_input();
+        let mut other = cat.entries[0].server_input(None).unwrap();
         if let TransportInput::StreamableHttp { url, .. } = &mut other.transport {
             *url = "https://elsewhere.example/mcp".into();
         }
@@ -1071,7 +1132,7 @@ mod tests {
             st.connect_entry(&cat, "northwind").unwrap_err().code,
             "not_found"
         );
-        st.save_mcp_server(&cat.entries[0].server_input(), None)
+        st.save_mcp_server(&cat.entries[0].server_input(None).unwrap(), None)
             .unwrap();
         let shown = view(&cat, &st.settings().unwrap().mcp_servers);
         assert_eq!(shown.entries.len(), 1);
