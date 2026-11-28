@@ -1066,29 +1066,36 @@ pub struct Origin {
     pub hub_sha256: std::collections::HashMap<PathBuf, String>,
 }
 
-/// `(org/name, revision, path in the snapshot)` for a file in a Hugging Face cache
-/// (`…/models--org--name/snapshots/<40 hex>/<path>`).
-fn hf_snapshot_of(file: &Path) -> Option<(String, String, String)> {
-    let comps: Vec<_> = file.components().collect();
-    let i = comps.iter().rposition(|c| {
-        c.as_os_str()
-            .to_str()
-            .is_some_and(|s| s.starts_with("models--"))
-    })?;
-    let repo = comps[i].as_os_str().to_str()?.strip_prefix("models--")?;
-    let (org, name) = repo.split_once("--")?;
-    if comps.get(i + 1)?.as_os_str() != "snapshots" {
-        return None;
-    }
-    let rev = comps.get(i + 2)?.as_os_str().to_str()?;
-    if rev.len() != 40 || !rev.chars().all(|c| c.is_ascii_hexdigit()) {
-        return None;
-    }
-    let rest: Vec<&str> = comps[i + 3..]
-        .iter()
-        .map(|c| c.as_os_str().to_str())
+/// `(org/name, revision, path in the snapshot)` for a file in the Hugging Face cache
+/// `cache`: the path below the cache must be exactly `models--org--name/snapshots/<40 hex>/
+/// <path>`. Parsed relative to the cache (canonical forms of both, through the file's folder
+/// so a snapshot link isn't followed to its blob), so a folder named `models--…` nested
+/// inside another snapshot can't pass as its own repo.
+fn hf_snapshot_of(file: &Path, cache: &Path) -> Option<(String, String, String)> {
+    let canon = |p: &Path| std::fs::canonicalize(p).ok();
+    let dir = canon(file.parent()?)?;
+    let rel = dir
+        .strip_prefix(canon(cache)?)
+        .ok()?
+        .join(file.file_name()?);
+    let comps: Vec<&str> = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str(),
+            _ => None,
+        })
         .collect::<Option<_>>()?;
-    if rest.is_empty() {
+    let [repo, snapshots, rev, rest @ ..] = comps.as_slice() else {
+        return None;
+    };
+    let (org, name) = repo.strip_prefix("models--")?.split_once("--")?;
+    if *snapshots != "snapshots"
+        || rest.is_empty()
+        || rest.iter().any(|c| c.starts_with("models--"))
+    {
+        return None;
+    }
+    if rev.len() != 40 || !rev.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     Some((format!("{org}/{name}"), rev.to_string(), rest.join("/")))
@@ -1100,6 +1107,7 @@ fn hf_snapshot_of(file: &Path) -> Option<(String, String, String)> {
 /// says what it couldn't verify.
 pub async fn hub_hashes(
     first: &Path,
+    cache: &Path,
     hub: &crate::hub::HubClient,
 ) -> std::collections::HashMap<PathBuf, String> {
     let mut out = std::collections::HashMap::new();
@@ -1107,7 +1115,7 @@ pub async fn hub_hashes(
     let mut listings: std::collections::HashMap<(String, String), Vec<crate::hub::RepoFile>> =
         std::collections::HashMap::new();
     for p in parts {
-        let Some((repo, rev, path)) = hf_snapshot_of(&p) else {
+        let Some((repo, rev, path)) = hf_snapshot_of(&p, cache) else {
             continue;
         };
         let key = (repo, rev);
@@ -1192,6 +1200,10 @@ pub struct CheckKey {
     /// isn't reused.
     #[serde(default)]
     pub hf_cache: Option<PathBuf>,
+    /// The Hub's listing was compared: a result from a check without it (offline) is
+    /// checked again once it can be read ([`CheckCache::needs_hub`]).
+    #[serde(default)]
+    pub hub_listed: bool,
     pub rules: u32,
 }
 
@@ -1207,6 +1219,7 @@ impl CheckKey {
             files,
             sidecar: FileId::of(&side).ok(),
             hf_cache: origin.hf_cache.clone(),
+            hub_listed: !origin.hub_sha256.is_empty(),
             rules: RULES,
         })
     }
@@ -1253,6 +1266,16 @@ impl CheckCache {
     /// Whether a result for `first` as it is now is stored (so nothing needs fetching).
     pub fn has(&self, first: &Path, origin: &Origin) -> bool {
         CheckKey::of(first, origin).is_ok_and(|k| self.get(&k).is_some())
+    }
+
+    /// Whether the Hub's listing should be read for `first`: there's no stored result that
+    /// was compared with it.
+    pub fn needs_hub(&self, first: &Path, origin: &Origin) -> bool {
+        let Ok(mut k) = CheckKey::of(first, origin) else {
+            return true;
+        };
+        k.hub_listed = true;
+        self.get(&k).is_none()
     }
 
     fn get(&self, key: &CheckKey) -> Option<Report> {
@@ -1862,17 +1885,35 @@ mod tests {
 
     #[test]
     fn cache_paths_name_their_repo_revision_and_file() {
+        let cache = std::env::temp_dir().join(format!("dn-check-paths-{}", std::process::id()));
         let rev = "a".repeat(40);
-        let p = PathBuf::from(format!("/c/models--org--m/snapshots/{rev}/sub/m.gguf"));
+        let snap = cache.join("models--org--m").join("snapshots").join(&rev);
+        let file = |rel: &str| {
+            let p = snap.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
         assert_eq!(
-            hf_snapshot_of(&p),
+            hf_snapshot_of(&file("sub/m.gguf"), &cache),
             Some(("org/m".into(), rev.clone(), "sub/m.gguf".into()))
         );
-        assert_eq!(hf_snapshot_of(Path::new("/c/models--org--m/blobs/x")), None);
-        assert_eq!(
-            hf_snapshot_of(Path::new("/c/models--org--m/snapshots/abc/m.gguf")),
-            None
-        );
+        // Another repo's layout nested inside this snapshot isn't that repo.
+        let nested = file(&format!(
+            "models--evil--x/snapshots/{}/m.gguf",
+            "b".repeat(40)
+        ));
+        assert_eq!(hf_snapshot_of(&nested, &cache), None);
+        // Not under this cache, or not a snapshot.
+        let elsewhere = std::env::temp_dir().join(format!("dn-check-other-{}", std::process::id()));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(hf_snapshot_of(&file("m.gguf"), &elsewhere), None);
+        let blob = cache.join("models--org--m").join("blobs").join("x");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, b"x").unwrap();
+        assert_eq!(hf_snapshot_of(&blob, &cache), None);
+        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::remove_dir_all(&elsewhere).unwrap();
     }
 
     #[test]
@@ -1916,6 +1957,29 @@ mod tests {
         let o = origin(None, &copy);
         let _ = gate(&copy, &o, &cache, OnWarnings::Accept, |_| {});
         assert!(!cache.has(&copy, &o));
+        // A blob link checked offline is stored, but the listing is still wanted later; once
+        // compared with it, it isn't.
+        #[cfg(unix)]
+        {
+            let link = snap.join("m.gguf");
+            let _ = gate(
+                &link,
+                &origin(None, &link),
+                &cache,
+                OnWarnings::Accept,
+                |_| {},
+            );
+            assert!(cache.has(&link, &origin(None, &link)));
+            assert!(cache.needs_hub(&link, &origin(None, &link)));
+            let _ = gate(
+                &link,
+                &origin(Some(&sha), &link),
+                &cache,
+                OnWarnings::Accept,
+                |_| {},
+            );
+            assert!(!cache.needs_hub(&link, &origin(None, &link)));
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1930,7 +1994,7 @@ mod tests {
         let hub = crate::hub::HubClient::new(crate::hub::HubConfig::from_env()).unwrap();
         let mut matched = 0;
         for m in crate::cache::discover(&cache) {
-            let listed = hub_hashes(&m.path, &hub).await;
+            let listed = hub_hashes(&m.path, &cache, &hub).await;
             let Some(sha) = listed.get(&m.path) else {
                 eprintln!("{}: not listed", m.repo);
                 continue;

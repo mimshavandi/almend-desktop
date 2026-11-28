@@ -438,12 +438,14 @@ pub fn check_model(path: &std::path::Path, accept_warnings: bool) -> Result<Chec
     let mut origin = dn_models::check::origin_of(path, dn_models::cache::hf_cache_dir().as_deref());
     // A file in the Hugging Face cache is compared with the hash the Hub lists for it: one
     // listing request, only when there's no stored result.
-    if origin.hf_cache.is_some() && !cache.has(path, &origin) {
+    if let Some(hf) = origin.hf_cache.clone()
+        && cache.needs_hub(path, &origin)
+    {
         match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
             Ok(hub) => {
                 origin.hub_sha256 = tokio::task::block_in_place(|| {
                     tokio::runtime::Handle::current()
-                        .block_on(dn_models::check::hub_hashes(path, &hub))
+                        .block_on(dn_models::check::hub_hashes(path, &hf, &hub))
                 });
             }
             Err(e) => eprintln!("[dn] model check: {e}"),

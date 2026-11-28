@@ -1627,9 +1627,11 @@ impl<B: InferenceBackend> LocalModels<B> {
         let mut origin = check::origin_of(path, self.hf_cache.as_deref());
         // A file in the Hugging Face cache is compared with the hash the Hub lists for it: one
         // listing request, only when there's no stored result (the app's instance, never tests).
-        if self.check_online && origin.hf_cache.is_some() && !self.checks.has(path, &origin) {
+        if let Some(hf) = origin.hf_cache.clone().filter(|_| self.check_online)
+            && self.checks.needs_hub(path, &origin)
+        {
             match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
-                Ok(hub) => origin.hub_sha256 = check::hub_hashes(path, &hub).await,
+                Ok(hub) => origin.hub_sha256 = check::hub_hashes(path, &hf, &hub).await,
                 Err(e) => tracing::warn!("model check: {e}"),
             }
         }
