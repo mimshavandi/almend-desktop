@@ -161,7 +161,7 @@
       ],
       "only_listed_tools": true,
       "terms_url": "https://developers.google.com/terms",
-      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it.",
+      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
       "review": {
         "date": "2026-11-29",
         "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
@@ -184,7 +184,7 @@
       "scopes": [
         "https://www.googleapis.com/auth/calendar.events.readonly",
         "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
-        "https://www.googleapis.com/auth/calendar.freebusy"
+        "https://www.googleapis.com/auth/calendar.events.freebusy"
       ],
       "tools": [
         {
@@ -210,7 +210,7 @@
       ],
       "only_listed_tools": true,
       "terms_url": "https://developers.google.com/terms",
-      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it.",
+      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
       "review": {
         "date": "2026-11-29",
         "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
