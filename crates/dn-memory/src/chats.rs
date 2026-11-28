@@ -6,9 +6,9 @@
 //!   embeddings when the caller has an embedder), holding the person's and Demios's messages.
 //!   Tool results aren't indexed: they can hold someone else's content, and they're in the
 //!   chat anyway.
-//! - **Scope** (like memory, decision (c) on #346): a project chat finds its project's chats,
-//!   and the account's when the project's "Use account memory" is on; an account chat finds
-//!   account chats and those of projects with it on.
+//! - **Scope**, the same direction as memory's [`crate::read_scopes`]: a project chat finds
+//!   its project's chats, and account chats when the project's "Use account memory" is on;
+//!   an account chat finds account chats only, never a project's.
 //! - **Never** incognito chats (not indexed at all), deleted chats, or the chat asking. An
 //!   incognito chat isn't offered the tool, and with memory off for the account nothing is
 //!   searched (like [`crate::read_scopes`]).
@@ -149,7 +149,8 @@ pub fn searchable(conn: &Connection, asking: &Conversation) -> Result<Vec<String
             (Some(p), Some(q)) if p == q => true,
             (Some(p), None) => shares(conn, p)?,
             (None, None) => true,
-            (None, Some(q)) => shares(conn, q)?,
+            // An account chat sees account chats only, as with memory (`read_scopes`).
+            (None, Some(_)) => false,
             (Some(_), Some(_)) => false,
         };
         if ok {
@@ -292,12 +293,18 @@ mod tests {
                 .map(|f| f.title)
                 .collect()
         };
-        // An account chat: the other account chats and projects that share.
-        let mut t = titles(&acct);
+        // An account chat: account chats only, never a project's (as read_scopes).
+        assert!(
+            titles(&acct).is_empty(),
+            "no other account chat mentions Lisbon"
+        );
+        let acct2 = chat(&c, "Groceries", None, false, "Lisbon sardines for dinner");
+        assert_eq!(titles(&acct2), ["Lisbon dentist"]);
+        // A project chat: its project and, sharing, the account's chats (never another
+        // project's).
+        let mut t = titles(&trip);
         t.sort();
-        assert_eq!(t, ["Trip plan", "Work notes"]);
-        // A project chat: its project and, sharing, the account.
-        assert_eq!(titles(&trip), ["Lisbon dentist"]);
+        assert_eq!(t, ["Groceries", "Lisbon dentist"]);
         crate::set_settings(
             &c,
             &Scope::Project(q.id.to_string()),
@@ -311,7 +318,7 @@ mod tests {
             titles(&work).is_empty(),
             "isolated project, no other chats in it"
         );
-        assert_eq!(titles(&acct), ["Trip plan"]);
+        assert_eq!(titles(&acct), ["Groceries"], "still account chats only");
         // Incognito: not indexed, and it can't search.
         assert!(searchable(&c, &inc).unwrap().is_empty());
         // Through the index's own API: nothing under the incognito chat's source.
