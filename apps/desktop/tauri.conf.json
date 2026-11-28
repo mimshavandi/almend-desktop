@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Almend Desktop",
-  "mainBinaryName": "demios-desktop",
+  "mainBinaryName": "almend-desktop",
   "version": "0.1.0",
-  "identifier": "io.demios.app",
+  "identifier": "io.almend.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -79,7 +79,7 @@
     "deep-link": {
       "desktop": {
         "schemes": [
-          "demios"
+          "almend"
         ]
       }
     }

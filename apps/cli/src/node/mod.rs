@@ -1520,7 +1520,7 @@ mod tests {
                     if let Some(link) = text
                         .lines()
                         .map(str::trim)
-                        .find(|l| l.starts_with("demios://"))
+                        .find(|l| l.starts_with("almend://"))
                     {
                         let _ = link_tx.send(link.to_owned());
                     }

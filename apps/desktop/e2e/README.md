@@ -54,7 +54,7 @@ Evidence from CI:
 - Launched by hand with `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS=--remote-debugging-port=9333`,
   nothing listens on 9333.
 - `WEBVIEW2_USER_DATA_FOLDER` *is* honoured: the profile lands there, not in
-  `%LOCALAPPDATA%\io.demios.app\EBWebView`. So it was never a user-data-folder mismatch.
+  `%LOCALAPPDATA%\io.almend.app\EBWebView`. So it was never a user-data-folder mismatch.
 - `ms:edgeOptions.args` (`tauri:options.args`) are passed to the app's command line, not to
   WebView2, so they can't carry the switches either.
 
@@ -127,17 +127,17 @@ Real-model checklist (#51), on the preview build:
 - [ ] Switch models while a reply is streaming: the reply finishes on the old model, and memory (Activity Monitor) drops once it ends, with no second copy of the weights.
 - [ ] With nothing streaming, switch models five times: memory stays at one model's footprint.
 - [ ] Two chats on one local model: sending in the second while the first streams says the model is **busy**, without a crash or a mixed-up answer.
-- [ ] Hugging Face: Add from Hugging Face › search a GGUF repo › pull a quant. It downloads, verifies and chats. A gated repo asks for access or a token. A `demios://models/add` link opens the add screen.
+- [ ] Hugging Face: Add from Hugging Face › search a GGUF repo › pull a quant. It downloads, verifies and chats. A gated repo asks for access or a token. An `almend://models/add` link opens the add screen.
 
-## demios:// links: manual checks per OS (T-INF-12)
+## almend:// links: manual checks per OS (T-INF-12)
 
 These need an installed build, so CI can't run them. On every OS, open these from a browser or terminal:
-- a valid link: `demios://models/add?repo=Qwen/Qwen2.5-0.5B-Instruct-GGUF&quant=Q4_K_M`;
-- an invalid link: `demios://models/add?repo=x&download=1`.
+- a valid link: `almend://models/add?repo=Qwen/Qwen2.5-0.5B-Instruct-GGUF&quant=Q4_K_M`;
+- an invalid link: `almend://models/add?repo=x&download=1`.
 
 Expect:
 - The valid link opens Settings › Models on the confirmation, with the Q4_K_M version first and "Chosen by the link". **Nothing downloads until you click Download.**
-- The invalid link is ignored; the app logs "ignored a demios:// link".
+- The invalid link is ignored; the app logs "ignored an almend:// link".
 - A second valid link while the confirmation is open is ignored. After "Not now", a new link opens again.
 - A composer draft you were typing is still there when you go back to the chat.
 
@@ -153,9 +153,9 @@ Expect:
 - Cold start shows the confirmation.
 
 **Linux (.deb / .rpm / AppImage / Flatpak)**
-- The `.desktop` file's `MimeType=` is **only** `x-scheme-handler/demios;`. `xdg-mime query default x-scheme-handler/demios` names Demios.
+- The `.desktop` file's `MimeType=` is **only** `x-scheme-handler/almend;`. `xdg-mime query default x-scheme-handler/almend` names Demios.
 - A packaged release doesn't rewrite `~/.local/share/applications` at launch. Only dev builds and the AppImage register the scheme at run time.
-- Single instance works over D-Bus: a link while the app runs focuses the existing window, and `pgrep -c demios-desktop` stays 1.
+- Single instance works over D-Bus: a link while the app runs focuses the existing window, and `pgrep -c almend-desktop` stays 1.
 - Flatpak: a link from the host browser reaches the sandboxed app through the portal and opens the confirmation.
 
 ## Windows: the artifact webview (threat model R8, ADR-0012)

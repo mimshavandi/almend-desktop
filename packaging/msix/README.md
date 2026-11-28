@@ -16,7 +16,7 @@ Tauri 2 builds MSI and NSIS installers, not MSIX. So the script uses the Windows
 
 1. `tauri build --no-bundle` builds the release app (embedded UI, licences list) with no installer.
 2. The script makes a package folder (`target/msix/layout/`) holding:
-   - `demios-desktop.exe`;
+   - `almend-desktop.exe`;
    - the `bundle.resources` from `tauri.conf.json` (the `skills/` folder), next to the exe, where Tauri looks for resources on Windows;
    - tile and logo images, drawn from `apps/desktop/icons/icon.png` at every size the Store asks for;
    - `AppxManifest.xml`.
@@ -45,7 +45,7 @@ We didn't use the MSIX Packaging Tool. It is a GUI that records an installer run
   - LAN MCP servers and local inference servers work without them under full trust.
   - Nothing in the app needs file, device or other system access.
   - The capability set is checked by `build-msix.test.mjs`. Add a capability only with a reason in the manifest comment and here.
-- **`demios://` links** are registered through a `windows.protocol` extension, the MSIX equivalent of what the MSI/NSIS installers write. A release build never registers the scheme itself (`deeplink.rs`).
+- **`almend://` links** are registered through a `windows.protocol` extension, the MSIX equivalent of what the MSI/NSIS installers write. A release build never registers the scheme itself (`deeplink.rs`).
 - **Windows 10 1809 or later** (`MinVersion 10.0.17763.0`), the oldest version the WebView2 runtime supports. x64 only for now.
 - **WebView2 runtime.** It ships with Windows 11 and current Windows 10. An MSIX can't run the WebView2 bootstrapper. On a machine without the runtime the app won't start: test this on a clean VM before the first submission.
 
@@ -66,7 +66,7 @@ MSIX redirects the app's writes to `%APPDATA%` into the package's own folder:
 - the database and settings;
 - caches written by MCP servers the app starts.
 
-That folder is `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Roaming\io.demios.app\`.
+That folder is `%LOCALAPPDATA%\Packages\<package family name>\LocalCache\Roaming\io.almend.app\`.
 
 - Settings › About may show the unredirected path.
 - The `dn` command-line tool, run outside the package, won't see the same database.
@@ -127,7 +127,7 @@ Then check, ideally on a clean Windows VM:
 - the app starts from the Start menu;
 - a BYOK chat works;
 - a stdio MCP server (`npx …`) starts and stops with the app;
-- a `demios://models/add?…` link opens the confirmation screen;
+- an `almend://models/add?…` link opens the confirmation screen;
 - Delete all local data works;
 - uninstalling removes the data folder.
 

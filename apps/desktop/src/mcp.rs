@@ -875,12 +875,12 @@ mod tests {
         assert!(local_servers_allowed_in(false, Some(OsString::new())));
         assert!(!local_servers_allowed_in(
             false,
-            Some("io.demios.app".into())
+            Some("io.almend.app".into())
         ));
         assert!(!local_servers_allowed_in(true, None));
         assert!(!local_servers_allowed_in(
             true,
-            Some("io.demios.app".into())
+            Some("io.almend.app".into())
         ));
         // The feature alone decides at compile time (the Flathub manifest builds with it).
         if cfg!(feature = "flatpak") {

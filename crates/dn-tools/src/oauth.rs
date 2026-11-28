@@ -23,7 +23,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const CLIENT_NAME: &str = "Demios Desktop";
+const CLIENT_NAME: &str = "Almend Desktop";
 
 /// `rmcp` credential store backed by a [`SecretStore`] entry (JSON of the token set).
 ///

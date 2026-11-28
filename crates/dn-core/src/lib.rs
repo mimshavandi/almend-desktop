@@ -20,7 +20,7 @@ pub use error::{CoreError, RecoveryAction};
 /// Reverse-DNS application id (demios.io). Used for the Tauri bundle identifier, the
 /// OS app-data directory (`dn-store`) and the keychain service name (`dn-secrets`).
 /// Changing it orphans users' data and stored keys.
-pub const APP_ID: &str = "io.demios.app";
+pub const APP_ID: &str = "io.almend.app";
 pub use id::Id;
 
 #[cfg(all(test, feature = "ts"))]

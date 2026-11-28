@@ -222,7 +222,7 @@ pub struct AppState {
     pub hub_pulls: Arc<crate::hub::HubPulls>,
     /// Settings › Node: a join waiting for the person to confirm on the Node.
     pub node: crate::node::NodeState,
-    /// `demios://models/add` links waiting for or shown on the confirmation screen.
+    /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
     /// Asks before a local MCP server starts (native dialog in the app; tests set a fake).
     pub launch_approver: std::sync::OnceLock<Arc<dyn crate::mcp::LaunchApprover>>,

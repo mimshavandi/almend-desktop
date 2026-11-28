@@ -117,7 +117,7 @@ jobs:
           mkdir -p out
           cp "$(ls target/release/bundle/dmg/*.dmg | head -n1)" "out/$NAME.dmg"
           echo "app=$app" >> "$GITHUB_OUTPUT"
-          echo "bin=$app/Contents/MacOS/demios-desktop" >> "$GITHUB_OUTPUT"
+          echo "bin=$app/Contents/MacOS/almend-desktop" >> "$GITHUB_OUTPUT"
       - &guard
         name: No dev-only code in the binary
         shell: bash
@@ -142,7 +142,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          data="$HOME/Library/Application Support/io.demios.app"
+          data="$HOME/Library/Application Support/io.almend.app"
           rm -rf "$data"
           cat > windows.swift <<'EOF'
           import CoreGraphics
@@ -165,7 +165,7 @@ jobs:
             hdiutil detach "$mnt" > /dev/null
           }
           launch() {
-            "/Applications/Almend Desktop.app/Contents/MacOS/demios-desktop" > "app-$1.log" 2>&1 &
+            "/Applications/Almend Desktop.app/Contents/MacOS/almend-desktop" > "app-$1.log" 2>&1 &
             pid=$!
             ok=""
             for i in $(seq 1 30); do
@@ -181,11 +181,11 @@ jobs:
           }
           install_app
           launch 1
-          test -f "$data/demios.sqlite3" || { echo "::error::no database in $data"; ls -la "$data" || true; exit 1; }
+          test -f "$data/almend.sqlite3" || { echo "::error::no database in $data"; ls -la "$data" || true; exit 1; }
           echo keep > "$data/reinstall-check.txt"
-          before="$(shasum -a 256 "$data/demios.sqlite3")"
+          before="$(shasum -a 256 "$data/almend.sqlite3")"
           install_app
-          test -f "$data/reinstall-check.txt" && [ "$(shasum -a 256 "$data/demios.sqlite3")" = "$before" ] \
+          test -f "$data/reinstall-check.txt" && [ "$(shasum -a 256 "$data/almend.sqlite3")" = "$before" ] \
             || { echo "::error::reinstall changed local data"; exit 1; }
           echo "reinstall: local data kept ($data)" | tee -a smoke.txt
           launch 2
@@ -279,7 +279,7 @@ jobs:
           t="$(cygpath -u "$CARGO_TARGET_DIR")"
           cp "$(ls "$t"/release/bundle/nsis/*-setup.exe | head -n1)" "out/$PREFIX-windows-x64-setup.exe"
           echo "- Windows installer (Vulkan build): $(du -k "out/$PREFIX-windows-x64-setup.exe" | cut -f1) KiB" >> "$GITHUB_STEP_SUMMARY"
-          echo "bin=$t/release/demios-desktop.exe" >> "$GITHUB_OUTPUT"
+          echo "bin=$t/release/almend-desktop.exe" >> "$GITHUB_OUTPUT"
       - *guard
       # tauri-driver can't attach here: msedgedriver needs WebView2 remote debugging, which
       # only the e2e build's window config turns on (apps/desktop/e2e/README.md, T-SHELL-06),
@@ -290,7 +290,7 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes, System.Windows.Forms, System.Drawing
-          $data = Join-Path $env:LOCALAPPDATA 'io.demios.app'
+          $data = Join-Path $env:LOCALAPPDATA 'io.almend.app'
           Remove-Item -Recurse -Force $data -ErrorAction SilentlyContinue
           $log = @()
           function Launch([string]$exe, [string]$tag) {
@@ -321,7 +321,7 @@ jobs:
             Start-Sleep 2
           }
           function Find-Exe([string]$root) {
-            (Get-ChildItem -Path $root -Recurse -Filter demios-desktop.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+            (Get-ChildItem -Path $root -Recurse -Filter almend-desktop.exe -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
           }
           $setup = (Resolve-Path "out/$env:PREFIX-windows-x64-setup.exe").Path
 
@@ -329,7 +329,7 @@ jobs:
           # NSIS, per-user, silent.
           Start-Process -Wait -FilePath $setup -ArgumentList '/S'
           $exe = Find-Exe (Join-Path $env:LOCALAPPDATA 'Almend Desktop')
-          if (-not $exe) { throw 'NSIS install: demios-desktop.exe not found' }
+          if (-not $exe) { throw 'NSIS install: almend-desktop.exe not found' }
           $log += "nsis: installed to $exe"
           # The Vulkan loader the exe links against sits next to it (Windows loads an exe's
           # DLLs from the app's own folder first), and is the one built from the pinned release.
@@ -340,11 +340,11 @@ jobs:
           if ($got -ne $want) { throw "installed vulkan-1.dll is $got, built $want" }
           $log += "nsis: vulkan-1.dll next to the exe (sha256 $got); no GPU on this runner, so the app must start in CPU mode"
           Launch $exe 'nsis-1'
-          if (-not (Test-Path (Join-Path $data 'demios.sqlite3'))) { throw "no database in $data" }
+          if (-not (Test-Path (Join-Path $data 'almend.sqlite3'))) { throw "no database in $data" }
           Set-Content (Join-Path $data 'reinstall-check.txt') 'keep'
-          $before = (Get-FileHash (Join-Path $data 'demios.sqlite3')).Hash
+          $before = (Get-FileHash (Join-Path $data 'almend.sqlite3')).Hash
           Start-Process -Wait -FilePath $setup -ArgumentList '/S'
-          if (-not (Test-Path (Join-Path $data 'reinstall-check.txt')) -or (Get-FileHash (Join-Path $data 'demios.sqlite3')).Hash -ne $before) { throw 'NSIS reinstall changed local data' }
+          if (-not (Test-Path (Join-Path $data 'reinstall-check.txt')) -or (Get-FileHash (Join-Path $data 'almend.sqlite3')).Hash -ne $before) { throw 'NSIS reinstall changed local data' }
           $log += "nsis reinstall: local data kept ($data)"
           Launch $exe 'nsis-2'
           $uninstaller = Join-Path (Split-Path $exe) 'uninstall.exe'
@@ -432,7 +432,7 @@ jobs:
           [ "$got" = "$want" ] || { echo "::error::AppImage libvulkan.so.1 code is $got, built loader's $want"; exit 1; }
           echo "- AppImage bundles the pinned Vulkan loader (.text sha256 $got)" >> "$GITHUB_STEP_SUMMARY"
           dpkg-deb -f "out/$PREFIX-linux-amd64.deb" Depends | grep -q libvulkan1 || { echo "::error::deb does not depend on libvulkan1"; exit 1; }
-          echo "bin=target/release/demios-desktop" >> "$GITHUB_OUTPUT"
+          echo "bin=target/release/almend-desktop" >> "$GITHUB_OUTPUT"
       - *guard
       - name: Cache tauri-driver
         id: tauri-driver-cache
@@ -454,29 +454,29 @@ jobs:
           out="$GITHUB_WORKSPACE/out"
           deb="$out/$PREFIX-linux-amd64.deb"
           sudo apt-get install -y "$deb"
-          echo "deb: installed $(dpkg-deb -f "$deb" Package Version | tr '\n' ' ') -> $(command -v demios-desktop)" | tee -a smoke.txt
-          DEMIOS_E2E_APP=/usr/bin/demios-desktop xvfb-run -a npm run smoke
+          echo "deb: installed $(dpkg-deb -f "$deb" Package Version | tr '\n' ' ') -> $(command -v almend-desktop)" | tee -a smoke.txt
+          DEMIOS_E2E_APP=/usr/bin/almend-desktop xvfb-run -a npm run smoke
           echo "deb: tauri-driver smoke passed (main UI rendered)" | tee -a smoke.txt
           DEMIOS_E2E_APP="$out/$PREFIX-linux-x86_64.AppImage" xvfb-run -a npm run smoke
           echo "AppImage: tauri-driver smoke passed (main UI rendered)" | tee -a smoke.txt
           # Reinstall: run the installed app once on the real data dir, then reinstall the deb.
-          data="${XDG_DATA_HOME:-$HOME/.local/share}/io.demios.app"
+          data="${XDG_DATA_HOME:-$HOME/.local/share}/io.almend.app"
           rm -rf "$data"
           # Startup under xvfb takes ~30 s (AT-SPI bus timeout), so wait for the database.
-          xvfb-run -a demios-desktop > app.log 2>&1 &
+          xvfb-run -an almend-desktop > app.log 2>&1 &
           run=$!
-          for i in $(seq 1 45); do [ -f "$data/demios.sqlite3" ] && break; sleep 2; done
+          for i in $(seq 1 45); do [ -f "$data/almend.sqlite3" ] && break; sleep 2; done
           sleep 3
-          kill "$run" 2>/dev/null || true; pkill -f /usr/bin/demios-desktop || true; wait "$run" 2>/dev/null || true
-          test -f "$data/demios.sqlite3" || { echo "::error::no database in $data"; cat app.log; ls -la "$data" || true; exit 1; }
+          kill "$run" 2>/dev/null || true; pkill -f /usr/bin/almend-desktop || true; wait "$run" 2>/dev/null || true
+          test -f "$data/almend.sqlite3" || { echo "::error::no database in $data"; cat app.log; ls -la "$data" || true; exit 1; }
           # No GPU on this runner: the Vulkan build must say it runs models on the processor.
           grep -F "local models: Local models run on the processor" app.log \
             || { echo "::error::the app did not report CPU mode"; cat app.log; exit 1; }
           echo "deb: no GPU here, app reports CPU mode ($(grep -F 'local models:' app.log | head -1))" | tee -a smoke.txt
           echo keep > "$data/reinstall-check.txt"
-          before="$(sha256sum "$data/demios.sqlite3")"
+          before="$(sha256sum "$data/almend.sqlite3")"
           sudo apt-get install -y --reinstall "$deb"
-          test -f "$data/reinstall-check.txt" && [ "$(sha256sum "$data/demios.sqlite3")" = "$before" ] \
+          test -f "$data/reinstall-check.txt" && [ "$(sha256sum "$data/almend.sqlite3")" = "$before" ] \
             || { echo "::error::reinstall changed local data"; exit 1; }
           echo "deb reinstall: local data kept ($data)" | tee -a smoke.txt
           sudo apt-get remove -y "$(dpkg-deb -f "$deb" Package)" > /dev/null
@@ -490,8 +490,8 @@ jobs:
             dnf -y -q install "$RPM" xorg-x11-server-Xvfb procps-ng > /dev/null
             echo "rpm: installed $(rpm -q "$(rpm -qp --qf "%{NAME}" "$RPM")") on $(. /etc/os-release; echo "$PRETTY_NAME")"
             Xvfb :99 > /dev/null 2>&1 & export DISPLAY=:99
-            demios-desktop > /tmp/app.log 2>&1 & pid=$!
-            db="$HOME/.local/share/io.demios.app/demios.sqlite3"
+            almend-desktop > /tmp/app.log 2>&1 & pid=$!
+            db="$HOME/.local/share/io.almend.app/almend.sqlite3"
             for i in $(seq 1 45); do [ -f "$db" ] && break; kill -0 $pid || { cat /tmp/app.log; exit 1; }; sleep 2; done
             sleep 3
             kill -0 $pid || { echo "app exited"; cat /tmp/app.log; exit 1; }
