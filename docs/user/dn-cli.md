@@ -53,7 +53,7 @@ Before a local model is used for the first time, and again whenever its file cha
 - bytes hidden after the model's data;
 - settings that hold a large block of data;
 - a damaged file layout;
-- a file in the Hugging Face cache that no longer matches its hash, isn't the file Hugging Face lists for that revision (looked up once, when the model is first checked), or points outside the cache;
+- a file in the Hugging Face cache that no longer matches its hash, isn't the file Hugging Face lists for that revision (looked up once, when the model is first checked; offline, or for a file Hugging Face doesn't list, only the cache's own hash is checked until the list can be read), or points outside the cache;
 - a chat template with web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters.
 
 A model with a problem in the first group is never loaded, and the message says why. A model with only Warnings, such as an unusual chat template, is loaded only with `--accept-model-warnings`. Results are kept in the models folder, so a large file is hashed only once.

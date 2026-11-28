@@ -1359,7 +1359,12 @@ pub fn gate(
             )]));
         }
     };
-    let report = match cache.get(&key) {
+    // A stored result that was compared with the Hub's listing is the better one: it's used
+    // even when this run has no listing (the callers don't fetch one again then), so a file
+    // the listing Blocked stays Blocked and a plain copy it verified stays verified.
+    let mut listed = key.clone();
+    listed.hub_listed = true;
+    let report = match cache.get(&listed).or_else(|| cache.get(&key)) {
         Some(r) => r,
         None => {
             let r = check_model(first, origin, progress);
@@ -1957,6 +1962,54 @@ mod tests {
         let o = origin(None, &copy);
         let _ = gate(&copy, &o, &cache, OnWarnings::Accept, |_| {});
         assert!(!cache.has(&copy, &o));
+        // A file the listing Blocked stays Blocked on the next load, when no listing is
+        // fetched (needs_hub says none is needed).
+        #[cfg(unix)]
+        {
+            let evil = snap.join("evil.gguf");
+            let blob = repo.join("blobs").join(&sha);
+            std::os::unix::fs::symlink(&blob, &evil).unwrap();
+            let other = "2".repeat(64);
+            let first = gate(
+                &evil,
+                &origin(Some(&other), &evil),
+                &cache,
+                OnWarnings::Accept,
+                |_| {},
+            );
+            assert!(matches!(first, Verdict::Refuse(_)), "{first:?}");
+            assert!(!cache.needs_hub(&evil, &origin(None, &evil)));
+            let again = gate(
+                &evil,
+                &origin(None, &evil),
+                &cache,
+                OnWarnings::Accept,
+                |_| {},
+            );
+            assert!(
+                matches!(again, Verdict::Refuse(_)),
+                "the Blocked result is kept: {again:?}"
+            );
+            // A plain copy the listing verified stays verified, with no listing this time.
+            let _ = gate(
+                &copy,
+                &origin(Some(&sha), &copy),
+                &cache,
+                OnWarnings::Refuse,
+                |_| {},
+            );
+            let v = gate(
+                &copy,
+                &origin(None, &copy),
+                &cache,
+                OnWarnings::Refuse,
+                |_| {},
+            );
+            assert!(
+                matches!(&v, Verdict::Load(r, _) if r.findings.is_empty()),
+                "{v:?}"
+            );
+        }
         // A blob link checked offline is stored, but the listing is still wanted later; once
         // compared with it, it isn't.
         #[cfg(unix)]
