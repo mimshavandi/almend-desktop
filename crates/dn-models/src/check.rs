@@ -1388,8 +1388,9 @@ fn blocked_scan(template: &str, render: Option<Render>, g: &Gguf) -> Vec<Finding
             format!("{} of the test renders: {}", failed.len(), printable(e)),
         ));
     }
-    // Special tokens set up unlike a normal model's, which a template can branch on: worth
-    // saying for a template nothing verified.
+    // Special tokens set up unlike a normal model's: a template can branch on their text, and
+    // what the runtime passes for them can differ from every variant rendered here. For a
+    // template nothing verified, that's a stop.
     for (name, s) in [("BOS", &g.layout.bos), ("EOS", &g.layout.eos)] {
         let odd = match s {
             None => None,
@@ -1399,7 +1400,7 @@ fn blocked_scan(template: &str, render: Option<Render>, g: &Gguf) -> Vec<Finding
             Some(_) => None,
         };
         if let Some(why) = odd {
-            out.push(Finding::warning(
+            out.push(Finding::blocked(
                 "tokenizer.special_unusual",
                 "The model's start or end token is set up unusually.",
                 format!("{name}: {why}"),
@@ -2041,6 +2042,13 @@ mod tests {
             c.contains(&"template.url") && c.contains(&"tokenizer.special_unusual"),
             "{c:?}"
         );
+        // Even with nothing in the template's prompts: the unusual BOS alone is a stop for a
+        // template nothing verified, since the runtime's text for it may differ from every
+        // variant rendered.
+        o.render = None;
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"tokenizer.special_unusual"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

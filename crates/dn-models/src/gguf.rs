@@ -479,6 +479,8 @@ impl Gguf {
                     if wanted.iter().flatten().any(|w| w.0 == i) {
                         let mut b = vec![0u8; n as usize];
                         r.inner.read_exact(&mut b)?;
+                        // Invalid UTF-8 reaches the template as "" at runtime.
+                        let valid = String::from_utf8(b.clone()).is_ok();
                         let raw = String::from_utf8_lossy(&b).into_owned();
                         for (slot, w) in found.iter_mut().zip(&wanted) {
                             if let Some((id, from_key, out)) = *w
@@ -486,7 +488,7 @@ impl Gguf {
                             {
                                 *slot = Some(Special {
                                     id,
-                                    text: raw.clone(),
+                                    text: if valid { raw.clone() } else { String::new() },
                                     raw: raw.clone(),
                                     from_key,
                                     key_out_of_range: out,
@@ -513,7 +515,9 @@ impl Gguf {
                     None => None,
                 };
                 s.control = ty == Some(3);
-                s.text = piece_text(&s.raw, ty, &model);
+                if !s.text.is_empty() {
+                    s.text = piece_text(&s.raw, ty, &model);
+                }
             }
             let [bos, eos] = found;
             layout.bos = bos;
