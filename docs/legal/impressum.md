@@ -12,7 +12,7 @@ Germany
 ## Contact
 
 Email: hello@almend.ai. We reply within 72 hours.
-A telephone or postal contact is available on request.
+Or use the [contact form](https://almend.ai/contact/).
 
 ## Consumer dispute resolution
 
