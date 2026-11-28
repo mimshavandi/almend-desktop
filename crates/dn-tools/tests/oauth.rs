@@ -20,6 +20,9 @@ const ACCESS_TOKEN: &str = "test-access-token";
 
 #[derive(Clone, Default)]
 struct AuthState {
+    /// Like accounts.google.com: no registration endpoint, and the token endpoint takes only
+    /// a pre-registered client with its secret (`client_secret_post` or `_basic`).
+    own_client: bool,
     base: Arc<Mutex<String>>,
     challenge: Arc<Mutex<Option<String>>>,
     token_requests: Arc<Mutex<Vec<HashMap<String, String>>>>,
@@ -35,6 +38,17 @@ async fn protected_resource(State(s): State<AuthState>) -> impl IntoResponse {
 
 async fn as_metadata(State(s): State<AuthState>) -> impl IntoResponse {
     let base = s.base.lock().unwrap().clone();
+    if s.own_client {
+        return Json(serde_json::json!({
+            "issuer": base,
+            "authorization_endpoint": format!("{base}/authorize"),
+            "token_endpoint": format!("{base}/token"),
+            "response_types_supported": ["code"],
+            "grant_types_supported": ["authorization_code", "refresh_token"],
+            "code_challenge_methods_supported": ["S256"],
+            "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
+        }));
+    }
     Json(serde_json::json!({
         "issuer": base,
         "authorization_endpoint": format!("{base}/authorize"),
@@ -58,11 +72,74 @@ async fn register(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
     )
 }
 
+/// Standard base64, enough for an HTTP Basic header (no dependency for a test).
+fn base64_decode(s: &str) -> Vec<u8> {
+    let val = |c: u8| match c {
+        b'A'..=b'Z' => Some(c - b'A'),
+        b'a'..=b'z' => Some(c - b'a' + 26),
+        b'0'..=b'9' => Some(c - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    let mut acc = 0u32;
+    let mut bits = 0;
+    for c in s.bytes().filter_map(val) {
+        acc = (acc << 6) | u32::from(c);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push((acc >> bits) as u8);
+        }
+    }
+    out
+}
+
+/// The client id and secret a request carries: in the body, or as HTTP Basic.
+fn client_credentials(headers: &HeaderMap, form: &HashMap<String, String>) -> (String, String) {
+    if let Some(basic) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Basic "))
+    {
+        let pair = String::from_utf8_lossy(&base64_decode(basic)).to_string();
+        // The test's id and secret have no characters that HTTP Basic form-encodes.
+        let (id, secret) = pair.split_once(':').unwrap_or((pair.as_str(), ""));
+        return (id.to_owned(), secret.to_owned());
+    }
+    (
+        form.get("client_id").cloned().unwrap_or_default(),
+        form.get("client_secret").cloned().unwrap_or_default(),
+    )
+}
+
 async fn token(
     State(s): State<AuthState>,
+    headers: HeaderMap,
     Form(form): Form<HashMap<String, String>>,
 ) -> impl IntoResponse {
-    s.token_requests.lock().unwrap().push(form.clone());
+    let mut seen = form.clone();
+    let (client_id, client_secret) = client_credentials(&headers, &form);
+    seen.insert("seen_client_id".into(), client_id.clone());
+    seen.insert("seen_client_secret".into(), client_secret.clone());
+    s.token_requests.lock().unwrap().push(seen);
+    if s.own_client && (client_id != "own-client" || client_secret != "own-secret") {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(serde_json::json!({"error": "invalid_client"})),
+        );
+    }
+    if s.own_client && form.get("grant_type").map(String::as_str) == Some("refresh_token") {
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "access_token": ACCESS_TOKEN,
+                "token_type": "Bearer",
+                "expires_in": 3600,
+            })),
+        );
+    }
     let ok = form.get("grant_type").map(String::as_str) == Some("authorization_code")
         && form.get("code").map(String::as_str) == Some("the-code")
         && form.get("code_verifier").is_some_and(|v| v.len() >= 43);
@@ -77,14 +154,19 @@ async fn token(
         Json(serde_json::json!({
             "access_token": ACCESS_TOKEN,
             "token_type": "Bearer",
-            "expires_in": 3600,
+            // The own-client test makes the first token expire at once, to see the refresh
+            // carry the secret.
+            "expires_in": if s.own_client { 1 } else { 3600 },
             "refresh_token": "test-refresh-token",
         })),
     )
 }
 
 async fn spawn() -> (String, AuthState) {
-    let state = AuthState::default();
+    spawn_with(AuthState::default()).await
+}
+
+async fn spawn_with(state: AuthState) -> (String, AuthState) {
     let st = state.clone();
     let url = common::spawn_http_router(
         move |router| {
@@ -144,6 +226,7 @@ async fn pkce_flow_stores_tokens_and_connects() {
             credential_secret_id: "mcp.secured.oauth".into(),
             scopes: vec!["tools".into()],
             client_id: None,
+            client_secret_id: None,
         });
     }
 
@@ -205,4 +288,98 @@ async fn pkce_flow_stores_tokens_and_connects() {
 
     oauth.sign_out(&cfg).unwrap();
     assert!(!oauth.has_credentials(&cfg).unwrap());
+}
+
+/// The person's own app at an authorization server without dynamic registration (Google):
+/// the pasted client id and secret (from the secret store) sign in, and token refreshes carry
+/// the secret too.
+#[tokio::test]
+async fn an_own_client_with_a_secret_signs_in_and_refreshes() {
+    let (url, state) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets.set("mcp.own.oauth_client", "own-secret").unwrap();
+    let oauth = Arc::new(OAuthManager::new(secrets.clone()));
+    let mut cfg = McpServerConfig::http("own", url);
+    if let McpTransport::StreamableHttp { oauth, .. } = &mut cfg.transport {
+        *oauth = Some(OAuthSettings {
+            credential_secret_id: "mcp.own.oauth".into(),
+            scopes: vec!["tools".into()],
+            client_id: Some("own-client".into()),
+            client_secret_id: Some("mcp.own.oauth_client".into()),
+        });
+    }
+    cfg.validate().unwrap();
+
+    let redirect = "http://127.0.0.1:1/callback";
+    let pending = oauth.begin(&cfg, redirect).await.unwrap();
+    let auth_url = reqwest::Url::parse(pending.authorize_url()).unwrap();
+    let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+    assert_eq!(q.get("client_id").map(String::as_str), Some("own-client"));
+    assert!(
+        !auth_url.as_str().contains("own-secret"),
+        "the secret never goes to the browser"
+    );
+    let csrf = q.get("state").cloned().unwrap();
+    pending
+        .complete(&format!("{redirect}?code=the-code&state={csrf}"))
+        .await
+        .unwrap();
+    let first = state
+        .token_requests
+        .lock()
+        .unwrap()
+        .last()
+        .cloned()
+        .unwrap();
+    assert_eq!(first["seen_client_id"], "own-client");
+    assert_eq!(first["seen_client_secret"], "own-secret");
+
+    // The first token expires at once: connecting refreshes it, with the secret.
+    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+    let client = McpClient::new(cfg.clone(), secrets.clone())
+        .unwrap()
+        .with_auth(oauth.clone());
+    let tools = client.list_tools().await.unwrap();
+    assert!(tools.iter().any(|t| t.name == "echo"));
+    let reqs = state.token_requests.lock().unwrap().clone();
+    let refresh = reqs
+        .iter()
+        .find(|r| r.get("grant_type").map(String::as_str) == Some("refresh_token"))
+        .expect("the token was refreshed");
+    assert_eq!(refresh["seen_client_secret"], "own-secret");
+}
+
+#[tokio::test]
+async fn a_missing_client_secret_is_a_clear_error_before_the_browser_opens() {
+    let (url, _) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = Arc::new(OAuthManager::new(secrets.clone()));
+    let mut cfg = McpServerConfig::http("own", url);
+    if let McpTransport::StreamableHttp { oauth, .. } = &mut cfg.transport {
+        *oauth = Some(OAuthSettings {
+            credential_secret_id: "mcp.own.oauth".into(),
+            scopes: vec![],
+            client_id: Some("own-client".into()),
+            client_secret_id: Some("mcp.own.oauth_client".into()),
+        });
+    }
+    let e = oauth
+        .begin(&cfg, "http://127.0.0.1:1/callback")
+        .await
+        .unwrap_err();
+    assert!(e.developer_message.contains("client secret"), "{e:?}");
+
+    // A secret without its client id is refused as a setting.
+    if let McpTransport::StreamableHttp { oauth: Some(o), .. } = &mut cfg.transport {
+        o.client_id = None;
+    }
+    assert!(cfg.validate().is_err());
 }

@@ -16,6 +16,10 @@ pub struct ToolError {
     /// tool's own `isError` content (which MCP intends for the model). Never stderr, paths or
     /// transport errors — those stay in `developer_message`.
     pub model_message: Option<String>,
+    /// What went wrong and what to do, for the person, when this error knows more than its
+    /// kind does (a sign-in the service refused, with its reason). The app shows it instead
+    /// of a generic message.
+    pub person_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,7 +74,14 @@ impl ToolError {
             developer_message: developer_message.into(),
             maybe_executed: false,
             model_message: None,
+            person_message: None,
         }
+    }
+
+    /// Attach what to tell the person (see [`Self::person_message`]).
+    pub fn with_person_message(mut self, msg: impl Into<String>) -> Self {
+        self.person_message = Some(msg.into());
+        self
     }
 
     /// Attach text the model may see (see [`Self::model_message`]).
