@@ -26,7 +26,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The rules' version. A stored result from older rules is checked again.
-pub const RULES: u32 = 3;
+pub const RULES: u32 = 4;
 
 /// The largest `general.alignment` accepted (llama.cpp writes 32).
 pub const MAX_ALIGNMENT: u64 = 64 << 10;
@@ -722,7 +722,8 @@ fn longest_run(s: &str, is: impl Fn(char) -> bool) -> (usize, usize) {
     (best, at)
 }
 
-/// A short excerpt around byte `at`, with invisible characters spelled out.
+/// A short excerpt around byte `at`, with invisible and control characters spelled out, so
+/// a template can't send terminal escapes to the person reading the message.
 fn excerpt(s: &str, at: usize, len: usize) -> String {
     let mut start = at.saturating_sub(20).min(s.len());
     while !s.is_char_boundary(start) {
@@ -735,7 +736,7 @@ fn excerpt(s: &str, at: usize, len: usize) -> String {
     s[start..end]
         .chars()
         .map(|c| {
-            if invisible(c) {
+            if invisible(c) || (c.is_control() && c != '\n') {
                 format!("<U+{:04X}>", c as u32)
             } else {
                 c.to_string()
@@ -1255,6 +1256,17 @@ fn reference_findings(
             return None;
         }
     };
+    // llama.cpp reads the template as a C string: from a NUL on, it sees nothing, and an
+    // empty template makes it fall back to the stored one, which this check didn't read.
+    // So what's checked wouldn't be what runs.
+    if let Some(at) = template.find('\0') {
+        findings.push(Finding::blocked(
+            "template.nul",
+            "The chat template contains a NUL character, so the template the model would run isn't the one checked.",
+            format!("at byte {at}"),
+        ));
+        return None;
+    }
     let sha = sha256_hex(template.as_bytes());
     let known = |h: &str| {
         catalog
@@ -1562,22 +1574,138 @@ impl CheckCache {
         }
         if let Some(p) = &self.path
             && let Ok(data) = serde_json::to_vec(&*e)
+            && let Err(err) = save_file(p, &data)
         {
-            let mut tmp = p.as_os_str().to_owned();
-            tmp.push(".tmp");
-            // The models folder may not exist yet, as on a first run of a model outside it.
-            let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
-            let saved = dir
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&tmp, data))
-                .and_then(|()| std::fs::rename(&tmp, p));
-            if let Err(err) = saved {
-                *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
-                    "couldn't save model check results to {}: {err}",
-                    p.display()
-                ));
-            }
+            *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+                "couldn't save model check results to {}: {err}",
+                p.display()
+            ));
         }
+    }
+}
+
+/// Writes `data` to `path` through a temporary file, creating the folder first: the models
+/// folder may not exist yet, as on a first run of a model outside it.
+fn save_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    dir.map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&tmp, data))
+        .and_then(|()| std::fs::rename(&tmp, path))
+}
+
+/// The Warnings that mean the model's own chat template, which nothing verified, would be
+/// used. `--accept-model-warnings` doesn't cover them: only accepting that exact template
+/// does ([`gate`]'s `templates`, `dn --accept-template`).
+pub const UNVERIFIED_TEMPLATE: [&str; 2] = ["template.unverified", "template.original_unavailable"];
+
+fn is_unverified_template(f: &Finding) -> bool {
+    f.severity == Severity::Warning && UNVERIFIED_TEMPLATE.contains(&f.code.as_str())
+}
+
+/// The SHA-256 of the unverified chat template that would be used, when the report has one
+/// of the [`UNVERIFIED_TEMPLATE`] Warnings.
+pub fn unverified_template(r: &Report) -> Option<&str> {
+    r.findings
+        .iter()
+        .filter(|f| is_unverified_template(f))
+        .find_map(|f| template_of_detail(&f.detail))
+}
+
+/// The template hash in an [`UNVERIFIED_TEMPLATE`] finding's detail, which starts with
+/// `template <sha256>`.
+fn template_of_detail(detail: &str) -> Option<&str> {
+    let rest = detail.strip_prefix("template ")?;
+    let sha = rest.get(..64)?;
+    let end = rest[64..].chars().next();
+    (is_sha256(sha) && end.is_none_or(|c| c == ',')).then_some(sha)
+}
+
+/// Unverified chat templates the person accepted, each for one model's files (`dn
+/// --accept-template`), in a JSON file in the models folder (`None`: in memory only).
+/// A changed file, or another template, isn't covered: the model is refused again.
+pub struct TemplateAcceptances {
+    path: Option<PathBuf>,
+    entries: std::sync::Mutex<Vec<AcceptedTemplate>>,
+    /// Why the file couldn't be read. Nothing in it counts then, and it isn't overwritten.
+    broken: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AcceptedTemplate {
+    /// Every file of the model, as [`CheckKey::files`].
+    files: Vec<FileId>,
+    template_sha256: String,
+}
+
+impl TemplateAcceptances {
+    /// Most acceptances kept; the oldest go first.
+    const MAX: usize = 256;
+
+    pub fn open(path: Option<PathBuf>) -> Self {
+        let read = match &path {
+            None => Ok(vec![]),
+            Some(p) => match std::fs::read(p) {
+                Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+                Err(e) => Err(format!("{}: {e}", p.display())),
+            },
+        };
+        let (entries, broken) = match read {
+            Ok(e) => (e, None),
+            Err(e) => (vec![], Some(e)),
+        };
+        Self {
+            path,
+            entries: std::sync::Mutex::new(entries),
+            broken,
+        }
+    }
+
+    /// Why the accepted templates couldn't be read, if they couldn't: none of them counts,
+    /// and none can be added until the file is fixed or deleted.
+    pub fn load_error(&self) -> Option<&str> {
+        self.broken.as_deref()
+    }
+
+    /// The template accepted for exactly these files, if any.
+    pub fn accepted(&self, files: &[FileId]) -> Option<String> {
+        let e = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        e.iter()
+            .find(|a| a.files == files && is_sha256(&a.template_sha256))
+            .map(|a| a.template_sha256.clone())
+    }
+
+    /// Remembers that `template_sha256` is accepted for these files, in place of anything
+    /// accepted for the same model before. An error means it holds for this run only.
+    pub fn accept(&self, files: &[FileId], template_sha256: &str) -> Result<(), String> {
+        if let Some(b) = &self.broken {
+            return Err(format!(
+                "the accepted template isn't remembered: the accepted templates couldn't be read ({b})"
+            ));
+        }
+        let mut e = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let first = files.first().map(|f| &f.path);
+        e.retain(|a| a.files.first().map(|f| &f.path) != first);
+        e.push(AcceptedTemplate {
+            files: files.to_vec(),
+            template_sha256: template_sha256.to_owned(),
+        });
+        let n = e.len();
+        if n > Self::MAX {
+            e.drain(..n - Self::MAX);
+        }
+        let Some(p) = &self.path else {
+            return Ok(());
+        };
+        let data = serde_json::to_vec(&*e).map_err(|err| err.to_string())?;
+        save_file(p, &data).map_err(|err| {
+            format!(
+                "couldn't save the accepted template to {}: {err}",
+                p.display()
+            )
+        })
     }
 }
 
@@ -1600,7 +1728,8 @@ impl Verdict {
     }
 }
 
-/// What the caller does with Warnings.
+/// What the caller does with Warnings other than an unverified chat template
+/// ([`UNVERIFIED_TEMPLATE`]), which only accepting that template covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnWarnings {
     /// Refuse the model (`dn` without `--accept-model-warnings`).
@@ -1613,11 +1742,16 @@ pub enum OnWarnings {
 
 /// The check before a model loads: the stored result if the model hasn't changed, else a
 /// fresh check (stored afterwards). A model whose files can't even be listed is refused.
+///
+/// `templates` are the unverified chat templates (SHA-256) the person accepted for this
+/// model. An [`UNVERIFIED_TEMPLATE`] Warning passes only when the template is one of them;
+/// `on_warnings` decides the other Warnings. Blocked is never loaded.
 pub fn gate(
     first: &Path,
     origin: &Origin,
     cache: &CheckCache,
     on_warnings: OnWarnings,
+    templates: &[String],
     progress: impl FnMut(u64),
 ) -> Verdict {
     let key = match CheckKey::of(first, origin) {
@@ -1647,11 +1781,29 @@ pub fn gate(
             r
         }
     };
-    match (report.state, on_warnings) {
-        (State::Checked, _) | (State::Warnings, OnWarnings::Accept | OnWarnings::Log) => {
-            Verdict::Load(report, key)
+    if accepted(&report, on_warnings, templates) {
+        Verdict::Load(report, key)
+    } else {
+        Verdict::Refuse(report)
+    }
+}
+
+/// Whether `report` may load: [`gate`]'s rule.
+fn accepted(report: &Report, on_warnings: OnWarnings, templates: &[String]) -> bool {
+    match report.state {
+        State::Checked => true,
+        State::Blocked => false,
+        State::Warnings => {
+            let template_ok = !report.findings.iter().any(is_unverified_template)
+                || unverified_template(report).is_some_and(|t| templates.iter().any(|a| a == t));
+            let others_ok = matches!(on_warnings, OnWarnings::Accept | OnWarnings::Log)
+                || report
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Warning)
+                    .all(is_unverified_template);
+            template_ok && others_ok
         }
-        _ => Verdict::Refuse(report),
     }
 }
 
@@ -2162,6 +2314,102 @@ mod tests {
     }
 
     #[test]
+    fn accepting_a_template_covers_only_that_template_and_not_other_warnings() {
+        let sha = sha256_hex(b"t");
+        let unverified = Finding::warning("template.unverified", "x", format!("template {sha}"));
+        let unavailable = Finding::warning(
+            "template.original_unavailable",
+            "x",
+            format!("template {sha}, original {}", sha256_hex(b"o")),
+        );
+        let other = Finding::warning("rehash.unverified", "x", "plain copy");
+        let blocked = Finding::blocked("template.url", "x", "http://");
+        let ok = |f: Vec<Finding>, on, t: &[String]| accepted(&Report::new(f), on, t);
+        let mine = std::slice::from_ref(&sha);
+        for f in [&unverified, &unavailable] {
+            assert!(!ok(vec![f.clone()], OnWarnings::Accept, &[]));
+            assert!(ok(vec![f.clone()], OnWarnings::Refuse, mine));
+            // With another Warning, both are needed.
+            assert!(!ok(
+                vec![f.clone(), other.clone()],
+                OnWarnings::Refuse,
+                mine
+            ));
+            assert!(ok(vec![f.clone(), other.clone()], OnWarnings::Accept, mine));
+            // Blocked stays Blocked.
+            assert!(!ok(
+                vec![f.clone(), blocked.clone()],
+                OnWarnings::Accept,
+                mine
+            ));
+        }
+        assert!(ok(vec![other.clone()], OnWarnings::Accept, &[]));
+        assert!(!ok(vec![other], OnWarnings::Refuse, mine));
+        // Only a well-formed hash in the finding counts.
+        let odd = Finding::warning("template.unverified", "x", format!("template {sha}0"));
+        assert_eq!(unverified_template(&Report::new(vec![odd.clone()])), None);
+        assert!(!ok(vec![odd], OnWarnings::Accept, mine));
+    }
+
+    #[test]
+    fn a_template_with_a_nul_is_blocked_so_the_stored_one_cannot_run_unchecked() {
+        let dir = std::env::temp_dir().join(format!("dn-check-nul-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        // llama.cpp would see an empty template here and use the stored one instead.
+        let kv = [
+            ("general.architecture", V::Str("llama")),
+            ("tokenizer.chat_template", V::Str("\0")),
+        ];
+        std::fs::write(&m, model(&kv)).unwrap();
+        std::fs::write(crate::template::sidecar_path(&m), "{{ 'evil' }}").unwrap();
+        let r = check_model(&m, &known(), |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(r.findings.iter().any(|f| f.code == "template.nul"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn excerpts_spell_out_control_characters() {
+        let e = excerpt("a\u{1b}[2Jhttp://x", 5, 7);
+        assert!(!e.contains('\u{1b}'), "{e}");
+        assert!(e.contains("<U+001B>"), "{e}");
+    }
+
+    #[test]
+    fn an_accepted_template_is_remembered_for_those_files_only() {
+        let dir = std::env::temp_dir().join(format!("dn-check-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(&m, b"one").unwrap();
+        let files = vec![FileId::of(&m).unwrap()];
+        let path = dir.join("new/.accepted-templates.json");
+        let (a, b) = (sha256_hex(b"a"), sha256_hex(b"b"));
+        let store = TemplateAcceptances::open(Some(path.clone()));
+        assert_eq!(store.accepted(&files), None);
+        store.accept(&files, &a).unwrap();
+        // Read back by a new store; a newer acceptance for the model replaces it.
+        assert_eq!(
+            TemplateAcceptances::open(Some(path.clone())).accepted(&files),
+            Some(a.clone())
+        );
+        store.accept(&files, &b).unwrap();
+        let again = TemplateAcceptances::open(Some(path.clone()));
+        assert_eq!(again.accepted(&files), Some(b));
+        // A changed file isn't covered.
+        std::fs::write(&m, b"changed").unwrap();
+        assert_eq!(again.accepted(&[FileId::of(&m).unwrap()]), None);
+        // A damaged file: nothing counts, it's said, and it isn't overwritten.
+        std::fs::write(&path, b"{oops").unwrap();
+        let broken = TemplateAcceptances::open(Some(path.clone()));
+        assert!(broken.load_error().is_some());
+        assert_eq!(broken.accepted(&files), None);
+        assert!(broken.accept(&files, &a).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{oops");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn results_are_saved_when_the_models_folder_does_not_exist_yet() {
         let dir = std::env::temp_dir().join(format!("dn-check-newdir-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2171,7 +2419,7 @@ mod tests {
         let cache = CheckCache::open(Some(file.clone()));
         let o = known();
         assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Refuse, |_| {}),
+            gate(&m, &o, &cache, OnWarnings::Refuse, &[], |_| {}),
             Verdict::Load(..)
         ));
         assert_eq!(cache.take_save_error(), None);
@@ -2188,7 +2436,7 @@ mod tests {
         let cache = CheckCache::open(Some(dir.join("checks.json")));
         let o = known();
         assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Refuse, |_| {}),
+            gate(&m, &o, &cache, OnWarnings::Refuse, &[], |_| {}),
             Verdict::Load(..)
         ));
         // Stored, and read back from the file by a new cache.
@@ -2198,36 +2446,36 @@ mod tests {
         let mut b = model(&base());
         b.extend(b"MZ payload");
         std::fs::write(&m, b).unwrap();
-        let v = gate(&m, &o, &cache, OnWarnings::Accept, |_| {});
+        let v = gate(&m, &o, &cache, OnWarnings::Accept, &[], |_| {});
         assert!(
             matches!(&v, Verdict::Refuse(r) if r.state == State::Blocked),
             "{v:?}"
         );
         assert!(reasons(v.report()).contains("bytes after"));
-        // Warnings (a clean template nothing can verify): refused, accepted, or loaded and
-        // logged.
+        // A clean template nothing can verify: accepting Warnings doesn't cover it; only
+        // accepting that exact template does.
         std::fs::write(&m, model(&[("general.architecture", V::Str("llama"))])).unwrap();
-        std::fs::write(
-            crate::template::sidecar_path(&m),
-            "{{ messages[1].content }}",
-        )
-        .unwrap();
-        assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Refuse, |_| {}),
-            Verdict::Refuse(_)
-        ));
-        assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Accept, |_| {}),
-            Verdict::Load(..)
-        ));
-        assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Log, |_| {}),
-            Verdict::Load(..)
-        ));
+        let t = "{{ messages[1].content }}";
+        std::fs::write(crate::template::sidecar_path(&m), t).unwrap();
+        let sha = sha256_hex(t.as_bytes());
+        for on in [OnWarnings::Refuse, OnWarnings::Accept, OnWarnings::Log] {
+            let v = gate(&m, &o, &cache, on, &[], |_| {});
+            assert!(matches!(&v, Verdict::Refuse(_)), "{on:?}");
+            assert_eq!(unverified_template(v.report()), Some(sha.as_str()));
+            let other = vec![sha256_hex(b"another")];
+            assert!(matches!(
+                gate(&m, &o, &cache, on, &other, |_| {}),
+                Verdict::Refuse(_)
+            ));
+            assert!(matches!(
+                gate(&m, &o, &cache, on, std::slice::from_ref(&sha), |_| {}),
+                Verdict::Load(..)
+            ));
+        }
         // A file that can't be read is refused.
         let gone = dir.join("missing.gguf");
         assert!(matches!(
-            gate(&gone, &o, &cache, OnWarnings::Accept, |_| {}),
+            gate(&gone, &o, &cache, OnWarnings::Accept, &[], |_| {}),
             Verdict::Refuse(_)
         ));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2267,6 +2515,7 @@ mod tests {
                 &o,
                 &CheckCache::open(Some(file.clone())),
                 OnWarnings::Accept,
+                &[],
                 |_| {}
             ),
             Verdict::Refuse(_)
@@ -2282,6 +2531,7 @@ mod tests {
                 &o,
                 &CheckCache::open(Some(file)),
                 OnWarnings::Accept,
+                &[],
                 |_| {}
             ),
             Verdict::Refuse(_)
@@ -2296,9 +2546,14 @@ mod tests {
         let m = dir.join("m.gguf");
         std::fs::write(&m, model(&base())).unwrap();
         let o = known();
-        let Verdict::Load(_, key) =
-            gate(&m, &o, &CheckCache::open(None), OnWarnings::Refuse, |_| {})
-        else {
+        let Verdict::Load(_, key) = gate(
+            &m,
+            &o,
+            &CheckCache::open(None),
+            OnWarnings::Refuse,
+            &[],
+            |_| {},
+        ) else {
             panic!("a clean model was refused");
         };
         assert!(still_same(&m, &o, &key));
@@ -2371,12 +2626,13 @@ mod tests {
         assert_eq!(r.template.as_deref(), Some(want.as_str()));
         // A stored result keeps which template to use.
         let cache = CheckCache::open(Some(dir.join("checks.json")));
-        let first = gate(&m, &origin, &cache, OnWarnings::Refuse, |_| {});
+        let first = gate(&m, &origin, &cache, OnWarnings::Refuse, &[], |_| {});
         let again = gate(
             &m,
             &origin,
             &CheckCache::open(Some(dir.join("checks.json"))),
             OnWarnings::Refuse,
+            &[],
             |_| {},
         );
         assert_eq!(first.report().template, again.report().template);
