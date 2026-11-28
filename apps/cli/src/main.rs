@@ -435,12 +435,21 @@ pub fn check_model(path: &std::path::Path, accept_warnings: bool) -> Result<Chec
     let cache = dn_models::check::CheckCache::open(Some(
         dn_models::download::default_models_dir().join(".model-checks.json"),
     ));
-    check_model_with(
-        path,
-        accept_warnings,
-        &cache,
-        dn_models::cache::hf_cache_dir().as_deref(),
-    )
+    let mut origin = dn_models::check::origin_of(path, dn_models::cache::hf_cache_dir().as_deref());
+    // A file in the Hugging Face cache is compared with the hash the Hub lists for it: one
+    // listing request, only when there's no stored result.
+    if origin.hf_cache.is_some() && !cache.has(path, &origin) {
+        match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
+            Ok(hub) => {
+                origin.hub_sha256 = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current()
+                        .block_on(dn_models::check::hub_hashes(path, &hub))
+                });
+            }
+            Err(e) => eprintln!("[dn] model check: {e}"),
+        }
+    }
+    check_model_with(path, accept_warnings, &cache, origin)
 }
 
 /// Models that passed the check. [`Checked::confirm`] right before loading makes sure the
@@ -477,10 +486,9 @@ fn check_model_with(
     path: &std::path::Path,
     accept_warnings: bool,
     cache: &dn_models::check::CheckCache,
-    hf_cache: Option<&std::path::Path>,
+    origin: dn_models::check::Origin,
 ) -> Result<Checked, String> {
     use dn_models::check::{self, OnWarnings, State, Verdict};
-    let origin = check::origin_of(path, hf_cache);
     let on = if accept_warnings {
         OnWarnings::Accept
     } else {
@@ -1443,24 +1451,24 @@ mod tests {
         );
         let m = dir.join("m.gguf");
         std::fs::write(&m, &good).unwrap();
-        assert!(check_model_with(&m, false, &cache, None).is_ok());
+        assert!(check_model_with(&m, false, &cache, Default::default()).is_ok());
         // A Warning (a URL in the stored template): refused without the flag.
         std::fs::write(
             dn_models::template::sidecar_path(&m),
             "{{ 'see https://x' }}",
         )
         .unwrap();
-        let Err(e) = check_model_with(&m, false, &cache, None) else {
+        let Err(e) = check_model_with(&m, false, &cache, Default::default()) else {
             panic!()
         };
         assert!(e.contains("--accept-model-warnings"), "{e}");
-        assert!(check_model_with(&m, true, &cache, None).is_ok());
+        assert!(check_model_with(&m, true, &cache, Default::default()).is_ok());
         // Blocked: bytes after the data, refused even with the flag.
         let mut bad = good.clone();
         bad.extend(b"MZ payload");
         let b = dir.join("b.gguf");
         std::fs::write(&b, bad).unwrap();
-        let Err(e) = check_model_with(&b, true, &cache, None) else {
+        let Err(e) = check_model_with(&b, true, &cache, Default::default()) else {
             panic!()
         };
         assert!(e.contains("can't be overridden"), "{e}");

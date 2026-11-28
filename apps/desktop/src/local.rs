@@ -301,6 +301,9 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// Results of the model check (#421), kept in the models folder so a model is hashed
     /// once, and again only when it changes.
     checks: Arc<dn_models::check::CheckCache>,
+    /// Compare Hugging Face cache files with the Hub's listing (the app's instance; never in
+    /// tests).
+    check_online: bool,
     /// Models removed with Undo still possible (#176), each with the token of its removal so
     /// an old timer never finishes a later removal of the same model.
     removing: Mutex<HashMap<String, u64>>,
@@ -652,6 +655,7 @@ impl LocalModels {
             dn_models::detect_machine(),
         );
         lm.owns_dir = std::env::var_os("DN_MODELS_DIR").is_none();
+        lm.check_online = true;
         lm.probes = Mutex::new(crate::tool_probe::Store::open(
             crate::data_dir().map(|d| d.join("tool-probes.json")),
         ));
@@ -718,6 +722,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             traits: Mutex::new(HashMap::new()),
             probes: Mutex::new(crate::tool_probe::Store::default()),
             checks,
+            check_online: false,
             compute: Mutex::new(None),
             removing: Mutex::new(HashMap::new()),
             remove_errors: Mutex::new(HashMap::new()),
@@ -1619,15 +1624,19 @@ impl<B: InferenceBackend> LocalModels<B> {
     /// (#452), when the originals of chat templates are known.
     async fn check_before_load(&self, name: &str, path: &Path) -> Result<Checked, CoreError> {
         use dn_models::check::{self, OnWarnings, Verdict};
-        let (checks, hf, p) = (
-            Arc::clone(&self.checks),
-            self.hf_cache.clone(),
-            path.to_path_buf(),
-        );
+        let mut origin = check::origin_of(path, self.hf_cache.as_deref());
+        // A file in the Hugging Face cache is compared with the hash the Hub lists for it: one
+        // listing request, only when there's no stored result (the app's instance, never tests).
+        if self.check_online && origin.hf_cache.is_some() && !self.checks.has(path, &origin) {
+            match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
+                Ok(hub) => origin.hub_sha256 = check::hub_hashes(path, &hub).await,
+                Err(e) => tracing::warn!("model check: {e}"),
+            }
+        }
+        let (checks, p, o) = (Arc::clone(&self.checks), path.to_path_buf(), origin.clone());
         let (verdict, origin) = tauri::async_runtime::spawn_blocking(move || {
-            let origin = check::origin_of(&p, hf.as_deref());
-            let v = check::gate(&p, &origin, &checks, OnWarnings::Log, |_| {});
-            (v, origin)
+            let v = check::gate(&p, &o, &checks, OnWarnings::Log, |_| {});
+            (v, o)
         })
         .await
         .map_err(|e| CoreError::ModelUnavailable {
