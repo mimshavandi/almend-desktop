@@ -55,6 +55,7 @@ Before a local model is used for the first time, and again whenever its file cha
 - **The tokenizer:** a copy of a model in the catalogue whose tokenizer, which turns text into tokens, isn't the original's. The model is never loaded.
 - **The chat template:**
   - **Same as a known original:** the model loads.
+  - **An exact copy of a publisher's own template** (from Qwen, Mistral, Microsoft or NVIDIA, reviewed and listed in Almend): the model loads, and a note says it's the official template. What the scan finds in it is shown as a note too.
   - **A copy of a catalogue model with another template:** the original's template is used instead. It's read once from the model's pinned file on Hugging Face and kept in the models folder. The model loads, and a note says so.
   - **Nothing to compare it with:** the template is "not verified against an original", and the model loads only with `--accept-model-warnings`. If such a template also has web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters, it's never loaded.
 
