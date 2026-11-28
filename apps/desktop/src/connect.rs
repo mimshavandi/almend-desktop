@@ -523,10 +523,11 @@ impl Entry {
     }
 }
 
-/// Brings the saved tool rules of servers added through Connect up to date with `cat`:
-/// a server whose address matches an entry gets that entry's rules. Servers whose entry
-/// is gone keep the rules they have (never looser because a list changed). Returns
-/// whether anything changed.
+/// Brings the saved tool rules up to date with `cat`: every server whose address matches
+/// an entry gets that entry's rules, whether Connect added it or the person typed the same
+/// address (the rules only ever make tools stricter, so a path that loses them is mended
+/// here). Servers whose entry is gone keep the rules they have (never looser because a
+/// list changed). Returns whether anything changed.
 pub fn refresh_tool_rules(cat: &Catalogue, settings: &mut crate::settings::Settings) -> bool {
     let mut changed = false;
     for s in &settings.mcp_servers {
@@ -534,10 +535,6 @@ pub fn refresh_tool_rules(cat: &Catalogue, settings: &mut crate::settings::Setti
         let Some(entry) = cat.entries.iter().find(|e| e.server.url == url) else {
             continue;
         };
-        if !settings.connect_tools.contains_key(&s.id) {
-            // Added by hand: the person chose its tools themselves.
-            continue;
-        }
         let rules = entry.tool_rules();
         if settings.connect_tools.get(&s.id) != Some(&rules) {
             settings.connect_tools.insert(s.id.clone(), rules);
@@ -1009,6 +1006,30 @@ mod tests {
         settings.mcp_servers.clear();
         crate::tool_review::forget_removed(&mut settings);
         assert!(settings.connect_tools.is_empty());
+    }
+
+    /// Security review: Undo of a removal brings the entry's rules back with the server,
+    /// and a server whose rules were lost gets them again from the catalogue.
+    #[test]
+    fn undo_and_refresh_keep_a_servers_tool_rules() {
+        let cat = parse_json(&mail_sample()).unwrap();
+        let st = app();
+        st.connect_entry(&cat, "northwind").unwrap();
+        st.remove_mcp_server_for_undo("northwind").unwrap();
+        assert!(st.settings().unwrap().connect_tools.is_empty());
+        st.restore_mcp_server_config("northwind").unwrap();
+        assert_eq!(
+            st.settings().unwrap().connect_tools.get("northwind"),
+            Some(&cat.entries[0].tool_rules()),
+            "Undo restores the rules"
+        );
+
+        // Lost some other way (or added by hand at the entry's address): the catalogue
+        // puts them back.
+        let mut settings = st.settings().unwrap();
+        settings.connect_tools.clear();
+        assert!(refresh_tool_rules(&cat, &mut settings));
+        assert!(settings.connect_tools["northwind"].only_listed);
     }
 
     #[test]
