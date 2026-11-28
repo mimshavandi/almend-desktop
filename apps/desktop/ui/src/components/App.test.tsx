@@ -1800,7 +1800,7 @@ describe("No silent fallbacks (#141)", () => {
     const { api } = fakeApi();
     api.watchAddLinks = async () => fail();
     render(<App api={api} />);
-    expect(await screen.findByText(/demios:\/\/ links can't open in this window/)).toBeTruthy();
+    expect(await screen.findByText(/almend:\/\/ links can't open in this window/)).toBeTruthy();
   });
 
   it("shows an error with Retry when the models on this device can't be loaded", async () => {
