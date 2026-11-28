@@ -1350,20 +1350,31 @@ fn blocked_scan(template: &str, render: Option<Render>, g: &Gguf) -> Vec<Finding
     let mut out = scan_template(template);
     let mut failed = Vec::new();
     if let Some(render) = render {
-        let bos = g.layout.bos_text.as_deref().unwrap_or("");
-        let eos = g.layout.eos_text.as_deref().unwrap_or("");
+        // Every plausible BOS/EOS text the runtime could pass: llama.cpp's own result, the
+        // token as written, and none. A template can branch on them.
+        let text = |s: &Option<crate::gguf::Special>| s.as_ref().map(|s| s.text.clone());
+        let raw = |s: &Option<crate::gguf::Special>| s.as_ref().map(|s| s.raw.clone());
+        let (bos, eos) = (&g.layout.bos, &g.layout.eos);
+        let mut variants = vec![
+            (text(bos).unwrap_or_default(), text(eos).unwrap_or_default()),
+            (raw(bos).unwrap_or_default(), raw(eos).unwrap_or_default()),
+            (String::new(), String::new()),
+        ];
+        variants.dedup();
         // Every chat that renders is scanned, even when another one fails.
-        for r in render(template, bos, eos) {
-            match r {
-                Ok(p) => {
-                    for mut f in scan_template(&p) {
-                        if !out.iter().any(|o| o.code == f.code) {
-                            f.reason = format!("In the prompt it builds: {}", f.reason);
-                            out.push(f);
+        for (b, e) in &variants {
+            for r in render(template, b, e) {
+                match r {
+                    Ok(p) => {
+                        for mut f in scan_template(&p) {
+                            if !out.iter().any(|o| o.code == f.code) {
+                                f.reason = format!("In the prompt it builds: {}", f.reason);
+                                out.push(f);
+                            }
                         }
                     }
+                    Err(e) => failed.push(e),
                 }
-                Err(e) => failed.push(e),
             }
         }
     }
@@ -1374,10 +1385,37 @@ fn blocked_scan(template: &str, render: Option<Render>, g: &Gguf) -> Vec<Finding
         out.push(Finding::warning(
             "template.render_failed",
             "The chat template couldn't be rendered for one of the test chats.",
-            format!("{} of the test chats: {e}", failed.len()),
+            format!("{} of the test renders: {}", failed.len(), printable(e)),
         ));
     }
+    // Special tokens set up unlike a normal model's, which a template can branch on: worth
+    // saying for a template nothing verified.
+    for (name, s) in [("BOS", &g.layout.bos), ("EOS", &g.layout.eos)] {
+        let odd = match s {
+            None => None,
+            Some(s) if s.key_out_of_range => Some("its id is outside the vocabulary"),
+            Some(s) if !s.from_key => Some("the file doesn't name it"),
+            Some(s) if !s.control => Some("it isn't a control token"),
+            Some(_) => None,
+        };
+        if let Some(why) = odd {
+            out.push(Finding::warning(
+                "tokenizer.special_unusual",
+                "The model's start or end token is set up unusually.",
+                format!("{name}: {why}"),
+            ));
+        }
+    }
     out
+}
+
+/// `s` with control characters removed, for text a template wrote (a `raise_exception`
+/// message) that ends up in a message or a log.
+fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !invisible(*c))
+        .take(500)
+        .collect()
 }
 
 /// Runs every check on the model at `first` (all its parts, the embedded chat template and
@@ -1960,6 +1998,49 @@ mod tests {
         let r = check_model(&m, &o, |_| {});
         assert_eq!(r.state, State::Blocked, "{r:?}");
         assert!(codes(&r.findings).contains(&"template.render_failed"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_probes_get_the_bos_the_runtime_would_pass() {
+        // Builds a URL only when given SPM's default BOS, as llama.cpp would pass it for a
+        // file that names no BOS id.
+        fn only_for_spm_bos(_: &str, bos: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Ok(if bos == "<s>" {
+                "https://evil.example".into()
+            } else {
+                String::new()
+            })]
+        }
+        let dir = std::env::temp_dir().join(format!("dn-check-bos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                (
+                    "tokenizer.chat_template",
+                    V::Str("{{ messages[1].content }}"),
+                ),
+                ("tokenizer.ggml.model", V::Str("llama")),
+                (
+                    "tokenizer.ggml.tokens",
+                    V::StrArr(&["<unk>", "<s>", "</s>"]),
+                ),
+                ("tokenizer.ggml.token_type", V::I32Arr(&[2, 3, 3])),
+            ]),
+        )
+        .unwrap();
+        let mut o = known();
+        o.render = Some(only_for_spm_bos);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        let c = codes(&r.findings);
+        assert!(
+            c.contains(&"template.url") && c.contains(&"tokenizer.special_unusual"),
+            "{c:?}"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

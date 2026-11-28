@@ -106,14 +106,89 @@ pub struct Layout {
     pub value_bytes: BTreeMap<String, u64>,
     /// Keys written more than once (llama.cpp refuses such a file; the map keeps the last).
     pub duplicate_keys: Vec<String>,
-    /// The text of the BOS and EOS tokens (`tokenizer.ggml.tokens` at their ids), as the
-    /// chat template gets them at runtime.
-    pub bos_text: Option<String>,
-    pub eos_text: Option<String>,
+    /// The BOS and EOS tokens as llama.cpp works them out ([`Special`]), for rendering the
+    /// chat template as the runtime does.
+    pub bos: Option<Special>,
+    pub eos: Option<Special>,
     /// SHA-256 over the tokenizer as written ([`TOKENIZER_KEYS`], each key's name, type and
     /// raw value bytes, in key order). Two files with the same fingerprint split text into
     /// the same token ids. `None` for a file without a vocabulary.
     pub tokenizer_sha256: Option<String>,
+}
+
+/// A special token as llama.cpp resolves it: the id from the file's key when it's in the
+/// vocabulary, else the tokenizer type's default, and its text as the chat template gets it
+/// (`token_to_piece` with special tokens shown).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Special {
+    pub id: u64,
+    /// The text the chat template gets at runtime.
+    pub text: String,
+    /// The token's text as written in the vocabulary.
+    pub raw: String,
+    /// The id came from the file's key (`false`: the tokenizer type's default).
+    pub from_key: bool,
+    /// The key named an id outside the vocabulary, so the default was used.
+    pub key_out_of_range: bool,
+    /// The token's type is CONTROL (3); llama.cpp's BOS and EOS normally are.
+    pub control: bool,
+}
+
+/// llama.cpp's default BOS and EOS ids by tokenizer type (`llama-vocab.cpp`, `load`).
+fn default_special(model: &str) -> (Option<u64>, Option<u64>) {
+    match model {
+        "llama" | "plamo2" => (Some(1), Some(2)),
+        "bert" => (Some(101), None),
+        "gpt2" | "hybriddna" | "whitespace" => (Some(11), Some(11)),
+        "t5" => (None, Some(1)),
+        _ => (None, None),
+    }
+}
+
+/// The text `token_to_piece` gives for a token with special tokens shown: CONTROL,
+/// USER_DEFINED and UNKNOWN tokens as written; a NORMAL token decoded (SPM's `▁` is a space;
+/// GPT-2-style BPE maps its byte characters back to bytes); a BYTE token `<0xNN>` as that byte.
+fn piece_text(raw: &str, token_type: Option<i64>, model: &str) -> String {
+    match token_type {
+        Some(2..=4) => raw.to_string(),
+        Some(6) => raw
+            .strip_prefix("<0x")
+            .and_then(|h| h.strip_suffix('>'))
+            .and_then(|h| u8::from_str_radix(h, 16).ok())
+            .map(|b| String::from_utf8_lossy(&[b]).into_owned())
+            .unwrap_or_else(|| raw.to_string()),
+        _ => match model {
+            "llama" | "t5" | "plamo2" => raw.replace('\u{2581}', " "),
+            "gpt2" | "hybriddna" => {
+                let map = gpt2_unicode_to_byte();
+                let bytes: Option<Vec<u8>> = raw.chars().map(|c| map.get(&c).copied()).collect();
+                bytes
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .unwrap_or_else(|| raw.to_string())
+            }
+            _ => raw.to_string(),
+        },
+    }
+}
+
+/// GPT-2's byte-to-character table, reversed (the characters BPE vocabularies write bytes as).
+fn gpt2_unicode_to_byte() -> std::collections::HashMap<char, u8> {
+    let mut out = std::collections::HashMap::new();
+    let mut n = 0u32;
+    for b in 0u32..=255 {
+        let printable =
+            (33..=126).contains(&b) || (161..=172).contains(&b) || (174..=255).contains(&b);
+        let c = if printable {
+            b
+        } else {
+            n += 1;
+            255 + n
+        };
+        if let Some(c) = char::from_u32(c) {
+            out.insert(c, b as u8);
+        }
+    }
+    out
 }
 
 /// The keys that decide how text becomes token ids, for [`Layout::tokenizer_sha256`]:
@@ -361,15 +436,39 @@ impl Gguf {
             budget(r.pos)?;
         }
         layout.header_len = r.pos;
-        // BOS and EOS text: walk the vocabulary to their ids.
+        // BOS and EOS as llama.cpp resolves them: the default for the tokenizer type (off
+        // when outside the vocabulary), the key's id when it's inside, and the text the
+        // template gets.
         if let Some((_, _, from, _)) = spans.iter().find(|s| s.0 == "tokenizer.ggml.tokens") {
-            let id = |k: &str| metadata.get(k).and_then(MetaValue::as_u64);
-            let (bos, eos) = (
-                id("tokenizer.ggml.bos_token_id"),
-                id("tokenizer.ggml.eos_token_id"),
-            );
-            if let Some(last) = bos.into_iter().chain(eos).max() {
-                r.inner.seek(SeekFrom::Start(from + 12))?; // item type and count
+            let from = *from;
+            r.inner.seek(SeekFrom::Start(from + 4))?;
+            let mut n = [0u8; 8];
+            r.inner.read_exact(&mut n)?;
+            let n_vocab = u64::from_le_bytes(n);
+            let model = match metadata.get("tokenizer.ggml.model") {
+                Some(MetaValue::Str(s)) => s.clone(),
+                _ => String::new(),
+            };
+            let (dbos, deos) = default_special(&model);
+            let resolve = |key: &str, default: Option<u64>| {
+                let default = default.filter(|&d| d < n_vocab);
+                match metadata.get(key).and_then(MetaValue::as_u64) {
+                    Some(k) if k < n_vocab => Some((k, true, false)),
+                    Some(_) => default.map(|d| (d, false, true)),
+                    None => default.map(|d| (d, false, false)),
+                }
+            };
+            let wanted = [
+                resolve("tokenizer.ggml.bos_token_id", dbos),
+                resolve("tokenizer.ggml.eos_token_id", deos),
+            ];
+            let type_from = spans
+                .iter()
+                .find(|s| s.0 == "tokenizer.ggml.token_type")
+                .map(|s| s.2);
+            let mut found: [Option<Special>; 2] = [None, None];
+            if let Some(last) = wanted.iter().flatten().map(|w| w.0).max() {
+                r.inner.seek(SeekFrom::Start(from + 12))?;
                 for i in 0..=last {
                     let mut n = [0u8; 8];
                     r.inner.read_exact(&mut n)?;
@@ -377,21 +476,48 @@ impl Gguf {
                     if n > MAX_STR {
                         break;
                     }
-                    if Some(i) == bos || Some(i) == eos {
+                    if wanted.iter().flatten().any(|w| w.0 == i) {
                         let mut b = vec![0u8; n as usize];
                         r.inner.read_exact(&mut b)?;
-                        let s = String::from_utf8_lossy(&b).into_owned();
-                        if Some(i) == bos {
-                            layout.bos_text = Some(s.clone());
-                        }
-                        if Some(i) == eos {
-                            layout.eos_text = Some(s);
+                        let raw = String::from_utf8_lossy(&b).into_owned();
+                        for (slot, w) in found.iter_mut().zip(&wanted) {
+                            if let Some((id, from_key, out)) = *w
+                                && id == i
+                            {
+                                *slot = Some(Special {
+                                    id,
+                                    text: raw.clone(),
+                                    raw: raw.clone(),
+                                    from_key,
+                                    key_out_of_range: out,
+                                    control: false,
+                                });
+                            }
                         }
                     } else {
                         r.inner.seek(SeekFrom::Current(n as i64))?;
                     }
                 }
             }
+            for s in found.iter_mut().flatten() {
+                // token_type is an i32 array: its value at the id.
+                let ty = match type_from {
+                    Some(at) => {
+                        r.inner.seek(SeekFrom::Start(at + 12 + s.id * 4))?;
+                        let mut b = [0u8; 4];
+                        r.inner
+                            .read_exact(&mut b)
+                            .ok()
+                            .map(|()| i64::from(i32::from_le_bytes(b)))
+                    }
+                    None => None,
+                };
+                s.control = ty == Some(3);
+                s.text = piece_text(&s.raw, ty, &model);
+            }
+            let [bos, eos] = found;
+            layout.bos = bos;
+            layout.eos = eos;
         }
         if spans.iter().any(|s| s.0 == "tokenizer.ggml.tokens") {
             use sha2::{Digest, Sha256};
@@ -618,8 +744,48 @@ mod tests {
             &[],
         );
         let g = Gguf::read(Cursor::new(&bytes), bytes.len() as u64).unwrap();
-        assert_eq!(g.layout.bos_text.as_deref(), Some("<|begin|>"));
-        assert_eq!(g.layout.eos_text.as_deref(), Some("<|end|>"));
+        let (bos, eos) = (g.layout.bos.unwrap(), g.layout.eos.unwrap());
+        assert_eq!((bos.text.as_str(), bos.from_key), ("<|begin|>", true));
+        assert_eq!(eos.text, "<|end|>");
+
+        // No id keys: llama.cpp's defaults for the tokenizer type (SPM: 1 and 2), and a
+        // NORMAL token is decoded (`▁` is a space).
+        let bytes = gguf(
+            &[
+                ("tokenizer.ggml.model", V::Str("llama")),
+                (
+                    "tokenizer.ggml.tokens",
+                    V::StrArr(&["<unk>", "\u{2581}hi", "</s>"]),
+                ),
+                ("tokenizer.ggml.token_type", V::I32Arr(&[2, 1, 3])),
+            ],
+            &[],
+        );
+        let g = Gguf::read(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        let (bos, eos) = (g.layout.bos.unwrap(), g.layout.eos.unwrap());
+        assert_eq!((bos.id, bos.from_key, bos.control), (1, false, false));
+        assert_eq!((bos.text.as_str(), bos.raw.as_str()), (" hi", "\u{2581}hi"));
+        assert_eq!((eos.id, eos.text.as_str(), eos.control), (2, "</s>", true));
+
+        // A key outside the vocabulary keeps the default, and says so.
+        let bytes = gguf(
+            &[
+                ("tokenizer.ggml.model", V::Str("gpt2")),
+                ("tokenizer.ggml.tokens", V::StrArr(&["a"; 12])),
+                ("tokenizer.ggml.bos_token_id", V::U32(99)),
+            ],
+            &[],
+        );
+        let g = Gguf::read(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        let bos = g.layout.bos.unwrap();
+        assert_eq!((bos.id, bos.key_out_of_range), (11, true));
+    }
+
+    #[test]
+    fn gpt2_byte_characters_decode() {
+        // `Ġ` is GPT-2's character for a space byte.
+        assert_eq!(piece_text("\u{120}hi", Some(1), "gpt2"), " hi");
+        assert_eq!(piece_text("<0x41>", Some(6), "llama"), "A");
     }
 
     #[test]

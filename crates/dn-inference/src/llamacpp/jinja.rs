@@ -103,13 +103,21 @@ impl ChatTemplate {
 
     /// The prompt for `turns`, ending with the assistant's generation prompt.
     pub fn render(&self, turns: &[Turn]) -> Result<String, TemplateError> {
+        self.render_with(turns, true)
+    }
+
+    fn render_with(
+        &self,
+        turns: &[Turn],
+        add_generation_prompt: bool,
+    ) -> Result<String, TemplateError> {
         let messages: Vec<_> = turns
             .iter()
             .map(|t| context! { role => t.role, content => &t.content })
             .collect();
         let out = self.env.get_template(NAME)?.render(context! {
             messages,
-            add_generation_prompt => true,
+            add_generation_prompt,
             bos_token => &self.bos,
             eos_token => &self.eos,
         })?;
@@ -120,22 +128,24 @@ impl ChatTemplate {
     }
 }
 
-/// The prompts `source` builds for a few chats, rendered exactly as the runtime renders
-/// them, for the model check to scan (#421, #461): in this same sandbox, with the model's
-/// `bos` and `eos` text, and with the messages replaced by the placeholders the runtime
-/// passes ([`crate::prompt::masked`]). So whatever the scan finds came from the template:
-/// text it builds at render time (with `replace`, `join` and the like) that a reading of its
-/// source can't see. The chats use the roles the runtime does (tool results are user turns):
-/// a user message; a system and a user message; a two-turn chat; a longer one.
+/// The prompts `source` builds for a range of chats, for the model check to scan (#421,
+/// #461): rendered in this same sandbox, with the given `bos` and `eos` text and the
+/// runtime's message placeholders ([`crate::prompt::masked`]), so whatever the scan finds
+/// came from the template, such as text it builds with `replace` or `join` that a reading of
+/// its source can't see.
 ///
-/// Each chat is rendered on its own: a template that refuses one (Gemma's "System role not
-/// supported") still has the others scanned.
+/// This is best effort. A template can branch on things no fixed set of chats covers (a
+/// length, a date, a message's content), which is why a template nothing verified stays a
+/// Warning. The chats cover: every length from 1 to 10 messages in the roles the runtime
+/// uses (tool results are user turns), with and without a system message, with and without
+/// the generation prompt, and a few unusual role orders. Each is rendered on its own, so one
+/// that fails (a template refusing the system role) doesn't hide the others.
 pub fn render_probes(source: &str, bos: &str, eos: &str) -> Vec<Result<String, String>> {
     let t = match ChatTemplate::new(source, bos, eos) {
         Ok(t) => t,
         Err(e) => return vec![Err(e.to_string())],
     };
-    let chat = |roles: &[&'static str]| -> Vec<Turn> {
+    let masked = |roles: &[&'static str]| -> Vec<Turn> {
         crate::prompt::masked(
             &roles
                 .iter()
@@ -146,16 +156,29 @@ pub fn render_probes(source: &str, bos: &str, eos: &str) -> Vec<Result<String, S
                 .collect::<Vec<_>>(),
         )
     };
-    let (u, a, s) = ("user", "assistant", "system");
-    [
-        chat(&[u]),
-        chat(&[s, u]),
-        chat(&[u, a, u]),
-        chat(&[s, u, a, u, a, u, a, u]),
-    ]
-    .iter()
-    .map(|c| t.render(c).map_err(|e| e.to_string()))
-    .collect()
+    let mut chats: Vec<Vec<&'static str>> = Vec::new();
+    for len in 1..=10 {
+        let turns: Vec<&'static str> = (0..len)
+            .map(|i| if i % 2 == 0 { "user" } else { "assistant" })
+            .collect();
+        let mut with_system = vec!["system"];
+        with_system.extend(&turns);
+        chats.push(turns);
+        chats.push(with_system);
+    }
+    // Unusual orders a real chat can have: an assistant first, two user turns in a row
+    // (merged tool results), a system message alone.
+    chats.push(vec!["assistant", "user"]);
+    chats.push(vec!["user", "user", "assistant", "user"]);
+    chats.push(vec!["system"]);
+    let mut out = Vec::new();
+    for roles in &chats {
+        let turns = masked(roles);
+        for generation in [true, false] {
+            out.push(t.render_with(&turns, generation).map_err(|e| e.to_string()));
+        }
+    }
+    out
 }
 
 /// Python string, list and dict methods through minijinja-contrib's `pycompat`, except
@@ -368,7 +391,7 @@ mod tests {
             "<|begin|>",
             "<|end|>",
         );
-        assert_eq!(p.len(), 4);
+        assert_eq!(p.len(), 46);
         let p: Vec<String> = p.into_iter().map(Result::unwrap).collect();
         assert!(p.iter().all(|s| s.contains("https://x")), "{p:?}");
         // The model's BOS and the runtime's placeholders, as at chat time.
@@ -377,15 +400,25 @@ mod tests {
             "{:?}",
             p[0]
         );
-        assert!(p[1].contains("system: "));
+        assert!(p.iter().any(|s| s.contains("system: ")));
+        // A template that hides text from chats of a few lengths still shows it in others,
+        // and one that shows it only without the generation prompt is seen too.
+        for src in [
+            "{% if messages|length not in [1, 2, 3, 8] %}https://x{% endif %}",
+            "{% if not add_generation_prompt %}https://x{% endif %}",
+        ] {
+            let p = render_probes(src, "<s>", "</s>");
+            assert!(p.iter().flatten().any(|s| s.contains("https://x")), "{src}");
+        }
         // A template that refuses the system role still has its other chats rendered.
         let p = render_probes(
             "{% if messages[0].role == 'system' %}{{ raise_exception('no system') }}{% endif %}ok",
             "<s>",
             "</s>",
         );
-        assert_eq!(p.iter().filter(|r| r.is_ok()).count(), 2);
-        assert_eq!(p.iter().filter(|r| r.is_err()).count(), 2);
+        let ok = p.iter().filter(|r| r.is_ok()).count();
+        let err = p.iter().filter(|r| r.is_err()).count();
+        assert!(ok > 0 && err > 0, "{ok} rendered, {err} refused");
     }
 
     #[test]
