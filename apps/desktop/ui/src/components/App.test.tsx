@@ -748,7 +748,7 @@ describe("App", () => {
     await openSettings("General");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accessibility statement" }));
-    await waitFor(() => expect(links).toEqual(["https://demios.io/privacy", "https://demios.io/accessibility"]));
+    await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
     expect(screen.queryByText(/Couldn't open the page/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Impressum|Imprint|Legal notice/ })).toBeNull();
     fail = true;
