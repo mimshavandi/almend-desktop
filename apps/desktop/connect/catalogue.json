@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "serial": 1,
-  "published": "2026-11-26",
+  "serial": 2,
+  "published": "2026-11-29",
   "entries": [
     {
       "id": "linear",
@@ -110,6 +110,110 @@
       "review": {
         "date": "2026-11-26",
         "source": "https://github.com/huggingface/hf-mcp-server",
+        "status": "reviewed"
+      }
+    },
+    {
+      "id": "gmail",
+      "service": "Gmail",
+      "vendor": "Google",
+      "kind": "vendor_remote",
+      "summary": "Search and read your mail, threads, drafts and labels (read only)",
+      "server": {
+        "url": "https://gmailmcp.googleapis.com/mcp/v1"
+      },
+      "sign_in": {
+        "type": "own_client",
+        "provider": "google"
+      },
+      "scopes": [
+        "https://www.googleapis.com/auth/gmail.readonly"
+      ],
+      "tools": [
+        {
+          "name": "search_threads",
+          "risk": "low_write"
+        },
+        {
+          "name": "get_thread",
+          "risk": "low_write"
+        },
+        {
+          "name": "get_message",
+          "risk": "low_write"
+        },
+        {
+          "name": "list_drafts",
+          "risk": "low_write"
+        },
+        {
+          "name": "get_draft",
+          "risk": "low_write"
+        },
+        {
+          "name": "list_labels",
+          "risk": "low_write"
+        },
+        {
+          "name": "list_filters",
+          "risk": "low_write"
+        }
+      ],
+      "only_listed_tools": true,
+      "terms_url": "https://developers.google.com/terms",
+      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it.",
+      "review": {
+        "date": "2026-11-29",
+        "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
+        "status": "reviewed"
+      }
+    },
+    {
+      "id": "google-calendar",
+      "service": "Google Calendar",
+      "vendor": "Google",
+      "kind": "vendor_remote",
+      "summary": "Read your calendars and events, and find free times (read only)",
+      "server": {
+        "url": "https://calendarmcp.googleapis.com/mcp/v1"
+      },
+      "sign_in": {
+        "type": "own_client",
+        "provider": "google"
+      },
+      "scopes": [
+        "https://www.googleapis.com/auth/calendar.events.readonly",
+        "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+        "https://www.googleapis.com/auth/calendar.freebusy"
+      ],
+      "tools": [
+        {
+          "name": "list_events",
+          "risk": "low_write"
+        },
+        {
+          "name": "get_event",
+          "risk": "low_write"
+        },
+        {
+          "name": "search_events",
+          "risk": "low_write"
+        },
+        {
+          "name": "list_calendars",
+          "risk": "low_write"
+        },
+        {
+          "name": "suggest_time",
+          "risk": "low_write"
+        }
+      ],
+      "only_listed_tools": true,
+      "terms_url": "https://developers.google.com/terms",
+      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it.",
+      "review": {
+        "date": "2026-11-29",
+        "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
         "status": "reviewed"
       }
     }
