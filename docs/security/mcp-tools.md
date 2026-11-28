@@ -134,6 +134,11 @@ an error message echoes a header.*
   app reports the result of the token exchange.
 - Tokens are scoped per server (`OAuthSettings::credential_secret_id`) — no token reuse across
   servers. Never fall back silently to another connection (ADR-0006).
+- **A person's own app** (#476): a pre-registered client id, and its secret where the token
+  endpoint requires one (Google's, even for desktop clients).
+  - The secret lives only in the secret store (`OAuthSettings::client_secret_id`, keychain via `dn-secrets`). It's sent only to the token endpoint, never to the browser, and is set again when stored tokens are loaded, so refreshes carry it.
+  - A named secret that's missing stops sign-in before the browser opens.
+  - Desktop client secrets aren't confidential (Google says so); PKCE and the loopback redirect still protect the code.
 
 ### T5. Duplicate or lost side effects
 - Writes are recorded in the ledger before they run (`claim → running`, `BEGIN IMMEDIATE`). A

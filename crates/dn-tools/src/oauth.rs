@@ -16,7 +16,7 @@ use crate::error::{ToolError, ToolErrorKind};
 use crate::secrets::SecretStore;
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore,
-    StoredCredentials,
+    OAuthClientConfig, StoredCredentials,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -117,7 +117,56 @@ fn err(config: &McpServerConfig, kind: ToolErrorKind, msg: impl Into<String>) ->
     ToolError::new(format!("mcp.{}", config.id), kind, msg)
 }
 
+/// What an OAuth error code means for the person, and what to fix (RFC 6749 §4.1.2.1 and
+/// §5.2, and Google's own codes for a person's own app).
+pub fn explain_oauth_error(code: &str) -> Option<&'static str> {
+    Some(match code {
+        "access_denied" => "Sign-in was cancelled or not allowed. Try again and allow access.",
+        "invalid_client" | "unauthorized_client" => {
+            "The service didn't accept the app's client id or secret. Check both, and that the \
+             client is a Desktop app (for Google, marked for an AI-powered agent)."
+        }
+        "redirect_uri_mismatch" => {
+            "The app's redirect address isn't allowed for this client. For a Desktop client \
+             no redirect needs adding; for Microsoft, add http://localhost under \
+             \"Mobile and desktop applications\"."
+        }
+        "invalid_scope" => {
+            "The service didn't accept the permissions asked for. Check the scopes added to \
+             the app."
+        }
+        "client_user_mismatch" => {
+            "This client belongs to another Google account. A Personal-mode client only \
+             works for the account that made it."
+        }
+        "admin_policy_enforced" | "org_internal" => {
+            "Your organisation's admin doesn't allow this app. Ask them to allow it."
+        }
+        "invalid_grant" => "Sign-in expired or was revoked. Sign in again.",
+        _ => return None,
+    })
+}
+
+/// The first OAuth error code named in `text`, if any.
+fn oauth_code_in(text: &str) -> Option<&'static str> {
+    [
+        "access_denied",
+        "invalid_client",
+        "unauthorized_client",
+        "redirect_uri_mismatch",
+        "invalid_scope",
+        "client_user_mismatch",
+        "admin_policy_enforced",
+        "org_internal",
+        "invalid_grant",
+    ]
+    .into_iter()
+    .find(|c| text.contains(c))
+}
+
 fn auth_err(config: &McpServerConfig, e: AuthError) -> ToolError {
+    let text = e.to_string();
+    let explained = oauth_code_in(&text).and_then(explain_oauth_error);
     let kind = match e {
         AuthError::AuthorizationRequired
         | AuthError::TokenExpired
@@ -128,7 +177,38 @@ fn auth_err(config: &McpServerConfig, e: AuthError) -> ToolError {
         }
         _ => ToolErrorKind::Config,
     };
-    err(config, kind, format!("oauth: {e}"))
+    let e = err(config, kind, format!("oauth: {text}"));
+    match explained {
+        Some(m) => e.with_person_message(m),
+        None => e,
+    }
+}
+
+impl OAuthManager {
+    /// The pre-registered client's secret, if the server's settings name one. A named
+    /// secret that isn't in the store is an error, so sign-in never goes ahead without it.
+    fn client_secret(
+        &self,
+        config: &McpServerConfig,
+        settings: &OAuthSettings,
+    ) -> Result<Option<String>, ToolError> {
+        let Some(id) = &settings.client_secret_id else {
+            return Ok(None);
+        };
+        match self.secrets.get(id) {
+            Ok(Some(v)) if !v.trim().is_empty() => Ok(Some(v)),
+            Ok(_) => Err(err(
+                config,
+                ToolErrorKind::Config,
+                "the client secret for this server isn't stored any more; enter it again",
+            )
+            .with_person_message(
+                "The app's client secret isn't saved any more. Enter it again in the server's \
+                 settings.",
+            )),
+            Err(e) => Err(err(config, ToolErrorKind::Config, e.to_string())),
+        }
+    }
 }
 
 fn http_oauth(config: &McpServerConfig) -> Result<(&str, &OAuthSettings), ToolError> {
@@ -173,6 +253,23 @@ impl PendingAuthorization {
     /// Exchange the code from the redirect URL (validates `state`, sends the PKCE verifier)
     /// and store the tokens.
     pub async fn complete(self, callback_url: &str) -> Result<(), ToolError> {
+        // The service sent the browser back with an error (RFC 6749 §4.1.2.1): say what it
+        // means instead of a generic failure.
+        if let Some(code) = reqwest::Url::parse(callback_url).ok().and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "error")
+                .map(|(_, v)| v.into_owned())
+        }) {
+            let e = err(
+                &self.config,
+                ToolErrorKind::AuthRequired,
+                format!("oauth: the service refused sign-in: {code}"),
+            );
+            return Err(match explain_oauth_error(&code) {
+                Some(m) => e.with_person_message(m),
+                None => e,
+            });
+        }
         self.session
             .handle_callback_url(callback_url)
             .await
@@ -220,6 +317,9 @@ impl OAuthManager {
         }
         if let Some(client_id) = &settings.client_id {
             request = request.with_preregistered_client(client_id.clone());
+            if let Some(secret) = self.client_secret(config, settings)? {
+                request = request.with_client_secret(secret);
+            }
         }
         let session = AuthorizationSession::new(manager, request)
             .await
@@ -266,6 +366,20 @@ impl HttpAuthProvider for OAuthManager {
                     ToolErrorKind::AuthRequired,
                     "no stored OAuth credentials; sign in first",
                 ));
+            }
+            // Loading stored tokens configures the client from its id alone; a server whose
+            // token endpoint needs the secret would then refuse every refresh.
+            let (_, settings) = http_oauth(&config)?;
+            if let (Some(client_id), Some(secret)) =
+                (&settings.client_id, self.client_secret(&config, settings)?)
+            {
+                manager
+                    .configure_client(
+                        // The redirect isn't used to refresh; the client needs one anyway.
+                        OAuthClientConfig::new(client_id.clone(), "http://127.0.0.1/callback")
+                            .with_client_secret(secret),
+                    )
+                    .map_err(|e| auth_err(&config, e))?;
             }
             Ok(manager)
         })
@@ -360,6 +474,30 @@ impl LoopbackRedirect {
 mod tests {
     use super::*;
     use crate::secrets::MemorySecretStore;
+
+    #[test]
+    fn known_oauth_errors_say_what_to_fix() {
+        assert!(
+            explain_oauth_error("client_user_mismatch")
+                .unwrap()
+                .contains("another Google account")
+        );
+        assert!(
+            explain_oauth_error("redirect_uri_mismatch")
+                .unwrap()
+                .contains("redirect")
+        );
+        assert!(
+            explain_oauth_error("invalid_client")
+                .unwrap()
+                .contains("client id or secret")
+        );
+        assert_eq!(explain_oauth_error("something_else"), None);
+        assert_eq!(
+            oauth_code_in("Server returned error response: invalid_client: bad secret"),
+            Some("invalid_client")
+        );
+    }
 
     #[tokio::test]
     async fn credential_store_round_trip() {
