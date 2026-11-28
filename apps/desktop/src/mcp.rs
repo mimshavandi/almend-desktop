@@ -581,6 +581,7 @@ impl AppState {
             config,
             secrets,
             reviewed: settings.reviewed_tools.get(id).cloned(),
+            connect_tools: settings.connect_tools.get(id).cloned(),
             overrides: settings
                 .tool_overrides
                 .iter()
@@ -647,6 +648,9 @@ impl AppState {
         if let Some(r) = held.reviewed {
             settings.reviewed_tools.insert(id.to_owned(), r);
         }
+        if let Some(r) = held.connect_tools {
+            settings.connect_tools.insert(id.to_owned(), r);
+        }
         settings.tool_overrides.extend(held.overrides);
         self.save_settings(&settings)?;
         {
@@ -704,6 +708,9 @@ pub struct RemovedMcpServer {
     config: McpServerConfig,
     secrets: Vec<(String, dn_secrets::Secret)>,
     reviewed: Option<BTreeMap<String, String>>,
+    /// Its Connect entry's tool rules (#245, #332): Undo must bring the approval-required
+    /// marks and "only listed tools" back with it.
+    connect_tools: Option<crate::connect::ToolRules>,
     overrides: Vec<(String, dn_tools::CapabilityOverride)>,
     launches: Vec<String>,
     grants: Vec<(String, String)>,
