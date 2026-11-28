@@ -150,13 +150,14 @@ Mahdi Shavandi, at the address in [Who we are](#who-we-are). Email: hello@almend
 | Searching for and downloading models | Search text, requested files, your IP address | **No.** Your computer sends it straight to Hugging Face (or the mirror you set). | None needed: we don't process it. |
 | Using tool servers | Tool arguments, which can contain chat text | **No.** Your computer sends it straight to the server you added. | None needed: we don't process it. |
 | Reporting a problem on GitHub | What you write, the app version and your operating system | Only as a public GitHub issue, which we read as the project's maintainers. | Our legitimate interest in fixing problems in the app (Art. 6(1)(f) GDPR). |
+| Using the contact form | Your name, email address and message; a hash of your IP address for 24 hours, to limit spam | **Yes, by email.** Our web server at Hostinger sends it, through Hostinger's mail service, to our mailbox at Apple (iCloud Mail). See [Contact form](#contact-form). | Where your message relates to a contract or a request before one: Art. 6(1)(b). Otherwise our legitimate interest in answering your questions and keeping the form free of spam (Art. 6(1)(f)). |
 | Emailing us | Your email address, what you write | **Yes.** | Where your email relates to a contract or a request before one: Art. 6(1)(b). Otherwise our legitimate interest in answering your questions (Art. 6(1)(f)). |
 | Checking for and installing updates (only in builds with updates turned on, from the first signed release; preview builds don't check) | Your IP address and standard request headers | **No.** Your computer asks GitHub directly, only when you select **Check for updates** or **Install and restart**, or once at launch if you turned on **Check for updates when Demios starts**. | None needed: we don't process it. |
 | Visiting almend.ai | Your IP address and standard request headers; in the access logs: your full IP address, the page you asked for, your browser type, your country, and the response's status, size and time | **Yes, as access logs.** Hostinger hosts the site as our processor and keeps the logs; we can see the last 7 days in Hostinger's control panel. See [This website](#this-website). | Our legitimate interest in offering the website and keeping it secure (Art. 6(1)(f)). This includes our viewing the access logs, which we use only to run and secure the site. |
 
 #### This website
 
-almend.ai sets no cookies and has no analytics, trackers or embedded content. Every file it loads (pages, styles, icons, images and one script) comes from almend.ai itself; nothing is loaded from anyone else. Links to other sites, such as GitHub, only take you there when you select them.
+almend.ai sets no cookies and has no analytics, trackers or embedded content. Every file it loads (pages, styles, icons, images and two small scripts) comes from almend.ai itself; nothing is loaded from anyone else. Links to other sites, such as GitHub, only take you there when you select them.
 
 The download counts on the [Get it page](https://almend.ai/download/) come from GitHub's public release statistics. The web server reads them once an hour, not when you visit, and they contain no data about visitors.
 
@@ -164,9 +165,13 @@ The site is hosted by Hostinger International Ltd. (Cyprus), which acts as our p
 
 Like any web server, Hostinger receives your IP address and standard request headers when you visit. It keeps access logs with your full IP address, the page you asked for, your browser type, your country, and the response's status, size and time. We can see these logs in Hostinger's control panel for the last 7 days, and use them only to run and secure the site. Hostinger doesn't publish how long it keeps them. If data leaves the EU or EEA, the EU Standard Contractual Clauses in Hostinger's data processing agreement apply. See [Hostinger's privacy policy](https://www.hostinger.com/legal/privacy-policy).
 
+##### Contact form
+
+The [contact form](https://almend.ai/contact/) sends your name, your email address and your message to us by email. Your browser sends them to almend.ai, where a small program on our web server at Hostinger sends them, through Hostinger's mail service, to our mailbox at Apple (iCloud Mail, provided by Apple Distribution International Ltd., Ireland). It keeps nothing else and doesn't log what you write. We use your details only to answer you. The form uses no CAPTCHA and no third-party service. To limit spam, the server counts the messages sent from each connection per hour. For that it keeps only a hash of your IP address, never the address itself, and deletes it after 24 hours. Apple may process the message outside the EU or EEA, under its own safeguards, as described in [Apple's privacy policy](https://www.apple.com/legal/privacy/en-ww/).
+
 **Downloads:** the installers are served by GitHub, not by almend.ai. When you download one, your browser connects to `github.com`, which sends it on to `release-assets.githubusercontent.com`. GitHub sees your IP address, the file you ask for, and standard request headers, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). No GitHub account is needed.
 
-The only script is on the download page. It reads which system your browser reports, to suggest the right installer, and sends nothing anywhere. The page lists every installer without it.
+The only scripts are on two pages. The one on the [download page](https://almend.ai/download/) reads which system your browser reports, to suggest the right installer, and sends nothing anywhere. The page lists every installer without it. The one on the [contact page](https://almend.ai/contact/) records when the page was opened, so that forms sent within 3 seconds, which only bots do, can be ignored. It sends nothing and stores nothing, and the form works without it.
 
 We don't sell personal data, use it for advertising or make automated decisions about you, including profiling.
 
@@ -176,6 +181,7 @@ You don't have to give us any personal data. The app works without contacting us
 
 - **Emails:** deleted once the matter is closed. We may keep them for up to 3 years after that, in case of follow-up questions or claims (the standard limitation period, § 195 BGB). Emails that are business letters are kept longer only where commercial or tax law requires it: 6 or 10 years (§ 257 HGB, § 147 AO).
 - **GitHub issues:** they stay public in the repository until you or we delete them. You can edit or delete your own issues and comments on GitHub.
+- **Contact form:** your message arrives as an email, so the rule for emails applies. The hash of your IP address that limits spam is deleted after 24 hours.
 - **Website access logs:** kept by Hostinger, our processor. We can see the last 7 days. Hostinger doesn't publish how long it keeps them.
 - **Data on your computer:** until you delete it. See [Your choices and how to delete data](#your-choices-and-how-to-delete-data).
 
@@ -183,6 +189,7 @@ You don't have to give us any personal data. The app works without contacting us
 
 - **Services you choose in the app** (AI providers, Hugging Face, tool servers) receive data directly from your computer, only when you set them up or start an action. They are not our processors. They act on their own responsibility, under your agreement with them.
 - **Hostinger** (Hostinger International Ltd., Cyprus) hosts the website almend.ai as our processor (Art. 28 GDPR), under its [data processing agreement](https://www.hostinger.com/legal/dpa). See [This website](#this-website).
+- **Apple** (Apple Distribution International Ltd., Ireland) provides the mailbox (iCloud Mail) that receives messages sent with the contact form. See [Contact form](#contact-form) and [Apple's privacy policy](https://www.apple.com/legal/privacy/en-ww/).
 - **GitHub** (GitHub, Inc., USA) hosts the project's repository and issues, under the [GitHub General Privacy Statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement).
 - **GitHub (release downloads):** GitHub, Inc. serves the app's installers, and updates for builds that have them turned on, from `github.com` and `release-assets.githubusercontent.com`, and processes downloaders' IP addresses and request details, under the same privacy statement.
 - **Our email hosting provider** stores the emails you send us, acting as our processor (Art. 28 GDPR).
@@ -191,6 +198,7 @@ You don't have to give us any personal data. The app works without contacting us
 
 - **Services you choose:** Anthropic, OpenAI, Google and Hugging Face are based in or process data in the USA. Your computer sends data to them because you chose them; we don't transfer it.
 - **Hostinger:** the site's server is in Frankfurt, Germany, and its backups are in France. If data leaves the EU or EEA, the EU Standard Contractual Clauses in Hostinger's data processing agreement apply.
+- **Apple:** Apple may process messages sent with the contact form outside the EU or EEA, under its own safeguards, as described in [Apple's privacy policy](https://www.apple.com/legal/privacy/en-ww/).
 - **GitHub:** GitHub, Inc. is in the USA. Data GitHub processes for the repository and downloads is transferred under the European Commission's standard contractual clauses, as described in GitHub's privacy statement.
 
 ### Your rights
