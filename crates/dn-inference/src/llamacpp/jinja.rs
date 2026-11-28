@@ -120,30 +120,42 @@ impl ChatTemplate {
     }
 }
 
-/// The prompts `source` builds for a few plain chats (a user message; a system message and a
-/// user message; a two-turn chat), rendered in this same sandbox, for the model check to
-/// scan (#421, #461). The messages are bland, so whatever the scan finds in the output came
-/// from the template: text it builds at render time, such as with `replace` or `join`, that
-/// a reading of its source can't see.
-pub fn render_probes(source: &str) -> Result<Vec<String>, String> {
-    let t = ChatTemplate::new(source, "<s>", "</s>").map_err(|e| e.to_string())?;
-    let turn = |role, content: &str| Turn {
-        role,
-        content: content.to_string(),
+/// The prompts `source` builds for a few chats, rendered exactly as the runtime renders
+/// them, for the model check to scan (#421, #461): in this same sandbox, with the model's
+/// `bos` and `eos` text, and with the messages replaced by the placeholders the runtime
+/// passes ([`crate::prompt::masked`]). So whatever the scan finds came from the template:
+/// text it builds at render time (with `replace`, `join` and the like) that a reading of its
+/// source can't see. The chats use the roles the runtime does (tool results are user turns):
+/// a user message; a system and a user message; a two-turn chat; a longer one.
+///
+/// Each chat is rendered on its own: a template that refuses one (Gemma's "System role not
+/// supported") still has the others scanned.
+pub fn render_probes(source: &str, bos: &str, eos: &str) -> Vec<Result<String, String>> {
+    let t = match ChatTemplate::new(source, bos, eos) {
+        Ok(t) => t,
+        Err(e) => return vec![Err(e.to_string())],
     };
-    let chats = [
-        vec![turn("user", "Hello.")],
-        vec![turn("system", "Be brief."), turn("user", "Hello.")],
-        vec![
-            turn("user", "Hello."),
-            turn("assistant", "Hi."),
-            turn("user", "Thanks."),
-        ],
-    ];
-    chats
-        .iter()
-        .map(|c| t.render(c).map_err(|e| e.to_string()))
-        .collect()
+    let chat = |roles: &[&'static str]| -> Vec<Turn> {
+        crate::prompt::masked(
+            &roles
+                .iter()
+                .map(|&role| Turn {
+                    role,
+                    content: String::new(),
+                })
+                .collect::<Vec<_>>(),
+        )
+    };
+    let (u, a, s) = ("user", "assistant", "system");
+    [
+        chat(&[u]),
+        chat(&[s, u]),
+        chat(&[u, a, u]),
+        chat(&[s, u, a, u, a, u, a, u]),
+    ]
+    .iter()
+    .map(|c| t.render(c).map_err(|e| e.to_string()))
+    .collect()
 }
 
 /// Python string, list and dict methods through minijinja-contrib's `pycompat`, except
@@ -352,13 +364,28 @@ mod tests {
     fn render_probes_show_what_a_template_builds() {
         // A URL built with replace: invisible in the source, there in the prompt.
         let p = render_probes(
-            "{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}{{ 'xtps://x' | replace('x', 'ht', 1) }}",
-        )
-        .unwrap();
-        assert_eq!(p.len(), 3);
+            "{{ bos_token }}{% for m in messages %}{{ m.role }}: {{ m.content }}\n{% endfor %}{{ 'xtps://x' | replace('x', 'ht', 1) }}",
+            "<|begin|>",
+            "<|end|>",
+        );
+        assert_eq!(p.len(), 4);
+        let p: Vec<String> = p.into_iter().map(Result::unwrap).collect();
         assert!(p.iter().all(|s| s.contains("https://x")), "{p:?}");
-        assert!(p[1].contains("system: Be brief."));
-        assert!(render_probes("{{ raise_exception('no') }}").is_err());
+        // The model's BOS and the runtime's placeholders, as at chat time.
+        assert!(
+            p[0].starts_with("<|begin|>user: \u{E000}0\u{E001}"),
+            "{:?}",
+            p[0]
+        );
+        assert!(p[1].contains("system: "));
+        // A template that refuses the system role still has its other chats rendered.
+        let p = render_probes(
+            "{% if messages[0].role == 'system' %}{{ raise_exception('no system') }}{% endif %}ok",
+            "<s>",
+            "</s>",
+        );
+        assert_eq!(p.iter().filter(|r| r.is_ok()).count(), 2);
+        assert_eq!(p.iter().filter(|r| r.is_err()).count(), 2);
     }
 
     #[test]

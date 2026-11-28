@@ -106,6 +106,10 @@ pub struct Layout {
     pub value_bytes: BTreeMap<String, u64>,
     /// Keys written more than once (llama.cpp refuses such a file; the map keeps the last).
     pub duplicate_keys: Vec<String>,
+    /// The text of the BOS and EOS tokens (`tokenizer.ggml.tokens` at their ids), as the
+    /// chat template gets them at runtime.
+    pub bos_text: Option<String>,
+    pub eos_text: Option<String>,
     /// SHA-256 over the tokenizer as written ([`TOKENIZER_KEYS`], each key's name, type and
     /// raw value bytes, in key order). Two files with the same fingerprint split text into
     /// the same token ids. `None` for a file without a vocabulary.
@@ -357,6 +361,38 @@ impl Gguf {
             budget(r.pos)?;
         }
         layout.header_len = r.pos;
+        // BOS and EOS text: walk the vocabulary to their ids.
+        if let Some((_, _, from, _)) = spans.iter().find(|s| s.0 == "tokenizer.ggml.tokens") {
+            let id = |k: &str| metadata.get(k).and_then(MetaValue::as_u64);
+            let (bos, eos) = (
+                id("tokenizer.ggml.bos_token_id"),
+                id("tokenizer.ggml.eos_token_id"),
+            );
+            if let Some(last) = bos.into_iter().chain(eos).max() {
+                r.inner.seek(SeekFrom::Start(from + 12))?; // item type and count
+                for i in 0..=last {
+                    let mut n = [0u8; 8];
+                    r.inner.read_exact(&mut n)?;
+                    let n = u64::from_le_bytes(n);
+                    if n > MAX_STR {
+                        break;
+                    }
+                    if Some(i) == bos || Some(i) == eos {
+                        let mut b = vec![0u8; n as usize];
+                        r.inner.read_exact(&mut b)?;
+                        let s = String::from_utf8_lossy(&b).into_owned();
+                        if Some(i) == bos {
+                            layout.bos_text = Some(s.clone());
+                        }
+                        if Some(i) == eos {
+                            layout.eos_text = Some(s);
+                        }
+                    } else {
+                        r.inner.seek(SeekFrom::Current(n as i64))?;
+                    }
+                }
+            }
+        }
         if spans.iter().any(|s| s.0 == "tokenizer.ggml.tokens") {
             use sha2::{Digest, Sha256};
             spans.sort();
@@ -567,6 +603,24 @@ mod tests {
     use super::write::{V, gguf};
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn reads_the_text_of_the_bos_and_eos_tokens() {
+        let bytes = gguf(
+            &[
+                (
+                    "tokenizer.ggml.tokens",
+                    V::StrArr(&["<unk>", "<|begin|>", "a", "<|end|>"]),
+                ),
+                ("tokenizer.ggml.bos_token_id", V::U32(1)),
+                ("tokenizer.ggml.eos_token_id", V::U32(3)),
+            ],
+            &[],
+        );
+        let g = Gguf::read(Cursor::new(&bytes), bytes.len() as u64).unwrap();
+        assert_eq!(g.layout.bos_text.as_deref(), Some("<|begin|>"));
+        assert_eq!(g.layout.eos_text.as_deref(), Some("<|end|>"));
+    }
 
     #[test]
     fn reads_metadata_and_tensor_sizes() {

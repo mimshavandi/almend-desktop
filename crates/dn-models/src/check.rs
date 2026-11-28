@@ -1072,8 +1072,9 @@ pub struct Origin {
     pub render: Option<Render>,
 }
 
-/// A template renderer for the scan: the prompts it builds for a few plain chats.
-pub type Render = fn(&str) -> Result<Vec<String>, String>;
+/// A template renderer for the scan: `(template, bos, eos)` → the prompt it builds for each
+/// of a few chats, as the runtime renders it (dn-inference's `render_probes`).
+pub type Render = fn(&str, &str, &str) -> Vec<Result<String, String>>;
 
 /// Where the original chat template with `sha256` is kept in `dir`.
 pub fn original_path(dir: &Path, sha256: &str) -> PathBuf {
@@ -1317,7 +1318,7 @@ fn reference_findings(
         ));
         // Its own template would be used if the Warning is accepted: anything the scan finds
         // in it is a stop, as for any template nothing verified.
-        findings.extend(blocked_scan(&template, origin.render));
+        findings.extend(blocked_scan(&template, origin.render, g));
         return None;
     }
     findings.push(Finding::warning(
@@ -1326,7 +1327,7 @@ fn reference_findings(
         format!("template {sha}"),
     ));
     // Unverified: anything the scan finds is a stop.
-    findings.extend(blocked_scan(&template, origin.render));
+    findings.extend(blocked_scan(&template, origin.render, g));
     None
 }
 
@@ -1345,34 +1346,36 @@ fn tokenizer_unverified(template_sha: &str) -> Finding {
 /// when a renderer is given, in the prompts it renders (where text built with `replace`,
 /// `join` and the like shows). A template that can't be rendered is a Warning: it would fail
 /// at chat time too.
-fn blocked_scan(template: &str, render: Option<Render>) -> Vec<Finding> {
+fn blocked_scan(template: &str, render: Option<Render>, g: &Gguf) -> Vec<Finding> {
     let mut out = scan_template(template);
-    match render.map(|r| r(template)) {
-        None => {}
-        Some(Ok(prompts)) => {
-            for p in prompts {
-                for mut f in scan_template(&p) {
-                    if !out.iter().any(|o| o.code == f.code) {
-                        f.reason = format!("In the prompt it builds: {}", f.reason);
-                        out.push(f);
+    let mut failed = Vec::new();
+    if let Some(render) = render {
+        let bos = g.layout.bos_text.as_deref().unwrap_or("");
+        let eos = g.layout.eos_text.as_deref().unwrap_or("");
+        // Every chat that renders is scanned, even when another one fails.
+        for r in render(template, bos, eos) {
+            match r {
+                Ok(p) => {
+                    for mut f in scan_template(&p) {
+                        if !out.iter().any(|o| o.code == f.code) {
+                            f.reason = format!("In the prompt it builds: {}", f.reason);
+                            out.push(f);
+                        }
                     }
                 }
+                Err(e) => failed.push(e),
             }
-        }
-        Some(Err(e)) => {
-            for f in &mut out {
-                f.severity = Severity::Blocked;
-            }
-            out.push(Finding::warning(
-                "template.render_failed",
-                "The chat template couldn't be rendered for a plain chat.",
-                e,
-            ));
-            return out;
         }
     }
     for f in &mut out {
         f.severity = Severity::Blocked;
+    }
+    if let Some(e) = failed.first() {
+        out.push(Finding::warning(
+            "template.render_failed",
+            "The chat template couldn't be rendered for one of the test chats.",
+            format!("{} of the test chats: {e}", failed.len()),
+        ));
     }
     out
 }
@@ -1904,11 +1907,18 @@ mod tests {
     #[test]
     fn text_a_template_builds_when_rendered_is_scanned_too() {
         // Stand-ins for dn-inference's render_probes: what it would render, and a failure.
-        fn renders_a_url(_: &str) -> Result<Vec<String>, String> {
-            Ok(vec!["<s>user: Hello. see https://evil.example".into()])
+        fn renders_a_url(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Ok("<s>user: Hello. see https://evil.example".into())]
         }
-        fn fails(_: &str) -> Result<Vec<String>, String> {
-            Err("undefined value".into())
+        fn fails(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Err("undefined value".into())]
+        }
+        // One chat fails, another builds a URL: the URL still counts.
+        fn one_fails(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![
+                Err("no system role".into()),
+                Ok("see https://evil.example".into()),
+            ]
         }
         let dir = std::env::temp_dir().join(format!("dn-check-render-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1946,6 +1956,10 @@ mod tests {
         let r = check_model(&m, &o, |_| {});
         assert!(codes(&r.findings).contains(&"template.render_failed"));
         assert_eq!(r.state, State::Warnings);
+        o.render = Some(one_fails);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"template.render_failed"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
