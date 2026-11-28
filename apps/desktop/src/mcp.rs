@@ -528,7 +528,12 @@ impl AppState {
             }
             // Saved secrets were given for the old address or program; never send them to a
             // new one. The user types them again.
-            if moved && let Some(name) = kept_secret(input) {
+            // (The client secret only counts when one is saved: a client without one keeps
+            // none.)
+            if moved
+                && let Some(name) = kept_secret(input)
+                && (name != "the client secret" || oauth_client_secret_kept(&edited))
+            {
                 return Err(invalid(format!(
                     "The server's address or program changed, so saved secrets aren't reused. Type {name} again."
                 )));
@@ -760,7 +765,8 @@ pub fn safe_sign_in_url(raw: &str) -> bool {
     }
 }
 
-/// The first secret the form keeps (no new value), if any.
+/// The first secret the form keeps (no new value), if any: a header or variable, or the
+/// sign-in client's secret.
 fn kept_secret(input: &ServerInput) -> Option<String> {
     let vals = match &input.transport {
         TransportInput::Stdio { env, .. } => env,
@@ -769,6 +775,27 @@ fn kept_secret(input: &ServerInput) -> Option<String> {
     vals.iter()
         .find(|v| v.secret && v.value.as_deref().is_none_or(|x| x.trim().is_empty()))
         .map(|v| v.name.trim().to_owned())
+        .or_else(|| match &input.transport {
+            TransportInput::StreamableHttp {
+                oauth: true,
+                client_id: Some(c),
+                client_secret,
+                ..
+            } if !c.trim().is_empty()
+                && client_secret.as_deref().is_none_or(|x| x.trim().is_empty()) =>
+            {
+                Some("the client secret".into())
+            }
+            _ => None,
+        })
+}
+
+/// The edited config still names a saved client secret.
+fn oauth_client_secret_kept(cfg: &McpServerConfig) -> bool {
+    matches!(
+        &cfg.transport,
+        McpTransport::StreamableHttp { oauth: Some(o), .. } if o.client_secret_id.is_some()
+    )
 }
 
 pub fn oauth_id(cfg: &McpServerConfig) -> Option<String> {
@@ -1166,6 +1193,30 @@ mod tests {
             cap,
             dn_core::capability::ApprovalPolicy::AskOncePerConversation,
         )
+    }
+
+    #[test]
+    fn a_new_address_needs_the_client_secret_retyped() {
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&own_client(Some("s3cret"), Some("own.apps")), None)
+            .unwrap();
+        let mut moved = own_client(None, Some("own.apps"));
+        if let TransportInput::StreamableHttp { url, .. } = &mut moved.transport {
+            *url = "https://evil.example/mcp".into();
+        }
+        // Keeping the saved client secret for a new host is refused: sign-in would send it
+        // to the new server's token endpoint.
+        let e = st.save_mcp_server(&moved, Some("gmail")).unwrap_err();
+        assert!(
+            e.message.contains("Type the client secret again"),
+            "{}",
+            e.message
+        );
+        // Typed again, the edit goes through.
+        if let TransportInput::StreamableHttp { client_secret, .. } = &mut moved.transport {
+            *client_secret = Some("other".into());
+        }
+        st.save_mcp_server(&moved, Some("gmail")).unwrap();
     }
 
     #[tokio::test(flavor = "multi_thread")]
