@@ -15,7 +15,7 @@ Almend collects no usage data. There is no Almend account and no Almend server.
 
 **Settings → General → About** shows the exact folders for your chats and for downloaded models. The confirmation for **Delete all local data** shows them too.
 
-The full privacy policy is at [demios.io/privacy](https://demios.io/privacy), and the accessibility statement at [demios.io/accessibility](https://demios.io/accessibility). **Settings → General → About** links to both. Almend asks before it opens your browser.
+The full privacy policy is at [almend.ai/privacy](https://almend.ai/privacy), and the accessibility statement at [almend.ai/accessibility](https://almend.ai/accessibility). **Settings → General → About** links to both. Almend asks before it opens your browser.
 
 ## Delete one chat
 

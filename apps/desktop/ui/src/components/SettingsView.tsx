@@ -91,9 +91,9 @@ function rememberRoute(r: SettingsRoute) {
   }
 }
 
-/** The privacy policy and accessibility statement on demios.io (T-STORE-05, T-STORE-13). */
-export const PRIVACY_URL = "https://demios.io/privacy";
-export const ACCESSIBILITY_URL = "https://demios.io/accessibility";
+/** The privacy policy and accessibility statement on almend.ai (T-STORE-05, T-STORE-13). */
+export const PRIVACY_URL = "https://almend.ai/privacy";
+export const ACCESSIBILITY_URL = "https://almend.ai/accessibility";
 
 interface Props {
   api: Api;
@@ -913,13 +913,13 @@ function GeneralPage({
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(PRIVACY_URL)}>
               Privacy policy
             </Button>
-            <span className="dn-help">What Almend does with your data, on demios.io.</span>
+            <span className="dn-help">What Almend does with your data, on almend.ai.</span>
           </li>
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(ACCESSIBILITY_URL)}>
               Accessibility statement
             </Button>
-            <span className="dn-help">How accessible Almend is and how to report a barrier, on demios.io.</span>
+            <span className="dn-help">How accessible Almend is and how to report a barrier, on almend.ai.</span>
           </li>
         </ul>
         <p className="dn-help">Almend asks before it opens a page in your browser.</p>
