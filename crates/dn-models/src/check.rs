@@ -1565,7 +1565,13 @@ impl CheckCache {
         {
             let mut tmp = p.as_os_str().to_owned();
             tmp.push(".tmp");
-            if let Err(err) = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, p)) {
+            // The models folder may not exist yet, as on a first run of a model outside it.
+            let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
+            let saved = dir
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&tmp, data))
+                .and_then(|()| std::fs::rename(&tmp, p));
+            if let Err(err) = saved {
                 *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
                     "couldn't save model check results to {}: {err}",
                     p.display()
@@ -2152,6 +2158,24 @@ mod tests {
         let a = FileId::of(&one).unwrap();
         std::fs::write(&one, model(&kv)).unwrap();
         assert_ne!(a, FileId::of(&one).unwrap());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn results_are_saved_when_the_models_folder_does_not_exist_yet() {
+        let dir = std::env::temp_dir().join(format!("dn-check-newdir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(&m, model(&base())).unwrap();
+        let file = dir.join("not/yet/models/.model-checks.json");
+        let cache = CheckCache::open(Some(file.clone()));
+        let o = known();
+        assert!(matches!(
+            gate(&m, &o, &cache, OnWarnings::Refuse, |_| {}),
+            Verdict::Load(..)
+        ));
+        assert_eq!(cache.take_save_error(), None);
+        assert!(file.is_file());
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
