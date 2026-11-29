@@ -717,13 +717,36 @@ pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<Store
 }
 
 /// Adds `origins` to a message already stored (an answer that read a tagged tool result
-/// after it was created): the message keeps the union, oldest time per origin.
+/// after it was created): the message keeps the union, oldest time per origin. If one of
+/// them was revoked meanwhile, the message is redacted to the marker in the same
+/// transaction (its content may come from that origin) and `OriginRemoved` is returned.
 pub fn add_message_origins(conn: &Connection, message_id: Id, origins: &Origins) -> Result<()> {
     if origins.is_empty() {
         return Ok(());
     }
     let tx = conn.unchecked_transaction()?;
-    crate::retention::check_writable(&tx, origins)?;
+    let refused = match crate::retention::check_writable(&tx, origins) {
+        Ok(()) => None,
+        Err(e @ StoreError::OriginRemoved(_)) => Some(e),
+        Err(e) => return Err(e),
+    };
+    if refused.is_some() {
+        let marker = serde_json::to_string(&[ContentPart::Text {
+            text: dn_core::origin::MARKER_REVOKED.into(),
+        }])?;
+        let now = now_ms();
+        tx.execute(
+            "UPDATE store_messages SET
+                 content = ?2,
+                 tool_calls = (SELECT coalesce(json_group_array(json_set(value, '$.arguments', json('{}'))), '[]')
+                               FROM json_each(store_messages.tool_calls)),
+                 error = NULL,
+                 redacted_at = coalesce(redacted_at, ?3),
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![message_id.to_string(), marker, now],
+        )?;
+    }
     let stored: Option<Option<String>> = tx
         .query_row(
             "SELECT origins FROM store_messages WHERE id = ?1",
@@ -740,7 +763,10 @@ pub fn add_message_origins(conn: &Connection, message_id: Id, origins: &Origins)
         params![message_id.to_string(), merged.to_json()],
     )?;
     tx.commit()?;
-    Ok(())
+    match refused {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Deletes `from` and every later message in its conversation (used by regenerate and
