@@ -7,6 +7,9 @@
 //!   `updated_at` so they can sync later (ADR-0008).
 //! - [`project`]: projects (T-PRJ-01): chats, files and standing instructions grouped
 //!   together, with tombstones like chats.
+//! - [`retention`]: data origin and retention (ADR-0022): the generations of each origin,
+//!   the clock that never goes back, and the runner that removes an origin's content from
+//!   every storing crate.
 //!
 //! Other crates never open the database themselves: the app opens it with [`open`] and
 //! passes `&rusqlite::Connection` around.
@@ -15,6 +18,7 @@ pub mod chat;
 pub mod migrate;
 pub mod paths;
 pub mod project;
+pub mod retention;
 pub mod sync_rows;
 
 pub use migrate::{MigrationSet, run_migrations};
@@ -45,6 +49,10 @@ pub enum StoreError {
     Invalid(String),
     #[error("not found: {0}")]
     NotFound(String),
+    /// Content of a service that was disconnected (or is past its age) arrived after its
+    /// removal, from work that was still running: it isn't stored (ADR-0022).
+    #[error("content from a removed origin: {0}")]
+    OriginRemoved(String),
 }
 
 pub type Result<T> = std::result::Result<T, StoreError>;

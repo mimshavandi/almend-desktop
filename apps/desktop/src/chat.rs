@@ -808,6 +808,7 @@ fn add_run_message(
             role: m.role,
             content: m.content.clone(),
             tool_call_id: m.tool_call_id.clone(),
+            origins: dn_core::origin::Origins::new(),
             model: (m.role == Role::Assistant).then(|| model.to_string()),
             status: if failed_tool {
                 MessageStatus::Error
