@@ -27,4 +27,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0021](0021-skill-scripts.md) | Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback | Accepted (amended A, B) |
 | [0022](0022-data-origin-and-retention.md) | Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes | Accepted |
 | [0023](0023-skill-scanner.md) | A skill and tool-server scanner in Rust, ported from SkillSpector | Accepted |
-| [0024](0024-artifacts-target-architecture.md) | Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps | Proposed |
+| [0024](0024-artifacts-target-architecture.md) | Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps | Accepted |

@@ -1,8 +1,8 @@
 # ADR-0024: Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps
 
-**Status:** Proposed (for the owner's review) · **Date:** 2026-11-30 · **Deciders:** project owner, lead · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
+**Status:** Accepted (owner, 2026-11-30: "All as you recommended") · **Date:** 2026-11-30 · **Deciders:** project owner, lead · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
 
-The owner decided the five points below in chat ("All five artifacts as you recommended", 2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needs the owner's OK here. **No code is written until this ADR is accepted.**
+The owner decided the five points below in chat ("All five artifacts as you recommended", 2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed the owner's OK here; the answers are at the end.
 
 ## Context
 
@@ -35,14 +35,14 @@ People ask for what Claude-style artifacts do: interactive tools with charts and
   - So **the artifact origin serves no new path and no new document**. Today's frame CSP (C3) stays unchanged, there are no cross-version URLs, and one version can never ask for another's files. (A per-version route was considered and dropped: every frame requests with `Origin: null`, so the server couldn't tell which artifact asked, and an asset an artifact could navigate itself to would be a new document without the bridge's guards.)
 - **Imports between the artifact's own files** use relative paths (`./chart`, `../data/sales.csv?raw`), resolved in the frame against the file table.
 
-**Compiler (owner's choice):**
+**Compiler: A, sucrase in the frame** (owner, 2026-11-30). The options, as they were weighed:
 
 | Option | How | For | Against |
 |---|---|---|---|
 | **A (recommended). sucrase in the frame, for single and multi-file** | As today: each module is transpiled in the frame, wrapped as an inline script and linked by a small module table in the frame (the `imports` transform turns `import` into `require`). | One compiler; the host still never parses artifact content (threat model C7); no new dependency; no `eval` and no WebAssembly. | sucrase only strips types and JSX, and does no type checking (neither option does). The frame does the work on every load (fast: about 1 ms per 1,000 lines). |
 | B. oxc in Rust for multi-file, sucrase for single files | The host transpiles and links modules with oxc (`oxc_transformer`, `oxc_resolver`, MIT) and serves plain JS. | Faster for very large artifacts; one place to refuse imports. | **The host parses attacker-written code** in the app process (a parser bug becomes an app bug; C7 has to change); **two compilers** for one format; a new crate family to vet and update. |
 
-Option B needs the owner's OK for **oxc** as a new crate family (MIT; `oxc_parser`, `oxc_transformer`, `oxc_resolver`). Option A needs nothing new.
+Option B would have needed **oxc** as a new crate family (MIT; `oxc_parser`, `oxc_transformer`, `oxc_resolver`); with A, nothing new is added.
 
 ### 3. Libraries: a fixed set, pinned and bundled offline, resolved through an import map
 
@@ -83,7 +83,7 @@ Option B needs the owner's OK for **oxc** as a new crate family (MIT; `oxc_parse
 
 mermaid (≈ 5 MB) stays as it is, outside this budget.
 
-- **Each library needs the owner's OK** (one box per row in "Owner's answers" below). Every one is recorded in `docs/dependencies.md` with its licence, and `cargo deny`'s and the UI licence check's allow lists cover it.
+- **Each library has the owner's OK** (see "The owner's answers" below). Every one is recorded in `docs/dependencies.md` with its licence, and `cargo deny`'s and the UI licence check's allow lists cover it.
 - **Updates** are ordinary dependency updates: a pinned bump in a PR, with the escape suite run again.
 
 ### 4. The `window.almend` bridge: capabilities an artifact asks for and the person grants
@@ -233,7 +233,7 @@ The lead runs an independent review of the PR as well.
 
 Each step is its own PR (or a few), with its threat-model section, escape tests and a Design System proposal where it has UI:
 1. **Libraries and the import map** (§3), with the owner-approved list, after the CORS-on-custom-scheme spike on all three engines; TSX as the default in the tool description (§1).
-2. **Multi-file artifacts** (§2), with the compiler the owner picks.
+2. **Multi-file artifacts** (§2), with sucrase in the frame.
 3. **The bridge and `storage`** (§4.1), with the consent pane (Design System first).
 4. **`model`** (§4.2), with budgets.
 5. **`files`** (§4.3).
@@ -257,9 +257,15 @@ Each step is its own PR (or a few), with its threat-model section, escape tests 
 - **Harder:** the library set is ours to update and vet; every capability adds host code, UI and tests; the per-artifact grants need careful design so they stay readable.
 - **Revisit:** the compiler choice, if very large artifacts are slow; the library list each half year (a library nobody uses goes).
 
-## Owner's answers needed
+## The owner's answers (2026-11-30, "All as you recommended")
 
-1. **The library list:** an OK for each row of §3's table (react/react-dom, Tailwind, recharts, lucide-react, d3, three, papaparse, SheetJS Community Edition, mathjs, date-fns, `@almend/ui`), and the 5–10 MB budget.
-2. **The compiler:** A (sucrase in the frame, recommended) or B (oxc in Rust, a new crate family: `oxc_parser`, `oxc_transformer`, `oxc_resolver`, MIT).
-3. **Limits:** storage 5 MB per artifact; files 20 MB; a multi-file version 64 files and 5 MB; the model budget's default (proposed: 50 calls or 50,000 tokens a day per artifact, whichever comes first).
-4. **The R6 change:** removing the all-`https:` toggle when per-host network lands, with no transition period.
+1. **Libraries:** an OK to every row of §3's table (react and react-dom, Tailwind, recharts, lucide-react, d3, three, papaparse, SheetJS Community Edition, mathjs, date-fns, `@almend/ui`), and the 5–10 MB budget. They're listed in `docs/dependencies.md` as approved, and pinned when rollout step 1 adds them.
+2. **Compiler:** **A**, sucrase in the frame, for single and multi-file artifacts. oxc isn't added.
+3. **Limits as proposed:**
+   - storage: 5 MB per artifact;
+   - files: 20 MB;
+   - a multi-file version: 64 files and 5 MB;
+   - the model budget: 50 calls or 50,000 tokens a day per artifact, whichever comes first.
+4. **The all-`https:` toggle** is removed when per-host network lands, with no transition period.
+
+Also decided: the `.deb` depends on `pkexec` (ADR-0021 Amendment B's consent flow).
