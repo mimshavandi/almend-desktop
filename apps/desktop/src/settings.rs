@@ -171,6 +171,13 @@ pub struct Settings {
     /// (risk levels, approval-required marks, only listed tools). #245, #332.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub connect_tools: BTreeMap<String, crate::connect::ToolRules>,
+    /// Retention rule per origin (ADR-0022): `mcp:<server_id>` or `plugin:<id>` → a
+    /// `dn_core::origin::rule_named` name. Set by Connect from the entry's `data_rules`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data_rules: BTreeMap<String, String>,
+    /// Origins whose content the person allowed to go to a cloud chat model (ADR-0022 §4).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub cloud_consent: std::collections::BTreeSet<String>,
     /// OpenAI-compatible servers (T-PRV-05); their keys are in the keychain
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -270,6 +277,11 @@ impl Settings {
         self.reviewed_tools = stored.reviewed_tools;
         self.remote_servers = stored.remote_servers;
         self.context_sizes = stored.context_sizes;
+        // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
+        // own commands; a settings save from the screen never changes them.
+        self.connect_tools = stored.connect_tools;
+        self.data_rules = stored.data_rules;
+        self.cloud_consent = stored.cloud_consent;
     }
 
     pub fn slot(&self, slot_id: &str) -> Option<ModelRef> {

@@ -83,7 +83,25 @@ pub struct Addons {
     entries: Mutex<Vec<Entry>>,
     pub(crate) jobs: jobs::Jobs,
     state: Mutex<Weak<AppState>>,
+    /// One-time consents to let an add-on use a cloud model: (token, add-on, issued).
+    cloud_consents: Mutex<Vec<(String, PluginId, std::time::Instant)>>,
+    /// Add-ons whose last model run was refused by "Local models only": shown on their page
+    /// and row until a run gets a model or the switch goes off.
+    cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
 }
+
+/// What the add-on's page and row say after "Local models only" refused a run (Design
+/// System, AddonsSettings).
+pub fn cloud_refused_text(name: &str) -> String {
+    format!(
+        "{name} didn\u{2019}t run: your Chat model is in the cloud and \u{201c}Local models \
+         only\u{201d} is on. Choose a local Chat model, or turn off \u{201c}Local models \
+         only\u{201d} for {name}."
+    )
+}
+
+/// How long the "Let ‹add-on› use a cloud model?" dialog's consent stays valid.
+pub const CLOUD_CONSENT_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -346,6 +364,7 @@ impl Addons {
                 e,
                 &st,
                 waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
+                self.refused(&e.manifest.id),
             ));
         }
         v.sort_by_key(|a| a.name.to_lowercase());
@@ -353,23 +372,81 @@ impl Addons {
     }
 
     /// Settings › Add-ons: one add-on's page.
-    /// Sets "Local models only" for an installed add-on.
+    /// Starts the "Let ‹add-on› use a cloud model?" dialog: a one-time consent for `id`,
+    /// valid for [`CLOUD_CONSENT_TTL`], that [`Addons::set_models_local_only`] takes to turn
+    /// "Local models only" off. 16 random bytes, hex.
+    pub fn begin_cloud_consent(&self, id: &str) -> Result<String, String> {
+        let plugin = self.installed(id)?;
+        let bytes = dn_sync::change::GroupId::random()
+            .map_err(|e| format!("couldn't make the consent: {e}"))?
+            .0;
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let mut c = lock(&self.cloud_consents);
+        c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+        c.push((token.clone(), plugin, std::time::Instant::now()));
+        Ok(token)
+    }
+
+    /// Records whether `plugin`'s last model run was refused by "Local models only".
+    pub(crate) fn note_cloud_refused(&self, plugin: &PluginId, refused: bool) {
+        let mut s = lock(&self.cloud_refused);
+        let changed = if refused {
+            s.insert(plugin.clone())
+        } else {
+            s.remove(plugin)
+        };
+        drop(s);
+        if changed {
+            self.jobs.changed();
+        }
+    }
+
+    fn refused(&self, plugin: &PluginId) -> bool {
+        lock(&self.cloud_refused).contains(plugin)
+    }
+
+    fn installed(&self, id: &str) -> Result<PluginId, String> {
+        lock(&self.entries)
+            .iter()
+            .find(|e| e.manifest.id.as_str() == id)
+            .map(|e| e.manifest.id.clone())
+            .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))
+    }
+
+    /// Sets "Local models only" for an installed add-on. Turning it off needs `consent`, the
+    /// token of a dialog the person confirmed ([`Addons::begin_cloud_consent`]): for this
+    /// add-on, unexpired, and used once. A bare `false` is refused.
     pub fn set_models_local_only(
         &self,
         state: &AppState,
         id: &str,
         on: bool,
+        consent: Option<&str>,
     ) -> Result<(), String> {
-        let plugin = {
-            let entries = lock(&self.entries);
-            entries
-                .iter()
-                .find(|e| e.manifest.id.as_str() == id)
-                .map(|e| e.manifest.id.clone())
-                .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))?
-        };
+        let plugin = self.installed(id)?;
         let db = state.db().map_err(|e| e.message)?;
-        store::set_models_local_only(&db, &plugin, on).map_err(|e| e.to_string())
+        if on {
+            return store::keep_models_local(&db, &plugin).map_err(|e| e.to_string());
+        }
+        let confirmed = consent.is_some_and(|token| {
+            let mut c = lock(&self.cloud_consents);
+            c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+            match c.iter().position(|(t, p, _)| t == token && *p == plugin) {
+                Some(i) => {
+                    c.remove(i);
+                    true
+                }
+                None => false,
+            }
+        });
+        if !confirmed {
+            return Err(format!(
+                "Letting {id} use a cloud model needs your consent: confirm it in the dialog."
+            ));
+        }
+        store::allow_cloud_models(&db, &plugin).map_err(|e| e.to_string())?;
+        self.note_cloud_refused(&plugin, false);
+        Ok(())
     }
 
     pub fn detail(&self, state: &AppState, id: &str) -> Result<AddonDetail, String> {
@@ -414,6 +491,7 @@ impl Addons {
                 e,
                 &st,
                 waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
+                self.refused(&e.manifest.id),
             ),
             chats_all: matches!(st.chats, dn_plugin_api::ChatScope::All),
             chats_projects: match &st.chats {
@@ -676,9 +754,12 @@ pub struct AddonSummary {
     /// Held calls and "Run now?" questions.
     pub waiting: usize,
     pub has_jobs: bool,
+    /// Set when "Local models only" refused its last model run: the warning on its page
+    /// and row.
+    pub cloud_refused: Option<String>,
 }
 
-fn summary(e: &Entry, st: &store::AddonState, waiting: usize) -> AddonSummary {
+fn summary(e: &Entry, st: &store::AddonState, waiting: usize, refused: bool) -> AddonSummary {
     let state = if e.not_running.is_some() {
         "not_running"
     } else if !st.enabled {
@@ -696,6 +777,7 @@ fn summary(e: &Entry, st: &store::AddonState, waiting: usize) -> AddonSummary {
             && (st.asked_version.is_none() || !store::not_asked(st, &e.manifest).is_empty()),
         waiting,
         has_jobs: e.registrations.as_ref().is_some_and(|r| !r.jobs.is_empty()),
+        cloud_refused: refused.then(|| cloud_refused_text(&e.manifest.name)),
     }
 }
 

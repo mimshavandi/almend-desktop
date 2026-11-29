@@ -15,7 +15,10 @@
 //!
 //! There's no unsandboxed mode: where the sandbox can't be set up, [`Sandbox::new`] says why.
 
+mod service;
 pub mod spec;
+
+pub use service::ServiceSpec;
 
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
@@ -239,7 +242,8 @@ impl Sandbox {
         for e in std::fs::read_dir(&self.runs).map_err(io("runs folder"))? {
             let e = e.map_err(io("runs folder"))?;
             let name = e.file_name();
-            if name.to_string_lossy().starts_with("run-") {
+            let name = name.to_string_lossy();
+            if name.starts_with("run-") || name.starts_with("svc-") {
                 std::fs::remove_dir_all(e.path()).map_err(io("remove a run folder"))?;
                 n += 1;
             }
@@ -359,7 +363,7 @@ impl Sandbox {
         #[cfg(target_os = "macos")]
         {
             let profile = f.root.join("profile.sb");
-            std::fs::write(&profile, macos::profile(&exes, &reads, &writes))
+            std::fs::write(&profile, macos::profile(&exes, &reads, &writes, None))
                 .map_err(io("write the profile"))?;
             launch.profile = Some(profile);
         }

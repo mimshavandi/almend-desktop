@@ -175,6 +175,62 @@ async fn run_tool(st: &AppState, name: &str) -> Result<dn_tools::ToolOutcome, dn
     .await
 }
 
+/// "Local models only" goes off only with a one-time consent from the confirm dialog, for
+/// that add-on; a bare `false`, a reused or another add-on's consent is refused.
+#[test]
+fn local_models_only_goes_off_only_with_a_one_time_consent() {
+    with_state(async |st| {
+        let both: Vec<Arc<dyn dn_plugin_api::Plugin>> = ["notes", "other"]
+            .into_iter()
+            .map(|id| {
+                Arc::new(TestAddon::new(
+                    id,
+                    vec![PermissionRequest::ChatsRead],
+                    Does::ListChats,
+                )) as Arc<dyn dn_plugin_api::Plugin>
+            })
+            .collect();
+        Addons::install(&st, both);
+        let id = PluginId::new("notes").unwrap();
+        let local = |st: &AppState| store::models_local_only(&st.db().unwrap(), &id).unwrap();
+        let e = st
+            .addons
+            .set_models_local_only(&st, "notes", false, None)
+            .unwrap_err();
+        assert!(e.contains("needs your consent"), "{e}");
+        let e = st
+            .addons
+            .set_models_local_only(&st, "notes", false, Some("made-up"))
+            .unwrap_err();
+        assert!(e.contains("needs your consent"), "{e}");
+        assert!(local(&st));
+        // Another add-on's consent doesn't work for this one.
+        let theirs = st.addons.begin_cloud_consent("other").unwrap();
+        assert!(
+            st.addons
+                .set_models_local_only(&st, "notes", false, Some(&theirs))
+                .is_err()
+        );
+        let token = st.addons.begin_cloud_consent("notes").unwrap();
+        assert_eq!(token.len(), 32);
+        st.addons
+            .set_models_local_only(&st, "notes", false, Some(&token))
+            .unwrap();
+        assert!(!local(&st));
+        // Once only.
+        st.addons
+            .set_models_local_only(&st, "notes", true, None)
+            .unwrap();
+        assert!(
+            st.addons
+                .set_models_local_only(&st, "notes", false, Some(&token))
+                .is_err()
+        );
+        assert!(local(&st), "on again needs no consent");
+        assert!(st.addons.begin_cloud_consent("missing").is_err());
+    });
+}
+
 /// `Host::memory()` on desktop: each add-on its own items in the app's memory store, tagged
 /// with its origin, and another add-on's are out of reach.
 #[test]
