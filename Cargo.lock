@@ -1780,6 +1780,7 @@ dependencies = [
  "dn-jobs",
  "dn-plugin-api",
  "dn-secrets",
+ "dn-store",
  "dn-tools",
  "process-wrap",
  "reqwest",
