@@ -72,7 +72,7 @@ The updater secrets can also stay at repository level; the release jobs read the
 Local tool servers and skill scripts run through `dn-sandbox-launch` (ADR-0021, Amendment A). Every release build stages it first, with `node scripts/package/stage-sandbox-launcher.mjs`, and passes `--config tauri.sandbox.conf.json` to `tauri build`. Tauri then puts the launcher next to the app's own executable:
 
 - **macOS:** `Contents/MacOS/dn-sandbox-launch`, signed with the app's identity and hardened runtime and notarized with it. A launcher left unsigned would fail notarization, so check it with `codesign --verify --strict` after a build.
-- **Linux:** `/usr/bin/dn-sandbox-launch` in the `.deb` and `.rpm`, `usr/bin/` in the AppImage.
+- **Linux:** `/usr/bin/dn-sandbox-launch` in the `.deb` and `.rpm`, `usr/bin/` in the AppImage. The `.deb` also ships the launcher's AppArmor profile (`packaging/linux/`, from the same config overlay) under `/usr/share/almend/apparmor/`, and its `postinst` loads it only where AppArmor 4 exists (Ubuntu 24.04 and later), which is where user namespaces are restricted. The profile attaches by the path `/usr/bin/dn-sandbox-launch`, so the launcher must never be installed anywhere else. The AppImage and `.rpm` have no profile.
 - **Windows:** no launcher yet. A local tool server there says the sandbox isn't available; it never runs without one unless the person chose "Run without sandbox".
 
 Development builds don't list the launcher in `tauri.conf.json`, so they, `cargo test` and clippy never need the staged file. Run `cargo build -p dn-sandbox` to put a launcher next to a debug app. Every workflow that builds a release must run the same stage step before it builds.

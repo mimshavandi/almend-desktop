@@ -1,6 +1,15 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "bundle": {
-    "externalBin": ["binaries/dn-sandbox-launch"]
+    "externalBin": ["binaries/dn-sandbox-launch"],
+    "linux": {
+      "deb": {
+        "files": {
+          "/usr/share/almend/apparmor/usr.bin.dn-sandbox-launch": "../../packaging/linux/apparmor/usr.bin.dn-sandbox-launch"
+        },
+        "postInstallScript": "../../packaging/linux/deb/postinst",
+        "postRemoveScript": "../../packaging/linux/deb/postrm"
+      }
+    }
   }
 }
