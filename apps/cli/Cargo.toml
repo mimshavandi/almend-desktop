@@ -18,6 +18,7 @@ dn-data.workspace = true
 dn-tools = { path = "../../crates/dn-tools", version = "0.1.0" }
 tracing-subscriber.workspace = true
 dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
+dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-inference = { workspace = true, features = ["llamacpp"] }
 dn-models.workspace = true
 dn-secrets.workspace = true

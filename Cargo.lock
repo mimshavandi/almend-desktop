@@ -1496,6 +1496,7 @@ dependencies = [
  "dn-inference",
  "dn-jobs",
  "dn-knowledge",
+ "dn-memory",
  "dn-models",
  "dn-plugin-api",
  "dn-providers",
