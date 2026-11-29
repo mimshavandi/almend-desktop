@@ -254,6 +254,7 @@ impl HostBackend for FakeBackend {
     fn memory_add<'a>(
         &'a self,
         _: &'a Caller,
+        _chats: Option<&'a ChatScope>,
         item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>> {
         let now = self.now();
@@ -1114,6 +1115,26 @@ mod tests {
         ] {
             assert_eq!(e.kind, ErrorKind::TierLimit, "{e}");
         }
+    }
+
+    #[test]
+    fn memory_text_is_capped_and_naming_chats_needs_chats_read() {
+        let m = manifest(vec![PermissionRequest::Memory]);
+        let grants =
+            GrantsHandle::new(Grants::new(&m, Consent::new([Permission::Memory])).unwrap());
+        let host = Host::new(
+            Arc::new(FakeBackend::new()),
+            grants,
+            Caller::for_job(&m, "digest", Id::new()),
+        );
+        let long = "x".repeat(crate::host::MAX_MEMORY_TEXT + 1);
+        let e = block_on(host.memory().add(NewMemory::new(long.clone(), vec![]))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
+        let e = block_on(host.memory().add(NewMemory::new("x", vec![Id::new()]))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        let id = block_on(host.memory().add(NewMemory::new("x", vec![]))).unwrap();
+        let e = block_on(host.memory().update(id, long)).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
     }
 
     #[test]
