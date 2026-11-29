@@ -43,7 +43,7 @@ pub struct FetcherConfig {
 impl Default for FetcherConfig {
     fn default() -> Self {
         Self {
-            user_agent: format!("Demios/{} (+https://almend.ai/)", env!("CARGO_PKG_VERSION")),
+            user_agent: format!("Almend/{} (+https://almend.ai/)", env!("CARGO_PKG_VERSION")),
             timeout: Duration::from_secs(15),
             connect_timeout: Duration::from_secs(5),
             max_bytes: 5 * 1024 * 1024,
@@ -437,7 +437,7 @@ mod tests {
         let page = f.fetch(&format!("http://127.0.0.1:{port}/")).await.unwrap();
         assert_eq!(page.text, "<p>héllo</p>");
         assert_eq!(page.content_type, "text/html");
-        assert!(FetcherConfig::default().user_agent.starts_with("Demios/"));
+        assert!(FetcherConfig::default().user_agent.starts_with("Almend/"));
     }
 
     #[tokio::test]

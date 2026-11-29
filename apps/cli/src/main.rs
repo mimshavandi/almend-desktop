@@ -54,7 +54,7 @@ enum Cmd {
     /// Keyword (BM25) against hybrid search for past chats and memory with an embedding
     /// model (#517).
     BenchSearch(search_eval::SearchArgs),
-    /// Measure what Demios does with a model through its own pipeline: golden prompts,
+    /// Measure what Almend does with a model through its own pipeline: golden prompts,
     /// LongMemEval, speed. Writes one JSON report per run; sends nothing anywhere.
     Eval(eval::EvalArgs),
     /// The curated model catalogue.
@@ -62,7 +62,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModelsCmd,
     },
-    /// The Demios Node: the engine run as a service on your own machine.
+    /// The Almend Node: the engine run as a service on your own machine.
     Node {
         #[command(subcommand)]
         cmd: node::NodeCmd,
