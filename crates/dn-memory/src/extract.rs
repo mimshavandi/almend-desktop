@@ -598,7 +598,7 @@ mod tests {
     }
 
     fn db() -> Connection {
-        let c = Connection::open_in_memory().unwrap();
+        let c = dn_store::open_in_memory(&[]).unwrap();
         for m in migrations() {
             c.execute_batch(m).unwrap();
         }
@@ -726,7 +726,7 @@ mod tests {
         let o = Origins::one(
             gmail.clone(),
             Stamp {
-                generation: 0,
+                generation: 1,
                 first_at_ms: 1,
             },
         );
@@ -1025,7 +1025,7 @@ mod tests {
         let tag = Origins::one(
             OriginId::mcp("gmail").unwrap(),
             Stamp {
-                generation: 0,
+                generation: 1,
                 first_at_ms: 1,
             },
         );

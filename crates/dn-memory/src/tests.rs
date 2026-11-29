@@ -2,7 +2,8 @@ use super::*;
 use rusqlite::Connection;
 
 fn db() -> Connection {
-    let c = Connection::open_in_memory().unwrap();
+    // With dn-store's tables: a tagged suggestion is checked against its revocations.
+    let c = dn_store::open_in_memory(&[]).unwrap();
     for m in migrations() {
         c.execute_batch(m).unwrap();
     }
@@ -681,12 +682,12 @@ mod origin {
     #[test]
     fn expiry_includes_the_exact_age_and_mixed_rows_go_with_either_origin() {
         let c = db();
-        let a = tagged(&c, "Alice: invoice due", stamped(0, 1_000), "m1");
+        let a = tagged(&c, "Alice: invoice due", stamped(1, 1_000), "m1");
         let other = OriginId::plugin("notes").unwrap();
-        let both = stamped(0, 5_000).union(&Origins::one(
+        let both = stamped(1, 5_000).union(&Origins::one(
             other.clone(),
             Stamp {
-                generation: 0,
+                generation: 1,
                 first_at_ms: 9_000,
             },
         ));
@@ -709,7 +710,7 @@ mod origin {
     #[test]
     fn an_edit_keeps_the_origins_and_undo_cant_bring_a_removed_item_back() {
         let c = db();
-        let it = tagged(&c, "Alice: the lease ends in May", stamped(0, 1), "m1");
+        let it = tagged(&c, "Alice: the lease ends in May", stamped(1, 1), "m1");
         let edited = edit(
             &c,
             &it.id,
@@ -724,24 +725,24 @@ mod origin {
         assert!(!edited.third_party && edited.trust == Trust::UserStated);
         assert_eq!(
             edited.origins,
-            stamped(0, 1),
+            stamped(1, 1),
             "the person's edit keeps the origin"
         );
         // In the profile now (the person's words), and the profile says where it came from.
         let p = crate::read::profile(&c, &[Scope::Account], 10_000.0, |t| t.len() as f64)
             .unwrap()
             .unwrap();
-        assert_eq!(p.origins, stamped(0, 1));
+        assert_eq!(p.origins, stamped(1, 1));
         // Deleted for Undo, then the origin is revoked meanwhile.
         let held = delete(&c, &it.id).unwrap();
         assert_eq!(
             held.detail.item.origins,
-            stamped(0, 1),
+            stamped(1, 1),
             "the app sees it on the copy"
         );
         let removal = Removal::Revoke {
             origin: mail(),
-            up_to_generation: 0,
+            up_to_generation: 1,
         };
         remove_by_origin(&c, &removal).unwrap();
         // Undo: the app answers from what was removed meanwhile (design §2.4). The edit's
@@ -766,13 +767,13 @@ mod origin {
             None,
         )
         .unwrap();
-        let newer = tagged(&c, "Alice: the lease ends in May", stamped(0, 1), "m1");
+        let newer = tagged(&c, "Alice: the lease ends in May", stamped(1, 1), "m1");
         supersede(&c, &older.id, &newer.id).unwrap();
         remove_by_origin(
             &c,
             &Removal::Revoke {
                 origin: mail(),
-                up_to_generation: 0,
+                up_to_generation: 1,
             },
         )
         .unwrap();
@@ -789,7 +790,7 @@ mod origin {
     fn a_tagged_suggestion_must_be_a_claim_and_origins_present_reports_the_oldest() {
         let c = db();
         let mut s = suggestion(Scope::Account, "the lease ends in May", false, Kind::Fact);
-        s.origins = stamped(0, 1);
+        s.origins = stamped(1, 1);
         assert!(matches!(suggest(&c, s), Err(MemoryError::Invalid(_))));
         tagged(&c, "Alice: a", stamped(3, 50), "m1");
         tagged(&c, "Alice: b", stamped(2, 70), "m2");
@@ -804,6 +805,39 @@ mod origin {
                 }
             )]
         );
+    }
+
+    /// Extraction that read mail before a revocation and stores after it: refused, so the
+    /// claim never comes back; the next generation (after a reconnect) is kept.
+    #[test]
+    fn a_suggestion_from_a_revoked_generation_is_refused() {
+        let c = db();
+        let before = dn_store::retention::stamp(&c, &mail()).unwrap();
+        dn_store::retention::revoke(&c, &mail()).unwrap();
+        let mut s = suggestion(
+            Scope::Account,
+            "Alice: the lease ends in May",
+            true,
+            Kind::Fact,
+        );
+        s.origins = Origins::one(mail(), before);
+        assert!(matches!(suggest(&c, s), Err(MemoryError::OriginRemoved)));
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_items WHERE text LIKE ?1",
+                "%lease%"
+            ),
+            0
+        );
+        let mut s = suggestion(
+            Scope::Account,
+            "Alice: the lease ends in May",
+            true,
+            Kind::Fact,
+        );
+        s.origins = Origins::one(mail(), dn_store::retention::stamp(&c, &mail()).unwrap());
+        assert!(suggest(&c, s).is_ok());
     }
 
     #[test]
