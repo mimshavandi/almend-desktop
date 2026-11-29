@@ -106,6 +106,18 @@ fn normal(raw: &str) -> Result<PathBuf, String> {
     Ok(path.canonicalize().unwrap_or_else(|_| path.to_path_buf()))
 }
 
+/// The program's folder as the sandbox will grant it, without the limits (the prompt shows it).
+pub fn program_folder(command: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
+    let raw = match cwd {
+        Some(c) => c.to_path_buf(),
+        None => Path::new(command.trim())
+            .parent()
+            .map(Path::to_path_buf)
+            .ok_or_else(|| "The command must be a full path.".to_owned())?,
+    };
+    normal(&raw.to_string_lossy())
+}
+
 impl Limits {
     pub fn new(data_dir: Option<&Path>) -> Self {
         let resolve = |p: PathBuf| p.canonicalize().unwrap_or(p);
@@ -129,9 +141,16 @@ impl Limits {
         if p.parent().is_none() {
             return Err(format!("{what} can't be the whole disk ({}).", p.display()));
         }
-        if self.home.as_deref() == Some(p) {
+        // Home itself and anything above it (`/home`, `/Users`) would expose the whole home.
+        // With no home folder known there is nothing to check against, so nothing starts.
+        let Some(home) = &self.home else {
             return Err(format!(
-                "{what} can't be your whole home folder ({}). Choose a folder inside it.",
+                "{what} can't be checked: your home folder isn't known on this computer."
+            ));
+        };
+        if home.starts_with(p) {
+            return Err(format!(
+                "{what} can't be your home folder or a folder holding it ({}). Choose a folder inside it.",
                 p.display()
             ));
         }
@@ -156,14 +175,7 @@ impl Limits {
     /// The folder the sandbox makes readable for the program itself: its working folder, else
     /// the one the command is in. The prompt names it and the approval covers it.
     pub fn package_dir(&self, command: &str, cwd: Option<&Path>) -> Result<PathBuf, String> {
-        let raw = match cwd {
-            Some(c) => c.to_path_buf(),
-            None => Path::new(command.trim())
-                .parent()
-                .map(Path::to_path_buf)
-                .ok_or_else(|| "The command must be a full path.".to_owned())?,
-        };
-        let p = normal(&raw.to_string_lossy())?;
+        let p = program_folder(command, cwd)?;
         self.refuse(&p, "The program's folder")?;
         Ok(p)
     }
@@ -255,6 +267,7 @@ mod tests {
             "/Users/me/Library/App",
             "/Users/me/Library/App/mcp",
             "/Users/me/Library",
+            "/Users",
             ".",
             "notes",
             "/Users/me/../you",
@@ -273,6 +286,10 @@ mod tests {
         // A command directly in $HOME would make all of $HOME readable.
         assert!(l.package_dir("/Users/me/notes-mcp", None).is_err());
         assert!(l.package_dir("/notes-mcp", None).is_err());
+        assert!(
+            l.package_dir("/Users/server", None).is_err(),
+            "a folder above home"
+        );
         assert!(l.package_dir("notes-mcp", None).is_err());
         assert_eq!(
             l.package_dir("/Users/me/tools/notes-mcp", None).unwrap(),
@@ -288,5 +305,15 @@ mod tests {
                 .unwrap(),
             PathBuf::from("/Users/me/work")
         );
+    }
+
+    #[test]
+    fn with_no_home_folder_known_nothing_is_accepted() {
+        let l = Limits {
+            home: None,
+            data_dir: None,
+        };
+        assert!(l.read_folder("/opt/notes").is_err());
+        assert!(l.package_dir("/opt/notes/bin/x", None).is_err());
     }
 }

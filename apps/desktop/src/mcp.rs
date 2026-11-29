@@ -303,10 +303,12 @@ impl LaunchRequest {
                         executables,
                         // Where the folder is unusable the server doesn't start, so this
                         // is never approved empty.
-                        program_folder: crate::sandbox::Limits::default()
-                            .package_dir(command, cwd.as_deref().map(std::path::Path::new))
-                            .map(|p| p.display().to_string())
-                            .unwrap_or_default(),
+                        program_folder: crate::sandbox::program_folder(
+                            command,
+                            cwd.as_deref().map(std::path::Path::new),
+                        )
+                        .map(|p| p.display().to_string())
+                        .unwrap_or_default(),
                     },
                 },
                 server_name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
