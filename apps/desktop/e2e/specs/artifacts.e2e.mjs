@@ -6,7 +6,11 @@
 // Runs against the dev fake model (debug build, `--features dev-fake-model`).
 
 import { $, $$, browser, expect } from "@wdio/globals";
+import { finalAnswer } from "./answers.mjs";
 import http from "node:http";
+
+// What the dev fake model says once an artifact tool call worked (apps/desktop/src/fake.rs).
+const DONE = "Done. The artifact is open next to the chat.";
 
 const byTestId = (id) => $(`[data-testid="${id}"]`);
 const textOf = (el) => browser.execute((e) => e.textContent ?? "", el);
@@ -87,17 +91,6 @@ async function send(text) {
   await browser.keys("Enter");
 }
 
-async function lastAnswerDone(count) {
-  await browser.waitUntil(
-    async () => {
-      const list = await $$('[data-testid="message-assistant"]');
-      if (list.length < count) return false;
-      return (await list[list.length - 1].getAttribute("data-status")) === "complete";
-    },
-    { timeout: 60_000, timeoutMsg: `answer ${count} never completed` },
-  );
-}
-
 /** Runs `fn` with the shown artifact frame as the browsing context, then switches back. */
 async function inFrame(fn) {
   const frame = await $('[data-testid="artifact-pane"] [data-testid="artifact-frame"]');
@@ -151,7 +144,7 @@ describe("artifacts", () => {
     await (await byTestId("new-chat")).waitForExist({ timeout: 60_000 });
     await (await byTestId("new-chat")).click();
     await send("Make an HTML artifact");
-    await lastAnswerDone(1);
+    await finalAnswer(1, DONE);
     const card = await byTestId("artifact-card");
     await card.waitForExist({ timeout: 30_000, timeoutMsg: "no artifact card in the answer" });
     expect(await textOf(card)).toContain("Fake artifact");
@@ -174,7 +167,7 @@ describe("artifacts", () => {
     expect(Math.abs(st.shown.y - r.y)).toBeLessThan(2);
 
     await send("Please update the artifact");
-    await lastAnswerDone(2);
+    await finalAnswer(2, DONE);
     await setPane(true);
     await browser.waitUntil(async () => /^v2 · model/.test(await versionLabel()), { timeout: 20_000 });
     await frameReady();
@@ -194,7 +187,7 @@ describe("artifacts", () => {
 
     // 1. Ask for an HTML artifact: a card in the answer, the pane renders v1 in the sandbox.
     await send("Make an HTML artifact");
-    await lastAnswerDone(1);
+    await finalAnswer(1, DONE);
     const card = await byTestId("artifact-card");
     await card.waitForExist({ timeout: 30_000, timeoutMsg: "no artifact card in the answer" });
     expect(await textOf(card)).toContain("Fake artifact");
@@ -206,7 +199,7 @@ describe("artifacts", () => {
 
     // 2. Update → v2 (an exact-match patch through artifact_update).
     await send("Please update the artifact");
-    await lastAnswerDone(2);
+    await finalAnswer(2, DONE);
     await setPane(true);
     await frameHeading("Version two");
     expect(await versionLabel()).toMatch(/^v2 · model/);
