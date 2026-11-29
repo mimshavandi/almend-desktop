@@ -19,7 +19,7 @@ tokio = { workspace = true, features = ["net", "io-util", "rt", "time", "macros"
 tokio = { workspace = true, features = ["net", "io-util", "rt", "rt-multi-thread", "time", "macros"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["process", "fs"] }
+rustix = { version = "1.1", features = ["process", "fs", "net", "thread"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"

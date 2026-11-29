@@ -51,6 +51,7 @@ impl World {
         self.sandbox
             .service_command(spec)
             .unwrap()
+            .command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -91,6 +92,7 @@ fn a_service_talks_over_stdio_and_writes_only_its_state_folder() {
         .sandbox
         .service_command(&spec)
         .unwrap()
+        .command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -130,7 +132,7 @@ fn secrets_reach_the_server_through_its_environment_never_the_arguments() {
     let mut spec = w.spec("/bin/sh", &["-c", "echo \"token=$API_TOKEN\""], None);
     spec.runtime.executables = vec![PathBuf::from("/bin/bash")];
     spec.env = vec![("API_TOKEN".into(), "s3cr3t-value".into())];
-    let cmd = w.sandbox.service_command(&spec).unwrap();
+    let cmd = w.sandbox.service_command(&spec).unwrap().command;
     let argv: Vec<String> = std::iter::once(cmd.get_program())
         .chain(cmd.get_args())
         .map(|a| a.to_string_lossy().into_owned())
@@ -140,6 +142,7 @@ fn secrets_reach_the_server_through_its_environment_never_the_arguments() {
         .sandbox
         .service_command(&spec)
         .unwrap()
+        .command
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .output()
