@@ -48,9 +48,15 @@ pub fn clock_now(conn: &Connection) -> Result<i64> {
     observe_time(conn, now_ms())
 }
 
-/// Records `at_ms` (a time seen in synced data, say) and returns the clock: the highest
-/// time seen so far.
+/// How far ahead of this device's clock a time seen elsewhere may move the clock. A time
+/// further ahead (a bad synced value, a clock briefly set to the future) would otherwise
+/// stamp everything after it with that future time and keep it from expiring.
+pub const MAX_AHEAD_MS: i64 = 60 * 60 * 1000;
+
+/// Records `at_ms` (a time seen in synced data, say), capped at [`MAX_AHEAD_MS`] ahead of
+/// this device's clock, and returns the clock: the highest time seen so far.
 pub fn observe_time(conn: &Connection, at_ms: i64) -> Result<i64> {
+    let at_ms = at_ms.min(now_ms().saturating_add(MAX_AHEAD_MS));
     conn.execute(
         "INSERT INTO store_origin_clock (id, high_ms) VALUES (1, ?1)
          ON CONFLICT (id) DO UPDATE SET high_ms = max(high_ms, excluded.high_ms)",
@@ -122,13 +128,13 @@ pub fn record_revocation(conn: &Connection, origin: &OriginId, generation: u32) 
 }
 
 /// Whether content with `origins` may still be kept or brought back (an Undo): no origin of
-/// it is revoked at its generation, and none is past its rule's age at `now_ms`.
+/// it is revoked at its generation, and none is past its rule's age by the clock.
 pub fn still_allowed(
     conn: &Connection,
     origins: &Origins,
     rule: impl Fn(&OriginId) -> Option<Rule>,
-    now_ms: i64,
 ) -> Result<bool> {
+    let now_ms = clock_now(conn)?;
     for (id, s) in origins.iter() {
         if s.generation <= revoked_up_to(conn, id)? {
             return Ok(false);
@@ -158,6 +164,43 @@ pub fn check_writable(conn: &Connection, origins: &Origins) -> Result<()> {
 pub type RemoveFn = fn(&Connection, &Removal) -> rusqlite::Result<usize>;
 /// A storing crate's `origins_present`.
 pub type PresentFn = fn(&Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>>;
+
+/// Revokes `origin` and removes its content in one transaction, so a crash can't leave the
+/// revocation recorded and the content still there. Returns how many rows changed.
+pub fn revoke_and_remove(
+    conn: &mut Connection,
+    origin: &OriginId,
+    removers: &[RemoveFn],
+) -> Result<usize> {
+    let tx = conn.transaction()?;
+    let removal = revoke(&tx, origin)?;
+    let mut changed = 0;
+    for remove in removers {
+        changed += remove(&tx, &removal)?;
+    }
+    tx.commit()?;
+    crate::checkpoint(conn);
+    Ok(changed)
+}
+
+/// Every revocation recorded here, to apply again at start-up: content synced in after
+/// a revocation, or left by work that was interrupted, goes too. Running one again does
+/// no harm.
+pub fn recorded_revocations(conn: &Connection) -> Result<Vec<Removal>> {
+    let mut stmt = conn.prepare(
+        "SELECT origin, revoked_up_to FROM store_origin_generations WHERE revoked_up_to > 0",
+    )?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (origin, g) = row?;
+        out.push(Removal::Revoke {
+            origin: OriginId::new(&origin).map_err(invalid)?,
+            up_to_generation: u32::try_from(g).map_err(invalid)?,
+        });
+    }
+    Ok(out)
+}
 
 /// Applies `removal` to every storing crate, in the order given (copies first, the source
 /// last), in one transaction. Returns how many rows changed; checkpoints the write-ahead
@@ -249,9 +292,9 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                  tool_calls = (SELECT coalesce(json_group_array(json_set(value, '$.arguments', json('{{}}'))), '[]')
                                FROM json_each(store_messages.tool_calls)),
                  error = NULL,
-                 redacted_at = coalesce(redacted_at, ?4),
+                 redacted_at = ?4,
                  updated_at = ?4
-             WHERE {msg_where}"
+             WHERE {msg_where} AND redacted_at IS NULL"
         ),
         params![origin, bound, marker, now],
     )?;
@@ -304,17 +347,33 @@ pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Sta
     Ok(out)
 }
 
-/// Marks a chat's title as made from content with `origins` (a title generated in a tagged
-/// run), so removal puts it back to [`UNTITLED`].
-pub fn set_title_origins(
+/// Sets a chat's title made from content with `origins` (a title generated in a tagged
+/// run), with its origins in the same write, so removal puts it back to [`UNTITLED`]. A
+/// title of a revoked generation, arriving late, isn't set (`OriginRemoved`).
+pub fn set_generated_title(
     conn: &Connection,
     conversation_id: dn_core::Id,
+    title: &str,
     origins: &Origins,
 ) -> Result<()> {
-    conn.execute(
-        "UPDATE store_conversations SET title_origins = ?2 WHERE id = ?1",
-        params![conversation_id.to_string(), origins.to_json()],
+    let tx = conn.unchecked_transaction()?;
+    check_writable(&tx, origins)?;
+    let n = tx.execute(
+        "UPDATE store_conversations SET title = ?2, title_origins = ?3, updated_at = ?4
+         WHERE id = ?1 AND deleted_at IS NULL",
+        params![
+            conversation_id.to_string(),
+            title,
+            origins.to_json(),
+            now_ms()
+        ],
     )?;
+    if n == 0 {
+        return Err(StoreError::NotFound(format!(
+            "conversation {conversation_id}"
+        )));
+    }
+    tx.commit()?;
     Ok(())
 }
 
@@ -441,10 +500,128 @@ mod tests {
         .unwrap();
     }
 
+    /// Security review: a far-future time can't freeze the clock; a reply finishing after a
+    /// revocation is stored as the marker, never as untagged text; a late title isn't set;
+    /// the person's own title is kept; a revocation is one transaction and is re-applied.
+    #[test]
+    fn late_writes_far_future_times_and_crashes_dont_keep_content() {
+        let mut c = db();
+        let far = now_ms() + 10 * 365 * 24 * 60 * 60 * 1000;
+        assert!(observe_time(&c, far).unwrap() <= now_ms() + MAX_AHEAD_MS);
+
+        let conv = chat::create_conversation(&c, "x").unwrap();
+        let g = id("mcp:gmail");
+        let old = Origins::one(g.clone(), stamp(&c, &g).unwrap());
+        let reply =
+            chat::add_message(&c, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
+        assert_eq!(
+            revoke_and_remove(&mut c, &g, &[remove_by_origin]).unwrap(),
+            0
+        );
+        chat::finish_message_with_origins(
+            &c,
+            reply.id,
+            MessageOutcome {
+                content: vec![ContentPart::Text {
+                    text: SENTINEL.into(),
+                }],
+                tool_calls: vec![],
+                status: MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+            },
+            &old,
+        )
+        .unwrap();
+        let got = chat::list_messages(&c, conv.id).unwrap();
+        assert!(got[0].redacted && got[0].text() == MARKER_REVOKED);
+        assert!(!got[0].origins.is_empty(), "still tagged");
+        assert!(matches!(
+            set_generated_title(&c, conv.id, SENTINEL, &old),
+            Err(StoreError::OriginRemoved(_))
+        ));
+        assert!(!everything(&c).contains(SENTINEL));
+        assert_eq!(
+            recorded_revocations(&c).unwrap(),
+            vec![Removal::Revoke {
+                origin: g.clone(),
+                up_to_generation: 1
+            }]
+        );
+
+        // The person's title is theirs: a later removal doesn't reset it.
+        let now = Origins::one(g.clone(), stamp(&c, &g).unwrap());
+        set_generated_title(&c, conv.id, "Generated", &now).unwrap();
+        chat::rename_conversation(&c, conv.id, "My own").unwrap();
+        revoke_and_remove(&mut c, &g, &[remove_by_origin]).unwrap();
+        assert_eq!(chat::get_conversation(&c, conv.id).unwrap().title, "My own");
+    }
+
+    /// Security review: rows from another device keep their origins; content of a revoked
+    /// generation isn't stored; a synced redaction wins over content here; a synced title of
+    /// a revoked generation comes in as "Untitled chat".
+    #[test]
+    fn synced_rows_keep_their_origins_and_redaction_wins() {
+        use crate::sync_rows::{self, MessageRow};
+        let c = db();
+        let conv = chat::create_conversation(&c, "x").unwrap();
+        let g = id("mcp:gmail");
+        let gen1 = Origins::one(g.clone(), stamp(&c, &g).unwrap()).to_json();
+        let row = |text: &str, origins: Option<String>, redacted_at: Option<i64>| MessageRow {
+            id: dn_core::Id::new().to_string(),
+            conversation_id: conv.id.to_string(),
+            role: "tool".into(),
+            content: serde_json::json!([{ "type": "text", "text": text }]).to_string(),
+            tool_calls: "[]".into(),
+            tool_call_id: Some("c".into()),
+            model: None,
+            status: "complete".into(),
+            finish_reason: None,
+            error: None,
+            created_at: 1,
+            updated_at: 1,
+            origins,
+            redacted_at,
+        };
+        let tagged_row = row(SENTINEL, gen1.clone(), None);
+        assert!(sync_rows::insert_message(&c, &tagged_row).unwrap());
+        assert!(
+            !chat::list_messages(&c, conv.id).unwrap()[0]
+                .origins
+                .is_empty()
+        );
+
+        // The other device redacted it: the redaction wins here.
+        let mut redacted = tagged_row.clone();
+        redacted.content =
+            serde_json::json!([{ "type": "text", "text": MARKER_REVOKED }]).to_string();
+        redacted.redacted_at = Some(5);
+        sync_rows::insert_message(&c, &redacted).unwrap();
+        // Content arriving again afterwards doesn't bring it back.
+        sync_rows::insert_message(&c, &tagged_row).unwrap();
+        assert_eq!(
+            chat::list_messages(&c, conv.id).unwrap()[0].text(),
+            MARKER_REVOKED
+        );
+
+        // After a revocation, content of that generation from another device isn't stored.
+        revoke(&c, &g).unwrap();
+        assert!(matches!(
+            sync_rows::insert_message(&c, &row(SENTINEL, gen1.clone(), None)),
+            Err(StoreError::OriginRemoved(_))
+        ));
+        let mut chat_row = sync_rows::chat(&c, &conv.id.to_string()).unwrap().unwrap();
+        chat_row.title = SENTINEL.into();
+        chat_row.title_origins = gen1;
+        sync_rows::put_chat(&c, &chat_row).unwrap();
+        assert_eq!(chat::get_conversation(&c, conv.id).unwrap().title, UNTITLED);
+        assert!(!everything(&c).contains(SENTINEL));
+    }
+
     #[test]
     fn the_clock_never_goes_back() {
         let c = db();
-        let far = now_ms() + 10 * 24 * 60 * 60 * 1000;
+        let far = now_ms() + MAX_AHEAD_MS / 2;
         assert_eq!(observe_time(&c, far).unwrap(), far);
         // The device clock is behind what was seen: the clock stays at the highest.
         assert_eq!(clock_now(&c).unwrap(), far);
@@ -464,7 +641,7 @@ mod tests {
         .unwrap();
         let answer =
             chat::add_message(c, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
-        chat::finish_message(
+        chat::finish_message_with_origins(
             c,
             answer.id,
             MessageOutcome {
@@ -480,16 +657,16 @@ mod tests {
                 finish_reason: None,
                 error: Some(format!("partly: {SENTINEL}")),
             },
+            &gmail,
         )
         .unwrap();
-        chat::add_message_origins(c, answer.id, &gmail).unwrap();
         let notes = chat::add_message(
             c,
             conv.id,
             NewMessage::tool_result("call-3", "a note").with_origins(tagged("mcp:notes", 1, 1_000)),
         )
         .unwrap();
-        set_title_origins(c, conv.id, &gmail).unwrap();
+        set_generated_title(c, conv.id, &format!("About {SENTINEL}"), &gmail).unwrap();
         (conv.id, vec![user.id, tool.id, answer.id, notes.id])
     }
 
@@ -558,10 +735,10 @@ mod tests {
         );
         // Undo can't bring back content of a revoked generation.
         let rule = |_: &OriginId| rule_named("provider_mail");
-        assert!(!still_allowed(&c, &tagged("mcp:gmail", 1, now_ms()), rule, now_ms()).unwrap());
-        assert!(still_allowed(&c, &tagged("mcp:gmail", 2, now_ms()), rule, now_ms()).unwrap());
+        assert!(!still_allowed(&c, &tagged("mcp:gmail", 1, now_ms()), rule).unwrap());
+        assert!(still_allowed(&c, &tagged("mcp:gmail", 2, now_ms()), rule).unwrap());
         // Nor content past its age.
-        assert!(!still_allowed(&c, &tagged("mcp:gmail", 2, 0), rule, now_ms()).unwrap());
+        assert!(!still_allowed(&c, &tagged("mcp:gmail", 2, 0), rule).unwrap());
     }
 
     #[test]

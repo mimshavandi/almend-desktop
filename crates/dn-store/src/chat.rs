@@ -360,8 +360,9 @@ pub fn get_conversation(conn: &Connection, id: Id) -> Result<Conversation> {
     }
 }
 
+/// The person's own title: it is theirs, so removal never resets it (ADR-0022).
 pub fn rename_conversation(conn: &Connection, id: Id, title: &str) -> Result<()> {
-    touch(conn, id, "title = ?2", title)
+    touch(conn, id, "title = ?2, title_origins = NULL", title)
 }
 
 pub fn set_conversation_model(conn: &Connection, id: Id, model: &str) -> Result<()> {
@@ -571,9 +572,56 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
 
 /// Writes the final content and status of a (streamed) message.
 pub fn finish_message(conn: &Connection, id: Id, o: MessageOutcome) -> Result<()> {
+    finish_message_with_origins(conn, id, o, &Origins::new())
+}
+
+/// [`finish_message`] for a reply that read tagged content: its origins are added in the
+/// same transaction, so the content is never stored without them. If one of them was
+/// revoked meanwhile, the reply is stored as the marker instead (ADR-0022).
+pub fn finish_message_with_origins(
+    conn: &Connection,
+    id: Id,
+    mut o: MessageOutcome,
+    origins: &Origins,
+) -> Result<()> {
     let now = now_ms();
     let finish = o.finish_reason.as_ref().map(enum_str).transpose()?;
     let tx = conn.unchecked_transaction()?;
+    if !origins.is_empty() {
+        match crate::retention::check_writable(&tx, origins) {
+            Ok(()) => {}
+            Err(StoreError::OriginRemoved(_)) => {
+                o.content = vec![ContentPart::Text {
+                    text: dn_core::origin::MARKER_REVOKED.into(),
+                }];
+                for c in &mut o.tool_calls {
+                    c.arguments = serde_json::json!({});
+                }
+                o.error = None;
+                tx.execute(
+                    "UPDATE store_messages SET content = ?3, redacted_at = coalesce(redacted_at, ?2)
+                     WHERE id = ?1",
+                    params![id.to_string(), now, serde_json::to_string(&o.content)?],
+                )?;
+            }
+            Err(e) => return Err(e),
+        }
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT origins FROM store_messages WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let merged = Origins::from_json(stored.as_deref())
+            .map_err(|e| StoreError::Invalid(e.to_string()))?
+            .union(origins);
+        tx.execute(
+            "UPDATE store_messages SET origins = ?2 WHERE id = ?1",
+            params![id.to_string(), merged.to_json()],
+        )?;
+    }
     let n = tx.execute(
         // A message redacted while it streamed (its origin removed, ADR-0022) keeps the
         // marker: the stream's content doesn't come back.
