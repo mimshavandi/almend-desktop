@@ -381,6 +381,10 @@ impl Clock for ZoneClock {
     fn now(&self) -> i64 {
         now_secs()
     }
+
+    fn time_zone(&self) -> Option<String> {
+        self.0.name().map(str::to_owned)
+    }
 }
 
 impl dn_plugin_api::LocalTime for ZoneClock {

@@ -110,6 +110,10 @@ impl Clock for AppClock {
         self.refresh();
         now()
     }
+
+    fn time_zone(&self) -> Option<String> {
+        self.zone().name().map(str::to_owned)
+    }
 }
 
 impl LocalTime for AppClock {

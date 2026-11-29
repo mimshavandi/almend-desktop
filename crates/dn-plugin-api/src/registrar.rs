@@ -208,6 +208,13 @@ pub struct JobContext {
     pub deadline: i64,
     /// Cancelled when the run must stop.
     pub cancel: CancelToken,
+    /// The scheduler's time when the run started, Unix seconds: the same clock that decided
+    /// the run was due. A job uses it for "now" rather than reading its own.
+    pub now: i64,
+    /// The person's time zone as an IANA name (`Europe/Berlin`), the one the scheduler and
+    /// the usage by local day follow: on desktop this computer's, on a Node its configured
+    /// zone. `None` when the system's zone has no IANA name.
+    pub time_zone: Option<String>,
 }
 
 impl JobContext {
@@ -232,7 +239,17 @@ impl JobContext {
             covers_runs,
             deadline,
             cancel,
+            now: scheduled_for,
+            time_zone: None,
         }
+    }
+
+    /// With the scheduler's time and the person's time zone (set by the host; until then
+    /// `now` is the scheduled time and the zone is unknown).
+    pub fn with_time(mut self, now: i64, time_zone: Option<String>) -> Self {
+        self.now = now;
+        self.time_zone = time_zone;
+        self
     }
 }
 

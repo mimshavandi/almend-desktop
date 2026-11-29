@@ -42,6 +42,9 @@ pub const USAGE_KEPT_DAYS: i64 = 30;
 pub trait Clock: LocalTime + Send + Sync {
     /// Unix seconds.
     fn now(&self) -> i64;
+    /// The zone's IANA name (`Europe/Berlin`), given to each run in its `JobContext`;
+    /// `None` when the system's zone has none.
+    fn time_zone(&self) -> Option<String>;
 }
 
 /// What the scheduler tells the host, so its UI and notifications can follow.
@@ -368,7 +371,8 @@ impl Scheduler {
             planned.covers_runs,
             now.saturating_add(i64::try_from(budget).unwrap_or(i64::MAX)),
             cancel.clone(),
-        );
+        )
+        .with_time(now, self.clock.time_zone());
         let work = self.host.run_job(&job.key, &ctx);
         let stopped = async {
             while !cancel.is_cancelled() {
@@ -584,6 +588,9 @@ mod tests {
         fn now(&self) -> i64 {
             self.0.load(Ordering::SeqCst)
         }
+        fn time_zone(&self) -> Option<String> {
+            Some("Etc/UTC".into())
+        }
     }
     impl LocalTime for FakeClock {
         fn to_local(&self, utc: i64) -> i64 {
@@ -601,6 +608,7 @@ mod tests {
         defer_until: AtomicI64,
         events: Mutex<Vec<Event>>,
         contexts: Mutex<Vec<(bool, u64, i64)>>,
+        times: Mutex<Vec<(i64, Option<String>)>>,
     }
     impl JobHost for FakeHost {
         fn run_job<'a>(
@@ -609,6 +617,10 @@ mod tests {
             ctx: &'a JobContext,
         ) -> BoxFuture<'a, std::result::Result<JobOutcome, PluginError>> {
             self.runs.fetch_add(1, Ordering::SeqCst);
+            self.times
+                .lock()
+                .unwrap()
+                .push((ctx.now, ctx.time_zone.clone()));
             self.contexts
                 .lock()
                 .unwrap()
@@ -756,6 +768,22 @@ mod tests {
         // While paused, even a due run and a "Run now" answer wait.
         store::set_enabled(&s.db.lock().unwrap(), &key("daily"), true, MON).unwrap();
         assert_eq!(s.run_due().await.unwrap(), 0);
+    }
+
+    /// A run gets the scheduler's own time and the person's zone, not its scheduled time.
+    #[tokio::test]
+    async fn a_run_gets_the_schedulers_now_and_the_time_zone() {
+        let (host, s, clock) = setup(FRESH, MON, MON + 7 * H + 90);
+        assert_eq!(s.run_due().await.unwrap(), 1);
+        clock.0.store(MON + 31 * H + 5, Ordering::SeqCst);
+        assert_eq!(s.run_due().await.unwrap(), 1);
+        assert_eq!(
+            *host.times.lock().unwrap(),
+            [
+                (MON + 7 * H + 90, Some("Etc/UTC".to_owned())),
+                (MON + 31 * H + 5, Some("Etc/UTC".to_owned()))
+            ]
+        );
     }
 
     #[tokio::test]
