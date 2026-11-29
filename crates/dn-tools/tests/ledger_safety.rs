@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 fn stdio_cfg() -> McpServerConfig {
-    McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+    McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]).unsandboxed()
 }
 
 fn client(cfg: McpServerConfig) -> McpClient {

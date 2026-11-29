@@ -19,7 +19,7 @@ pub mod egress;
 mod service;
 pub mod spec;
 
-pub use service::ServiceSpec;
+pub use service::{NetHandoff, ServiceCommand, ServiceSpec};
 
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
@@ -274,6 +274,7 @@ impl Sandbox {
         let mut child = Command::new(&self.launcher)
             .arg(json)
             .env_clear()
+            .envs(launch.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -360,6 +361,7 @@ impl Sandbox {
             writes: Vec::new(),
             execs: Vec::new(),
             devices: Vec::new(),
+            net: None,
         };
         #[cfg(target_os = "macos")]
         {
