@@ -38,6 +38,7 @@ pub fn migrations() -> &'static [&'static str] {
         held::MIGRATION,
         budget::MIGRATION,
         held::MIGRATION_WITHDRAW,
+        store::MIGRATION_HOLD_DEFER,
     ]
 }
 
