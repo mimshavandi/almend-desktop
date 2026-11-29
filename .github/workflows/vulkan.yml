@@ -159,7 +159,7 @@ jobs:
           "$dn" fit "$m" | tee fit.txt
           t1=$(date +%s%N)
           grep -F "runs on   Local models run on the processor: no graphics chip Demios can use was found" fit.txt
-          "$dn" bench "$m" --n-prompt 32 --n-gen 16 --reps 1 -o bench.json
+          "$dn" bench "$m" --accept-model-warnings --n-prompt 32 --n-gen 16 --reps 1 -o bench.json
           {
             echo "### $RUNNER_OS"
             echo "- dn fit with the Vulkan build (backend start-up included): $(( (t1 - t0) / 1000000 )) ms"
