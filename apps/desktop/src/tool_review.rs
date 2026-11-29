@@ -89,6 +89,9 @@ pub struct ToolView {
     pub runs_without_asking: bool,
     pub disabled: bool,
     pub choice: ToolChoice,
+    /// It sends, answers or pays: it always asks and every call is recorded; only "Ask
+    /// every time" and "Off" can be chosen.
+    pub approval_required: bool,
     pub flag: Option<ToolFlag>,
     /// Sent back by "Mark reviewed", so only the version the user saw is recorded.
     pub fingerprint: String,
@@ -271,12 +274,37 @@ pub fn effective_overrides(
             None => {}
         }
     }
+    // A tool that sends, answers or pays is never set below external_write: at Read its
+    // calls would skip the side-effect ledger. The capability enforces it too.
+    for ov in out.values_mut() {
+        if ov.approval_required
+            && let Some(r) = ov.risk
+        {
+            ov.risk = Some(dn_tools::capability::floored_risk(true, r));
+        }
+    }
     for cap in caps {
         if flag(settings, cap, &fingerprint(cap)).is_some() {
             out.entry(cap.spec.id.clone()).or_default().approval = Some(ApprovalPolicy::AlwaysAsk);
         }
     }
     out
+}
+
+/// A tool that sends, answers or pays asks every time: only "Ask every time", "Off" and
+/// the default (which asks every time for it) can be chosen.
+fn allowed_choice(approval_required: bool, choice: ToolChoice) -> IpcResult<()> {
+    if approval_required
+        && matches!(
+            choice,
+            ToolChoice::AskOncePerChat | ToolChoice::RunWithoutAsking
+        )
+    {
+        return Err(IpcError::invalid(
+            "This tool sends, answers or pays, so it asks every time. You can turn it off.",
+        ));
+    }
+    Ok(())
 }
 
 /// How many tools of `server_id` are new or changed.
@@ -353,6 +381,7 @@ pub fn views(
                 runs_without_asking: c.approval == ApprovalPolicy::Auto && !c.disabled,
                 disabled: c.disabled,
                 choice: ToolChoice::of(settings.tool_overrides.get(&c.spec.id)),
+                approval_required: c.spec.approval_required,
                 flag: flag(settings, c, &fp),
                 fingerprint: fp,
             }
@@ -450,6 +479,11 @@ impl crate::state::AppState {
             return Err(IpcError::new("not_found", "That server no longer exists."));
         }
         let id = dn_tools::capability::capability_id(server_id, tool);
+        let required = exec
+            .capabilities()
+            .iter()
+            .any(|c| c.spec.id == id && c.spec.approval_required);
+        allowed_choice(required, choice)?;
         let current = settings.tool_overrides.remove(&id);
         if let Some(ov) = choice.apply(current) {
             settings.tool_overrides.insert(id, ov);
@@ -529,6 +563,37 @@ mod tests {
 
     fn find<'a>(caps: &'a [McpCapability], name: &str) -> &'a McpCapability {
         caps.iter().find(|c| c.tool_name == name).unwrap()
+    }
+
+    /// A tool that sends, answers or pays can't be put below external_write by a stored
+    /// level, nor set to stop asking.
+    #[test]
+    fn an_approval_required_tool_keeps_its_floor_and_asks() {
+        let mut settings = Settings::default();
+        settings.tool_overrides.insert(
+            "mcp.mail.send".into(),
+            CapabilityOverride {
+                risk: Some(RiskTier::Read),
+                approval_required: true,
+                ..Default::default()
+            },
+        );
+        let send = tool("send", "Sends mail", read_only());
+        let caps = connect(&settings, "mail", &[send], true);
+        let ov = effective_overrides(&settings, &caps);
+        assert_eq!(ov["mcp.mail.send"].risk, Some(RiskTier::ExternalWrite));
+        let c = find(&caps, "send");
+        assert_eq!(c.spec.risk, RiskTier::ExternalWrite);
+        assert_eq!(c.approval, ApprovalPolicy::AlwaysAsk);
+        assert!(views(&settings, "mail", true, &caps)[0].approval_required);
+
+        for c in [ToolChoice::AskOncePerChat, ToolChoice::RunWithoutAsking] {
+            assert_eq!(allowed_choice(true, c).unwrap_err().code, "invalid_input");
+            assert!(allowed_choice(false, c).is_ok());
+        }
+        for c in [ToolChoice::AlwaysAsk, ToolChoice::Off, ToolChoice::Default] {
+            assert!(allowed_choice(true, c).is_ok());
+        }
     }
 
     #[test]
