@@ -1726,6 +1726,7 @@ dependencies = [
  "serde_json",
  "sysinfo",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]
