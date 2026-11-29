@@ -4,12 +4,14 @@
 use crate::error::{ArtifactError, Result};
 use dn_core::Id;
 use dn_core::artifact::{Artifact, ArtifactOp, ArtifactType, ArtifactVersion, Author};
+use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 
 /// Schema migrations for this crate, in order. `dn-store` runs them; each entry is one step.
 pub fn migrations() -> &'static [&'static str] {
-    &[r#"
+    &[
+        r#"
 CREATE TABLE artifact_artifacts (
     id              TEXT PRIMARY KEY NOT NULL,
     conversation_id TEXT NOT NULL,
@@ -52,7 +54,53 @@ WHEN EXISTS (SELECT 1 FROM artifact_artifacts WHERE id = OLD.artifact_id)
 BEGIN
     SELECT RAISE(ABORT, 'artifact_versions is append-only; delete the artifact instead');
 END;
-"#]
+"#,
+        // ADR-0022: where tool or add-on content in a version (or a generated title) came
+        // from, and the one update a version may get: its content replaced by a removal
+        // marker, once, when that origin's data is removed. The markers are
+        // dn_core::origin::MARKER_EXPIRED and MARKER_REVOKED (a test checks they match).
+        r#"
+ALTER TABLE artifact_versions ADD COLUMN origins TEXT;
+ALTER TABLE artifact_versions ADD COLUMN redacted_at TEXT;
+ALTER TABLE artifact_artifacts ADD COLUMN title_origins TEXT;
+CREATE INDEX artifact_versions_tagged ON artifact_versions (artifact_id, n) WHERE origins IS NOT NULL;
+CREATE INDEX artifact_artifacts_title_tagged ON artifact_artifacts (id) WHERE title_origins IS NOT NULL;
+
+DROP TRIGGER artifact_versions_append_only;
+CREATE TRIGGER artifact_versions_append_only
+BEFORE UPDATE ON artifact_versions
+WHEN NOT (
+    OLD.redacted_at IS NULL
+    AND NEW.redacted_at IS NOT NULL
+    AND NEW.content IN (
+        'Removed: this came from a connected service and is kept for 30 days.',
+        'Removed: the service this came from was disconnected.'
+    )
+    AND NEW.origins IS NULL
+    AND NEW.artifact_id IS OLD.artifact_id
+    AND NEW.n IS OLD.n
+    AND NEW.author IS OLD.author
+    AND NEW.parent_n IS OLD.parent_n
+    AND NEW.message_id IS OLD.message_id
+    AND NEW.created_at IS OLD.created_at
+)
+BEGIN
+    SELECT RAISE(ABORT, 'artifact_versions is append-only');
+END;
+"#,
+    ]
+}
+
+/// The name an artifact is shown under when its generated title is removed (ADR-0022).
+pub fn type_name(t: &ArtifactType) -> &'static str {
+    match t {
+        ArtifactType::Html => "Web page",
+        ArtifactType::React => "App",
+        ArtifactType::Svg => "Image",
+        ArtifactType::Mermaid => "Diagram",
+        ArtifactType::Markdown => "Document",
+        ArtifactType::Code { .. } => "Code",
+    }
 }
 
 /// Largest artifact content, `new_str` or tool argument accepted (bytes).
@@ -150,6 +198,9 @@ impl Drop for WriteTx<'_> {
 pub struct OpContext {
     pub author: Author,
     pub message_id: Option<Id>,
+    /// The origins of what the run read (ADR-0022): the version takes them, with the
+    /// origins of the version it was made from. A person's edit adds none of its own.
+    pub origins: Origins,
 }
 
 impl OpContext {
@@ -157,6 +208,7 @@ impl OpContext {
         Self {
             author: Author::Model,
             message_id,
+            origins: Origins::new(),
         }
     }
 
@@ -164,7 +216,14 @@ impl OpContext {
         Self {
             author: Author::User,
             message_id: None,
+            origins: Origins::new(),
         }
+    }
+
+    /// The run read content with these origins.
+    pub fn with_origins(mut self, origins: Origins) -> Self {
+        self.origins = origins;
+        self
     }
 }
 
@@ -248,17 +307,21 @@ impl<'c> ArtifactStore<'c> {
         tx.conn.execute(
             &format!(
                 "INSERT INTO artifact_artifacts
-                    (id, conversation_id, artifact_type, title, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, {NOW}, {NOW})"
+                    (id, conversation_id, artifact_type, title, created_at, updated_at, title_origins)
+                 VALUES (?1, ?2, ?3, ?4, {NOW}, {NOW}, ?5)"
             ),
             params![
                 id.to_string(),
                 conversation_id.to_string(),
                 type_json,
-                title
+                title,
+                // A title the model wrote in a run that read tagged content is tagged too.
+                (ctx.author == Author::Model)
+                    .then(|| ctx.origins.to_json())
+                    .flatten()
             ],
         )?;
-        let version = insert_version(tx.conn, id, 1, &content, None, ctx)?;
+        let version = insert_version(tx.conn, id, 1, &content, None, ctx, &Origins::new())?;
         tx.commit()?;
         Ok(Applied {
             artifact_id: id,
@@ -303,7 +366,16 @@ impl<'c> ArtifactStore<'c> {
         content.push_str(&new_str);
         content.push_str(&latest.content[at + old_str.len()..]);
         check_content("the updated content", &content)?;
-        let version = insert_version(tx.conn, id, latest.n + 1, &content, Some(latest.n), ctx)?;
+        let from = origins_of(tx.conn, id, latest.n)?;
+        let version = insert_version(
+            tx.conn,
+            id,
+            latest.n + 1,
+            &content,
+            Some(latest.n),
+            ctx,
+            &from,
+        )?;
         let title = touch(tx.conn, id)?;
         tx.commit()?;
         Ok(Applied {
@@ -326,7 +398,17 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in(tx.conn, id, conversation_id)?;
         let latest_n = latest_n(tx.conn, id)?;
-        let version = insert_version(tx.conn, id, latest_n + 1, &content, Some(latest_n), ctx)?;
+        // A rewrite is usually made from the version before it, so it keeps its origins.
+        let from = origins_of(tx.conn, id, latest_n)?;
+        let version = insert_version(
+            tx.conn,
+            id,
+            latest_n + 1,
+            &content,
+            Some(latest_n),
+            ctx,
+            &from,
+        )?;
         let title = touch(tx.conn, id)?;
         tx.commit()?;
         Ok(Applied {
@@ -348,6 +430,7 @@ impl<'c> ArtifactStore<'c> {
         ensure_in(tx.conn, id, conversation_id)?;
         let latest_n = latest_n(tx.conn, id)?;
         let restored = version(tx.conn, id, to_n)?;
+        let from = origins_of(tx.conn, id, to_n)?;
         let version = insert_version(
             tx.conn,
             id,
@@ -355,6 +438,7 @@ impl<'c> ArtifactStore<'c> {
             &restored.content,
             Some(to_n),
             ctx,
+            &from,
         )?;
         let title = touch(tx.conn, id)?;
         tx.commit()?;
@@ -544,6 +628,7 @@ fn insert_version(
     content: &str,
     parent_n: Option<u32>,
     ctx: &OpContext,
+    from: &Origins,
 ) -> Result<ArtifactVersion> {
     if n > MAX_VERSIONS_PER_ARTIFACT {
         return Err(ArtifactError::TooMany {
@@ -554,8 +639,8 @@ fn insert_version(
     let created_at: String = conn.query_row(
         &format!(
             "INSERT INTO artifact_versions
-                (artifact_id, n, content, author, parent_n, message_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW})
+                (artifact_id, n, content, author, parent_n, message_id, created_at, origins)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7)
              RETURNING created_at"
         ),
         params![
@@ -565,6 +650,7 @@ fn insert_version(
             author_str(ctx.author),
             parent_n,
             ctx.message_id.map(|m| m.to_string()),
+            ctx.origins.union(from).to_json(),
         ],
         |r| r.get(0),
     )?;
@@ -663,6 +749,147 @@ fn parse_id(s: &str) -> Result<Id> {
 
 fn parse_type(s: &str) -> Result<ArtifactType> {
     serde_json::from_str(s).map_err(|e| ArtifactError::Corrupt(format!("artifact_type `{s}`: {e}")))
+}
+
+/// A version's origins (empty for one made from nothing tagged, or already redacted).
+fn origins_of(conn: &Connection, id: Id, n: u32) -> Result<Origins> {
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT origins FROM artifact_versions WHERE artifact_id = ?1 AND n = ?2",
+            params![id.to_string(), n],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    Origins::from_json(stored.as_deref()).map_err(|e| ArtifactError::Corrupt(e.to_string()))
+}
+
+fn corrupt_sql(e: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
+}
+
+impl ArtifactStore<'_> {
+    /// The origins of version `n` (ADR-0022): a caller putting its content into a run adds
+    /// them to the run.
+    pub fn version_origins(&self, id: Id, n: u32) -> Result<Origins> {
+        origins_of(self.conn, id, n)
+    }
+
+    /// The origins of a title the model wrote in a tagged run (ADR-0022): a caller putting
+    /// the title into a run adds them too.
+    pub fn title_origins(&self, id: Id) -> Result<Origins> {
+        let stored: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT title_origins FROM artifact_artifacts WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(ArtifactError::NotFound { id })?;
+        Origins::from_json(stored.as_deref()).map_err(|e| ArtifactError::Corrupt(e.to_string()))
+    }
+}
+
+/// Removes the content of `removal`'s origin from artifacts (ADR-0022): each matching
+/// version keeps its place in the history, with its content replaced by the removal marker
+/// (the one update the append-only trigger allows), and a title the model wrote in a tagged
+/// run becomes the type's name. Idempotent, inside the caller's transaction (a savepoint).
+/// Returns how many versions and titles changed.
+pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
+    conn.execute_batch("SAVEPOINT artifact_origin")?;
+    let r = (|| {
+        let key = removal.origin().as_str();
+        let mut changed = 0;
+        let versions: Vec<(String, u32, Option<String>)> = conn
+            .prepare(
+                "SELECT artifact_id, n, origins FROM artifact_versions \
+                 WHERE origins IS NOT NULL AND redacted_at IS NULL AND EXISTS \
+                 (SELECT 1 FROM json_each(artifact_versions.origins) WHERE json_each.key = ?1)",
+            )?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, n, stored) in versions {
+            let o = Origins::from_json(stored.as_deref()).map_err(corrupt_sql)?;
+            if o.matches(removal) {
+                changed += conn.execute(
+                    &format!(
+                        "UPDATE artifact_versions SET content = ?3, redacted_at = {NOW}, \
+                         origins = NULL WHERE artifact_id = ?1 AND n = ?2"
+                    ),
+                    params![id, n, removal.marker()],
+                )?;
+            }
+        }
+        let titles: Vec<(String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT id, artifact_type, title_origins FROM artifact_artifacts \
+                 WHERE title_origins IS NOT NULL AND EXISTS \
+                 (SELECT 1 FROM json_each(artifact_artifacts.title_origins) WHERE json_each.key = ?1)",
+            )?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, ty, stored) in titles {
+            let o = Origins::from_json(stored.as_deref()).map_err(corrupt_sql)?;
+            if o.matches(removal) {
+                let t = parse_type(&ty).map_err(corrupt_sql)?;
+                changed += conn.execute(
+                    "UPDATE artifact_artifacts SET title = ?2, title_origins = NULL WHERE id = ?1",
+                    params![id, type_name(&t)],
+                )?;
+            }
+        }
+        Ok(changed)
+    })();
+    match r {
+        Ok(n) => {
+            conn.execute_batch("RELEASE artifact_origin")?;
+            Ok(n)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO artifact_origin; RELEASE artifact_origin");
+            Err(e)
+        }
+    }
+}
+
+/// The origins in artifacts (versions not yet redacted, and generated titles), each with
+/// its lowest generation and oldest content, for the sweep's next run.
+pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
+    let mut all = Origins::new();
+    for sql in [
+        "SELECT origins FROM artifact_versions WHERE origins IS NOT NULL",
+        "SELECT title_origins FROM artifact_artifacts WHERE title_origins IS NOT NULL",
+    ] {
+        let mut st = conn.prepare(sql)?;
+        for stored in st.query_map([], |r| r.get::<_, String>(0))? {
+            all = all.union(&Origins::from_json(Some(&stored?)).map_err(corrupt_sql)?);
+        }
+    }
+    Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
+}
+
+/// Test seam for the workspace's no-leftovers test (ADR-0022 §4): an artifact in
+/// `conversation_id` whose title and content are `text`, made by a run tagged `origin`.
+#[cfg(any(test, feature = "test-seams"))]
+#[doc(hidden)]
+pub fn seed_sentinel_for_tests(
+    conn: &Connection,
+    conversation_id: Id,
+    origin: &OriginId,
+    text: &str,
+) -> rusqlite::Result<()> {
+    let ctx = OpContext::model(None).with_origins(Origins::one(
+        origin.clone(),
+        Stamp {
+            generation: 0,
+            first_at_ms: 0,
+        },
+    ));
+    ArtifactStore::new(conn)
+        .create(conversation_id, &ArtifactType::Markdown, text, text, &ctx)
+        .map(|_| ())
+        .map_err(corrupt_sql)
 }
 
 #[cfg(test)]
@@ -1248,5 +1475,196 @@ mod vector_tests {
                 (_, got) => panic!("{name}: expected {expect}, got {got:?}"),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::tests::db;
+    use super::*;
+    use dn_core::origin::{MARKER_EXPIRED, MARKER_REVOKED};
+
+    fn mail() -> OriginId {
+        OriginId::mcp("gmail").unwrap()
+    }
+
+    fn tagged_run(generation: u32, first_at_ms: i64) -> OpContext {
+        OpContext::model(None).with_origins(Origins::one(
+            mail(),
+            Stamp {
+                generation,
+                first_at_ms,
+            },
+        ))
+    }
+
+    fn revoke(g: u32) -> Removal {
+        Removal::Revoke {
+            origin: mail(),
+            up_to_generation: g,
+        }
+    }
+
+    #[test]
+    fn the_migration_allows_exactly_the_core_markers() {
+        let m = migrations().join("\n");
+        assert!(m.contains(&format!("'{MARKER_EXPIRED}'")));
+        assert!(m.contains(&format!("'{MARKER_REVOKED}'")));
+    }
+
+    #[test]
+    fn removal_redacts_tagged_versions_in_place_and_resets_a_generated_title() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let a = s
+            .create(
+                conv,
+                &ArtifactType::Markdown,
+                "Alice's lease",
+                "Lease ends May SECRET",
+                &tagged_run(1, 10),
+            )
+            .unwrap();
+        // The person edits it: the edit keeps the origin.
+        let b = s
+            .update(conv, a.artifact_id, "May", "June", &OpContext::user())
+            .unwrap();
+        assert_eq!(
+            s.title_origins(a.artifact_id).unwrap().len(),
+            1,
+            "the generated title"
+        );
+        assert_eq!(
+            s.version_origins(a.artifact_id, b.version.n).unwrap().len(),
+            1
+        );
+        let mine = s
+            .create(
+                conv,
+                &ArtifactType::Markdown,
+                "Mine",
+                "untagged",
+                &OpContext::user(),
+            )
+            .unwrap();
+        assert_eq!(
+            remove_by_origin(&c, &revoke(0)).unwrap(),
+            0,
+            "a newer generation stays"
+        );
+        assert_eq!(
+            remove_by_origin(&c, &revoke(1)).unwrap(),
+            3,
+            "two versions and the title"
+        );
+        let got = s.get(a.artifact_id).unwrap();
+        assert_eq!(got.versions.len(), 2, "history keeps its place");
+        assert!(got.versions.iter().all(|v| v.content == MARKER_REVOKED));
+        assert_eq!(got.title, "Document");
+        assert!(s.title_origins(a.artifact_id).unwrap().is_empty());
+        assert_eq!(
+            s.get(mine.artifact_id).unwrap().versions[0].content,
+            "untagged"
+        );
+        assert_eq!(remove_by_origin(&c, &revoke(1)).unwrap(), 0, "idempotent");
+        assert!(origins_present(&c).unwrap().is_empty());
+        let leftovers: i64 = c
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM artifact_versions WHERE content LIKE '%SECRET%') + \
+                 (SELECT COUNT(*) FROM artifact_artifacts WHERE title LIKE '%lease%')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(leftovers, 0);
+    }
+
+    #[test]
+    fn a_rollback_to_a_tagged_version_is_tagged_and_expiry_includes_the_exact_age() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let a = s
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "Page",
+                "<p>tagged</p>",
+                &tagged_run(0, 1_000),
+            )
+            .unwrap();
+        s.rewrite(conv, a.artifact_id, "<p>clean</p>", &OpContext::user())
+            .unwrap();
+        let back = s
+            .rollback(conv, a.artifact_id, 1, &OpContext::user())
+            .unwrap();
+        assert_eq!(
+            s.version_origins(a.artifact_id, back.version.n)
+                .unwrap()
+                .len(),
+            1,
+            "restoring tagged content restores its tag"
+        );
+        let expire = |before_ms| Removal::Expire {
+            origin: mail(),
+            before_ms,
+        };
+        assert_eq!(remove_by_origin(&c, &expire(999)).unwrap(), 0);
+        assert!(remove_by_origin(&c, &expire(1_000)).unwrap() >= 3, "<=");
+        let got = s.get(a.artifact_id).unwrap();
+        assert!(got.versions.iter().all(|v| v.content == MARKER_EXPIRED));
+        assert_eq!(got.title, "Web page");
+    }
+
+    #[test]
+    fn the_trigger_allows_only_the_one_redaction() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let a = s
+            .create(
+                Id::new(),
+                &ArtifactType::Markdown,
+                "T",
+                "text",
+                &tagged_run(0, 1),
+            )
+            .unwrap();
+        let id = a.artifact_id.to_string();
+        let bad = [
+            "UPDATE artifact_versions SET content = 'other' WHERE artifact_id = ?1",
+            "UPDATE artifact_versions SET content = 'other', redacted_at = 'x', origins = NULL WHERE artifact_id = ?1",
+            "UPDATE artifact_versions SET author = 'user' WHERE artifact_id = ?1",
+        ];
+        for sql in bad {
+            assert!(c.execute(sql, [&id]).is_err(), "{sql}");
+        }
+        remove_by_origin(&c, &revoke(0)).unwrap();
+        // Once redacted, nothing more: not even a second marker.
+        assert!(
+            c.execute(
+                &format!(
+                    "UPDATE artifact_versions SET content = '{MARKER_EXPIRED}', redacted_at = 'y' WHERE artifact_id = ?1"
+                ),
+                [&id]
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn the_seed_seam_is_cleared_by_removal() {
+        let c = db();
+        seed_sentinel_for_tests(&c, Id::new(), &mail(), "SENTINEL-art").unwrap();
+        remove_by_origin(&c, &revoke(0)).unwrap();
+        let n: i64 = c
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM artifact_versions WHERE content LIKE '%SENTINEL%') + \
+                 (SELECT COUNT(*) FROM artifact_artifacts WHERE title LIKE '%SENTINEL%')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
     }
 }
