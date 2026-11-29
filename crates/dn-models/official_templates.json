@@ -1,0 +1,170 @@
+{
+  "about": "Chat templates published by a model's own publisher, at a pinned revision (#421, #461). A GGUF whose template is an exact copy of one of these is Checked, with the note \"official template, reviewed\", and scan findings in it are shown as notes. Entries are added only by a PR that quotes the template text for review. Only hashes are kept: the templates are their publishers' text.",
+  "version": 1,
+  "templates": [
+    {
+      "template_sha256": "89d726e7795b101935db5c909c75a7d403a47deedad53a64947e9b079ba94def",
+      "repo": "Qwen/Qwen2.5-7B-Instruct",
+      "revision": "ddb6b63a3f61ac6c557eb55619b0a5e125129302",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "cd8e9439f0570856fd70470bf8889ebd8b5d1107207f67a5efb46e342330527f",
+      "repo": "Qwen/Qwen2.5-7B-Instruct",
+      "revision": "a09a35458c702b33eeacc393d103063234e8bc28",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "d5495a1e5db0611132a97e46a65dbb64a642a499421228b9c8b93229097fa9a4",
+      "repo": "Qwen/Qwen2.5-7B-Instruct",
+      "revision": "52e20a6f5f475e5c8f6a8ebda4ae5fa6b1ea22ac",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "87a2728cb8dc9fe424d624542f6060ec05a1d285ebbec578bb078900e33396b5",
+      "repo": "Qwen/Qwen3-14B",
+      "revision": "231c69a380487f6c0e52d02dcf0d5456d1918201",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "also_in": [
+        "Qwen/Qwen3-30B-A3B",
+        "Qwen/Qwen3-32B",
+        "Qwen/Qwen3-4B",
+        "Qwen/Qwen3-8B"
+      ],
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "a55ee1b1660128b7098723e0abcd92caa0788061051c62d51cbe87d9cf1974d8",
+      "repo": "Qwen/Qwen3-14B",
+      "revision": "40c069824f4251a91eefaf281ebe4c544efd3e18",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "also_in": [
+        "Qwen/Qwen3-30B-A3B",
+        "Qwen/Qwen3-32B",
+        "Qwen/Qwen3-4B",
+        "Qwen/Qwen3-8B"
+      ],
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "febf589225c9728ab791f52e8897d7607a823d45368f0a4c92fa68997b40cce9",
+      "repo": "microsoft/Phi-4-mini-instruct",
+      "revision": "cfbefacb99257ffa30c83adab238a50856ac3083",
+      "file": "tokenizer_config.json",
+      "license": "mit",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "a41fb8727c4f1e722e53cb1ea935038a1177b8bdf09387f3b048f9da5255ef3e",
+      "repo": "microsoft/phi-4",
+      "revision": "f957856cd926f9d681b14153374d755dd97e45ed",
+      "file": "tokenizer_config.json",
+      "license": "mit",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "fe4120415a3858b873955c92ce3a103a95bc97c2cb00b72e62659aaf0f891ee5",
+      "repo": "microsoft/phi-4",
+      "revision": "2db69c1c3e91a05d2c64a3185acfbaf36f744e25",
+      "file": "tokenizer_config.json",
+      "license": "mit",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "26a59556925c987317ce5291811ba3b7f32ec4c647c400c6cc7e3a9993007ba7",
+      "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "83e9aa141f2e28c82232fea5325f54edf17c43de",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "4b99ef822f3d62b1e3e397de7c6c95e8301160a8fd39c6cbdc8ca3ccbd999b1a",
+      "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "3990259826cbb8da3eed2afa1d015b421906a750",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "673ba868dceeb3c871f384131142c4a9adb1bb52a5e6383a7f1fa4cc724c2904",
+      "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "0417f4babd26db0b5ed07c1d0bc85658ab526ea3",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "6915a233b68427506bfa4b5831b50ccc017b5fe7b30260740a069352298ff597",
+      "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "469e42f1e0e95ce6a5c9cedd69f6cc7983bb9e80",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "6b1fd7807826615a3befd86aa0a9fbfce6a98acb0f4dd66726be76b078011156",
+      "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "0de8392dcdf23d03ad5239108107dea08ea935ca",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "e16746b40344d6c5b5265988e0328a0bf7277be86f1c335156eae07e29c82826",
+      "repo": "mistralai/Mistral-7B-Instruct-v0.3",
+      "revision": "c170c708c41dac9275d15a8fff4eca08d52bab71",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "3934d199bfe5b6fab5cba1b5f8ee475e8d5738ac315f21cb09545b4e665cc005",
+      "repo": "mistralai/Mistral-Small-24B-Instruct-2501",
+      "revision": "9527884be6e5616bdd54de542f9ae13384489724",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "3c4ad5fa60dd8c7ccdf82fa4225864c903e107728fcaf859fa6052cb80c92ee9",
+      "repo": "mistralai/Mistral-Small-24B-Instruct-2501",
+      "revision": "0a4ae984cec6c56a077db4f6652441b0efd0a3a4",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "9d80bd7c509e91dc10b115eb11318e85ae2776f02130d4e1387df5581a2db8ce",
+      "repo": "mistralai/Mistral-Small-24B-Instruct-2501",
+      "revision": "8f4e4ef338fcc155464a42e15580e27a3bc91dd9",
+      "file": "chat_template.jinja",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "d99c0a28fd4eebd7ba2cc0309651f6d7c5486024989bc42f6bb4cc558d553689",
+      "repo": "mistralai/Mistral-Small-24B-Instruct-2501",
+      "revision": "2c5d4fe8c6cef24fed5d015e9851d45575dbbad5",
+      "file": "tokenizer_config.json",
+      "license": "apache-2.0",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    },
+    {
+      "template_sha256": "ab7813c3abdd9cb655905a410728b26c7884eca45ddfab8d9f931553485a7862",
+      "repo": "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF",
+      "revision": "ba223d14e45525f7fae81db77ea8cabeb2fc6c25",
+      "file": "NVIDIA-Nemotron3-Nano-4B-Q4_K_M.gguf",
+      "license": "nvidia-nemotron-open-model-license",
+      "reviewed": "Fetched by W-inference (Claude) on 2026-11-28 from the official repo at the pinned revision; text quoted in the PR for review."
+    }
+  ]
+}
