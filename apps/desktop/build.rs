@@ -54,6 +54,7 @@ const COMMANDS: &[&str] = &[
     "remove_project_file",
     "restore_project_file",
     "list_messages",
+    "get_chat_summary",
     "send_message",
     "regenerate",
     "stop_generation",

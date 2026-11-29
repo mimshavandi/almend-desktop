@@ -276,8 +276,9 @@ fn matching(col: &str, removal: &Removal) -> (String, i64) {
 }
 
 /// dn-store's own content: messages are redacted to the removal's marker (role, ids and
-/// place in the chat stay; tool-call arguments and errors go), and a chat title made in a
-/// tagged run goes back to [`UNTITLED`].
+/// place in the chat stay; tool-call arguments and errors go), a running summary that
+/// holds the content is deleted, and a chat title made in a tagged run goes back to
+/// [`UNTITLED`].
 pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
     let origin = removal.origin().as_str();
     let marker = serde_json::json!([{ "type": "text", "text": removal.marker() }]).to_string();
@@ -298,6 +299,12 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
         ),
         params![origin, bound, marker, now],
     )?;
+    // A summary of tagged content goes whole: the next long turn summarises what's left.
+    let (sum_where, bound) = matching("origins", removal);
+    changed += conn.execute(
+        &format!("DELETE FROM store_summaries WHERE {sum_where}"),
+        params![origin, bound],
+    )?;
     let (title_where, bound) = matching("title_origins", removal);
     changed += conn.execute(
         &format!(
@@ -317,7 +324,9 @@ pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Sta
          FROM (SELECT origins AS o FROM store_messages
                WHERE origins IS NOT NULL AND redacted_at IS NULL
                UNION ALL
-               SELECT title_origins FROM store_conversations WHERE title_origins IS NOT NULL) t,
+               SELECT title_origins FROM store_conversations WHERE title_origins IS NOT NULL
+               UNION ALL
+               SELECT origins FROM store_summaries WHERE origins IS NOT NULL) t,
               json_each(t.o) j
          GROUP BY j.key",
     )?;

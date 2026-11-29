@@ -28,6 +28,10 @@ pub enum RecoveryAction {
     SetContextSize {
         model_ref: String,
     },
+    /// The chat is too long for the model even after summarising its earlier messages, or
+    /// summarising failed (ADR-0020 §3, design SummaryMarker): the person can start a new
+    /// chat. Their message is kept.
+    NewChat,
 }
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Serialize, Deserialize)]
