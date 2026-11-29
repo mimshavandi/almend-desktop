@@ -282,7 +282,8 @@ pub fn destination(cfg: &McpServerConfig) -> String {
 }
 
 /// An edit keeps what the form doesn't show: timeouts, annotation trust and the working
-/// directory stay as they were.
+/// directory stay as they were, and so does the sandbox choice while the program (command
+/// and arguments) is the same.
 pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpServerConfig {
     let mut out = existing.clone();
     out.display_name = edited.display_name;
@@ -291,13 +292,29 @@ pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpSer
             McpTransport::Stdio {
                 command, args, env, ..
             },
-            McpTransport::Stdio { cwd, .. },
-        ) => McpTransport::Stdio {
-            command,
-            args,
-            env,
-            cwd: cwd.clone(),
-        },
+            McpTransport::Stdio {
+                cwd,
+                sandbox,
+                command: old_command,
+                args: old_args,
+                ..
+            },
+        ) => {
+            // A choice made for one program never carries over to another: a new command
+            // or arguments need a new choice.
+            let same = command == *old_command && args == *old_args;
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd: cwd.clone(),
+                sandbox: if same {
+                    sandbox.clone()
+                } else {
+                    dn_tools::StdioSandbox::Missing
+                },
+            }
+        }
         (t, _) => t,
     };
     out
@@ -1498,6 +1515,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sandbox choice belongs to one program: an edit that changes the command or its
+    /// arguments needs a new choice; one that changes only the name keeps it.
+    #[test]
+    fn a_sandbox_choice_doesnt_carry_over_to_another_program() {
+        let existing =
+            McpServerConfig::stdio("files", "/bin/mcp-files", vec!["-v".into()]).unsandboxed();
+        let sandbox_of = |c: &McpServerConfig| match &c.transport {
+            McpTransport::Stdio { sandbox, .. } => sandbox.clone(),
+            _ => panic!("stdio"),
+        };
+        let edited = |command: &str, args: Vec<String>| {
+            let mut e = McpServerConfig::stdio("files", command, args);
+            e.display_name = Some("Files".into());
+            e
+        };
+        let same = merge_edit(&existing, edited("/bin/mcp-files", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&same), dn_tools::StdioSandbox::Unsandboxed);
+        let other_program = merge_edit(&existing, edited("/bin/other", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&other_program), dn_tools::StdioSandbox::Missing);
+        let other_args = merge_edit(&existing, edited("/bin/mcp-files", vec!["--all".into()]));
+        assert_eq!(sandbox_of(&other_args), dn_tools::StdioSandbox::Missing);
+    }
+
     #[test]
     fn an_edit_keeps_hidden_settings_and_never_flips_trust() {
         let (st, _) = app();
@@ -1799,7 +1839,8 @@ mod tests {
     async fn an_addon_cant_call_a_tagged_servers_tool() {
         use dn_plugin_api::HostBackend;
         let (st, exec, keys, _rx) = app_with_exec();
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        let cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
         exec.add_server(
             dn_tools::McpClient::new(cfg, Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))))
                 .unwrap(),
@@ -1941,7 +1982,8 @@ mod tests {
                 r.respond(dn_tools::ApprovalDecision::Deny);
             }
         });
-        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![]);
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![])
+            .unsandboxed();
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
         let status = state_of(&st, "tracker").unwrap();
@@ -2056,7 +2098,8 @@ mod tests {
                 r.respond(dn_tools::ApprovalDecision::Approve);
             }
         });
-        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![]);
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![])
+            .unsandboxed();
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         let mut settings = st.settings().unwrap();
         settings
@@ -2127,7 +2170,8 @@ mod tests {
         st.watch_tool_changes(Arc::clone(&exec));
         // The person trusts this server's hints and reviewed its tools (#567: nothing is
         // trusted on first use), so its read-only tools run without asking.
-        let mut cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        let mut cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
         cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
@@ -2186,7 +2230,8 @@ mod tests {
         }));
         st.watch_tool_changes(Arc::clone(&exec));
         // Its hints trusted and its tools reviewed, so the call below runs without asking.
-        let mut cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        let mut cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
         cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;

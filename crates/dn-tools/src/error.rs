@@ -60,6 +60,9 @@ pub enum ToolErrorKind {
     /// A background job's call needs a person: the host queues it for the user, and it is
     /// never approved on its own (ADR-0013 §2).
     Held,
+    /// A stdio server has no sandbox choice (ADR-0021 Amendment A): it doesn't start until
+    /// the person chooses "in the sandbox" or "run without sandbox".
+    NeedsSandboxChoice,
 }
 
 impl ToolError {
@@ -148,6 +151,10 @@ impl ToolError {
             ToolErrorKind::Held => {
                 format!("\"{tool}\" waits for your answer in Almend before it runs.")
             }
+            ToolErrorKind::NeedsSandboxChoice => format!(
+                "The tool server for \"{tool}\" needs a choice before it can start: in the \
+                 sandbox, or with your full access."
+            ),
             ToolErrorKind::OutcomeUnknown => format!(
                 "An earlier \"{tool}\" action may or may not have gone through. Check it and \
                  confirm before running it again."

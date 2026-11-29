@@ -16,7 +16,10 @@ pub struct LaunchSpec {
     pub program: PathBuf,
     pub args: Vec<String>,
     pub cwd: PathBuf,
-    /// The whole environment of the runtime.
+    /// The whole environment of the runtime. **Never in the JSON argument**: it can hold a
+    /// tool server's secrets, and any local user can read a process's arguments. The library
+    /// sets it as the launcher's own environment instead, and the launcher passes that on.
+    #[serde(skip)]
     pub env: Vec<(String, String)>,
     /// `RLIMIT_FSIZE`: no single file can grow past this.
     pub file_size_cap: u64,
