@@ -35,6 +35,9 @@ pub struct ToolContext {
     /// narrowing. Layers are only ever added, so a nested call can't widen what its caller
     /// was allowed (ADR-0013 §4).
     pub allowed_tools: Vec<Vec<String>>,
+    /// The run belongs to an incognito chat: a tool keeps nothing of it beyond the run
+    /// (#510: full tool results stay in memory and go with [`ToolExecutor::run_finished`]).
+    pub incognito: bool,
 }
 
 /// Result of a tool call, fed back to the model as a `Role::Tool` message.
@@ -78,6 +81,10 @@ pub trait ToolExecutor: Send + Sync {
         call: &'a ToolCall,
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>>;
+
+    /// The run `run_id` ended, however it ended: drop anything kept only for it. The loop
+    /// calls it once per run; a wrapping executor passes it on to what it wraps.
+    fn run_finished(&self, _run_id: dn_core::Id) {}
 }
 
 /// No tools: the loop degenerates to a single streamed model reply.
@@ -113,6 +120,7 @@ mod tests {
             step: 0,
             cancel: CancelToken::new(),
             allowed_tools: Vec::new(),
+            incognito: false,
         };
         let call = ToolCall {
             id: "c1".into(),
