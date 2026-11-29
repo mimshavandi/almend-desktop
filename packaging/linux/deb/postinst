@@ -1,0 +1,32 @@
+#!/bin/sh
+# Almend .deb postinst for the sandbox launcher's AppArmor profile (ADR-0021 Amendment B,
+# Option 1, with the person's consent).
+#
+# The package ships the profile inactive, under /usr/share/almend/apparmor/. It's never
+# installed here: only the app's consent flow puts it into /etc/apparmor.d, after the person
+# agrees. What this script does is keep an agreed profile current. If the person already
+# installed it, an upgrade replaces it with this version and reloads it, so an old profile
+# isn't left behind. A fresh install does nothing.
+set -e
+
+PROFILE=usr.bin.dn-sandbox-launch
+SRC=/usr/share/almend/apparmor/$PROFILE
+DST=/etc/apparmor.d/$PROFILE
+
+case "$1" in
+    configure)
+        # Only a profile the person agreed to, and only where AppArmor 4 can read it.
+        if [ -e "$DST" ] && [ -e /etc/apparmor.d/abi/4.0 ] \
+            && command -v apparmor_parser >/dev/null 2>&1; then
+            install -m 0644 "$SRC" "$DST"
+            if [ -d /sys/kernel/security/apparmor ]; then
+                if ! apparmor_parser -r -T -W "$DST"; then
+                    echo "almend: the sandbox launcher's AppArmor profile didn't reload;" \
+                        "tool servers that need the internet stay unavailable until it does." >&2
+                fi
+            fi
+        fi
+        ;;
+esac
+
+exit 0
