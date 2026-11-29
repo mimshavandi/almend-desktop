@@ -16,6 +16,7 @@
     "allow-remove-mcp-server",
     "allow-connect-catalogue",
     "allow-connect-service",
+    "allow-connect-own-app",
     "allow-restore-mcp-server",
     "allow-reconnect-mcp-server",
     "allow-sign-in-mcp-server",

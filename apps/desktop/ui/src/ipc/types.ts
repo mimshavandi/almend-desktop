@@ -580,8 +580,20 @@ export interface ConnectEntryView {
   review_source: string;
   /** False: no longer reviewed (shown only when added, to offer removal). */
   reviewed: boolean;
+  /** Connect offers it now. A reviewed entry for the person's own app isn't offered yet (#484). */
+  offered: boolean;
+  /** `oauth`, or where the person's own app is made (#478). */
+  sign_in: "oauth" | "google" | "microsoft";
+  /** An app of this provider is already set up on another server and can be used again. */
+  own_app_ready: boolean;
   /** The tool server it is added as, if it is. */
   server_id: string | null;
+}
+
+/** The person's own app, pasted in the guided setup (#478). The secret goes to the keychain. */
+export interface OwnAppInput {
+  client_id: string;
+  client_secret: string | null;
 }
 
 export interface ConnectView {

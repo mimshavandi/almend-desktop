@@ -12,6 +12,7 @@ const COMMANDS: &[&str] = &[
     // Connect (ADR-0018): the reviewed services, and adding one as a tool server.
     "connect_catalogue",
     "connect_service",
+    "connect_own_app",
     "restore_mcp_server",
     "reconnect_mcp_server",
     "sign_in_mcp_server",

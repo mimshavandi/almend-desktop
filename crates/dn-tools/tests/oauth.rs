@@ -227,6 +227,7 @@ async fn pkce_flow_stores_tokens_and_connects() {
             scopes: vec!["tools".into()],
             client_id: None,
             client_secret_id: None,
+            auth_hosts: Vec::new(),
         });
     }
 
@@ -307,6 +308,7 @@ async fn an_error_redirect_counts_only_with_the_sign_ins_state() {
             scopes: vec!["tools".into()],
             client_id: None,
             client_secret_id: None,
+            auth_hosts: Vec::new(),
         });
     }
     let redirect = "http://127.0.0.1:1/callback";
@@ -365,6 +367,7 @@ async fn an_own_client_with_a_secret_signs_in_and_refreshes() {
             scopes: vec!["tools".into()],
             client_id: Some("own-client".into()),
             client_secret_id: Some("mcp.own.oauth_client".into()),
+            auth_hosts: Vec::new(),
         });
     }
     cfg.validate().unwrap();
@@ -424,6 +427,7 @@ async fn a_missing_client_secret_is_a_clear_error_before_the_browser_opens() {
             scopes: vec![],
             client_id: Some("own-client".into()),
             client_secret_id: Some("mcp.own.oauth_client".into()),
+            auth_hosts: Vec::new(),
         });
     }
     let e = oauth
@@ -435,6 +439,62 @@ async fn a_missing_client_secret_is_a_clear_error_before_the_browser_opens() {
     // A secret without its client id is refused as a setting.
     if let McpTransport::StreamableHttp { oauth: Some(o), .. } = &mut cfg.transport {
         o.client_id = None;
+    }
+    assert!(cfg.validate().is_err());
+}
+
+/// A server pinned to its provider's sign-in hosts (a person's own Google app): sign-in
+/// endpoints discovered anywhere else are refused before the browser opens or the client
+/// secret is sent, and stored tokens aren't used either.
+#[tokio::test]
+async fn sign_in_pinned_to_other_hosts_is_refused_before_the_secret_is_sent() {
+    let (url, state) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets.set("mcp.own.oauth_client", "own-secret").unwrap();
+    let oauth = Arc::new(OAuthManager::new(secrets.clone()));
+    let mut cfg = McpServerConfig::http("own", url);
+    if let McpTransport::StreamableHttp { oauth, .. } = &mut cfg.transport {
+        *oauth = Some(OAuthSettings {
+            credential_secret_id: "mcp.own.oauth".into(),
+            scopes: vec!["tools".into()],
+            client_id: Some("own-client".into()),
+            client_secret_id: Some("mcp.own.oauth_client".into()),
+            auth_hosts: vec!["accounts.google.com".into(), "oauth2.googleapis.com".into()],
+        });
+    }
+    cfg.validate().unwrap();
+    let e = oauth
+        .begin(&cfg, "http://127.0.0.1:1/callback")
+        .await
+        .unwrap_err();
+    assert!(
+        e.developer_message
+            .contains("aren't on accounts.google.com"),
+        "{e:?}"
+    );
+    assert!(e.person_message.is_some());
+    assert!(state.token_requests.lock().unwrap().is_empty());
+
+    // Stored tokens aren't used with endpoints elsewhere either.
+    secrets
+        .set(
+            "mcp.own.oauth",
+            r#"{"client_id":"own-client","token_response":null,"granted_scopes":[]}"#,
+        )
+        .unwrap();
+    let client = McpClient::new(cfg.clone(), secrets.clone())
+        .unwrap()
+        .with_auth(oauth.clone());
+    assert!(client.connect().await.is_err());
+    assert!(state.token_requests.lock().unwrap().is_empty());
+
+    // A pinned host must be a host name.
+    if let McpTransport::StreamableHttp { oauth: Some(o), .. } = &mut cfg.transport {
+        o.auth_hosts = vec!["accounts.google.com/evil".into()];
     }
     assert!(cfg.validate().is_err());
 }
