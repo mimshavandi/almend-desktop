@@ -10,14 +10,19 @@
 //!   other start checks. A run that doesn't fit is recorded as skipped with the reason and
 //!   never started ([`crate::budget`]).
 //! - **Pause-all and quiet hours:** nothing starts, not even a catch-up or a "Run now"
-//!   answer, while either is on.
+//!   answer, while either is on. A run that comes due on time inside quiet hours is held
+//!   and runs, late, when they end, whatever the missed-run rule says (ADR-0013: it
+//!   waits). After pause-all, the missed-run rule decides: the person stopped jobs.
+//! - **"Not now":** a job that returns [`JobOutcome::Defer`] didn't run: its run is removed
+//!   and its scheduled time runs again, late, at the time it asked for (at least a minute
+//!   on, never past its next scheduled time). See [`store::defer`].
 
 use crate::budget;
-use crate::decide::{Decision, decide, in_quiet_hours};
+use crate::decide::{Decision, decide, in_quiet_hours, next_after};
 use crate::store::{self, Outcome};
 use crate::{JobKey, JobsError, Result};
 use dn_plugin_api::LocalTime;
-use dn_plugin_api::{BoxFuture, CancelToken, JobContext, JobDecl, PluginError};
+use dn_plugin_api::{BoxFuture, CancelToken, JobContext, JobDecl, JobOutcome, PluginError};
 use rusqlite::Connection;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -25,6 +30,9 @@ use tokio::sync::Notify;
 
 /// How often the loop looks for due jobs when nothing wakes it, in seconds.
 pub const TICK_SECS: u64 = 30;
+
+/// The soonest a deferred run tries again, in seconds.
+pub const MIN_DEFER_SECS: i64 = 60;
 
 /// How many days of token usage are kept, for the usage view and each job's expected need.
 pub const USAGE_KEPT_DAYS: i64 = 30;
@@ -58,6 +66,12 @@ pub enum Event {
         job: JobKey,
         missed: u64,
     },
+    /// The job said "not now": its run was removed, and its time runs again at `until`.
+    Deferred {
+        job: JobKey,
+        run: dn_core::Id,
+        until: i64,
+    },
     /// A run didn't start because it didn't fit in the daily token budget
     /// ([`crate::budget`]). It's recorded as skipped, with the reason.
     OverBudget {
@@ -82,7 +96,7 @@ pub trait JobHost: Send + Sync {
         &'a self,
         job: &'a JobKey,
         ctx: &'a JobContext,
-    ) -> BoxFuture<'a, std::result::Result<(), PluginError>>;
+    ) -> BoxFuture<'a, std::result::Result<JobOutcome, PluginError>>;
 
     /// Something changed. Called on the scheduler's task, so keep it quick.
     fn changed(&self, event: Event);
@@ -138,11 +152,33 @@ impl Scheduler {
     }
 
     fn quiet_or_paused(&self, conn: &Connection, now: i64) -> Result<bool> {
-        if store::paused(conn)? {
-            return Ok(true);
-        }
+        Ok(store::paused(conn)? || self.quiet(conn, now)?)
+    }
+
+    fn quiet(&self, conn: &Connection, now: i64) -> Result<bool> {
         let (start, end) = store::quiet_hours(conn)?;
         Ok(in_quiet_hours(now, &*self.clock, start, end))
+    }
+
+    /// Inside quiet hours: records each on-time run that comes due, so it runs when they
+    /// end. Nothing starts.
+    fn hold_for_quiet_hours(&self, conn: &Connection, now: i64) -> Result<()> {
+        for job in &self.jobs {
+            let state = store::job_state(conn, &job.key)?;
+            let Some(since) = state.since().filter(|_| state.enabled) else {
+                continue;
+            };
+            let rule = state.missed_rule.unwrap_or(job.decl.missed_run);
+            if let Decision::Run {
+                scheduled_for,
+                late: false,
+                ..
+            } = decide(&job.decl.schedule, &rule, since, now, &*self.clock)
+            {
+                store::hold_for_quiet_hours(conn, &job.key, scheduled_for)?;
+            }
+        }
+        Ok(())
     }
 
     /// Decides for every enabled job, records skips and questions, and returns the runs
@@ -152,8 +188,11 @@ impl Scheduler {
         let mut runs = Vec::new();
         let mut events = Vec::new();
         self.with_db(|conn| {
-            if self.quiet_or_paused(conn, now)? {
+            if store::paused(conn)? {
                 return Ok(());
+            }
+            if self.quiet(conn, now)? {
+                return self.hold_for_quiet_hours(conn, now);
             }
             for (i, job) in self.jobs.iter().enumerate() {
                 let state = store::job_state(conn, &job.key)?;
@@ -161,8 +200,44 @@ impl Scheduler {
                     continue;
                 };
                 let rule = state.missed_rule.unwrap_or(job.decl.missed_run);
-                match decide(&job.decl.schedule, &rule, since, now, &*self.clock) {
-                    Decision::Wait => {}
+                let mut decision = decide(&job.decl.schedule, &rule, since, now, &*self.clock);
+                // A time held for quiet hours runs now, whatever the rule says, unless a
+                // newer time came due since.
+                if let Some(held) = state.held_for.filter(|h| *h > since) {
+                    decision = match decision {
+                        Decision::Ask {
+                            scheduled_for,
+                            missed,
+                        }
+                        | Decision::Skip {
+                            scheduled_for,
+                            missed,
+                            ..
+                        } if scheduled_for == held => Decision::Run {
+                            scheduled_for,
+                            late: true,
+                            covers_runs: missed,
+                        },
+                        other => other,
+                    };
+                }
+                match decision {
+                    // Nothing newer is due: a deferred run's time comes round again.
+                    Decision::Wait => {
+                        if let Some((scheduled_for, until)) = state.deferred
+                            && now >= until
+                        {
+                            runs.push((
+                                i,
+                                Planned {
+                                    scheduled_for,
+                                    late: true,
+                                    covers_runs: 1,
+                                    answered: true,
+                                },
+                            ));
+                        }
+                    }
                     Decision::Run {
                         scheduled_for,
                         late,
@@ -209,9 +284,9 @@ impl Scheduler {
         Ok(runs)
     }
 
-    /// Starts one planned run, or returns `None` when it may not start any more: pause-all
+    /// Starts one planned run, or returns `None` when it may not start any more (pause-all
     /// or quiet hours began, the job was turned off or removed, or its time was settled
-    /// meanwhile. The cancel token is registered before that check, so pause-all can
+    /// meanwhile) or when the job deferred it. The cancel token is registered before that check, so pause-all can
     /// always reach a run that does start.
     async fn run_planned(&self, index: usize, planned: Planned) -> Result<Option<Outcome>> {
         let job = &self.jobs[index];
@@ -302,7 +377,29 @@ impl Scheduler {
         };
         let (outcome, error) = tokio::select! {
             result = tokio::time::timeout(Duration::from_secs(budget), work) => match result {
-                Ok(Ok(())) => (Outcome::Succeeded, None),
+                Ok(Ok(JobOutcome::Done)) => (Outcome::Succeeded, None),
+                Ok(Ok(JobOutcome::Defer { until })) => {
+                    *self.current.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                    let earliest = self.clock.now().saturating_add(MIN_DEFER_SECS);
+                    let mut until = until.max(earliest);
+                    if let Some(next) =
+                        next_after(&job.decl.schedule, planned.scheduled_for, &*self.clock)
+                    {
+                        until = until.min(next);
+                    }
+                    if self.with_db(|conn| store::defer(conn, run, until))? {
+                        self.host.changed(Event::Deferred {
+                            job: job.key.clone(),
+                            run,
+                            until,
+                        });
+                    }
+                    return Ok(None);
+                }
+                Ok(Ok(_)) => (
+                    Outcome::Failed,
+                    Some("the job returned an outcome this version doesn't know".to_owned()),
+                ),
                 Ok(Err(e)) => (Outcome::Failed, Some(e.to_string())),
                 Err(_) => {
                     cancel.cancel();
@@ -500,7 +597,8 @@ mod tests {
     #[derive(Default)]
     struct FakeHost {
         runs: AtomicUsize,
-        mode: AtomicUsize, // 0 ok, 1 fail, 2 hang
+        mode: AtomicUsize, // 0 ok, 1 fail, 2 hang, 3 defer until `defer_until`
+        defer_until: AtomicI64,
         events: Mutex<Vec<Event>>,
         contexts: Mutex<Vec<(bool, u64, i64)>>,
     }
@@ -509,20 +607,22 @@ mod tests {
             &'a self,
             _job: &'a JobKey,
             ctx: &'a JobContext,
-        ) -> BoxFuture<'a, std::result::Result<(), PluginError>> {
+        ) -> BoxFuture<'a, std::result::Result<JobOutcome, PluginError>> {
             self.runs.fetch_add(1, Ordering::SeqCst);
             self.contexts
                 .lock()
                 .unwrap()
                 .push((ctx.late, ctx.covers_runs, ctx.scheduled_for));
             let mode = self.mode.load(Ordering::SeqCst);
+            let until = self.defer_until.load(Ordering::SeqCst);
             Box::pin(async move {
                 match mode {
-                    0 => Ok(()),
+                    0 => Ok(JobOutcome::Done),
                     1 => Err(PluginError::failed("the mail server refused")),
+                    3 => Ok(JobOutcome::Defer { until }),
                     _ => {
                         std::future::pending::<()>().await;
-                        Ok(())
+                        Ok(JobOutcome::Done)
                     }
                 }
             })
@@ -668,6 +768,158 @@ mod tests {
         assert!(host.contexts.lock().unwrap()[0].0, "it ran late");
     }
 
+    fn set_now(clock: &FakeClock, t: i64) {
+        clock.0.store(t, Ordering::SeqCst);
+    }
+
+    /// A run due inside quiet hours runs when they end, even when the missed-run rule
+    /// would skip it (`skip`, or a `catch_up_once` no longer fresh by then).
+    #[tokio::test]
+    async fn a_run_held_by_quiet_hours_runs_when_they_end_whatever_the_rule() {
+        for rule in [
+            MissedRunRule::Skip,
+            MissedRunRule::CatchUpOnce {
+                fresh_for_secs: 600,
+            },
+            MissedRunRule::Ask,
+        ] {
+            let (host, s, clock) = setup(rule, MON, MON + 7 * H);
+            store::set_quiet_hours(&s.db.lock().unwrap(), 6 * 60, 9 * 60).unwrap();
+            assert_eq!(s.run_due().await.unwrap(), 0, "{rule:?}: waits");
+            set_now(&clock, MON + 8 * H);
+            assert_eq!(s.run_due().await.unwrap(), 0, "{rule:?}: still quiet");
+            assert!(
+                store::history(&s.db.lock().unwrap(), &key("daily"), 5)
+                    .unwrap()
+                    .is_empty(),
+                "{rule:?}: the wait isn't a run"
+            );
+            set_now(&clock, MON + 9 * H + 30);
+            assert_eq!(s.run_due().await.unwrap(), 1, "{rule:?}: runs at the end");
+            assert_eq!(
+                host.contexts.lock().unwrap()[0],
+                (true, 1, MON + 7 * H),
+                "{rule:?}: late, for 07:00"
+            );
+            assert!(
+                store::questions(&s.db.lock().unwrap()).unwrap().is_empty(),
+                "{rule:?}: nothing asked"
+            );
+            // The next day is on time again.
+            set_now(&clock, MON + 31 * H);
+            assert_eq!(s.run_due().await.unwrap(), 0, "{rule:?}: quiet again");
+        }
+    }
+
+    /// After pause-all the missed-run rule decides: the person stopped jobs on purpose.
+    #[tokio::test]
+    async fn after_pause_all_the_missed_run_rule_decides() {
+        let (host, s, clock) = setup(MissedRunRule::Skip, MON, MON + 7 * H);
+        s.set_paused(true).unwrap();
+        assert_eq!(s.run_due().await.unwrap(), 0);
+        set_now(&clock, MON + 9 * H);
+        s.set_paused(false).unwrap();
+        assert_eq!(s.run_due().await.unwrap(), 0);
+        assert_eq!(host.runs.load(Ordering::SeqCst), 0);
+        let h = store::history(&s.db.lock().unwrap(), &key("daily"), 5).unwrap();
+        assert_eq!(h[0].outcome, Outcome::Skipped);
+    }
+
+    /// "Not now": the run is removed, isn't counted, and the same time runs at `until`.
+    #[tokio::test]
+    async fn a_deferred_run_isnt_a_run_and_its_time_runs_at_until() {
+        let (host, s, clock) = setup(FRESH, MON, MON + 7 * H);
+        host.mode.store(3, Ordering::SeqCst);
+        host.defer_until.store(MON + 7 * H + 1800, Ordering::SeqCst);
+        assert_eq!(s.run_due().await.unwrap(), 0, "a deferral isn't a run");
+        {
+            let conn = s.db.lock().unwrap();
+            assert!(store::history(&conn, &key("daily"), 5).unwrap().is_empty());
+            let st = store::job_state(&conn, &key("daily")).unwrap();
+            assert_eq!(st.deferred, Some((MON + 7 * H, MON + 7 * H + 1800)));
+            assert_eq!(st.last_success, None);
+        }
+        assert!(host.events.lock().unwrap().iter().any(|e| matches!(
+            e,
+            Event::Deferred { until, .. } if *until == MON + 7 * H + 1800
+        )));
+        set_now(&clock, MON + 7 * H + 1200);
+        assert_eq!(s.run_due().await.unwrap(), 0, "not yet");
+        host.mode.store(0, Ordering::SeqCst);
+        set_now(&clock, MON + 7 * H + 1800);
+        assert_eq!(s.run_due().await.unwrap(), 1);
+        assert_eq!(
+            host.contexts.lock().unwrap().last().copied(),
+            Some((true, 1, MON + 7 * H))
+        );
+        let conn = s.db.lock().unwrap();
+        let st = store::job_state(&conn, &key("daily")).unwrap();
+        assert_eq!(st.deferred, None);
+        assert_eq!(st.last_success, Some(MON + 7 * H));
+        let h = store::history(&conn, &key("daily"), 5).unwrap();
+        assert_eq!(h.len(), 1);
+        assert_eq!(h[0].outcome, Outcome::Succeeded);
+    }
+
+    /// A deferral is at least a minute and never past the next scheduled time, which runs
+    /// instead; quiet hours hold a deferred retry too.
+    #[tokio::test]
+    async fn a_deferral_is_bounded_and_waits_for_quiet_hours() {
+        let (host, s, clock) = setup(FRESH, MON, MON + 7 * H);
+        host.mode.store(3, Ordering::SeqCst);
+        host.defer_until.store(MON, Ordering::SeqCst);
+        s.run_due().await.unwrap();
+        let deferred = |s: &Scheduler| {
+            store::job_state(&s.db.lock().unwrap(), &key("daily"))
+                .unwrap()
+                .deferred
+        };
+        assert_eq!(
+            deferred(&s),
+            Some((MON + 7 * H, MON + 7 * H + MIN_DEFER_SECS))
+        );
+        // Asked for two days later: tried again at the next 07:00, which runs instead.
+        host.defer_until.store(MON + 55 * H, Ordering::SeqCst);
+        set_now(&clock, MON + 7 * H + MIN_DEFER_SECS);
+        assert_eq!(s.run_due().await.unwrap(), 0);
+        assert_eq!(deferred(&s), Some((MON + 7 * H, MON + 31 * H)));
+        host.mode.store(0, Ordering::SeqCst);
+        set_now(&clock, MON + 31 * H);
+        assert_eq!(s.run_due().await.unwrap(), 1);
+        assert_eq!(
+            host.contexts.lock().unwrap().last().copied(),
+            Some((false, 1, MON + 31 * H)),
+            "the newer time, on time"
+        );
+        assert_eq!(deferred(&s), None);
+        // A retry due inside quiet hours waits for them to end.
+        host.mode.store(3, Ordering::SeqCst);
+        host.defer_until
+            .store(MON + 55 * H + 1800, Ordering::SeqCst);
+        set_now(&clock, MON + 55 * H);
+        s.run_due().await.unwrap();
+        store::set_quiet_hours(&s.db.lock().unwrap(), 7 * 60 + 15, 8 * 60).unwrap();
+        host.mode.store(0, Ordering::SeqCst);
+        set_now(&clock, MON + 55 * H + 1800);
+        assert_eq!(s.run_due().await.unwrap(), 0, "quiet");
+        set_now(&clock, MON + 56 * H + 60);
+        assert_eq!(s.run_due().await.unwrap(), 1);
+    }
+
+    /// Tokens a deferred run used count toward the day, not toward the job's expected need.
+    #[test]
+    fn a_deferred_runs_tokens_count_for_the_day_only() {
+        let conn = db();
+        let k = key("daily");
+        store::set_enabled(&conn, &k, true, 1).unwrap();
+        let run = store::start_run(&conn, &k, 5, false, 1, 6).unwrap();
+        budget::record_usage(&conn, run, 7, 500).unwrap();
+        assert!(store::defer(&conn, run, 100).unwrap());
+        assert_eq!(budget::used(&conn, 7).unwrap(), 500);
+        assert_eq!(budget::expected(&conn, &k).unwrap(), 0);
+        assert!(!store::defer(&conn, run, 100).unwrap(), "already gone");
+    }
+
     #[tokio::test]
     async fn delete_all_empties_jobs_and_held_calls() {
         let (_, s, _) = setup(FRESH, MON, MON + 7 * H);
@@ -707,10 +959,10 @@ mod tests {
                 &'a self,
                 _job: &'a JobKey,
                 _ctx: &'a JobContext,
-            ) -> BoxFuture<'a, std::result::Result<(), PluginError>> {
+            ) -> BoxFuture<'a, std::result::Result<JobOutcome, PluginError>> {
                 self.1.fetch_add(1, Ordering::SeqCst);
                 store::set_enabled(&self.0.lock().unwrap(), &key("second"), false, MON).unwrap();
-                Box::pin(async { Ok(()) })
+                Box::pin(async { Ok(JobOutcome::Done) })
             }
             fn changed(&self, _: Event) {}
         }
