@@ -134,30 +134,65 @@ pub fn status(paths: &Paths) -> SandboxPermission {
     SandboxPermission::Allowed { since_ms }
 }
 
+/// Set by [`cancel`] while a helper waits for the password: the waiting `pkexec` is stopped.
+static CANCEL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// One helper at a time: a second Allow or Remove while one waits is refused.
+static RUNNING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Stops a helper that's waiting for the password (the dialog's Not now while waiting). The
+/// person may signal it: `pkexec` keeps their real user id until the helper starts, and once
+/// it has, the signal is refused and the helper finishes.
+pub fn cancel() {
+    CANCEL.store(true, std::sync::atomic::Ordering::SeqCst);
+}
+
 /// Runs one helper through `pkexec`. Blocks while the system asks for the password.
 fn run_helper(paths: &Paths, helper: &Path) -> Result<(), Failure> {
+    use std::io::Read;
     if !is_file(&paths.pkexec) {
         return Err(Failure::NoPassword);
     }
     if !is_file(helper) {
         return Err(Failure::NoPackage);
     }
-    let out = std::process::Command::new(&paths.pkexec)
+    let Ok(_one) = RUNNING.try_lock() else {
+        return Err(Failure::Other(
+            "another change is waiting for your password".into(),
+        ));
+    };
+    CANCEL.store(false, std::sync::atomic::Ordering::SeqCst);
+    let mut child = std::process::Command::new(&paths.pkexec)
         .arg(helper)
         .stdin(std::process::Stdio::null())
-        .output()
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
         .map_err(|e| Failure::Other(format!("couldn't start pkexec ({e})")))?;
-    if out.status.success() {
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {}
+            Err(e) => return Err(Failure::Other(format!("couldn't wait for pkexec ({e})"))),
+        }
+        if CANCEL.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(Failure::Cancelled);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
+    if status.success() {
         return Ok(());
     }
-    let failure = Failure::from_exit(out.status.code());
+    let mut stderr = String::new();
+    if let Some(mut e) = child.stderr.take() {
+        let _ = e.read_to_string(&mut stderr);
+    }
+    let failure = Failure::from_exit(status.code());
     tracing::warn!(
         "sandbox permission helper {} failed: {failure:?}; stderr: {}",
         helper.display(),
-        String::from_utf8_lossy(&out.stderr)
-            .chars()
-            .take(400)
-            .collect::<String>()
+        stderr.chars().take(400).collect::<String>()
     );
     Err(failure)
 }
@@ -176,7 +211,9 @@ pub fn remove(paths: &Paths) -> Result<SandboxPermission, Failure> {
 
 pub mod commands {
     use super::{Failure, Paths, SandboxPermission};
+    use crate::commands::AppStateRef;
     use crate::error::IpcError;
+    use std::sync::Arc;
 
     type IpcResult<T> = Result<T, IpcError>;
 
@@ -198,6 +235,32 @@ pub mod commands {
             .map_err(ipc)
     }
 
+    /// Restarts every sandboxed local server with allowed hosts, so a change to the rule
+    /// takes effect: after Allow the one that asked starts; after Remove running ones stop
+    /// and say they need the permission.
+    async fn restart_networked(state: &AppStateRef<'_>) {
+        let st = Arc::clone(state.inner());
+        let Some(exec) = st.executor.clone() else {
+            return;
+        };
+        let Ok(settings) = st.settings() else {
+            return;
+        };
+        for cfg in settings.mcp_servers {
+            let networked = matches!(
+                &cfg.transport,
+                dn_tools::McpTransport::Stdio {
+                    sandbox: dn_tools::StdioSandbox::Sandboxed(s),
+                    ..
+                } if !s.allow.is_empty()
+            );
+            if networked {
+                let epoch = st.mcp_epoch_now();
+                st.connect_mcp_server(&exec, cfg, epoch).await;
+            }
+        }
+    }
+
     /// Settings › Tools › Sandbox on this computer: the rule's state.
     #[tauri::command]
     pub async fn sandbox_permission_status() -> IpcResult<SandboxPermission> {
@@ -206,20 +269,39 @@ pub mod commands {
 
     /// The dialog's Allow: the system asks for the password, then the rule is added.
     #[tauri::command]
-    pub async fn sandbox_permission_allow() -> IpcResult<SandboxPermission> {
-        blocking(|| super::allow(&Paths::default())).await
+    pub async fn sandbox_permission_allow(state: AppStateRef<'_>) -> IpcResult<SandboxPermission> {
+        let s = blocking(|| super::allow(&Paths::default())).await?;
+        restart_networked(&state).await;
+        Ok(s)
     }
 
     /// Settings' Remove permission: the system's password prompt is the confirmation.
     #[tauri::command]
-    pub async fn sandbox_permission_remove() -> IpcResult<SandboxPermission> {
-        blocking(|| super::remove(&Paths::default())).await
+    pub async fn sandbox_permission_remove(state: AppStateRef<'_>) -> IpcResult<SandboxPermission> {
+        let s = blocking(|| super::remove(&Paths::default())).await?;
+        restart_networked(&state).await;
+        Ok(s)
+    }
+
+    /// The dialog's Not now while the system waits for the password.
+    #[tauri::command]
+    pub async fn sandbox_permission_cancel() -> IpcResult<()> {
+        super::cancel();
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The helper runs share the module's cancel flag and one-at-a-time lock: these tests
+    /// take turns.
+    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn serial() -> std::sync::MutexGuard<'static, ()> {
+        SERIAL.lock().unwrap_or_else(|p| p.into_inner())
+    }
 
     struct Fixture {
         dir: PathBuf,
@@ -318,6 +400,7 @@ mod tests {
     #[test]
     #[cfg(unix)]
     fn a_missing_pkexec_or_helper_never_runs_anything() {
+        let _turn = serial();
         let f = Fixture::new("missing");
         assert_eq!(allow(&f.paths), Err(Failure::NoPassword));
         f.write(&f.paths.pkexec, "#!/bin/sh\nexit 0\n");
@@ -326,7 +409,30 @@ mod tests {
 
     #[test]
     #[cfg(unix)]
+    fn not_now_stops_a_helper_waiting_for_the_password() {
+        let _turn = serial();
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new("cancel");
+        // A stand-in pkexec that waits, like a password prompt nobody answers.
+        f.write(&f.paths.pkexec, "#!/bin/sh\nsleep 30\n");
+        std::fs::set_permissions(&f.paths.pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.write(&f.paths.allow_helper, "#!/bin/sh\n");
+        let paths = f.paths.clone();
+        let started = std::time::Instant::now();
+        let waiting = std::thread::spawn(move || allow(&paths));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        cancel();
+        assert_eq!(waiting.join().unwrap(), Err(Failure::Cancelled));
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "stopped, not waited out"
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
     fn pkexec_runs_exactly_the_fixed_helper_and_nothing_else() {
+        let _turn = serial();
         use std::os::unix::fs::PermissionsExt;
         let f = Fixture::new("argv");
         let log = f.dir.join("argv");

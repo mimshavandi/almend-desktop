@@ -11,6 +11,7 @@ const COMMANDS: &[&str] = &[
     "sandbox_permission_status",
     "sandbox_permission_allow",
     "sandbox_permission_remove",
+    "sandbox_permission_cancel",
     "save_mcp_server",
     "remove_mcp_server",
     // Connect (ADR-0018): the reviewed services, and adding one as a tool server.

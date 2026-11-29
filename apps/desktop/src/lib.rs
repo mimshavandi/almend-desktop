@@ -283,6 +283,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             sandbox_permission::commands::sandbox_permission_status,
             sandbox_permission::commands::sandbox_permission_allow,
             sandbox_permission::commands::sandbox_permission_remove,
+            sandbox_permission::commands::sandbox_permission_cancel,
             commands::save_mcp_server,
             commands::remove_mcp_server,
             commands::connect_catalogue,
