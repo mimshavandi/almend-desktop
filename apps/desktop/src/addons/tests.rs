@@ -231,6 +231,69 @@ fn local_models_only_goes_off_only_with_a_one_time_consent() {
     });
 }
 
+/// `Host::memory()` on desktop: each add-on its own items in the app's memory store, tagged
+/// with its origin, and another add-on's are out of reach.
+#[test]
+fn an_addons_memory_is_its_own() {
+    with_state(async |st| {
+        use dn_plugin_api::{HostBackend, NewMemory};
+        let backend = backend::AppBackend::new(&st);
+        let m = |id: &str| PluginManifest::new(PluginId::new(id).unwrap(), id, "1.0.0");
+        let (mailer, other) = (m("mailer"), m("other"));
+        let caller = |m: &PluginManifest| {
+            dn_plugin_api::Caller::for_tool(
+                m,
+                "plugin.x.y",
+                dn_plugin_api::RiskTier::LowWrite,
+                Id::new(),
+                vec![],
+            )
+        };
+        let (mc, oc) = (caller(&mailer), caller(&other));
+        let chat = Id::new();
+        let id = backend
+            .memory_add(&mc, NewMemory::new("Digest on Mondays", vec![chat]))
+            .await
+            .unwrap();
+        let listed = backend.memory_list(&mc).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id, listed[0].text.as_str()),
+            (id, "Digest on Mondays")
+        );
+        assert_eq!(listed[0].sources, [chat]);
+        assert!(backend.memory_list(&oc).await.unwrap().is_empty());
+        let e = backend
+            .memory_update(&oc, id, "x".into())
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed);
+        assert_eq!(
+            backend.memory_delete(&oc, id).await.unwrap_err().kind,
+            ErrorKind::NotAllowed
+        );
+        backend.memory_clear(&oc).await.unwrap();
+        assert_eq!(
+            backend.memory_list(&mc).await.unwrap().len(),
+            1,
+            "another add-on's clear"
+        );
+        backend
+            .memory_update(&mc, id, "Digest on Tuesdays".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.memory_list(&mc).await.unwrap()[0].text,
+            "Digest on Tuesdays"
+        );
+        // Tagged with the add-on's origin.
+        let present = dn_memory::origins_present(&st.db().unwrap()).unwrap();
+        assert!(present.iter().any(|(o, _)| o.as_str() == "plugin:mailer"));
+        backend.memory_delete(&mc, id).await.unwrap();
+        assert!(backend.memory_list(&mc).await.unwrap().is_empty());
+    });
+}
+
 #[test]
 fn the_regular_build_has_no_add_ons() {
     with_state(async |st| {
