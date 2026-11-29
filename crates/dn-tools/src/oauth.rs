@@ -467,6 +467,9 @@ pub struct FixedAuthServer {
     pub token_endpoint: String,
     /// The issuer, if known; stored tokens from another issuer are discarded.
     pub issuer: Option<String>,
+    /// The API the tokens are for, sent as the RFC 8707 `resource` (rmcp always sends one).
+    /// It must match the scopes (Microsoft refuses a mismatch, AADSTS9010010).
+    pub resource: String,
     /// The person's own app.
     pub client_id: String,
     /// Exactly what is asked for; never empty.
@@ -482,22 +485,31 @@ pub mod microsoft {
         "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
     pub const CONSUMERS_TOKEN: &str =
         "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+    /// Microsoft Graph, the API the tokens are for.
+    pub const GRAPH_RESOURCE: &str = "https://graph.microsoft.com";
+    /// Without it Microsoft issues no refresh token.
+    pub const OFFLINE_ACCESS: &str = "offline_access";
     /// The issuer of personal-account tokens (the consumers tenant).
     pub const CONSUMERS_ISSUER: &str =
         "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
 
-    /// Personal Microsoft accounts with the person's own Entra app.
+    /// Personal Microsoft accounts with the person's own Entra app, for Microsoft Graph.
+    /// `offline_access` is always asked for, so sign-in lasts.
     pub fn consumers(
         source: impl Into<String>,
         client_id: impl Into<String>,
-        scopes: Vec<String>,
+        mut scopes: Vec<String>,
         credential_secret_id: impl Into<String>,
     ) -> FixedAuthServer {
+        if !scopes.iter().any(|s| s == OFFLINE_ACCESS) {
+            scopes.push(OFFLINE_ACCESS.into());
+        }
         FixedAuthServer {
             source: source.into(),
             authorization_endpoint: CONSUMERS_AUTHORIZE.into(),
             token_endpoint: CONSUMERS_TOKEN.into(),
             issuer: Some(CONSUMERS_ISSUER.into()),
+            resource: GRAPH_RESOURCE.into(),
             client_id: client_id.into(),
             scopes,
             credential_secret_id: credential_secret_id.into(),
@@ -536,6 +548,7 @@ impl FixedAuthServer {
         }
         if !fixed_endpoint_ok(&self.authorization_endpoint)
             || !fixed_endpoint_ok(&self.token_endpoint)
+            || !fixed_endpoint_ok(&self.resource)
         {
             return bad("the sign-in endpoints must be https");
         }
@@ -564,12 +577,14 @@ impl OAuthManager {
         server: &FixedAuthServer,
     ) -> Result<AuthorizationManager, ToolError> {
         server.validate()?;
-        let origin = reqwest::Url::parse(&server.token_endpoint)
-            .map_err(|e| err(&server.source, ToolErrorKind::Config, e.to_string()))?;
-        let mut manager = AuthorizationManager::new(origin)
+        // rmcp sends its base URL as the `resource` of every authorization and token
+        // request, so the base is the API itself. Nothing is fetched from it.
+        let mut manager = AuthorizationManager::new(server.resource.as_str())
             .await
             .map_err(|e| auth_err(&server.source, e))?;
         manager.set_metadata(server.metadata());
+        // Azure AD v2 wants the scopes again on a refresh.
+        manager.set_refresh_scopes(server.scopes.iter().cloned());
         manager.set_credential_store(SecretCredentialStore::new(
             self.secrets.clone(),
             server.credential_secret_id.clone(),
@@ -913,6 +928,13 @@ mod tests {
         bad(&|s| s.token_endpoint = "http://login.example/token".into());
         bad(&|s| s.token_endpoint = "https://elsewhere.example/token".into());
         bad(&|s| s.authorization_endpoint = "https://user:pw@login.microsoftonline.com/a".into());
+        bad(&|s| s.resource = "http://graph.example".into());
+        assert!(ok.scopes.iter().any(|s| s == microsoft::OFFLINE_ACCESS));
+        assert_eq!(
+            microsoft::consumers("o", "id", vec!["offline_access".into()], "k").scopes,
+            vec!["offline_access".to_string()],
+            "not asked for twice"
+        );
     }
 
     #[test]

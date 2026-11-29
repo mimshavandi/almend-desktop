@@ -472,6 +472,7 @@ async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
         authorization_endpoint: format!("{base}/authorize"),
         token_endpoint: format!("{base}/token"),
         issuer: None,
+        resource: format!("{base}/api"),
         client_id: "my-entra-app".into(),
         scopes: vec!["Mail.Read".into(), "offline_access".into()],
         credential_secret_id: "outlook.me.oauth".into(),
@@ -503,6 +504,11 @@ async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
         .await
         .unwrap();
     assert!(oauth.has_credentials_fixed(&server).unwrap());
+    assert_eq!(
+        q.get("resource").map(String::as_str),
+        Some(server.resource.as_str()),
+        "the resource is the API, not the sign-in server"
+    );
     {
         let reqs = state.token_requests.lock().unwrap();
         let first = reqs.first().unwrap();
@@ -521,13 +527,12 @@ async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
         ACCESS_TOKEN
     );
     assert!(
-        state
-            .token_requests
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|r| r.get("grant_type").map(String::as_str) == Some("refresh_token")),
-        "the token was refreshed"
+        state.token_requests.lock().unwrap().iter().any(|r| r
+            .get("grant_type")
+            .map(String::as_str)
+            == Some("refresh_token")
+            && r.get("scope").map(String::as_str) == Some("Mail.Read offline_access")),
+        "the token was refreshed, with the scopes again"
     );
 
     oauth.sign_out_fixed(&server).unwrap();
