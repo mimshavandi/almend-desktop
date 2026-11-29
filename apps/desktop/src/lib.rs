@@ -322,6 +322,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             projects::remove_project_file,
             projects::restore_project_file,
             commands::list_messages,
+            commands::get_chat_summary,
             commands::send_message,
             commands::regenerate,
             commands::stop_generation,

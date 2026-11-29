@@ -46,6 +46,7 @@
     "allow-get-chat-skill",
     "allow-set-chat-skill",
     "allow-list-messages",
+    "allow-get-chat-summary",
     "allow-send-message",
     "allow-regenerate",
     "allow-stop-generation",

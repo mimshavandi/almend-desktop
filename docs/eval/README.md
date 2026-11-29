@@ -267,6 +267,45 @@ answer is scored), with 1,024 answer tokens unless `--answer-tokens` says otherw
 `empty_answers` counts answers that ran out of tokens before saying anything. It loads the model with a
 context just above the longest length, so long lengths need memory and time.
 
+## Compaction: whether a long chat keeps working once it's summarised
+
+```bash
+dn eval compaction <model> [--small-ctx 8192] [--full-ctx 16384] [--cases 10] [--seed 1] [--out report.json]
+```
+
+Measures what a long chat keeps after its earlier messages become a running summary
+(ADR-0020 §3, #510). The chats are synthetic and generated in the runner, the same for a
+seed. A person gives six facts early in the chat (a flight number, a name, a budget, a
+street, a code, a weekday), among longer filler exchanges, until the chat is about 1.6 times
+what the model reads at `--small-ctx`. Through the app's own path (the chat policy, the
+context assembler and a compactor):
+
+- **compacted:** the chat is read at `--small-ctx`, so its oldest part is summarised once,
+  on the first question. Each fact is then asked for, with the summary and the recent turns;
+- **whole:** the same questions over the whole chat at `--full-ctx`, where it fits. This is
+  the upper bound.
+
+A fact counts when its value appears, ignoring case and spacing:
+
+| Score | The value appears in |
+|---|---|
+| `retained` | the summary |
+| `recall_compacted` | the answer, from the summary |
+| `recall_whole` | the answer, from the whole chat |
+
+The model is loaded once, at `--full-ctx`.
+
+Measured on 2026-11-29 (10 chats, 60 facts, `--small-ctx 8192`, Q4_K_M except the 3B at Q8_0):
+
+| Model | retained | recall, compacted | recall, whole |
+|---|---|---|---|
+| Qwen3 8B | 1.00 | 0.92 | 0.83 |
+| Llama 3.1 8B | 0.98 | 0.98 | 1.00 |
+| Llama 3.2 3B | 0.78 | 0.67 | 0.97 |
+
+The 8B models keep the facts through a summary. The 3B model loses about a fifth of them in
+the summary and a third in its answers.
+
 ## Speed
 
 ```bash

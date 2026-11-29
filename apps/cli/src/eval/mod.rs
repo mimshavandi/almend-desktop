@@ -7,6 +7,7 @@
 //!   outside any repository.
 //! - `longmemeval`: LongMemEval (MIT) questions over a long chat history, answered by
 //!   reading the history directly or through our own retrieval (dn-knowledge).
+//! - `compaction`: facts kept and recalled after a long chat is summarised (#510).
 //! - `speed`: time to first token, tokens per second, p50/p95, cold and warm, from a list of
 //!   cases (format `dn.speed.v1`).
 //!
@@ -20,6 +21,7 @@
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
 mod calibrate;
+mod compaction;
 mod context;
 mod judge;
 mod judge_memory;
@@ -68,6 +70,9 @@ enum Suite {
     /// How much of its context a local model uses well: retrieval (needle, multikey) and
     /// combining facts (multihop, count) at growing lengths (#350).
     Context(context::ContextArgs),
+    /// Whether a long chat keeps working once its earlier messages are summarised: facts
+    /// kept in the summary and recalled, against the whole chat (#510).
+    Compaction(compaction::CompactionArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -79,6 +84,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Calibrate(a) => calibrate::run(a).await,
         Suite::References(a) => references::run(a).await,
         Suite::Context(a) => context::run(a).await,
+        Suite::Compaction(a) => compaction::run(a).await,
     }
 }
 

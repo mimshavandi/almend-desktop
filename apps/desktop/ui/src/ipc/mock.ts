@@ -751,6 +751,7 @@ export function createMockApi(): Api {
       return null;
     },
     listMessages: async (cid) => structuredClone(msgs.get(cid) ?? []),
+    getChatSummary: async () => null,
     listSkills: async () => structuredClone(skills),
     getChatSkill: async (cid) => chatSkills.get(cid) ?? null,
     listAnswerSkills: async (cid) =>

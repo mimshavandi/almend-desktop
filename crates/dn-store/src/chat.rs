@@ -60,6 +60,7 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::sync_rows::MIGRATION,
     crate::sync_rows::INCOGNITO_MIGRATION,
     crate::retention::MIGRATION,
+    crate::summary::MIGRATION,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -450,6 +451,12 @@ pub fn purge_deleted(conn: &Connection, before_ms: i64) -> Result<Vec<Id>> {
         [before_ms],
     )?;
     tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id IN (
+             SELECT id FROM store_conversations
+             WHERE deleted_at IS NOT NULL AND deleted_at <= ?1)",
+        [before_ms],
+    )?;
+    tx.execute(
         "DELETE FROM store_conversations
          WHERE deleted_at IS NOT NULL AND deleted_at <= ?1",
         [before_ms],
@@ -477,6 +484,11 @@ pub fn purge_incognito(conn: &Connection) -> Result<Vec<Id>> {
         ids
     };
     tx.execute("DELETE FROM store_messages WHERE incognito = 1", [])?;
+    tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id IN
+             (SELECT id FROM store_conversations WHERE incognito = 1)",
+        [],
+    )?;
     tx.execute("DELETE FROM store_conversations WHERE incognito = 1", [])?;
     tx.commit()?;
     Ok(ids)
@@ -515,6 +527,7 @@ pub fn is_purged(conn: &Connection, id: &str) -> Result<bool> {
 pub fn delete_all(conn: &Connection) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM store_messages", [])?;
+    tx.execute("DELETE FROM store_summaries", [])?;
     tx.execute("DELETE FROM store_conversations", [])?;
     tx.execute("DELETE FROM store_project_files", [])?;
     tx.execute("DELETE FROM store_projects", [])?;
