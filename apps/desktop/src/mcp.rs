@@ -2721,6 +2721,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_form_choice_drops_blank_lines_and_trims() {
         let input = stdio_input(Some(sandboxed_input(
@@ -2852,6 +2853,7 @@ mod tests {
         assert!(exec.client("notes").is_none());
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_sandboxed_server_does_not_start_without_a_sandbox() {
         let (st, exec, _keys, _rx) = app_with_exec();
@@ -2881,6 +2883,7 @@ mod tests {
         assert_eq!(got, vec![("a.test:443", 1), (INVALID_REQUEST, 2)]);
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_prompt_names_the_programs_folder_and_a_new_folder_asks_again() {
         let sandboxed = |cwd: Option<&str>| {
@@ -2911,6 +2914,7 @@ mod tests {
         assert_ne!(a.command_line(), b.command_line());
     }
 
+    #[cfg(unix)]
     #[test]
     fn saving_refuses_folders_that_expose_too_much() {
         let (st, _exec, _keys, _rx) = app_with_exec();
@@ -2938,6 +2942,7 @@ mod tests {
         assert!(save("/opt/notes/data").is_ok());
     }
 
+    #[cfg(unix)]
     #[tokio::test(flavor = "multi_thread")]
     async fn a_stored_config_with_an_exposing_folder_does_not_start() {
         let (st, exec, _keys, _rx) = app_with_exec();

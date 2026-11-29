@@ -392,6 +392,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn folders_that_expose_too_much_are_refused() {
         let l = Limits::with("/Users/me", "/Users/me/Library/App");
@@ -414,6 +415,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn the_programs_folder_is_never_home_or_the_whole_disk() {
         let l = Limits::with("/Users/me", "/Users/me/Library/App");
@@ -497,6 +499,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[cfg(unix)]
     #[test]
     fn every_sensitive_place_is_refused_and_a_folder_above_it_is_named() {
         let l = Limits::with("/Users/me", "/Users/me/Library/App");
@@ -568,5 +571,27 @@ mod tests {
         // The program's real path is outside home, but it is what ~/.ssh points to.
         assert!(l.program(&f.to_string_lossy()).is_err());
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// The same rules with Windows paths: a drive is needed, home is `USERPROFILE`.
+    #[cfg(windows)]
+    #[test]
+    fn windows_folders_need_a_drive_and_home_and_its_parents_are_refused() {
+        let l = Limits::with(r"C:\Users\me", r"C:\Users\me\AppData\Local\App");
+        for bad in [
+            r"C:\",
+            r"C:\Users",
+            r"C:\Users\me",
+            r"C:\Users\me\.ssh",
+            r"C:\Users\me\AppData\Local\App\mcp",
+            r"\Users\me\notes",
+            "notes",
+            r"C:\Users\me\..\you",
+        ] {
+            assert!(l.read_folder(bad).is_err(), "{bad}");
+        }
+        assert!(l.read_folder(r"C:\Users\me\Notes").is_ok());
+        assert!(l.package_dir(r"C:\Users\me\tool.exe", None).is_err());
+        assert!(l.package_dir(r"C:\tools\mcp\tool.exe", None).is_ok());
     }
 }
