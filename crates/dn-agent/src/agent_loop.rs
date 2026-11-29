@@ -228,13 +228,25 @@ pub async fn run_loop_with(
 ) -> Result<RunOutcome, CoreError> {
     // One id per run: the idempotency scope for tool calls (see `ToolContext::run_id`).
     let run_id = dn_core::Id::new();
-    let out = run(
+    // However the run ends, tools drop what they kept only for it: also when this future is
+    // dropped mid-run (a cancelled task), through the guard.
+    let _finish = Finished { tools, run_id };
+    run(
         model, tools, cfg, history, builder, cancel, on_event, run_id,
     )
-    .await;
-    // However the run ended, tools drop what they kept only for it.
-    tools.run_finished(run_id);
-    out
+    .await
+}
+
+/// Calls [`ToolExecutor::run_finished`] when dropped.
+struct Finished<'a> {
+    tools: &'a dyn ToolExecutor,
+    run_id: dn_core::Id,
+}
+
+impl Drop for Finished<'_> {
+    fn drop(&mut self) {
+        self.tools.run_finished(self.run_id);
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

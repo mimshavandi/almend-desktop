@@ -125,6 +125,15 @@ pub fn store(
     origins: &Origins,
 ) -> dn_store::Result<String> {
     dn_store::retention::check_writable(conn, origins)?;
+    // A chat deleted while the call ran keeps nothing: its delete has already run.
+    let live: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM store_conversations WHERE id = ?1 AND deleted_at IS NULL)",
+        [conversation_id],
+        |r| r.get(0),
+    )?;
+    if !live {
+        return Err(dn_store::StoreError::Invalid("the chat was deleted".into()));
+    }
     let (kept, total) = take_chars(full, STORED_CAP);
     let r = new_ref();
     conn.execute(

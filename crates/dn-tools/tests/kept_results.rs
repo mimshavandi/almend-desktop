@@ -60,6 +60,13 @@ fn executor(n: usize) -> (Arc<Executor>, Arc<Mutex<rusqlite::Connection>>) {
     (ex, db)
 }
 
+/// A chat that exists (a deleted chat keeps nothing).
+fn new_chat(db: &Arc<Mutex<rusqlite::Connection>>) -> Id {
+    dn_store::chat::create_conversation(&db.lock().unwrap(), "t")
+        .unwrap()
+        .id
+}
+
 fn ctx(conv: Option<Id>, run: Id, incognito: bool) -> ToolContext {
     ToolContext {
         agent_id: "assistant.default".into(),
@@ -109,7 +116,7 @@ async fn a_long_result_is_cut_and_the_rest_read_on_in_the_same_chat_only() {
     let (ex, db) = executor(40_000);
     let exec: &dyn ToolExecutor = &*ex;
     assert!(exec.tools().iter().any(|t| t.name == MORE_TOOL));
-    let conv = Id::new();
+    let conv = new_chat(&db);
     let c = ctx(Some(conv), Id::new(), false);
     let out = exec
         .execute(&call("plugin__acme_files__read", serde_json::json!({})), &c)
@@ -244,7 +251,7 @@ async fn an_incognito_chat_keeps_nothing_beyond_the_run() {
 async fn reading_on_in_a_removed_result_says_its_no_longer_available() {
     let (ex, db) = executor(40_000);
     let exec: &dyn ToolExecutor = &*ex;
-    let c = ctx(Some(Id::new()), Id::new(), false);
+    let c = ctx(Some(new_chat(&db)), Id::new(), false);
     let out = exec
         .execute(&call("plugin__acme_files__read", serde_json::json!({})), &c)
         .await
