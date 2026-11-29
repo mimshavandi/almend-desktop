@@ -1,5 +1,12 @@
 //! The agent loop (T-AGT-02, ADR-0005): model → tool calls → results → model, until the
 //! model answers without tools, the step limit is hit, or the run is cancelled.
+//!
+//! Stuck caps (#513), each a stop that says why in plain words ([`RunOutcome::stop_note`]):
+//! - the same tool call (same tool, same arguments) asked for [`LoopConfig::max_identical_calls`]
+//!   times in one run: that call doesn't run, and the run stops;
+//! - [`LoopConfig::max_tool_error_streak`] tool calls in a row came back as errors;
+//! - the run took longer than [`LoopConfig::time_limit`]. It's checked between steps, while
+//!   the model streams, and between tool calls: a tool that has started is never cut off.
 
 use crate::{CancelToken, ToolContext, ToolExecutor, ToolOutput};
 use dn_core::chat::{
@@ -24,7 +31,18 @@ pub struct LoopConfig {
     pub temperature: Option<f32>,
     pub reasoning: Reasoning,
     pub conversation_id: Option<dn_core::Id>,
+    /// Stop when the same tool call is asked for this many times in one run (#513).
+    pub max_identical_calls: u32,
+    /// Stop after this many tool calls in a row came back as errors (#513).
+    pub max_tool_error_streak: u32,
+    /// The run's wall-clock limit (#513); `None` for none.
+    pub time_limit: Option<std::time::Duration>,
 }
+
+/// The default for [`LoopConfig::max_identical_calls`].
+pub const MAX_IDENTICAL_CALLS: u32 = 3;
+/// The default for [`LoopConfig::max_tool_error_streak`].
+pub const MAX_TOOL_ERROR_STREAK: u32 = 3;
 
 impl LoopConfig {
     pub fn new(agent_id: impl Into<String>, model: ModelRef) -> Self {
@@ -37,6 +55,9 @@ impl LoopConfig {
             temperature: None,
             reasoning: Reasoning::Auto,
             conversation_id: None,
+            max_identical_calls: MAX_IDENTICAL_CALLS,
+            max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
+            time_limit: None,
         }
     }
 
@@ -50,6 +71,9 @@ impl LoopConfig {
             temperature: m.policies.temperature,
             reasoning: m.policies.reasoning,
             conversation_id: None,
+            max_identical_calls: MAX_IDENTICAL_CALLS,
+            max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
+            time_limit: None,
         }
     }
 }
@@ -95,6 +119,9 @@ pub struct RunOutcome {
     pub result: RunResult,
     /// Text of the last assistant turn.
     pub final_text: String,
+    /// For a stuck stop ([`StopReason::RepeatedCall`], [`StopReason::ToolErrors`],
+    /// [`StopReason::TimeLimit`]): why, in plain words, for the person.
+    pub stop_note: Option<String>,
 }
 
 /// Feeds a progress event into a [`RunMeter`]: a surface that needs a result for a run
@@ -234,8 +261,22 @@ pub async fn run_loop_with(
             messages: messages[start..].to_vec(),
             result,
             final_text,
+            stop_note: None,
         }
     };
+
+    // Stuck caps (#513).
+    let deadline = cfg.time_limit.map(|d| tokio::time::Instant::now() + d);
+    let time_up = || deadline.is_some_and(|d| tokio::time::Instant::now() >= d);
+    let time_note = || {
+        format!(
+            "Stopped: this request reached its time limit of {}. What was done so far is kept.",
+            minutes(cfg.time_limit.unwrap_or_default())
+        )
+    };
+    let mut call_counts: std::collections::HashMap<(String, String), u32> =
+        std::collections::HashMap::new();
+    let mut error_streak = 0u32;
 
     for step in 0..cfg.max_steps {
         if cancel.is_cancelled() {
@@ -246,6 +287,11 @@ pub async fn run_loop_with(
                 final_text,
                 &last,
             ));
+        }
+        if time_up() {
+            let mut o = outcome(messages, meter, StopReason::TimeLimit, final_text, &last);
+            o.stop_note = Some(time_note());
+            return Ok(o);
         }
         meter.step();
         on_event(AgentEvent::StepStarted { step });
@@ -281,19 +327,28 @@ pub async fn run_loop_with(
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
         let mut cancelled = false;
+        let mut timed_out = false;
         loop {
             let ev = async {
                 tokio::select! {
                     biased;
-                    _ = cancel.cancelled() => None,
-                    ev = next(&mut stream) => Some(ev),
+                    _ = cancel.cancelled() => Next::Cancelled,
+                    _ = until(deadline) => Next::TimeUp,
+                    ev = next(&mut stream) => Next::Event(ev),
                 }
             }
             .instrument(call_span.clone())
             .await;
-            let Some(ev) = ev else {
-                cancelled = true;
-                break;
+            let ev = match ev {
+                Next::Event(ev) => ev,
+                Next::Cancelled => {
+                    cancelled = true;
+                    break;
+                }
+                Next::TimeUp => {
+                    timed_out = true;
+                    break;
+                }
             };
             if let Some(Ok(e)) = &ev {
                 meter.observe(e);
@@ -331,10 +386,15 @@ pub async fn run_loop_with(
             }
         }
         drop(stream); // cancels the model call if it is still running
-        if cancelled {
+        if cancelled || timed_out {
             // Keep the partial answer, but not half-announced tool calls.
             if !text.is_empty() {
                 messages.push(ChatMessage::text(Role::Assistant, text.clone()));
+            }
+            if timed_out {
+                let mut o = outcome(messages, meter, StopReason::TimeLimit, text, &last);
+                o.stop_note = Some(time_note());
+                return Ok(o);
             }
             return Ok(outcome(messages, meter, StopReason::Cancelled, text, &last));
         }
@@ -402,6 +462,35 @@ pub async fn run_loop_with(
             allowed_tools: Vec::new(),
         };
         for (i, call) in calls.iter().enumerate() {
+            if time_up() {
+                not_run(
+                    &mut messages,
+                    &calls[i..],
+                    "Not run: the time limit was reached.",
+                );
+                let mut o = outcome(messages, meter, StopReason::TimeLimit, final_text, &last);
+                o.stop_note = Some(time_note());
+                return Ok(o);
+            }
+            let seen = call_counts
+                .entry((call.name.clone(), canonical(&call.arguments)))
+                .or_insert(0);
+            *seen += 1;
+            if *seen >= cfg.max_identical_calls {
+                let n = *seen;
+                not_run(
+                    &mut messages,
+                    &calls[i..],
+                    "Not run: the same call was already made in this request.",
+                );
+                let mut o = outcome(messages, meter, StopReason::RepeatedCall, final_text, &last);
+                o.stop_note = Some(format!(
+                    "Stopped: the model asked for {} with the same input {n} times in this \
+                     request, so it seems stuck. Try asking in another way.",
+                    shown_name(&call.name)
+                ));
+                return Ok(o);
+            }
             on_event(AgentEvent::ToolCallStarted {
                 step,
                 call: call.clone(),
@@ -450,11 +539,27 @@ pub async fn run_loop_with(
                 Err(e) => return Err(e),
             };
             messages.push(tool_message(call, &output));
+            let failed = output.is_error;
             on_event(AgentEvent::ToolCallFinished {
                 step,
                 call_id: call.id.clone(),
                 output,
             });
+            error_streak = if failed { error_streak + 1 } else { 0 };
+            if error_streak >= cfg.max_tool_error_streak {
+                not_run(
+                    &mut messages,
+                    &calls[i + 1..],
+                    "Not run: the request stopped.",
+                );
+                let mut o = outcome(messages, meter, StopReason::ToolErrors, final_text, &last);
+                o.stop_note = Some(format!(
+                    "Stopped: {error_streak} tool calls in a row failed, the last one {}. \
+                     Check the tool, then try again.",
+                    shown_name(&call.name)
+                ));
+                return Ok(o);
+            }
         }
     }
     Ok(outcome(
@@ -464,6 +569,65 @@ pub async fn run_loop_with(
         final_text,
         &last,
     ))
+}
+
+/// What a model stream's next wait ended with.
+enum Next {
+    Cancelled,
+    TimeUp,
+    Event(Option<Result<StreamEvent, CoreError>>),
+}
+
+/// Waits until `deadline`, or forever without one.
+async fn until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(d) => tokio::time::sleep_until(d).await,
+        None => std::future::pending().await,
+    }
+}
+
+/// Gives each of `calls` a result saying it didn't run, so every call has its result.
+fn not_run(messages: &mut Vec<ChatMessage>, calls: &[ToolCall], why: &str) {
+    for c in calls {
+        messages.push(tool_message(c, &ToolOutput::error(why)));
+    }
+}
+
+/// The arguments as text with every object's keys in order, so the same input compares equal
+/// however the model ordered it.
+fn canonical(v: &serde_json::Value) -> String {
+    fn sorted(v: &serde_json::Value) -> serde_json::Value {
+        match v {
+            serde_json::Value::Object(m) => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                serde_json::Value::Object(
+                    keys.into_iter()
+                        .map(|k| (k.clone(), sorted(&m[k])))
+                        .collect(),
+                )
+            }
+            serde_json::Value::Array(a) => serde_json::Value::Array(a.iter().map(sorted).collect()),
+            other => other.clone(),
+        }
+    }
+    sorted(v).to_string()
+}
+
+/// A tool name as the stop note shows it: the model chose it, so it's cut to a short line.
+fn shown_name(name: &str) -> String {
+    let one_line: String = name.chars().filter(|c| !c.is_control()).take(64).collect();
+    format!("“{one_line}”")
+}
+
+/// A duration in whole minutes, at least one: "10 minutes", "1 minute".
+fn minutes(d: std::time::Duration) -> String {
+    let m = (d.as_secs() / 60).max(1);
+    if m == 1 {
+        "1 minute".into()
+    } else {
+        format!("{m} minutes")
+    }
 }
 
 fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
