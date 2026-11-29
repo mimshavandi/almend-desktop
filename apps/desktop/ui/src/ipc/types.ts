@@ -163,6 +163,12 @@ export type ChatEvent =
       stop?: "completed" | "length" | "step_limit" | "cancelled";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
+  /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
+  | { type: "summarising"; message_id: Id }
+  /** They were: the model now reads `summary` instead of the messages before `first_verbatim`. */
+  | { type: "summarised"; message_id: Id; first_verbatim: Id; summary: string }
+  /** The whole chat fits the model again: the summary isn't used any more. */
+  | { type: "summary_cleared"; message_id: Id }
   /** An artifact was created or got a new version in this turn. */
   | {
       type: "artifact_changed";
@@ -172,6 +178,13 @@ export type ChatEvent =
       title: string;
       version: number;
     };
+
+/** A chat's running summary (design SummaryMarker): the marker goes before `first_verbatim`. */
+export interface ChatSummary {
+  first_verbatim: Id;
+  /** What the model reads instead of the messages above the marker, word for word. */
+  text: string;
+}
 
 export interface TurnStarted {
   user_message: StoredMessage | null;
@@ -852,6 +865,8 @@ export interface AddonSummary {
   /** Held calls and "Run it now?" questions. */
   waiting: number;
   has_jobs: boolean;
+  /** Set when "Local models only" refused its last model run: the warning on its page and row. */
+  cloud_refused: string | null;
 }
 
 export interface AddonPermissionView {
@@ -920,6 +935,8 @@ export interface AddonDetail {
   knowledge_projects: Id[];
   jobs: AddonJob[];
   held: HeldCall[];
+  /** "Local models only" for its use of the person's models. */
+  models_local_only: boolean;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */
