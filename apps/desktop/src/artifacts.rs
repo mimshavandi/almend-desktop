@@ -284,6 +284,9 @@ pub(crate) fn capability_id(tool: &str) -> Option<String> {
     if let Some(c) = crate::data_tools::capability_id(tool) {
         return Some(c.into());
     }
+    if tool == crate::chat_search::TOOL_NAME {
+        return Some(crate::chat_search::CAPABILITY_ID.into());
+    }
     tool.strip_prefix("artifact_")
         .map(|op| format!("artifact.{op}"))
 }
@@ -311,6 +314,9 @@ pub struct RunTools {
     pub contrast: bool,
     /// `None` outside a project, or for a model without tool calls.
     pub data: Option<crate::data_tools::DataTools>,
+    /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
+    /// the manifest allows it and the chat may search (see [`crate::chat_search`]).
+    pub chats: Option<crate::chat_search::ChatSearch>,
 }
 
 /// Whether a run offers `contrast_check`: the model calls tools, the agent manifest allows
@@ -362,6 +368,11 @@ impl ToolExecutor for RunTools {
             v.retain(|s| s.name != dn_tools::contrast::TOOL_NAME);
             v.push(dn_tools::contrast::tool_spec());
         }
+        // Never from another executor: only the built-in one, and only when offered.
+        v.retain(|s| s.name != crate::chat_search::TOOL_NAME);
+        if let Some(c) = &self.chats {
+            v.extend(c.specs());
+        }
         v
     }
 
@@ -381,6 +392,16 @@ impl ToolExecutor for RunTools {
                 && let Some(d) = self.data.as_ref().filter(|d| d.offers(&call.name))
             {
                 return Ok(d.execute(call).await);
+            }
+            if call.name == crate::chat_search::TOOL_NAME {
+                return Ok(
+                    match self.chats.as_ref().filter(|c| !c.specs().is_empty()) {
+                        Some(c) => c.execute(call).await,
+                        None => ToolOutput::error(
+                            "Searching earlier chats isn't available in this chat.",
+                        ),
+                    },
+                );
             }
             if !dn_artifacts::protocol::is_artifact_tool(&call.name) {
                 return self.base.execute(call, ctx).await;
