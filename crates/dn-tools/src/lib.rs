@@ -30,6 +30,7 @@ pub mod narrow;
 pub mod oauth;
 pub mod results;
 pub mod secrets;
+pub mod server_text;
 pub mod token;
 
 pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest};

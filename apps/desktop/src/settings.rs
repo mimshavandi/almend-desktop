@@ -163,8 +163,8 @@ pub struct Settings {
     /// (`mcp.<server>.<tool>`); applied after every connect (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_overrides: BTreeMap<String, dn_tools::CapabilityOverride>,
-    /// server id → tool name → fingerprint of the tool as last reviewed (the first connect
-    /// counts). Tools that are new or differ always ask until reviewed (T-SHELL-11).
+    /// server id → tool name → fingerprint of the tool as last reviewed (nothing is
+    /// recorded on first connect, #567). Tools that are new or differ always ask until reviewed (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_tools: BTreeMap<String, BTreeMap<String, String>>,
     /// Per server added through Connect, what its catalogue entry says about its tools
