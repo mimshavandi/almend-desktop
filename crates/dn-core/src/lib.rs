@@ -3,7 +3,7 @@
 //!
 //! Modules map to ADRs: [`model`] → ADR-0003/0005, [`chat`] → ADR-0003,
 //! [`artifact`] → ADR-0004, [`capability`] → ADR-0006, [`event`] → ADR-0008,
-//! [`run`], [`untrusted`] and [`chat::ModelLimits`] → ADR-0020.
+//! [`run`], [`untrusted`] and [`chat::ModelLimits`] → ADR-0020, [`origin`] → ADR-0022.
 
 pub mod artifact;
 pub mod capability;
@@ -12,6 +12,7 @@ pub mod error;
 pub mod event;
 pub mod id;
 pub mod model;
+pub mod origin;
 pub mod run;
 pub mod untrusted;
 
