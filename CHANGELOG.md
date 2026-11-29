@@ -25,7 +25,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
   - **What the model reads:** it gets the first 16,000 characters of a tool's result and a note with the rest's size, and can read on when it needs to.
   - **Where the rest is kept:** in the chat, up to 2 MB. It's deleted with the chat, removed with the data of a service you disconnect, and never kept for an incognito chat beyond the answer.
 
-  A result that can't be kept says so instead of being cut silently ([#510](https://github.com/mimshavandi/almend-desktop/issues/510)).
+  This covers Almend's own tools too: data files, the search of earlier chats and artifacts. A result that can't be kept says so instead of being cut silently ([#510](https://github.com/mimshavandi/almend-desktop/issues/510), [#526](https://github.com/mimshavandi/almend-desktop/issues/526)).
 - **A chat that gets stuck stops and says why:**
   - when the model asks for the same tool with the same input a third time, that call doesn't run;
   - when three tool calls in a row fail;
