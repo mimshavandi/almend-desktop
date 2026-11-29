@@ -47,6 +47,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Fixed
 
+- **No stray `[S1]` in answers:** a citation marker such as `[S1]` now shows only when a source with that id was given to the model in that answer. A model that copies the example without any sources no longer leaves a marker pointing at nothing, in the chat or in what is saved ([#531](https://github.com/mimshavandi/almend-desktop/issues/531)).
 - A model file in the models folder that doesn't match its published checksum is now shown as such on its row, with **Retry**, instead of as not downloaded. The **Chat** menu no longer wraps a long "Not set (uses … automatically)" onto two lines and past its box: that text is gone ([#219](https://github.com/mimshavandi/demios-desktop/pull/219)).
 
 ## [0.1.0-preview.8cd482c] - 2026-11-26
