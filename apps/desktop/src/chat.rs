@@ -61,6 +61,23 @@ pub enum ChatEvent {
         message: String,
         recovery: Vec<RecoveryAction>,
     },
+    /// The earlier messages are being summarised before the answer (ADR-0020 §3): "Summarising
+    /// earlier messages…" (design: SummaryMarker).
+    Summarising {
+        message_id: Id,
+    },
+    /// They were: the model now reads `summary` instead of the messages before
+    /// `first_verbatim`. The messages stay, and the marker moves to `first_verbatim`.
+    Summarised {
+        message_id: Id,
+        first_verbatim: Id,
+        summary: String,
+    },
+    /// The whole chat fits the model again: the summary isn't used any more, and the marker
+    /// goes.
+    SummaryCleared {
+        message_id: Id,
+    },
     /// An artifact was created or got a new version in this turn (T-ART-06).
     ArtifactChanged {
         message_id: Id,
@@ -69,6 +86,14 @@ pub enum ChatEvent {
         title: String,
         version: u32,
     },
+}
+
+/// A chat's running summary for the UI (design SummaryMarker): the marker goes before
+/// `first_verbatim`, and `text` is what the model reads instead of the messages above it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SummaryView {
+    pub first_verbatim: Id,
+    pub text: String,
 }
 
 /// Returned to the UI as soon as a turn starts; deltas follow on the channel.
@@ -367,6 +392,13 @@ pub(crate) struct TurnInput {
     pub history: Vec<ChatMessage>,
     /// How many of `history` come before the input (the input is the last user message).
     pub turns: usize,
+    /// The stored id and origins of each message of `history`, for a new summary (#510).
+    pub stored: Vec<(Id, dn_core::origin::Origins)>,
+    /// The stored running summary and how many of `history` it covers, if any. The
+    /// runtime uses it while the whole chat doesn't fit (ADR-0020 §3).
+    pub summary: Option<(String, usize)>,
+    /// The origins of the running summary, if any.
+    pub summary_origins: dn_core::origin::Origins,
 }
 
 /// The turn's slots: the agent prompt, the shared answer rules, the chat's project
@@ -404,12 +436,28 @@ fn turn_parts(
         .chain(attached)
         .chain(skill.map(Skill::system_text))
         .collect();
-    let history: Vec<ChatMessage> = messages
+    let kept: Vec<_> = messages
         .into_iter()
         .filter(|m| m.id != exclude)
         .filter(|m| m.status == MessageStatus::Complete || !m.content.is_empty())
-        .map(|m| m.to_chat_message())
         .collect();
+    // The running summary (ADR-0020 §3): the model reads it instead of the messages before
+    // its first verbatim one, while the whole chat doesn't fit. A summary whose first
+    // message is gone (deleted, or the chat was edited above it) no longer matches the
+    // chat: it's dropped, and the chat is read whole, or summarised again when it's long.
+    let mut summary = None;
+    let mut summary_origins = dn_core::origin::Origins::new();
+    if let Some(s) = dn_store::summary::get(db, conversation_id)? {
+        match kept.iter().position(|m| m.id == s.first_verbatim) {
+            Some(at) => {
+                summary = Some((s.text, at));
+                summary_origins = s.origins;
+            }
+            None => dn_store::summary::clear(db, conversation_id)?,
+        }
+    }
+    let stored = kept.iter().map(|m| (m.id, m.origins.clone())).collect();
+    let history: Vec<ChatMessage> = kept.into_iter().map(|m| m.to_chat_message()).collect();
     let turns = match history.last() {
         Some(m) if m.role == Role::User => history.len() - 1,
         _ => history.len(),
@@ -423,7 +471,95 @@ fn turn_parts(
         },
         history,
         turns,
+        stored,
+        summary,
+        summary_origins,
     })
+}
+
+/// Keeps a chat's running summary (ADR-0020 §3, #510) and tells the UI.
+struct ChatCompactor {
+    state: Arc<AppState>,
+    conversation_id: Id,
+    message_id: Id,
+    model: String,
+    /// The id and origins of each message the run was given, in order.
+    stored: Vec<(Id, dn_core::origin::Origins)>,
+    /// The origins of the summary the run started with.
+    previous: dn_core::origin::Origins,
+    sink: Arc<dyn EventSink>,
+    cancel: CancelToken,
+}
+
+/// A summary that couldn't be kept isn't used (the person can always see what the model
+/// read): the turn goes on unsummarised if it fits, or fails saying so.
+fn not_saved(detail: String) -> CoreError {
+    CoreError::ModelUnavailable {
+        user_message: "the summary couldn't be saved".into(),
+        developer_message: detail,
+        recovery: vec![],
+    }
+}
+
+impl dn_runtime::Compactor for ChatCompactor {
+    fn summarising(&self) {
+        self.sink.send(ChatEvent::Summarising {
+            message_id: self.message_id,
+        });
+    }
+
+    fn save(&self, c: &dn_runtime::Compaction) -> Result<(), CoreError> {
+        let Some((first, _)) = self.stored.get(c.covers) else {
+            return Err(not_saved(format!(
+                "summary covers {} of {} messages",
+                c.covers,
+                self.stored.len()
+            )));
+        };
+        // What it summarises came from these (ADR-0022 §2).
+        let origins = self.stored[..c.covers]
+            .iter()
+            .fold(self.previous.clone(), |all, (_, o)| all.union(o));
+        let s = dn_store::summary::Summary {
+            conversation_id: self.conversation_id,
+            first_verbatim: *first,
+            text: c.summary.clone(),
+            origins,
+            model: self.model.clone(),
+            updated_at: 0,
+        };
+        let db = self.state.db().map_err(|e| not_saved(e.message))?;
+        dn_store::summary::set(&db, &s).map_err(|e| not_saved(e.to_string()))?;
+        drop(db);
+        self.sink.send(ChatEvent::Summarised {
+            message_id: self.message_id,
+            first_verbatim: *first,
+            summary: c.summary.clone(),
+        });
+        Ok(())
+    }
+
+    fn cleared(&self) -> Result<(), CoreError> {
+        let db = self.state.db().map_err(|e| not_saved(e.message))?;
+        dn_store::summary::clear(&db, self.conversation_id)
+            .map_err(|e| not_saved(e.to_string()))?;
+        drop(db);
+        self.sink.send(ChatEvent::SummaryCleared {
+            message_id: self.message_id,
+        });
+        Ok(())
+    }
+
+    fn summary_failed(&self, e: &CoreError) {
+        tracing::warn!(
+            conversation = %self.conversation_id,
+            "summarising the earlier messages failed; the chat still fits, so it goes on: {e}"
+        );
+    }
+
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -516,14 +652,28 @@ fn start(
     // model measured with `dn eval context` reads up to its measured context (#350); any
     // other model, Hub and cache copies included, keeps the 60% default.
     let measured = measured_context(&state, &model);
-    let builder = dn_runtime::TurnBuilder::new(
+    let compactor = Arc::new(ChatCompactor {
+        state: Arc::clone(&state),
+        conversation_id,
+        message_id,
+        model: model_ref.clone(),
+        stored: history.stored,
+        previous: history.summary_origins,
+        sink: Arc::clone(&sink),
+        cancel: cancel.clone(),
+    });
+    let mut builder = dn_runtime::TurnBuilder::new(
         sized,
         dn_runtime::Policy::chat().with_measured(measured),
         history.parts,
         history.turns,
         Arc::clone(&state.estimator),
         &model,
-    );
+    )
+    .with_compactor(compactor);
+    if let Some((text, covers)) = history.summary {
+        builder = builder.with_summary(text, covers);
+    }
     let history = history.history;
     tauri::async_runtime::spawn(async move {
         let (result, mut calls, run_result) = run(
@@ -2537,5 +2687,140 @@ mod tests {
         s.cloud_consent.insert("mcp:gmail".into());
         crate::settings::save(&db, &s).unwrap();
         assert!(check_consent(&db, conv.id, &cloud).is_ok());
+    }
+
+    // ---- compaction (#510 step 3)
+
+    /// Writes a summary when asked for one ("chat.summary"), otherwise answers; records
+    /// every request. A small known context, so a long chat must be summarised.
+    #[derive(Default)]
+    struct Summer {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Summer {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(8_192, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            let text = if req.caller == "chat.summary" {
+                "The person's flight number is LH 2024."
+            } else {
+                "Noted."
+            };
+            self.requests.lock().unwrap().push(req);
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::TextDelta { text: text.into() }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    fn all_text(req: &dn_core::chat::ChatRequest) -> String {
+        req.messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_chat_is_summarised_kept_and_read_from_the_summary_next_time() {
+        let model = Arc::new(Summer::default());
+        let st = artifact_state("local:summer", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        let ids: Vec<Id> = {
+            let db = st.db().unwrap();
+            let mut ids = Vec::new();
+            for i in 0..30 {
+                let q = if i == 0 {
+                    format!("My flight number is LH 2024. {}", "q".repeat(1200))
+                } else {
+                    format!("Question {i}. {}", "q".repeat(1200))
+                };
+                ids.push(
+                    store::add_message(&db, conv.id, NewMessage::user_text(q))
+                        .unwrap()
+                        .id,
+                );
+                let a = NewMessage {
+                    role: Role::Assistant,
+                    status: MessageStatus::Complete,
+                    ..NewMessage::user_text(format!("Answer {i}. {}", "a".repeat(1200)))
+                };
+                ids.push(store::add_message(&db, conv.id, a).unwrap().id);
+            }
+            ids
+        };
+
+        let (_, evs) = turn(&st, conv.id, "What's my flight number?").await;
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, ChatEvent::Summarising { .. })),
+            "{evs:?}"
+        );
+        let (first, said) = evs
+            .iter()
+            .find_map(|e| match e {
+                ChatEvent::Summarised {
+                    first_verbatim,
+                    summary,
+                    ..
+                } => Some((*first_verbatim, summary.clone())),
+                _ => None,
+            })
+            .expect("summarised");
+        assert_eq!(said, "The person's flight number is LH 2024.");
+        assert!(
+            ids.contains(&first) && first != ids[0],
+            "a stored message after the first"
+        );
+        let kept = dn_store::summary::get(&st.db().unwrap(), conv.id)
+            .unwrap()
+            .expect("kept with the chat");
+        assert_eq!(
+            (kept.first_verbatim, kept.text.as_str()),
+            (first, said.as_str())
+        );
+        assert_eq!(kept.model, "local:summer");
+        // Every message is still stored.
+        assert_eq!(
+            store::list_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .len(),
+            ids.len() + 2
+        );
+        let n = model.requests.lock().unwrap().len();
+        assert_eq!(n, 2, "one summary, one answer");
+        {
+            let reqs = model.requests.lock().unwrap();
+            let answer = all_text(&reqs[1]);
+            assert!(answer.contains("The person's flight number is LH 2024."));
+            assert!(!answer.contains("My flight number is LH 2024."));
+        }
+
+        // The next turn starts from the stored summary, with no new summary while it fits.
+        turn(&st, conv.id, "Thanks.").await;
+        let reqs = model.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        let next = all_text(&reqs[2]);
+        assert!(next.contains("The person's flight number is LH 2024."));
+        assert!(!next.contains("Question 0."));
     }
 }
