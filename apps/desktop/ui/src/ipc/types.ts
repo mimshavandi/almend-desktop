@@ -833,7 +833,8 @@ export type AddonPermission =
   | "tools.call"
   | "notify"
   | "network"
-  | "jobs";
+  | "jobs"
+  | "models";
 
 /** A row of Settings › Add-ons. */
 export interface AddonSummary {
