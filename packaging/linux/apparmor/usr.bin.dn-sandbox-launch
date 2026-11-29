@@ -15,10 +15,10 @@
 # launcher's seccomp filter is what denies a server new namespaces (clone/unshare with
 # CLONE_NEW*, setns, and clone3), before the server starts.
 #
-# The package installs this file under /usr/share/almend/apparmor/. Its postinst copies it
-# to /etc/apparmor.d/ and loads it only where AppArmor 4 is present (abi/4.0): older
-# parsers (Ubuntu 22.04, Debian 12) can't read the `userns` rule, and don't restrict user
-# namespaces anyway.
+# The package ships this file inactive, under /usr/share/almend/apparmor/. It's copied to
+# /etc/apparmor.d/ and loaded only after the person agrees in the app, and only where
+# AppArmor 4 is present (abi/4.0): older parsers (Ubuntu 22.04, Debian 12) can't read the
+# `userns` rule, and don't restrict user namespaces anyway.
 abi <abi/4.0>,
 include <tunables/global>
 
