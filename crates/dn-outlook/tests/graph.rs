@@ -96,7 +96,11 @@ async fn message(Path(id): Path<String>) -> Response {
 }
 
 async fn attachments(Path(id): Path<String>) -> Response {
-    axum::Json(json!({"value": [{"name": format!("{id}.pdf"), "size": 10}]})).into_response()
+    // Graph is asked for names only; even if it sent the content, it must not come through.
+    axum::Json(
+        json!({"value": [{"name": format!("{id}.pdf"), "size": 10, "contentBytes": "U0VDUkVU"}]}),
+    )
+    .into_response()
 }
 
 async fn calendar_view(State(g): State<Graph>) -> Response {
@@ -194,6 +198,10 @@ async fn the_tools_read_graph_safely() {
         .unwrap();
     assert_eq!(v["id"], "a/../b");
     assert_eq!(v["attachments"][0]["name"], "a/../b.pdf");
+    assert!(
+        v["attachments"][0].get("contentBytes").is_none(),
+        "names only"
+    );
     assert!(v["body"]["content"].as_str().unwrap().ends_with("longer]"));
 
     // A thread: OData literal with the quote doubled, sorted oldest first.

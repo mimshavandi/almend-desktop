@@ -434,7 +434,20 @@ async fn get_message(c: Arc<GraphClient>, a: Value) -> Result<Value, ToolError> 
                 50,
             )
             .await?;
-        msg["attachments"] = Value::Array(atts);
+        // Rebuilt from the four fields asked for, so no other field (`contentBytes`) can
+        // come through even if Graph sends one.
+        let names: Vec<Value> = atts
+            .iter()
+            .map(|a| {
+                json!({
+                    "name": a.get("name").cloned().unwrap_or(Value::Null),
+                    "size": a.get("size").cloned().unwrap_or(Value::Null),
+                    "contentType": a.get("contentType").cloned().unwrap_or(Value::Null),
+                    "isInline": a.get("isInline").cloned().unwrap_or(Value::Null),
+                })
+            })
+            .collect();
+        msg["attachments"] = Value::Array(names);
     }
     Ok(tidy(msg))
 }
