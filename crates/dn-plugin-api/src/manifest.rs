@@ -27,11 +27,15 @@ pub enum Permission {
     Network,
     /// Register background jobs. Each job is still off until the user turns it on.
     Jobs,
+    /// Run prompts on the user's chosen model (`Host::model()`). What the add-on passes may go
+    /// to that model; with "Local models only" on (the default) only a model on this
+    /// computer is used.
+    Models,
 }
 
 impl Permission {
     /// Every permission, in the order the consent screen lists them.
-    pub const ALL: [Permission; 7] = [
+    pub const ALL: [Permission; 8] = [
         Self::ChatsRead,
         Self::Memory,
         Self::KnowledgeSearch,
@@ -39,6 +43,7 @@ impl Permission {
         Self::Notify,
         Self::Network,
         Self::Jobs,
+        Self::Models,
     ];
 
     /// The permission's name in the manifest and in error messages.
@@ -51,6 +56,7 @@ impl Permission {
             Self::Notify => "notify",
             Self::Network => "network",
             Self::Jobs => "jobs",
+            Self::Models => "models",
         }
     }
 }
@@ -85,6 +91,8 @@ pub enum PermissionRequest {
     },
     /// `jobs`.
     Jobs,
+    /// `models`.
+    Models,
 }
 
 impl PermissionRequest {
@@ -98,6 +106,7 @@ impl PermissionRequest {
             Self::Notify => Permission::Notify,
             Self::Network { .. } => Permission::Network,
             Self::Jobs => Permission::Jobs,
+            Self::Models => Permission::Models,
         }
     }
 }

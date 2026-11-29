@@ -13,6 +13,9 @@
 //! - **Retrieval.** For a chat in a project, the question's best excerpts go into the system
 //!   prompt as quoted, cited, untrusted data (items the assembler renders), and what the
 //!   answer was given is recorded ([`dn_knowledge::record_sources`]) for the UI.
+//! - **Past chats** (#346): each live chat that isn't incognito is a source `chat:<id>` for
+//!   `search_chats` ([`dn_memory::chats`]), kept in step at start and when a turn ends
+//!   ([`chat_changed`]); a deleted or incognito chat leaves it.
 //! - **Delete all** removes the index with the rest (`state.rs`).
 
 use crate::error::{IpcError, IpcResult};
@@ -41,6 +44,9 @@ enum Job {
     /// Everything: projects that are gone, conversations that are gone, every live project.
     Reconcile,
     Project(Id),
+    /// A chat changed (a turn ended, it was renamed or deleted): bring its `chat:<id>` source
+    /// in step.
+    Chat(Id),
     /// Embed whatever isn't embedded by the current model yet (it was just downloaded or
     /// changed), from the stored chunks: no file is read again.
     EmbedAll,
@@ -64,10 +70,12 @@ pub fn start(state: &Arc<AppState>) {
                 // Coalesce what queued up meanwhile: one reconcile covers every project.
                 let mut reconcile = false;
                 let mut projects = Vec::new();
+                let mut chats = Vec::new();
                 let mut take = |job: Job| match job {
                     Job::Reconcile => reconcile = true,
                     Job::Project(p) if !projects.contains(&p) => projects.push(p),
-                    Job::Project(_) | Job::EmbedAll => {}
+                    Job::Chat(c) if !chats.contains(&c) => chats.push(c),
+                    Job::Project(_) | Job::Chat(_) | Job::EmbedAll => {}
                 };
                 take(first);
                 while let Ok(more) = rx.try_recv() {
@@ -79,6 +87,7 @@ pub fn start(state: &Arc<AppState>) {
                     projects
                         .iter()
                         .try_for_each(|p| index_project(&st, *p))
+                        .and_then(|()| chats.iter().try_for_each(|c| index_chat(&st, *c)))
                         .and_then(|()| embed_pending(&st, None))
                 };
                 if let Err(e) = result {
@@ -89,6 +98,20 @@ pub fn start(state: &Arc<AppState>) {
     if let Err(e) = spawned {
         tracing::warn!("knowledge index: could not start ({e}); project files won't be searched");
     }
+}
+
+/// A chat changed (a turn ended, renamed, deleted or restored): bring its entry in the
+/// past-chats index in step, in the background (#346).
+pub fn chat_changed(conversation_id: Id) {
+    if let Some(tx) = WORKER.get() {
+        let _ = tx.send(Job::Chat(conversation_id));
+    }
+}
+
+/// One chat's `chat:<id>` source: indexed while it's live and not incognito, removed otherwise.
+fn index_chat(state: &AppState, conversation_id: Id) -> Result<(), String> {
+    let db = state.db().map_err(|e| e.message)?;
+    dn_memory::chats::index_chat(&db, conversation_id, None).map_err(err)
 }
 
 /// A project's files changed (added, removed, restored; the project deleted or restored):
@@ -151,9 +174,11 @@ fn read_files(state: &AppState, files: &[dn_store::project::ProjectFile]) -> Vec
 }
 
 /// Full reconcile: drops the index of projects and the sources of conversations that are
-/// gone, re-indexes every live project, then embeds what isn't embedded yet.
+/// gone, re-indexes every live project and every live chat that isn't incognito (a `chat:`
+/// source of a chat that's gone or incognito is removed), then embeds what isn't embedded
+/// yet.
 fn reconcile_all(state: &AppState) -> Result<(), String> {
-    let (live, stale_conversations) = {
+    let (live, live_chats, stale_conversations) = {
         let db = state.db().map_err(|e| e.message)?;
         let mut live: Vec<Id> = dn_store::project::list_all_files(&db)
             .map_err(err)?
@@ -175,13 +200,26 @@ fn reconcile_all(state: &AppState) -> Result<(), String> {
             .into_iter()
             .filter(gone)
             .collect();
-        (live, stale)
+        let chats: Vec<Id> = dn_store::chat::list_conversations(&db)
+            .map_err(err)?
+            .into_iter()
+            .filter(|c| !c.incognito)
+            .map(|c| c.id)
+            .collect();
+        (live, chats, stale)
     };
     {
         let db = state.db().map_err(|e| e.message)?;
         let idx = Index::new(&db);
         for s in idx.sources().map_err(err)? {
-            if !live.iter().any(|p| p.to_string() == s) {
+            let keep = match s.strip_prefix("chat:") {
+                // A past chat stays while it's live and not incognito (search_chats, #346).
+                Some(_) => live_chats
+                    .iter()
+                    .any(|c| dn_memory::chats::source_id(*c) == s),
+                None => live.iter().any(|p| p.to_string() == s),
+            };
+            if !keep {
                 idx.remove_source(&s).map_err(err)?;
             }
         }
@@ -191,6 +229,10 @@ fn reconcile_all(state: &AppState) -> Result<(), String> {
     }
     for p in live {
         index_project(state, p)?;
+    }
+    // Unchanged chats are skipped by their hash, so this is cheap after the first start.
+    for c in live_chats {
+        index_chat(state, c)?;
     }
     embed_pending(state, None)
 }
@@ -615,6 +657,38 @@ mod tests {
         fn embed(&self, texts: &[String], _: EmbedKind) -> Result<Vec<Vec<f32>>, String> {
             Ok(texts.iter().map(|_| vec![0.5; 4]).collect())
         }
+    }
+
+    #[test]
+    fn a_full_reconcile_keeps_live_chats_in_the_chat_search_and_drops_deleted_ones() {
+        use dn_store::chat::{self as store, NewMessage};
+        let st = AppState::in_memory().unwrap();
+        let (live, gone, secret) = {
+            let db = st.db().unwrap();
+            let mk = |title: &str, incognito: bool| {
+                let c = store::create_conversation_with(&db, title, None, incognito).unwrap();
+                store::add_message(&db, c.id, NewMessage::user_text("dentist in Lisbon")).unwrap();
+                c.id
+            };
+            let (live, gone, secret) = (mk("live", false), mk("gone", false), mk("secret", true));
+            for c in [live, gone, secret] {
+                dn_memory::chats::index_chat(&db, c, None).unwrap();
+            }
+            store::delete_conversation(&db, gone).unwrap();
+            (live, gone, secret)
+        };
+        reconcile_all(&st).unwrap();
+        let db = st.db().unwrap();
+        let found = |c: Id| {
+            let src = dn_memory::chats::source_id(c);
+            !Index::new(&db)
+                .search(&[src.as_str()], "dentist", 5, None)
+                .unwrap()
+                .is_empty()
+        };
+        assert!(found(live), "a live chat's entry survives the reconcile");
+        assert!(!found(gone), "a deleted chat's entry goes");
+        assert!(!found(secret), "an incognito chat is never there");
     }
 
     #[test]
