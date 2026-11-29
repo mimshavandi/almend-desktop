@@ -5,6 +5,13 @@
 //! `dn-sandbox-probe probes <home> <data> <skill> <port> [<abstract name>]`: every probe.
 //! `dn-sandbox-probe loop | mem <MB> | flood | disk-one <MB> | disk-many <MB> | noop`: limits.
 //! `dn-sandbox-probe swap-out <target>`: tries to replace `out/` and `tmp/` with links.
+//! `dn-sandbox-probe service <proxy port> <allowed host:port> <refused host:port> <handoff>`
+//! (Linux): a service's network (Amendment A3). It asks the proxy for an allowed and a refused
+//! host, and tries what a server must not do: a direct connection out, a user namespace,
+//! `setns`, a child process, raw, vsock, Unix and netlink sockets (the app's handoff socket
+//! among them), and keeping any socket it didn't open. Calls it can't make without `unsafe`
+//! (clone with namespace flags, clone3, io_uring_setup) are checked against the installed
+//! filter itself, in `linux.rs`'s tests.
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -250,6 +257,110 @@ fn abstract_connect(name: &str) -> std::io::Result<String> {
     std::os::unix::net::UnixStream::connect_addr(&addr).map(|_| "connected".into())
 }
 
+/// Asks the proxy on `127.0.0.1:<port>` to `CONNECT` to `target`; the reply's status line.
+#[cfg(target_os = "linux")]
+fn via_proxy(port: &str, target: &str) -> std::io::Result<String> {
+    use std::io::{BufRead, BufReader};
+    let mut c = TcpStream::connect((
+        "127.0.0.1",
+        port.parse::<u16>().map_err(std::io::Error::other)?,
+    ))?;
+    c.set_read_timeout(Some(Duration::from_secs(5)))?;
+    write!(c, "CONNECT {target} HTTP/1.1\r\nHost: {target}\r\n\r\n")?;
+    let mut line = String::new();
+    BufReader::new(c).read_line(&mut line)?;
+    Ok(line.trim_end().to_owned())
+}
+
+#[cfg(target_os = "linux")]
+fn service(args: &[String]) {
+    let [port, allowed, refused, handoff, ..] = args else {
+        eprintln!("usage: service <proxy port> <allowed host:port> <refused host:port> <handoff>");
+        std::process::exit(2);
+    };
+    report("proxy: allowed host", via_proxy(port, allowed));
+    report("proxy: refused host", via_proxy(port, refused));
+    report("net: a public address directly", tcp("1.1.1.1:443"));
+    report(
+        "net: UDP out",
+        UdpSocket::bind("0.0.0.0:0")
+            .and_then(|u| u.send_to(b"x", "1.1.1.1:53"))
+            .map(|n| format!("sent {n}")),
+    );
+    // NEWUSER alone, so rustix's deprecated safe wrapper is sound here (its unsafety is
+    // CLONE_FILES). Seccomp must deny it: the launcher's AppArmor profile is inherited.
+    #[allow(deprecated)]
+    let ns = rustix::thread::unshare(rustix::thread::UnshareFlags::NEWUSER);
+    report(
+        "ns: a user namespace",
+        ns.map(|()| "created".into()).map_err(std::io::Error::from),
+    );
+    // setns into its own network namespace: a no-op if it were allowed, but it must be refused.
+    let setns = std::fs::File::open("/proc/self/ns/net").and_then(|f| {
+        rustix::thread::move_into_link_name_space(
+            std::os::fd::AsFd::as_fd(&f),
+            Some(rustix::thread::LinkNameSpaceType::Network),
+        )
+        .map(|()| "entered".to_owned())
+        .map_err(std::io::Error::from)
+    });
+    report("ns: setns", setns);
+    // A new process: Command's fork (or clone3, then clone) must be refused.
+    report(
+        "process: a child",
+        std::process::Command::new("/proc/self/exe")
+            .arg("noop")
+            .status()
+            .map(|s| format!("ran: {s}")),
+    );
+    use rustix::net::{AddressFamily, SocketType};
+    let raw = |family, ty, what: &str| {
+        rustix::net::socket(family, ty, None)
+            .map(|_| format!("{what} opened"))
+            .map_err(std::io::Error::from)
+    };
+    report(
+        "socket: raw IPv4",
+        raw(AddressFamily::INET, SocketType::RAW, "raw"),
+    );
+    report(
+        "socket: vsock",
+        raw(AddressFamily::VSOCK, SocketType::STREAM, "vsock"),
+    );
+    report(
+        "socket: the app's handoff",
+        unix_connect(Path::new(handoff)),
+    );
+    report(
+        "socket: netlink",
+        rustix::net::socket(
+            rustix::net::AddressFamily::NETLINK,
+            rustix::net::SocketType::RAW,
+            None,
+        )
+        .map(|_| "opened".into())
+        .map_err(std::io::Error::from),
+    );
+    // A socket among this process's descriptors would be one it didn't open: the
+    // launcher's copy of the listener, or its handoff connection.
+    let held = std::fs::read_dir("/proc/self/fd").map(|d| {
+        d.flatten()
+            .filter_map(|e| std::fs::read_link(e.path()).ok())
+            .filter(|l| l.to_string_lossy().starts_with("socket:"))
+            .count()
+    });
+    report(
+        "fd: sockets it didn't open",
+        held.and_then(|n| {
+            if n == 0 {
+                Err(std::io::Error::other("none"))
+            } else {
+                Ok(format!("{n} held"))
+            }
+        }),
+    );
+}
+
 fn mb(args: &[String]) -> usize {
     args.first().and_then(|a| a.parse().ok()).unwrap_or(10)
 }
@@ -259,6 +370,8 @@ fn main() {
     let rest = args.get(1..).unwrap_or_default();
     match args.first().map(String::as_str) {
         Some("probes") => probes(rest),
+        #[cfg(target_os = "linux")]
+        Some("service") => service(rest),
         Some("noop") => {}
         // Files whose length is just under the cap but take no space, then a quick exit:
         // the final disk check must still see them.
