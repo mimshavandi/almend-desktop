@@ -48,6 +48,11 @@ and `clone3`. The self-test must check that a server can't create one.
 | Debian 12, kernel 6.1 | 3.0.8 | no | skips (the profile can't be parsed there) |
 | Ubuntu 22.04.5, kernel 5.15 | 3.0.4 | no | skips (the profile can't be parsed there) |
 
-The table covers the profile only. Stock Debian 12 (Landlock ABI 2) and Ubuntu 22.04 (ABI 1)
-are below the sandbox's Landlock ABI 3, so the sandbox itself is unavailable there
-(ADR-0021 §2). Ubuntu 24.04 has ABI 4.
+| Ubuntu 22.04.5, HWE kernel 6.8 | 3.0.4 | no (`apparmor_restrict_unprivileged_userns` is 0) | skips |
+| Debian 12, backports kernel 6.12 | 3.0.8 | no | skips |
+
+The table covers the profile only. On their stock kernels, Debian 12 (Landlock ABI 2) and
+Ubuntu 22.04 (ABI 1) are below the sandbox's Landlock ABI 3, so the sandbox itself is
+unavailable there and says so (ADR-0021 §2). With Ubuntu's HWE kernel (ABI 4) or Debian's
+backports kernel (ABI 6) it works: `dn-sandbox`'s e2e tests pass. They also pass on stock
+Ubuntu 24.04 (ABI 4).
