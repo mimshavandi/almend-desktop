@@ -103,7 +103,7 @@ pub async fn report_problem(
         tracing::warn!("could not open the browser: {e}");
         IpcError::new(
             "unavailable",
-            "Couldn't open your browser. Report at github.com/mimshavandi/demios-desktop/issues.",
+            "Couldn't open your browser. Report at github.com/mimshavandi/almend-desktop/issues.",
         )
     })
 }

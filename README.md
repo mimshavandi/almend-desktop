@@ -35,7 +35,7 @@ A source-available desktop app for chatting with AI models you choose: one runni
 Not available yet:
 
 - Connecting the app to an OpenAI-compatible server (such as Ollama). The `dn` CLI can already do this.
-- Signed installers, on GitHub Releases and demios.io: `.dmg` for macOS, `.exe` for Windows, and AppImage, `.deb` and `.rpm` for Linux.
+- Signed installers, on GitHub Releases and almend.ai: `.dmg` for macOS, `.exe` for Windows, and AppImage, `.deb` and `.rpm` for Linux.
 - Updates in the app for those installers. **Settings → General → About → Check for updates** is built, and starts working with the first signed release.
 
 Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned for the first releases.
@@ -46,7 +46,7 @@ Screenshots coming with the first release.
 
 ## Install
 
-A **preview build** of Demios Desktop 0.1.0 is available for macOS, Windows and Linux. Download it from [demios.io/download](https://demios.io/download/) or from the [GitHub release](https://github.com/mimshavandi/demios-desktop/releases/tag/v0.1.0-preview.8cd482c).
+A **preview build** of Demios Desktop 0.1.0 is available for macOS, Windows and Linux. Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c).
 
 | System | File |
 |---|---|
@@ -85,7 +85,7 @@ To build Demios Desktop yourself instead:
 #### Build and run
 
 ```sh
-git clone https://github.com/mimshavandi/demios-desktop.git
+git clone https://github.com/mimshavandi/almend-desktop.git
 cd demios-desktop/apps/desktop
 npm ci
 
