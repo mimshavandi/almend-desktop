@@ -32,6 +32,8 @@ pub struct Profile {
     pub text: String,
     /// `M<n>` → item id, in profile order.
     pub labels: Vec<(String, String)>,
+    /// The origins of every item in it (ADR-0022): the caller adds them to the run.
+    pub origins: dn_core::origin::Origins,
 }
 
 /// An item retrieved for this answer, with its label.
@@ -102,6 +104,7 @@ pub fn profile(
     let head = "What you remember about the person:";
     let mut text = head.to_owned();
     let mut labels = Vec::new();
+    let mut origins = dn_core::origin::Origins::new();
     for it in items {
         let line = format!(
             "\n[M{}] ({}, {}) {}",
@@ -115,9 +118,14 @@ pub fn profile(
             continue;
         }
         text.push_str(&line);
+        origins = origins.union(&it.origins);
         labels.push((format!("M{}", labels.len() + 1), it.id));
     }
-    Ok((!labels.is_empty()).then_some(Profile { text, labels }))
+    Ok((!labels.is_empty()).then_some(Profile {
+        text,
+        labels,
+        origins,
+    }))
 }
 
 /// Up to `k` items matching `input`, in scope and not in the profile, best first, labelled
@@ -283,6 +291,7 @@ mod tests {
                     title: "Mail".into(),
                     at: 1,
                 }],
+                origins: Default::default(),
             },
         )
         .unwrap();
