@@ -1,7 +1,7 @@
 #!/bin/sh
-# Almend .deb postrm: unloads and removes the sandbox launcher's AppArmor profile, which
-# postinst installed (ADR-0021 Amendment B, Option 1). On upgrade it's left in place;
-# the new package's postinst replaces and reloads it.
+# Almend .deb postrm: unloads and removes the sandbox launcher's AppArmor profile, if the
+# person installed it through the app's consent flow (ADR-0021 Amendment B, Option 1). On
+# upgrade it's left in place, and the new package's postinst replaces and reloads it.
 set -e
 
 PROFILE=usr.bin.dn-sandbox-launch
