@@ -192,10 +192,11 @@ fn top(n: Option<u32>, default: u32, max: u32) -> Result<u32, ToolError> {
     }
 }
 
-/// Non-empty, short, without control characters.
+/// Non-empty, short, without control characters, and not `.` or `..` (a URL path drops
+/// those segments, which would ask Graph for another resource).
 fn id(s: &str, what: &str) -> Result<String, ToolError> {
     let s = s.trim();
-    if s.is_empty() || s.len() > 512 || s.chars().any(char::is_control) {
+    if s.is_empty() || s == "." || s == ".." || s.len() > 512 || s.chars().any(char::is_control) {
         return Err(invalid(format!("{what} isn't a valid id")));
     }
     Ok(s.to_owned())
@@ -686,6 +687,9 @@ mod tests {
         assert_eq!(top(None, 10, 25).unwrap(), 10);
         assert!(id("", "id").is_err());
         assert!(id("a\nb", "id").is_err());
+        assert!(id("..", "id").is_err());
+        assert!(id(" . ", "id").is_err());
+        assert_eq!(id("a..b", "id").unwrap(), "a..b");
         assert!(args::<IdArgs>(json!({"id": "x", "extra": 1})).is_err());
         assert_eq!(
             graph_time("2026-12-01T09:00:00.5+01:00".parse().unwrap()),

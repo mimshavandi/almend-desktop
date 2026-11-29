@@ -96,7 +96,8 @@ impl GraphClient {
         Self::with_base(GRAPH_BASE, token, Limits::default())
     }
 
-    /// Another address (a test server) or other limits.
+    /// Another address or other limits, for tests: plain http is taken for a loopback
+    /// address. The app uses [`Self::new`].
     pub fn with_base(
         base: &str,
         token: Arc<dyn AccessToken>,
