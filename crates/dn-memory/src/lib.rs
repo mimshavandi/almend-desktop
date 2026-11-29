@@ -25,6 +25,7 @@
 //!   sync later.
 //! - **Atomic.** Every call that changes data runs as one unit (a savepoint).
 
+pub mod chats;
 pub mod extract;
 pub mod read;
 mod store;

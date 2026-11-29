@@ -160,7 +160,7 @@ pub struct Server {
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum SignIn {
     /// OAuth in the browser with the vendor; the client registers itself (dynamic client
-    /// registration or a client id metadata document). Demios holds no client secret.
+    /// registration or a client id metadata document). Almend holds no client secret.
     Oauth,
     /// OAuth in the browser with the person's own app at the provider (ADR-0018 §2.4, §3):
     /// the provider has no self-registration, so the person creates a client in their own
@@ -380,6 +380,7 @@ impl Entry {
                 oauth: true,
                 scopes: self.scopes.clone(),
                 client_id,
+                client_secret: None,
             },
         })
     }
@@ -483,11 +484,11 @@ pub fn unavailable(e: &CatalogueError) -> crate::error::IpcError {
     match e {
         CatalogueError::NoKey => crate::error::IpcError::new(
             "catalogue_unavailable",
-            "Connect isn't available in this version of Demios yet. Add tool servers below.",
+            "Connect isn't available in this version of Almend yet. Add tool servers below.",
         ),
         _ => crate::error::IpcError::new(
             "catalogue_unchecked",
-            "The list of services couldn't be checked, so it isn't shown. Reinstall Demios to get a good copy.",
+            "The list of services couldn't be checked, so it isn't shown. Reinstall Almend to get a good copy.",
         ),
     }
 }
@@ -620,7 +621,9 @@ mod tests {
                 oauth,
                 scopes,
                 client_id,
+                client_secret,
             } => {
+                assert_eq!(client_secret, None);
                 assert_eq!(url, "https://mcp.northwind.example/mcp");
                 assert!(headers.is_empty());
                 assert!(oauth);

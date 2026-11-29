@@ -70,6 +70,7 @@ pub fn mcp_secret_ids(servers: &[dn_tools::McpServerConfig]) -> Vec<String> {
             McpTransport::StreamableHttp { headers, oauth, .. } => {
                 if let Some(o) = oauth {
                     out.push(o.credential_secret_id.clone());
+                    out.extend(o.client_secret_id.clone());
                 }
                 headers.values().collect()
             }
