@@ -14,6 +14,7 @@ import type {
   ProjectFile,
   Settings,
   StoredMessage,
+  ChatSummary,
   LocalModelEvent,
   LocalModelRow,
   ToolEvent,
@@ -162,6 +163,7 @@ function fakeApi() {
     },
   ];
   const msgs = new Map<string, StoredMessage[]>();
+  const summaries = new Map<string, ChatSummary>();
   const artifacts: ArtifactDetail[] = [];
   // As the backend leaves it: the only chat model filled the empty Chat slot (#219).
   let settings: Settings = { slots: { chat: "local:dev-fake" }, slots_filled: ["chat"], telemetry_enabled: false };
@@ -368,6 +370,7 @@ function fakeApi() {
       return null;
     },
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
+    getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
       { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], source: "builtin" },
       { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], source: "builtin" },
@@ -480,6 +483,7 @@ function fakeApi() {
     convs,
     emit: (ev: ChatEvent) => listener?.(ev),
     msgs,
+    summaries,
     approve: (e: ToolEvent) => approvalSink?.(e),
     responses,
     resolved,
@@ -582,6 +586,59 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Hello" })).toBeTruthy());
     // The model badge says where the answer ran.
     expect(screen.getAllByText(/On this device/).length).toBeGreaterThan(0);
+  });
+
+  it("marks where the earlier messages were summarised and shows the summary word for word", async () => {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Where was I?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const [userId, assistantId] = ["id-2", "id-3"];
+    act(() => {
+      emit({ type: "summarising", message_id: assistantId });
+    });
+    expect(await screen.findByText("Summarising earlier messages…")).toBeTruthy();
+    act(() => {
+      emit({
+        type: "summarised",
+        message_id: assistantId,
+        first_verbatim: userId,
+        summary: "The person's flight is LH 2024.",
+      });
+    });
+    const marker = await screen.findByRole("separator", { name: "Earlier messages summarised for the model" });
+    expect(marker).toBeTruthy();
+    const show = screen.getByRole("button", { name: "Show summary" });
+    expect(show.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("The person's flight is LH 2024.")).toBeNull();
+    fireEvent.click(show);
+    expect(show.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("The person's flight is LH 2024.")).toBeTruthy();
+    // Every message stays on screen.
+    expect(screen.getByTestId("message-user").textContent).toBe("Where was I?");
+
+    // A chat still too long: the error offers a new chat; the message is kept.
+    const failed =
+      "This chat is too long for Dev fake, and summarising the earlier messages failed: the model stopped.";
+    for (const list of msgs.values()) {
+      for (const m of list) {
+        if (m.id === assistantId) Object.assign(m, { status: "error", error: failed });
+      }
+    }
+    act(() => {
+      emit({
+        type: "error",
+        message_id: assistantId,
+        message: failed,
+        recovery: [{ action: "retry", after_seconds: null }, { action: "new_chat" }],
+      });
+    });
+    expect(await screen.findByText(/summarising the earlier messages failed/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
   });
 
   it("picks a skill in the composer with the keyboard and keeps it with the new chat", async () => {
