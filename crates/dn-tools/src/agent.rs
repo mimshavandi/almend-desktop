@@ -13,13 +13,25 @@
 use crate::client::McpCallOutput;
 use crate::error::{ToolError, ToolErrorKind};
 use crate::executor::{CallContext, Executor};
+use crate::results::{self, MODEL_CAP, MORE_TOOL};
 use dn_agent::{BoxFuture, ToolContext, ToolExecutor, ToolOutput};
 use dn_core::CoreError;
+use dn_core::Id;
 use dn_core::chat::{ContentPart, ToolCall, ToolSpec};
+use dn_core::origin::Origins;
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+
+/// Full results kept only for a run (#510): an incognito chat's, or a run with no chat.
+/// Keyed by run id; [`ToolExecutor::run_finished`] drops a run's.
+static RUN_RESULTS: LazyLock<Mutex<HashMap<Id, HashMap<String, results::Stored>>>> =
+    LazyLock::new(Default::default);
 
 impl ToolExecutor for Executor {
     fn tools(&self) -> Vec<ToolSpec> {
-        self.tool_specs()
+        let mut v = self.tool_specs();
+        v.push(results::more_spec());
+        v
     }
 
     fn execute<'a>(
@@ -28,6 +40,9 @@ impl ToolExecutor for Executor {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            if call.name == MORE_TOOL {
+                return Ok(self.read_more(call, ctx));
+            }
             let mut cctx =
                 CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
             cctx.allowed_tools = ctx.allowed_tools.clone();
@@ -35,11 +50,150 @@ impl ToolExecutor for Executor {
                 .execute_tool_error(&cctx, call, ctx.cancel.cancelled())
                 .await
             {
-                Ok(outcome) => Ok(to_tool_output(&outcome.output)),
+                Ok(outcome) => {
+                    let out = to_tool_output(&outcome.output);
+                    Ok(self.capped(call, ctx, out, &Origins::new()))
+                }
                 Err(e) => map_error(e),
             }
         })
     }
+
+    fn run_finished(&self, run_id: Id) {
+        if let Ok(mut m) = RUN_RESULTS.lock() {
+            m.remove(&run_id);
+        }
+    }
+}
+
+impl Executor {
+    /// `out` as the model sees it: at most [`MODEL_CAP`] characters, the rest kept and
+    /// pointed to (#510). `origins` are the call's; the kept copy carries them (ADR-0022).
+    /// Nothing is cut silently: when the rest can't be kept, the note says so.
+    fn capped(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+        out: ToolOutput,
+        origins: &Origins,
+    ) -> ToolOutput {
+        let full = text_of(&out.content);
+        let (shown, total) = results::take_chars(&full, MODEL_CAP);
+        if total <= MODEL_CAP {
+            return out;
+        }
+        let left = total - MODEL_CAP;
+        let note = match self.keep(call, ctx, &full, origins) {
+            Ok(r) => results::more_note(&r, MODEL_CAP, left),
+            Err(why) => format!("\n\n[{left} more characters weren't kept: {why}]"),
+        };
+        ToolOutput {
+            content: vec![ContentPart::Text {
+                text: format!("{shown}{note}"),
+            }],
+            ..out
+        }
+    }
+
+    /// Keeps `full` for this chat, or only for this run (an incognito chat, or no chat).
+    fn keep(
+        &self,
+        call: &ToolCall,
+        ctx: &ToolContext,
+        full: &str,
+        origins: &Origins,
+    ) -> Result<String, String> {
+        match ctx.conversation_id.filter(|_| !ctx.incognito) {
+            Some(conv) => {
+                let db = self
+                    .db()
+                    .lock()
+                    .map_err(|_| "the store isn't available".to_owned())?;
+                results::store(&db, &conv.to_string(), &call.name, full, origins)
+                    .map_err(|e| e.to_string())
+            }
+            None => {
+                let (kept, total) = results::take_chars(full, results::STORED_CAP);
+                let r = results::new_ref();
+                let mut m = RUN_RESULTS
+                    .lock()
+                    .map_err(|_| "the store isn't available".to_owned())?;
+                m.entry(ctx.run_id).or_default().insert(
+                    r.clone(),
+                    results::Stored {
+                        content: kept.to_owned(),
+                        total_chars: total,
+                        origins: origins.clone(),
+                    },
+                );
+                Ok(r)
+            }
+        }
+    }
+
+    /// [`MORE_TOOL`]: the next part of a kept result of this run or this chat. A ref of
+    /// another chat or another run isn't found.
+    fn read_more(&self, call: &ToolCall, ctx: &ToolContext) -> ToolOutput {
+        let r = call
+            .arguments
+            .get("ref")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let offset = call.arguments.get("offset").and_then(|v| v.as_u64());
+        let (Some(offset), true) = (offset, results::is_ref(r)) else {
+            return ToolOutput::error(format!(
+                "{MORE_TOOL} needs the ref and the offset given at the end of a cut result."
+            ));
+        };
+        let offset = usize::try_from(offset).unwrap_or(usize::MAX);
+        let in_run = RUN_RESULTS
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&ctx.run_id).and_then(|run| run.get(r)).cloned());
+        let stored = match in_run {
+            Some(s) => Some(s),
+            None => match ctx.conversation_id.filter(|_| !ctx.incognito) {
+                Some(conv) => match self.db().lock() {
+                    Ok(db) => match results::get(&db, &conv.to_string(), r) {
+                        Ok(s) => s,
+                        Err(e) => return ToolOutput::error(format!("Couldn't read it: {e}")),
+                    },
+                    Err(_) => {
+                        return ToolOutput::error("Couldn't read it: the store isn't available.");
+                    }
+                },
+                None => None,
+            },
+        };
+        let Some(stored) = stored else {
+            return ToolOutput::error(format!("No kept result {r} in this chat."));
+        };
+        let c = results::chunk_of(&stored, offset);
+        let tail = match c.next {
+            Some(next) => {
+                let left = stored.content.chars().count().saturating_sub(next) + c.not_kept;
+                results::more_note(r, next, left)
+            }
+            None if c.not_kept > 0 => format!(
+                "\n\n[End of what was kept: the last {} characters of this result weren't stored.]",
+                c.not_kept
+            ),
+            None => String::new(),
+        };
+        ToolOutput::text(format!("{}{tail}", c.text))
+    }
+}
+
+/// The text of `parts`, joined.
+fn text_of(parts: &[ContentPart]) -> String {
+    parts
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// Which failures end the run (the user has to act outside the conversation).

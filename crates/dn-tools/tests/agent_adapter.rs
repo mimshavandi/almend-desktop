@@ -19,6 +19,7 @@ fn tool_ctx(cancel: CancelToken) -> ToolContext {
         step: 0,
         cancel,
         allowed_tools: Vec::new(),
+        incognito: false,
     }
 }
 

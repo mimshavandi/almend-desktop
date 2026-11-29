@@ -73,11 +73,18 @@ impl Narrowed {
     }
 
     fn permits(&self, tool_name: &str) -> bool {
-        (self.resolve)(tool_name).is_some_and(|id| self.allow.allows(&id))
+        // Reading on in this chat's own cut results (#510) is part of any tool the skill
+        // allows.
+        tool_name == crate::results::MORE_TOOL
+            || (self.resolve)(tool_name).is_some_and(|id| self.allow.allows(&id))
     }
 }
 
 impl ToolExecutor for Narrowed {
+    fn run_finished(&self, run_id: dn_core::Id) {
+        self.inner.run_finished(run_id);
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         self.inner
             .tools()

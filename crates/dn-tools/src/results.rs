@@ -65,6 +65,33 @@ pub struct Chunk {
     pub origins: Origins,
 }
 
+/// The tool that reads on in a capped result. Read-only; only refs of the same chat.
+pub const MORE_TOOL: &str = "tool_result_more";
+
+/// [`MORE_TOOL`]'s declaration.
+pub fn more_spec() -> dn_core::chat::ToolSpec {
+    dn_core::chat::ToolSpec {
+        name: MORE_TOOL.into(),
+        description: "Reads more of a tool result that was cut short. Use the ref and offset \
+                      given at the end of the cut result."
+            .into(),
+        input_schema: serde_json::json!({
+            "type": "object",
+            "properties": {
+                "ref": {"type": "string", "description": "The ref, like tr_0190…"},
+                "offset": {"type": "integer", "minimum": 0, "description": "Where to read from, in characters."}
+            },
+            "required": ["ref", "offset"],
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// The note that ends a cut result.
+pub fn more_note(r: &str, offset: usize, left: usize) -> String {
+    format!("\n\n[{left} more characters: call {MORE_TOOL} with ref {r} and offset {offset}]")
+}
+
 /// A new ref: `tr_` and 32 hex digits.
 pub fn new_ref() -> String {
     format!("tr_{}", Id::new().to_string().replace('-', ""))
@@ -168,6 +195,11 @@ pub fn remove_conversation(conn: &Connection, conversation_id: &str) -> rusqlite
         "DELETE FROM tool_result_full WHERE conversation_id = ?1",
         [conversation_id],
     )
+}
+
+/// Deletes every stored result (Delete all local data).
+pub fn delete_all(conn: &Connection) -> rusqlite::Result<usize> {
+    conn.execute("DELETE FROM tool_result_full", [])
 }
 
 /// Removes stored results of `removal`'s origin (ADR-0022): they're copies of tool output,
