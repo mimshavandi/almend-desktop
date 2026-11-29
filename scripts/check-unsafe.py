@@ -11,12 +11,15 @@
   - `fn close_inherited_fds` (ADR-0021 §2, approved by the owner, 2026-11-28);
   - `fn unshare_user_and_net` (ADR-0021 Amendment A3, a tool server's network namespace;
     approved by the owner, 2026-11-29). Its whole body, without whitespace and comments, must
-    be the one call `unshare_unsafe(rustix::thread::UnshareFlags::NEWUSER |
-    rustix::thread::UnshareFlags::NEWNET)` in its `unsafe` block, fully qualified. Other
-    flags (`FILES` in particular) fail, and so does anything in the launcher that could stand
-    in for those names: a definition, alias or import of `UnshareFlags`, or another `rustix`
-    (`mod rustix`, `as rustix`, `extern crate`, `macro_rules!`).
-  No other dn-sandbox file has `unsafe` or lowers the lint, and dn-sandbox uses no `#[path]`.
+    be the one call `::rustix::thread::unshare_unsafe(::rustix::thread::UnshareFlags::NEWUSER
+    | ::rustix::thread::UnshareFlags::NEWNET)` in its `unsafe` block. The leading `::` can
+    only name the external crate (edition 2018 and later), so no local module or import can
+    stand in for it; `crates/dn-sandbox/Cargo.toml` must not rename rustix (`package =`).
+    Other flags (`FILES` in particular) fail. As a second line, the launcher may not define,
+    alias or import `UnshareFlags` or a `rustix` of its own, glob-import from `dn_sandbox`, or
+    use `extern crate` or `macro_rules!`, and no dn-sandbox file may declare `mod rustix`.
+  No other dn-sandbox file has `unsafe` or lowers the lint. dn-sandbox and dn-mobile use no
+  `#[path]`, `include!` or `include_str!`, which would pull in code this check doesn't read.
 - rustix's deprecated *safe* `unshare` (`rustix::thread::unshare`, sound only without
   `CLONE_FILES`) isn't used anywhere, so it can't carry flags past this check, except in the
   sandbox's probe, which calls it with `NEWUSER` only, to check that it's refused.
@@ -39,6 +42,18 @@ LAUNCHER = SANDBOX + "/src/bin/dn-sandbox-launch.rs"
 PROBE = SANDBOX + "/src/bin/dn-sandbox-probe.rs"
 problems = []
 
+def manifest_problems(rel, text):
+    """dn-sandbox's manifest: its `rustix` dependency is the real crate, never renamed, so
+    `::rustix` in the launcher means rustix."""
+    found = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if re.match(r"\s*rustix\s*=", line) and "package" in line:
+            found.append(f"{rel}/Cargo.toml:{n}: rustix may not be renamed (package =)")
+        if re.search(r'package\s*=\s*"rustix"', line) and not re.match(r"\s*rustix\s*=", line):
+            found.append(f"{rel}/Cargo.toml:{n}: another name for rustix isn't allowed")
+    return found
+
+
 manifests = sorted(ROOT.glob("crates/*/Cargo.toml")) + sorted(ROOT.glob("apps/*/Cargo.toml"))
 for manifest in manifests:
     rel = manifest.parent.relative_to(ROOT).as_posix()
@@ -48,11 +63,15 @@ for manifest in manifests:
             problems.append(f'{rel}/Cargo.toml: [lints.rust] must set unsafe_code = "deny"')
     elif not re.search(r"^\[lints\]\s*\nworkspace\s*=\s*true", text, re.M):
         problems.append(f"{rel}/Cargo.toml: must use the workspace lints ([lints] workspace = true)")
+    if rel == SANDBOX:
+        problems.extend(manifest_problems(rel, text))
 
 # The lint lowered anywhere: allow, expect or warn, alone or in a list, also inside cfg_attr.
 LOWERED = re.compile(r"\b(allow|expect|warn)\s*\([^)]*\bunsafe_code\b")
 UNSAFE = re.compile(r"\bunsafe\b")
-PATH_ATTR = re.compile(r"#\s*\[\s*path\b")
+PATH_ATTR = re.compile(r"#\s*\[\s*path\b|\binclude(_str)?\s*!")
+# A `rustix` module of dn-sandbox's own, which a launcher import could put in scope.
+OWN_RUSTIX = re.compile(r"\bmod\s+(?:r#)?rustix\b")
 # rustix's deprecated safe `unshare`: the word on its own (not `unshare_unsafe`, not
 # `unshare_user_and_net`), as a call, an import or a path.
 SAFE_UNSHARE = re.compile(r"\bunshare\b(?!_)")
@@ -79,7 +98,9 @@ def problems_in(rel, text):
         if in_sandbox and UNSAFE.search(line):
             found.append(f"{rel}:{n}: `unsafe` in dn-sandbox outside the launcher's two approved functions")
         if (in_mobile or in_sandbox) and PATH_ATTR.search(line):
-            found.append(f"{rel}:{n}: #[path] in dn-mobile could pull in code this check doesn't see")
+            found.append(f"{rel}:{n}: #[path], include! or include_str! could pull in code this check doesn't see")
+        if in_sandbox and OWN_RUSTIX.search(line):
+            found.append(f"{rel}:{n}: dn-sandbox may not declare a module named rustix")
     return found
 
 
@@ -89,16 +110,20 @@ LAUNCHER_FNS = {
     "close_inherited_fds": None,
     # The whole function, whitespace and comments removed (the trailing comma is rustfmt's).
     "unshare_user_and_net": re.compile(
-        r"^fnunshare_user_and_net\(\)->rustix::io::Result<\(\)>\{unsafe\{"
-        r"rustix::thread::unshare_unsafe\(rustix::thread::UnshareFlags::NEWUSER\|"
-        r"rustix::thread::UnshareFlags::NEWNET,?\)\}\}$"
+        r"^fnunshare_user_and_net\(\)->::rustix::io::Result<\(\)>\{unsafe\{"
+        r"::rustix::thread::unshare_unsafe\(::rustix::thread::UnshareFlags::NEWUSER\|"
+        r"::rustix::thread::UnshareFlags::NEWNET,?\)\}\}$"
     ),
 }
 # In the launcher: anything that could stand in for the names the approved call uses.
 SHADOWING = re.compile(
     r"\b(struct|enum|union|type|trait|const|static|mod|fn)\s+UnshareFlags\b"
     r"|\bas\s+UnshareFlags\b|\buse\b[^;]*\bUnshareFlags\b"
-    r"|\bmod\s+rustix\b|\bas\s+rustix\b|\bextern\s+crate\b|\bmacro_rules!"
+    r"|\bmod\s+(?:r#)?rustix\b|\bas\s+(?:r#)?rustix\b|\bextern\s+crate\b|\bmacro_rules!"
+    # An import that brings in a `rustix` that isn't the crate: `use x::rustix`, `use x::{rustix}`.
+    r"|\buse\b[^;]*(::|\{|,)\s*(?:r#)?rustix\b"
+    # A glob import from dn-sandbox could bring its items, a `rustix` among them, into scope.
+    r"|\buse\s+(::)?dn_sandbox\b[^;]*\*"
 )
 
 
@@ -112,7 +137,7 @@ def launcher_problems(rel, text):
     allows = [(n, l) for n, l in code if LOWERED.search(l)]
     unsafes = [(n, l) for n, l in code if UNSAFE.search(l)]
     if any(PATH_ATTR.search(l) for _, l in code):
-        found.append(f"{rel}: #[path] in dn-sandbox could pull in code this check doesn't see")
+        found.append(f"{rel}: #[path], include! or include_str! could pull in code this check doesn't see")
     for n, l in code:
         if SHADOWING.search(l):
             found.append(f"{rel}:{n}: nothing in the launcher may define or alias UnshareFlags or rustix")
@@ -155,8 +180,8 @@ def launcher_problems(rel, text):
         # `a` is the function's line and `b` its closing brace (1-based, inclusive).
         body = "".join(re.sub(r"\s+", "", l) for l in lines[a - 1:b] if not l.lstrip().startswith("//"))
         if not pattern.match(body):
-            found.append(f"{rel}:{a}: {name} must be exactly the approved call (unshare_unsafe with "
-                         "rustix::thread::UnshareFlags::NEWUSER | NEWNET, fully qualified), nothing else")
+            found.append(f"{rel}:{a}: {name} must be exactly the approved call (::rustix::thread::unshare_unsafe "
+                         "with ::rustix::thread::UnshareFlags::NEWUSER | NEWNET), nothing else")
     return found
 
 
@@ -179,12 +204,12 @@ if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
         "    for n in open_fds()? {\n        // SAFETY: ...\n        unsafe { rustix::io::close(n) };\n    }\n    Ok(())\n}\n"
     )
     approved = (
-        "    unsafe {\n        rustix::thread::unshare_unsafe(\n"
-        "            rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWNET,\n"
+        "    unsafe {\n        ::rustix::thread::unshare_unsafe(\n"
+        "            ::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNET,\n"
         "        )\n    }\n"
     )
     unshare = (
-        '#[cfg(target_os = "linux")]\n#[allow(unsafe_code)]\nfn unshare_user_and_net() -> rustix::io::Result<()> {\n'
+        '#[cfg(target_os = "linux")]\n#[allow(unsafe_code)]\nfn unshare_user_and_net() -> ::rustix::io::Result<()> {\n'
         "    // SAFETY: ...\n" + approved + "}\n"
     )
     good = "fn main() {}\n" + close + unshare
@@ -200,16 +225,20 @@ if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
     assert problems_in(LAUNCHER, good.replace("#[allow(unsafe_code)]", "#![allow(unsafe_code)]", 1)), "an inner allow"
     assert problems_in(LAUNCHER, good.replace("unsafe { rustix::io", "unsafe fn z() {} unsafe { rustix::io")), "unsafe fn"
     # The unshare block: exactly the approved call, with exactly these flags.
-    flags = "rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWNET"
+    flags = "::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNET"
     for other in [
-        flags + " | rustix::thread::UnshareFlags::FILES",
-        "rustix::thread::UnshareFlags::FILES",
-        "rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWNS",
+        flags + " | ::rustix::thread::UnshareFlags::FILES",
+        "::rustix::thread::UnshareFlags::FILES",
+        "::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNS",
         "UnshareFlags::NEWUSER | UnshareFlags::NEWNET",
+        # The old unprefixed form: a local `rustix` could stand in for it.
+        "rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWNET",
         "flags",
-        "rustix::thread::UnshareFlags::all()",
+        "::rustix::thread::UnshareFlags::all()",
     ]:
         assert problems_in(LAUNCHER, good.replace(flags, other)), f"other flags: {other}"
+    assert problems_in(LAUNCHER, good.replace("::rustix::thread::unshare_unsafe(", "rustix::thread::unshare_unsafe(")), "unprefixed call"
+    assert problems_in(LAUNCHER, good.replace("-> ::rustix::io::Result", "-> rustix::io::Result")), "unprefixed return type"
     assert problems_in(LAUNCHER, good.replace("rustix::thread::unshare_unsafe(", "rustix::io::close(")), "another call"
     assert problems_in(LAUNCHER, good.replace("    // SAFETY: ...\n    unsafe {", "    // SAFETY: ...\n    let _ = 1;\n    unsafe {")), "more in the body"
     # Bypass 1: rustix's deprecated safe unshare, anywhere but the probe.
@@ -220,6 +249,12 @@ if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
     assert not problems_in(PROBE, "    let ns = rustix::thread::unshare(rustix::thread::UnshareFlags::NEWUSER);"), "the probe may"
     # Bypass 2: a local UnshareFlags or rustix standing in for the real names.
     for shadow in [
+        "use dn_sandbox::rustix;",
+        "use dn_sandbox::{rustix, spec};",
+        "use dn_sandbox::*;",
+        "use ::dn_sandbox::linux::*;",
+        "use dn_sandbox::stuff as rustix;",
+        "mod r#rustix {}",
         "mod rustix { pub mod thread { pub use super::super::real::*; } }",
         "use other_crate as rustix;",
         "extern crate rustix as rustix;",
@@ -230,6 +265,17 @@ if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
         "macro_rules! m { () => {} }",
     ]:
         assert problems_in(LAUNCHER, good + shadow + "\n"), f"shadowing: {shadow}"
+    # dn-sandbox's own `rustix` module (what a launcher import would bring in), and code
+    # pulled in without this check seeing it.
+    assert problems_in(SANDBOX + "/src/lib.rs", "pub mod rustix { pub mod thread {} }"), "a rustix module in dn-sandbox"
+    for inc in ['include!("x.txt");', 'const S: &str = include_str!("x.rs");', "include ! (\"y\");"]:
+        assert problems_in(SANDBOX + "/src/lib.rs", inc), f"include in dn-sandbox: {inc}"
+        assert problems_in(LAUNCHER, good + inc + "\n"), f"include in the launcher: {inc}"
+        assert problems_in(EXCEPTION + "/src/lib.rs", inc), f"include in dn-mobile: {inc}"
+    # The manifest: rustix is the real crate, not renamed.
+    assert not manifest_problems(SANDBOX, 'rustix = { version = "1.1", features = ["fs"] }')
+    assert manifest_problems(SANDBOX, 'rustix = { package = "evil", version = "1" }'), "rustix renamed"
+    assert manifest_problems(SANDBOX, 'rx = { package = "rustix", version = "1.1" }'), "another name for rustix"
     assert problems_in(SANDBOX + "/src/lib.rs", "unsafe { }"), "unsafe elsewhere in dn-sandbox"
     assert problems_in(SANDBOX + "/src/lib.rs", "#[allow(unsafe_code)]"), "allow elsewhere in dn-sandbox"
     assert problems_in(SANDBOX + "/src/linux.rs", approved), "the approved call outside the launcher"

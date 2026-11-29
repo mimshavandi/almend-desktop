@@ -225,17 +225,17 @@ fn run(_spec: LaunchSpec) -> ! {
 /// 2026-11-29); `scripts/check-unsafe.py` allows exactly this call, with these flags.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn unshare_user_and_net() -> rustix::io::Result<()> {
+fn unshare_user_and_net() -> ::rustix::io::Result<()> {
     // SAFETY: rustix marks `unshare_unsafe` unsafe only for `UnshareFlags::FILES`: it gives
     // this thread a new descriptor table while other threads may still use descriptors from
     // the old one, so an `OwnedFd` could close a number another thread reuses. FILES is never
-    // passed here: the flags are the literal NEWUSER | NEWNET below, fully qualified so no
-    // local name can stand in for them, and they affect only the user and network
-    // namespaces. The launcher is also single-threaded at this point (nothing in it starts a
-    // thread before `exec`).
+    // passed here: the flags are the literal NEWUSER | NEWNET below, written as `::rustix`
+    // paths, which can only name the external crate, so no local module or import can stand
+    // in for them. They affect only the user and network namespaces. The launcher is also
+    // single-threaded at this point (nothing in it starts a thread before `exec`).
     unsafe {
-        rustix::thread::unshare_unsafe(
-            rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWNET,
+        ::rustix::thread::unshare_unsafe(
+            ::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNET,
         )
     }
 }
