@@ -914,7 +914,9 @@ pub async fn mcp_sandbox_activity(
 }
 
 /// Opens the system folder picker for a sandboxed server's "Folders it may read". The path
-/// comes from the picker, never from the page. `None` when the person closes it.
+/// is the person's pick, but it is not a trust boundary: the page can send any string to
+/// `save_mcp_server`, which checks and resolves every folder itself (and the app checks again
+/// when the server starts). `None` when the person closes the picker.
 #[tauri::command]
 pub async fn pick_mcp_folder(
     app: tauri::AppHandle,

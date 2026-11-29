@@ -272,6 +272,9 @@ pub enum LaunchSandbox {
         allow: Vec<String>,
         read: Vec<String>,
         executables: Vec<String>,
+        /// The folder the sandbox always lets the program read: its working folder, else the
+        /// one its command is in.
+        program_folder: String,
     },
 }
 
@@ -285,7 +288,7 @@ impl LaunchRequest {
                 args,
                 env,
                 sandbox,
-                ..
+                cwd,
             } => Some(Self {
                 sandbox: match sandbox_view(sandbox) {
                     SandboxView::Missing => return None,
@@ -298,6 +301,12 @@ impl LaunchRequest {
                         allow,
                         read,
                         executables,
+                        // Where the folder is unusable the server doesn't start, so this
+                        // is never approved empty.
+                        program_folder: crate::sandbox::Limits::default()
+                            .package_dir(command, cwd.as_deref().map(std::path::Path::new))
+                            .map(|p| p.display().to_string())
+                            .unwrap_or_default(),
                     },
                 },
                 server_name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
@@ -359,6 +368,7 @@ impl LaunchRequest {
                 allow,
                 read,
                 executables,
+                program_folder,
             } => {
                 let list = |v: &[String], none: &str| {
                     if v.is_empty() {
@@ -373,8 +383,9 @@ impl LaunchRequest {
                     format!(" It may also start: {}.", executables.join(", "))
                 };
                 format!(
-                    "\n\nIt runs in the sandbox. It can read only: {}. It can reach only: {}.{} It can write only in its own folder. You'll be asked again if the command or what it may use changes.",
-                    list(read, "its own program's folder"),
+                    "\n\nIt runs in the sandbox. It can read only: {}, and the folder its program is in ({}). It can reach only: {}.{} It can write only in its own folder. You'll be asked again if the command or what it may use changes.",
+                    list(read, "nothing else"),
+                    program_folder,
                     list(allow, "no hosts (it has no internet)"),
                     others,
                 )
@@ -639,16 +650,22 @@ fn value_views(
         .collect()
 }
 
+/// What a refusal that is not a `host:port` is listed as.
+pub const INVALID_REQUEST: &str = "invalid request";
+
 /// The refusals as targets with counts, newest first.
 fn group_refusals(refusals: Vec<dn_sandbox::egress::Refusal>) -> Vec<BlockedView> {
     let mut out: Vec<BlockedView> = Vec::new();
     for r in refusals.into_iter().rev() {
-        match out.iter_mut().find(|b| b.target == r.target) {
+        // Only a target the allow list could take is offered to add; a method, an address
+        // or garbage is shown as an invalid request, never as something to allow.
+        let target = match dn_sandbox::egress::AllowList::parse(std::slice::from_ref(&r.target)) {
+            Ok(_) => r.target,
+            Err(_) => INVALID_REQUEST.to_owned(),
+        };
+        match out.iter_mut().find(|b| b.target == target) {
             Some(b) => b.count += 1,
-            None => out.push(BlockedView {
-                target: r.target,
-                count: 1,
-            }),
+            None => out.push(BlockedView { target, count: 1 }),
         }
     }
     out
@@ -813,10 +830,23 @@ impl AppState {
                 )));
             }
         }
-        let cfg = match &existing {
+        let mut cfg = match &existing {
             Some(e) => merge_edit(e, edited),
             None => edited,
         };
+        // A sandboxed server's folders are checked and stored as resolved full paths.
+        if let McpTransport::Stdio {
+            command,
+            cwd,
+            sandbox: dn_tools::StdioSandbox::Sandboxed(s),
+            ..
+        } = &mut cfg.transport
+        {
+            *s = self
+                .sandbox_limits()
+                .check(command, cwd.as_deref().map(std::path::Path::new), s)
+                .map_err(invalid)?;
+        }
         let store = self.mcp_secret_store();
         for (sid, value) in &writes {
             store.set(sid, value).map_err(|e| {
@@ -2767,9 +2797,17 @@ mod tests {
             target: t.into(),
             reason: "not allowed",
         };
-        let g = group_refusals(vec![r("a:443"), r("b:443"), r("a:443"), r("c:80")]);
+        let g = group_refusals(vec![
+            r("a.test:443"),
+            r("b.test:443"),
+            r("a.test:443"),
+            r("c.test:80"),
+        ]);
         let got: Vec<(&str, u64)> = g.iter().map(|b| (b.target.as_str(), b.count)).collect();
-        assert_eq!(got, vec![("c:80", 1), ("a:443", 2), ("b:443", 1)]);
+        assert_eq!(
+            got,
+            vec![("c.test:80", 1), ("a.test:443", 2), ("b.test:443", 1)]
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -2803,5 +2841,91 @@ mod tests {
             "names the sandbox"
         );
         assert!(exec.client("notes").is_none(), "never started unsandboxed");
+    }
+
+    #[test]
+    fn blocked_targets_the_allow_list_would_refuse_are_an_invalid_request() {
+        let r = |t: &str| dn_sandbox::egress::Refusal {
+            target: t.into(),
+            reason: "x",
+        };
+        let g = group_refusals(vec![r("GET"), r("10.0.0.1:443"), r("a.test:443")]);
+        let got: Vec<(&str, u64)> = g.iter().map(|b| (b.target.as_str(), b.count)).collect();
+        assert_eq!(got, vec![("a.test:443", 1), (INVALID_REQUEST, 2)]);
+    }
+
+    #[test]
+    fn the_prompt_names_the_programs_folder_and_a_new_folder_asks_again() {
+        let sandboxed = |cwd: Option<&str>| {
+            let mut c = McpServerConfig::stdio("notes", "/opt/notes/bin/notes-mcp", vec![]);
+            if let McpTransport::Stdio {
+                sandbox,
+                cwd: c_cwd,
+                ..
+            } = &mut c.transport
+            {
+                *sandbox = dn_tools::StdioSandbox::Sandboxed(dn_tools::SandboxSettings {
+                    read: vec!["/Users/me/Notes".into()],
+                    ..Default::default()
+                });
+                *c_cwd = cwd.map(str::to_owned);
+            }
+            LaunchRequest::of(&c).unwrap()
+        };
+        let a = sandboxed(None);
+        assert!(a.dialog_text().contains("/Users/me/Notes"));
+        assert!(
+            a.dialog_text().contains("/opt/notes/bin"),
+            "{}",
+            a.dialog_text()
+        );
+        let b = sandboxed(Some("/Users/me/Documents"));
+        assert!(b.dialog_text().contains("/Users/me/Documents"));
+        assert_ne!(a.command_line(), b.command_line());
+    }
+
+    #[test]
+    fn saving_refuses_folders_that_expose_too_much() {
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        let save = |read: &str| {
+            st.save_mcp_server(
+                &ServerInput {
+                    id: "notes".into(),
+                    name: None,
+                    transport: TransportInput::Stdio {
+                        command: "/opt/notes/bin/notes-mcp".into(),
+                        args: vec![],
+                        env: vec![],
+                        sandbox: Some(sandboxed_input(&[], &[read])),
+                    },
+                },
+                None,
+            )
+        };
+        for bad in ["/", ".", "notes", "/opt/../etc"] {
+            assert!(save(bad).is_err(), "{bad}");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(save(&home.to_string_lossy()).is_err(), "home");
+        }
+        assert!(save("/opt/notes/data").is_ok());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stored_config_with_an_exposing_folder_does_not_start() {
+        let (st, exec, _keys, _rx) = app_with_exec();
+        let mut cfg = local("notes", &[]);
+        if let McpTransport::Stdio { sandbox, .. } = &mut cfg.transport {
+            *sandbox = dn_tools::StdioSandbox::Sandboxed(dn_tools::SandboxSettings {
+                read: vec!["/".into()],
+                ..Default::default()
+            });
+        }
+        st.set_mcp_servers(vec![cfg.clone()]).unwrap();
+        st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        let s = state_of(&st, "notes").unwrap();
+        assert_eq!(s.state, "failed");
+        assert!(s.message.unwrap().contains("whole disk"));
+        assert!(exec.client("notes").is_none());
     }
 }

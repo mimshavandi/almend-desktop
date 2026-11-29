@@ -515,6 +515,11 @@ impl AppState {
         })
     }
 
+    /// What a sandboxed server may never be given to read (home, the data folder, the disk).
+    pub fn sandbox_limits(&self) -> crate::sandbox::Limits {
+        crate::sandbox::Limits::new(self.data_dir.as_deref())
+    }
+
     /// Adds the MCP servers saved in settings (in the background: connecting can be slow).
     fn connect_mcp_servers(self: &Arc<Self>, executor: Arc<dn_tools::Executor>) {
         let servers = match self.settings() {
@@ -1279,6 +1284,31 @@ impl AppState {
             _ => return true,
         }
         executor.remove_server(&id).await;
+        // A sandboxed server's folders are checked again here against what is stored, and
+        // used (and approved) as resolved paths.
+        let mut cfg = cfg;
+        if let dn_tools::McpTransport::Stdio {
+            command,
+            cwd,
+            sandbox: dn_tools::StdioSandbox::Sandboxed(s),
+            ..
+        } = &mut cfg.transport
+        {
+            match self
+                .sandbox_limits()
+                .check(command, cwd.as_deref().map(std::path::Path::new), s)
+            {
+                Ok(checked) => *s = checked,
+                Err(why) => {
+                    self.set_mcp_status(status(
+                        "failed",
+                        Some(format!("{name} can't start. {why}")),
+                        0,
+                    ));
+                    return true;
+                }
+            }
+        }
         let stdio_sandbox = match &cfg.transport {
             dn_tools::McpTransport::Stdio { sandbox, .. } => Some(sandbox.clone()),
             dn_tools::McpTransport::StreamableHttp { .. } => None,
