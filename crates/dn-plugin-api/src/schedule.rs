@@ -49,12 +49,19 @@ impl LocalTime for FixedOffset {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Weekday {
+    /// Monday.
     Monday,
+    /// Tuesday.
     Tuesday,
+    /// Wednesday.
     Wednesday,
+    /// Thursday.
     Thursday,
+    /// Friday.
     Friday,
+    /// Saturday.
     Saturday,
+    /// Sunday.
     Sunday,
 }
 
@@ -78,6 +85,7 @@ pub struct LocalNow {
     pub month: u8,
     /// 1–31.
     pub day: u8,
+    /// The day of the week.
     pub weekday: Weekday,
     /// 0–23.
     pub hour: u8,
