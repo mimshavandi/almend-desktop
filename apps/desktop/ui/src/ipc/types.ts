@@ -549,7 +549,13 @@ export type McpTransportView =
       type: "streamable_http";
       url: string;
       headers: McpValueView[];
-      oauth: { scopes: string[]; client_id: string | null; signed_in: boolean } | null;
+      oauth: {
+        scopes: string[];
+        client_id: string | null;
+        /** A client secret is saved for this client (never the secret itself). */
+        client_secret_stored: boolean;
+        signed_in: boolean;
+      } | null;
     };
 
 export interface McpServerView {
@@ -604,6 +610,8 @@ export type McpTransportInput =
       oauth: boolean;
       scopes: string[];
       client_id: string | null;
+      /** The pre-registered client's secret; omitted or null keeps a stored one. */
+      client_secret?: string | null;
     };
 
 export interface McpServerInput {
@@ -736,6 +744,9 @@ export interface McpToolView {
   runs_without_asking: boolean;
   disabled: boolean;
   choice: ToolChoice;
+  /** It sends, answers or pays: it always asks and every call is recorded. Only "Ask every
+   * time" and "Off" can be chosen. */
+  approval_required: boolean;
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;
@@ -825,7 +836,8 @@ export type AddonPermission =
   | "tools.call"
   | "notify"
   | "network"
-  | "jobs";
+  | "jobs"
+  | "models";
 
 /** A row of Settings › Add-ons. */
 export interface AddonSummary {

@@ -121,6 +121,32 @@ impl NewMemory {
     }
 }
 
+/// What one of the add-on's jobs used on one local day ([`crate::Host::usage`]).
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JobUsage {
+    /// The job, as the add-on declared it.
+    pub job_id: String,
+    /// The local calendar day, in the person's time zone, as days since 1970-01-01.
+    pub day: i64,
+    /// Tokens the job's model calls used that day.
+    pub tokens: u64,
+    /// Runs that started that day. Skipped runs aren't counted.
+    pub runs: u64,
+}
+
+impl JobUsage {
+    /// One job's usage on one day (built by the host).
+    pub fn new(job_id: impl Into<String>, day: i64, tokens: u64, runs: u64) -> Self {
+        Self {
+            job_id: job_id.into(),
+            day,
+            tokens,
+            runs,
+        }
+    }
+}
+
 /// A passage found by project search.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -180,6 +206,9 @@ pub struct ModelPrompt {
     pub request: String,
     /// Material to work from, quoted and cited.
     pub context: Vec<crate::Quoted>,
+    /// The most tokens the answer may take; the host's own limit when `None`.
+    #[serde(default)]
+    pub max_output: Option<u32>,
 }
 
 impl ModelPrompt {
@@ -189,7 +218,14 @@ impl ModelPrompt {
             instructions: instructions.into(),
             request: request.into(),
             context: Vec::new(),
+            max_output: None,
         }
+    }
+
+    /// Caps the answer's length, in tokens.
+    pub fn with_max_output(mut self, tokens: u32) -> Self {
+        self.max_output = Some(tokens);
+        self
     }
 
     /// Adds a quoted block.

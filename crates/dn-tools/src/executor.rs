@@ -201,6 +201,9 @@ pub struct Executor {
     generations: Arc<std::sync::atomic::AtomicU64>,
     /// Server ids, sent when a server's tool list changes.
     tool_changes: tokio::sync::broadcast::Sender<String>,
+    /// Servers whose results carry an origin (ADR-0022): server id → its origin. Set by the
+    /// app from the data rules of their Connect entries.
+    tagged: RwLock<HashMap<String, dn_core::origin::OriginId>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -266,6 +269,12 @@ enum Target {
 }
 
 impl Executor {
+    /// The connection the executor keeps (the ledger's), for the kept full results of
+    /// `agent.rs` (#510).
+    pub(crate) fn db(&self) -> &Arc<Mutex<rusqlite::Connection>> {
+        &self.ledger
+    }
+
     fn target(&self, cap: &McpCapability) -> Result<Target, ToolError> {
         let id = &cap.spec.id;
         if is_plugin_server(&cap.server_id) {
@@ -356,6 +365,7 @@ impl Executor {
             clients: RwLock::default(),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
+            tagged: RwLock::default(),
             overrides: RwLock::default(),
             plugins: RwLock::default(),
             gate,
@@ -567,9 +577,12 @@ impl Executor {
         t: &PluginTool,
         ov: Option<&CapabilityOverride>,
     ) -> McpCapability {
-        let risk = ov.and_then(|o| o.risk).unwrap_or(t.risk).max(t.floor);
         // The add-on's mark can't be removed; the user can only add one.
         let approval_required = t.approval_required || ov.is_some_and(|o| o.approval_required);
+        let risk = crate::capability::floored_risk(
+            approval_required,
+            ov.and_then(|o| o.risk).unwrap_or(t.risk).max(t.floor),
+        );
         let (approval, approval_ignored) =
             crate::capability::effective_approval(approval_required, risk, ov);
         McpCapability {
@@ -897,6 +910,33 @@ impl Executor {
             names.insert(name.clone(), id.clone());
             cap.llm_name = name;
         }
+    }
+
+    /// Which servers' results carry an origin (ADR-0022), replacing the previous set.
+    pub fn set_tagged_servers(&self, tagged: HashMap<String, dn_core::origin::OriginId>) {
+        if let Some(mut t) = self.wr(&self.tagged) {
+            *t = tagged;
+        }
+    }
+
+    /// The origin a call's result carries, from its tool's server: by capability id or the
+    /// name the model uses. `None` for an untagged server, an add-on or an unknown tool.
+    pub fn origin_for(&self, name: &str) -> Option<dn_core::origin::OriginId> {
+        let id = self
+            .rd(&self.llm_names)
+            .and_then(|m| m.get(name).cloned())
+            .unwrap_or_else(|| name.to_owned());
+        let server = self
+            .rd(&self.capabilities)?
+            .get(&id)
+            .filter(|c| {
+                matches!(
+                    c.spec.source,
+                    dn_core::capability::CapabilitySource::Mcp { .. }
+                )
+            })
+            .map(|c| c.server_id.clone())?;
+        self.rd(&self.tagged)?.get(&server).cloned()
     }
 
     /// Every capability, sorted by id. Empty once [`Self::is_unavailable`]: no tool is

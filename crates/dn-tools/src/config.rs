@@ -72,6 +72,11 @@ pub struct OAuthSettings {
     /// Pre-registered client id; when absent dynamic client registration is used.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_id: Option<String>,
+    /// Secret id of the pre-registered client's secret, for an authorization server whose
+    /// token endpoint requires one (Google's, even for desktop clients, whose secret isn't
+    /// confidential). Kept in the secret store, never in settings; needs `client_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_secret_id: Option<String>,
 }
 
 /// A config value: either plain (non-secret, e.g. `LOG_LEVEL=debug`) or a secret reference.
@@ -198,8 +203,20 @@ impl McpServerConfig {
                 }
                 check_values(env)?;
             }
-            McpTransport::StreamableHttp { url, headers, .. } => {
+            McpTransport::StreamableHttp {
+                url,
+                headers,
+                oauth,
+            } => {
                 check_values(headers)?;
+                if let Some(o) = oauth
+                    && o.client_secret_id.is_some()
+                    && o.client_id.is_none()
+                {
+                    return Err(err(
+                        "a client secret needs the client id it belongs to".into()
+                    ));
+                }
                 let parsed = reqwest::Url::parse(url).map_err(|e| err(format!("bad url: {e}")))?;
                 match parsed.scheme() {
                     "https" => {}

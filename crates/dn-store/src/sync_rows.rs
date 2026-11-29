@@ -239,12 +239,16 @@ pub struct ChatRow {
     pub deleted_at: Option<i64>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The origins of a title made from tagged content (ADR-0022), as stored JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_origins: Option<String>,
 }
 
 pub fn chat(conn: &Connection, id: &str) -> Result<Option<ChatRow>> {
     Ok(conn
         .query_row(
-            "SELECT id, title, model, project_id, deleted_at, created_at, updated_at
+            "SELECT id, title, model, project_id, deleted_at, created_at, updated_at,
+                    title_origins
              FROM store_conversations WHERE id = ?1 AND incognito = 0",
             [id],
             |r| {
@@ -256,34 +260,46 @@ pub fn chat(conn: &Connection, id: &str) -> Result<Option<ChatRow>> {
                     deleted_at: r.get(4)?,
                     created_at: r.get(5)?,
                     updated_at: r.get(6)?,
+                    title_origins: r.get(7)?,
                 })
             },
         )
         .optional()?)
 }
 
-/// Writes a chat from another device: inserts it, or updates the given row.
+/// Writes a chat from another device: inserts it, or updates the given row. A title from
+/// tagged content keeps its origins; one of a revoked generation comes in as "Untitled
+/// chat" (ADR-0022).
 pub fn put_chat(conn: &Connection, row: &ChatRow) -> Result<()> {
     canonical_id(&row.id)?;
+    let origins = dn_core::origin::Origins::from_json(row.title_origins.as_deref())
+        .map_err(|e| StoreError::Invalid(e.to_string()))?;
+    let removed = crate::retention::check_writable(conn, &origins).is_err();
+    let (title, title_origins) = if removed {
+        (crate::retention::UNTITLED, None)
+    } else {
+        (row.title.as_str(), origins.to_json())
+    };
     if let Some(p) = &row.project_id {
         canonical_id(p)?;
     }
     conn.execute(
         "INSERT INTO store_conversations
-            (id, title, model, project_id, deleted_at, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            (id, title, model, project_id, deleted_at, created_at, updated_at, title_origins)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (id) DO UPDATE SET
             title = excluded.title, model = excluded.model, project_id = excluded.project_id,
             deleted_at = excluded.deleted_at, created_at = excluded.created_at,
-            updated_at = excluded.updated_at",
+            updated_at = excluded.updated_at, title_origins = excluded.title_origins",
         params![
             row.id,
-            row.title,
+            title,
             row.model,
             row.project_id,
             row.deleted_at,
             row.created_at,
-            row.updated_at
+            row.updated_at,
+            title_origins
         ],
     )?;
     Ok(())
@@ -396,13 +412,19 @@ pub struct MessageRow {
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Where its content came from (ADR-0022), as stored JSON.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origins: Option<String>,
+    /// When its content was removed and replaced by a marker.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redacted_at: Option<i64>,
 }
 
 pub fn message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
     Ok(conn
         .query_row(
             "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-                    finish_reason, error, created_at, updated_at
+                    finish_reason, error, created_at, updated_at, origins, redacted_at
              FROM store_messages WHERE id = ?1 AND status <> 'streaming' AND incognito = 0",
             [id],
             |r| {
@@ -419,6 +441,8 @@ pub fn message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
                     error: r.get(9)?,
                     created_at: r.get(10)?,
                     updated_at: r.get(11)?,
+                    origins: r.get(12)?,
+                    redacted_at: r.get(13)?,
                 })
             },
         )
@@ -448,9 +472,29 @@ pub fn check_message(row: &MessageRow) -> Result<Id> {
 }
 
 /// Writes a finished message from another device. Its chat must exist; a message already
-/// here is left as it is (messages never change once finished).
+/// here is left as it is (messages never change once finished), except that a redaction
+/// wins over content (ADR-0022). Content of a revoked origin generation isn't stored.
 pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     let chat = check_message(row)?;
+    let origins = dn_core::origin::Origins::from_json(row.origins.as_deref())
+        .map_err(|e| StoreError::Invalid(e.to_string()))?;
+    if row.redacted_at.is_none() {
+        crate::retention::check_writable(conn, &origins)?;
+    } else {
+        // A redaction: it replaces content here, and never the other way round.
+        conn.execute(
+            "UPDATE store_messages SET content = ?2, tool_calls = ?3, error = NULL,
+                    redacted_at = ?4, updated_at = ?5
+             WHERE id = ?1 AND redacted_at IS NULL",
+            params![
+                row.id,
+                row.content,
+                row.tool_calls,
+                row.redacted_at,
+                row.updated_at
+            ],
+        )?;
+    }
     // Its chat must be here, live or in the trash.
     let here: Option<i64> = conn
         .query_row(
@@ -465,8 +509,8 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     let n = conn.execute(
         "INSERT OR IGNORE INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-            finish_reason, error, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            finish_reason, error, created_at, updated_at, origins, redacted_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
         params![
             row.id,
             row.conversation_id,
@@ -479,7 +523,9 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
             row.finish_reason,
             row.error,
             row.created_at,
-            row.updated_at
+            row.updated_at,
+            origins.to_json(),
+            row.redacted_at
         ],
     )?;
     Ok(n == 1)
@@ -643,6 +689,7 @@ mod tests {
             deleted_at: None,
             created_at: 3,
             updated_at: 4,
+            title_origins: None,
         };
         put_chat(&conn, &c).unwrap();
         put_chat(
@@ -667,6 +714,8 @@ mod tests {
             error: None,
             created_at: 5,
             updated_at: 5,
+            origins: None,
+            redacted_at: None,
         };
         assert!(insert_message(&conn, &m).unwrap());
         assert!(
@@ -702,6 +751,7 @@ mod tests {
                 deleted_at: None,
                 created_at: 1,
                 updated_at: 1,
+                title_origins: None,
             };
             assert!(put_chat(&conn, &row).is_err(), "{bad}");
             assert!(purge_chat(&conn, &bad, 1).is_err(), "{bad}");
@@ -720,6 +770,8 @@ mod tests {
             error: None,
             created_at: 5,
             updated_at: 5,
+            origins: None,
+            redacted_at: None,
         };
         for bad in [
             MessageRow {
@@ -887,6 +939,8 @@ mod tests {
             error: None,
             created_at: 1,
             updated_at: 1,
+            origins: None,
+            redacted_at: None,
         };
         assert!(insert_message(&conn, &row).is_err());
     }

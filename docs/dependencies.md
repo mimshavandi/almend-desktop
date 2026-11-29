@@ -28,7 +28,8 @@ Every direct dependency is listed here with why and its licence (ADR-0009). Anyt
 | tokio | dn-tools | async runtime, child processes, timeouts, approval channels | MIT | T-CON-01 |
 | reqwest 0.13 (rustls) | dn-tools | HTTP client handed to rmcp (no redirects for MCP traffic) | MIT/Apache-2.0 | T-CON-01 |
 | reqwest 0.13 (rustls), tokio (`net`, `sync`, `time`) | dn-web | the page fetcher (#369): a custom DNS resolver that refuses non-public addresses, a redirect policy re-checking each hop, no system proxy, streamed body with a size cap; tokio for the system resolver, per-host rate limits and timeouts. No new crates | MIT/Apache-2.0, MIT | #369 |
-| axum 0.8 (dev only) | dn-tools tests | in-process Streamable HTTP + OAuth test servers | MIT | T-CON-01 |
+| reqwest 0.13 (rustls), tokio (`time`), jiff, serde, serde_json | dn-outlook | Microsoft Graph, GET only (#475): no redirects, a size cap on answers, waits on `Retry-After`; jiff for event times and free time. No new crates | MIT/Apache-2.0, MIT, Unlicense/MIT | #475 |
+| axum 0.8 (dev only) | dn-tools tests, dn-outlook tests | in-process Streamable HTTP + OAuth test servers | MIT | T-CON-01 |
 | process-wrap 10 (tokio1, process-group, job-object) | dn-tools | stdio MCP servers run in their own process group (Unix) / job object (Windows) so shutdown also stops grandchildren (e.g. npx → node); same major version rmcp already uses | Apache-2.0 OR MIT | T-CON-01 |
 | tokio | dn-inference, dn-models, dn | async runtime, channels, fs for downloads | MIT | T-INF-01 |
 | llama-cpp-2 (+ llama-cpp-sys-2, builds llama.cpp) | dn-inference | in-process llama.cpp backend; `metal` on macOS, `cuda`/`vulkan` features | MIT/Apache-2.0 (llama.cpp: MIT) | T-INF-02 |

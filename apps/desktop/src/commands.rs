@@ -188,8 +188,13 @@ pub async fn list_conversations(state: AppStateRef<'_>) -> IpcResult<Vec<Convers
 pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
+    incognito: Option<bool>,
 ) -> IpcResult<Conversation> {
-    blocking(&state, move |s| s.create_conversation_in(project_id)).await
+    let incognito = incognito.unwrap_or(false);
+    blocking(&state, move |s| {
+        s.create_conversation_with(project_id, incognito)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -203,11 +208,9 @@ pub async fn rename_conversation(
         return Err(IpcError::invalid("Title must be 1–200 characters."));
     }
     blocking(&state, move |s| {
-        Ok(store::rename_conversation(
-            &*s.db()?,
-            conversation_id,
-            &title,
-        )?)
+        store::rename_conversation(&*s.db()?, conversation_id, &title)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -315,7 +318,10 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
     blocking(&state, move |s| {
-        Ok(store::delete_conversation(&*s.db()?, conversation_id)?)
+        store::delete_conversation(&*s.db()?, conversation_id)?;
+        // Out of the chat search at once, not only when it's purged at the next start.
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -323,7 +329,9 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
 #[tauri::command]
 pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     blocking(&state, move |s| {
-        Ok(store::restore_conversation(&*s.db()?, conversation_id)?)
+        store::restore_conversation(&*s.db()?, conversation_id)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -1040,7 +1048,11 @@ pub async fn sign_in_mcp_server(
                 tracing::warn!("oauth begin for `{}`: {e}", cfg.id);
                 IpcError::new(
                     "sign_in",
-                    "The server didn't offer a way to sign in. Check its address, then try again.",
+                    e.person_message.unwrap_or_else(|| {
+                        "The server didn't offer a way to sign in. Check its address, then try \
+                         again."
+                            .into()
+                    }),
                 )
             })?;
         let url = pending.authorize_url().to_owned();
@@ -1055,13 +1067,21 @@ pub async fn sign_in_mcp_server(
             tracing::warn!("could not open the browser: {e}");
             IpcError::new("unavailable", "Couldn't open your browser.")
         })?;
+        let state = pending.state().ok_or_else(|| {
+            tracing::warn!("sign-in URL for `{}` has no state", cfg.id);
+            IpcError::new("sign_in", "Sign-in couldn't start safely. Try again.")
+        })?;
         let callback = redirect
-            .wait_timeout(SIGN_IN_TIMEOUT)
+            .wait_timeout(&state, SIGN_IN_TIMEOUT)
             .await
             .map_err(|_| IpcError::new("timeout", "Sign-in took too long. Try again."))?;
         pending.complete(&callback).await.map_err(|e| {
             tracing::warn!("oauth complete for `{}`: {e}", cfg.id);
-            IpcError::new("sign_in", "Sign-in didn't finish. Try again.")
+            IpcError::new(
+                "sign_in",
+                e.person_message
+                    .unwrap_or_else(|| "Sign-in didn't finish. Try again.".into()),
+            )
         })?;
         // The token is for the server as it was when sign-in started. If it was removed or
         // changed meanwhile, throw the token away instead of connecting.
@@ -1351,6 +1371,8 @@ mod tests {
             license: "mit".into(),
             notes: String::new(),
             tool_support: None,
+            template_sha256: None,
+            tokenizer_sha256: None,
         }
     }
 

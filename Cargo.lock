@@ -1327,6 +1327,7 @@ dependencies = [
  "dn-inference",
  "dn-jobs",
  "dn-knowledge",
+ "dn-memory",
  "dn-models",
  "dn-plugin-api",
  "dn-providers",
@@ -1495,6 +1496,7 @@ dependencies = [
  "dn-inference",
  "dn-jobs",
  "dn-knowledge",
+ "dn-memory",
  "dn-models",
  "dn-plugin-api",
  "dn-providers",
@@ -1627,6 +1629,8 @@ version = "0.1.0"
 dependencies = [
  "dn-agent",
  "dn-core",
+ "dn-knowledge",
+ "dn-store",
  "futures-core",
  "rusqlite",
  "serde",
@@ -1660,6 +1664,21 @@ dependencies = [
  "sha2 0.11.1",
  "sysinfo",
  "thiserror 2.0.21",
+ "tokio",
+]
+
+[[package]]
+name = "dn-outlook"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dn-agent",
+ "dn-core",
+ "dn-tools",
+ "jiff 1.0.2",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -1762,6 +1781,7 @@ dependencies = [
  "dn-jobs",
  "dn-plugin-api",
  "dn-secrets",
+ "dn-store",
  "dn-tools",
  "process-wrap",
  "reqwest",

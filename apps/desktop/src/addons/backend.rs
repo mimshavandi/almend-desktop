@@ -14,9 +14,9 @@ use crate::state::AppState;
 use dn_core::chat::{Role as CoreRole, ToolCall};
 use dn_plugin_api::{
     BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, ErrorKind, Grants,
-    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, KnowledgeHit, MemoryItem,
-    ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row, SqlValue,
-    ToolHandler, ToolInput, ToolResult,
+    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, JobUsage, KnowledgeHit,
+    MemoryItem, ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row,
+    SqlValue, ToolHandler, ToolInput, ToolResult,
 };
 use dn_tools::error::{ToolError, ToolErrorKind};
 use dn_tools::{CallContext, JobCall, McpCallOutput, PluginCall};
@@ -75,11 +75,34 @@ fn ready<'a, T: Send + 'a>(v: T) -> BoxFuture<'a, T> {
 }
 
 fn in_scope(c: &dn_store::chat::Conversation, scope: &ChatScope) -> bool {
+    // An incognito chat is never an add-on's, whatever its consent covers (#346).
+    if c.incognito {
+        return false;
+    }
     match scope {
         ChatScope::All => true,
         ChatScope::Projects(p) => c.project_id.is_some_and(|id| p.contains(&id)),
         _ => false,
     }
+}
+
+/// What an add-on sees instead of stored content from a connected service with a data rule
+/// (ADR-0022): add-ons have no consent of their own yet, and could pass it on untagged. The
+/// row keeps its place; `None` when nothing of `origins` is ruled.
+fn left_out(
+    settings: &crate::settings::Settings,
+    origins: &dn_core::origin::Origins,
+) -> Option<String> {
+    origins
+        .iter()
+        .map(|(o, _)| o)
+        .find(|o| crate::origins::rule_for(settings, o).is_some())
+        .map(|o| {
+            format!(
+                "[Left out: this came from {}, which add-ons can't read yet.]",
+                crate::origins::service_name(settings, o)
+            )
+        })
 }
 
 impl HostBackend for AppBackend {
@@ -88,12 +111,22 @@ impl HostBackend for AppBackend {
         _caller: &'a Caller,
         scope: &'a ChatScope,
     ) -> BoxFuture<'a, Result<Vec<ConversationSummary>, PluginError>> {
-        let r = self.db(dn_store::chat::list_conversations).map(|v| {
-            v.into_iter()
-                .filter(|c| in_scope(c, scope))
-                .map(|c| ConversationSummary::new(c.id, c.project_id, c.title, c.updated_at))
-                .collect()
-        });
+        let r = self
+            .db(|db| {
+                Ok::<_, String>((
+                    dn_store::chat::list_conversations(db).map_err(|e| e.to_string())?,
+                    crate::settings::load(db).map_err(|e| e.to_string())?,
+                ))
+            })
+            .map(|(v, settings)| {
+                v.into_iter()
+                    .filter(|c| in_scope(c, scope))
+                    .map(|c| {
+                        let title = left_out(&settings, &c.title_origins).unwrap_or(c.title);
+                        ConversationSummary::new(c.id, c.project_id, title, c.updated_at)
+                    })
+                    .collect()
+            });
         ready(r)
     }
 
@@ -105,20 +138,23 @@ impl HostBackend for AppBackend {
     ) -> BoxFuture<'a, Result<Vec<ChatMessage>, PluginError>> {
         let r = self
             .db(|db| {
-                let c = dn_store::chat::list_conversations(db)?
+                let c = dn_store::chat::list_conversations(db)
+                    .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|c| c.id == conversation);
                 match c {
-                    Some(c) if in_scope(&c, scope) => {
-                        dn_store::chat::list_messages(db, conversation).map(Some)
-                    }
+                    Some(c) if in_scope(&c, scope) => Ok::<_, String>(Some((
+                        dn_store::chat::list_messages(db, conversation)
+                            .map_err(|e| e.to_string())?,
+                        crate::settings::load(db).map_err(|e| e.to_string())?,
+                    ))),
                     _ => Ok(None),
                 }
             })
             .and_then(|m| {
                 m.ok_or_else(|| PluginError::not_allowed("That chat isn't one the add-on may read"))
             })
-            .map(|msgs| {
+            .map(|(msgs, settings)| {
                 msgs.into_iter()
                     .filter_map(|m| {
                         let role = match m.role {
@@ -126,7 +162,8 @@ impl HostBackend for AppBackend {
                             CoreRole::Assistant => Role::Assistant,
                             _ => return None,
                         };
-                        Some(ChatMessage::new(m.id, role, m.text(), m.created_at))
+                        let text = left_out(&settings, &m.origins).unwrap_or_else(|| m.text());
+                        Some(ChatMessage::new(m.id, role, text, m.created_at))
                     })
                     .collect()
             });
@@ -186,10 +223,56 @@ impl HostBackend for AppBackend {
     fn run_model<'a>(
         &'a self,
         caller: &'a Caller,
-        _slot: ModelSlot,
-        _prompt: ModelPrompt,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<String, PluginError>> {
-        ready(Err(not_offered(caller, "your models")))
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::run(app, caller.clone(), slot, prompt).await
+        })
+    }
+
+    fn model_is_local<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            let caller = caller.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                super::model::is_local(&app, &caller, slot)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
+    }
+
+    fn job_usage<'a>(
+        &'a self,
+        caller: &'a Caller,
+        days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            // The add-on is the caller's, never an argument: it only sees its own usage.
+            let plugin = caller.plugin_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+                let usage = app
+                    .addons
+                    .jobs
+                    .usage_of(&db, &plugin, days)
+                    .ok_or_else(|| PluginError::unavailable("background jobs aren't running yet"))?
+                    .map_err(|e| PluginError::failed(format!("the local database failed: {e}")))?;
+                Ok(usage
+                    .into_iter()
+                    .map(|u| JobUsage::new(u.job_id, u.day, u.tokens, u.runs))
+                    .collect())
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
     }
 
     fn call_tool<'a>(
@@ -204,6 +287,18 @@ impl HostBackend for AppBackend {
                 .executor
                 .clone()
                 .ok_or_else(|| PluginError::unavailable("Tools aren't available"))?;
+            // A connected service's content carries its origin and consent (ADR-0022). An
+            // add-on has no consent of its own yet, and could pass the content on to its own
+            // model untagged: such a tool isn't offered to add-ons at all.
+            if let Some(origin) = exec.origin_for(&capability_id) {
+                return Err(PluginError::not_allowed(format!(
+                    "{} can't use {capability_id}: add-ons can't read content from {} yet",
+                    caller.plugin_name,
+                    app.settings()
+                        .map(|s| crate::origins::service_name(&s, &origin))
+                        .unwrap_or_else(|_| origin.to_string()),
+                )));
+            }
             let job = match &caller.origin {
                 Origin::Job { job_id } => Some(job_id.clone()),
                 _ => None,
@@ -600,5 +695,22 @@ impl Addons {
             grants,
             Caller::for_job_at(manifest, job_id, run, tier),
         )
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn an_incognito_chat_is_never_in_an_add_ons_scope() {
+        let c = dn_store::open_in_memory(&[]).unwrap();
+        let p = dn_store::project::create_project(&c, "Trips").unwrap();
+        let normal = dn_store::chat::create_conversation_with(&c, "a", Some(p.id), false).unwrap();
+        let secret = dn_store::chat::create_conversation_with(&c, "b", Some(p.id), true).unwrap();
+        for scope in [ChatScope::All, ChatScope::Projects(vec![p.id])] {
+            assert!(in_scope(&normal, &scope));
+            assert!(!in_scope(&secret, &scope), "{scope:?}");
+        }
     }
 }

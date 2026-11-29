@@ -128,12 +128,22 @@ an error message echoes a header.*
   addresses; loopback authorization servers are allowed only for loopback MCP servers.
 - Plain `http://` MCP URLs are rejected unless the host is loopback.
 - The loopback redirect listener binds `127.0.0.1` on an ephemeral port, serves one
-  `/callback`, then closes; connections that don't send a request within 5 s are dropped and
+  `/callback` carrying this sign-in's `state`, then closes. A callback with another or no
+  `state` gets a 400 and the wait goes on, and an `error=` redirect is acted on only with the
+  right `state`, so another local program can't end a sign-in in progress (tested). The
+  redirect's `error` and the authorization server's error text are logged without control
+  characters and cut to 300 characters. Connections that don't send a request within 5 s are dropped and
   `wait_timeout` bounds the whole wait. A local attacker racing the port only gets a code bound
   to our PKCE verifier, which it does not have. The redirect page doesn't claim success; the
   app reports the result of the token exchange.
 - Tokens are scoped per server (`OAuthSettings::credential_secret_id`) — no token reuse across
   servers. Never fall back silently to another connection (ADR-0006).
+- **A person's own app** (#476): a pre-registered client id, and its secret where the token
+  endpoint requires one (Google's, even for desktop clients).
+  - The secret lives only in the secret store (`OAuthSettings::client_secret_id`, keychain via `dn-secrets`). It's sent only to the token endpoint, never to the browser, and is set again when stored tokens are loaded, so refreshes carry it.
+  - A named secret that's missing stops sign-in before the browser opens.
+  - Desktop client secrets aren't confidential (Google says so); PKCE and the loopback redirect still protect the code.
+- A **fixed authorization server** (`FixedAuthServer`, for Microsoft Graph, #475) is never discovered: its endpoints are compiled in (Microsoft's `consumers` endpoints), must be https and on one server, and it takes only the person's own public client (PKCE, no secret) with an explicit, non-empty scope list. Tokens use the same keychain store; stored tokens from another issuer are discarded. Microsoft's `AADSTS` codes are matched whole and explained like OAuth error codes.
 
 ### T5. Duplicate or lost side effects
 - Writes are recorded in the ledger before they run (`claim → running`, `BEGIN IMMEDIATE`). A
