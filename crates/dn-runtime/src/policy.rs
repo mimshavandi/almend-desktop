@@ -57,6 +57,21 @@ impl Policy {
         }
     }
 
+    /// An add-on's model run (`Host::model()`, #272): the add-on's instructions and request,
+    /// with its quoted material as knowledge items, which go first when the prompt doesn't
+    /// fit. No answer rules (an add-on isn't a chat with sources), nothing of the person's.
+    pub fn addon() -> Self {
+        Self {
+            surface: "addon.run",
+            local_share: 0.6,
+            measured_context: None,
+            output_reserve: 2048,
+            droppable: vec![Slot::Knowledge],
+            overflow: Overflow::Fail,
+            answer_rules: false,
+        }
+    }
+
     /// Benchmarks, the tool probe and `dn run`: the prompt as given, counted and recorded
     /// like everything else, nothing added or dropped.
     pub fn raw() -> Self {

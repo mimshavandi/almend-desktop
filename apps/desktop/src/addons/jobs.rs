@@ -155,6 +155,18 @@ fn err(e: dn_jobs::JobsError) -> String {
 
 impl Jobs {
     /// Tells the UI something changed (set by the app at start).
+    /// The cancel token of `key`'s current run, if it's running.
+    pub fn cancel_token(&self, key: &JobKey) -> Option<dn_plugin_api::CancelToken> {
+        self.scheduler()?.current_cancel(key)
+    }
+
+    /// Today as the job budget counts days (the person's time zone), once the job clock runs.
+    pub fn local_day_now(&self) -> Option<i64> {
+        self.clock
+            .get()
+            .map(|c| dn_jobs::budget::local_day(now(), c.as_ref()))
+    }
+
     pub fn on_change(&self, f: Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.notify_ui) = Some(f);
     }
