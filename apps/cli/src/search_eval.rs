@@ -156,7 +156,7 @@ pub async fn run(a: SearchArgs) -> Result<(), String> {
     let passages = parse(PASSAGES, "embed_set.json")?;
     let memory = parse(MEMORY, "search_memory_set.json")?;
     let path = resolve_model(&a.model)?;
-    let checked = crate::check_model(&path, a.accept_model_warnings)?;
+    let checked = crate::check_model(&path, a.accept_model_warnings).await?;
     let file = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())

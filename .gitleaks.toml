@@ -1,4 +1,15 @@
-# Secret scanning (ADR-0009). Default rules, no allowlist. Add an allowlist entry only
-# with a PR that explains why the match is not a secret.
+# Secret scanning (ADR-0009). Default rules. Add an allowlist entry only with a PR that
+# explains why the match is not a secret.
 [extend]
 useDefault = true
+
+# The model catalogue's fingerprints (#421): `tokenizer_sha256` and `template_sha256` are
+# SHA-256 hashes of a model's tokenizer and chat template, not secrets. The generic-api-key
+# rule matches them because the key name contains "token". Only that file, and only a value
+# that is exactly 64 hex characters.
+[[allowlists]]
+description = "SHA-256 fingerprints in the model catalogue"
+condition = "AND"
+paths = ['''^crates/dn-models/catalog\.json$''']
+regexTarget = "secret"
+regexes = ['''^[0-9a-f]{64}$''']
