@@ -93,6 +93,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("app", settings::migrations()),
         MigrationSet::new("app_skills", crate::skills::migrations()),
         MigrationSet::new("tool_ledger", dn_tools::migrations()),
+        MigrationSet::new("tool_result", dn_tools::results::migrations()),
         MigrationSet::new("artifact", dn_artifacts::migrations()),
         MigrationSet::new("knowledge", dn_knowledge::migrations()),
         MigrationSet::new("memory", dn_memory::migrations()),
@@ -224,7 +225,7 @@ pub struct AppState {
     pub hub_pulls: Arc<crate::hub::HubPulls>,
     /// Settings › Node: a join waiting for the person to confirm on the Node.
     pub node: crate::node::NodeState,
-    /// `demios://models/add` links waiting for or shown on the confirmation screen.
+    /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
     /// Asks before a local MCP server starts (native dialog in the app; tests set a fake).
     pub launch_approver: std::sync::OnceLock<Arc<dyn crate::mcp::LaunchApprover>>,
@@ -308,6 +309,10 @@ fn forget_chat_data(
     if let Err(e) = crate::runs::forget_chat(conn, id) {
         tracing::warn!("could not delete the run records of a deleted chat: {e}");
         failed.push("its usage records");
+    }
+    if let Err(e) = dn_tools::results::remove_conversation(conn, &id.to_string()) {
+        tracing::warn!("could not delete the kept tool results of a deleted chat: {e}");
+        failed.push("its tool results");
     }
     if let Err(e) = dn_knowledge::remove_conversation_sources(conn, &id.to_string()) {
         tracing::warn!("could not delete the sources of a deleted chat: {e}");
@@ -548,6 +553,12 @@ impl AppState {
 
     /// The database itself, for work that takes and lets go of it in batches (sync).
     pub(crate) fn db_mutex(&self) -> &Mutex<Connection> {
+        &self.db
+    }
+
+    /// The database connection itself, for code that locks it on its own terms (the tool
+    /// result cap, #526). Everything else uses [`Self::db`].
+    pub fn db_handle(&self) -> &Mutex<Connection> {
         &self.db
     }
 
@@ -911,6 +922,10 @@ impl AppState {
                 if let Err(e) = dn_sync::link::forget(&db) {
                     tracing::warn!("could not forget the paired Node: {e}");
                     failed.push("the paired Node");
+                }
+                if let Err(e) = dn_tools::results::delete_all(&db) {
+                    tracing::warn!("could not delete kept tool results: {e}");
+                    failed.push("tool results");
                 }
                 if let Err(e) = dn_knowledge::delete_all(&db) {
                     tracing::warn!("could not delete the knowledge index: {e}");

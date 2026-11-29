@@ -1,4 +1,4 @@
-//! `demios://models/add?…` links (T-INF-12, issue #48; format in `dn_models::link`).
+//! `almend://models/add?…` links (T-INF-12, issue #48; format in `dn_models::link`).
 //!
 //! The OS hands a link to the app (deep-link plugin; a second launch forwards it to the
 //! running app through the single-instance plugin). A link is untrusted data: it goes only
@@ -111,19 +111,19 @@ mod tests {
     fn a_valid_link_opens_the_screen_and_others_wait_until_it_closes() {
         let (links, got) = collecting();
         links
-            .receive("demios://models/add?repo=org/Tiny-GGUF&quant=Q4_K_M")
+            .receive("almend://models/add?repo=org/Tiny-GGUF&quant=Q4_K_M")
             .unwrap();
         assert_eq!(lock(&got)[0].repo, "org/Tiny-GGUF");
         assert_eq!(lock(&got)[0].quant.as_deref(), Some("Q4_K_M"));
         // A second link while the confirmation is open is ignored, not queued.
         assert_eq!(
-            links.receive("demios://models/add?repo=evil/Other-GGUF"),
+            links.receive("almend://models/add?repo=evil/Other-GGUF"),
             Err(Ignored::Busy)
         );
         assert_eq!(lock(&got).len(), 1);
         links.done();
         links
-            .receive("demios://models/add?repo=org/Next-GGUF")
+            .receive("almend://models/add?repo=org/Next-GGUF")
             .unwrap();
         assert_eq!(lock(&got).len(), 2);
     }
@@ -132,7 +132,7 @@ mod tests {
     fn a_link_that_started_the_app_waits_for_the_screen() {
         let links = AddLinks::default();
         links
-            .receive("demios://models/add?repo=org/Tiny-GGUF")
+            .receive("almend://models/add?repo=org/Tiny-GGUF")
             .unwrap();
         let pending = links.watch(Arc::new(|_| true)).unwrap();
         assert_eq!(pending.repo, "org/Tiny-GGUF");
@@ -144,33 +144,33 @@ mod tests {
         let (links, got) = collecting();
         for bad in [
             "",
-            "demios://",
-            "demios://models/remove?repo=org/x",
-            "demios://models/add",
-            "demios://models/add?repo=",
-            "demios://models/add?repo=../../etc",
-            "demios://models/add?repo=org/x&repo=org/y",
-            "demios://models/add?repo=org/x&file=a.gguf&quant=Q4_K_M",
-            "demios://models/add?repo=org/x&file=../../.ssh/id_rsa",
-            "demios://models/add?repo=org/x&download=1",
-            "demios://models/add?repo=org/x&autostart=true",
-            "demios://models/add/../../settings?repo=org/x",
+            "almend://",
+            "almend://models/remove?repo=org/x",
+            "almend://models/add",
+            "almend://models/add?repo=",
+            "almend://models/add?repo=../../etc",
+            "almend://models/add?repo=org/x&repo=org/y",
+            "almend://models/add?repo=org/x&file=a.gguf&quant=Q4_K_M",
+            "almend://models/add?repo=org/x&file=../../.ssh/id_rsa",
+            "almend://models/add?repo=org/x&download=1",
+            "almend://models/add?repo=org/x&autostart=true",
+            "almend://models/add/../../settings?repo=org/x",
             "https://evil.example/models/add?repo=org/x",
             "javascript:alert(1)",
             "--inspect=0.0.0.0:9229",
-            "demios://models/add?repo=org%2Fx%0A--flag",
+            "almend://models/add?repo=org%2Fx%0A--flag",
         ] {
             assert!(
                 matches!(links.receive(bad), Err(Ignored::Invalid(_))),
                 "{bad:?}"
             );
         }
-        let long = format!("demios://models/add?repo=org/x&utm_x={}", "a".repeat(3000));
+        let long = format!("almend://models/add?repo=org/x&utm_x={}", "a".repeat(3000));
         assert!(matches!(links.receive(&long), Err(Ignored::Invalid(_))));
         assert!(lock(&got).is_empty());
         // Invalid links never block the next valid one.
         links
-            .receive("demios://models/add?repo=org/Tiny-GGUF")
+            .receive("almend://models/add?repo=org/Tiny-GGUF")
             .unwrap();
     }
 
@@ -180,7 +180,7 @@ mod tests {
         // The webview reloaded: its channel is gone, sending fails.
         assert!(links.watch(Arc::new(|_| false)).is_none());
         links
-            .receive("demios://models/add?repo=org/Tiny-GGUF")
+            .receive("almend://models/add?repo=org/Tiny-GGUF")
             .unwrap();
         // The reloaded screen subscribes and gets it.
         let again = links.watch(Arc::new(|_| true)).unwrap();
@@ -192,16 +192,16 @@ mod tests {
         let links = AddLinks::default();
         links.watch(Arc::new(|_| true));
         links
-            .receive("demios://models/add?repo=org/Tiny-GGUF")
+            .receive("almend://models/add?repo=org/Tiny-GGUF")
             .unwrap();
         assert_eq!(
-            links.receive("demios://models/add?repo=org/Other-GGUF"),
+            links.receive("almend://models/add?repo=org/Other-GGUF"),
             Err(Ignored::Busy)
         );
         // The webview reloads mid-confirmation (never calls done): its new screen subscribes.
         assert!(links.watch(Arc::new(|_| true)).is_none());
         links
-            .receive("demios://models/add?repo=org/Other-GGUF")
+            .receive("almend://models/add?repo=org/Other-GGUF")
             .expect("not blocked by the confirmation that went away");
     }
 
@@ -210,11 +210,11 @@ mod tests {
         // revalidate's equality check guards against a future parser that normalises values;
         // with today's parser every accepted link comes back identical.
         for url in [
-            "demios://models/add?repo=org/Tiny-GGUF",
-            "demios://models/add?repo=org/Tiny-GGUF&quant=Q4_K_M&revision=main",
-            "demios://models/add?repo=org/Tiny-GGUF&file=sub/dir/m%C3%B3del-00001-of-00002.gguf",
-            "demios://models/add?repo=Org.Name/Model_v1.5-GGUF&revision=refs/pr/12",
-            "demios://models/add?repo=org/Tiny-GGUF&quant=iq3_xxs&utm_source=docs",
+            "almend://models/add?repo=org/Tiny-GGUF",
+            "almend://models/add?repo=org/Tiny-GGUF&quant=Q4_K_M&revision=main",
+            "almend://models/add?repo=org/Tiny-GGUF&file=sub/dir/m%C3%B3del-00001-of-00002.gguf",
+            "almend://models/add?repo=Org.Name/Model_v1.5-GGUF&revision=refs/pr/12",
+            "almend://models/add?repo=org/Tiny-GGUF&quant=iq3_xxs&utm_source=docs",
         ] {
             let l = AddModelLink::parse(url).unwrap();
             assert_eq!(revalidate(&l).unwrap(), l, "{url}");
@@ -224,7 +224,7 @@ mod tests {
     #[test]
     fn the_webview_cant_widen_a_link() {
         let ok =
-            AddModelLink::parse("demios://models/add?repo=org/Tiny-GGUF&quant=Q4_K_M").unwrap();
+            AddModelLink::parse("almend://models/add?repo=org/Tiny-GGUF&quant=Q4_K_M").unwrap();
         assert_eq!(revalidate(&ok).unwrap(), ok);
         let bad = AddModelLink {
             repo: "org/Tiny-GGUF".into(),

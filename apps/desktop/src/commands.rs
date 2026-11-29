@@ -344,6 +344,24 @@ pub async fn list_messages(
     blocking(&state, move |s| s.list_messages(conversation_id)).await
 }
 
+/// The chat's running summary, if its earlier messages were summarised for the model
+/// (ADR-0020 §3): where the marker goes and the summary word for word (design SummaryMarker).
+#[tauri::command]
+pub async fn get_chat_summary(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<chat::SummaryView>> {
+    blocking(&state, move |s| {
+        Ok(
+            dn_store::summary::get(&*s.db()?, conversation_id)?.map(|x| chat::SummaryView {
+                first_verbatim: x.first_verbatim,
+                text: x.text,
+            }),
+        )
+    })
+    .await
+}
+
 fn channel_sink(ch: Channel<ChatEvent>) -> impl chat::EventSink {
     move |ev: ChatEvent| {
         // The window may have gone away; the answer is still stored.
@@ -1318,7 +1336,7 @@ pub async fn delete_hf_token(state: AppStateRef<'_>) -> IpcResult<bool> {
     .await
 }
 
-// ---- demios://models/add links (T-INF-12)
+// ---- almend://models/add links (T-INF-12)
 
 /// The add-model screen subscribes to links from the OS; returns one that arrived first.
 #[tauri::command]
