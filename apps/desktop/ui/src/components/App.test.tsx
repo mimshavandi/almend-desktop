@@ -232,6 +232,9 @@ function fakeApi() {
     saveMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
     removeMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
     connectCatalogue: async () => ({ entries: [] }),
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "not in the list" };
+    },
     connectService: async () => ({ entries: [] }),
     restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
     reconnectMcpServer: async () => null,

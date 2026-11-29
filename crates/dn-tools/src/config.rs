@@ -77,6 +77,12 @@ pub struct OAuthSettings {
     /// confidential). Kept in the secret store, never in settings; needs `client_id`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_secret_id: Option<String>,
+    /// The only hosts the authorization and token endpoints may be on (Google's for a
+    /// person's own Google app: `accounts.google.com`, `oauth2.googleapis.com`). Endpoints
+    /// discovered anywhere else are refused before the client secret is used. Empty means
+    /// no pin.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub auth_hosts: Vec<String>,
 }
 
 /// A config value: either plain (non-secret, e.g. `LOG_LEVEL=debug`) or a secret reference.
@@ -217,6 +223,11 @@ impl McpServerConfig {
                         "a client secret needs the client id it belongs to".into()
                     ));
                 }
+                if let Some(o) = oauth
+                    && o.auth_hosts.iter().any(|h| !valid_host(h))
+                {
+                    return Err(err("a pinned sign-in host isn't a host name".into()));
+                }
                 let parsed = reqwest::Url::parse(url).map_err(|e| err(format!("bad url: {e}")))?;
                 match parsed.scheme() {
                     "https" => {}
@@ -275,6 +286,19 @@ pub(crate) fn resolve_values(
             Ok((name.clone(), value))
         })
         .collect()
+}
+
+/// A lower-case DNS host name, no port or path.
+fn valid_host(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.split('.').all(|l| {
+            !l.is_empty()
+                && l.len() <= 63
+                && l.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+        })
+        && h.contains('.')
 }
 
 #[cfg(test)]

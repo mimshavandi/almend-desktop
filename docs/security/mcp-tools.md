@@ -143,6 +143,7 @@ an error message echoes a header.*
   - The secret lives only in the secret store (`OAuthSettings::client_secret_id`, keychain via `dn-secrets`). It's sent only to the token endpoint, never to the browser, and is set again when stored tokens are loaded, so refreshes carry it.
   - A named secret that's missing stops sign-in before the browser opens.
   - Desktop client secrets aren't confidential (Google says so); PKCE and the loopback redirect still protect the code.
+- A server set up with the person's own app (Connect, #478) has its sign-in **pinned** to its provider's hosts (`OAuthSettings::auth_hosts`: Google's `accounts.google.com` and `oauth2.googleapis.com`). Discovered authorization or token endpoints anywhere else are refused before the browser opens, before the client secret is sent and before stored tokens are used (tested). Connect checks the pasted client ID's shape, needs Google's secret, keeps it only in the keychain, and uses an app again from the server that already has it, so no secret outlives every server that uses it.
 
 ### T5. Duplicate or lost side effects
 - Writes are recorded in the ledger before they run (`claim → running`, `BEGIN IMMEDIATE`). A
