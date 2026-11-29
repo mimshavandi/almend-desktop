@@ -464,7 +464,9 @@ mod tests {
     }
 
     /// Streams part of an answer, then waits until the call is dropped.
-    struct Hangs;
+    /// Streams 400 characters, then never finishes. `0` turns true once the loop asked for
+    /// more after that delta, so the test knows the delta was counted.
+    struct Hangs(Arc<std::sync::atomic::AtomicBool>);
     impl ChatModel for Hangs {
         fn limits<'a>(
             &'a self,
@@ -475,7 +477,7 @@ mod tests {
             })
         }
         fn chat(&self, _: ChatRequest) -> dn_core::chat::EventStream {
-            struct Then(bool);
+            struct Then(bool, Arc<std::sync::atomic::AtomicBool>);
             impl futures_core::Stream for Then {
                 type Item = Result<StreamEvent, CoreError>;
                 fn poll_next(
@@ -483,6 +485,7 @@ mod tests {
                     _: &mut std::task::Context<'_>,
                 ) -> std::task::Poll<Option<Self::Item>> {
                     if self.0 {
+                        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
                         return std::task::Poll::Pending;
                     }
                     self.0 = true;
@@ -491,7 +494,7 @@ mod tests {
                     })))
                 }
             }
-            Box::pin(Then(false))
+            Box::pin(Then(false, Arc::clone(&self.0)))
         }
     }
 
@@ -499,7 +502,11 @@ mod tests {
     async fn a_jobs_run_stopped_mid_answer_still_counts_against_the_budget() {
         let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
         let mut models = crate::models::ModelRegistry::default();
-        models.register("local:qwen3-8b-q4_k_m".parse().unwrap(), Arc::new(Hangs));
+        let streamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        models.register(
+            "local:qwen3-8b-q4_k_m".parse().unwrap(),
+            Arc::new(Hangs(Arc::clone(&streamed))),
+        );
         let st = {
             let mut s = Arc::try_unwrap(st).ok().unwrap();
             s.models = models;
@@ -527,14 +534,25 @@ mod tests {
             prompt(),
             Some(job),
         );
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(300), call)
-                .await
-                .is_err()
-        );
+        // Stopped only once the 400 characters were counted (not after a fixed time, which a
+        // slow runner can miss).
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let mut call = std::pin::pin!(call);
+            loop {
+                tokio::select! {
+                    _ = &mut call => panic!("the hanging run finished"),
+                    () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+                }
+                if streamed.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(stopped.is_ok(), "the model's delta never arrived");
         token.cancel();
         let mut used = 0;
-        for _ in 0..50 {
+        for _ in 0..600 {
             used = dn_jobs::budget::used(&st.db().unwrap(), 20_000).unwrap();
             if used > 0 {
                 break;
