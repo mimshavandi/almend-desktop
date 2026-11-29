@@ -26,3 +26,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0020](0020-agent-runtime.md) | One agent runtime: harness, context and memory for every surface | Accepted |
 | [0021](0021-skill-scripts.md) | Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback | Accepted (amended A) |
 | [0022](0022-data-origin-and-retention.md) | Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes | Accepted |
+| [0023](0023-skill-scanner.md) | A skill and tool-server scanner in Rust, ported from SkillSpector | Proposed |
