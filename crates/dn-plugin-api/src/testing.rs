@@ -326,6 +326,14 @@ impl HostBackend for FakeBackend {
         )))
     }
 
+    fn model_is_local<'a>(
+        &'a self,
+        _: &'a Caller,
+        _slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        ready(Ok(true))
+    }
+
     fn call_tool<'a>(
         &'a self,
         caller: &'a Caller,

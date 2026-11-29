@@ -835,7 +835,7 @@ fn add_run_message(
 }
 
 /// The measured effective context of a local catalogue model, by catalogue id (#350).
-fn measured_context(state: &AppState, model: &ModelRef) -> Option<u32> {
+pub(crate) fn measured_context(state: &AppState, model: &ModelRef) -> Option<u32> {
     let ModelRef::Local { model_id } = model else {
         return None;
     };
