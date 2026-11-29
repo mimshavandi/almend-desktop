@@ -23,7 +23,7 @@ const tracker: McpServersView["servers"][number] = {
     type: "streamable_http",
     url: "https://mcp.tracker.example/mcp",
     headers: [{ name: "X-Workspace-Token", secret: true, value: null, stored: true }],
-    oauth: { scopes: ["read"], client_id: null, signed_in: false },
+    oauth: { scopes: ["read"], client_id: null, client_secret_stored: false, signed_in: false },
   },
 };
 
@@ -164,7 +164,7 @@ describe("McpServersCard", () => {
     await waitFor(() => expect(calls).toContainEqual(["signin", "tracker"]));
 
     const connected: McpServerStatus = { server_id: "tracker", name: "Issue tracker", state: "connected", message: null, tools: 2, review: 0, revision: 0 };
-    const signedIn = { ...tracker, transport: { ...tracker.transport, oauth: { scopes: ["read"], client_id: null, signed_in: true } } } as typeof tracker;
+    const signedIn = { ...tracker, transport: { ...tracker.transport, oauth: { scopes: ["read"], client_id: null, client_secret_stored: false, signed_in: true } } } as typeof tracker;
     const after = fake({ servers: [signedIn], local_servers_allowed: true });
     rerender(
       <ToastProvider>

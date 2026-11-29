@@ -28,6 +28,7 @@ const tool = (name: string, patch: Partial<McpToolView> = {}): McpToolView => ({
   runs_without_asking: true,
   disabled: false,
   choice: "default",
+  approval_required: false,
   flag: null,
   fingerprint: `fp-${name}`,
   ...patch,
@@ -123,6 +124,36 @@ describe("McpToolsPanel (T-SHELL-11)", () => {
     fireEvent.click(await screen.findByRole("option", { name: "Ask every time" }));
     await waitFor(() => expect(calls).toEqual([["choice", { name: "read_file", choice: "always_ask" }]]));
     await waitFor(() => expect(within(row).getByText("Asks every time")).toBeTruthy());
+  });
+
+  it("offers only Ask every time and Off for a tool that sends, answers or pays", async () => {
+    const { api } = fake([
+      tool("send", { seeded_risk: "external_write", approval: "always_ask", runs_without_asking: false, approval_required: true }),
+    ]);
+    ui(api);
+    const row = await screen.findByTestId("mcp-tool");
+    expect(within(row).getByText(/asks every time and each use is recorded/)).toBeTruthy();
+    const select = within(row).getByRole("combobox", { name: "When a model uses it" });
+    fireEvent.keyDown(select, { key: "ArrowDown" });
+    await screen.findByRole("option", { name: "Ask every time" });
+    expect(screen.getByRole("option", { name: "Off: models can't use it" })).toBeTruthy();
+    expect(screen.queryByRole("option", { name: "Ask once per chat" })).toBeNull();
+    expect(screen.queryByRole("option", { name: "Run without asking" })).toBeNull();
+  });
+
+  it("shows Ask every time for a marked tool whose stored choice no longer applies", async () => {
+    const { api } = fake([
+      tool("send", {
+        seeded_risk: "external_write",
+        approval: "always_ask",
+        runs_without_asking: false,
+        approval_required: true,
+        choice: "run_without_asking",
+      }),
+    ]);
+    ui(api);
+    const row = await screen.findByTestId("mcp-tool");
+    expect(within(row).getByRole("combobox", { name: "When a model uses it" }).textContent).toContain("Ask every time");
   });
 
   const choose = async (row: HTMLElement, option: string) => {

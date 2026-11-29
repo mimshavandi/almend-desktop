@@ -46,12 +46,12 @@ impl dn_plugin_api::JobHandler for Job {
         &'a self,
         host: &'a Host,
         _ctx: &'a dn_plugin_api::JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         Box::pin(async move {
             host.tools()
                 .call("plugin.notes.save", serde_json::json!({"x": 1}))
                 .await?;
-            Ok(())
+            Ok(dn_plugin_api::JobOutcome::Done)
         })
     }
 }
@@ -175,6 +175,32 @@ async fn run_tool(st: &AppState, name: &str) -> Result<dn_tools::ToolOutcome, dn
     .await
 }
 
+/// "Local models only" can't be turned off: a cloud model needs consent the app can't ask
+/// for yet. An "off" stored earlier is put back on by the migration.
+#[test]
+fn local_models_only_cannot_be_turned_off_without_consent() {
+    with_state(async |st| {
+        let a = TestAddon::new("notes", vec![PermissionRequest::ChatsRead], Does::ListChats);
+        Addons::install(&st, vec![Arc::new(a)]);
+        let id = PluginId::new("notes").unwrap();
+        let e = st
+            .addons
+            .set_models_local_only(&st, "notes", false)
+            .unwrap_err();
+        assert!(e.contains("needs your consent"), "{e}");
+        assert!(store::models_local_only(&st.db().unwrap(), &id).unwrap());
+        st.addons.set_models_local_only(&st, "notes", true).unwrap();
+        assert!(store::models_local_only(&st.db().unwrap(), &id).unwrap());
+        // An off stored before the rule: the migration's statement turns it back on.
+        let db = st.db().unwrap();
+        store::set_models_local_only(&db, &id, false).unwrap();
+        assert!(!store::models_local_only(&db, &id).unwrap());
+        db.execute_batch(store::migrations().last().unwrap())
+            .unwrap();
+        assert!(store::models_local_only(&db, &id).unwrap());
+    });
+}
+
 #[test]
 fn the_regular_build_has_no_add_ons() {
     with_state(async |st| {
@@ -285,7 +311,7 @@ fn overlapping_ids_incompatible_versions_and_failing_registers_are_not_loaded() 
             summary_of(&st, "old")
                 .reason
                 .unwrap()
-                .contains("update Demios")
+                .contains("update Almend")
         );
         assert_eq!(summary_of(&st, "good").state, "running");
         let exec = st.executor.clone().unwrap();
@@ -311,7 +337,7 @@ fn turning_an_add_on_off_takes_its_tools_away_and_a_panic_stops_it_until_restart
         assert!(e.to_string().contains("panicked"), "{e}");
         let s = summary_of(&st, "wild");
         assert_eq!(s.state, "not_running");
-        assert!(s.reason.unwrap().contains("until Demios restarts"));
+        assert!(s.reason.unwrap().contains("until Almend restarts"));
         assert!(exec.resolve("plugin.wild.look").is_none());
     });
 }
@@ -728,6 +754,50 @@ mod time_zone {
             st.addons.jobs.start_with(&st, source).unwrap();
             st.addons.jobs.start(&st).unwrap();
         });
+    }
+
+    /// `Host::usage().jobs`: an add-on reads its own jobs' tokens and runs by local day,
+    /// and never another add-on's.
+    #[test]
+    fn an_addon_reads_only_its_own_job_usage() {
+        with_state(async |st| {
+            use dn_plugin_api::HostBackend;
+            let backend = backend::AppBackend::new(&st);
+            let mine = PluginManifest::new(PluginId::new("mailer").unwrap(), "Mailer", "1.0.0");
+            let theirs = PluginManifest::new(PluginId::new("other").unwrap(), "Other", "1.0.0");
+            let caller = dn_plugin_api::Caller::for_job(&mine, "digest", Id::new());
+            let e = backend.job_usage(&caller, 7).await.unwrap_err();
+            assert!(e.message.contains("aren't running"), "{}", e.message);
+            let (source, _) = switchable("Europe/Berlin");
+            st.addons.jobs.start_with(&st, source).unwrap();
+            let today = st.addons.jobs.local_day_now().unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            {
+                let db = st.db().unwrap();
+                for (m, tokens) in [(&mine, 300), (&theirs, 999)] {
+                    let key = dn_jobs::JobKey::new(m.id.clone(), "digest");
+                    dn_jobs::store::set_enabled(&db, &key, true, 1).unwrap();
+                    let run = dn_jobs::store::start_run(&db, &key, now, false, 1, now).unwrap();
+                    dn_jobs::budget::record_usage(&db, run, today, tokens).unwrap();
+                }
+            }
+            let u = backend.job_usage(&caller, 7).await.unwrap();
+            assert_eq!(u, [dn_plugin_api::JobUsage::new("digest", today, 300, 1)]);
+        });
+    }
+
+    /// A run's `JobContext` names the zone the job clock follows, and follows a change.
+    #[test]
+    fn the_job_clock_names_its_time_zone() {
+        let (source, current) = switchable("Europe/Berlin");
+        let c = AppClock::new(source).unwrap();
+        assert_eq!(c.time_zone().as_deref(), Some("Europe/Berlin"));
+        *current.lock().unwrap() = Some("Asia/Tokyo");
+        let _ = c.now();
+        assert_eq!(c.time_zone().as_deref(), Some("Asia/Tokyo"));
     }
 
     #[test]

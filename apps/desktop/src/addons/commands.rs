@@ -71,6 +71,21 @@ pub async fn addon_set_enabled(state: AppStateRef<'_>, id: String, on: bool) -> 
     .await
 }
 
+/// "Local models only" for an add-on's use of the person's models (#272, #349): on by
+/// default. `on: false` is refused until the cloud-model consent flow exists (see
+/// [`super::Addons::set_models_local_only`]).
+#[tauri::command]
+pub async fn addon_set_models_local_only(
+    state: AppStateRef<'_>,
+    id: String,
+    on: bool,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        s.addons.set_models_local_only(s, &id, on).map_err(bad)
+    })
+    .await
+}
+
 /// Starts add-on background jobs in this computer's time zone (#299). An error when the
 /// zone can't be read; then no job runs.
 #[tauri::command]

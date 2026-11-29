@@ -7,6 +7,7 @@ mod eval;
 mod node;
 mod quality;
 mod report;
+mod search_eval;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use dn_core::chat::{ChatMessage, ChatRequest, Role, StreamEvent};
@@ -30,7 +31,7 @@ use std::sync::Arc;
 #[command(
     name = "dn",
     version,
-    about = "Demios desktop: run, size, benchmark and download models"
+    about = "Almend desktop: run, size, benchmark and download models"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -50,6 +51,9 @@ enum Cmd {
     BenchReport(report::ReportArgs),
     /// Retrieval quality (English and German), speed and memory of an embedding model.
     BenchEmbed(embed_eval::EmbedArgs),
+    /// Keyword (BM25) against hybrid search for past chats and memory with an embedding
+    /// model (#517).
+    BenchSearch(search_eval::SearchArgs),
     /// Measure what Demios does with a model through its own pipeline: golden prompts,
     /// LongMemEval, speed. Writes one JSON report per run; sends nothing anywhere.
     Eval(eval::EvalArgs),
@@ -1373,6 +1377,7 @@ async fn main() -> ExitCode {
         Cmd::Bench(a) => bench::run(a).await,
         Cmd::BenchReport(a) => report::run(a),
         Cmd::BenchEmbed(a) => embed_eval::run(a).await,
+        Cmd::BenchSearch(a) => search_eval::run(a).await,
         Cmd::Eval(a) => eval::run(a).await,
         Cmd::Models { cmd } => models_cmd(cmd).await,
         Cmd::Node { cmd } => node::command(cmd).await,

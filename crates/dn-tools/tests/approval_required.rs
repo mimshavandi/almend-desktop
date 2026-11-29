@@ -402,6 +402,27 @@ async fn the_users_mark_adds_to_an_unmarked_tool_and_cant_remove_the_add_ons() {
     assert!(ex.resolve(SEND).unwrap().spec.approval_required);
 }
 
+/// A send is always recorded: no override puts an approval-required tool below
+/// external_write, where calls would skip the side-effect ledger.
+#[tokio::test]
+async fn an_override_cant_put_a_send_below_external_write() {
+    for required_by_add_on in [true, false] {
+        let (ex, _rx) = executor();
+        mail(&ex, Arc::new(Sent::default()), required_by_add_on);
+        ex.set_overrides(HashMap::from([(
+            SEND.to_owned(),
+            CapabilityOverride {
+                risk: Some(RiskTier::Read),
+                approval_required: !required_by_add_on,
+                ..Default::default()
+            },
+        )]));
+        let cap = ex.resolve(SEND).unwrap();
+        assert!(cap.spec.approval_required);
+        assert_eq!(cap.spec.risk, RiskTier::ExternalWrite);
+    }
+}
+
 #[tokio::test]
 async fn a_call_held_under_the_models_tool_name_runs_with_its_approval() {
     let (ex, _rx) = executor();

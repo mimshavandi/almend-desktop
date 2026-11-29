@@ -70,6 +70,7 @@ pub fn mcp_secret_ids(servers: &[dn_tools::McpServerConfig]) -> Vec<String> {
             McpTransport::StreamableHttp { headers, oauth, .. } => {
                 if let Some(o) = oauth {
                     out.push(o.credential_secret_id.clone());
+                    out.extend(o.client_secret_id.clone());
                 }
                 headers.values().collect()
             }
@@ -94,6 +95,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("tool_ledger", dn_tools::migrations()),
         MigrationSet::new("artifact", dn_artifacts::migrations()),
         MigrationSet::new("knowledge", dn_knowledge::migrations()),
+        MigrationSet::new("memory", dn_memory::migrations()),
         MigrationSet::new("sync", dn_sync::migrations()),
         MigrationSet::new("app_addons", crate::addons::store::migrations()),
         MigrationSet::new("jobs", dn_jobs::migrations()),
@@ -311,6 +313,15 @@ fn forget_chat_data(
         tracing::warn!("could not delete the sources of a deleted chat: {e}");
         failed.push("its sources");
     }
+    // Memories whose only source was this chat, and its entry in the past-chats index (#346).
+    if let Err(e) = dn_memory::forget(conn, dn_memory::Forget::Conversation(&id.to_string())) {
+        tracing::warn!("could not forget the memories of a deleted chat: {e}");
+        failed.push("its memories");
+    }
+    if let Err(e) = dn_memory::chats::forget_chat(conn, id) {
+        tracing::warn!("could not remove a deleted chat from the chat search: {e}");
+        failed.push("its entry in the chat search");
+    }
     if let Some(exec) = executor {
         if let Err(e) = exec.forget_conversation(&id.to_string()) {
             tracing::warn!("could not clear the tool ledger of a deleted chat: {e}");
@@ -433,6 +444,12 @@ impl AppState {
             Arc::new(gate),
             Arc::new(Mutex::new(ledger)),
         ));
+        // Incognito chats left from an earlier session (a crash, or quitting): gone with their
+        // artifacts and files, before sync, the knowledge index or memory start (#346). Their
+        // rows leave no tombstone, so they're forgotten here rather than below.
+        for id in store::purge_incognito(&conn)? {
+            forget_chat_data(&conn, Some(&executor), chat_files.as_deref(), id);
+        }
         // A purged chat keeps none of the app's data either (idempotent: runs on every start).
         for (id, _) in &tombstones {
             forget_chat_data(&conn, Some(&executor), chat_files.as_deref(), *id);
@@ -557,10 +574,21 @@ impl AppState {
 
     /// A new chat, in `project_id` when given.
     pub fn create_conversation_in(&self, project_id: Option<Id>) -> IpcResult<store::Conversation> {
-        Ok(store::create_conversation_in(
+        self.create_conversation_with(project_id, false)
+    }
+
+    /// A new chat; an incognito one (#346) is never synced, read or written by memory, or
+    /// found by the chat search, and whatever is left of it is purged at the next start.
+    pub fn create_conversation_with(
+        &self,
+        project_id: Option<Id>,
+        incognito: bool,
+    ) -> IpcResult<store::Conversation> {
+        Ok(store::create_conversation_with(
             &*self.db()?,
             "New chat",
             project_id,
+            incognito,
         )?)
     }
 
@@ -887,6 +915,10 @@ impl AppState {
                 if let Err(e) = dn_knowledge::delete_all(&db) {
                     tracing::warn!("could not delete the knowledge index: {e}");
                     failed.push("knowledge index");
+                }
+                if let Err(e) = dn_memory::delete_all_local(&db) {
+                    tracing::warn!("could not delete memories: {e}");
+                    failed.push("memories");
                 }
                 if let Some(root) = &self.project_files {
                     match std::fs::remove_dir_all(root) {
@@ -1658,6 +1690,59 @@ mod tests {
             assert_eq!(arts.list(kept).unwrap().len(), 1);
             assert_eq!(crate::skills::chat_skill(&c, gone).unwrap(), None);
             assert!(crate::skills::chat_skill(&c, kept).unwrap().is_some());
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn open_purges_incognito_chats_with_their_artifacts_memories_and_index_entry() {
+        let dir = std::env::temp_dir().join(format!("dn-app-incognito-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let (secret, kept) = {
+            let c = dn_store::open(&path, &migration_sets()).unwrap();
+            let secret = store::create_conversation_with(&c, "Surprise party", None, true).unwrap();
+            let kept = store::create_conversation(&c, "kept").unwrap();
+            for conv in [secret.id, kept.id] {
+                store::add_message(&c, conv, store::NewMessage::user_text("party at Lisbon"))
+                    .unwrap();
+                dn_memory::chats::index_chat(&c, conv, None).unwrap();
+            }
+            let arts = dn_artifacts::ArtifactStore::new(&c);
+            let ctx = dn_artifacts::OpContext::model(None);
+            let html = dn_core::artifact::ArtifactType::Html;
+            for conv in [secret.id, kept.id] {
+                arts.create(conv, &html, "Invite", "<p>party</p>", &ctx)
+                    .unwrap();
+            }
+            (secret, kept)
+        };
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let db = st.db().unwrap();
+            assert!(matches!(
+                store::get_conversation(&db, secret.id),
+                Err(dn_store::StoreError::NotFound(_))
+            ));
+            let left: i64 = db
+                .query_row(
+                    "SELECT COUNT(*) FROM store_conversations WHERE incognito = 1",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(left, 0, "no incognito chat survives a restart");
+            let arts = dn_artifacts::ArtifactStore::new(&db);
+            assert!(arts.list(secret.id).unwrap().is_empty(), "its artifacts go");
+            assert_eq!(arts.list(kept.id).unwrap().len(), 1);
+            let src = dn_memory::chats::source_id(secret.id);
+            assert!(
+                dn_knowledge::Index::new(&db)
+                    .search(&[src.as_str()], "party", 5, None)
+                    .unwrap()
+                    .is_empty(),
+                "and its chat-search entry"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }
