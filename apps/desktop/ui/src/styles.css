@@ -553,6 +553,9 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .mcp-tool-head, .mcp-tool-meta, .mcp-tool-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 .mcp-tool-name { font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); font-weight: var(--dn-weight-medium); overflow-wrap: anywhere; }
 .mcp-tool-desc { margin: 0; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); white-space: pre-wrap; overflow-wrap: anywhere; max-height: calc(var(--dn-space-8) * 4); overflow: auto; }
+.mcp-tool-inputs { margin: 0; display: grid; gap: var(--dn-space-1); font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); max-height: calc(var(--dn-space-8) * 4); overflow: auto; }
+.mcp-tool-inputs dd { margin: 0 0 0 var(--dn-space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.mcp-tool-input-name { font-family: var(--dn-font-mono); color: var(--dn-color-text); }
 .mcp-tool-label { font-size: var(--dn-text-sm); }
 .mcp-tool-now { margin-left: var(--dn-space-2); }
 .mcp-tool-actions .dn-select { min-width: calc(var(--dn-space-8) * 6); }

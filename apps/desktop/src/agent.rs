@@ -321,8 +321,13 @@ mod tests {
         let p = agent.system_prompt().expect("system prompt rendered");
         assert!(p.contains("helpful assistant"));
         assert!(!p.contains("{today}"));
+        // What the tags around a server's tool description mean (#567).
+        assert!(p.contains(&format!("<{}>", dn_tools::capability::DESCRIPTION_TAG)));
+        // Every tool server's tools, whatever the person named it (#530)...
         assert!(agent.manifest.allows_tool("mcp.filesystem.read_file"));
-        assert!(!agent.manifest.allows_tool("mcp.shell.exec"));
+        assert!(agent.manifest.allows_tool("mcp.github.create_issue"));
+        // ...and nothing outside the namespaces it lists.
+        assert!(!agent.manifest.allows_tool("shell.exec"));
     }
 
     #[test]

@@ -749,8 +749,10 @@ export interface McpToolView {
   id: string;
   name: string;
   title: string | null;
-  /** From the server: plain text, never rendered as Markdown or HTML. */
+  /** From the server: plain text, never rendered as Markdown or HTML. Exactly what the model reads. */
   description: string;
+  /** Its inputs and the text about them the model reads (#567), from the cleaned schema. */
+  inputs: McpInputView[];
   seeded_risk: RiskTier;
   /** In force now, after the user's choice and any review flag. */
   approval: ApprovalPolicy;
@@ -763,6 +765,19 @@ export interface McpToolView {
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;
+}
+
+/** One input of a tool as the model sees it (tool_review.rs `InputView`). */
+export interface McpInputView {
+  /** `path`, `options.mode`, `files[]`; empty for text about all the inputs. */
+  name: string;
+  /** JSON type(s), `/`-separated; empty when the schema doesn't say. */
+  kind: string;
+  required: boolean;
+  /** Its title and description, cleaned. Plain text. */
+  text: string[];
+  /** The values it may take, if listed. */
+  values: string[];
 }
 
 export interface McpServerToolsView {

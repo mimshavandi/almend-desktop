@@ -72,6 +72,7 @@ impl World {
 
     fn spec(&self, args: Vec<String>, proxy_port: u16) -> ServiceSpec {
         ServiceSpec {
+            name: "net-probe".into(),
             runtime: Runtime {
                 program: PathBuf::from(PROBE),
                 executables: vec![],

@@ -168,8 +168,10 @@ fn run(spec: LaunchSpec) -> ! {
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let mut cmd: Command = refuse("this OS has no sandbox yet");
+    // Its own environment, which dn-sandbox set to exactly the run's (never in the
+    // argument, which other users can read).
     cmd.env_clear()
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        .envs(std::env::vars_os())
         .current_dir(&spec.cwd);
     let e = cmd.exec();
     refuse(format!("start {}: {e}", spec.program.display()))

@@ -10,7 +10,9 @@ model_slots:
     user_configurable: true
 skills: [text.summarize, notes.find_and_read, clock.now]
 tools:
-  - "mcp.filesystem.*"
+  # Every tool server the person added or connected (#530). Each tool still has its risk level,
+  # approvals and the person's per-tool choice in the executor; a chat's skill only narrows.
+  - "mcp.*"
   - artifact.create
   - artifact.update
   - artifact.rewrite

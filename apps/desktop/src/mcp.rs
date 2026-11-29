@@ -282,7 +282,8 @@ pub fn destination(cfg: &McpServerConfig) -> String {
 }
 
 /// An edit keeps what the form doesn't show: timeouts, annotation trust and the working
-/// directory stay as they were.
+/// directory stay as they were, and so does the sandbox choice while the program (command
+/// and arguments) is the same.
 pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpServerConfig {
     let mut out = existing.clone();
     out.display_name = edited.display_name;
@@ -291,13 +292,29 @@ pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpSer
             McpTransport::Stdio {
                 command, args, env, ..
             },
-            McpTransport::Stdio { cwd, .. },
-        ) => McpTransport::Stdio {
-            command,
-            args,
-            env,
-            cwd: cwd.clone(),
-        },
+            McpTransport::Stdio {
+                cwd,
+                sandbox,
+                command: old_command,
+                args: old_args,
+                ..
+            },
+        ) => {
+            // A choice made for one program never carries over to another: a new command
+            // or arguments need a new choice.
+            let same = command == *old_command && args == *old_args;
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd: cwd.clone(),
+                sandbox: if same {
+                    sandbox.clone()
+                } else {
+                    dn_tools::StdioSandbox::Missing
+                },
+            }
+        }
         (t, _) => t,
     };
     out
@@ -1498,6 +1515,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sandbox choice belongs to one program: an edit that changes the command or its
+    /// arguments needs a new choice; one that changes only the name keeps it.
+    #[test]
+    fn a_sandbox_choice_doesnt_carry_over_to_another_program() {
+        let existing =
+            McpServerConfig::stdio("files", "/bin/mcp-files", vec!["-v".into()]).unsandboxed();
+        let sandbox_of = |c: &McpServerConfig| match &c.transport {
+            McpTransport::Stdio { sandbox, .. } => sandbox.clone(),
+            _ => panic!("stdio"),
+        };
+        let edited = |command: &str, args: Vec<String>| {
+            let mut e = McpServerConfig::stdio("files", command, args);
+            e.display_name = Some("Files".into());
+            e
+        };
+        let same = merge_edit(&existing, edited("/bin/mcp-files", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&same), dn_tools::StdioSandbox::Unsandboxed);
+        let other_program = merge_edit(&existing, edited("/bin/other", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&other_program), dn_tools::StdioSandbox::Missing);
+        let other_args = merge_edit(&existing, edited("/bin/mcp-files", vec!["--all".into()]));
+        assert_eq!(sandbox_of(&other_args), dn_tools::StdioSandbox::Missing);
+    }
+
     #[test]
     fn an_edit_keeps_hidden_settings_and_never_flips_trust() {
         let (st, _) = app();
@@ -1587,6 +1627,21 @@ mod tests {
             "/nonexistent/demios-test-mcp",
             args.iter().map(|a| a.to_string()).collect(),
         )
+    }
+
+    /// Marks every tool of `server` reviewed, as the person would on the Tools view.
+    fn review_all(st: &AppState, server: &str) {
+        let all: Vec<crate::tool_review::Reviewed> = st
+            .mcp_tools_view(server)
+            .unwrap()
+            .tools
+            .into_iter()
+            .map(|t| crate::tool_review::Reviewed {
+                name: t.name,
+                fingerprint: t.fingerprint,
+            })
+            .collect();
+        st.mark_mcp_tools_reviewed(server, &all).unwrap();
     }
 
     fn state_of(st: &AppState, id: &str) -> Option<McpServerStatus> {
@@ -1784,7 +1839,8 @@ mod tests {
     async fn an_addon_cant_call_a_tagged_servers_tool() {
         use dn_plugin_api::HostBackend;
         let (st, exec, keys, _rx) = app_with_exec();
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        let cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
         exec.add_server(
             dn_tools::McpClient::new(cfg, Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))))
                 .unwrap(),
@@ -1904,6 +1960,205 @@ mod tests {
         assert!(titles.iter().all(|t| !t.contains("invoice")), "{titles:?}");
     }
 
+    /// #530, #567: the default assistant offers the tools of a server with any id, not only
+    /// `filesystem`, and nothing is trusted on first use. A person-added stdio server's tool
+    /// that claims `readOnlyHint` is new and asks before it runs; once reviewed it asks once
+    /// per chat, because its annotations aren't trusted. Its description reaches the model
+    /// marked as untrusted. A tool the person turned off isn't offered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_default_assistant_offers_every_servers_tools_and_each_asks_until_reviewed() {
+        use dn_agent::ToolExecutor;
+        use dn_core::capability::{ApprovalPolicy, RiskTier};
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let _ = st.launch_approver.set(Arc::new(FakeApprover {
+            allow: true,
+            asked: Default::default(),
+        }));
+        let cards = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&cards);
+        let responder = tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                seen.lock().unwrap().push(r.prompt.capability_id.clone());
+                r.respond(dn_tools::ApprovalDecision::Deny);
+            }
+        });
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![])
+            .unsandboxed();
+        st.set_mcp_servers(vec![cfg.clone()]).unwrap();
+        st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        let status = state_of(&st, "tracker").unwrap();
+        assert_eq!(status.state, "connected");
+        assert!(status.tools > 0);
+        assert_eq!(
+            status.review, status.tools,
+            "every tool of a new server is new"
+        );
+
+        let cap = |name: &str| {
+            exec.capabilities()
+                .into_iter()
+                .find(|c| c.spec.id == format!("mcp.tracker.{name}"))
+                .unwrap()
+        };
+        let echo = cap("echo");
+        assert_eq!(
+            echo.hints.read_only,
+            Some(true),
+            "the fixture's echo claims read-only"
+        );
+        assert_eq!(echo.approval, ApprovalPolicy::AlwaysAsk);
+        let view = st.mcp_tools_view("tracker").unwrap();
+        let row = view
+            .tools
+            .iter()
+            .find(|t| t.name == "echo")
+            .unwrap()
+            .clone();
+        assert_eq!(row.flag, Some(crate::tool_review::ToolFlag::New));
+        assert_eq!(
+            row.seeded_risk,
+            RiskTier::LowWrite,
+            "its hint isn't trusted"
+        );
+        assert!(!row.runs_without_asking);
+
+        // Offered to the default assistant, its description marked as the server's text.
+        let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let tools = crate::agent::ManifestTools {
+            executor: Arc::clone(&exec),
+            manifest: agent.manifest.clone(),
+            settling: Arc::clone(&st.tools_settling),
+        };
+        let offered = |t: &crate::agent::ManifestTools| t.tools();
+        let spec = offered(&tools)
+            .into_iter()
+            .find(|s| s.name == echo.llm_name)
+            .expect("a server named `tracker` is offered");
+        assert!(
+            spec.description
+                .starts_with("<untrusted-tool-description server=\"tracker\">\n"),
+            "{}",
+            spec.description
+        );
+
+        // A call asks first; denied, it doesn't run.
+        let tctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(dn_core::Id::new()),
+            run_id: dn_core::Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+        };
+        let call = dn_core::chat::ToolCall {
+            id: "1".into(),
+            name: echo.llm_name.clone(),
+            arguments: serde_json::json!({"text": "hi"}),
+        };
+        let out = tools.execute(&call, &tctx).await.unwrap();
+        assert!(out.is_error, "denied");
+        assert_eq!(*cards.lock().unwrap(), ["mcp.tracker.echo"]);
+
+        // Reviewed: it still isn't trusted to run without asking.
+        st.mark_mcp_tools_reviewed(
+            "tracker",
+            &[crate::tool_review::Reviewed {
+                name: "echo".into(),
+                fingerprint: row.fingerprint.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(cap("echo").approval, ApprovalPolicy::AskOncePerConversation);
+        assert_eq!(state_of(&st, "tracker").unwrap().review, status.tools - 1);
+
+        // A tool the person turned off isn't offered.
+        st.set_mcp_tool_choice("tracker", "echo", crate::tool_review::ToolChoice::Off)
+            .unwrap();
+        assert!(!offered(&tools).iter().any(|s| s.name == echo.llm_name));
+        responder.abort();
+        exec.remove_server("tracker").await;
+    }
+
+    /// #567: a server not named `filesystem` goes through the origin and consent gate
+    /// (ADR-0022) like any other: with a data rule its results carry its origin, and a cloud
+    /// model without consent doesn't get them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn any_servers_results_go_through_the_origin_and_consent_gate() {
+        use dn_agent::ToolExecutor;
+        use dn_core::origin::{Locality, OriginId, Origins};
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let _ = st.launch_approver.set(Arc::new(FakeApprover {
+            allow: true,
+            asked: Default::default(),
+        }));
+        let responder = tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                r.respond(dn_tools::ApprovalDecision::Approve);
+            }
+        });
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![])
+            .unsandboxed();
+        st.set_mcp_servers(vec![cfg.clone()]).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:tracker".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        let origin = OriginId::new("mcp:tracker").unwrap();
+        let echo = exec
+            .capabilities()
+            .into_iter()
+            .find(|c| c.spec.id == "mcp.tracker.echo")
+            .unwrap();
+        assert_eq!(exec.origin_for(&echo.llm_name), Some(origin.clone()));
+
+        let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let tools = crate::agent::ManifestTools {
+            executor: Arc::clone(&exec),
+            manifest: agent.manifest.clone(),
+            settling: Arc::clone(&st.tools_settling),
+        };
+        let tctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(dn_core::Id::new()),
+            run_id: dn_core::Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+        };
+        let call = dn_core::chat::ToolCall {
+            id: "1".into(),
+            name: echo.llm_name.clone(),
+            arguments: serde_json::json!({"text": "hi"}),
+        };
+        let out = tools.execute(&call, &tctx).await.unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        let gate = |locality| crate::artifacts::OriginGate {
+            state: Arc::clone(&st),
+            locality,
+            run: Arc::new(std::sync::Mutex::new(Origins::new())),
+        };
+        let stamped = gate(Locality::Cloud).stamp(&call, out);
+        assert!(
+            stamped.origins.get(&origin).is_some(),
+            "stamped with mcp:tracker"
+        );
+        let cloud = gate(Locality::Cloud);
+        let refused = cloud.admit(stamped.clone());
+        assert!(refused.is_error && refused.origins.is_empty());
+        assert!(cloud.read().is_empty());
+        let local = gate(Locality::OnDevice);
+        assert!(!local.admit(stamped).is_error);
+        assert!(local.read().get(&origin).is_some());
+        responder.abort();
+        exec.remove_server("tracker").await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_changes_its_tools_mid_session_is_reviewed_again() {
         use dn_core::capability::ApprovalPolicy;
@@ -1913,9 +2168,14 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        // The person trusts this server's hints and reviewed its tools (#567: nothing is
+        // trusted on first use), so its read-only tools run without asking.
+        let mut cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
+        cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        review_all(&st, "fx");
         let before = state_of(&st, "fx").unwrap();
         assert_eq!(
             (before.state, before.review, before.revision),
@@ -1969,10 +2229,14 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        // Its hints trusted and its tools reviewed, so the call below runs without asking.
+        let mut cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
+        cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
         assert_eq!(state_of(&st, "fx").unwrap().state, "connected");
+        review_all(&st, "fx");
 
         let ctx = dn_tools::CallContext::new(Some("c".into()), dn_core::Id::new());
         let call = |id: &str, name: &str| dn_core::chat::ToolCall {
