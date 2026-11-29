@@ -355,7 +355,11 @@ impl LaunchRequest {
                 "\n\nIt runs with your full access: it can read and change your files and reach the internet. Allow it only if you trust it. You'll be asked again if the command changes."
                     .to_owned()
             }
-            LaunchSandbox::Sandboxed { allow, read, .. } => {
+            LaunchSandbox::Sandboxed {
+                allow,
+                read,
+                executables,
+            } => {
                 let list = |v: &[String], none: &str| {
                     if v.is_empty() {
                         none.to_owned()
@@ -363,10 +367,16 @@ impl LaunchRequest {
                         v.join(", ")
                     }
                 };
+                let others = if executables.is_empty() {
+                    String::new()
+                } else {
+                    format!(" It may also start: {}.", executables.join(", "))
+                };
                 format!(
-                    "\n\nIt runs in the sandbox. It can read only: {}. It can reach only: {}. It can write only in its own folder. You'll be asked again if the command or what it may use changes.",
+                    "\n\nIt runs in the sandbox. It can read only: {}. It can reach only: {}.{} It can write only in its own folder. You'll be asked again if the command or what it may use changes.",
                     list(read, "its own program's folder"),
                     list(allow, "no hosts (it has no internet)"),
+                    others,
                 )
             }
         });
