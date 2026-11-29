@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-get-chat-summary"
+description = "Enables the get_chat_summary command without any pre-configured scope."
+commands.allow = ["get_chat_summary"]
+
+[[permission]]
+identifier = "deny-get-chat-summary"
+description = "Denies the get_chat_summary command without any pre-configured scope."
+commands.deny = ["get_chat_summary"]

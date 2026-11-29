@@ -3,7 +3,7 @@
 // that announces the assistant message; while a send is in flight those are buffered in
 // `pending`. Events for messages of other (closed) conversations are dropped.
 
-import type { ChatEvent, Id, StoredMessage, TurnStarted } from "../ipc/types";
+import type { ChatEvent, ChatSummary, Id, StoredMessage, TurnStarted } from "../ipc/types";
 
 /** A tool call seen on the stream (before the run's messages are stored). */
 export interface LiveToolCall {
@@ -24,10 +24,14 @@ export interface ChatState {
   pending: Record<Id, ChatEvent[]>;
   /** Live tool calls per assistant message id. */
   tools: Record<Id, LiveToolCall[]>;
+  /** The running summary the model reads instead of the earlier messages (ADR-0020 §3). */
+  summary: ChatSummary | null;
+  /** The answer that is waiting while the earlier messages are summarised. */
+  summarising: Id | null;
 }
 
 export type ChatAction =
-  | { kind: "open"; conversationId: Id | null; messages: StoredMessage[] }
+  | { kind: "open"; conversationId: Id | null; messages: StoredMessage[]; summary?: ChatSummary | null }
   | { kind: "sending" }
   | { kind: "turn_started"; conversationId: Id; turn: TurnStarted }
   | { kind: "event"; event: ChatEvent }
@@ -40,6 +44,8 @@ export const initialChat: ChatState = {
   awaiting: false,
   pending: {},
   tools: {},
+  summary: null,
+  summarising: null,
 };
 
 function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
@@ -65,7 +71,27 @@ function applyEvent(m: StoredMessage, ev: ChatEvent): StoredMessage {
     case "error":
       return { ...m, status: "error", finish_reason: "error", error: ev.message };
     case "artifact_changed":
+    case "summarising":
+    case "summarised":
+    case "summary_cleared":
       return m;
+  }
+}
+
+/** The summary and summarising state after `ev`. */
+function applySummary(state: ChatState, ev: ChatEvent): Pick<ChatState, "summary" | "summarising"> {
+  switch (ev.type) {
+    case "summarising":
+      return { summary: state.summary, summarising: ev.message_id };
+    case "summarised":
+      return { summary: { first_verbatim: ev.first_verbatim, text: ev.summary }, summarising: null };
+    case "summary_cleared":
+      return { summary: null, summarising: state.summarising };
+    case "done":
+    case "error":
+      return { summary: state.summary, summarising: null };
+    default:
+      return { summary: state.summary, summarising: state.summarising };
   }
 }
 
@@ -107,6 +133,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         awaiting: false,
         pending: {},
         tools: {},
+        summary: action.summary ?? null,
+        summarising: null,
       };
     }
     case "sending":
@@ -125,9 +153,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       let assistant = assistant_message;
       const buffered = state.pending[assistant.id] ?? [];
       let tools = state.tools;
+      let sum: Pick<ChatState, "summary" | "summarising"> = state;
       for (const ev of buffered) {
         assistant = applyEvent(assistant, ev);
         tools = applyTools(tools, ev);
+        sum = applySummary({ ...state, ...sum }, ev);
       }
       const { [assistant.id]: _drop, ...pending } = state.pending;
       return {
@@ -137,6 +167,8 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         awaiting: false,
         pending,
         tools,
+        summary: sum.summary,
+        summarising: sum.summarising,
       };
     }
     case "event": {
@@ -153,10 +185,16 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
       messages[idx] = applyEvent(current, ev);
       const streamingId =
         isTerminal(ev) && state.streamingId === ev.message_id ? null : state.streamingId;
-      return { ...state, messages, streamingId, tools: applyTools(state.tools, ev) };
+      return {
+        ...state,
+        messages,
+        streamingId,
+        tools: applyTools(state.tools, ev),
+        ...applySummary(state, ev),
+      };
     }
     case "turn_failed":
-      return { ...state, streamingId: null, awaiting: false, pending: {} };
+      return { ...state, streamingId: null, awaiting: false, pending: {}, summarising: null };
   }
 }
 

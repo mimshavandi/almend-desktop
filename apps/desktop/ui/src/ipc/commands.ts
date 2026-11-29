@@ -3,6 +3,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ChatSummary,
   JoinStarted,
   NodeOverview,
   ConnectView,
@@ -130,6 +131,7 @@ interface Commands {
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
+  get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
   send_message: {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
@@ -312,6 +314,8 @@ export const api = {
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
   restoreConversation: (conversationId: Id) => call("restore_conversation", { conversationId }),
   listMessages: (conversationId: Id) => call("list_messages", { conversationId }),
+  /** The chat's running summary, if its earlier messages were summarised for the model. */
+  getChatSummary: (conversationId: Id) => call("get_chat_summary", { conversationId }),
   listSkills: () => call("list_skills", {}),
   /** Which answers of a chat were written with a skill, with its label then. */
   listAnswerSkills: (conversationId: Id) => call("list_answer_skills", { conversationId }),
