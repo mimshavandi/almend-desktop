@@ -1088,6 +1088,29 @@ pub fn export(conn: &Connection) -> Result<serde_json::Value> {
 // profile or recall. Each carries the add-on's origin (`plugin:<id>`, ADR-0022), so
 // revoking or removing the add-on removes them. The add-on can only reach its own items.
 
+/// The most active items one add-on keeps.
+pub const MAX_ADDON_ITEMS: i64 = 1_000;
+/// The longest add-on item, in characters.
+pub const MAX_ADDON_TEXT: usize = 2_000;
+
+fn addon_text(text: &str) -> Result<String> {
+    let t = clean("text", text)?;
+    if t.chars().count() > MAX_ADDON_TEXT {
+        return Err(MemoryError::Invalid(format!(
+            "a memory item can be at most {MAX_ADDON_TEXT} characters"
+        )));
+    }
+    Ok(t)
+}
+
+fn writable(conn: &Connection, origins: &Origins) -> Result<()> {
+    dn_store::retention::check_writable(conn, origins).map_err(|e| match e {
+        dn_store::StoreError::OriginRemoved(_) => MemoryError::OriginRemoved,
+        dn_store::StoreError::Sqlite(e) => MemoryError::Sqlite(e),
+        other => MemoryError::Invalid(other.to_string()),
+    })
+}
+
 /// The refusal for an item that isn't `addon_id`'s (another add-on's, or the person's).
 fn not_the_addons(id: &str) -> MemoryError {
     MemoryError::NotFound(id.into())
@@ -1117,17 +1140,30 @@ pub fn addon_add(
         if !enabled(conn)? {
             return Err(MemoryError::Off);
         }
-        dn_store::retention::check_writable(conn, &origins).map_err(|e| match e {
-            dn_store::StoreError::OriginRemoved(_) => MemoryError::OriginRemoved,
-            dn_store::StoreError::Sqlite(e) => MemoryError::Sqlite(e),
-            other => MemoryError::Invalid(other.to_string()),
-        })?;
-        let mut it = new_item(
-            Scope::Addon(addon_id.into()),
-            Kind::Fact,
-            addon_id.to_owned(),
-            clean("text", text)?,
-        );
+        writable(conn, &origins)?;
+        let scope = Scope::Addon(addon_id.into());
+        let held: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM memory_items WHERE scope = ?1 AND status = 'active'",
+            [scope.to_string()],
+            |r| r.get(0),
+        )?;
+        if held >= MAX_ADDON_ITEMS {
+            return Err(MemoryError::Invalid(format!(
+                "an add-on keeps at most {MAX_ADDON_ITEMS} memories; it must delete some first"
+            )));
+        }
+        // A chat already purged can't be a source: its item would never be purged with it.
+        for c in chats {
+            let forgotten: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM memory_forgotten WHERE kind = 'conversation' AND ref_id = ?1)",
+                [c],
+                |r| r.get(0),
+            )?;
+            if forgotten {
+                return Err(MemoryError::Invalid(format!("chat {c} was deleted")));
+            }
+        }
+        let mut it = new_item(scope, Kind::Fact, addon_id.to_owned(), addon_text(text)?);
         // Derived from the person's own data by a tool they installed; never in a profile.
         it.trust = Trust::OwnContent;
         it.created_by = format!("addon:{addon_id}");
@@ -1172,11 +1208,16 @@ pub fn addon_list(conn: &Connection, addon_id: &str) -> Result<Vec<(Item, Vec<St
 }
 
 /// Changes what one of `addon_id`'s items says. Another add-on's item, or the person's, is
-/// "not found".
+/// "not found". Refused while memory is off, and for an item of a revoked generation.
 pub fn addon_update(conn: &Connection, addon_id: &str, id: &str, text: &str) -> Result<Item> {
     atomic(conn, || {
-        addon_item(conn, addon_id, id)?;
-        let text = clean("text", text)?;
+        if !enabled(conn)? {
+            return Err(MemoryError::Off);
+        }
+        let old = addon_item(conn, addon_id, id)?;
+        // A change after its origin was revoked mustn't keep it (ADR-0022).
+        writable(conn, &old.origins)?;
+        let text = addon_text(text)?;
         conn.execute(
             "UPDATE memory_items SET text = ?2, updated_at = ?3 WHERE id = ?1",
             params![id, text, now_ms()],

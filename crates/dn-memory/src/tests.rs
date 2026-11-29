@@ -986,6 +986,64 @@ mod addon {
     }
 
     #[test]
+    fn writes_are_checked_capped_and_never_name_a_purged_chat() {
+        let c = db();
+        forget(&c, Forget::Conversation("gone")).unwrap();
+        assert!(matches!(
+            addon_add(&c, "mailer", "x", &["gone".into()], own(&c, "mailer")),
+            Err(MemoryError::Invalid(_))
+        ));
+        let long = "x".repeat(MAX_ADDON_TEXT + 1);
+        assert!(matches!(
+            addon_add(&c, "mailer", &long, &[], own(&c, "mailer")),
+            Err(MemoryError::Invalid(_))
+        ));
+        let it = addon_add(&c, "mailer", "ok", &[], own(&c, "mailer")).unwrap();
+        assert!(matches!(
+            addon_update(&c, "mailer", &it.id, &long),
+            Err(MemoryError::Invalid(_))
+        ));
+        for i in 1..MAX_ADDON_ITEMS {
+            addon_add(&c, "mailer", &format!("item {i}"), &[], own(&c, "mailer")).unwrap();
+        }
+        assert!(matches!(
+            addon_add(&c, "mailer", "one too many", &[], own(&c, "mailer")),
+            Err(MemoryError::Invalid(_))
+        ));
+        assert!(
+            addon_add(
+                &c,
+                "notes",
+                "another add-on's own cap",
+                &[],
+                own(&c, "notes")
+            )
+            .is_ok()
+        );
+        // An update after the add-on's origin was revoked is refused.
+        dn_store::retention::revoke(&c, &OriginId::plugin("mailer").unwrap()).unwrap();
+        assert!(matches!(
+            addon_update(&c, "mailer", &it.id, "late"),
+            Err(MemoryError::OriginRemoved)
+        ));
+        // And while memory is off.
+        let n = addon_add(&c, "notes", "n", &[], own(&c, "notes")).unwrap();
+        set_settings(
+            &c,
+            &Scope::Account,
+            Settings {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            addon_update(&c, "notes", &n.id, "x"),
+            Err(MemoryError::Off)
+        ));
+    }
+
+    #[test]
     fn addon_items_never_reach_the_persons_profile_or_recall() {
         let c = db();
         addon_add(&c, "mailer", "Lisbon trip booked", &[], own(&c, "mailer")).unwrap();
