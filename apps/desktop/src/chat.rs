@@ -290,67 +290,6 @@ fn turn_skill(
 
 /// Model-facing tool name → capability id: artifact tools by name, MCP tools through the
 /// executor (read live). A name neither knows resolves to nothing, so `Narrowed` refuses it.
-/// The most searchable tool schemas a cloud model gets per step before it searches (#512).
-pub const CLOUD_TOOL_CAP: usize = 20;
-
-/// Whether a model's runs use tool search, and at which cap. **Local models don't**: on
-/// `dn eval tools`, search cut Llama 3.2 3B's tool choice from 0.82 to 0.12 (it reaches
-/// for an always-on tool instead of searching), so local models keep every tool until
-/// search measures at least as well for them.
-fn tool_cap(model: &ModelRef) -> Option<usize> {
-    match model {
-        ModelRef::Local { .. } => None,
-        _ => Some(CLOUD_TOOL_CAP),
-    }
-}
-
-/// The run's tools behind tool search: built-in tools and the ones the chat's skill names
-/// are always offered; MCP and Connect tools are found with `search_tools` once there are
-/// more than the model's cap. Every call still goes through `tools` and its checks.
-fn with_tool_search(
-    state: &AppState,
-    tools: Arc<dyn ToolExecutor>,
-    model: &ModelRef,
-    skill: Option<&Skill>,
-) -> Arc<dyn ToolExecutor> {
-    let Some(cap) = tool_cap(model) else {
-        return tools;
-    };
-    let resolve = tool_resolver(state);
-    let named: Vec<String> = skill
-        .map(|s| {
-            s.skill
-                .allowed_tools
-                .iter()
-                .filter(|t| !t.contains('*'))
-                .cloned()
-                .collect()
-        })
-        .unwrap_or_default();
-    let always_on: dn_agent::tool_search::AlwaysOn =
-        Box::new(move |s: &dn_core::chat::ToolSpec| {
-            !s.name.starts_with("mcp__") || resolve(&s.name).is_some_and(|id| named.contains(&id))
-        });
-    Arc::new(dn_agent::SearchingTools::new(Shared(tools), always_on, cap))
-}
-
-/// A shared executor as an owned one, for wrappers that take their executor by value.
-struct Shared(Arc<dyn ToolExecutor>);
-
-impl ToolExecutor for Shared {
-    fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
-        self.0.tools()
-    }
-
-    fn execute<'a>(
-        &'a self,
-        call: &'a dn_core::chat::ToolCall,
-        ctx: &'a dn_agent::ToolContext,
-    ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, dn_core::CoreError>> {
-        self.0.execute(call, ctx)
-    }
-}
-
 fn tool_resolver(state: &AppState) -> CapabilityResolver {
     let mcp = state.executor.as_ref().map(|e| e.capability_resolver());
     Arc::new(move |name: &str| {
@@ -521,7 +460,6 @@ fn start(
         Some(s) => crate::skills::narrow(tools, s, tool_resolver(&state)),
         None => tools,
     };
-    let tools = with_tool_search(&state, tools, &model, skill.as_deref());
     // A size the person set answers for a model nobody else knows (design ContextSize).
     let user_size = state
         .settings()
@@ -923,57 +861,6 @@ mod tests {
     use crate::fake::FakeChatModel;
     use std::sync::Mutex;
     use std::time::Duration;
-
-    /// Tool search (#512): built-in tools always offered; MCP tools behind `search_tools`
-    /// once a cloud model has more than its cap; local models keep every tool.
-    #[test]
-    fn many_mcp_tools_are_found_with_search_and_built_ins_stay() {
-        struct Many(usize);
-        impl ToolExecutor for Many {
-            fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
-                let mut v: Vec<_> = (0..self.0)
-                    .map(|i| dn_core::chat::ToolSpec {
-                        name: format!("mcp__srv__tool_{i}"),
-                        description: format!("Tool number {i}"),
-                        input_schema: serde_json::json!({"type": "object"}),
-                    })
-                    .collect();
-                v.push(dn_core::chat::ToolSpec {
-                    name: "artifact_create".into(),
-                    description: "Create an artifact".into(),
-                    input_schema: serde_json::json!({"type": "object"}),
-                });
-                v
-            }
-            fn execute<'a>(
-                &'a self,
-                _: &'a dn_core::chat::ToolCall,
-                _: &'a dn_agent::ToolContext,
-            ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, dn_core::CoreError>>
-            {
-                Box::pin(async { Ok(dn_agent::ToolOutput::text("ok")) })
-            }
-        }
-        let st = state(0);
-        let local: ModelRef = "local:dev-fake".parse().unwrap();
-        let cloud: ModelRef = "remote:box:big".parse().unwrap();
-        let names = |t: &Arc<dyn ToolExecutor>| -> Vec<String> {
-            t.tools().into_iter().map(|s| s.name).collect()
-        };
-        // Few tools: all of them, no search.
-        let t = with_tool_search(&st, Arc::new(Many(3)), &local, None);
-        assert_eq!(names(&t).len(), 4);
-        assert!(!names(&t).contains(&dn_agent::SEARCH_TOOL.to_owned()));
-        // A local model keeps every tool, however many (search measured worse for it).
-        let t = with_tool_search(&st, Arc::new(Many(40)), &local, None);
-        assert_eq!(names(&t).len(), 41);
-        assert!(!names(&t).contains(&dn_agent::SEARCH_TOOL.to_owned()));
-        // A cloud model takes up to its larger cap before searching.
-        let t = with_tool_search(&st, Arc::new(Many(12)), &cloud, None);
-        assert_eq!(names(&t).len(), 13);
-        let t = with_tool_search(&st, Arc::new(Many(CLOUD_TOOL_CAP + 1)), &cloud, None);
-        assert_eq!(names(&t), ["artifact_create", dn_agent::SEARCH_TOOL]);
-    }
 
     fn state(delay_ms: u64) -> Arc<AppState> {
         let mut models = crate::models::ModelRegistry::default();
