@@ -11,6 +11,8 @@ description = "The memory store (ADR-0020 §4): memory items with scope, trust a
 [dependencies]
 dn-agent.workspace = true
 dn-core.workspace = true
+dn-knowledge = { path = "../dn-knowledge", version = "0.1.0" }
+dn-store.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
 serde_json.workspace = true
