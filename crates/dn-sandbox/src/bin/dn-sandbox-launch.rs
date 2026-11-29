@@ -134,12 +134,23 @@ fn run(spec: LaunchSpec) -> ! {
     }
     #[cfg(target_os = "linux")]
     let mut cmd = {
+        // A service's network first (Amendment A3): its own namespaces, then the listener
+        // handed to the app. Nothing it opened may reach the server, so the descriptors are
+        // checked again afterwards.
+        if let Some(net) = &spec.net {
+            if let Err(e) = enter_network(net) {
+                refuse(e);
+            }
+            if let Err(e) = no_inherited_fds() {
+                refuse(e);
+            }
+        }
         // Files first, then syscalls: seccomp is last because it denies what setting up
         // Landlock doesn't need either way.
         if let Err(e) = dn_sandbox::linux::landlock(&spec) {
             refuse(e);
         }
-        if let Err(e) = dn_sandbox::linux::seccomp(std::process::id()) {
+        if let Err(e) = dn_sandbox::linux::seccomp(std::process::id(), spec.net.is_some()) {
             refuse(e);
         }
         let mut c = Command::new(&spec.program);
@@ -157,14 +168,74 @@ fn run(spec: LaunchSpec) -> ! {
     };
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     let mut cmd: Command = refuse("this OS has no sandbox yet");
+    // Its own environment, which dn-sandbox set to exactly the run's (never in the
+    // argument, which other users can read).
     cmd.env_clear()
-        .envs(spec.env.iter().map(|(k, v)| (k, v)))
+        .envs(std::env::vars_os())
         .current_dir(&spec.cwd);
     let e = cmd.exec();
     refuse(format!("start {}: {e}", spec.program.display()))
 }
 
+/// The server's own user and network namespace, with only `lo`, and the proxy's listener
+/// bound inside it and handed to the app (ADR-0021 Amendment A3). On an Ubuntu that restricts
+/// user namespaces this works only with the launcher's AppArmor profile, which the person
+/// agreed to (Amendment B); without it, mapping the ids fails and the run is refused.
+#[cfg(target_os = "linux")]
+fn enter_network(net: &dn_sandbox::spec::NetSpec) -> Result<(), String> {
+    use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+    use std::io::IoSlice;
+    use std::mem::MaybeUninit;
+    use std::os::fd::AsFd;
+    let uid = rustix::process::getuid().as_raw();
+    let gid = rustix::process::getgid().as_raw();
+    unshare_user_and_net().map_err(|e| format!("a network namespace for the server: {e}"))?;
+    dn_sandbox::linux::map_ids(uid, gid).map_err(|e| {
+        format!(
+            "this system doesn't let the sandbox make a network namespace for the server \
+             ({e}); on Ubuntu, it needs your permission first"
+        )
+    })?;
+    dn_sandbox::linux::loopback_up()?;
+    let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, net.port))
+        .map_err(|e| format!("the server's proxy port: {e}"))?;
+    let app = std::os::unix::net::UnixStream::connect(&net.handoff)
+        .map_err(|e| format!("handing the server's network to the app: {e}"))?;
+    let fds = [listener.as_fd()];
+    let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+    let mut cmsg = SendAncillaryBuffer::new(&mut space);
+    if !cmsg.push(SendAncillaryMessage::ScmRights(&fds)) {
+        return Err("handing the server's network to the app: no room for it".into());
+    }
+    sendmsg(&app, &[IoSlice::new(&[0])], &mut cmsg, SendFlags::empty())
+        .map_err(|e| format!("handing the server's network to the app: {e}"))?;
+    // The launcher's copies are closed here: the app's proxy now holds the only one.
+    drop(app);
+    drop(listener);
+    Ok(())
+}
+
 #[cfg(not(unix))]
 fn run(_spec: LaunchSpec) -> ! {
     refuse("this OS has no sandbox yet")
+}
+
+/// `unshare` for the server's namespaces: a new user namespace and a new network namespace,
+/// nothing else. The second of the launcher's two `unsafe` blocks (approved by the owner,
+/// 2026-11-29); `scripts/check-unsafe.py` allows exactly this call, with these flags.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn unshare_user_and_net() -> ::rustix::io::Result<()> {
+    // SAFETY: rustix marks `unshare_unsafe` unsafe only for `UnshareFlags::FILES`: it gives
+    // this thread a new descriptor table while other threads may still use descriptors from
+    // the old one, so an `OwnedFd` could close a number another thread reuses. FILES is never
+    // passed here: the flags are the literal NEWUSER | NEWNET below, written as `::rustix`
+    // paths, which can only name the external crate, so no local module or import can stand
+    // in for them. They affect only the user and network namespaces. The launcher is also
+    // single-threaded at this point (nothing in it starts a thread before `exec`).
+    unsafe {
+        ::rustix::thread::unshare_unsafe(
+            ::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNET,
+        )
+    }
 }

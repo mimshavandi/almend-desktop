@@ -99,7 +99,8 @@ pub fn trusted_fixture() -> dn_tools::McpServerConfig {
         "fixture",
         fixture_server_path().to_string_lossy(),
         vec![],
-    );
+    )
+    .unsandboxed();
     cfg.trust_annotations = Some(true);
     cfg
 }

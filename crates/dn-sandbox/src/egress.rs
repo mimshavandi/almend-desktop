@@ -211,12 +211,38 @@ pub struct EgressProxy {
     addr: SocketAddr,
     shared: Arc<Shared>,
     task: tokio::task::JoinHandle<()>,
+    /// Listeners handed over from a server's network namespace (Linux, [`EgressProxy::attach`]).
+    attached: Mutex<Vec<tokio::task::JoinHandle<()>>>,
 }
 
 impl Drop for EgressProxy {
     fn drop(&mut self) {
         self.task.abort();
+        for t in self
+            .attached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .drain(..)
+        {
+            t.abort();
+        }
     }
+}
+
+/// Accepts on `listener` until aborted; every connection gets the same checks.
+fn accept_loop(listener: TcpListener, s: Arc<Shared>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tunnels = tokio::task::JoinSet::new();
+        loop {
+            tokio::select! {
+                accepted = listener.accept() => {
+                    let Ok((conn, _)) = accepted else { continue };
+                    tunnels.spawn(serve(conn, Arc::clone(&s)));
+                }
+                Some(_) = tunnels.join_next(), if !tunnels.is_empty() => {}
+            }
+        }
+    })
 }
 
 impl EgressProxy {
@@ -241,20 +267,28 @@ impl EgressProxy {
             refused: AtomicU64::new(0),
             log: Mutex::new(VecDeque::new()),
         });
-        let s = Arc::clone(&shared);
-        let task = tokio::spawn(async move {
-            let mut tunnels = tokio::task::JoinSet::new();
-            loop {
-                tokio::select! {
-                    accepted = listener.accept() => {
-                        let Ok((conn, _)) = accepted else { continue };
-                        tunnels.spawn(serve(conn, Arc::clone(&s)));
-                    }
-                    Some(_) = tunnels.join_next(), if !tunnels.is_empty() => {}
-                }
-            }
-        });
-        Ok(Self { addr, shared, task })
+        let task = accept_loop(listener, Arc::clone(&shared));
+        Ok(Self {
+            addr,
+            shared,
+            task,
+            attached: Mutex::new(Vec::new()),
+        })
+    }
+
+    /// Serves another listener with the same allow-list, address checks and refusal log: on
+    /// Linux, the one a server's launcher bound inside the server's network namespace and
+    /// handed over ([`crate::NetHandoff::receive`] checks it first). It's served until the
+    /// proxy is dropped.
+    pub fn attach(&self, listener: std::net::TcpListener) -> io::Result<()> {
+        listener.set_nonblocking(true)?;
+        let listener = TcpListener::from_std(listener)?;
+        let t = accept_loop(listener, Arc::clone(&self.shared));
+        self.attached
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .push(t);
+        Ok(())
     }
 
     /// Where the server connects (`HTTPS_PROXY=http://<addr>`).
