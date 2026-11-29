@@ -323,6 +323,7 @@ mod tests {
             step: 0,
             cancel: crate::CancelToken::new(),
             allowed_tools: vec![],
+            incognito: false,
         }
     }
 

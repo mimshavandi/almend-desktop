@@ -260,7 +260,6 @@ async fn run(
     on_event: &mut (dyn FnMut(AgentEvent) + Send),
     run_id: dn_core::Id,
 ) -> Result<RunOutcome, CoreError> {
-    let specs = tools.tools();
     // Seeded from the conversation so far: a backend that reuses `call_0` across runs must
     // not put a duplicate tool-call id into the history (Anthropic rejects those).
     let mut seen_ids: std::collections::HashSet<String> = history
