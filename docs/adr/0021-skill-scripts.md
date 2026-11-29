@@ -1,6 +1,6 @@
 # ADR-0021: Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback
 
-**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
+**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction proposed 2026-11-29) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
 
 ## Context
 
@@ -283,3 +283,34 @@ The owner accepted the recommended answers:
 - **Q-A1** Yes, only for servers the person adds themselves: a per-server **"run without sandbox"** switch, off by default and clearly labelled "runs with your full access". It's never offered for catalogue servers.
 - **Q-A2** On Linux without unprivileged user namespaces, a server that needs network is **unavailable** and says why. There's no weaker mode.
 - **Q-A3** Yes: **secretless is required** for mail and calendar servers wherever the server supports it.
+
+## Amendment B (proposed 2026-11-29, for the owner's decision): Linux network isolation on Ubuntu's restricted user namespaces (#515)
+
+**Status:** Proposed. Nothing in this section is built until the owner decides.
+
+### Why
+Amendment A3 gives a tool server its network on Linux through a network namespace: it gets only a loopback, and the app's egress proxy is reached through a bridge inside it. Making that namespace needs an unprivileged **user namespace**.
+
+**Ubuntu 23.10 and later (24.04 included) restrict that by default.** A program may still create a user namespace, but AppArmor gives it no rights inside it, so it can't even bring up its loopback. The network path from A3 doesn't work on a stock Ubuntu desktop. Under Q-A2 that means **every local tool server that needs the network is unavailable there**, and Ubuntu is where most of Linux's desktop users are. Programs that need user namespaces (Chrome, other browsers) ship their own AppArmor profile that allows them.
+
+The skill-script sandbox (§2) isn't affected: it uses Landlock and seccomp, creates no namespace (its seccomp filter forbids one), and needs no special rights.
+
+### Option 1 (recommended): the .deb installs an AppArmor profile for the launcher only
+- The Debian package installs `/etc/apparmor.d/almend-sandbox-launch`. It applies only to the installed launcher binary (`dn-sandbox-launch`, by its installed path) and adds `userns,`, which allows creating user namespaces, and nothing else; the launcher otherwise stays unconfined, as it is today.
+- The package's `postinst` loads it (`apparmor_parser -r`), and its `postrm` unloads it and removes the file. On systems without AppArmor the package skips this, and nothing changes there.
+- The launcher creates the namespaces, brings up the loopback and starts the bridge. Then it confines itself as for every run (Landlock, and seccomp with no further namespaces) before the server starts. The server never gets the right to create namespaces.
+- **The trade-off, in plain words:** Ubuntu restricts user namespaces because bugs in that part of the kernel have been used to break out of sandboxes and gain rights. The profile gives that part of the kernel back to one small Almend program, and only while it sets up a server's sandbox. In return, tool servers that need the network work on Ubuntu, limited to their allowed hosts. Without it, a person who needs such a server would run it with no sandbox at all (the "run without sandbox" switch for servers they add, Q-A1), or couldn't use it.
+
+### Option 2: Linux stays "unavailable" for network-using local tool servers
+- No profile is shipped. On stock Ubuntu, and anywhere else user namespaces are restricted, a local tool server that needs the network doesn't start, and its row says why: "Tool servers that need the internet can't run sandboxed on this Linux system."
+- Local servers without network, and remote (HTTP) servers, work as before. Catalogue servers with network can't be used on these systems.
+
+### What other Linux installs get, under either option
+- **AppImage and tarball:** they can't install a system AppArmor profile without root. On restricted systems, network-using local servers are unavailable, and the row says "needs Almend's .deb, or a system that allows user namespaces". On systems that allow user namespaces (Fedora, Arch, Debian and others by default) the A3 path works as planned.
+- **Flatpak:** Flatpak doesn't let apps create user namespaces of their own, so network-using local servers are unavailable in the Flatpak build on every distribution. Whether the skill-script sandbox works inside Flatpak is still the open spike from §2.
+- **Node** (`DynamicUser`): it follows the host. On an Ubuntu server the same restriction applies, and a Node package would need the same profile (to decide with the Node's packaging).
+
+### Open spike items
+- **Landlock ABI ≥ 3 on stock Ubuntu 24.04:** confirm that Ubuntu's kernel has Landlock in its LSM list and the self-test passes on a fresh install. Expected, not yet checked on a host.
+- **Option 1 on stock 24.04:** the profile loads, the namespaces and the loopback come up, and the self-test's service probes pass. The same on 22.04 (no restriction) and Debian 12.
+- **CI:** the Linux job either turns the restriction off for the test (`kernel.apparmor_restrict_unprivileged_userns=0`) or loads the profile. Either one is a workflow change, which needs the owner's OK.
