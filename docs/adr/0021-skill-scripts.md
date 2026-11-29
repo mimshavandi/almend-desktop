@@ -215,7 +215,7 @@ The owner accepted the recommended answers:
 **Status:** Proposed. Nothing in this section is built until the owner accepts it.
 
 ### Why
-A stdio MCP server (ADR-0006) is a program the app starts and talks to over stdin and stdout. Today it runs with the person's full rights: it can read their home folder, the app's data and every other token it finds, and it can connect anywhere. That includes the pinned open-source Connect servers (ADR-0018 §2.2) that hold mail and calendar tokens. It's inconsistent with this ADR, which never runs a skill script outside a sandbox. A server is code we review but don't write, and it updates when its pin changes.
+A stdio MCP server (ADR-0006) is a program the app starts and talks to over stdin and stdout. Today it runs with the person's full rights: it can read their home folder, the app's data and every other token it finds, and it can connect anywhere. It's inconsistent with this ADR, which never runs a skill script outside a sandbox. Today that applies to every stdio server the person adds. It will also apply to the pinned open-source Connect servers (ADR-0018 §2.2, #477, on hold), which would hold service tokens. Mail and calendar don't run as stdio servers: Gmail and Calendar are Google's remote servers (#478), and Outlook is the app's own in-process client (#501). A pinned server is code we review but don't write, and it changes when its pin does.
 
 ### A1. Which servers
 - **Catalogue servers** (pinned open-source, ADR-0018): always in the sandbox, with the profile their catalogue entry declares (A4). If the sandbox can't be set up, the server doesn't start, and its row says why (§5). There's no unsandboxed fallback.
@@ -242,8 +242,9 @@ A server is a **service run**, not a batch run. It uses the same launcher, OS me
   - **Node:** the same as Linux, under `DynamicUser`.
 
 ### A4. Catalogue fields (ADR-0018), agreed with W-tools before building
-A pinned stdio entry gains:
+A pinned stdio entry is `"kind": "pinned_local"`, with its package pinned by checksum (W-tools' shape). The app refuses a mismatch at install and at every start:
 ```json
+"package": { "registry": "npm", "name": "…", "version": "1.2.3", "integrity": "sha512-…" },
 "sandbox": {
   "runtime": "node@22",
   "egress": ["graph.microsoft.com:443", "login.microsoftonline.com:443"],
@@ -256,15 +257,15 @@ A pinned stdio entry gains:
   "header": "Authorization"
 }
 ```
-- `egress` is reviewed like the scopes (ADR-0018 §4): only what the server's tools need.
+- `egress` is reviewed like the scopes (ADR-0018 §4): only what the server's tools need. Every egress host must also be under one of the entry's declared vendor domains, checked when the catalogue loads (in `connect.rs`, like the existing `googleapis.com` rule). So even a signed entry can't widen egress past its vendor without that check failing.
 - An entry without `sandbox` can't be a stdio entry, and the catalogue check refuses it.
-- `secretless` is optional (A5).
+- `secretless` is optional (A5). No current entry needs it, but it's kept in the shape for a future pinned server.
 
 ### A5. Tokens: secretless where the server allows it
 - **Secretless (preferred).** When a server reads its API's base URL from its environment, it's pointed at the proxy over plain HTTP on loopback (`http://127.0.0.1:<port>/`). The proxy adds the `Authorization` header from the keychain and forwards over TLS to `upstream`. The real token never enters the server's process, so the server can't leak it, even to an allowed host. Token refresh stays in the app (ADR-0018 §3).
 - **Token in the environment (otherwise).** As today, the token is in the server's environment. The sandbox still limits where it can go: only the allow-listed hosts, which are the service's own.
 - A TLS-intercepting proxy with its own local CA is **not** proposed: it would mean trusting a CA the app creates, for a gain the base-URL route already gives where it's available.
-- **Q-A3:** require `secretless` for new mail and calendar entries, and accept only servers that support a base URL? Or allow tokens in the environment when the sandbox and allow-list are in place?
+- **Q-A3:** for future pinned servers that hold a service's token, require `secretless`, and accept only servers that support a base URL? Or allow tokens in the environment when the sandbox and allow-list are in place? No current entry is affected.
 
 ### A6. What stays the same
 Approvals, risk levels and the tool history (ADR-0006), data origin and removal (ADR-0022), and the self-test (§5). The self-test gains probes for a service run: connecting to a host that isn't listed, to loopback outside the proxy, and to a private address through the proxy must all fail.
@@ -273,6 +274,6 @@ Approvals, risk levels and the tool history (ADR-0006), data origin and removal 
 - A-1 `dn-sandbox`: service runs (long-lived, persistent state folder, rotating stderr), with the macOS profile and the Linux namespace with its bridge.
 - A-2 The egress proxy: CONNECT only, allow-list, its own resolution with the address checks, a refusal log, and the secretless forwarder.
 - A-3 Windows spike: an LPAC with a named-pipe relay to the proxy.
-- A-4 Catalogue: the `sandbox` and `secretless` fields and their check (with W-tools), and the first pinned server moved onto it.
+- A-4 Catalogue (with W-tools): the `pinned_local` kind and the `package`, `sandbox` and `secretless` fields, with the integrity check at install and start and the egress-in-vendor-domains check. Pinned servers stay on hold (#477) until this lands.
 - A-5 `dn-tools`: stdio spawn through `dn-sandbox` for every stdio server, never a direct spawn.
 - A-6 A Design System proposal for the server row and settings (sandbox state, allowed hosts and folders, refused connections).
