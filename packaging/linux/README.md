@@ -11,8 +11,9 @@ ships a profile for the launcher only.
 | `deb/postinst` | the package's `postinst` |
 | `deb/postrm` | the package's `postrm` |
 
-The launcher itself must be installed as `/usr/bin/dn-sandbox-launch`: the profile attaches
-by that path, and a copy anywhere else stays restricted.
+The launcher itself must be installed as `/usr/bin/dn-sandbox-launch`, because the profile
+attaches by that path. Exec'ing a copy at another path doesn't attach the profile, but
+that isn't a boundary; see "Residual risk" below.
 
 ## Why the profile isn't shipped straight into `/etc/apparmor.d`
 Only AppArmor 4 (`abi/4.0`) knows the `userns` rule. AppArmor 3 (Ubuntu 22.04, Debian 12)
@@ -25,7 +26,8 @@ new `postinst` reloads it. A profile that doesn't load is reported on stderr. Th
 still installs, and the app reports the cause on the server's row.
 
 ## Wiring it into the Tauri bundle
-In `apps/desktop/tauri.conf.json`, under `bundle.linux.deb`:
+In the release overlay `apps/desktop/tauri.sandbox.conf.json`, the one that adds the
+launcher as an `externalBin`, under `bundle.linux.deb`. Paths are relative to that file:
 
 ```json
 "files": {
@@ -41,13 +43,25 @@ well. The launcher's seccomp filter is what takes that away from a server before
 It denies new namespaces through `clone`/`unshare` with `CLONE_NEW*`, and through `setns`
 and `clone3`. The self-test must check that a server can't create one.
 
+## Residual risk
+The profile is `unconfined` and carries `userns`, so local code already running outside the
+sandbox, as the person, can enter it and create user namespaces:
+- through `aa-exec -p dn-sandbox-launch`, where `kernel.apparmor_restrict_unprivileged_unconfined`
+  is 0 (Ubuntu 24.04's default). Hosts that set it to 1 close this path;
+- by `LD_PRELOAD` into the launcher;
+- by ptracing a launcher it started itself.
+
+That's the same pattern as Ubuntu's own profiles for browsers. A sandboxed server can't use
+any of these: seccomp denies it new namespaces and `ptrace`, and it can't exec anything that
+isn't allowed. The profile gives code that could already run as the person back what
+Ubuntu's restriction took away, and nothing more (ADR-0021 Amendment B).
+
 ## Checked on (spike, 2026-11-29)
 | System | AppArmor | Restricts userns | `postinst` |
 |---|---|---|---|
-| Ubuntu 24.04.5, kernel 6.8 | 4.0.1 | yes | installs and loads; launcher gets a namespace with loopback; `postrm remove` restores the restriction |
+| Ubuntu 24.04.5, kernel 6.8 | 4.0.1 | yes | installs and loads; the launcher gets a namespace with loopback; `postrm remove` restores the restriction |
 | Debian 12, kernel 6.1 | 3.0.8 | no | skips (the profile can't be parsed there) |
 | Ubuntu 22.04.5, kernel 5.15 | 3.0.4 | no | skips (the profile can't be parsed there) |
-
 | Ubuntu 22.04.5, HWE kernel 6.8 | 3.0.4 | no (`apparmor_restrict_unprivileged_userns` is 0) | skips |
 | Debian 12, backports kernel 6.12 | 3.0.8 | no | skips |
 
