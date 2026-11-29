@@ -709,6 +709,17 @@ export interface LocalDataSummary {
   keychain: { entries: string[]; problem: string | null };
 }
 
+/**
+ * Settings › Tools › Sandbox on this computer (Linux): the person's permission for the
+ * sandbox to give tool servers their own network (`sandbox_permission.rs`).
+ */
+export type SandboxPermission =
+  | { state: "not_needed" }
+  | { state: "no_package" }
+  | { state: "not_allowed" }
+  | { state: "allowed"; since_ms: number }
+  | { state: "needs_review" };
+
 export interface IpcError {
   code: string;
   message: string;

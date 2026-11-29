@@ -38,6 +38,7 @@ import type {
   ReportKind,
   McpServerInput,
   McpServersView,
+  SandboxPermission,
   McpServerToolsView,
   ToolChoice,
   HubPullEvent,
@@ -83,6 +84,10 @@ interface Commands {
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
+  sandbox_permission_status: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_allow: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_remove: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_cancel: { args: Record<string, never>; ret: null };
   save_mcp_server: { args: { input: McpServerInput; editing: string | null }; ret: McpServersView };
   remove_mcp_server: { args: { serverId: string }; ret: McpServersView };
   connect_catalogue: { args: Record<string, never>; ret: ConnectView };
@@ -244,6 +249,14 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listMcpServers: () => call("list_mcp_servers", {}),
+  /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
+  sandboxPermissionStatus: () => call("sandbox_permission_status", {}),
+  /** Asks the system for the password, then adds the rule. */
+  sandboxPermissionAllow: () => call("sandbox_permission_allow", {}),
+  /** Asks the system for the password, then removes the rule. */
+  sandboxPermissionRemove: () => call("sandbox_permission_remove", {}),
+  /** Not now while the system waits for the password. */
+  sandboxPermissionCancel: () => call("sandbox_permission_cancel", {}),
   /** Adds (`editing: null`) or updates a server, then connects it. */
   saveMcpServer: (input: McpServerInput, editing: string | null) => call("save_mcp_server", { input, editing }),
   /** Deletes the server with its secrets and sign-in. Can't be undone. */
