@@ -1,0 +1,17 @@
+{
+  "target": "evasion/os_system_direct",
+  "score": 27,
+  "recommendation": "caution",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "AST5",
+      "severity": "high",
+      "confidence": 0.85,
+      "file": "snippet.py",
+      "line": 2
+    }
+  ]
+}
