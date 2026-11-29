@@ -30,9 +30,9 @@ pub const DEFAULT_MAX_OUTPUT: u32 = 2048;
 /// The most it may ask for.
 pub const MAX_OUTPUT: u32 = 8192;
 
-/// What the consent screen will say for the `models` permission, once the owner approves the
-/// wording in the Design System (one point is open: whether "local" includes the home
-/// network). Not shown yet; the screen lists the permission by its plain name meanwhile.
+/// The help under "Use your Chat model" on the consent screen and the add-on's page, as
+/// approved in the Design System (v49). Only a model on this computer counts as local
+/// (`ModelRef::Local`). The UI's copy (`addonText.ts`) is kept the same by a test.
 pub const CONSENT_TEXT: &str = "Can use your Chat model. It may send what it reads to that \
 model. With \u{201c}Local models only\u{201d} on, it uses only a model on this computer.";
 
@@ -161,14 +161,12 @@ pub async fn run_with(
         let caller = caller.clone();
         tauri::async_runtime::spawn_blocking(move || {
             let model = resolve(&app, &caller, slot)?;
-            if local_only(&app, &caller)? && !matches!(model, ModelRef::Local { .. }) {
+            let refused = local_only(&app, &caller)? && !matches!(model, ModelRef::Local { .. });
+            app.addons.note_cloud_refused(&caller.plugin_id, refused);
+            if refused {
                 return Err(PluginError::new(
                     ErrorKind::NotAllowed,
-                    format!(
-                        "{} may use only a model on this computer (\u{201c}Local models \
-                         only\u{201d} is on for it), and your Chat model isn't one",
-                        caller.plugin_name
-                    ),
+                    super::cloud_refused_text(&caller.plugin_name),
                 ));
             }
             let backend = app.models.get(&model, &app.keys).map_err(|e| {
@@ -401,6 +399,14 @@ mod tests {
             .join("\n")
     }
 
+    /// The help the consent screen and the add-on's page show is the app's, word for word.
+    #[test]
+    fn the_ui_shows_the_consent_text_word_for_word() {
+        let ui = include_str!("../../ui/src/components/addonText.ts");
+        let quoted = format!("\"{CONSENT_TEXT}\"");
+        assert!(ui.contains(&quoted), "addonText.ts must say {quoted}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_local_chat_model_answers_with_only_what_the_add_on_passed() {
         let rec = Arc::new(Rec::default());
@@ -444,7 +450,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
-        assert!(e.message.contains("Local models only"), "{}", e.message);
+        assert_eq!(e.message, super::super::cloud_refused_text("Mailer"));
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
         store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
         // Whether the slot resolves here depends on the remote server being configured; the

@@ -108,6 +108,78 @@ describe("Settings › Add-ons", () => {
     );
   });
 
+  /** The mock add-on with "Use your Chat model" allowed. */
+  function withModels(over: Partial<Api> = {}): Api {
+    const m = mockAddons();
+    return api({
+      ...m,
+      addonDetail: async (id: string) => {
+        const d = await m.addonDetail(id);
+        return {
+          ...d,
+          permissions: d.permissions.map((p) =>
+            p.permission === "models" ? { ...p, asked: true, allowed: true } : p,
+          ),
+        };
+      },
+      ...over,
+    } as Partial<Api>);
+  }
+
+  it("Use your Chat model shows the app's consent text, and Local models only waits for it", async () => {
+    wrap(<AddonsPage api={api()} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText("Use your Chat model")).toBeTruthy();
+    expect(within(page).getByText(/It may send what it reads to that model/)).toBeTruthy();
+    const local = within(page).getByRole("switch", { name: "Local models only for Daily brief" });
+    expect(local.getAttribute("aria-checked")).toBe("true");
+    expect((local as HTMLButtonElement).disabled).toBe(true);
+    expect(within(page).getByText("Allow \u201cUse your Chat model\u201d first.")).toBeTruthy();
+  });
+
+  it("turning Local models only off asks once, defaults to Keep local only, and sends the consent", async () => {
+    const addonSetModelsLocalOnly = vi.fn(async () => null);
+    const addonCloudConsentBegin = vi.fn(async () => "token-1");
+    wrap(<AddonsPage api={withModels({ addonSetModelsLocalOnly, addonCloudConsentBegin })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+    const local = await screen.findByRole("switch", { name: "Local models only for Daily brief" });
+    fireEvent.click(local);
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Let Daily brief use a cloud model?")).toBeTruthy();
+    const keep = within(dialog).getByRole("button", { name: "Keep local only" });
+    await waitFor(() => expect(document.activeElement).toBe(keep));
+    expect(addonSetModelsLocalOnly).not.toHaveBeenCalled();
+    const allow = within(dialog).getByRole("button", { name: "Allow cloud" }) as HTMLButtonElement;
+    await waitFor(() => expect(allow.disabled).toBe(false));
+    fireEvent.click(allow);
+    await waitFor(() => expect(addonSetModelsLocalOnly).toHaveBeenCalledWith("brief", false, "token-1"));
+    expect(addonCloudConsentBegin).toHaveBeenCalledWith("brief");
+  });
+
+  it("a run refused by Local models only says so on the page and on the row", async () => {
+    const text =
+      "Daily brief didn\u2019t run: your Chat model is in the cloud and \u201cLocal models only\u201d is on. Choose a local Chat model, or turn off \u201cLocal models only\u201d for Daily brief.";
+    const m = mockAddons();
+    const refused = api({
+      addonsList: async () => (await m.addonsList()).map((a) => ({ ...a, cloud_refused: text })),
+      addonDetail: async (id: string) => {
+        const d = await m.addonDetail(id);
+        return { ...d, summary: { ...d.summary, cloud_refused: text } };
+      },
+    });
+    wrap(<AddonsPage api={refused} />);
+    const row = await screen.findByTestId("addon-row-brief");
+    expect(
+      within(row).getByText(
+        "Daily brief didn\u2019t run: your Chat model is in the cloud and \u201cLocal models only\u201d is on.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Open Daily brief" }));
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText(text)).toBeTruthy();
+  });
+
   it("a list that can't be read says so with Retry, and shows no stale list", async () => {
     const addonsList = vi.fn(async () => {
       throw { code: "storage", message: "Database locked." };

@@ -211,12 +211,15 @@ export function Switch({
   checked,
   disabled,
   onCheckedChange,
+  ariaLabel,
 }: {
   label: string;
   description?: string;
   checked: boolean;
   disabled?: boolean;
   onCheckedChange: (v: boolean) => void;
+  /** A fuller name for screen readers than the visible label ("Local models only for …"). */
+  ariaLabel?: string;
 }) {
   const id = useId();
   return (
@@ -236,6 +239,7 @@ export function Switch({
         disabled={disabled === true}
         onCheckedChange={onCheckedChange}
         aria-describedby={description === undefined ? undefined : `${id}-d`}
+        aria-label={ariaLabel}
       >
         <RSwitch.Thumb className="dn-switch-thumb" />
       </RSwitch.Root>

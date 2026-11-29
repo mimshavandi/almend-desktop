@@ -68,7 +68,13 @@ pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
     write_models_local_only(conn, plugin, true)
 }
 
-/// Sets the switch either way, for tests of the cloud path the consent flow will open.
+/// Turns "Local models only" off for `plugin`. Only [`super::Addons::set_models_local_only`]
+/// calls it, after the person confirmed the one-time consent dialog.
+pub fn allow_cloud_models(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
+    write_models_local_only(conn, plugin, false)
+}
+
+/// Sets the switch either way, for tests.
 #[cfg(test)]
 pub fn set_models_local_only(
     conn: &Connection,
