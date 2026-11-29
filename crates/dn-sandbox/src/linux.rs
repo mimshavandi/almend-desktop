@@ -283,12 +283,91 @@ fn deny_x32() -> Result<(), String> {
     Ok(())
 }
 
+const AF_INET: u64 = 2;
+const AF_INET6: u64 = 10;
+const SOCK_RAW: u64 = 3;
+/// The socket type's low bits (`SOCK_NONBLOCK` and `SOCK_CLOEXEC` are above them).
+const SOCK_TYPE_MASK: u64 = 0xf;
+
+/// Which `socket()` calls are denied: all of them, or, for a service with a network, all
+/// but non-raw `AF_INET` and `AF_INET6`.
+fn socket_rules(network: bool) -> Result<Vec<SeccompRule>, String> {
+    use SeccompCmpOp::{MaskedEq, Ne};
+    if !network {
+        return Ok(vec![]);
+    }
+    Ok(vec![
+        all(&[(0, Ne, AF_INET), (0, Ne, AF_INET6)])?,
+        all(&[(1, MaskedEq(SOCK_TYPE_MASK), SOCK_RAW)])?,
+    ])
+}
+
+/// Writes this process's user namespace maps: the person's own uid and gid, mapped to
+/// themselves and nothing else, with `setgroups` denied (needed to map a gid without
+/// privileges). The server runs as the same unprivileged user inside, so `exec` drops the
+/// namespace's capabilities the launcher had.
+pub fn map_ids(uid: u32, gid: u32) -> Result<(), String> {
+    let w = |path: &str, s: String| std::fs::write(path, s).map_err(|e| format!("{path}: {e}"));
+    w("/proc/self/setgroups", "deny".into())?;
+    w("/proc/self/uid_map", format!("{uid} {uid} 1"))?;
+    w("/proc/self/gid_map", format!("{gid} {gid} 1"))
+}
+
+/// Brings up `lo` in this (new) network namespace: one rtnetlink `RTM_NEWLINK` with
+/// `IFF_UP`, then its acknowledgement.
+pub fn loopback_up() -> Result<(), String> {
+    use rustix::net::netlink::SocketAddrNetlink;
+    use rustix::net::{AddressFamily, RecvFlags, SendFlags, SocketType, recv, sendto, socket};
+    const RTM_NEWLINK: u16 = 16;
+    const NLM_F_REQUEST: u16 = 1;
+    const NLM_F_ACK: u16 = 4;
+    const NLMSG_ERROR: u16 = 2;
+    const IFF_UP: u32 = 1;
+    let e = |what: &'static str| move |err: rustix::io::Errno| format!("loopback: {what}: {err}");
+    // `None` is NETLINK_ROUTE, the protocol's default.
+    let fd = socket(AddressFamily::NETLINK, SocketType::RAW, None).map_err(e("netlink socket"))?;
+    let index = rustix::net::netdevice::name_to_index(&fd, "lo").map_err(e("find lo"))?;
+    // nlmsghdr (len, type, flags, seq, pid) and ifinfomsg (family, pad, type, index, flags,
+    // change), native byte order.
+    let mut msg = Vec::with_capacity(32);
+    msg.extend_from_slice(&32u32.to_ne_bytes());
+    msg.extend_from_slice(&RTM_NEWLINK.to_ne_bytes());
+    msg.extend_from_slice(&(NLM_F_REQUEST | NLM_F_ACK).to_ne_bytes());
+    msg.extend_from_slice(&1u32.to_ne_bytes());
+    msg.extend_from_slice(&0u32.to_ne_bytes());
+    msg.extend_from_slice(&[0, 0]);
+    msg.extend_from_slice(&0u16.to_ne_bytes());
+    msg.extend_from_slice(&(index as i32).to_ne_bytes());
+    msg.extend_from_slice(&IFF_UP.to_ne_bytes());
+    msg.extend_from_slice(&IFF_UP.to_ne_bytes());
+    sendto(&fd, &msg, SendFlags::empty(), &SocketAddrNetlink::new(0, 0)).map_err(e("send"))?;
+    let mut buf = [0u8; 256];
+    let (n, _) = recv(&fd, &mut buf, RecvFlags::empty()).map_err(e("receive"))?;
+    let field = |at: usize| buf.get(at..at + 4).map(|b| [b[0], b[1], b[2], b[3]]);
+    let kind = buf.get(4..6).map(|b| u16::from_ne_bytes([b[0], b[1]]));
+    match (n >= 20, kind, field(16).map(i32::from_ne_bytes)) {
+        (true, Some(NLMSG_ERROR), Some(0)) => Ok(()),
+        (true, Some(NLMSG_ERROR), Some(code)) => Err(format!(
+            "loopback: the kernel refused: {}",
+            std::io::Error::from_raw_os_error(-code)
+        )),
+        _ => Err("loopback: no acknowledgement from the kernel".into()),
+    }
+}
+
 /// Sockets (all but `socketpair`), new processes (threads only), ptrace, namespaces, keys,
 /// BPF, io_uring (it could open sockets past these rules), terminal injection, and signals to
 /// any process but the run itself. `pid` is the launcher's, which the runtime keeps across
 /// `exec`. Landlock's signal scope needs ABI 6 (kernel 6.12), so on older kernels these rules
 /// are what stops a script from freezing the app's watchdog or killing the person's processes.
-pub fn seccomp(pid: u32) -> Result<(), String> {
+///
+/// `network`: a service in its own network namespace (Amendment A3) may also open `AF_INET`
+/// and `AF_INET6` sockets, never raw ones: inside the namespace the only address is the
+/// proxy's listener on loopback. Every other family stays denied (no `AF_UNIX`, so not the
+/// handoff socket either; no `AF_NETLINK`). So do new namespaces: the AppArmor profile that
+/// lets the launcher make one is inherited across `exec` (#572), and these rules are what
+/// keep it from the server.
+pub fn seccomp(pid: u32, network: bool) -> Result<(), String> {
     use SeccompCmpArgLen::{Dword, Qword};
     use SeccompCmpOp::{Eq, MaskedEq, Ne};
     let pid = u64::from(pid);
@@ -300,7 +379,6 @@ pub fn seccomp(pid: u32) -> Result<(), String> {
         SeccompAction::Errno(ENOSYS),
     )?;
     let mut rules: BTreeMap<i64, Vec<SeccompRule>> = [
-        nr::SOCKET,
         nr::PTRACE,
         nr::UNSHARE,
         nr::SETNS,
@@ -320,6 +398,7 @@ pub fn seccomp(pid: u32) -> Result<(), String> {
     .chain(nr::VFORK)
     .map(|n| (n, vec![]))
     .collect();
+    rules.insert(nr::SOCKET, socket_rules(network)?);
     rules.insert(
         nr::IOCTL,
         vec![cond(1, Dword, Eq, TIOCSTI)?, cond(1, Dword, Eq, TIOCLINUX)?],

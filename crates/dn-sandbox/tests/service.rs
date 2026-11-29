@@ -50,6 +50,7 @@ impl World {
         self.sandbox
             .service_command(spec)
             .unwrap()
+            .command
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -90,6 +91,7 @@ fn a_service_talks_over_stdio_and_writes_only_its_state_folder() {
         .sandbox
         .service_command(&spec)
         .unwrap()
+        .command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
