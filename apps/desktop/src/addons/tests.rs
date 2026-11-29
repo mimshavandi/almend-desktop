@@ -231,10 +231,8 @@ fn an_addons_memory_is_its_own() {
             "Digest on Tuesdays"
         );
         // Tagged with the add-on's origin.
-        let db = st.db().unwrap();
-        let present = dn_memory::origins_present(&db).unwrap();
+        let present = dn_memory::origins_present(&st.db().unwrap()).unwrap();
         assert!(present.iter().any(|(o, _)| o.as_str() == "plugin:mailer"));
-        drop(db);
         backend.memory_delete(&mc, id).await.unwrap();
         assert!(backend.memory_list(&mc).await.unwrap().is_empty());
     });

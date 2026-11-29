@@ -701,23 +701,6 @@ impl Addons {
     }
 }
 
-#[cfg(test)]
-mod scope_tests {
-    use super::*;
-
-    #[test]
-    fn an_incognito_chat_is_never_in_an_add_ons_scope() {
-        let c = dn_store::open_in_memory(&[]).unwrap();
-        let p = dn_store::project::create_project(&c, "Trips").unwrap();
-        let normal = dn_store::chat::create_conversation_with(&c, "a", Some(p.id), false).unwrap();
-        let secret = dn_store::chat::create_conversation_with(&c, "b", Some(p.id), true).unwrap();
-        for scope in [ChatScope::All, ChatScope::Projects(vec![p.id])] {
-            assert!(in_scope(&normal, &scope));
-            assert!(!in_scope(&secret, &scope), "{scope:?}");
-        }
-    }
-}
-
 fn parse_id(s: &str) -> Result<Id, PluginError> {
     serde_json::from_value(serde_json::Value::String(s.to_owned()))
         .map_err(|_| PluginError::failed(format!("a stored id `{s}` is damaged")))
@@ -737,5 +720,22 @@ fn memory_err(e: dn_memory::MemoryError) -> PluginError {
             "This add-on's data was removed, so it can't be remembered again",
         ),
         other => PluginError::failed(format!("the local database failed: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn an_incognito_chat_is_never_in_an_add_ons_scope() {
+        let c = dn_store::open_in_memory(&[]).unwrap();
+        let p = dn_store::project::create_project(&c, "Trips").unwrap();
+        let normal = dn_store::chat::create_conversation_with(&c, "a", Some(p.id), false).unwrap();
+        let secret = dn_store::chat::create_conversation_with(&c, "b", Some(p.id), true).unwrap();
+        for scope in [ChatScope::All, ChatScope::Projects(vec![p.id])] {
+            assert!(in_scope(&normal, &scope));
+            assert!(!in_scope(&secret, &scope), "{scope:?}");
+        }
     }
 }
