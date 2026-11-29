@@ -33,6 +33,7 @@ fn request(model: &str, caller: &str) -> ChatRequest {
         response_schema: None,
         reasoning: Reasoning::Auto,
         caller: caller.into(),
+        cache_prefix: None,
     }
 }
 
@@ -431,6 +432,68 @@ async fn anthropic_reports_cache_reads_and_writes() {
             ..Default::default()
         }
     );
+}
+
+/// The assembler's stable prefix becomes cache breakpoints (#511): the stable system text
+/// (and the tools before it), the last block of the prefix, and the last message. Later
+/// system text isn't cached; nothing is marked without a prefix.
+#[tokio::test]
+async fn anthropic_marks_the_stable_prefix_for_caching() {
+    let srv = serve(vec![
+        Reply::sse("anthropic/text.sse"),
+        Reply::sse("anthropic/text.sse"),
+    ])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = with_tool_history(
+        request("byok:anthropic:claude-sonnet-4-5", "chat.reply"),
+        "toolu_1",
+    );
+    // System, user, assistant (tool call), tool result | a later system note, the input.
+    req.messages
+        .push(ChatMessage::text(Role::System, "Today is 2027-03-10."));
+    req.messages
+        .push(ChatMessage::text(Role::User, "Thanks. And tomorrow?"));
+    req.cache_prefix = Some(4);
+    collect(&*p, req.clone()).await.unwrap();
+    let b = &srv.requests()[0].body;
+    assert_eq!(b["system"][0]["text"], "Be brief.");
+    assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(b["system"][1]["text"], "Today is 2027-03-10.");
+    assert!(
+        b["system"][1].get("cache_control").is_none(),
+        "the volatile part isn't cached"
+    );
+    let marks: Vec<(usize, usize)> = b["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .flat_map(|(i, m)| {
+            m["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.get("cache_control").is_some())
+                .map(move |(j, _)| (i, j))
+        })
+        .collect();
+    // Messages: user, assistant (tool_use), user (tool_result + the new input, merged).
+    // The prefix ends at the tool result; the request ends at the new input.
+    assert_eq!(marks, vec![(2, 0), (2, 1)], "{b}");
+    assert_eq!(b["messages"][2]["content"][0]["type"], "tool_result");
+    assert!(
+        marks.len() < 4,
+        "at most four breakpoints, with the system one"
+    );
+
+    // Without a prefix, nothing is marked and the system stays one string.
+    req.cache_prefix = None;
+    collect(&*p, req).await.unwrap();
+    let b = &srv.requests()[1].body;
+    assert_eq!(b["system"], "Be brief.\n\nToday is 2027-03-10.");
+    assert!(!b.to_string().contains("cache_control"));
 }
 
 #[tokio::test]
