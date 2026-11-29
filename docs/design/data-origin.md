@@ -1,6 +1,6 @@
 # Data origin and retention: design
 
-**Status:** Draft for review · **Date:** 2026-11-29 · **Implements:** [ADR-0022](../adr/0022-data-origin-and-retention.md) · **Issue:** #484
+**Status:** Accepted with ADR-0022 (owner, 2026-11-29) · **Date:** 2026-11-29 · **Implements:** [ADR-0022](../adr/0022-data-origin-and-retention.md) · **Issue:** #484
 
 This note fixes the contract every storing crate builds against, then says what changes in each crate and which tests prove it. §2 is what W-tools and W-artifacts agree on before working in parallel.
 
