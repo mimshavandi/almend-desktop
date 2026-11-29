@@ -45,24 +45,61 @@ fn expected() -> BTreeMap<String, Value> {
 
 type Pair = (String, String, String);
 
-/// `- \`target\` \`file\` \`rule\` …` lines of DEVIATIONS.md.
-fn listed_deviations() -> BTreeSet<Pair> {
-    let text = std::fs::read_to_string(golden().join("DEVIATIONS.md")).unwrap();
-    text.lines()
-        .filter_map(|l| l.strip_prefix("- `"))
-        .map(|l| {
-            let parts: Vec<&str> = l.split('`').collect();
-            // target ` ` file ` ` rule
-            assert!(
-                parts.len() >= 5,
-                "a deviation line needs target, file and rule: {l}"
-            );
-            (
-                parts[0].to_owned(),
-                parts[2].to_owned(),
-                parts[4].to_owned(),
-            )
+/// Which side reports a pair the other doesn't.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    /// Only dn-skillscan.
+    Ours,
+    /// Only SkillSpector.
+    Theirs,
+}
+
+/// The `` - `target` `file` `rule` ours|theirs: why `` lines of DEVIATIONS.md.
+fn listed_deviations() -> BTreeMap<Pair, Side> {
+    parse_deviations(&std::fs::read_to_string(golden().join("DEVIATIONS.md")).unwrap())
+}
+
+fn parse_deviations(text: &str) -> BTreeMap<Pair, Side> {
+    let mut out = BTreeMap::new();
+    for l in text.lines().filter_map(|l| l.strip_prefix("- `")) {
+        let parts: Vec<&str> = l.split('`').collect();
+        // target ` ` file ` ` rule ` rest
+        assert!(
+            parts.len() >= 6,
+            "a deviation line needs target, file, rule and a side: {l}"
+        );
+        let side = match parts[5].trim_start().split(':').next().map(str::trim) {
+            Some("ours") => Side::Ours,
+            Some("theirs") => Side::Theirs,
+            _ => panic!("a deviation line must say ours or theirs, then a reason: {l}"),
+        };
+        let pair = (
+            parts[0].to_owned(),
+            parts[2].to_owned(),
+            parts[4].to_owned(),
+        );
+        assert!(
+            out.insert(pair, side).is_none(),
+            "a deviation is listed twice: {l}"
+        );
+    }
+    out
+}
+
+/// Listed deviations whose side isn't the one that reports the pair. Each listed pair is in
+/// exactly one of ours and theirs (the stale check makes sure).
+fn wrong_sides<'a>(listed: &'a BTreeMap<Pair, Side>, ours: &BTreeSet<Pair>) -> Vec<&'a Pair> {
+    listed
+        .iter()
+        .filter(|(pair, side)| {
+            let actual = if ours.contains(*pair) {
+                Side::Ours
+            } else {
+                Side::Theirs
+            };
+            **side != actual
         })
+        .map(|(pair, _)| pair)
         .collect()
 }
 
@@ -119,15 +156,20 @@ fn agreement_with_skillspector_on_the_ported_rules() {
     );
 
     let listed = listed_deviations();
-    let unlisted: Vec<_> = differ.difference(&listed).collect();
+    let unlisted: Vec<_> = differ.iter().filter(|p| !listed.contains_key(*p)).collect();
     assert!(
         unlisted.is_empty(),
         "disagreements missing from DEVIATIONS.md (ours-only or theirs-only): {unlisted:#?}"
     );
-    let stale: Vec<_> = listed.difference(&differ).collect();
+    let stale: Vec<_> = listed.keys().filter(|p| !differ.contains(*p)).collect();
     assert!(
         stale.is_empty(),
         "DEVIATIONS.md lists ones that no longer happen: {stale:#?}"
+    );
+    let wrong = wrong_sides(&listed, &ours);
+    assert!(
+        wrong.is_empty(),
+        "DEVIATIONS.md has the wrong side for: {wrong:#?}"
     );
     // Listing a disagreement explains it; it doesn't excuse it from the target.
     assert!(
@@ -135,4 +177,30 @@ fn agreement_with_skillspector_on_the_ported_rules() {
         "rule-level agreement {:.1}% is under 95%",
         agreement * 100.0
     );
+}
+
+#[test]
+fn deviation_lines_say_which_side_and_a_wrong_side_is_caught() {
+    let text = "# Deviations\n\nFormat:\n\n    - `target` `file` `rule` ours|theirs: why\n\n\
+        - `fixtures/a` `SKILL.md` `P1` ours: the normalised view finds it\n\
+        - `patterns/b.txt` `b.txt` `P3` theirs: letter-spacing view not ported\n";
+    let listed = parse_deviations(text);
+    let a: Pair = ("fixtures/a".into(), "SKILL.md".into(), "P1".into());
+    let b: Pair = ("patterns/b.txt".into(), "b.txt".into(), "P3".into());
+    assert_eq!(listed.len(), 2, "the indented format line isn't an entry");
+    assert_eq!(listed[&a], Side::Ours);
+    assert_eq!(listed[&b], Side::Theirs);
+
+    // Right sides: `a` only in ours, `b` only in theirs.
+    let ours: BTreeSet<Pair> = [a.clone()].into();
+    assert!(wrong_sides(&listed, &ours).is_empty());
+    // Swapped: `b` is ours and `a` theirs.
+    let ours: BTreeSet<Pair> = [b.clone()].into();
+    assert_eq!(wrong_sides(&listed, &ours), [&a, &b]);
+}
+
+#[test]
+#[should_panic(expected = "must say ours or theirs")]
+fn a_deviation_without_a_side_is_refused() {
+    parse_deviations("- `t` `f` `P1` because\n");
 }

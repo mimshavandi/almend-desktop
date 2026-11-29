@@ -18,5 +18,8 @@ reduced. requirements.txt is exported from its uv.lock.
     See the License for the specific language governing permissions and
     limitations under the License.
 
+The licence's full text is in ../../LICENSE-APACHE-2.0 (crates/dn-skillscan/LICENSE-APACHE-2.0),
+copied from SkillSpector's LICENSE at that commit.
+
 Changes: the evasion corpus entries were written out as files; the JSON reports were reduced
 to the fields tests/golden.rs compares. Nothing else was changed.

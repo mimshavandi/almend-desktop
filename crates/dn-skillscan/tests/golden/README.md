@@ -15,7 +15,7 @@ Python never runs in CI or in the app. The results here were made **once**, by t
 | `requirements.txt` | the run's Python packages, exported from SkillSpector's `uv.lock` with their SHA-256 hashes |
 | `tools/` | the scripts the run used: `run-golden.sh`, `run.py`, `reduce.py` |
 | `DEVIATIONS.md` | every (target, file, rule) where the port and SkillSpector disagree, with the reason |
-| `NOTICE` | the inputs' and results' licence |
+| `NOTICE` | the inputs' and results' licence; the licence text itself is the crate's `LICENSE-APACHE-2.0` |
 
 ## The run (2026-11-29)
 
