@@ -175,29 +175,122 @@ async fn run_tool(st: &AppState, name: &str) -> Result<dn_tools::ToolOutcome, dn
     .await
 }
 
-/// "Local models only" can't be turned off: a cloud model needs consent the app can't ask
-/// for yet. An "off" stored earlier is put back on by the migration.
+/// "Local models only" goes off only with a one-time consent from the confirm dialog, for
+/// that add-on; a bare `false`, a reused or another add-on's consent is refused.
 #[test]
-fn local_models_only_cannot_be_turned_off_without_consent() {
+fn local_models_only_goes_off_only_with_a_one_time_consent() {
     with_state(async |st| {
-        let a = TestAddon::new("notes", vec![PermissionRequest::ChatsRead], Does::ListChats);
-        Addons::install(&st, vec![Arc::new(a)]);
+        let both: Vec<Arc<dyn dn_plugin_api::Plugin>> = ["notes", "other"]
+            .into_iter()
+            .map(|id| {
+                Arc::new(TestAddon::new(
+                    id,
+                    vec![PermissionRequest::ChatsRead],
+                    Does::ListChats,
+                )) as Arc<dyn dn_plugin_api::Plugin>
+            })
+            .collect();
+        Addons::install(&st, both);
         let id = PluginId::new("notes").unwrap();
+        let local = |st: &AppState| store::models_local_only(&st.db().unwrap(), &id).unwrap();
         let e = st
             .addons
-            .set_models_local_only(&st, "notes", false)
+            .set_models_local_only(&st, "notes", false, None)
             .unwrap_err();
         assert!(e.contains("needs your consent"), "{e}");
-        assert!(store::models_local_only(&st.db().unwrap(), &id).unwrap());
-        st.addons.set_models_local_only(&st, "notes", true).unwrap();
-        assert!(store::models_local_only(&st.db().unwrap(), &id).unwrap());
-        // An off stored before the rule: the migration's statement turns it back on.
-        let db = st.db().unwrap();
-        store::set_models_local_only(&db, &id, false).unwrap();
-        assert!(!store::models_local_only(&db, &id).unwrap());
-        db.execute_batch(store::migrations().last().unwrap())
+        let e = st
+            .addons
+            .set_models_local_only(&st, "notes", false, Some("made-up"))
+            .unwrap_err();
+        assert!(e.contains("needs your consent"), "{e}");
+        assert!(local(&st));
+        // Another add-on's consent doesn't work for this one.
+        let theirs = st.addons.begin_cloud_consent("other").unwrap();
+        assert!(
+            st.addons
+                .set_models_local_only(&st, "notes", false, Some(&theirs))
+                .is_err()
+        );
+        let token = st.addons.begin_cloud_consent("notes").unwrap();
+        assert_eq!(token.len(), 32);
+        st.addons
+            .set_models_local_only(&st, "notes", false, Some(&token))
             .unwrap();
-        assert!(store::models_local_only(&db, &id).unwrap());
+        assert!(!local(&st));
+        // Once only.
+        st.addons
+            .set_models_local_only(&st, "notes", true, None)
+            .unwrap();
+        assert!(
+            st.addons
+                .set_models_local_only(&st, "notes", false, Some(&token))
+                .is_err()
+        );
+        assert!(local(&st), "on again needs no consent");
+        assert!(st.addons.begin_cloud_consent("missing").is_err());
+    });
+}
+
+/// `Host::memory()` on desktop: each add-on its own items in the app's memory store, tagged
+/// with its origin, and another add-on's are out of reach.
+#[test]
+fn an_addons_memory_is_its_own() {
+    with_state(async |st| {
+        use dn_plugin_api::{HostBackend, NewMemory};
+        let backend = backend::AppBackend::new(&st);
+        let m = |id: &str| PluginManifest::new(PluginId::new(id).unwrap(), id, "1.0.0");
+        let (mailer, other) = (m("mailer"), m("other"));
+        let caller = |m: &PluginManifest| {
+            dn_plugin_api::Caller::for_tool(
+                m,
+                "plugin.x.y",
+                dn_plugin_api::RiskTier::LowWrite,
+                Id::new(),
+                vec![],
+            )
+        };
+        let (mc, oc) = (caller(&mailer), caller(&other));
+        let chat = Id::new();
+        let id = backend
+            .memory_add(&mc, NewMemory::new("Digest on Mondays", vec![chat]))
+            .await
+            .unwrap();
+        let listed = backend.memory_list(&mc).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id, listed[0].text.as_str()),
+            (id, "Digest on Mondays")
+        );
+        assert_eq!(listed[0].sources, [chat]);
+        assert!(backend.memory_list(&oc).await.unwrap().is_empty());
+        let e = backend
+            .memory_update(&oc, id, "x".into())
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed);
+        assert_eq!(
+            backend.memory_delete(&oc, id).await.unwrap_err().kind,
+            ErrorKind::NotAllowed
+        );
+        backend.memory_clear(&oc).await.unwrap();
+        assert_eq!(
+            backend.memory_list(&mc).await.unwrap().len(),
+            1,
+            "another add-on's clear"
+        );
+        backend
+            .memory_update(&mc, id, "Digest on Tuesdays".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.memory_list(&mc).await.unwrap()[0].text,
+            "Digest on Tuesdays"
+        );
+        // Tagged with the add-on's origin.
+        let present = dn_memory::origins_present(&st.db().unwrap()).unwrap();
+        assert!(present.iter().any(|(o, _)| o.as_str() == "plugin:mailer"));
+        backend.memory_delete(&mc, id).await.unwrap();
+        assert!(backend.memory_list(&mc).await.unwrap().is_empty());
     });
 }
 

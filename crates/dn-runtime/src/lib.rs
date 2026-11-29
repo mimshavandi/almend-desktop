@@ -7,16 +7,20 @@
 //! - [`estimate`]: token estimates for models that can't count.
 //! - [`turn`]: [`TurnBuilder`], dn-agent's per-step hook, so every step of a run is assembled.
 //!
-//! Later stages add compaction, memory and retrieval (ADR-0020 rollout); the surfaces move
+//! - [`compact`]: compaction, the running summary of a long conversation.
+//!
+//! Later stages add memory and retrieval (ADR-0020 rollout); the surfaces move
 //! onto it in R1 (chat, `dn chat`, the raw callers).
 
 pub mod assemble;
+pub mod compact;
 pub mod estimate;
 pub mod policy;
 pub mod turn;
 pub mod user_size;
 
 pub use assemble::{AssembleError, Assembled, Item, Parts, assemble};
+pub use compact::{COMPACT_AT, Compaction, Compactor};
 pub use estimate::Estimator;
 pub use policy::{Overflow, Policy};
 pub use turn::{TurnBuilder, estimate_key};

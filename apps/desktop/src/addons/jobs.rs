@@ -195,7 +195,7 @@ impl Jobs {
         *lock(&self.notify_ui) = Some(f);
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(f) = lock(&self.notify_ui).clone() {
             f();
         }
