@@ -61,7 +61,12 @@ fn resolve(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<ModelRef,
     app.agent
         .resolve_model(&settings, &app.models, &keys)
         .map_err(|e| {
-            PluginError::unavailable(format!("{name} can't use your Chat model: {}", e.message))
+            // The reason names the model; the add-on learns only that it isn't usable.
+            tracing::info!(addon = %caller.plugin_id.as_str(), "add-on model: {}", e.message);
+            PluginError::unavailable(format!(
+                "{name} can't use your Chat model right now: choose one that works in \
+                 Settings › Models"
+            ))
         })
 }
 
@@ -124,10 +129,15 @@ pub async fn run(
                 ));
             }
             let backend = app.models.get(&model, &app.keys).map_err(|e| {
-                PluginError::unavailable(format!(
-                    "{} can't use your Chat model: {}",
-                    caller.plugin_name,
+                tracing::info!(
+                    addon = %caller.plugin_id.as_str(),
+                    "add-on model: {}",
                     crate::agent::model_error(e).message
+                );
+                PluginError::unavailable(format!(
+                    "{} can't use your Chat model right now: choose one that works in \
+                     Settings › Models",
+                    caller.plugin_name
                 ))
             })?;
             let measured = crate::chat::measured_context(&app, &model);
@@ -184,9 +194,10 @@ pub async fn run(
     )
     .await;
     let outcome = outcome.map_err(|e| {
+        // The reason may name the model or its size; the add-on gets a plain failure.
+        tracing::info!(addon = %caller.plugin_id.as_str(), "add-on model run: {}", crate::agent::model_error(e).message);
         PluginError::unavailable(format!(
-            "{name}'s model run failed: {}",
-            crate::agent::model_error(e).message
+            "{name}'s model run didn't finish (too long for the model, or the model failed)"
         ))
     })?;
     {
@@ -398,6 +409,7 @@ mod tests {
             "{}",
             e.message
         );
+        assert!(!e.message.contains("qwen"), "no model name: {}", e.message);
         assert!(rec.0.lock().unwrap().is_empty());
     }
 }
