@@ -104,6 +104,7 @@
     "allow-addon-consent",
     "allow-addon-set-permission",
     "allow-addon-set-enabled",
+    "allow-addon-set-models-local-only",
     "allow-addons-start-jobs",
     "allow-addons-paused",
     "allow-addons-set-paused",

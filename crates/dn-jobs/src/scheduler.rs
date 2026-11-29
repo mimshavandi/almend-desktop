@@ -390,6 +390,17 @@ impl Scheduler {
         Ok(())
     }
 
+    /// The cancel token of `key`'s run, while it runs: a host service the run calls (a model
+    /// run) watches it, so it stops, and is accounted for, when the run is stopped.
+    pub fn current_cancel(&self, key: &JobKey) -> Option<CancelToken> {
+        self.current
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .as_ref()
+            .filter(|(running, _)| running == key)
+            .map(|(_, c)| c.clone())
+    }
+
     /// Cancels the running job, if any (pause-all, "Delete all", shutdown).
     pub fn cancel_current(&self) {
         if let Some((_, c)) = self
