@@ -326,6 +326,14 @@ impl HostBackend for FakeBackend {
         )))
     }
 
+    fn model_is_local<'a>(
+        &'a self,
+        _: &'a Caller,
+        _slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        ready(Ok(true))
+    }
+
     fn call_tool<'a>(
         &'a self,
         caller: &'a Caller,
@@ -911,7 +919,52 @@ mod tests {
                 tools: vec!["mcp.files.*".into()],
             },
             PermissionRequest::Jobs,
+            PermissionRequest::Models,
         ]
+    }
+
+    fn summarise() -> (ToolDecl, Arc<dyn ToolHandler>) {
+        tool("summarise", RiskTier::Read, |h, _| {
+            Box::pin(async move {
+                let local = h.model().is_local(crate::ModelSlot::Chat).await?;
+                let a = h
+                    .model()
+                    .run(
+                        crate::ModelSlot::Chat,
+                        crate::ModelPrompt::new("Summarise", "x"),
+                    )
+                    .await?;
+                Ok(ToolResult::text(format!("{local}: {}", a.into_inner())))
+            })
+        })
+    }
+
+    #[test]
+    fn the_models_permission_is_needed_and_a_revoke_bites() {
+        // Declared and granted: the model answers.
+        let kit = Kit::new(
+            Notes {
+                m: manifest(all_perms()),
+                tools: vec![summarise()],
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        block_on(kit.call_tool("summarise", json!({}))).unwrap();
+        kit.grants().revoke(Permission::Models);
+        let e = block_on(kit.call_tool("summarise", json!({}))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        // Not declared: neither run nor is_local, never a silent answer.
+        let kit = Kit::new(
+            Notes {
+                m: manifest(vec![PermissionRequest::Memory]),
+                tools: vec![summarise()],
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        let e = block_on(kit.call_tool("summarise", json!({}))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
     }
 
     fn remember() -> (ToolDecl, Arc<dyn ToolHandler>) {
@@ -1369,6 +1422,7 @@ mod tests {
                 m: manifest(vec![
                     PermissionRequest::ChatsRead,
                     PermissionRequest::KnowledgeSearch,
+                    PermissionRequest::Models,
                 ]),
                 tools: vec![],
             },

@@ -57,6 +57,22 @@ pub struct CapabilityOverride {
     pub approval_required: bool,
 }
 
+/// The lowest risk level of a tool that always needs a fresh approval (it sends, answers
+/// or pays). At `Read` a call would skip the side-effect ledger, and a send must always be
+/// recorded; the floor also keeps the tier, and its wording in Settings, true to what the
+/// tool does.
+pub const APPROVAL_REQUIRED_FLOOR: RiskTier = RiskTier::ExternalWrite;
+
+/// `risk`, raised to [`APPROVAL_REQUIRED_FLOOR`] for an approval-required tool. No
+/// override or setting puts such a tool lower.
+pub fn floored_risk(approval_required: bool, risk: RiskTier) -> RiskTier {
+    if approval_required {
+        risk.max(APPROVAL_REQUIRED_FLOOR)
+    } else {
+        risk
+    }
+}
+
 /// The approval policy that applies, and the stored choice it ignores, if any.
 ///
 /// A tool in the "approval required" class asks every time: a standing choice ("run
@@ -103,10 +119,10 @@ impl McpCapability {
         trust_annotations: bool,
     ) -> Self {
         let seeded = seed_risk(&tool.hints, trust_annotations);
-        let risk = ov.and_then(|o| o.risk).unwrap_or(seeded);
         // MCP tools are in the class only by the user's mark for now; the Connect
         // catalogue's marks come with its entries' tool lists.
         let approval_required = ov.is_some_and(|o| o.approval_required);
+        let risk = floored_risk(approval_required, ov.and_then(|o| o.risk).unwrap_or(seeded));
         let (approval, approval_ignored) = effective_approval(approval_required, risk, ov);
         Self {
             spec: CapabilitySpec {
@@ -293,6 +309,42 @@ mod tests {
             seed_risk(&h(None, Some(true), None), false),
             RiskTier::Destructive
         );
+    }
+
+    /// A tool that sends, answers or pays is never below external_write, whatever the
+    /// override says, so every call goes through the side-effect ledger.
+    #[test]
+    fn an_approval_required_tool_is_never_below_external_write() {
+        let read_only = tool(ToolHints {
+            read_only: Some(true),
+            ..Default::default()
+        });
+        for low in [RiskTier::Read, RiskTier::LowWrite] {
+            let ov = CapabilityOverride {
+                risk: Some(low),
+                approval_required: true,
+                ..Default::default()
+            };
+            let c = McpCapability::from_tool("mail", &read_only, Some(&ov), true);
+            assert_eq!(c.spec.risk, RiskTier::ExternalWrite, "{low:?}");
+            assert!(c.spec.approval_required);
+            assert_eq!(c.approval, ApprovalPolicy::AlwaysAsk);
+        }
+        // A higher level stays.
+        let ov = CapabilityOverride {
+            risk: Some(RiskTier::Destructive),
+            approval_required: true,
+            ..Default::default()
+        };
+        let c = McpCapability::from_tool("mail", &read_only, Some(&ov), true);
+        assert_eq!(c.spec.risk, RiskTier::Destructive);
+        // Without the mark, the person's level is kept.
+        let ov = CapabilityOverride {
+            risk: Some(RiskTier::Read),
+            ..Default::default()
+        };
+        let c = McpCapability::from_tool("mail", &read_only, Some(&ov), true);
+        assert_eq!(c.spec.risk, RiskTier::Read);
     }
 
     #[test]

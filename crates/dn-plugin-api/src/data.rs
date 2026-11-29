@@ -180,6 +180,9 @@ pub struct ModelPrompt {
     pub request: String,
     /// Material to work from, quoted and cited.
     pub context: Vec<crate::Quoted>,
+    /// The most tokens the answer may take; the host's own limit when `None`.
+    #[serde(default)]
+    pub max_output: Option<u32>,
 }
 
 impl ModelPrompt {
@@ -189,7 +192,14 @@ impl ModelPrompt {
             instructions: instructions.into(),
             request: request.into(),
             context: Vec::new(),
+            max_output: None,
         }
+    }
+
+    /// Caps the answer's length, in tokens.
+    pub fn with_max_output(mut self, tokens: u32) -> Self {
+        self.max_output = Some(tokens);
+        self
     }
 
     /// Adds a quoted block.
