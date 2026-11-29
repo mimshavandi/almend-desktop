@@ -250,9 +250,35 @@ fn an_addons_memory_is_its_own() {
             )
         };
         let (mc, oc) = (caller(&mailer), caller(&other));
-        let chat = Id::new();
+        let chat = dn_store::chat::create_conversation(&st.db().unwrap(), "Trip")
+            .unwrap()
+            .id;
+        let all = dn_plugin_api::ChatScope::All;
+        // Naming chats needs the chats.read scope, and only chats in it that exist.
+        let e = backend
+            .memory_add(&mc, None, NewMemory::new("x", vec![chat]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        let e = backend
+            .memory_add(&mc, Some(&all), NewMemory::new("x", vec![Id::new()]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "a chat that doesn't exist");
+        let secret = dn_store::chat::create_conversation_with(&st.db().unwrap(), "", None, true)
+            .unwrap()
+            .id;
+        let e = backend
+            .memory_add(&mc, Some(&all), NewMemory::new("x", vec![secret]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "an incognito chat");
         let id = backend
-            .memory_add(&mc, NewMemory::new("Digest on Mondays", vec![chat]))
+            .memory_add(
+                &mc,
+                Some(&all),
+                NewMemory::new("Digest on Mondays", vec![chat]),
+            )
             .await
             .unwrap();
         let listed = backend.memory_list(&mc).await.unwrap();

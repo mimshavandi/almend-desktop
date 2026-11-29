@@ -48,7 +48,8 @@ async fn lists_tools_and_seeds_risk() {
 #[tokio::test]
 async fn a_stdio_servers_read_only_hint_isnt_trusted_by_default() {
     let (ex, _rx) = executor();
-    let cfg = McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]);
+    let cfg = McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+        .unsandboxed();
     assert!(!cfg.trusts_annotations());
     let caps = ex.add_server(client(cfg)).await.unwrap();
     let echo = caps.iter().find(|c| c.tool_name == "echo").unwrap();
@@ -235,11 +236,7 @@ async fn request_timeout_is_reported() {
 
 #[tokio::test]
 async fn spawn_failure_and_missing_secret() {
-    let c = client(McpServerConfig::stdio(
-        "nope",
-        "/definitely/not/here",
-        vec![],
-    ));
+    let c = client(McpServerConfig::stdio("nope", "/definitely/not/here", vec![]).unsandboxed());
     let e = c.connect().await.unwrap_err();
     assert_eq!(e.kind, dn_tools::error::ToolErrorKind::Connection);
 

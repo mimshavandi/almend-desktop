@@ -1,0 +1,22 @@
+#!/bin/sh
+# Almend .deb postrm: unloads and removes the sandbox launcher's AppArmor profile, if the
+# person installed it through the app's consent flow (ADR-0021 Amendment B, Option 1). On
+# upgrade it's left in place, and the new package's postinst replaces and reloads it.
+set -e
+
+PROFILE=usr.bin.dn-sandbox-launch
+DST=/etc/apparmor.d/$PROFILE
+
+case "$1" in
+    remove|purge)
+        if [ -e "$DST" ]; then
+            if [ -d /sys/kernel/security/apparmor ] && command -v apparmor_parser >/dev/null 2>&1; then
+                apparmor_parser -R "$DST" >/dev/null 2>&1 || true
+            fi
+            rm -f "$DST"
+        fi
+        rm -f "/var/cache/apparmor/"*"/$PROFILE" 2>/dev/null || true
+        ;;
+esac
+
+exit 0
