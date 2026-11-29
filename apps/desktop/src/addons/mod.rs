@@ -353,7 +353,10 @@ impl Addons {
     }
 
     /// Settings › Add-ons: one add-on's page.
-    /// Sets "Local models only" for an installed add-on.
+    /// Sets "Local models only" for an installed add-on. Turning it off is refused: using a
+    /// cloud model needs the person's consent, asked once in its own dialog, and that flow
+    /// isn't built yet. When it is, the off path goes only through it (a one-time consent
+    /// the backend checks), never through a bare `false` here.
     pub fn set_models_local_only(
         &self,
         state: &AppState,
@@ -368,8 +371,14 @@ impl Addons {
                 .map(|e| e.manifest.id.clone())
                 .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))?
         };
+        if !on {
+            return Err(format!(
+                "{id} can only use models on this computer for now: letting an add-on use a \
+                 cloud model needs your consent, and this version can't ask for it yet."
+            ));
+        }
         let db = state.db().map_err(|e| e.message)?;
-        store::set_models_local_only(&db, &plugin, on).map_err(|e| e.to_string())
+        store::keep_models_local(&db, &plugin).map_err(|e| e.to_string())
     }
 
     pub fn detail(&self, state: &AppState, id: &str) -> Result<AddonDetail, String> {

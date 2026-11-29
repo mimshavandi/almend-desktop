@@ -44,6 +44,9 @@ pub fn migrations() -> &'static [&'static str] {
         // Whether the add-on may use only models on this computer (#272, #349). On by default
         // until the owner decides otherwise.
         "ALTER TABLE app_addon_state ADD COLUMN models_local_only INTEGER NOT NULL DEFAULT 1;",
+        // Using a cloud model needs the person's consent, which this version can't ask for
+        // yet: an "off" stored before that rule is put back on.
+        "UPDATE app_addon_state SET models_local_only = 1;",
     ]
 }
 
@@ -59,11 +62,23 @@ pub fn models_local_only(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
         .unwrap_or(true))
 }
 
+/// Keeps "Local models only" on for `plugin`. Nothing outside tests can turn it off: that
+/// needs the person's consent ("Let ‹add-on› use a cloud model?"), which isn't built yet.
+pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
+    write_models_local_only(conn, plugin, true)
+}
+
+/// Sets the switch either way, for tests of the cloud path the consent flow will open.
+#[cfg(test)]
 pub fn set_models_local_only(
     conn: &Connection,
     plugin: &PluginId,
     on: bool,
 ) -> rusqlite::Result<()> {
+    write_models_local_only(conn, plugin, on)
+}
+
+fn write_models_local_only(conn: &Connection, plugin: &PluginId, on: bool) -> rusqlite::Result<()> {
     ensure_state(conn, plugin)?;
     conn.execute(
         "UPDATE app_addon_state SET models_local_only = ?2 WHERE plugin_id = ?1",
