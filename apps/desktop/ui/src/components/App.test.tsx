@@ -37,6 +37,8 @@ const noAddons = {
   addonConsent: async () => null,
   addonSetPermission: async () => null,
   addonSetEnabled: async () => null,
+  addonCloudConsentBegin: async () => "consent",
+  addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
   addonsSetPaused: async () => null,
@@ -1851,6 +1853,7 @@ describe("Settings sections (#174)", () => {
         needs_consent: false,
         waiting: 0,
         has_jobs: false,
+        cloud_refused: null,
       },
     ];
     render(<App api={api} />);
