@@ -1824,6 +1824,86 @@ mod tests {
         assert!(!e.message.contains("can't read content"), "{}", e.message);
     }
 
+    /// ADR-0022, from the review of #528: content stored from a ruled service reaches an
+    /// add-on neither through a tool nor through the chats it may read. Its messages and a
+    /// title made from it come as a marker; the person's own text stays readable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_addon_reading_chats_gets_no_ruled_content() {
+        use dn_core::origin::{OriginId, Origins};
+        use dn_plugin_api::HostBackend;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let conv = {
+            let db = st.db().unwrap();
+            let c = dn_store::chat::create_conversation(&db, "x").unwrap();
+            dn_store::chat::add_message(
+                &db,
+                c.id,
+                dn_store::chat::NewMessage::user_text("what did Ann say"),
+            )
+            .unwrap();
+            let tagged = Origins::one(
+                gmail.clone(),
+                dn_store::retention::stamp(&db, &gmail).unwrap(),
+            );
+            let a = dn_store::chat::add_message(
+                &db,
+                c.id,
+                dn_store::chat::NewMessage::assistant_placeholder(None),
+            )
+            .unwrap();
+            dn_store::chat::finish_message_with_origins(
+                &db,
+                a.id,
+                dn_store::chat::MessageOutcome {
+                    content: vec![dn_core::chat::ContentPart::Text {
+                        text: "Ann's invoice is due Friday".into(),
+                    }],
+                    tool_calls: vec![],
+                    status: dn_store::chat::MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                },
+                &tagged,
+            )
+            .unwrap();
+            dn_store::retention::set_generated_title(&db, c.id, "Ann's invoice", &tagged).unwrap();
+            c.id
+        };
+        let backend = crate::addons::backend::AppBackend::new(&st);
+        let manifest = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("mailer").unwrap(),
+            "Mailer",
+            "1.0.0",
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "digest", dn_core::Id::new());
+        let scope = dn_plugin_api::ChatScope::All;
+        let texts = |msgs: Vec<dn_plugin_api::ChatMessage>| -> Vec<String> {
+            msgs.into_iter().map(|m| m.text).collect()
+        };
+        // No rule for Gmail yet: nothing to leave out.
+        let before = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
+        assert!(before.iter().any(|t| t.contains("invoice")));
+
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        let after = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
+        assert_eq!(after[0], "what did Ann say", "the person's own text");
+        assert!(after[1].starts_with("[Left out"), "{}", after[1]);
+        assert!(after.iter().all(|t| !t.contains("invoice")));
+        let titles: Vec<String> = backend
+            .list_conversations(&caller, &scope)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.title)
+            .collect();
+        assert!(titles.iter().all(|t| !t.contains("invoice")), "{titles:?}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_changes_its_tools_mid_session_is_reviewed_again() {
         use dn_core::capability::ApprovalPolicy;

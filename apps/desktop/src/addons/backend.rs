@@ -86,18 +86,47 @@ fn in_scope(c: &dn_store::chat::Conversation, scope: &ChatScope) -> bool {
     }
 }
 
+/// What an add-on sees instead of stored content from a connected service with a data rule
+/// (ADR-0022): add-ons have no consent of their own yet, and could pass it on untagged. The
+/// row keeps its place; `None` when nothing of `origins` is ruled.
+fn left_out(
+    settings: &crate::settings::Settings,
+    origins: &dn_core::origin::Origins,
+) -> Option<String> {
+    origins
+        .iter()
+        .map(|(o, _)| o)
+        .find(|o| crate::origins::rule_for(settings, o).is_some())
+        .map(|o| {
+            format!(
+                "[Left out: this came from {}, which add-ons can't read yet.]",
+                crate::origins::service_name(settings, o)
+            )
+        })
+}
+
 impl HostBackend for AppBackend {
     fn list_conversations<'a>(
         &'a self,
         _caller: &'a Caller,
         scope: &'a ChatScope,
     ) -> BoxFuture<'a, Result<Vec<ConversationSummary>, PluginError>> {
-        let r = self.db(dn_store::chat::list_conversations).map(|v| {
-            v.into_iter()
-                .filter(|c| in_scope(c, scope))
-                .map(|c| ConversationSummary::new(c.id, c.project_id, c.title, c.updated_at))
-                .collect()
-        });
+        let r = self
+            .db(|db| {
+                Ok::<_, String>((
+                    dn_store::chat::list_conversations(db).map_err(|e| e.to_string())?,
+                    crate::settings::load(db).map_err(|e| e.to_string())?,
+                ))
+            })
+            .map(|(v, settings)| {
+                v.into_iter()
+                    .filter(|c| in_scope(c, scope))
+                    .map(|c| {
+                        let title = left_out(&settings, &c.title_origins).unwrap_or(c.title);
+                        ConversationSummary::new(c.id, c.project_id, title, c.updated_at)
+                    })
+                    .collect()
+            });
         ready(r)
     }
 
@@ -109,20 +138,23 @@ impl HostBackend for AppBackend {
     ) -> BoxFuture<'a, Result<Vec<ChatMessage>, PluginError>> {
         let r = self
             .db(|db| {
-                let c = dn_store::chat::list_conversations(db)?
+                let c = dn_store::chat::list_conversations(db)
+                    .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|c| c.id == conversation);
                 match c {
-                    Some(c) if in_scope(&c, scope) => {
-                        dn_store::chat::list_messages(db, conversation).map(Some)
-                    }
+                    Some(c) if in_scope(&c, scope) => Ok::<_, String>(Some((
+                        dn_store::chat::list_messages(db, conversation)
+                            .map_err(|e| e.to_string())?,
+                        crate::settings::load(db).map_err(|e| e.to_string())?,
+                    ))),
                     _ => Ok(None),
                 }
             })
             .and_then(|m| {
                 m.ok_or_else(|| PluginError::not_allowed("That chat isn't one the add-on may read"))
             })
-            .map(|msgs| {
+            .map(|(msgs, settings)| {
                 msgs.into_iter()
                     .filter_map(|m| {
                         let role = match m.role {
@@ -130,7 +162,8 @@ impl HostBackend for AppBackend {
                             CoreRole::Assistant => Role::Assistant,
                             _ => return None,
                         };
-                        Some(ChatMessage::new(m.id, role, m.text(), m.created_at))
+                        let text = left_out(&settings, &m.origins).unwrap_or_else(|| m.text());
+                        Some(ChatMessage::new(m.id, role, text, m.created_at))
                     })
                     .collect()
             });
