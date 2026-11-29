@@ -372,7 +372,11 @@ impl Scheduler {
             now.saturating_add(i64::try_from(budget).unwrap_or(i64::MAX)),
             cancel.clone(),
         )
-        .with_time(now, self.clock.time_zone());
+        .with_time(
+            now,
+            self.clock.time_zone(),
+            dn_plugin_api::LocalNow::from_instant(now, &*self.clock),
+        );
         let work = self.host.run_job(&job.key, &ctx);
         let stopped = async {
             while !cancel.is_cancelled() {
@@ -609,6 +613,7 @@ mod tests {
         events: Mutex<Vec<Event>>,
         contexts: Mutex<Vec<(bool, u64, i64)>>,
         times: Mutex<Vec<(i64, Option<String>)>>,
+        locals: Mutex<Vec<Option<dn_plugin_api::LocalNow>>>,
     }
     impl JobHost for FakeHost {
         fn run_job<'a>(
@@ -621,6 +626,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .push((ctx.now, ctx.time_zone.clone()));
+            self.locals.lock().unwrap().push(ctx.local);
             self.contexts
                 .lock()
                 .unwrap()
@@ -784,6 +790,92 @@ mod tests {
                 (MON + 31 * H + 5, Some("Etc/UTC".to_owned()))
             ]
         );
+    }
+
+    /// A clock in a real zone (with its daylight-saving rules), named or not.
+    struct ZoneClock(AtomicI64, crate::zone::Zone, bool);
+    impl Clock for ZoneClock {
+        fn now(&self) -> i64 {
+            self.0.load(Ordering::SeqCst)
+        }
+        fn time_zone(&self) -> Option<String> {
+            self.2.then(|| self.1.name().map(str::to_owned)).flatten()
+        }
+    }
+    impl LocalTime for ZoneClock {
+        fn to_local(&self, utc: i64) -> i64 {
+            self.1.to_local(utc)
+        }
+        fn to_utc(&self, local: i64) -> i64 {
+            self.1.to_utc(local)
+        }
+    }
+
+    /// The local time a run gets follows the zone's rules across the spring change, and is
+    /// known even when the zone has no name.
+    #[tokio::test]
+    async fn a_runs_local_time_follows_daylight_saving_and_an_unnamed_zone() {
+        use dn_plugin_api::Weekday;
+        // 2027-03-27 23:30 UTC; Berlin moves to summer time at 2027-03-28 01:00 UTC.
+        const SAT: i64 = 1_806_190_200;
+        for named in [true, false] {
+            let conn = db();
+            let k = key("hourly");
+            store::set_enabled(&conn, &k, true, SAT).unwrap();
+            let host = Arc::new(FakeHost::default());
+            let clock = Arc::new(ZoneClock(
+                AtomicI64::new(SAT + H),
+                crate::zone::Zone::named("Europe/Berlin").unwrap(),
+                named,
+            ));
+            let decl = JobDecl::new("hourly", "Hourly", Schedule::Every { secs: 3600 }, 600, 60);
+            let s = Scheduler::new(
+                host.clone(),
+                vec![ScheduledJob { key: k, decl }],
+                Arc::new(Mutex::new(conn)),
+                clock.clone(),
+            );
+            assert_eq!(s.run_due().await.unwrap(), 1);
+            clock.0.store(SAT + 2 * H, Ordering::SeqCst);
+            assert_eq!(s.run_due().await.unwrap(), 1);
+            let locals = host.locals.lock().unwrap().clone();
+            let shown: Vec<_> = locals
+                .iter()
+                .map(|l| {
+                    let l = l.expect("the host gives the local time");
+                    (l.day, l.weekday, l.hour, l.minute, l.utc_offset_secs)
+                })
+                .collect();
+            assert_eq!(
+                shown,
+                [
+                    (28, Weekday::Sunday, 1, 30, 3600),
+                    (28, Weekday::Sunday, 3, 30, 7200)
+                ],
+                "named: {named}"
+            );
+            let zones: Vec<_> = host
+                .times
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|t| t.1.clone())
+                .collect();
+            let want = named.then(|| "Europe/Berlin".to_owned());
+            assert_eq!(zones, [want.clone(), want], "named: {named}");
+        }
+        // A context the host gave no time has no local time, never a guess.
+        let ctx = JobContext::new(
+            "x",
+            dn_core::Id::new(),
+            5,
+            None,
+            false,
+            1,
+            10,
+            CancelToken::new(),
+        );
+        assert_eq!((ctx.now, ctx.time_zone, ctx.local), (5, None, None));
     }
 
     #[tokio::test]
