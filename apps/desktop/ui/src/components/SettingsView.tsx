@@ -105,7 +105,7 @@ interface Props {
   onCatalog: (c: ModelCatalog) => void;
   /** MCP tool servers and their connection state. */
   servers: McpServerStatus[];
-  /** A demios:// link waiting for confirmation (T-INF-12). */
+  /** An almend:// link waiting for confirmation (T-INF-12). */
   addLink?: AddModelLink | null;
   onAddLinkClosed?: () => void;
   /** A newer version the launch check found (#95), shown in About › Updates. */
@@ -377,7 +377,7 @@ function ModelsPage({
         toast({ tone: "error", title: `Couldn't refresh the model list. ${errorMessage(e)}` }),
       );
   }, [api, onCatalog, toast]);
-  // A demios:// add-model link opens On this device, where the add panel is.
+  // An almend:// add-model link opens On this device, where the add panel is.
   const shown: ModelsTab = addLink !== null ? "device" : tab;
   const defaults: Defaults = {
     catalog,

@@ -65,7 +65,7 @@ export function LocalModelsCard({
   compute?: LocalCompute | null;
   /** A model finished downloading: refresh pickers and the composer state. */
   onReady: () => void;
-  /** A demios:// link to confirm (opens the add panel on it). */
+  /** An almend:// link to confirm (opens the add panel on it). */
   link?: AddModelLink | null;
   onLinkClosed?: () => void;
 }) {

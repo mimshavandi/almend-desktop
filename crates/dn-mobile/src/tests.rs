@@ -190,7 +190,7 @@ async fn a_relay_only_link_is_refused_with_a_reason() {
     let keys = DeviceKeys::generate().unwrap();
     let b64 = dn_sync::b64::encode;
     let link = format!(
-        "demios://pair?v=2&r=https://relay.example.net&m={}&n={}&s={}&e={}",
+        "almend://pair?v=2&r=https://relay.example.net&m={}&n={}&s={}&e={}",
         b64(&[3; 32]),
         b64(&keys.public().to_bytes()),
         b64(&[1; 16]),

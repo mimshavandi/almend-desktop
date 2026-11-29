@@ -1,4 +1,4 @@
-//! `demios://models/add?…` links (ADR-0011): a website, doc or shared recommendation points at
+//! `almend://models/add?…` links (ADR-0011): a website, doc or shared recommendation points at
 //! a Hugging Face GGUF; the app opens its add-model flow on a **confirmation screen**.
 //!
 //! This module only parses, builds and resolves links. Nothing here downloads: a link is
@@ -6,7 +6,7 @@
 //! licence, warnings) for the user to confirm, and the download starts only from that click
 //! (`HubClient::pull` with the plan's `info` and `variant`).
 //!
-//! Format: `demios://models/add?repo=<owner/name>[&file=<path>|&quant=<Q4_K_M>][&revision=<rev>]`
+//! Format: `almend://models/add?repo=<owner/name>[&file=<path>|&quant=<Q4_K_M>][&revision=<rev>]`
 //! - `repo` is required. `file` (a repo path, any part of a split GGUF) or `quant` picks
 //!   the variant; neither means the user picks one on the screen.
 //! - `revision` defaults to `main` and is always resolved to a commit before showing.
@@ -25,12 +25,12 @@ use crate::hub::{
 };
 use serde::{Deserialize, Serialize};
 
-pub const SCHEME: &str = "demios";
+pub const SCHEME: &str = "almend";
 const MAX_LEN: usize = 2048;
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum LinkError {
-    #[error("not a demios://models/add link")]
+    #[error("not an almend://models/add link")]
     NotAnAddLink,
     #[error("link is too long")]
     TooLong,
@@ -139,7 +139,7 @@ impl AddModelLink {
 
     /// The link for this request (for the website, docs, or "share this model").
     pub fn to_url(&self) -> String {
-        let mut u = reqwest::Url::parse("demios://models/add").expect("static url");
+        let mut u = reqwest::Url::parse("almend://models/add").expect("static url");
         {
             let mut q = u.query_pairs_mut();
             q.append_pair("repo", &self.repo);
@@ -275,7 +275,7 @@ mod tests {
     #[test]
     fn parses_and_round_trips() {
         let l = AddModelLink::parse(
-            "demios://models/add?repo=Qwen/Qwen3-8B-GGUF&quant=Q4_K_M&revision=main&utm_source=docs",
+            "almend://models/add?repo=Qwen/Qwen3-8B-GGUF&quant=Q4_K_M&revision=main&utm_source=docs",
         )
         .unwrap();
         assert_eq!(l.repo, "Qwen/Qwen3-8B-GGUF");
@@ -339,7 +339,7 @@ mod tests {
         })
         .unwrap();
         let mach = Machine::cpu_only(16 << 30);
-        let plan = AddModelLink::parse("demios://models/add?repo=o/n&quant=q4_k_m")
+        let plan = AddModelLink::parse("almend://models/add?repo=o/n&quant=q4_k_m")
             .unwrap()
             .resolve(&hub, &mach)
             .await
@@ -354,13 +354,13 @@ mod tests {
             ]
         );
         // Two Q8_0 variants: the user chooses on the screen.
-        let plan = AddModelLink::parse("demios://models/add?repo=o/n&quant=Q8_0")
+        let plan = AddModelLink::parse("almend://models/add?repo=o/n&quant=Q8_0")
             .unwrap()
             .resolve(&hub, &mach)
             .await
             .unwrap();
         assert_eq!(plan.selected, None);
-        let by_file = AddModelLink::parse("demios://models/add?repo=o/n&file=m-Q8_0.gguf")
+        let by_file = AddModelLink::parse("almend://models/add?repo=o/n&file=m-Q8_0.gguf")
             .unwrap()
             .resolve(&hub, &mach)
             .await
@@ -394,42 +394,42 @@ mod tests {
         use LinkError::*;
         let e = |s: &str| AddModelLink::parse(s).unwrap_err();
         assert_eq!(e("https://models/add?repo=o/n"), NotAnAddLink);
-        assert_eq!(e("demios://models/remove?repo=o/n"), NotAnAddLink);
-        assert_eq!(e("demios://evil/add?repo=o/n"), NotAnAddLink);
-        assert_eq!(e("demios://u:p@models/add?repo=o/n"), NotAnAddLink);
-        assert_eq!(e("demios://models/add"), Missing("repo"));
-        assert_eq!(e("demios://models/add/?repo=o/n"), NotAnAddLink);
-        assert_eq!(e("demios://models/addx?repo=o/n"), NotAnAddLink);
+        assert_eq!(e("almend://models/remove?repo=o/n"), NotAnAddLink);
+        assert_eq!(e("almend://evil/add?repo=o/n"), NotAnAddLink);
+        assert_eq!(e("almend://u:p@models/add?repo=o/n"), NotAnAddLink);
+        assert_eq!(e("almend://models/add"), Missing("repo"));
+        assert_eq!(e("almend://models/add/?repo=o/n"), NotAnAddLink);
+        assert_eq!(e("almend://models/addx?repo=o/n"), NotAnAddLink);
         assert_eq!(
-            e("demios://models/add?repo=o/n&autostart=1"),
+            e("almend://models/add?repo=o/n&autostart=1"),
             UnknownParam("autostart".into())
         );
         assert_eq!(
-            e("demios://models/add?repo=o/n&repo=x/y"),
+            e("almend://models/add?repo=o/n&repo=x/y"),
             Duplicate("repo".into())
         );
         assert_eq!(
-            e("demios://models/add?repo=o/n&file=m.gguf&quant=Q8_0"),
+            e("almend://models/add?repo=o/n&file=m.gguf&quant=Q8_0"),
             FileAndQuant
         );
         assert!(matches!(
-            e("demios://models/add?repo=../etc"),
+            e("almend://models/add?repo=../etc"),
             Invalid { param: "repo", .. }
         ));
         assert!(matches!(
-            e("demios://models/add?repo=o/n&file=../../x.gguf"),
+            e("almend://models/add?repo=o/n&file=../../x.gguf"),
             Invalid { param: "file", .. }
         ));
         assert!(matches!(
-            e("demios://models/add?repo=o/n&file=run.sh"),
+            e("almend://models/add?repo=o/n&file=run.sh"),
             Invalid { param: "file", .. }
         ));
         assert!(matches!(
-            e("demios://models/add?repo=o/n&quant=Q4;rm"),
+            e("almend://models/add?repo=o/n&quant=Q4;rm"),
             Invalid { param: "quant", .. }
         ));
         assert!(matches!(
-            e("demios://models/add?repo=o/n&revision=a..b"),
+            e("almend://models/add?repo=o/n&revision=a..b"),
             Invalid {
                 param: "revision",
                 ..
@@ -437,7 +437,7 @@ mod tests {
         ));
         assert_eq!(
             e(&format!(
-                "demios://models/add?repo=o/n&x={}",
+                "almend://models/add?repo=o/n&x={}",
                 "a".repeat(3000)
             )),
             TooLong

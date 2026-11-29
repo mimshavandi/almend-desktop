@@ -31,7 +31,7 @@ pub const MAX_WRONG_PROOFS: u32 = 5;
 pub const LINK_VERSION: u32 = 1;
 /// Version of a link that pairs through the Relay (`r` and `m` fields, `a` optional).
 pub const RELAY_LINK_VERSION: u32 = 2;
-const LINK_PREFIX: &str = "demios://pair?";
+const LINK_PREFIX: &str = "almend://pair?";
 const PROOF_LABEL: &[u8] = b"dn-pair v1 proof";
 const CHECK_LABEL: &[u8] = b"dn-pair v1 check";
 const MAX_ADDRESS_LEN: usize = 261; // a 253-character host, ':' and a 5-digit port, plus brackets
@@ -155,7 +155,7 @@ fn valid_address(address: &str) -> bool {
 
 impl PairingLink {
     /// The link text, also the QR code's payload:
-    /// `demios://pair?v=1&a=<host:port>&n=<node keys>&s=<secret>&e=<expiry>`, or with a
+    /// `almend://pair?v=1&a=<host:port>&n=<node keys>&s=<secret>&e=<expiry>`, or with a
     /// Relay route `v=2`, `r=<relay url>&m=<pairing mailbox>` and `a` only if there is one.
     pub fn to_url(&self) -> Zeroizing<String> {
         let mut text = match &self.relay {
@@ -184,7 +184,7 @@ impl PairingLink {
         let query = text
             .trim()
             .strip_prefix(LINK_PREFIX)
-            .ok_or(SyncError::BadLink("it doesn't start with demios://pair"))?;
+            .ok_or(SyncError::BadLink("it doesn't start with almend://pair"))?;
         let (mut v, mut a, mut n, mut s, mut e) = (None, None, None, None, None);
         let (mut r, mut m) = (None, None);
         for pair in query.split('&') {
@@ -643,7 +643,7 @@ mod tests {
         for address in [None, Some("node.example.net:7443")] {
             let offer = relay_offer(address);
             let url = offer.link().to_url();
-            assert!(url.starts_with("demios://pair?v=2&r=https://relay.example.net/demios&m="));
+            assert!(url.starts_with("almend://pair?v=2&r=https://relay.example.net/demios&m="));
             let link = PairingLink::parse(&url, NOW).unwrap();
             assert_eq!(&link, offer.link());
             assert_eq!(link.address.as_deref(), address);

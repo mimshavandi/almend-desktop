@@ -364,7 +364,7 @@ pub async fn pull(
     .await
 }
 
-/// Default models directory: `$DN_MODELS_DIR`, else the platform data dir + `demios/models`.
+/// Default models directory: `$DN_MODELS_DIR`, else the platform data dir + `almend/models`.
 pub fn default_models_dir() -> PathBuf {
     if let Some(d) = std::env::var_os("DN_MODELS_DIR") {
         return PathBuf::from(d);
@@ -386,7 +386,7 @@ pub fn default_models_dir() -> PathBuf {
             .map(PathBuf::from)
             .unwrap_or_else(|| home().join(".local/share"))
     };
-    base.join("demios").join("models")
+    base.join("almend").join("models")
 }
 
 #[cfg(test)]

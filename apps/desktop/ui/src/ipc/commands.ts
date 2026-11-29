@@ -271,7 +271,7 @@ export const api = {
   hubCancel: (repo: string, sha: string, variant: string) => call("hub_cancel", { repo, sha, variant }),
   /** Progress of running downloads of these variants (for a screen that came back). */
   hubPullStatus: (repo: string, sha: string, variants: string[]) => call("hub_pull_status", { repo, sha, variants }),
-  /** demios://models/add links from the OS; resolves to one that arrived before subscribing. */
+  /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */
   addLinkDone: () => call("add_link_done", {}),

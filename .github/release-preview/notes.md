@@ -5,12 +5,16 @@ These installers are for trying the app early. Please know that:
 - **They don't update themselves.** A preview build never checks for updates. To get a newer preview, download it and install it over this one.
 - **Reinstall once signed builds arrive.** Signed releases will be able to update themselves; a preview can't move to them on its own. When they are out, install the signed build over the preview.
 - **Your chats and settings are kept** when you install a newer preview or a signed build over this one, on every OS (tested on each installer before this release). They live outside the app:
-  - macOS: `~/Library/Application Support/io.demios.app`
-  - Windows: `%LOCALAPPDATA%\io.demios.app`
-  - Linux: `~/.local/share/io.demios.app`
+  - macOS: `~/Library/Application Support/ai.almend.app`
+  - Windows: `%LOCALAPPDATA%\ai.almend.app`
+  - Linux: `~/.local/share/ai.almend.app`
 
   Uninstalling also keeps them (on Windows, unless you tick "Delete the application data" in the uninstaller). To remove everything, use Settings › General › **Delete all local data** first. Provider keys are in your system keychain, not in that folder.
-- **Demios Desktop is now Almend Desktop.** The new build installs as **Almend Desktop** and uses the same chats and settings. On macOS and Windows it installs next to an old Demios Desktop rather than over it: once Almend Desktop opens with your chats, remove the old app (macOS: drag "Demios Desktop" from Applications to the Trash; Windows: Settings › Apps › Demios Desktop › Uninstall, leaving "Delete the application data" unticked). On Linux the new package replaces the old `demios-desktop` package.
+- **Almend Desktop is a new app id.** Chats, settings and downloaded models from the earlier Demios Desktop preview aren't carried over. Remove the old app (and its data folder) when you no longer need it. The old app keeps its data here:
+  - macOS: `~/Library/Application Support/io.demios.app` (chats and settings) and `~/Library/Application Support/demios/models` (models); remove the old app by dragging "Demios Desktop" from Applications to the Trash.
+  - Windows: `%LOCALAPPDATA%\io.demios.app` and `%LOCALAPPDATA%\demios\models`; remove the old app in Settings › Apps › Demios Desktop › Uninstall (ticking "Delete the application data" there deletes the old chats and settings).
+  - Linux: `~/.local/share/io.demios.app` and `~/.local/share/demios/models`; the `.deb` and `.rpm` replace the old `demios-desktop` package.
+  - API keys saved by the old app stay in your system keychain under "io.demios.app"; add them again in Almend Desktop, then remove the old entries.
 - Answers come from the AI model you choose and can be wrong. Check important facts.
 
 ## Downloads

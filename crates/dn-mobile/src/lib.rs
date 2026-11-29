@@ -116,7 +116,7 @@ fn link_reason(e: &SyncError) -> String {
         SyncError::NewerLinkVersion => {
             "This link is from a newer Almend. Update this app, then pair.".into()
         }
-        SyncError::BadLink(why) => format!("That isn't a Almend pairing link: {why}."),
+        SyncError::BadLink(why) => format!("That isn't an Almend pairing link: {why}."),
         other => other.to_string(),
     }
 }

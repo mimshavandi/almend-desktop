@@ -1,23 +1,23 @@
-# Flatpak packaging (io.demios.app)
+# Flatpak packaging (ai.almend.app)
 
 Files for building Demios Desktop as a Flatpak and, later, publishing it on Flathub. Nothing here has been submitted to Flathub. Submitting is the owner's step (see [Submitting to Flathub](#submitting-to-flathub)).
 
 | File | What it is |
 |---|---|
-| `io.demios.app.yml` | The manifest. It uses the GNOME 49 runtime (WebKitGTK 4.1 for Tauri) and the rust-stable, node22 and llvm20 SDK extensions. Each `finish-args` permission has its reason in a comment |
-| `io.demios.app.metainfo.xml` | AppStream metainfo: the listing text from [docs/store/listing.md](../../docs/store/listing.md), OARS rating, screenshots and releases |
-| `io.demios.app.desktop` | The desktop entry. It also registers the `demios://` link scheme |
+| `ai.almend.app.yml` | The manifest. It uses the GNOME 49 runtime (WebKitGTK 4.1 for Tauri) and the rust-stable, node22 and llvm20 SDK extensions. Each `finish-args` permission has its reason in a comment |
+| `ai.almend.app.metainfo.xml` | AppStream metainfo: the listing text from [docs/store/listing.md](../../docs/store/listing.md), OARS rating, screenshots and releases |
+| `ai.almend.app.desktop` | The desktop entry. It also registers the `almend://` link scheme |
 | `generate-sources.sh` | Writes `generated/`, the offline cargo and npm source lists (flatpak-builder-tools at a pinned commit). The output is not committed |
 
 ## What is different in the Flatpak build
 
 - **Tool servers (MCP): remote servers only.** The build uses the app's `flatpak` cargo feature, and the app also checks `FLATPAK_ID` at run time. Settings › Models › Tool servers then offers only remote (HTTPS) servers, with a line saying why. A local server saved earlier fails to start with the same message. The sandbox can't run programs on the host without `org.freedesktop.Flatpak`, which is a full sandbox escape, so the manifest doesn't ask for it. Bundled servers (shipped inside the Flatpak under `/app`) are allowed by this decision, but none are bundled yet. The first one needs a follow-up that allows stdio commands under `/app` only.
 - **Keys use the keyring through D-Bus.** The keyring crate speaks the Secret Service API (`org.freedesktop.secrets`), not the Secret portal, so the manifest asks for `--talk-name=org.freedesktop.secrets`. This works with GNOME Keyring and with KWallet when its Secret Service support is on. When no keyring daemon is running, saving a key fails, and the app's existing "keychain unavailable" message is shown. Supporting the Secret portal needs a new dependency, so it would be a separate task with the lead's approval.
-- **Data stays in the sandbox.** Chats, settings, the tool ledger and downloaded models live under `~/.var/app/io.demios.app/data/io.demios.app/` (Flatpak sets `XDG_DATA_HOME`). Delete all local data clears that folder. Uninstalling with `flatpak uninstall --delete-data io.demios.app` also removes it.
-- **The Hugging Face cache is the app's own.** Inside the sandbox `XDG_CACHE_HOME` is `~/.var/app/io.demios.app/cache`, so the app reads `…/cache/huggingface/hub`, not `~/.cache/huggingface/hub`. Models already in the host cache don't appear unless the user grants read-only access themselves:
+- **Data stays in the sandbox.** Chats, settings, the tool ledger and downloaded models live under `~/.var/app/ai.almend.app/data/ai.almend.app/` (Flatpak sets `XDG_DATA_HOME`). Delete all local data clears that folder. Uninstalling with `flatpak uninstall --delete-data ai.almend.app` also removes it.
+- **The Hugging Face cache is the app's own.** Inside the sandbox `XDG_CACHE_HOME` is `~/.var/app/ai.almend.app/cache`, so the app reads `…/cache/huggingface/hub`, not `~/.cache/huggingface/hub`. Models already in the host cache don't appear unless the user grants read-only access themselves:
 
   ```bash
-  flatpak override --user --filesystem=~/.cache/huggingface:ro --env=HF_HUB_CACHE=$HOME/.cache/huggingface/hub io.demios.app
+  flatpak override --user --filesystem=~/.cache/huggingface:ro --env=HF_HUB_CACHE=$HOME/.cache/huggingface/hub ai.almend.app
   ```
 
   The app only reads that cache and never writes to it, so `:ro` is enough. The manifest doesn't grant this by default, to keep the home folder out of the sandbox.
@@ -48,11 +48,11 @@ packaging/flatpak/generate-sources.sh
 ```
 
 ```bash
-cd packaging/flatpak && flatpak run org.flatpak.Builder --user --install --force-clean --install-deps-from=flathub build-dir io.demios.app.yml
+cd packaging/flatpak && flatpak run org.flatpak.Builder --user --install --force-clean --install-deps-from=flathub build-dir ai.almend.app.yml
 ```
 
 ```bash
-flatpak run io.demios.app
+flatpak run ai.almend.app
 ```
 
 `generate-sources.sh` needs `git`, `python3`, `curl` and network access. Run it again whenever `Cargo.lock` or a `package-lock.json` changes. The build itself is offline. On macOS you can run the generator, but not the build.
@@ -60,11 +60,11 @@ flatpak run io.demios.app
 Linters, as Flathub runs them:
 
 ```bash
-flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flatpak/io.demios.app.yml
+flatpak run --command=flatpak-builder-lint org.flatpak.Builder manifest packaging/flatpak/ai.almend.app.yml
 ```
 
 ```bash
-flatpak run --command=appstreamcli org.flatpak.Builder validate packaging/flatpak/io.demios.app.metainfo.xml
+flatpak run --command=appstreamcli org.flatpak.Builder validate packaging/flatpak/ai.almend.app.metainfo.xml
 ```
 
 After a build, lint the repo too: `flatpak run --command=flatpak-builder-lint org.flatpak.Builder repo repo`.
@@ -91,7 +91,7 @@ These steps are the owner's. Nothing here does them.
 2. **Confirm the listing text, the OARS answers and the developer name** in the metainfo.
 3. **A Flathub account.** Sign in at flathub.org with the GitHub account that will maintain the app.
 4. **The submission PR.** Fork `flathub/flathub`, branch from `new-pr`, and add:
-   - `io.demios.app.yml`, with the `type: dir` source swapped for the release:
+   - `ai.almend.app.yml`, with the `type: dir` source swapped for the release:
      ```yaml
      - type: git
        url: https://github.com/mimshavandi/demios-desktop.git
@@ -101,6 +101,6 @@ These steps are the owner's. Nothing here does them.
    - the files `generate-sources.sh` produced for that tag (`generated/*.json`), with the manifest's `sources` paths adjusted to point at them.
    - in the PR description, one reason per `finish-args` permission (the manifest comments) and the MCP note: local programs can't be started in this build; remote servers only.
 
-   Then open the PR against `new-pr`. A reviewer runs a test build (`bot, build`). After approval, Flathub creates `flathub/io.demios.app` and the owner maintains it from then on.
-5. **Domain verification for io.demios.app.** The app id is under `demios.io`, so the verified badge needs control of that domain. In the Flathub developer portal, open the app's verification page. It gives a token. Serve that token at `https://demios.io/.well-known/org.flathub.VerifiedApps.txt`, then press Verify. Until then the app is listed as unverified.
-6. **Updates.** For each release, open a PR on `flathub/io.demios.app` with the new tag and commit and the regenerated source lists. Flathub's bot can do part of this through `x-checker-data`, which isn't set up here.
+   Then open the PR against `new-pr`. A reviewer runs a test build (`bot, build`). After approval, Flathub creates `flathub/ai.almend.app` and the owner maintains it from then on.
+5. **Domain verification for ai.almend.app.** The app id is under `almend.ai` (reverse-DNS of `ai.almend.app`), so the verified badge needs control of that domain. In the Flathub developer portal, open the app's verification page. It gives a token. Serve that token at `https://almend.ai/.well-known/org.flathub.VerifiedApps.txt`, then press Verify. Until then the app is listed as unverified.
+6. **Updates.** For each release, open a PR on `flathub/ai.almend.app` with the new tag and commit and the regenerated source lists. Flathub's bot can do part of this through `x-checker-data`, which isn't set up here.
