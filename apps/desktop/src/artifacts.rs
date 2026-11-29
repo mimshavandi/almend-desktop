@@ -354,6 +354,10 @@ impl ArtifactTools {
 }
 
 impl ToolExecutor for RunTools {
+    fn run_finished(&self, run_id: Id) {
+        self.base.run_finished(run_id);
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let mut v = self.base.tools();
         if let Some(a) = &self.artifacts {

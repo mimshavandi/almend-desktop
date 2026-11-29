@@ -109,7 +109,7 @@ export function ChatView(p: Props) {
   const connectRef = useRef<HTMLButtonElement>(null);
   // Chat models are there but none is chosen (#219): ask for a choice, never pick one.
   const choose = !p.ready && chatModelsAvailable(p.catalog) && (p.catalog?.settings.slots["chat"] ?? "") === "";
-  // The draft lives in App when it passes one, so switching to Settings (e.g. a demios://
+  // The draft lives in App when it passes one, so switching to Settings (e.g. an almend://
   // link) and back keeps it.
   const [localDraft, setLocalDraft] = useState("");
   const draft = p.draft ?? localDraft;

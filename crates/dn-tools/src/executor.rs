@@ -266,6 +266,12 @@ enum Target {
 }
 
 impl Executor {
+    /// The connection the executor keeps (the ledger's), for the kept full results of
+    /// `agent.rs` (#510).
+    pub(crate) fn db(&self) -> &Arc<Mutex<rusqlite::Connection>> {
+        &self.ledger
+    }
+
     fn target(&self, cap: &McpCapability) -> Result<Target, ToolError> {
         let id = &cap.spec.id;
         if is_plugin_server(&cap.server_id) {

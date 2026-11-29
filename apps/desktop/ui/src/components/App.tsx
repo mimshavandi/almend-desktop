@@ -198,7 +198,7 @@ function Shell({ api }: { api: Api }) {
   // The composer's draft survives a switch to Settings (a link, ⌘,) and back.
   const [draft, setDraft] = useState("");
 
-  // demios://models/add links from the OS open the add-model confirmation (T-INF-12).
+  // almend://models/add links from the OS open the add-model confirmation (T-INF-12).
   const [addLink, setAddLink] = useState<AddModelLink | null>(null);
   const addLinkRef = useRef<AddModelLink | null>(null);
   addLinkRef.current = addLink;
@@ -216,7 +216,7 @@ function Shell({ api }: { api: Api }) {
         if (pending !== null) show(pending);
       })
       .catch((e: unknown) => {
-        if (alive) toast({ tone: "error", title: `demios:// links can't open in this window. ${errorMessage(e)}` });
+        if (alive) toast({ tone: "error", title: `almend:// links can't open in this window. ${errorMessage(e)}` });
       });
     return () => {
       alive = false;
