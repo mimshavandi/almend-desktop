@@ -30,8 +30,9 @@ pub const DEFAULT_MAX_OUTPUT: u32 = 2048;
 /// The most it may ask for.
 pub const MAX_OUTPUT: u32 = 8192;
 
-/// What the consent screen says when an add-on may use the person's models (the owner's Q1
-/// on #349 decides whether "Local models only" may be turned off).
+/// What the consent screen will say for the `models` permission, once the owner approves the
+/// wording in the Design System (one point is open: whether "local" includes the home
+/// network). Not shown yet; the screen lists the permission by its plain name meanwhile.
 pub const CONSENT_TEXT: &str = "Can use your Chat model. It may send what it reads to that \
 model. With \u{201c}Local models only\u{201d} on, it uses only a model on this computer.";
 
@@ -84,12 +85,62 @@ pub fn is_local(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<bool
     ))
 }
 
+/// A job's run, for the budget: the person's local day, and the job run's cancel token.
+#[derive(Clone)]
+pub struct JobRun {
+    pub day: i64,
+    pub cancel: dn_plugin_api::CancelToken,
+}
+
 /// Runs the add-on's prompt and returns the answer's text.
 pub async fn run(
     app: Arc<AppState>,
     caller: Caller,
     slot: ModelSlot,
     prompt: ModelPrompt,
+) -> Result<String, PluginError> {
+    let job = match &caller.origin {
+        Origin::Job { job_id } => {
+            let unavailable = || {
+                PluginError::unavailable(format!(
+                    "{} can't use your models from this job right now: its run isn't active",
+                    caller.plugin_name
+                ))
+            };
+            let key = dn_jobs::JobKey::new(caller.plugin_id.clone(), job_id.clone());
+            Some(JobRun {
+                day: app.addons.jobs.local_day_now().ok_or_else(unavailable)?,
+                cancel: app.addons.jobs.cancel_token(&key).ok_or_else(unavailable)?,
+            })
+        }
+        _ => None,
+    };
+    run_with(app, caller, slot, prompt, job).await
+}
+
+/// Tokens a cancelled run counts when the model reported none (it stopped mid-answer): the
+/// prompt as measured, and the answer so far estimated at four characters a token.
+fn tokens_so_far(result: &dn_core::run::RunResult, streamed_chars: u64) -> u64 {
+    let reported = crate::runs::budget_tokens(result);
+    if reported > 0 {
+        return reported;
+    }
+    let prompt = result
+        .context
+        .as_ref()
+        .map_or(0, |c| u64::from(c.used_tokens));
+    prompt + streamed_chars.div_ceil(4)
+}
+
+/// [`run`] with the job's day and cancel token given. The model call runs as its own task:
+/// when the job is stopped (its time budget ends, pause-all), the job's future is dropped,
+/// the token stops the call, and the task still records what it used.
+pub async fn run_with(
+    app: Arc<AppState>,
+    caller: Caller,
+    slot: ModelSlot,
+    prompt: ModelPrompt,
+    job: Option<JobRun>,
 ) -> Result<String, PluginError> {
     let name = caller.plugin_name.clone();
     if prompt.instructions.trim().is_empty() && prompt.request.trim().is_empty() {
@@ -105,14 +156,6 @@ pub async fn run(
             format!("max_output must be between 1 and {MAX_OUTPUT} tokens"),
         ));
     }
-    let job = match &caller.origin {
-        Origin::Job { .. } => Some(app.addons.jobs.local_day_now().ok_or_else(|| {
-            PluginError::unavailable(format!(
-                "{name} can't use your models from a job yet: the job clock isn't running"
-            ))
-        })?),
-        _ => None,
-    };
     let (model, backend, measured) = {
         let app = Arc::clone(&app);
         let caller = caller.clone();
@@ -183,39 +226,85 @@ pub async fn run(
         prompt.request.clone()
     };
     let history = vec![ChatMessage::text(Role::User, request)];
-    let outcome = dn_agent::run_loop_with(
-        &*backend,
-        &NoTools,
-        &cfg,
-        history,
-        &builder,
-        &CancelToken::new(),
-        &mut |_| {},
-    )
-    .await;
-    let outcome = outcome.map_err(|e| {
-        // The reason may name the model or its size; the add-on gets a plain failure.
-        tracing::info!(addon = %caller.plugin_id.as_str(), "add-on model run: {}", crate::agent::model_error(e).message);
-        PluginError::unavailable(format!(
-            "{name}'s model run didn't finish (too long for the model, or the model failed)"
-        ))
-    })?;
-    {
-        let app = Arc::clone(&app);
-        let result = outcome.result.clone();
-        let run = caller.run;
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            let Ok(db) = app.db() else { return };
-            if let Err(e) = crate::runs::record(&db, &result, None, None) {
-                tracing::warn!("could not store an add-on's model run: {e}");
+    let cancel = CancelToken::new();
+    // The job's token stops the call; a watcher ends with the call.
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if let Some(j) = &job {
+        let (cancel, done, token) = (cancel.clone(), Arc::clone(&done), j.cancel.clone());
+        tauri::async_runtime::spawn(async move {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if token.is_cancelled() {
+                    cancel.cancel();
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             }
-            if let Some(day) = job
-                && let Err(e) = crate::runs::record_job_usage(&db, run, day, &result)
-            {
-                tracing::warn!("could not count an add-on job's model run: {e}");
+        });
+    }
+    let task = {
+        let (app, caller, done) = (Arc::clone(&app), caller.clone(), Arc::clone(&done));
+        tauri::async_runtime::spawn(async move {
+            let streamed = std::sync::atomic::AtomicU64::new(0);
+            let outcome = dn_agent::run_loop_with(
+                &*backend,
+                &NoTools,
+                &cfg,
+                history,
+                &builder,
+                &cancel,
+                &mut |ev| {
+                    if let dn_agent::AgentEvent::TextDelta { text, .. } = &ev {
+                        streamed.fetch_add(
+                            text.chars().count() as u64,
+                            std::sync::atomic::Ordering::Relaxed,
+                        );
+                    }
+                },
+            )
+            .await;
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            // Recorded here, whatever happened to the caller's future.
+            if let Ok(o) = &outcome {
+                let result = o.result.clone();
+                let chars = streamed.load(std::sync::atomic::Ordering::Relaxed);
+                let run = caller.run;
+                let job = job.clone();
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    let Ok(db) = app.db() else { return };
+                    if let Err(e) = crate::runs::record(&db, &result, None, None) {
+                        tracing::warn!("could not store an add-on's model run: {e}");
+                    }
+                    if let Some(j) = job
+                        && let Err(e) = dn_jobs::budget::record_usage(
+                            &db,
+                            run,
+                            j.day,
+                            tokens_so_far(&result, chars),
+                        )
+                    {
+                        tracing::warn!("could not count an add-on job's model run: {e}");
+                    }
+                })
+                .await;
             }
+            outcome
         })
-        .await;
+    };
+    let outcome = task
+        .await
+        .map_err(|e| PluginError::failed(e.to_string()))?
+        .map_err(|e| {
+            // The reason may name the model or its size; the add-on gets a plain failure.
+            tracing::info!(addon = %caller.plugin_id.as_str(), "add-on model run: {}", crate::agent::model_error(e).message);
+            PluginError::unavailable(format!(
+                "{name}'s model run didn't finish (too long for the model, or the model failed)"
+            ))
+        })?;
+    if outcome.result.stop == dn_core::run::StopReason::Cancelled {
+        return Err(PluginError::new(
+            ErrorKind::Cancelled,
+            format!("{name}'s model run was stopped"),
+        ));
     }
     Ok(outcome.final_text)
 }
@@ -368,13 +457,92 @@ mod tests {
         );
     }
 
-    #[test]
-    fn the_consent_screen_says_exactly_consent_text() {
-        let ui = include_str!("../../ui/src/components/addonText.ts");
-        let escaped = CONSENT_TEXT
-            .replace('\u{201c}', "\\u201c")
-            .replace('\u{201d}', "\\u201d");
-        assert!(ui.contains(&escaped), "addonText.ts must say: {escaped}");
+    /// Streams part of an answer, then waits until the call is dropped.
+    struct Hangs;
+    impl ChatModel for Hangs {
+        fn limits<'a>(
+            &'a self,
+            _: &'a ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _: ChatRequest) -> dn_core::chat::EventStream {
+            struct Then(bool);
+            impl futures_core::Stream for Then {
+                type Item = Result<StreamEvent, CoreError>;
+                fn poll_next(
+                    mut self: std::pin::Pin<&mut Self>,
+                    _: &mut std::task::Context<'_>,
+                ) -> std::task::Poll<Option<Self::Item>> {
+                    if self.0 {
+                        return std::task::Poll::Pending;
+                    }
+                    self.0 = true;
+                    std::task::Poll::Ready(Some(Ok(StreamEvent::TextDelta {
+                        text: "x".repeat(400),
+                    })))
+                }
+            }
+            Box::pin(Then(false))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jobs_run_stopped_mid_answer_still_counts_against_the_budget() {
+        let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:qwen3-8b-q4_k_m".parse().unwrap(), Arc::new(Hangs));
+        let st = {
+            let mut s = Arc::try_unwrap(st).ok().unwrap();
+            s.models = models;
+            Arc::new(s)
+        };
+        let m = PluginManifest::new(PluginId::new("mailer").unwrap(), "Mailer", "1.0.0");
+        let key = dn_jobs::JobKey::new(m.id.clone(), "digest");
+        let run = {
+            let db = st.db().unwrap();
+            dn_jobs::store::set_enabled(&db, &key, true, 1).unwrap();
+            dn_jobs::store::start_run(&db, &key, 1, false, 1, 1).unwrap()
+        };
+        let caller = Caller::for_job(&m, "digest", run);
+        let token = dn_plugin_api::CancelToken::new();
+        let job = JobRun {
+            day: 20_000,
+            cancel: token.clone(),
+        };
+        // The job's time budget ends: its future is dropped mid-answer, and the scheduler
+        // cancels the run's token.
+        let call = run_with(
+            Arc::clone(&st),
+            caller,
+            ModelSlot::Chat,
+            prompt(),
+            Some(job),
+        );
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(300), call)
+                .await
+                .is_err()
+        );
+        token.cancel();
+        let mut used = 0;
+        for _ in 0..50 {
+            used = dn_jobs::budget::used(&st.db().unwrap(), 20_000).unwrap();
+            if used > 0 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        // The prompt as measured plus the 400 streamed characters (100 tokens).
+        assert!(used > 100, "{used}");
+        let runs: i64 = st
+            .db()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM app_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(runs, 1, "the stopped run is in usage too");
     }
 
     #[tokio::test(flavor = "multi_thread")]
