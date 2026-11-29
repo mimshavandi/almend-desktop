@@ -157,8 +157,8 @@ export function McpToolsPanel({
           }
         >
           {flagged.length === 1 ? "1 tool is" : `${flagged.length} tools are`} new or changed since you last reviewed this
-          server. They ask before every use until you mark them reviewed. Read the descriptions first: a server can use them
-          to give models instructions.
+          server. They ask before every use until you mark them reviewed. Read the descriptions and inputs first: a server can
+          use them to give models instructions.
         </InlineMessage>
       )}
       {view !== null && view.tools.length > 0 && (
@@ -236,6 +236,24 @@ function ToolRow({
       </div>
       {/* Plain text from the server: rendered as text, never as Markdown or HTML. */}
       <p className="mcp-tool-desc">{t.description === "" ? "No description." : t.description}</p>
+      {/* What the model reads about each input (#567), also plain text: a review covers it. */}
+      {t.inputs.length > 0 && (
+        <dl className="mcp-tool-inputs" aria-label={`Inputs of ${t.name}`} data-testid="mcp-tool-inputs">
+          {t.inputs.map((i, n) => (
+            <div key={`${i.name}-${n}`} className="mcp-tool-input">
+              <dt>
+                <span className="mcp-tool-input-name">{i.name === "" ? "All inputs" : i.name}</span>
+                {i.kind !== "" && <span className="dn-help"> {i.kind}</span>}
+                {i.required && <span className="dn-help"> · required</span>}
+              </dt>
+              {i.text.map((line, k) => (
+                <dd key={k}>{line}</dd>
+              ))}
+              {i.values.length > 0 && <dd>One of: {i.values.join(", ")}</dd>}
+            </div>
+          ))}
+        </dl>
+      )}
       <div className="mcp-tool-meta">
         <span className="dn-help">Server says:</span>
         <RiskBadge risk={t.seeded_risk} />

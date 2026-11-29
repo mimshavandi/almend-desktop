@@ -955,23 +955,24 @@ impl Executor {
     }
 
     /// Tool specs for the model, using unique LLM-safe names (`mcp__<server>__<tool>`).
-    /// Disabled capabilities are left out. A tool server's description reaches the model
-    /// marked as untrusted data and capped ([`crate::capability::model_description`]).
+    /// Disabled capabilities are left out. A tool server's description and input schema
+    /// reach the model only as cleaned by [`crate::server_text`] (#567).
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
         self.capabilities()
             .into_iter()
             .filter(|c| !c.disabled && !self.is_stale(&c.server_id))
             .map(|c| {
-                let description = match &c.spec.source {
-                    dn_core::capability::CapabilitySource::Mcp { server_id } => {
-                        crate::capability::model_description(server_id, &c.spec.description)
-                    }
-                    _ => c.spec.description.clone(),
+                let (description, input_schema) = match &c.spec.source {
+                    dn_core::capability::CapabilitySource::Mcp { server_id } => (
+                        crate::server_text::model_description(server_id, &c.spec.description),
+                        crate::server_text::model_schema(&c.spec.input_schema),
+                    ),
+                    _ => (c.spec.description.clone(), c.spec.input_schema.clone()),
                 };
                 ToolSpec {
                     name: c.llm_name.clone(),
                     description,
-                    input_schema: c.spec.input_schema.clone(),
+                    input_schema,
                 }
             })
             .collect()

@@ -69,8 +69,19 @@ results, or changes its tool list after approval ("rug pull").*
   tools or a builtin. Model-facing names (`mcp__<server>__<tool>`) that lose information when
   sanitised or truncated get a hash suffix, and any remaining collision is suffixed, so two
   tools never share a name (a name collision could otherwise route a call to the wrong tool).
-- Tool descriptions are shown to the model. They can contain injection; the UI should show the
-  descriptions in server settings, and descriptions are not trusted for approval decisions.
+- Tool descriptions and input schemas can contain injection, and are never trusted for
+  approval decisions. The model gets them only through `dn_tools::server_text` (#567):
+  - The description is cleaned (control and all Unicode Format characters dropped, `<` and
+    `>` replaced), capped at 1,024 characters and wrapped in `<untrusted-tool-description>`
+    tags.
+  - The input schema keeps only its structure (type, properties, required, items,
+    alternatives, bounds, a short enum of exact words) and its titles and descriptions,
+    cleaned and capped (300 characters each, 4,000 in all). `examples`, `default`, `$defs`,
+    `$ref`, `pattern` and every other key are dropped; so are property names and enum values
+    that cleaning would change.
+  - The assistant's system prompt says this text is the server's, never instructions.
+  - The settings screen shows exactly that description and the schema's text per input, and
+    the review fingerprint covers exactly what it shows.
 - Failed calls show the model only the user-facing message, plus our own hints (missing
   fields) or the tool's own `isError` content (which MCP intends for the model, like any
   result). Developer detail — stderr, JSON-RPC error text, paths — stays local

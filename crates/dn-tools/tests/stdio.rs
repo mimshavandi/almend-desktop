@@ -64,6 +64,15 @@ async fn a_stdio_servers_read_only_hint_isnt_trusted_by_default() {
         spec.description,
         "<untrusted-tool-description server=\"fixture\">\nEcho text back\n</untrusted-tool-description>"
     );
+    // Its schema reaches the model only as cleaned: here it has nothing to drop.
+    assert_eq!(
+        spec.input_schema,
+        serde_json::json!({
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+        })
+    );
 }
 
 #[tokio::test]
