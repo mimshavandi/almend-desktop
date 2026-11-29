@@ -1664,6 +1664,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-outlook"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "dn-agent",
+ "dn-core",
+ "dn-tools",
+ "jiff 1.0.2",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
 name = "dn-plugin-api"
 version = "0.1.0"
 dependencies = [
