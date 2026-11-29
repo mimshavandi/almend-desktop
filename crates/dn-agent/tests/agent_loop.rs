@@ -858,3 +858,109 @@ async fn the_time_limit_is_checked_between_tool_calls_never_cutting_one_off() {
     assert!(consistent(&out.messages));
     assert!(last_text(out.messages.last().unwrap()).contains("time limit"));
 }
+
+// ---------- run_finished (#510) ----------
+
+/// Records the runs it was told had finished.
+#[derive(Default)]
+struct Finishing {
+    notes: NotesTools,
+    finished: Mutex<Vec<dn_core::Id>>,
+}
+
+impl ToolExecutor for Finishing {
+    fn tools(&self) -> Vec<ToolSpec> {
+        self.notes.tools()
+    }
+    fn execute<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        self.notes.execute(call, ctx)
+    }
+    fn run_finished(&self, run_id: dn_core::Id) {
+        self.finished.lock().unwrap().push(run_id);
+    }
+}
+
+#[tokio::test]
+async fn tools_hear_once_that_a_run_finished_however_it_ended() {
+    // Completed.
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c", "search", json!({})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let tools = Finishing::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(*tools.finished.lock().unwrap(), [out.result.run_id]);
+    assert_eq!(tools.notes.run_ids.lock().unwrap()[0], out.result.run_id);
+    // Failed (the model errors): still told.
+    let model = ScriptedModel::new(vec![vec![]]);
+    let tools = Finishing::default();
+    assert!(
+        run_loop(
+            &model,
+            &tools,
+            &cfg(),
+            history(),
+            &CancelToken::new(),
+            &mut |_| {}
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(tools.finished.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn an_incognito_run_says_so_to_its_tools() {
+    let model = ScriptedModel::new(vec![
+        vec![
+            call("c", "search", json!({})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ],
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    #[derive(Default)]
+    struct Seen(Mutex<Vec<bool>>);
+    impl ToolExecutor for Seen {
+        fn tools(&self) -> Vec<ToolSpec> {
+            NotesTools::default().tools()
+        }
+        fn execute<'a>(
+            &'a self,
+            _call: &'a ToolCall,
+            ctx: &'a ToolContext,
+        ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+            self.0.lock().unwrap().push(ctx.incognito);
+            Box::pin(async { Ok(ToolOutput::text("ok")) })
+        }
+    }
+    let seen = Seen::default();
+    let mut c = cfg();
+    c.incognito = true;
+    run_loop(
+        &model,
+        &seen,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(*seen.0.lock().unwrap(), [true]);
+}

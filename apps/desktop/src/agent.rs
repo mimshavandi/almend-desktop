@@ -255,11 +255,22 @@ impl ManifestTools {
 impl ToolExecutor for ManifestTools {
     fn tools(&self) -> Vec<ToolSpec> {
         let allowed = self.allowed_names();
-        self.executor
+        let mut v: Vec<ToolSpec> = self
+            .executor
             .tool_specs()
             .into_iter()
             .filter(|s| allowed.contains(&s.name))
-            .collect()
+            .collect();
+        // Reading on in a cut result of this chat (#510): read-only, so always offered with
+        // any other tool.
+        if !v.is_empty() {
+            v.push(dn_tools::results::more_spec());
+        }
+        v
+    }
+
+    fn run_finished(&self, run_id: dn_core::Id) {
+        ToolExecutor::run_finished(&*self.executor, run_id);
     }
 
     fn execute<'a>(
@@ -268,7 +279,9 @@ impl ToolExecutor for ManifestTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
-            if !self.allowed_names().contains(&call.name) {
+            if call.name != dn_tools::results::MORE_TOOL
+                && !self.allowed_names().contains(&call.name)
+            {
                 return Ok(ToolOutput::error(format!(
                     "The tool `{}` isn't available to this assistant.",
                     call.name
