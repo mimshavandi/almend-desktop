@@ -64,6 +64,8 @@ interface Commands {
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
+  addon_cloud_consent_begin: { args: { id: string }; ret: string };
+  addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
   addons_set_paused: { args: { paused: boolean }; ret: null };
@@ -406,6 +408,11 @@ export const api = {
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
+  /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
+  addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),
+  /** On needs nothing; off needs the consent from `addonCloudConsentBegin`. */
+  addonSetModelsLocalOnly: (id: string, on: boolean, consent: string | null = null) =>
+    call("addon_set_models_local_only", { id, on, consent }),
   /** The window's offset from UTC, in minutes; background jobs start once it is known. */
   addonsStartJobs: () => call("addons_start_jobs", {}),
   addonsPaused: () => call("addons_paused", {}),
