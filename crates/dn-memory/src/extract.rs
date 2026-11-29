@@ -50,6 +50,11 @@ pub struct Excerpt {
     pub who: Who,
     pub text: String,
     pub at: i64,
+    /// Where tool or add-on content in it came from (ADR-0022). A tagged excerpt counts as
+    /// someone else's content: it's read only by a local model, and its memories are
+    /// claims. Callers pass it as [`Who::ThirdParty`] with the service's name; a tagged one
+    /// marked as the person's is treated as the service's anyway.
+    pub origins: dn_core::origin::Origins,
 }
 
 /// A model and how to refer to it in provenance.
@@ -293,6 +298,22 @@ pub async fn extract(
         return Ok(report);
     }
     let scope = store::write_scope(chat.project_id);
+    // A tagged excerpt is the service's content, whoever it's marked as.
+    let excerpts: Vec<Excerpt> = excerpts
+        .iter()
+        .cloned()
+        .map(|mut e| {
+            if e.who == Who::User
+                && let Some((origin, _)) = e.origins.iter().next()
+            {
+                e.who = Who::ThirdParty {
+                    from: origin.to_string(),
+                };
+            }
+            e
+        })
+        .collect();
+    let excerpts = excerpts.as_slice();
     let has_third = excerpts
         .iter()
         .any(|e| matches!(e.who, Who::ThirdParty { .. }));
@@ -307,9 +328,10 @@ pub async fn extract(
     }
     // The person's side (with Demios's replies as context) to the chat's own model.
     if has_own {
+        // Never a tagged excerpt, Demios's replies included: they may repeat a tool's content.
         let part: Vec<&Excerpt> = excerpts
             .iter()
-            .filter(|e| !matches!(e.who, Who::ThirdParty { .. }))
+            .filter(|e| !matches!(e.who, Who::ThirdParty { .. }) && e.origins.is_empty())
             .collect();
         run_part(conn, chat, &scope, &part, own_model, false, &mut report).await?;
     }
@@ -366,6 +388,7 @@ async fn run_part(
             continue;
         }
         let mut sources = Vec::new();
+        let mut origins = dn_core::origin::Origins::new();
         let mut bad = None;
         for sid in &c.source_ids {
             match by_id.get(sid.as_str()) {
@@ -389,6 +412,7 @@ async fn run_part(
                             }
                         ));
                     }
+                    origins = origins.union(&e.origins);
                     sources.push(Source {
                         kind: SourceKind::Message,
                         ref_id: e.message_id.clone(),
@@ -426,6 +450,7 @@ async fn run_part(
             third_party: c.third_party,
             created_by: format!("model:{}@{EXTRACT_VERSION}", m.id()),
             sources,
+            origins,
         };
         match store::suggest(conn, s) {
             Ok(item) => report.added.push(item),
@@ -608,6 +633,7 @@ mod tests {
             who,
             text: text.into(),
             at: 1,
+            origins: Default::default(),
         }
     }
 
@@ -687,6 +713,60 @@ mod tests {
         assert!(reasons.iter().any(|r| r.contains("that source's content")));
         let d = store::detail(&c, &r.added[0].id).unwrap().unwrap();
         assert_eq!(d.sources[0].ref_id, "m1");
+    }
+
+    #[tokio::test]
+    async fn a_tagged_excerpt_counts_as_the_services_and_its_claim_carries_the_origin() {
+        use dn_core::origin::{OriginId, Origins, Stamp};
+        let c = db();
+        let gmail = OriginId::mcp("gmail").unwrap();
+        let o = Origins::one(
+            gmail.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 1,
+            },
+        );
+        // A tool result the app passed as the person's (wrongly): it's still the service's.
+        let mut leaked = ex("m1", Who::User, "Lease ends in May. SECRET-91");
+        leaked.origins = o.clone();
+        let mut reply = ex("m2", Who::Assistant, "The lease ends in May (SECRET-91).");
+        reply.origins = o.clone();
+        let own_words = ex("m3", Who::User, "I like Fridays");
+        let own = Scripted::new(&[r#"{"candidates":[]}"#]);
+        let local = Scripted::new(&[&format!(
+            r#"{{"candidates":[{{"kind":"fact","subject":"Lease","text":"{gmail} says the lease ends in May","source_ids":["E1"],"third_party":true,"from":"{gmail}"}}]}}"#
+        )]);
+        let r = extract(
+            &c,
+            &chat(false),
+            &[leaked, reply, own_words],
+            &uses(&own, "claude-x", false),
+            Some(&uses(&local, "qwen3-8b", true)),
+        )
+        .await
+        .unwrap();
+        assert!(
+            own.seen().iter().all(|s| !s.contains("SECRET-91")),
+            "the cloud model never sees tagged text, Demios's replies included"
+        );
+        assert_eq!(r.added.len(), 1, "{:?}", r.dropped);
+        assert!(r.added[0].third_party);
+        assert_eq!(r.added[0].origins, o);
+        // With no local model, a cloud chat model is refused outright.
+        let none = extract(
+            &c,
+            &chat(false),
+            &[{
+                let mut e = ex("m9", Who::User, "x");
+                e.origins = o;
+                e
+            }],
+            &uses(&Scripted::new(&[]), "claude-x", false),
+            Some(&uses(&Scripted::new(&[]), "claude-y", false)),
+        )
+        .await;
+        assert!(matches!(none, Err(ExtractError::NotLocal)));
     }
 
     #[tokio::test]
@@ -887,6 +967,7 @@ mod tests {
                     title: "Mail".into(),
                     at: 1,
                 }],
+                origins: Default::default(),
             },
         )
         .unwrap();

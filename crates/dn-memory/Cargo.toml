@@ -8,6 +8,10 @@ repository.workspace = true
 rust-version.workspace = true
 description = "The memory store (ADR-0020 §4): memory items with scope, trust and sources, the pending queue, purge by source; added with the owner's approval, 2026-11-28 (#346)."
 
+[features]
+# The workspace no-leftovers test seeds through this (ADR-0022 §4); never in a build.
+test-seams = []
+
 [dependencies]
 dn-agent.workspace = true
 dn-core.workspace = true

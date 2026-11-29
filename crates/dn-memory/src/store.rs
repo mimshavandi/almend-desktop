@@ -1,5 +1,6 @@
 //! The memory API over `&rusqlite::Connection`.
 
+use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -186,6 +187,10 @@ pub struct Item {
     pub last_used_in: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Where tool or add-on content in it came from (ADR-0022): removed with that origin's
+    /// data. An edit keeps them; only deleting the item clears them.
+    #[serde(default)]
+    pub origins: Origins,
 }
 
 /// An earlier version of an item (Why › Earlier versions).
@@ -219,6 +224,9 @@ pub struct Suggestion {
     /// `model:<model id>@<prompt version>`.
     pub created_by: String,
     pub sources: Vec<Source>,
+    /// The origins of the excerpts it came from (ADR-0022). A tagged suggestion is always a
+    /// third-party claim.
+    pub origins: Origins,
 }
 
 /// The switches for a scope (Settings › Memory and a project's Memory card).
@@ -262,7 +270,7 @@ pub struct Deleted {
 
 const COLS: &str = "id, scope, kind, subject, text, status, trust, third_party, created_by, \
                     valid_from, valid_to, superseded_by, last_used_at, last_used_in, created_at, \
-                    updated_at";
+                    updated_at, origins";
 
 fn conv<T>(r: Result<T>) -> rusqlite::Result<T> {
     r.map_err(|e| {
@@ -288,6 +296,10 @@ fn item_from(row: &Row<'_>) -> rusqlite::Result<Item> {
         last_used_in: row.get(13)?,
         created_at: row.get(14)?,
         updated_at: row.get(15)?,
+        origins: conv(
+            Origins::from_json(row.get::<_, Option<String>>(16)?.as_deref())
+                .map_err(|e| MemoryError::Invalid(e.to_string())),
+        )?,
     })
 }
 
@@ -301,7 +313,7 @@ fn clean(field: &str, s: &str) -> Result<String> {
 
 fn insert(conn: &Connection, it: &Item, sources: &[Source]) -> Result<()> {
     conn.execute(
-        &format!("INSERT INTO memory_items ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16)"),
+        &format!("INSERT INTO memory_items ({COLS}) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17)"),
         params![
             it.id,
             it.scope.to_string(),
@@ -318,7 +330,8 @@ fn insert(conn: &Connection, it: &Item, sources: &[Source]) -> Result<()> {
             it.last_used_at,
             it.last_used_in,
             it.created_at,
-            it.updated_at
+            it.updated_at,
+            it.origins.to_json()
         ],
     )?;
     for s in sources {
@@ -361,6 +374,7 @@ fn new_item(scope: Scope, kind: Kind, subject: String, text: String) -> Item {
         last_used_in: None,
         created_at: now,
         updated_at: now,
+        origins: Origins::new(),
     }
 }
 
@@ -473,6 +487,11 @@ pub fn suggest(conn: &Connection, s: Suggestion) -> Result<Item> {
                 "an inferred memory names the model that suggested it".into(),
             ));
         }
+        if !s.origins.is_empty() && !s.third_party {
+            return Err(MemoryError::Invalid(
+                "a memory from a connected service's content is a claim about it".into(),
+            ));
+        }
         if s.third_party && !matches!(s.kind, Kind::Fact | Kind::Person | Kind::Commitment) {
             return Err(MemoryError::Invalid(format!(
                 "a memory from someone else's content can't be a {}",
@@ -492,6 +511,7 @@ pub fn suggest(conn: &Connection, s: Suggestion) -> Result<Item> {
             Trust::OwnContent
         };
         it.created_by = s.created_by;
+        it.origins = s.origins;
         let auto = !s.third_party && settings(conn, &s.scope)?.remember_automatically;
         it.status = if auto {
             Status::Active
@@ -1036,4 +1056,122 @@ pub fn export(conn: &Connection) -> Result<serde_json::Value> {
         .map(|id| detail(conn, id)?.ok_or_else(|| MemoryError::NotFound(id.clone())))
         .collect::<Result<Vec<_>>>()?;
     Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items }))
+}
+
+// ---- data origin (ADR-0022)
+
+fn to_sql(e: MemoryError) -> rusqlite::Error {
+    match e {
+        MemoryError::Sqlite(e) => e,
+        other => rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
+            other.to_string(),
+        ))),
+    }
+}
+
+/// Items holding content of `removal`'s origin that it applies to: candidates found through
+/// `json_each` with the id bound (no JSON path is built from it), then checked with
+/// [`Origins::matches`].
+fn matching(conn: &Connection, removal: &Removal) -> Result<Vec<Item>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT {COLS} FROM memory_items WHERE origins IS NOT NULL AND EXISTS \
+         (SELECT 1 FROM json_each(memory_items.origins) WHERE json_each.key = ?1)"
+    ))?;
+    let items: Vec<Item> = st
+        .query_map([removal.origin().as_str()], item_from)?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok(items
+        .into_iter()
+        .filter(|i| i.origins.matches(removal))
+        .collect())
+}
+
+/// Removes every item holding content `removal` applies to (an origin's data expired or
+/// revoked, ADR-0022): the item with its versions, sources, search entry and uses, any
+/// status (pending ones too). Its sources are recorded as forgotten, so no Undo copy brings
+/// them back, and the tombstone keeps only the id. An item it superseded stays superseded,
+/// with nothing pointing at it. Idempotent; a savepoint, so it runs inside the caller's
+/// transaction. Returns how many items went.
+pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
+    atomic(conn, || {
+        let items = matching(conn, removal)?;
+        for it in &items {
+            let sources: Vec<(String, String)> = conn
+                .prepare("SELECT kind, ref_id FROM memory_sources WHERE item_id = ?1")?
+                .query_map([&it.id], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<_>>()?;
+            for (kind, ref_id) in sources {
+                conn.execute(
+                    "INSERT OR IGNORE INTO memory_forgotten (kind, ref_id) VALUES (?1, ?2)",
+                    params![kind, ref_id],
+                )?;
+            }
+            conn.execute(
+                "UPDATE memory_items SET superseded_by = NULL WHERE superseded_by = ?1",
+                [&it.id],
+            )?;
+            remove(conn, &it.id)?;
+        }
+        Ok(items.len())
+    })
+    .map_err(to_sql)
+}
+
+/// The origins in memory's items, each with its lowest generation and oldest content, for
+/// the sweep's next run.
+pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
+    let mut st = conn.prepare("SELECT origins FROM memory_items WHERE origins IS NOT NULL")?;
+    let mut all = Origins::new();
+    for stored in st.query_map([], |r| r.get::<_, String>(0))? {
+        let o = Origins::from_json(Some(&stored?)).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(0, rusqlite::types::Type::Text, Box::new(e))
+        })?;
+        all = all.union(&o);
+    }
+    Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
+}
+
+/// Test seam for the workspace's no-leftovers test (ADR-0022 §4): one item tagged with
+/// `origin`, holding `text` in every text column memory owns (subject, text, an earlier
+/// version, a source title, the search index, a use).
+#[cfg(any(test, feature = "test-seams"))]
+#[doc(hidden)]
+pub fn seed_sentinel_for_tests(
+    conn: &Connection,
+    origin: &OriginId,
+    text: &str,
+) -> rusqlite::Result<()> {
+    let mut it = new_item(Scope::Account, Kind::Fact, text.to_owned(), text.to_owned());
+    it.third_party = true;
+    it.trust = Trust::ThirdParty;
+    it.status = Status::Pending;
+    it.created_by = "model:test@seed".into();
+    it.origins = Origins::one(
+        origin.clone(),
+        Stamp {
+            generation: 0,
+            first_at_ms: it.created_at,
+        },
+    );
+    let source = Source {
+        kind: SourceKind::Message,
+        ref_id: format!("seed-{}", it.id),
+        conversation_id: None,
+        title: text.to_owned(),
+        at: it.created_at,
+    };
+    atomic(conn, || {
+        insert(conn, &it, std::slice::from_ref(&source))?;
+        conn.execute(
+            "INSERT INTO memory_versions (item_id, text, kind, subject, scope, valid_from, valid_to) \
+             VALUES (?1, ?2, 'fact', ?2, 'account', 0, 1)",
+            params![it.id, text],
+        )?;
+        conn.execute(
+            "INSERT INTO memory_used (message_id, item_id, how) VALUES ('seed', ?1, 'retrieved')",
+            [&it.id],
+        )?;
+        Ok(())
+    })
+    .map_err(to_sql)
 }

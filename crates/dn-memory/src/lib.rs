@@ -34,7 +34,8 @@ pub use store::*;
 
 /// The `memory_*` tables (composed by dn-store's migration runner).
 pub fn migrations() -> &'static [&'static str] {
-    &[r#"
+    &[
+        r#"
 CREATE TABLE memory_items (
     id            TEXT PRIMARY KEY,
     scope         TEXT NOT NULL,
@@ -98,7 +99,13 @@ CREATE TABLE memory_tombstones (
     id         TEXT PRIMARY KEY,
     deleted_at INTEGER NOT NULL
 );
-"#]
+"#,
+        // ADR-0022: where tool or add-on content in an item came from.
+        r#"
+ALTER TABLE memory_items ADD COLUMN origins TEXT;
+CREATE INDEX memory_items_tagged ON memory_items (id) WHERE origins IS NOT NULL;
+"#,
+    ]
 }
 
 #[cfg(test)]

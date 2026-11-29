@@ -28,6 +28,7 @@ fn suggestion(scope: Scope, text: &str, third_party: bool, kind: Kind) -> Sugges
         third_party,
         created_by: "model:qwen3-8b@memory-extract-v1".into(),
         sources: vec![msg("m1", "c1")],
+        origins: Default::default(),
     }
 }
 
@@ -574,4 +575,262 @@ fn an_item_cant_supersede_itself_or_move_between_add_ons_and_failures_leave_noth
         .is_err()
     );
     assert!(detail(&c, &a.id).unwrap().unwrap().versions.is_empty());
+}
+
+// ---- data origin (ADR-0022)
+
+mod origin {
+    use super::*;
+    use dn_core::origin::{OriginId, Origins, Removal, Stamp};
+
+    fn mail() -> OriginId {
+        OriginId::mcp("gmail").unwrap()
+    }
+
+    fn stamped(generation: u32, first_at_ms: i64) -> Origins {
+        Origins::one(
+            mail(),
+            Stamp {
+                generation,
+                first_at_ms,
+            },
+        )
+    }
+
+    /// A kept claim from the mail server's content.
+    fn tagged(c: &Connection, text: &str, origins: Origins, src: &str) -> Item {
+        let mut s = suggestion(Scope::Account, text, true, Kind::Fact);
+        s.sources = vec![msg(src, "c1")];
+        s.origins = origins;
+        let it = suggest(c, s).unwrap();
+        keep(c, &it.id).unwrap()
+    }
+
+    fn count(c: &Connection, sql: &str, id: &str) -> i64 {
+        c.query_row(sql, [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn revoking_removes_the_item_everywhere_and_only_up_to_its_generation() {
+        let c = db();
+        let old = tagged(&c, "Alice: the lease ends in May", stamped(1, 100), "m1");
+        let mine = add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "home",
+            "I live in Lisbon",
+            None,
+        )
+        .unwrap();
+        record_used(&c, "msg1", "Chat", &[(old.id.clone(), "retrieved")]).unwrap();
+        let revoke = |g| Removal::Revoke {
+            origin: mail(),
+            up_to_generation: g,
+        };
+        assert_eq!(
+            remove_by_origin(&c, &revoke(0)).unwrap(),
+            0,
+            "a newer generation stays"
+        );
+        assert_eq!(remove_by_origin(&c, &revoke(1)).unwrap(), 1);
+        assert!(get(&c, &old.id).unwrap().is_none());
+        for table in [
+            "memory_sources",
+            "memory_versions",
+            "memory_used",
+            "memory_fts",
+        ] {
+            assert_eq!(
+                count(
+                    &c,
+                    &format!("SELECT COUNT(*) FROM {table} WHERE item_id = ?1"),
+                    &old.id
+                ),
+                0,
+                "{table}"
+            );
+        }
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_tombstones WHERE id = ?1",
+                &old.id
+            ),
+            1,
+            "a tombstone with only the id"
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_forgotten WHERE ref_id = ?1",
+                "m1"
+            ),
+            1
+        );
+        assert!(
+            get(&c, &mine.id).unwrap().is_some(),
+            "untagged content stays"
+        );
+        assert_eq!(remove_by_origin(&c, &revoke(1)).unwrap(), 0, "idempotent");
+    }
+
+    #[test]
+    fn expiry_includes_the_exact_age_and_mixed_rows_go_with_either_origin() {
+        let c = db();
+        let a = tagged(&c, "Alice: invoice due", stamped(0, 1_000), "m1");
+        let other = OriginId::plugin("notes").unwrap();
+        let both = stamped(0, 5_000).union(&Origins::one(
+            other.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 9_000,
+            },
+        ));
+        let b = tagged(&c, "Bob: notes say Friday", both, "m2");
+        let expire = |origin: &OriginId, before_ms| Removal::Expire {
+            origin: origin.clone(),
+            before_ms,
+        };
+        assert_eq!(remove_by_origin(&c, &expire(&mail(), 999)).unwrap(), 0);
+        assert_eq!(
+            remove_by_origin(&c, &expire(&mail(), 1_000)).unwrap(),
+            1,
+            "<="
+        );
+        assert!(get(&c, &a.id).unwrap().is_none());
+        assert_eq!(remove_by_origin(&c, &expire(&other, 9_000)).unwrap(), 1);
+        assert!(get(&c, &b.id).unwrap().is_none(), "one origin is enough");
+    }
+
+    #[test]
+    fn an_edit_keeps_the_origins_and_undo_cant_bring_a_removed_item_back() {
+        let c = db();
+        let it = tagged(&c, "Alice: the lease ends in May", stamped(0, 1), "m1");
+        let edited = edit(
+            &c,
+            &it.id,
+            Edit {
+                text: "The lease ends in May".into(),
+                kind: Kind::Fact,
+                subject: "lease".into(),
+                scope: Scope::Account,
+            },
+        )
+        .unwrap();
+        assert!(!edited.third_party && edited.trust == Trust::UserStated);
+        assert_eq!(
+            edited.origins,
+            stamped(0, 1),
+            "the person's edit keeps the origin"
+        );
+        // In the profile now (the person's words), and the profile says where it came from.
+        let p = crate::read::profile(&c, &[Scope::Account], 10_000.0, |t| t.len() as f64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.origins, stamped(0, 1));
+        // Deleted for Undo, then the origin is revoked meanwhile.
+        let held = delete(&c, &it.id).unwrap();
+        assert_eq!(
+            held.detail.item.origins,
+            stamped(0, 1),
+            "the app sees it on the copy"
+        );
+        let removal = Removal::Revoke {
+            origin: mail(),
+            up_to_generation: 0,
+        };
+        remove_by_origin(&c, &removal).unwrap();
+        // The app's Undo checks the held copy's origins against what was removed meanwhile
+        // (design §2.4): the edit's settings source would otherwise let it back in.
+        assert!(held.detail.item.origins.matches(&removal));
+    }
+
+    #[test]
+    fn a_superseded_item_stays_superseded_when_its_successor_is_removed() {
+        let c = db();
+        let older = add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "lease",
+            "Lease ends in April",
+            None,
+        )
+        .unwrap();
+        let newer = tagged(&c, "Alice: the lease ends in May", stamped(0, 1), "m1");
+        supersede(&c, &older.id, &newer.id).unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: mail(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        let o = get(&c, &older.id).unwrap().unwrap();
+        assert_eq!(
+            o.status,
+            Status::Superseded,
+            "nothing comes back on its own"
+        );
+        assert_eq!(o.superseded_by, None, "and nothing points at a gone item");
+    }
+
+    #[test]
+    fn a_tagged_suggestion_must_be_a_claim_and_origins_present_reports_the_oldest() {
+        let c = db();
+        let mut s = suggestion(Scope::Account, "the lease ends in May", false, Kind::Fact);
+        s.origins = stamped(0, 1);
+        assert!(matches!(suggest(&c, s), Err(MemoryError::Invalid(_))));
+        tagged(&c, "Alice: a", stamped(3, 50), "m1");
+        tagged(&c, "Alice: b", stamped(2, 70), "m2");
+        let present = origins_present(&c).unwrap();
+        assert_eq!(
+            present,
+            vec![(
+                mail(),
+                Stamp {
+                    generation: 2,
+                    first_at_ms: 50
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn the_seed_seam_fills_every_text_column_and_removal_clears_it() {
+        let c = db();
+        let sentinel = "SENTINEL-7f3a";
+        seed_sentinel_for_tests(&c, &mail(), sentinel).unwrap();
+        let hits = |c: &Connection| -> i64 {
+            [
+                "SELECT COUNT(*) FROM memory_items WHERE subject LIKE ?1 OR text LIKE ?1",
+                "SELECT COUNT(*) FROM memory_versions WHERE subject LIKE ?1 OR text LIKE ?1",
+                "SELECT COUNT(*) FROM memory_sources WHERE title LIKE ?1",
+                "SELECT COUNT(*) FROM memory_fts WHERE subject LIKE ?1 OR text LIKE ?1",
+            ]
+            .iter()
+            .map(|q| count(c, q, &format!("%{sentinel}%")))
+            .sum()
+        };
+        assert_eq!(hits(&c), 4, "one row in each of the four tables");
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: mail(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(hits(&c), 0);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_used WHERE message_id = ?1",
+                "seed"
+            ),
+            0
+        );
+    }
 }
