@@ -37,7 +37,7 @@ pub struct Origins(BTreeMap<OriginId, Stamp>);
 
 impl Origins {
     pub fn is_empty(&self) -> bool;
-    pub fn add(&mut self, id: OriginId, stamp: Stamp); // keeps the older first_at
+    pub fn add(&mut self, id: OriginId, stamp: Stamp); // keeps the older first_at and the lower generation
     pub fn union(&self, other: &Origins) -> Origins;   // per origin, the older first_at
     pub fn to_json(&self) -> Option<String>;           // None when empty (stored as NULL)
     pub fn from_json(s: Option<&str>) -> Result<Origins, CoreError>;
@@ -84,7 +84,7 @@ pub fn remove_by_origin(conn: &rusqlite::Connection, removal: &Removal) -> rusql
 pub fn origins_present(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>>;
 ```
 
-- A row matches `Expire` when its set has `origin` with `first_at_ms < before_ms`.
+- A row matches `Expire` when its set has `origin` with `first_at_ms <= before_ms` (the runner passes `now - max_age`).
 - A row matches `Revoke` when its set has `origin` with `generation <= up_to_generation`.
 - Matching on one origin is enough. Mixed rows go too (ADR-0022 §2).
 - **Matching** uses `json_each`, with the id bound as a parameter. No JSON path is built from an id:
@@ -92,7 +92,7 @@ pub fn origins_present(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<(Ori
   ```sql
   … WHERE origins IS NOT NULL AND EXISTS (
       SELECT 1 FROM json_each(origins)
-      WHERE key = ?1 AND json_extract(value, '$.first_at_ms') < ?2)
+      WHERE key = ?1 AND json_extract(value, '$.first_at_ms') <= ?2)
   ```
 - Each crate adds `CREATE INDEX <prefix>_origins ON <table>(id) WHERE origins IS NOT NULL` so the sweep never scans untagged rows.
 
