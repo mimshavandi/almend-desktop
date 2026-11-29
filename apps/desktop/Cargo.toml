@@ -57,6 +57,7 @@ dn-tools = { path = "../../crates/dn-tools", version = "0.1.0" }
 dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.1.0" }
 dn-inference = { path = "../../crates/dn-inference", version = "0.1.0" }
 dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
+dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-models = { path = "../../crates/dn-models", version = "0.1.0" }
 # Settings › Node: this computer's device keys, pairing and the paired channel (ADR-0014).
 # The context assembler every chat turn goes through (ADR-0020).

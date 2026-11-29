@@ -450,6 +450,10 @@ fn start(
                 conversation_id: Some(conversation_id),
             },
         ),
+        chats: (mode == ArtifactMode::Tools).then(|| crate::chat_search::ChatSearch {
+            state: Arc::clone(&state),
+            conversation_id,
+        }),
     });
     // The chat's skill only narrows: approvals are decided behind this, by the executor.
     let tools = match &skill {
@@ -500,6 +504,8 @@ fn start(
         })
         .await;
         state.end_live(message_id);
+        // The turn is stored: the chat's entry in the past-chats index follows (#346).
+        crate::knowledge::chat_changed(conversation_id);
         // This run's waiting approvals closed with it; report them expired now.
         state.prune_closed_approvals();
         state.release(conversation_id, token);
@@ -1770,6 +1776,7 @@ mod tests {
             artifacts: None,
             contrast: true,
             data: None,
+            chats: None,
         };
         let ctx = dn_agent::ToolContext {
             agent_id: "assistant.default".into(),
