@@ -1318,7 +1318,7 @@ pub async fn delete_hf_token(state: AppStateRef<'_>) -> IpcResult<bool> {
     .await
 }
 
-// ---- demios://models/add links (T-INF-12)
+// ---- almend://models/add links (T-INF-12)
 
 /// The add-model screen subscribes to links from the OS; returns one that arrived first.
 #[tauri::command]
@@ -1371,6 +1371,8 @@ mod tests {
             license: "mit".into(),
             notes: String::new(),
             tool_support: None,
+            template_sha256: None,
+            tokenizer_sha256: None,
         }
     }
 

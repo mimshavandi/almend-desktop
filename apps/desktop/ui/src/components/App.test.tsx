@@ -37,6 +37,8 @@ const noAddons = {
   addonConsent: async () => null,
   addonSetPermission: async () => null,
   addonSetEnabled: async () => null,
+  addonCloudConsentBegin: async () => "consent",
+  addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
   addonsSetPaused: async () => null,
@@ -672,7 +674,7 @@ describe("App", () => {
     expect(JSON.stringify(reports)).not.toContain("private question");
   });
 
-  it("a demios:// link opens the add-model confirmation and downloads nothing by itself", async () => {
+  it("an almend:// link opens the add-model confirmation and downloads nothing by itself", async () => {
     const { api } = fakeApi();
     const calls: string[] = [];
     api.watchAddLinks = async () => ({ repo: "org/Tiny-GGUF", file: null, quant: "Q8_0", revision: null });
@@ -1796,11 +1798,11 @@ describe("No silent fallbacks (#141)", () => {
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
 
-  it("says demios:// links can't open when watching for them fails", async () => {
+  it("says almend:// links can't open when watching for them fails", async () => {
     const { api } = fakeApi();
     api.watchAddLinks = async () => fail();
     render(<App api={api} />);
-    expect(await screen.findByText(/demios:\/\/ links can't open in this window/)).toBeTruthy();
+    expect(await screen.findByText(/almend:\/\/ links can't open in this window/)).toBeTruthy();
   });
 
   it("shows an error with Retry when the models on this device can't be loaded", async () => {
@@ -1851,6 +1853,7 @@ describe("Settings sections (#174)", () => {
         needs_consent: false,
         waiting: 0,
         has_jobs: false,
+        cloud_refused: null,
       },
     ];
     render(<App api={api} />);

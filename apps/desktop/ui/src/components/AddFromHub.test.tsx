@@ -343,7 +343,7 @@ describe("Add a model dialog (#174)", () => {
     expect(((await screen.findByLabelText("Search models")) as HTMLInputElement).value).toBe("qwen coder");
   });
 
-  it("a demios:// link opens the dialog on that model", async () => {
+  it("an almend:// link opens the dialog on that model", async () => {
     const f = fake();
     (f.api as unknown as { hubResolveLink: unknown }).hubResolveLink = async () => repoView({ selected: "Tiny-Q4_K_M" });
     (f.api as unknown as { watchLocalModels: unknown }).watchLocalModels = async () => [];
