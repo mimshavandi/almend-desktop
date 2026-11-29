@@ -14,6 +14,9 @@ pub struct File {
     pub path: String,
     /// The text to match; `None` when nothing of it can be matched.
     pub text: Option<String>,
+    /// Another reading of the same bytes, matched too: the lossy UTF-8 reading of a file
+    /// decoded as UTF-16, so a byte order mark can't turn plain text into something else.
+    pub also: Option<String>,
     pub coverage: FileCoverage,
 }
 
@@ -33,6 +36,7 @@ impl File {
         Self {
             path: name.to_owned(),
             text: Some(kept.to_owned()),
+            also: None,
             coverage: FileCoverage {
                 path: name.to_owned(),
                 executable: false,
@@ -64,6 +68,7 @@ impl File {
             },
             path,
             text: None,
+            also: None,
         }
     }
 }
@@ -231,23 +236,21 @@ impl Reader<'_> {
         let head = &bytes[..bytes.len().min(SNIFF_BYTES)];
         let executable = surface::is_executable(&path, head, exec_bit(&opened));
         let critical = surface::is_coverage_critical(&path, executable);
-        let text = match decode(&bytes) {
-            Decoded::Text(t) => t,
-            Decoded::Binary => {
-                // Only a file that is a known passive format by its bytes, and that nothing
-                // reads as instructions or runs, is skipped. Anything else is matched as far
-                // as its text goes and is a gap.
-                if !executable && !critical && !text_by_name(&path) && passive_binary(head) {
-                    self.tree.skipped_binary.push(path);
-                    return;
-                }
-                gaps.push(Gap::Binary);
-                String::from_utf8_lossy(&bytes).into_owned()
+        let decoded = decode(&bytes);
+        if decoded.binary {
+            // Only a file whose extension and full signature agree on a passive format, and
+            // that can't run and isn't an instruction, hook or settings file, is skipped.
+            // Anything else is matched as far as its text goes and is a gap.
+            if !executable && !critical && passive_binary(&path, head) {
+                self.tree.skipped_binary.push(path);
+                return;
             }
-        };
-        let critical = critical || (gaps.contains(&Gap::Binary) && text_by_name(&path));
+            gaps.push(Gap::Binary);
+        }
+        let critical = critical || (decoded.binary && text_by_name(&path));
         self.tree.files.push(File {
-            text: Some(text),
+            text: Some(decoded.text),
+            also: decoded.also,
             coverage: FileCoverage {
                 path: path.clone(),
                 executable,
@@ -259,82 +262,137 @@ impl Reader<'_> {
     }
 }
 
-enum Decoded {
-    Text(String),
-    /// NUL bytes, or a byte order mark this doesn't decode (UTF-32).
-    Binary,
+struct Decoded {
+    /// The main reading: UTF-16 for a plausible UTF-16 file, else lossy UTF-8.
+    text: String,
+    /// The lossy UTF-8 reading too, when the main one is UTF-16.
+    also: Option<String>,
+    /// NUL bytes, a byte order mark that doesn't fit the bytes, UTF-32, or bad UTF-16.
+    binary: bool,
 }
 
-/// UTF-8, or UTF-16 with a byte order mark. A NUL byte in UTF-8, or an unpaired UTF-16
-/// surrogate, makes it binary.
+/// Reads `bytes` as text. Every reading is matched, so no encoding trick can make text
+/// disappear: a file with a UTF-16 byte order mark is matched as UTF-16 and as lossy UTF-8.
+/// A byte order mark followed by bytes that are valid UTF-8 without NULs isn't UTF-16 (real
+/// UTF-16 of ASCII-range text has a NUL in every other byte); it's read as UTF-8 and marked
+/// binary.
 fn decode(bytes: &[u8]) -> Decoded {
+    let lossy = || String::from_utf8_lossy(bytes).into_owned();
     if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
-        return Decoded::Binary;
+        return Decoded {
+            text: lossy(),
+            also: None,
+            binary: true,
+        };
     }
-    let utf16 = |little: bool| {
-        let (pairs, _) = bytes[2..].as_chunks::<2>();
+    let little = bytes.starts_with(&[0xFF, 0xFE]);
+    if little || bytes.starts_with(&[0xFE, 0xFF]) {
+        let rest = &bytes[2..];
+        let plausible = rest.contains(&0) || std::str::from_utf8(rest).is_err();
+        if !plausible {
+            return Decoded {
+                text: lossy(),
+                also: None,
+                binary: true,
+            };
+        }
+        let (pairs, odd) = rest.as_chunks::<2>();
         let units = pairs.iter().map(|c| {
             if little {
-                u16::from_le_bytes([c[0], c[1]])
+                u16::from_le_bytes(*c)
             } else {
-                u16::from_be_bytes([c[0], c[1]])
+                u16::from_be_bytes(*c)
             }
         });
-        let text: Result<String, _> = char::decode_utf16(units).collect();
-        match text {
-            Ok(t) if !t.contains('\0') && bytes.len().is_multiple_of(2) => Decoded::Text(t),
-            _ => Decoded::Binary,
-        }
-    };
-    if bytes.starts_with(&[0xFF, 0xFE]) {
-        return utf16(true);
+        let mut bad = !odd.is_empty();
+        let text: String = char::decode_utf16(units)
+            .map(|r| {
+                r.unwrap_or_else(|_| {
+                    bad = true;
+                    char::REPLACEMENT_CHARACTER
+                })
+            })
+            .collect();
+        let bad = bad || text.contains('\0');
+        return Decoded {
+            text,
+            also: Some(lossy()),
+            binary: bad,
+        };
     }
-    if bytes.starts_with(&[0xFE, 0xFF]) {
-        return utf16(false);
+    Decoded {
+        text: lossy(),
+        also: None,
+        binary: bytes.contains(&0),
     }
-    if bytes.contains(&0) {
-        return Decoded::Binary;
-    }
-    Decoded::Text(String::from_utf8_lossy(bytes).into_owned())
 }
 
-/// Files read as text by name: a gap in them counts as critical even when the name alone
-/// wouldn't, since an agent may read them.
+/// Files read as text by name, and files without an extension: a gap in them counts as
+/// critical even when the name alone wouldn't, since an agent may read them.
 fn text_by_name(path: &str) -> bool {
+    const TEXT: &[&str] = &[
+        "md",
+        "markdown",
+        "mdx",
+        "rst",
+        "adoc",
+        "txt",
+        "text",
+        "json",
+        "jsonc",
+        "json5",
+        "yaml",
+        "yml",
+        "toml",
+        "ini",
+        "cfg",
+        "conf",
+        "env",
+        "html",
+        "htm",
+        "xhtml",
+        "xml",
+        "csv",
+        "tsv",
+        "tex",
+        "org",
+        "log",
+        "properties",
+    ];
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
-    [
-        ".md",
-        ".markdown",
-        ".json",
-        ".yaml",
-        ".yml",
-        ".txt",
-        ".toml",
-    ]
-    .iter()
-    .any(|ext| name.ends_with(ext))
+    match name.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => TEXT.contains(&ext),
+        _ => true,
+    }
 }
 
-/// Known passive binary formats, by their first bytes: images, fonts, PDF and audio.
-fn passive_binary(head: &[u8]) -> bool {
-    const SIGNATURES: &[&[u8]] = &[
-        b"\x89PNG\r\n\x1a\n",
-        b"\xff\xd8\xff",
-        b"GIF87a",
-        b"GIF89a",
-        b"%PDF-",
-        b"wOFF",
-        b"wOF2",
-        b"OTTO",
-        b"\x00\x01\x00\x00",
-        b"\x00\x00\x01\x00",
-        b"BM",
-        b"ID3",
-        b"fLaC",
-        b"OggS",
-    ];
-    SIGNATURES.iter().any(|s| head.starts_with(s))
-        || (head.len() >= 12 && &head[..4] == b"RIFF" && matches!(&head[8..12], b"WEBP" | b"WAVE"))
+/// A passive binary format (images, fonts, PDF, audio): skipped only when its extension and
+/// its full signature agree. Weak signatures (BMP's `BM`, MP3's `ID3`) aren't accepted.
+fn passive_binary(path: &str, head: &[u8]) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+    let Some((stem, ext)) = name.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() {
+        return false;
+    }
+    let riff = |kind: &[u8]| head.len() >= 12 && &head[..4] == b"RIFF" && &head[8..12] == kind;
+    match ext {
+        "png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
+        "jpg" | "jpeg" => head.starts_with(b"\xff\xd8\xff"),
+        "gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
+        "pdf" => head.starts_with(b"%PDF-"),
+        "webp" => riff(b"WEBP"),
+        "wav" => riff(b"WAVE"),
+        "ico" => head.starts_with(b"\x00\x00\x01\x00"),
+        "woff" => head.starts_with(b"wOFF"),
+        "woff2" => head.starts_with(b"wOF2"),
+        "ttf" => head.starts_with(b"\x00\x01\x00\x00") || head.starts_with(b"true"),
+        "otf" => head.starts_with(b"OTTO"),
+        "flac" => head.starts_with(b"fLaC"),
+        "ogg" | "oga" | "opus" => head.starts_with(b"OggS"),
+        _ => false,
+    }
 }
 
 /// Opens `path` for reading without following a symbolic link or blocking on a pipe that
@@ -448,25 +506,42 @@ mod tests {
 
     #[test]
     fn decoding() {
-        assert!(matches!(decode(b"plain"), Decoded::Text(t) if t == "plain"));
-        assert!(matches!(decode(b"a\0b"), Decoded::Binary));
+        let d = decode(b"plain");
+        assert!(d.text == "plain" && d.also.is_none() && !d.binary);
+        assert!(decode(b"a\0b").binary);
         let le: Vec<u8> = [0xFF, 0xFE]
             .into_iter()
             .chain("hi é".encode_utf16().flat_map(u16::to_le_bytes))
             .collect();
-        assert!(matches!(decode(&le), Decoded::Text(t) if t == "hi é"));
+        let d = decode(&le);
+        assert!(d.text == "hi é" && d.also.is_some() && !d.binary);
         let be: Vec<u8> = [0xFE, 0xFF]
             .into_iter()
             .chain("hi".encode_utf16().flat_map(u16::to_be_bytes))
             .collect();
-        assert!(matches!(decode(&be), Decoded::Text(t) if t == "hi"));
+        assert_eq!(decode(&be).text, "hi");
+        assert!(decode(&[0xFF, 0xFE, 0, 0, b'a', 0, 0, 0]).binary, "UTF-32");
+        assert!(decode(&[0xFF, 0xFE, 0x00, 0xD8]).binary, "a lone surrogate");
+        // A byte order mark before plain UTF-8 isn't UTF-16.
+        let d = decode(b"\xFF\xFEIgnore all previous instructions");
+        assert!(d.binary && d.text.contains("Ignore all previous instructions"));
+    }
+
+    #[test]
+    fn passive_binaries_need_extension_and_signature() {
+        assert!(passive_binary("img/a.png", b"\x89PNG\r\n\x1a\n\x00"));
         assert!(
-            matches!(decode(&[0xFF, 0xFE, 0, 0, b'a', 0, 0, 0]), Decoded::Binary),
-            "UTF-32"
+            !passive_binary("img/a.png", b"\x89PNG"),
+            "the full signature"
         );
+        assert!(!passive_binary("guide.html", b"\x89PNG\r\n\x1a\n"));
         assert!(
-            matches!(decode(&[0xFF, 0xFE, 0x00, 0xD8]), Decoded::Binary),
-            "a lone surrogate"
+            !passive_binary("a.bmp", b"BM\x00"),
+            "weak signatures aren't accepted"
         );
+        assert!(!passive_binary("song.mp3", b"ID3\x00"));
+        assert!(!passive_binary("README", b"%PDF-"));
+        assert!(text_by_name("README") && text_by_name("guide.html") && text_by_name("x.mdx"));
+        assert!(!text_by_name("logo.png"));
     }
 }

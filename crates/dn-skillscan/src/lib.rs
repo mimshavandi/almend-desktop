@@ -200,10 +200,26 @@ fn finish(ruleset: &Ruleset, tree: input::Tree, limits: &Limits) -> Report {
         skipped_binary: tree.skipped_binary,
     };
     for mut file in tree.files {
-        if let Some(text) = &file.text {
-            let (mut found, gaps) = engine::scan(ruleset, &file.path, text, limits);
-            findings.append(&mut found);
-            file.coverage.gaps.extend(gaps);
+        // Every reading of the file is matched; a finding the second reading repeats from
+        // the first isn't counted twice.
+        let mut first: std::collections::HashSet<(String, String)> = Default::default();
+        for (i, text) in [&file.text, &file.also].into_iter().enumerate() {
+            let Some(text) = text else { continue };
+            let (found, gaps) = engine::scan(ruleset, &file.path, text, limits);
+            for f in found {
+                let key = (f.rule_id.clone(), f.evidence.clone());
+                if i == 0 {
+                    first.insert(key);
+                } else if first.contains(&key) {
+                    continue;
+                }
+                findings.push(f);
+            }
+            for g in gaps {
+                if !file.coverage.gaps.contains(&g) {
+                    file.coverage.gaps.push(g);
+                }
+            }
         }
         coverage.files.push(file.coverage);
     }
