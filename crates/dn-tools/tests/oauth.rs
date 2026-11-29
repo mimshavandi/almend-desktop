@@ -293,6 +293,61 @@ async fn pkce_flow_stores_tokens_and_connects() {
 /// The person's own app at an authorization server without dynamic registration (Google):
 /// the pasted client id and secret (from the secret store) sign in, and token refreshes carry
 /// the secret too.
+/// An `error=` redirect counts only with this sign-in's `state`: another program can't end
+/// a sign-in with a made-up error, and what an error says is cleaned before it's logged.
+#[tokio::test]
+async fn an_error_redirect_counts_only_with_the_sign_ins_state() {
+    let (url, _) = spawn().await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = Arc::new(OAuthManager::new(secrets.clone()));
+    let mut cfg = McpServerConfig::http("secured", url);
+    if let McpTransport::StreamableHttp { oauth, .. } = &mut cfg.transport {
+        *oauth = Some(OAuthSettings {
+            credential_secret_id: "mcp.secured.oauth".into(),
+            scopes: vec!["tools".into()],
+            client_id: None,
+            client_secret_id: None,
+        });
+    }
+    let redirect = "http://127.0.0.1:1/callback";
+
+    for forged in [
+        format!("{redirect}?error=access_denied"),
+        format!("{redirect}?error=access_denied&state=forged"),
+    ] {
+        let pending = oauth.begin(&cfg, redirect).await.unwrap();
+        let e = pending.complete(&forged).await.unwrap_err();
+        assert!(
+            e.developer_message.contains("state doesn't match"),
+            "{}",
+            e.developer_message
+        );
+        assert!(e.person_message.is_none(), "a forged error isn't explained");
+    }
+
+    let pending = oauth.begin(&cfg, redirect).await.unwrap();
+    let state = pending.state().unwrap();
+    let e = pending
+        .complete(&format!(
+            "{redirect}?error=access_denied%0D%0Aforged-log-line&state={state}"
+        ))
+        .await
+        .unwrap_err();
+    assert!(
+        !e.developer_message.contains('\n') && !e.developer_message.contains('\r'),
+        "{}",
+        e.developer_message
+    );
+    let pending = oauth.begin(&cfg, redirect).await.unwrap();
+    let state = pending.state().unwrap();
+    let e = pending
+        .complete(&format!("{redirect}?error=access_denied&state={state}"))
+        .await
+        .unwrap_err();
+    assert!(e.person_message.is_some_and(|m| m.contains("cancelled")));
+    assert!(!oauth.has_credentials(&cfg).unwrap());
+}
+
 #[tokio::test]
 async fn an_own_client_with_a_secret_signs_in_and_refreshes() {
     let (url, state) = spawn_with(AuthState {
