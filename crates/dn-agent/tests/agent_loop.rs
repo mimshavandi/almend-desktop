@@ -640,3 +640,221 @@ async fn the_run_result_names_the_run_and_a_failed_run_can_be_metered_from_its_e
     assert_eq!((failed.steps, failed.usage), (r.steps, r.usage));
     assert_eq!(failed.usage.input_tokens, 240);
 }
+
+// ---------- stuck caps (#513) ----------
+
+/// Every tool call in `out` has its result, in order.
+fn consistent(messages: &[ChatMessage]) -> bool {
+    let calls: Vec<&str> = messages
+        .iter()
+        .flat_map(|m| m.tool_calls.iter().map(|c| c.id.as_str()))
+        .collect();
+    let results: Vec<&str> = messages
+        .iter()
+        .filter_map(|m| m.tool_call_id.as_deref())
+        .collect();
+    calls == results
+}
+
+fn last_text(m: &ChatMessage) -> String {
+    m.content
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_third_identical_call_doesnt_run_and_the_run_says_why() {
+    // The same search three times; the third with its keys in another order.
+    let step = |args| {
+        vec![
+            call("c", "search", args),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![
+        step(json!({"q": "eggs", "n": 1})),
+        step(json!({"q": "eggs", "n": 1})),
+        step(json!({"n": 1, "q": "eggs"})),
+    ]);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::RepeatedCall);
+    assert_eq!(tools.calls.lock().unwrap().len(), 2, "the third didn't run");
+    assert!(consistent(&out.messages));
+    let last = out.messages.last().unwrap();
+    assert_eq!(last.role, Role::Tool);
+    assert!(last_text(last).contains("Not run"), "{}", last_text(last));
+    let note = out.stop_note.unwrap();
+    assert!(
+        note.contains("“search”") && note.contains("3 times"),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn different_inputs_dont_count_as_repeats() {
+    let step = |args| {
+        vec![
+            call("c", "search", args),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    let model = ScriptedModel::new(vec![
+        step(json!({"q": "eggs"})),
+        step(json!({"q": "milk"})),
+        step(json!({"q": "bread"})),
+        vec![text("Found them."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+    assert!(out.stop_note.is_none());
+}
+
+#[tokio::test]
+async fn a_streak_of_tool_errors_stops_the_run_and_a_success_resets_it() {
+    let read = |path: &str| {
+        vec![
+            call("c", "read", json!({"path": path})),
+            done(FinishReason::ToolCalls, 5, 5),
+        ]
+    };
+    // Three different failing reads in a row: stopped.
+    let model = ScriptedModel::new(vec![read("/a"), read("/b"), read("/c")]);
+    let tools = NotesTools::default();
+    let out = run_loop(
+        &model,
+        &tools,
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::ToolErrors);
+    assert_eq!(tools.calls.lock().unwrap().len(), 3);
+    assert!(consistent(&out.messages));
+    let note = out.stop_note.unwrap();
+    assert!(
+        note.contains("3 tool calls in a row failed") && note.contains("“read”"),
+        "{note}"
+    );
+    // Error, success, error, error, then an answer: never three in a row.
+    let model = ScriptedModel::new(vec![
+        read("/a"),
+        read("/notes/groceries.md"),
+        read("/b"),
+        read("/c"),
+        vec![text("Done."), done(FinishReason::Stop, 5, 5)],
+    ]);
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &cfg(),
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::Completed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_limit_stops_a_slow_answer_and_keeps_what_streamed() {
+    let model = ScriptedModel {
+        script: Mutex::new(vec![vec![text("Working on it")]].into()),
+        hang: true,
+        ..Default::default()
+    };
+    let mut c = cfg();
+    c.time_limit = Some(std::time::Duration::from_secs(600));
+    let out = run_loop(
+        &model,
+        &NotesTools::default(),
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TimeLimit);
+    assert_eq!(out.final_text, "Working on it");
+    assert_eq!(last_text(out.messages.last().unwrap()), "Working on it");
+    let note = out.stop_note.unwrap();
+    assert!(note.contains("time limit of 10 minutes"), "{note}");
+}
+
+/// A tool that takes 11 minutes.
+struct SlowTools(Mutex<u32>);
+
+impl ToolExecutor for SlowTools {
+    fn tools(&self) -> Vec<ToolSpec> {
+        vec![ToolSpec {
+            name: "slow".into(),
+            description: "slow".into(),
+            input_schema: json!({"type": "object"}),
+        }]
+    }
+    fn execute<'a>(
+        &'a self,
+        _call: &'a ToolCall,
+        _ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(660)).await;
+            *self.0.lock().unwrap() += 1;
+            Ok(ToolOutput::text("done"))
+        })
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_time_limit_is_checked_between_tool_calls_never_cutting_one_off() {
+    let model = ScriptedModel::new(vec![vec![
+        call("a", "slow", json!({"n": 1})),
+        call("b", "slow", json!({"n": 2})),
+        done(FinishReason::ToolCalls, 5, 5),
+    ]]);
+    let tools = SlowTools(Mutex::new(0));
+    let mut c = cfg();
+    c.time_limit = Some(std::time::Duration::from_secs(600));
+    let out = run_loop(
+        &model,
+        &tools,
+        &c,
+        history(),
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(out.result.stop, StopReason::TimeLimit);
+    // The first ran to the end; the second didn't start.
+    assert_eq!(*tools.0.lock().unwrap(), 1);
+    assert!(consistent(&out.messages));
+    assert!(last_text(out.messages.last().unwrap()).contains("time limit"));
+}

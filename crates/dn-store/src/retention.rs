@@ -486,10 +486,33 @@ mod tests {
             ),
             Err(StoreError::OriginRemoved(_))
         ));
+        // A reply that already holds the content: refused, and redacted in the same step,
+        // so the content never stays untagged.
+        chat::finish_message(
+            &c,
+            reply.id,
+            MessageOutcome {
+                content: vec![ContentPart::Text {
+                    text: SENTINEL.into(),
+                }],
+                tool_calls: vec![ToolCall {
+                    id: "t".into(),
+                    name: "x".into(),
+                    arguments: serde_json::json!({ "q": SENTINEL }),
+                }],
+                status: MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+            },
+        )
+        .unwrap();
         assert!(matches!(
             chat::add_message_origins(&c, reply.id, &late),
             Err(StoreError::OriginRemoved(_))
         ));
+        let got = chat::list_messages(&c, conv.id).unwrap();
+        let r = got.iter().find(|m| m.id == reply.id).unwrap();
+        assert!(r.redacted && r.text() == MARKER_REVOKED && !r.origins.is_empty());
         assert!(!everything(&c).contains(SENTINEL));
         let now = Origins::one(g.clone(), stamp(&c, &g).unwrap());
         chat::add_message(

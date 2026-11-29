@@ -83,6 +83,22 @@ pub fn decide(
     }
 }
 
+/// The first scheduled time after `t` (within a week), so a deferral never runs past it.
+/// Found from [`Schedule::due_between`], so every kind of schedule agrees with `decide`.
+pub fn next_after(schedule: &Schedule, t: i64, zone: &dyn LocalTime) -> Option<i64> {
+    let (mut lo, mut hi) = (t, t.saturating_add(8 * 86_400));
+    schedule.due_between(t, hi, zone)?;
+    while hi - lo > 1 {
+        let mid = lo + (hi - lo) / 2;
+        if schedule.due_between(t, mid, zone).is_some() {
+            hi = mid;
+        } else {
+            lo = mid;
+        }
+    }
+    Some(hi)
+}
+
 /// Whether `now` (Unix seconds) is inside quiet hours in local time,
 /// given as minutes after local midnight. A window may wrap past midnight (22:00–07:00).
 /// Equal start and end means no quiet hours.
@@ -110,6 +126,15 @@ mod tests {
     const FRESH_6H: MissedRunRule = MissedRunRule::CatchUpOnce {
         fresh_for_secs: 6 * 3600,
     };
+
+    #[test]
+    fn the_next_time_follows_the_schedule() {
+        let z = FixedOffset(0);
+        assert_eq!(next_after(&SEVEN, MON, &z), Some(MON + 7 * H));
+        assert_eq!(next_after(&SEVEN, MON + 7 * H, &z), Some(MON + 31 * H));
+        let every = Schedule::Every { secs: 900 };
+        assert_eq!(next_after(&every, MON, &z), Some(MON + 900));
+    }
 
     #[test]
     fn a_run_within_the_grace_is_on_time() {

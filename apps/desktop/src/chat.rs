@@ -440,6 +440,8 @@ fn start(
     let (token, cancel) = reservation.into_parts();
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
+    // A chat request stops after this long, saying so (#513).
+    cfg.time_limit = Some(CHAT_TIME_LIMIT);
     let state = Arc::clone(state);
     let message_id = assistant.id;
     let model_ref = model.to_string();
@@ -522,10 +524,11 @@ fn start(
     );
     let history = history.history;
     tauri::async_runtime::spawn(async move {
-        let (result, calls, run_result) = run(
+        let (result, mut calls, run_result) = run(
             &*backend, &*tools, &cfg, history, &builder, &cancel, &state, message_id, &*sink,
         )
         .await;
+        calls.base = base_origins;
         let st = Arc::clone(&state);
         let live = state.live_text(message_id);
         // SQLite is blocking: keep it off the async workers.
@@ -539,7 +542,6 @@ fn start(
                 result,
                 live,
                 &calls,
-                &base_origins,
             )
         })
         .await;
@@ -563,6 +565,9 @@ fn start(
         }
     });
 }
+
+/// How long one chat request may run before it stops, saying so (#513).
+pub const CHAT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Runs the agent loop and streams its events.
 #[allow(clippy::too_many_arguments)]
@@ -601,6 +606,14 @@ async fn run(
 struct CallLog {
     failed: std::collections::HashSet<String>,
     origins: std::collections::HashMap<String, dn_core::origin::Origins>,
+    /// What the run read before any tool: the chat's own content.
+    base: dn_core::origin::Origins,
+}
+
+/// While storing a run: its calls, and what it had read up to the message being stored.
+struct Writing<'a> {
+    calls: &'a CallLog,
+    read: dn_core::origin::Origins,
 }
 
 /// Turns one loop event into UI events.
@@ -699,6 +712,10 @@ fn finish_of(stop: StopReason) -> (FinishReason, MessageStatus, &'static str) {
             "cancelled",
         ),
         StopReason::Failed => (FinishReason::Error, MessageStatus::Error, "failed"),
+        // Stuck caps (#513): the run's note says why, as the message's error.
+        StopReason::RepeatedCall => (FinishReason::Error, MessageStatus::Error, "repeated_call"),
+        StopReason::ToolErrors => (FinishReason::Error, MessageStatus::Error, "tool_errors"),
+        StopReason::TimeLimit => (FinishReason::Error, MessageStatus::Error, "time_limit"),
     }
 }
 
@@ -725,18 +742,23 @@ fn persist(
     result: Result<RunOutcome, CoreError>,
     live_text: String,
     calls: &CallLog,
-    base: &dn_core::origin::Origins,
 ) -> IpcResult<ChatEvent> {
     let db = state.db()?;
     // Every message the run writes inherits what it had read so far: the chat's content,
     // then each tool result in order (ADR-0022 §2).
-    let mut read = base.clone();
+    let mut w = Writing {
+        calls,
+        read: calls.base.clone(),
+    };
     let outcome = match result {
         Ok(o) => o,
         Err(e) => {
             let err = model_error(e);
             // What streamed may quote anything the run read.
-            let all = calls.origins.values().fold(read.clone(), |a, o| a.union(o));
+            let all = calls
+                .origins
+                .values()
+                .fold(w.read.clone(), |a, o| a.union(o));
             store::finish_message_with_origins(
                 &db,
                 placeholder,
@@ -757,10 +779,16 @@ fn persist(
         }
     };
     let (finish_reason, status, stop) = finish_of(outcome.result.stop);
+    let note = outcome.stop_note.clone();
+    // The run's end goes on its last assistant row (a run can end with tool results).
+    let last_assistant = outcome
+        .messages
+        .iter()
+        .rposition(|m| m.role == Role::Assistant);
     let mut msgs = outcome.messages.into_iter();
     match msgs.next() {
         Some(first) if first.role == Role::Assistant => {
-            let last_row = msgs.len() == 0;
+            let last_row = last_assistant == Some(0);
             store::finish_message_with_origins(
                 &db,
                 placeholder,
@@ -777,9 +805,9 @@ fn persist(
                     } else {
                         FinishReason::ToolCalls
                     }),
-                    error: None,
+                    error: if last_row { note.clone() } else { None },
                 },
-                &read,
+                &w.read,
             )?;
         }
         other => {
@@ -792,9 +820,9 @@ fn persist(
                     tool_calls: vec![],
                     status,
                     finish_reason: Some(finish_reason),
-                    error: None,
+                    error: note.clone(),
                 },
-                &read,
+                &w.read,
             )?;
             if let Some(m) = other {
                 add_run_message(
@@ -805,16 +833,15 @@ fn persist(
                     RunEnd {
                         status,
                         finish_reason,
+                        error: note.clone(),
                     },
                     true,
-                    calls,
-                    &mut read,
+                    &mut w,
                 )?;
             }
         }
     }
     let rest: Vec<ChatMessage> = msgs.collect();
-    let n = rest.len();
     for (i, m) in rest.into_iter().enumerate() {
         add_run_message(
             &db,
@@ -824,11 +851,19 @@ fn persist(
             RunEnd {
                 status,
                 finish_reason,
+                error: note.clone(),
             },
-            i + 1 == n,
-            calls,
-            &mut read,
+            last_assistant == Some(i + 1),
+            &mut w,
         )?;
+    }
+    if let Some(message) = note {
+        // A stuck stop (#513): what was done is stored; the note says why it stopped.
+        return Ok(ChatEvent::Error {
+            message_id: placeholder,
+            message,
+            recovery: vec![],
+        });
     }
     Ok(ChatEvent::Done {
         message_id: placeholder,
@@ -839,10 +874,12 @@ fn persist(
 }
 
 /// How the run ended; applied to its last assistant row.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RunEnd {
     status: MessageStatus,
     finish_reason: FinishReason,
+    /// Why a stuck run stopped (#513), on its last assistant row.
+    error: Option<String>,
 }
 
 fn add_run_message(
@@ -852,12 +889,13 @@ fn add_run_message(
     m: ChatMessage,
     end: RunEnd,
     last: bool,
-    calls: &CallLog,
-    read: &mut dn_core::origin::Origins,
+    w: &mut Writing<'_>,
 ) -> IpcResult<()> {
+    let calls = w.calls;
     let RunEnd {
         status,
         finish_reason,
+        error,
     } = end;
     let failed_tool = m.role == Role::Tool
         && m.tool_call_id
@@ -866,11 +904,11 @@ fn add_run_message(
     // A tool result carries its own origins; an answer, everything read before it.
     let origins = match (m.role, &m.tool_call_id) {
         (Role::Tool, Some(id)) => calls.origins.get(id).cloned().unwrap_or_default(),
-        (Role::Assistant, _) => read.clone(),
+        (Role::Assistant, _) => w.read.clone(),
         _ => Default::default(),
     };
     if m.role == Role::Tool {
-        *read = read.union(&origins);
+        w.read = w.read.union(&origins);
     }
     let new = |content: Vec<ContentPart>, origins: dn_core::origin::Origins| NewMessage {
         role: m.role,
@@ -932,7 +970,7 @@ fn add_run_message(
                 } else {
                     FinishReason::ToolCalls
                 }),
-                error: None,
+                error: if last { error } else { None },
             },
             &origins,
         )?;
@@ -1497,6 +1535,98 @@ mod tests {
         let tool = tool.expect("tool result stored");
         assert_eq!(tool.status, MessageStatus::Error);
         assert!(tool.text().contains("calculator offline"));
+    }
+
+    /// Asks for the same calculation every time, never answering.
+    struct AlwaysCalc;
+
+    impl ChatModel for AlwaysCalc {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::{StreamEvent, ToolCall};
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::ToolCall {
+                        call: ToolCall {
+                            id: "call_1".into(),
+                            name: "calc".into(),
+                            arguments: serde_json::json!({ "q": "6*7" }),
+                        },
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::ToolCalls,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stuck_run_is_stored_and_says_why_it_stopped() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(AlwaysCalc));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.tools = Arc::new(Calc(false));
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        for _ in 0..100 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Error { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let evs = events.lock().unwrap().clone();
+        let Some(ChatEvent::Error { message, .. }) = evs.last() else {
+            panic!("{evs:?}");
+        };
+        assert!(message.contains("seems stuck"), "{message}");
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let roles: Vec<Role> = msgs.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            [
+                Role::User,
+                Role::Assistant,
+                Role::Tool,
+                Role::Assistant,
+                Role::Tool,
+                Role::Assistant,
+                Role::Tool
+            ]
+        );
+        // The last assistant row carries the stop; the third call has a result but didn't run.
+        let last = &msgs[5];
+        assert_eq!(last.status, MessageStatus::Error);
+        assert_eq!(last.error.as_deref(), Some(message.as_str()));
+        assert!(msgs[6].text().contains("Not run"));
+        assert!(
+            msgs[1..5]
+                .iter()
+                .all(|m| m.status == MessageStatus::Complete)
+        );
     }
 
     // ---- artifacts (T-ART-06)
@@ -2271,10 +2401,12 @@ mod tests {
         );
         let mut calls = CallLog::default();
         calls.origins.insert("c1".into(), got.clone());
-        let mut read = base.clone();
+        calls.origins.insert("c2".into(), got.clone());
+        calls.base = base.clone();
         let end = || RunEnd {
             status: MessageStatus::Complete,
             finish_reason: FinishReason::Stop,
+            error: None,
         };
         let tool = |id: &str, text: &str| ChatMessage {
             role: Role::Tool,
@@ -2290,6 +2422,10 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: None,
         };
+        let mut w = Writing {
+            calls: &calls,
+            read: base.clone(),
+        };
         add_run_message(
             &db,
             conv.id,
@@ -2297,21 +2433,10 @@ mod tests {
             tool("c1", "mail"),
             end(),
             false,
-            &calls,
-            &mut read,
+            &mut w,
         )
         .unwrap();
-        add_run_message(
-            &db,
-            conv.id,
-            "local:m",
-            answer,
-            end(),
-            true,
-            &calls,
-            &mut read,
-        )
-        .unwrap();
+        add_run_message(&db, conv.id, "local:m", answer, end(), true, &mut w).unwrap();
         let msgs = store::list_messages(&db, conv.id).unwrap();
         assert_eq!(msgs[0].origins, got, "the result: its own origin");
         assert_eq!(
@@ -2322,7 +2447,6 @@ mod tests {
 
         // Gmail disconnected while the run went on: its later result is the marker.
         dn_store::retention::revoke(&db, &gmail).unwrap();
-        calls.origins.insert("c2".into(), got.clone());
         add_run_message(
             &db,
             conv.id,
@@ -2330,8 +2454,7 @@ mod tests {
             tool("c2", "more mail"),
             end(),
             true,
-            &calls,
-            &mut read,
+            &mut w,
         )
         .unwrap();
         let last = store::list_messages(&db, conv.id).unwrap().pop().unwrap();

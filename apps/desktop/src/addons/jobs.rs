@@ -110,6 +110,10 @@ impl Clock for AppClock {
         self.refresh();
         now()
     }
+
+    fn time_zone(&self) -> Option<String> {
+        self.zone().name().map(str::to_owned)
+    }
 }
 
 impl LocalTime for AppClock {
@@ -165,6 +169,26 @@ impl Jobs {
         self.clock
             .get()
             .map(|c| dn_jobs::budget::local_day(now(), c.as_ref()))
+    }
+
+    /// What `plugin`'s jobs used over the last `days` local days, today included, in the
+    /// person's time zone; `None` until the job clock runs.
+    pub fn usage_of(
+        &self,
+        conn: &rusqlite::Connection,
+        plugin: &dn_plugin_api::PluginId,
+        days: u32,
+    ) -> Option<dn_jobs::Result<Vec<dn_jobs::budget::DayUsage>>> {
+        let clock = self.clock.get()?;
+        let today = dn_jobs::budget::local_day(now(), clock.as_ref());
+        let from = today - i64::from(days.max(1)) + 1;
+        Some(dn_jobs::budget::usage_for_plugin(
+            conn,
+            plugin,
+            from,
+            today,
+            clock.as_ref(),
+        ))
     }
 
     pub fn on_change(&self, f: Arc<dyn Fn() + Send + Sync>) {
@@ -717,7 +741,7 @@ impl JobHost for AppJobHost {
         &'a self,
         job: &'a JobKey,
         ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         Box::pin(async move {
             let state = self
                 .state
