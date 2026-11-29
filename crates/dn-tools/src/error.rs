@@ -152,8 +152,8 @@ impl ToolError {
                 format!("\"{tool}\" waits for your answer in Almend before it runs.")
             }
             ToolErrorKind::NeedsSandboxChoice => format!(
-                "The tool server for \"{tool}\" needs a choice before it can start: in the \
-                 sandbox, or with your full access."
+                "\"{tool}\" can't start yet. Choose in Settings › Tools whether it runs in the \
+                 sandbox or with your full access."
             ),
             ToolErrorKind::OutcomeUnknown => format!(
                 "An earlier \"{tool}\" action may or may not have gone through. Check it and \
