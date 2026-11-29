@@ -281,8 +281,8 @@ pub fn destination(cfg: &McpServerConfig) -> String {
     }
 }
 
-/// An edit keeps what the form doesn't show: timeouts, annotation trust and the working
-/// directory stay as they were.
+/// An edit keeps what the form doesn't show: timeouts, annotation trust, the working
+/// directory and the sandbox choice stay as they were.
 pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpServerConfig {
     let mut out = existing.clone();
     out.display_name = edited.display_name;
@@ -291,12 +291,13 @@ pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpSer
             McpTransport::Stdio {
                 command, args, env, ..
             },
-            McpTransport::Stdio { cwd, .. },
+            McpTransport::Stdio { cwd, sandbox, .. },
         ) => McpTransport::Stdio {
             command,
             args,
             env,
             cwd: cwd.clone(),
+            sandbox: sandbox.clone(),
         },
         (t, _) => t,
     };

@@ -1,0 +1,145 @@
+//! Stdio servers in the OS sandbox (ADR-0021 Amendment A, #515): a stored config without
+//! the choice keeps running as before; a sandboxed one starts through the launcher with its
+//! own egress proxy, which lives and restarts with the connection.
+
+mod common;
+
+use common::fixture_server_path;
+use dn_tools::{
+    McpClient, McpServerConfig, McpTransport, MemorySecretStore, SandboxSettings, StdioSandbox,
+};
+use std::sync::Arc;
+
+#[test]
+fn a_stored_config_without_the_choice_is_not_reviewed_and_unchanged() {
+    let old = r#"{"id":"fs","transport":{"type":"stdio","command":"npx","args":["-y","pkg"]}}"#;
+    let cfg: McpServerConfig = serde_json::from_str(old).unwrap();
+    let McpTransport::Stdio { sandbox, .. } = &cfg.transport else {
+        panic!("stdio")
+    };
+    assert_eq!(*sandbox, StdioSandbox::NotReviewed);
+    cfg.validate().unwrap();
+    // The choice round-trips, so a stored "run without sandbox" or settings stay as chosen.
+    for choice in [
+        StdioSandbox::Unsandboxed,
+        StdioSandbox::Sandboxed(SandboxSettings {
+            allow: vec!["api.example.com:443".into()],
+            ..Default::default()
+        }),
+    ] {
+        let mut c = McpServerConfig::stdio("fs", "/usr/local/bin/server", vec![]);
+        if let McpTransport::Stdio { sandbox, .. } = &mut c.transport {
+            *sandbox = choice.clone();
+        }
+        let back: McpServerConfig =
+            serde_json::from_str(&serde_json::to_string(&c).unwrap()).unwrap();
+        assert_eq!(back, c);
+    }
+}
+
+fn sandboxed(command: &str, allow: &[&str]) -> McpServerConfig {
+    let mut c = McpServerConfig::stdio("fixture", command, vec![]);
+    if let McpTransport::Stdio { sandbox, .. } = &mut c.transport {
+        *sandbox = StdioSandbox::Sandboxed(SandboxSettings {
+            allow: allow.iter().map(|s| s.to_string()).collect(),
+            ..Default::default()
+        });
+    }
+    c
+}
+
+#[test]
+fn a_sandboxed_config_needs_a_full_path_and_a_valid_allow_list() {
+    let e = sandboxed("npx", &[]).validate().unwrap_err();
+    assert!(e.to_string().contains("full path"), "{e}");
+    let e = sandboxed("/usr/bin/server", &["1.2.3.4:443"])
+        .validate()
+        .unwrap_err();
+    assert!(e.to_string().contains("allowed hosts"), "{e}");
+    sandboxed("/usr/bin/server", &["api.example.com:443"])
+        .validate()
+        .unwrap();
+}
+
+#[tokio::test]
+async fn without_a_sandbox_in_the_app_a_sandboxed_server_doesnt_start() {
+    let c = McpClient::new(
+        sandboxed(&fixture_server_path().to_string_lossy(), &[]),
+        Arc::new(MemorySecretStore::new()),
+    )
+    .unwrap();
+    let e = c.connect().await.unwrap_err();
+    assert!(e.to_string().contains("sandbox"), "{e}");
+}
+
+#[cfg(target_os = "macos")]
+mod macos {
+    use super::*;
+    use std::path::PathBuf;
+
+    /// dn-sandbox's launcher, built with the workspace (`cargo test --workspace`).
+    fn launcher() -> PathBuf {
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors()
+            .map(|d| d.join("dn-sandbox-launch"))
+            .find(|p| p.is_file())
+            .expect("dn-sandbox-launch next to the test binaries; run `cargo test --workspace`")
+    }
+
+    fn client(allow: &[&str]) -> (McpClient, PathBuf) {
+        let base = std::env::temp_dir().join(format!(
+            "dn-tools-sbx-{}-{}",
+            std::process::id(),
+            allow.len()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let base = std::fs::canonicalize(&base).unwrap();
+        let sandbox = Arc::new(dn_sandbox::Sandbox::new(launcher(), &base.join("data")).unwrap());
+        let fixture = std::fs::canonicalize(fixture_server_path()).unwrap();
+        let c = McpClient::new(
+            sandboxed(&fixture.to_string_lossy(), allow),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap()
+        .with_sandbox(sandbox, base.join("data/mcp"));
+        (c, base)
+    }
+
+    #[tokio::test]
+    async fn a_sandboxed_server_answers_over_stdio() {
+        let (c, base) = client(&[]);
+        c.connect().await.unwrap();
+        let tools = c.list_tools().await.unwrap();
+        assert!(tools.iter().any(|t| t.name == "echo"), "{tools:?}");
+        assert!(
+            c.egress_proxy().await.is_none(),
+            "no allowed hosts, no proxy"
+        );
+        assert!(base.join("data/mcp/fixture").is_dir(), "its state folder");
+        c.shutdown().await;
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[tokio::test]
+    async fn its_proxy_lives_and_restarts_with_the_connection() {
+        let (c, base) = client(&["api.example.com:443"]);
+        c.connect().await.unwrap();
+        let (first, _) = c.egress_proxy().await.expect("a proxy while connected");
+        assert!(tokio::net::TcpStream::connect(first).await.is_ok());
+        // A restart starts a new proxy before the server, with the same allow-list.
+        c.restart().await.unwrap();
+        let (second, refused) = c.egress_proxy().await.expect("a proxy after the restart");
+        assert_eq!(refused, 0);
+        assert!(tokio::net::TcpStream::connect(second).await.is_ok());
+        c.shutdown().await;
+        assert!(c.egress_proxy().await.is_none());
+        // Once the connection is gone, so is its proxy.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(
+            tokio::net::TcpStream::connect(second).await.is_err(),
+            "the proxy closed"
+        );
+        let _ = std::fs::remove_dir_all(base);
+    }
+}

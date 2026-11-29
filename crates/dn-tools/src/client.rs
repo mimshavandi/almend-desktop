@@ -417,6 +417,16 @@ impl McpClient {
     }
 
     /// Drop the current connection (kills a stdio child) and connect again.
+    /// A sandboxed server's egress proxy while it's connected: its address and how many
+    /// connections it refused (for the server's row).
+    pub async fn egress_proxy(&self) -> Option<(std::net::SocketAddr, u64)> {
+        let guard = self.service.lock().await;
+        guard
+            .as_ref()
+            .and_then(|c| c._proxy.as_ref())
+            .map(|p| (p.addr(), p.refused()))
+    }
+
     pub async fn restart(&self) -> Result<(), ToolError> {
         self.shutdown().await;
         self.connect().await
@@ -526,8 +536,13 @@ impl McpClient {
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
                 let mut wrapped = process_wrap::tokio::CommandWrap::from(cmd);
+                // A sandboxed server's launcher starts its own session (`setsid`), which a
+                // process-group leader can't, and the sandbox forbids new processes, so the
+                // one process is all there is to stop.
                 #[cfg(unix)]
-                wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+                if !matches!(sandbox, StdioSandbox::Sandboxed(_)) {
+                    wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+                }
                 #[cfg(windows)]
                 wrapped.wrap(process_wrap::tokio::JobObject);
                 let mut child = wrapped.spawn().map_err(|e| {
