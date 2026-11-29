@@ -21,6 +21,12 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Changed
 
+- **A chat that gets stuck stops and says why:**
+  - when the model asks for the same tool with the same input a third time, that call doesn't run;
+  - when three tool calls in a row fail;
+  - when one request runs longer than 10 minutes.
+
+  What was done so far is kept, and the message says what happened in plain words ([#513](https://github.com/mimshavandi/almend-desktop/issues/513)).
 - **The Almend logo:** a new app icon, the Almend mark above “What can I help with?” and the Almend name as its logo in Settings › About ([#454](https://github.com/mimshavandi/demios-desktop/issues/454)).
 - **Demios is now Almend.** The app, its window, Settings, messages and the iPhone app use the new name. Your chats, settings, keys and models stay where they are, and updates keep working. The installers, the app in your Applications folder or Start menu, and the Linux packages are now called Almend Desktop; on macOS and Windows it installs next to an old Demios Desktop, which you can then remove. Internal names (the data folder, `io.demios.app`) stay for now ([#460](https://github.com/mimshavandi/almend-desktop/issues/460)).
 - **Chat with Qwen3 8B, Llama 3.1 8B, Llama 3.2 3B and Mistral Small 24B:** a conversation with one of these downloaded models can now use their whole loaded context for what they read, instead of 60%, so longer chats and more project material fit before anything is left out. We measured that they find facts reliably across their whole window. Combining many facts from a long document is still hard for them. Other models keep the 60% limit until they're measured ([#350](https://github.com/mimshavandi/demios-desktop/issues/350)).

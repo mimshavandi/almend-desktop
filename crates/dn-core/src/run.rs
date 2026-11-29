@@ -26,6 +26,13 @@ pub enum StopReason {
     Cancelled,
     /// The run ended with an error (the model failed, or a tool ended the run).
     Failed,
+    /// Stuck (#513, ADR-0020 §8): the model asked for the same tool call with the same
+    /// arguments too many times in one run. The repeated call didn't run.
+    RepeatedCall,
+    /// Stuck (#513): too many tool calls in a row came back as errors.
+    ToolErrors,
+    /// The run reached its wall-clock limit (#513). What it did so far is kept.
+    TimeLimit,
 }
 
 /// The context assembler's slots, in their fixed order (ADR-0020 §2.2, as amended:
