@@ -1018,12 +1018,12 @@ mod tests {
         assert!(local_servers_allowed_in(false, Some(OsString::new())));
         assert!(!local_servers_allowed_in(
             false,
-            Some("io.demios.app".into())
+            Some("ai.almend.app".into())
         ));
         assert!(!local_servers_allowed_in(true, None));
         assert!(!local_servers_allowed_in(
             true,
-            Some("io.demios.app".into())
+            Some("ai.almend.app".into())
         ));
         // The feature alone decides at compile time (the Flathub manifest builds with it).
         if cfg!(feature = "flatpak") {
@@ -1589,6 +1589,21 @@ mod tests {
         )
     }
 
+    /// Marks every tool of `server` reviewed, as the person would on the Tools view.
+    fn review_all(st: &AppState, server: &str) {
+        let all: Vec<crate::tool_review::Reviewed> = st
+            .mcp_tools_view(server)
+            .unwrap()
+            .tools
+            .into_iter()
+            .map(|t| crate::tool_review::Reviewed {
+                name: t.name,
+                fingerprint: t.fingerprint,
+            })
+            .collect();
+        st.mark_mcp_tools_reviewed(server, &all).unwrap();
+    }
+
     fn state_of(st: &AppState, id: &str) -> Option<McpServerStatus> {
         st.mcp_statuses().get(id).cloned()
     }
@@ -1777,6 +1792,330 @@ mod tests {
         path
     }
 
+    /// ADR-0022 review: a tagged server's tool isn't offered to an add-on, whose own model
+    /// could receive the content untagged and without consent; the call is refused before
+    /// it runs or is held. Untagged servers are unaffected.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_addon_cant_call_a_tagged_servers_tool() {
+        use dn_plugin_api::HostBackend;
+        let (st, exec, keys, _rx) = app_with_exec();
+        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        exec.add_server(
+            dn_tools::McpClient::new(cfg, Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        exec.set_tagged_servers(std::collections::HashMap::from([(
+            "fx".to_string(),
+            dn_core::origin::OriginId::new("mcp:fx").unwrap(),
+        )]));
+        let backend = crate::addons::backend::AppBackend::new(&st);
+        let manifest = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("mailer").unwrap(),
+            "Mailer",
+            "1.0.0",
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "digest", dn_core::Id::new());
+        let e = backend
+            .call_tool(
+                &caller,
+                "mcp.fx.echo".into(),
+                serde_json::json!({"text": "hi"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("can't read content"), "{}", e.message);
+        // Untagged, the same call goes on to the job's usual path (held for the person).
+        exec.set_tagged_servers(Default::default());
+        let e = backend
+            .call_tool(
+                &caller,
+                "mcp.fx.echo".into(),
+                serde_json::json!({"text": "hi"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(!e.message.contains("can't read content"), "{}", e.message);
+    }
+
+    /// ADR-0022, from the review of #528: content stored from a ruled service reaches an
+    /// add-on neither through a tool nor through the chats it may read. Its messages and a
+    /// title made from it come as a marker; the person's own text stays readable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_addon_reading_chats_gets_no_ruled_content() {
+        use dn_core::origin::{OriginId, Origins};
+        use dn_plugin_api::HostBackend;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let conv = {
+            let db = st.db().unwrap();
+            let c = dn_store::chat::create_conversation(&db, "x").unwrap();
+            dn_store::chat::add_message(
+                &db,
+                c.id,
+                dn_store::chat::NewMessage::user_text("what did Ann say"),
+            )
+            .unwrap();
+            let tagged = Origins::one(
+                gmail.clone(),
+                dn_store::retention::stamp(&db, &gmail).unwrap(),
+            );
+            let a = dn_store::chat::add_message(
+                &db,
+                c.id,
+                dn_store::chat::NewMessage::assistant_placeholder(None),
+            )
+            .unwrap();
+            dn_store::chat::finish_message_with_origins(
+                &db,
+                a.id,
+                dn_store::chat::MessageOutcome {
+                    content: vec![dn_core::chat::ContentPart::Text {
+                        text: "Ann's invoice is due Friday".into(),
+                    }],
+                    tool_calls: vec![],
+                    status: dn_store::chat::MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                },
+                &tagged,
+            )
+            .unwrap();
+            dn_store::retention::set_generated_title(&db, c.id, "Ann's invoice", &tagged).unwrap();
+            c.id
+        };
+        let backend = crate::addons::backend::AppBackend::new(&st);
+        let manifest = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("mailer").unwrap(),
+            "Mailer",
+            "1.0.0",
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "digest", dn_core::Id::new());
+        let scope = dn_plugin_api::ChatScope::All;
+        let texts = |msgs: Vec<dn_plugin_api::ChatMessage>| -> Vec<String> {
+            msgs.into_iter().map(|m| m.text).collect()
+        };
+        // No rule for Gmail yet: nothing to leave out.
+        let before = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
+        assert!(before.iter().any(|t| t.contains("invoice")));
+
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        let after = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
+        assert_eq!(after[0], "what did Ann say", "the person's own text");
+        assert!(after[1].starts_with("[Left out"), "{}", after[1]);
+        assert!(after.iter().all(|t| !t.contains("invoice")));
+        let titles: Vec<String> = backend
+            .list_conversations(&caller, &scope)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.title)
+            .collect();
+        assert!(titles.iter().all(|t| !t.contains("invoice")), "{titles:?}");
+    }
+
+    /// #530, #567: the default assistant offers the tools of a server with any id, not only
+    /// `filesystem`, and nothing is trusted on first use. A person-added stdio server's tool
+    /// that claims `readOnlyHint` is new and asks before it runs; once reviewed it asks once
+    /// per chat, because its annotations aren't trusted. Its description reaches the model
+    /// marked as untrusted. A tool the person turned off isn't offered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_default_assistant_offers_every_servers_tools_and_each_asks_until_reviewed() {
+        use dn_agent::ToolExecutor;
+        use dn_core::capability::{ApprovalPolicy, RiskTier};
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let _ = st.launch_approver.set(Arc::new(FakeApprover {
+            allow: true,
+            asked: Default::default(),
+        }));
+        let cards = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&cards);
+        let responder = tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                seen.lock().unwrap().push(r.prompt.capability_id.clone());
+                r.respond(dn_tools::ApprovalDecision::Deny);
+            }
+        });
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![]);
+        st.set_mcp_servers(vec![cfg.clone()]).unwrap();
+        st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        let status = state_of(&st, "tracker").unwrap();
+        assert_eq!(status.state, "connected");
+        assert!(status.tools > 0);
+        assert_eq!(
+            status.review, status.tools,
+            "every tool of a new server is new"
+        );
+
+        let cap = |name: &str| {
+            exec.capabilities()
+                .into_iter()
+                .find(|c| c.spec.id == format!("mcp.tracker.{name}"))
+                .unwrap()
+        };
+        let echo = cap("echo");
+        assert_eq!(
+            echo.hints.read_only,
+            Some(true),
+            "the fixture's echo claims read-only"
+        );
+        assert_eq!(echo.approval, ApprovalPolicy::AlwaysAsk);
+        let view = st.mcp_tools_view("tracker").unwrap();
+        let row = view
+            .tools
+            .iter()
+            .find(|t| t.name == "echo")
+            .unwrap()
+            .clone();
+        assert_eq!(row.flag, Some(crate::tool_review::ToolFlag::New));
+        assert_eq!(
+            row.seeded_risk,
+            RiskTier::LowWrite,
+            "its hint isn't trusted"
+        );
+        assert!(!row.runs_without_asking);
+
+        // Offered to the default assistant, its description marked as the server's text.
+        let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let tools = crate::agent::ManifestTools {
+            executor: Arc::clone(&exec),
+            manifest: agent.manifest.clone(),
+            settling: Arc::clone(&st.tools_settling),
+        };
+        let offered = |t: &crate::agent::ManifestTools| t.tools();
+        let spec = offered(&tools)
+            .into_iter()
+            .find(|s| s.name == echo.llm_name)
+            .expect("a server named `tracker` is offered");
+        assert!(
+            spec.description
+                .starts_with("<untrusted-tool-description server=\"tracker\">\n"),
+            "{}",
+            spec.description
+        );
+
+        // A call asks first; denied, it doesn't run.
+        let tctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(dn_core::Id::new()),
+            run_id: dn_core::Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+        };
+        let call = dn_core::chat::ToolCall {
+            id: "1".into(),
+            name: echo.llm_name.clone(),
+            arguments: serde_json::json!({"text": "hi"}),
+        };
+        let out = tools.execute(&call, &tctx).await.unwrap();
+        assert!(out.is_error, "denied");
+        assert_eq!(*cards.lock().unwrap(), ["mcp.tracker.echo"]);
+
+        // Reviewed: it still isn't trusted to run without asking.
+        st.mark_mcp_tools_reviewed(
+            "tracker",
+            &[crate::tool_review::Reviewed {
+                name: "echo".into(),
+                fingerprint: row.fingerprint.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(cap("echo").approval, ApprovalPolicy::AskOncePerConversation);
+        assert_eq!(state_of(&st, "tracker").unwrap().review, status.tools - 1);
+
+        // A tool the person turned off isn't offered.
+        st.set_mcp_tool_choice("tracker", "echo", crate::tool_review::ToolChoice::Off)
+            .unwrap();
+        assert!(!offered(&tools).iter().any(|s| s.name == echo.llm_name));
+        responder.abort();
+        exec.remove_server("tracker").await;
+    }
+
+    /// #567: a server not named `filesystem` goes through the origin and consent gate
+    /// (ADR-0022) like any other: with a data rule its results carry its origin, and a cloud
+    /// model without consent doesn't get them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn any_servers_results_go_through_the_origin_and_consent_gate() {
+        use dn_agent::ToolExecutor;
+        use dn_core::origin::{Locality, OriginId, Origins};
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let _ = st.launch_approver.set(Arc::new(FakeApprover {
+            allow: true,
+            asked: Default::default(),
+        }));
+        let responder = tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                r.respond(dn_tools::ApprovalDecision::Approve);
+            }
+        });
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![]);
+        st.set_mcp_servers(vec![cfg.clone()]).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:tracker".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        let origin = OriginId::new("mcp:tracker").unwrap();
+        let echo = exec
+            .capabilities()
+            .into_iter()
+            .find(|c| c.spec.id == "mcp.tracker.echo")
+            .unwrap();
+        assert_eq!(exec.origin_for(&echo.llm_name), Some(origin.clone()));
+
+        let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let tools = crate::agent::ManifestTools {
+            executor: Arc::clone(&exec),
+            manifest: agent.manifest.clone(),
+            settling: Arc::clone(&st.tools_settling),
+        };
+        let tctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(dn_core::Id::new()),
+            run_id: dn_core::Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+        };
+        let call = dn_core::chat::ToolCall {
+            id: "1".into(),
+            name: echo.llm_name.clone(),
+            arguments: serde_json::json!({"text": "hi"}),
+        };
+        let out = tools.execute(&call, &tctx).await.unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        let gate = |locality| crate::artifacts::OriginGate {
+            state: Arc::clone(&st),
+            locality,
+            run: Arc::new(std::sync::Mutex::new(Origins::new())),
+        };
+        let stamped = gate(Locality::Cloud).stamp(&call, out);
+        assert!(
+            stamped.origins.get(&origin).is_some(),
+            "stamped with mcp:tracker"
+        );
+        let cloud = gate(Locality::Cloud);
+        let refused = cloud.admit(stamped.clone());
+        assert!(refused.is_error && refused.origins.is_empty());
+        assert!(cloud.read().is_empty());
+        let local = gate(Locality::OnDevice);
+        assert!(!local.admit(stamped).is_error);
+        assert!(local.read().get(&origin).is_some());
+        responder.abort();
+        exec.remove_server("tracker").await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_changes_its_tools_mid_session_is_reviewed_again() {
         use dn_core::capability::ApprovalPolicy;
@@ -1786,9 +2125,13 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        // The person trusts this server's hints and reviewed its tools (#567: nothing is
+        // trusted on first use), so its read-only tools run without asking.
+        let mut cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        review_all(&st, "fx");
         let before = state_of(&st, "fx").unwrap();
         assert_eq!(
             (before.state, before.review, before.revision),
@@ -1842,10 +2185,13 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        // Its hints trusted and its tools reviewed, so the call below runs without asking.
+        let mut cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
         assert_eq!(state_of(&st, "fx").unwrap().state, "connected");
+        review_all(&st, "fx");
 
         let ctx = dn_tools::CallContext::new(Some("c".into()), dn_core::Id::new());
         let call = |id: &str, name: &str| dn_core::chat::ToolCall {

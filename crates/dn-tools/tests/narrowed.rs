@@ -3,13 +3,13 @@
 
 mod common;
 
-use common::{call, executor, fixture_server_path};
+use common::{call, executor};
 use dn_agent::{CancelToken, ToolContext, ToolExecutor};
 use dn_core::Id;
 use dn_core::capability::ApprovalPolicy;
 use dn_tools::{
-    ApprovalDecision, CapabilityOverride, Executor, McpClient, McpServerConfig, MemorySecretStore,
-    Narrowed, ToolAllowlist,
+    ApprovalDecision, CapabilityOverride, Executor, McpClient, MemorySecretStore, Narrowed,
+    ToolAllowlist,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -24,13 +24,14 @@ fn ctx() -> ToolContext {
         step: 0,
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
+        incognito: false,
     }
 }
 
 async fn with_fixture(ex: &Arc<Executor>) {
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            common::trusted_fixture(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),
@@ -48,8 +49,14 @@ fn narrowed(ex: &Arc<Executor>, patterns: &[&str]) -> Arc<Narrowed> {
     ))
 }
 
+/// The tools offered, without `tool_result_more`, which goes with any other (#510).
 fn names(t: &dyn ToolExecutor) -> Vec<String> {
-    let mut v: Vec<String> = t.tools().into_iter().map(|s| s.name).collect();
+    let mut v: Vec<String> = t
+        .tools()
+        .into_iter()
+        .map(|s| s.name)
+        .filter(|n| n != dn_tools::results::MORE_TOOL)
+        .collect();
     v.sort();
     v
 }
@@ -60,6 +67,12 @@ async fn only_listed_tools_are_offered_and_others_are_refused_without_running() 
     with_fixture(&ex).await;
     let t = narrowed(&ex, &["mcp.fixture.echo"]);
     assert_eq!(names(&*t), ["mcp__fixture__echo"]);
+    // Reading on in this chat's cut results comes with it.
+    assert!(
+        t.tools()
+            .iter()
+            .any(|s| s.name == dn_tools::results::MORE_TOOL)
+    );
 
     // A write the skill doesn't list: refused before the executor, so no approval card.
     let out = t

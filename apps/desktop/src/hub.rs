@@ -44,7 +44,7 @@ pub struct RepoView {
     pub license: LicenseInfo,
     pub card_url: String,
     pub variants: Vec<VariantView>,
-    /// The variant a `demios://` link chose, if it chose exactly one.
+    /// The variant an `almend://` link chose, if it chose exactly one.
     pub selected: Option<String>,
     /// The fit couldn't be worked out (the GGUF header wasn't readable).
     pub fit_unknown: bool,
@@ -357,7 +357,7 @@ fn build_view(
     }
 }
 
-/// A `demios://` link's model, as the confirmation screen shows it: pinned to the commit the
+/// An `almend://` link's model, as the confirmation screen shows it: pinned to the commit the
 /// link's revision resolves to, with the variant it chose (if one) and fits. Downloads
 /// nothing; the user starts the download from the screen.
 pub async fn resolve_link(

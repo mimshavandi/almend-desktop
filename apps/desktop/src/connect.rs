@@ -905,6 +905,13 @@ mod tests {
                 ..Default::default()
             },
         );
+        // The person reviewed them (#567: a new server's tools are new until then).
+        settings.reviewed_tools.insert(
+            "northwind".into(),
+            caps.iter()
+                .map(|c| (c.tool_name.clone(), crate::tool_review::fingerprint(c)))
+                .collect(),
+        );
         let ov = crate::tool_review::effective_overrides(&settings, &caps);
         let effective = |name: &str| {
             let id = format!("mcp.northwind.{name}");

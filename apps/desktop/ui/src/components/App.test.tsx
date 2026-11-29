@@ -14,6 +14,7 @@ import type {
   ProjectFile,
   Settings,
   StoredMessage,
+  ChatSummary,
   LocalModelEvent,
   LocalModelRow,
   ToolEvent,
@@ -37,6 +38,8 @@ const noAddons = {
   addonConsent: async () => null,
   addonSetPermission: async () => null,
   addonSetEnabled: async () => null,
+  addonCloudConsentBegin: async () => "consent",
+  addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
   addonsSetPaused: async () => null,
@@ -160,6 +163,7 @@ function fakeApi() {
     },
   ];
   const msgs = new Map<string, StoredMessage[]>();
+  const summaries = new Map<string, ChatSummary>();
   const artifacts: ArtifactDetail[] = [];
   // As the backend leaves it: the only chat model filled the empty Chat slot (#219).
   let settings: Settings = { slots: { chat: "local:dev-fake" }, slots_filled: ["chat"], telemetry_enabled: false };
@@ -366,6 +370,7 @@ function fakeApi() {
       return null;
     },
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
+    getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
       { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], source: "builtin" },
       { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], source: "builtin" },
@@ -478,6 +483,7 @@ function fakeApi() {
     convs,
     emit: (ev: ChatEvent) => listener?.(ev),
     msgs,
+    summaries,
     approve: (e: ToolEvent) => approvalSink?.(e),
     responses,
     resolved,
@@ -582,6 +588,59 @@ describe("App", () => {
     expect(screen.getAllByText(/On this device/).length).toBeGreaterThan(0);
   });
 
+  it("marks where the earlier messages were summarised and shows the summary word for word", async () => {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Where was I?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const [userId, assistantId] = ["id-2", "id-3"];
+    act(() => {
+      emit({ type: "summarising", message_id: assistantId });
+    });
+    expect(await screen.findByText("Summarising earlier messages…")).toBeTruthy();
+    act(() => {
+      emit({
+        type: "summarised",
+        message_id: assistantId,
+        first_verbatim: userId,
+        summary: "The person's flight is LH 2024.",
+      });
+    });
+    const marker = await screen.findByRole("separator", { name: "Earlier messages summarised for the model" });
+    expect(marker).toBeTruthy();
+    const show = screen.getByRole("button", { name: "Show summary" });
+    expect(show.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("The person's flight is LH 2024.")).toBeNull();
+    fireEvent.click(show);
+    expect(show.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("The person's flight is LH 2024.")).toBeTruthy();
+    // Every message stays on screen.
+    expect(screen.getByTestId("message-user").textContent).toBe("Where was I?");
+
+    // A chat still too long: the error offers a new chat; the message is kept.
+    const failed =
+      "This chat is too long for Dev fake, and summarising the earlier messages failed: the model stopped.";
+    for (const list of msgs.values()) {
+      for (const m of list) {
+        if (m.id === assistantId) Object.assign(m, { status: "error", error: failed });
+      }
+    }
+    act(() => {
+      emit({
+        type: "error",
+        message_id: assistantId,
+        message: failed,
+        recovery: [{ action: "retry", after_seconds: null }, { action: "new_chat" }],
+      });
+    });
+    expect(await screen.findByText(/summarising the earlier messages failed/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+  });
+
   it("picks a skill in the composer with the keyboard and keeps it with the new chat", async () => {
     const { api, chatSkills } = fakeApi();
     render(<App api={api} />);
@@ -672,7 +731,7 @@ describe("App", () => {
     expect(JSON.stringify(reports)).not.toContain("private question");
   });
 
-  it("a demios:// link opens the add-model confirmation and downloads nothing by itself", async () => {
+  it("an almend:// link opens the add-model confirmation and downloads nothing by itself", async () => {
     const { api } = fakeApi();
     const calls: string[] = [];
     api.watchAddLinks = async () => ({ repo: "org/Tiny-GGUF", file: null, quant: "Q8_0", revision: null });
@@ -1796,11 +1855,11 @@ describe("No silent fallbacks (#141)", () => {
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
 
-  it("says demios:// links can't open when watching for them fails", async () => {
+  it("says almend:// links can't open when watching for them fails", async () => {
     const { api } = fakeApi();
     api.watchAddLinks = async () => fail();
     render(<App api={api} />);
-    expect(await screen.findByText(/demios:\/\/ links can't open in this window/)).toBeTruthy();
+    expect(await screen.findByText(/almend:\/\/ links can't open in this window/)).toBeTruthy();
   });
 
   it("shows an error with Retry when the models on this device can't be loaded", async () => {
@@ -1851,6 +1910,7 @@ describe("Settings sections (#174)", () => {
         needs_consent: false,
         waiting: 0,
         has_jobs: false,
+        cloud_refused: null,
       },
     ];
     render(<App api={api} />);
