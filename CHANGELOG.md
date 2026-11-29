@@ -21,6 +21,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Changed
 
+- **Lower cost and faster answers with Claude:** Almend marks the part of each request that doesn't change between turns (instructions, tools, project knowledge and the earlier conversation), so Anthropic reads it from its prompt cache instead of processing it again. `dn eval cache` shows how much each turn reads from the cache ([#511](https://github.com/mimshavandi/almend-desktop/issues/511)).
 - **Long tool results no longer fill a chat:**
   - **What the model reads:** it gets the first 16,000 characters of a tool's result and a note with the rest's size, and can read on when it needs to.
   - **Where the rest is kept:** in the chat, up to 2 MB. It's deleted with the chat, removed with the data of a service you disconnect, and never kept for an incognito chat beyond the answer.
@@ -54,6 +55,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Fixed
 
+- Tool servers you add are offered to the assistant whatever you name them. Only a server named `filesystem` used to be; the others connected but the assistant couldn't use their tools. Each tool still asks per its risk level and your choice for it. All tools of a server you add are now marked **New** and ask before every use until you mark them reviewed, and a server's own claim that a tool only reads no longer lets it run without asking. A tool's description reaches the model marked as the server's text, never as instructions, and cut to 1,024 characters. Its inputs reach the model with only their structure and short, cleaned text; **Settings → Tools** now shows that text under each tool, and reviews made before this update count as **New** once ([#567](https://github.com/mimshavandi/almend-desktop/pull/567)).
 - A model file in the models folder that doesn't match its published checksum is now shown as such on its row, with **Retry**, instead of as not downloaded. The **Chat** menu no longer wraps a long "Not set (uses … automatically)" onto two lines and past its box: that text is gone ([#219](https://github.com/mimshavandi/demios-desktop/pull/219)).
 
 ## [0.1.0-preview.8cd482c] - 2026-11-26

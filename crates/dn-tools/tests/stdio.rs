@@ -23,7 +23,7 @@ fn client(cfg: McpServerConfig) -> McpClient {
 }
 
 fn stdio_cfg() -> McpServerConfig {
-    McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]).unsandboxed()
+    common::trusted_fixture()
 }
 
 #[tokio::test]
@@ -40,6 +40,38 @@ async fn lists_tools_and_seeds_risk() {
         ex.tool_specs()
             .iter()
             .any(|t| t.name == "mcp__fixture__echo")
+    );
+}
+
+/// #567: a stdio server the person added isn't trusted for its annotations by default, so a
+/// tool that claims `readOnlyHint` is seeded `LowWrite` and doesn't run without asking.
+#[tokio::test]
+async fn a_stdio_servers_read_only_hint_isnt_trusted_by_default() {
+    let (ex, _rx) = executor();
+    let cfg = McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]);
+    assert!(!cfg.trusts_annotations());
+    let caps = ex.add_server(client(cfg)).await.unwrap();
+    let echo = caps.iter().find(|c| c.tool_name == "echo").unwrap();
+    assert_eq!(echo.hints.read_only, Some(true));
+    assert_eq!(echo.spec.risk, RiskTier::LowWrite);
+    assert_eq!(echo.approval, ApprovalPolicy::AskOncePerConversation);
+    let spec = ex
+        .tool_specs()
+        .into_iter()
+        .find(|t| t.name == "mcp__fixture__echo")
+        .unwrap();
+    assert_eq!(
+        spec.description,
+        "<untrusted-tool-description server=\"fixture\">\nEcho text back\n</untrusted-tool-description>"
+    );
+    // Its schema reaches the model only as cleaned: here it has nothing to drop.
+    assert_eq!(
+        spec.input_schema,
+        serde_json::json!({
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"]
+        })
     );
 }
 

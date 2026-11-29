@@ -2,11 +2,11 @@
 
 mod common;
 
-use common::{call, executor, fixture_server_path};
+use common::{call, executor};
 use dn_agent::{CancelToken, ToolContext, ToolExecutor};
 use dn_core::chat::ContentPart;
 use dn_core::{CoreError, Id};
-use dn_tools::{ApprovalDecision, McpClient, McpServerConfig, MemorySecretStore};
+use dn_tools::{ApprovalDecision, McpClient, MemorySecretStore};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -28,8 +28,7 @@ async fn trait_contract() {
     let (ex, mut rx) = executor();
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
-                .unsandboxed(),
+            common::trusted_fixture(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),

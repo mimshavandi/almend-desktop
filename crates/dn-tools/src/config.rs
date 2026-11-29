@@ -21,8 +21,9 @@ pub struct McpServerConfig {
     #[serde(default = "default_connect_timeout_ms")]
     pub connect_timeout_ms: u64,
     /// Whether tool annotations (`readOnlyHint`…) may seed a tier below `LowWrite`, i.e. let
-    /// tools auto-run. `None` = default: trusted for stdio servers the user installed locally,
-    /// untrusted for HTTP servers. See [`crate::capability::seed_risk`].
+    /// tools auto-run. `None` = default: untrusted, for stdio and HTTP servers alike (#567): a
+    /// server the person added can still lie in `readOnlyHint`, so nothing it offers runs without
+    /// asking until the person chooses so. See [`crate::capability::seed_risk`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_annotations: Option<bool>,
 }
@@ -212,8 +213,7 @@ impl McpServerConfig {
 
     /// Effective annotation trust (see [`Self::trust_annotations`]).
     pub fn trusts_annotations(&self) -> bool {
-        self.trust_annotations
-            .unwrap_or(matches!(self.transport, McpTransport::Stdio { .. }))
+        self.trust_annotations.unwrap_or(false)
     }
 
     pub fn request_timeout(&self) -> Duration {
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn annotation_trust_defaults() {
-        assert!(McpServerConfig::stdio("a", "x", vec![]).trusts_annotations());
+        assert!(!McpServerConfig::stdio("a", "x", vec![]).trusts_annotations());
         let mut h = McpServerConfig::http("a", "https://x/mcp");
         assert!(!h.trusts_annotations());
         h.trust_annotations = Some(true);

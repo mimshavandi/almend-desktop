@@ -48,17 +48,27 @@ fn sandboxed(command: &str, allow: &[&str]) -> McpServerConfig {
     c
 }
 
+/// A full path on this OS: `/usr/bin/server` has no drive, so on Windows it isn't one.
+const FULL: &str = if cfg!(windows) {
+    r"C:\Program Files\server\server.exe"
+} else {
+    "/usr/bin/server"
+};
+
 #[test]
 fn a_sandboxed_config_needs_a_full_path_and_a_valid_allow_list() {
     let e = sandboxed("npx", &[]).validate().unwrap_err();
     assert!(e.to_string().contains("full path"), "{e}");
-    let e = sandboxed("/usr/bin/server", &["1.2.3.4:443"])
-        .validate()
-        .unwrap_err();
+    let e = sandboxed(FULL, &["1.2.3.4:443"]).validate().unwrap_err();
     assert!(e.to_string().contains("allowed hosts"), "{e}");
-    sandboxed("/usr/bin/server", &["api.example.com:443"])
+    sandboxed(FULL, &["api.example.com:443"])
         .validate()
         .unwrap();
+    // A drive-less path is still not a full path on Windows.
+    if cfg!(windows) {
+        let e = sandboxed("/usr/bin/server", &[]).validate().unwrap_err();
+        assert!(e.to_string().contains("full path"), "{e}");
+    }
 }
 
 /// No fallback: without a choice the server doesn't start, and says so in a typed error.
