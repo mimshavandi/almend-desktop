@@ -182,14 +182,12 @@ fn run(spec: LaunchSpec) -> ! {
 #[cfg(target_os = "linux")]
 fn enter_network(net: &dn_sandbox::spec::NetSpec) -> Result<(), String> {
     use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
-    use rustix::thread::UnshareFlags;
     use std::io::IoSlice;
     use std::mem::MaybeUninit;
     use std::os::fd::AsFd;
     let uid = rustix::process::getuid().as_raw();
     let gid = rustix::process::getgid().as_raw();
-    unshare_user_and_net(UnshareFlags::NEWUSER | UnshareFlags::NEWNET)
-        .map_err(|e| format!("a network namespace for the server: {e}"))?;
+    unshare_user_and_net().map_err(|e| format!("a network namespace for the server: {e}"))?;
     dn_sandbox::linux::map_ids(uid, gid).map_err(|e| {
         format!(
             "this system doesn't let the sandbox make a network namespace for the server \
@@ -220,18 +218,18 @@ fn run(_spec: LaunchSpec) -> ! {
     refuse("this OS has no sandbox yet")
 }
 
-/// `unshare` for the server's namespaces. rustix marks it `unsafe` only because of
-/// `CLONE_FILES`, which unshares the descriptor table under other threads' feet.
+/// `unshare` for the server's namespaces: a new user namespace and a new network namespace,
+/// nothing else. The second of the launcher's two `unsafe` blocks (approved by the owner,
+/// 2026-11-29); `scripts/check-unsafe.py` allows exactly this call, with these flags.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
-fn unshare_user_and_net(flags: rustix::thread::UnshareFlags) -> rustix::io::Result<()> {
+fn unshare_user_and_net() -> rustix::io::Result<()> {
     use rustix::thread::UnshareFlags;
-    if flags != UnshareFlags::NEWUSER | UnshareFlags::NEWNET {
-        return Err(rustix::io::Errno::INVAL);
-    }
-    // SAFETY: `unshare_unsafe` is unsound only with `UnshareFlags::FILES`, when other threads
-    // could keep using descriptors from the table this thread leaves. The flags are checked
-    // above to be exactly NEWUSER | NEWNET, and the launcher is single-threaded here anyway
-    // (nothing in it spawns a thread before `exec`).
-    unsafe { rustix::thread::unshare_unsafe(flags) }
+    // SAFETY: rustix marks `unshare_unsafe` unsafe only for `UnshareFlags::FILES`: it gives
+    // this thread a new descriptor table while other threads may still use descriptors from
+    // the old one, so an `OwnedFd` could close a number another thread reuses. FILES is never
+    // passed here: the flags are the literal NEWUSER | NEWNET below, which affect only the
+    // user and network namespaces. The launcher is also single-threaded at this point
+    // (nothing in it starts a thread before `exec`).
+    unsafe { rustix::thread::unshare_unsafe(UnshareFlags::NEWUSER | UnshareFlags::NEWNET) }
 }
