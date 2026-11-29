@@ -45,6 +45,103 @@ impl LocalTime for FixedOffset {
     }
 }
 
+/// A day of the week.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Weekday {
+    /// Monday.
+    Monday,
+    /// Tuesday.
+    Tuesday,
+    /// Wednesday.
+    Wednesday,
+    /// Thursday.
+    Thursday,
+    /// Friday.
+    Friday,
+    /// Saturday.
+    Saturday,
+    /// Sunday.
+    Sunday,
+}
+
+impl Weekday {
+    /// 1 for Monday to 7 for Sunday (ISO 8601).
+    pub fn number_from_monday(self) -> u8 {
+        self as u8 + 1
+    }
+}
+
+/// A moment as the person's clock shows it: the local date, weekday and time of day, and
+/// the offset from UTC then. The host computes it with its time zone database and the
+/// zone's daylight-saving rules, the same way the scheduler decides when a job is due, so
+/// an add-on needs no time zone data of its own.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalNow {
+    /// The year (proleptic Gregorian).
+    pub year: i32,
+    /// 1–12.
+    pub month: u8,
+    /// 1–31.
+    pub day: u8,
+    /// The day of the week.
+    pub weekday: Weekday,
+    /// 0–23.
+    pub hour: u8,
+    /// 0–59.
+    pub minute: u8,
+    /// 0–59.
+    pub second: u8,
+    /// Local time minus UTC, in seconds (3600 for Berlin in winter, 7200 in summer).
+    pub utc_offset_secs: i32,
+}
+
+impl LocalNow {
+    /// The local time for the instant `utc` (Unix seconds), given the same instant in local
+    /// seconds ([`LocalTime::to_local`]). Built by the host.
+    pub fn from_instant(utc: i64, zone: &dyn LocalTime) -> Self {
+        let local = zone.to_local(utc);
+        let days = local.div_euclid(DAY);
+        let secs = local.rem_euclid(DAY);
+        // Days to a civil date (Howard Hinnant's algorithm).
+        let z = days + 719_468;
+        let era = z.div_euclid(146_097);
+        let doe = z - era * 146_097;
+        let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+        let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+        let mp = (5 * doy + 2) / 153;
+        let day = doy - (153 * mp + 2) / 5 + 1;
+        let month = if mp < 10 { mp + 3 } else { mp - 9 };
+        let year = yoe + era * 400 + i64::from(month <= 2);
+        // 1970-01-01 was a Thursday.
+        let weekday = [
+            Weekday::Thursday,
+            Weekday::Friday,
+            Weekday::Saturday,
+            Weekday::Sunday,
+            Weekday::Monday,
+            Weekday::Tuesday,
+            Weekday::Wednesday,
+        ][days.rem_euclid(7) as usize];
+        Self {
+            year: i32::try_from(year).unwrap_or(if year < 0 { i32::MIN } else { i32::MAX }),
+            month: month as u8,
+            day: day as u8,
+            weekday,
+            hour: (secs / 3600) as u8,
+            minute: (secs % 3600 / 60) as u8,
+            second: (secs % 60) as u8,
+            utc_offset_secs: i32::try_from(local - utc).unwrap_or(0),
+        }
+    }
+
+    /// Minutes since local midnight (0–1439), to compare with working hours.
+    pub fn minute_of_day(&self) -> u16 {
+        u16::from(self.hour) * 60 + u16::from(self.minute)
+    }
+}
+
 /// When a job runs.
 #[non_exhaustive]
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -238,6 +335,35 @@ pub fn missed_runs(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn local_now_gives_the_civil_date_weekday_and_time() {
+        let l = LocalNow::from_instant(0, &FixedOffset(0));
+        assert_eq!(
+            (
+                l.year, l.month, l.day, l.weekday, l.hour, l.minute, l.second
+            ),
+            (1970, 1, 1, Weekday::Thursday, 0, 0, 0)
+        );
+        let l = LocalNow::from_instant(-1, &FixedOffset(0));
+        assert_eq!(
+            (
+                l.year, l.month, l.day, l.weekday, l.hour, l.minute, l.second
+            ),
+            (1969, 12, 31, Weekday::Wednesday, 23, 59, 59)
+        );
+        // 2024-02-29 12:00 UTC, a Thursday; at UTC-13 it is still the 28th.
+        let l = LocalNow::from_instant(1_709_208_000, &FixedOffset(0));
+        assert_eq!((l.month, l.day, l.weekday), (2, 29, Weekday::Thursday));
+        let l = LocalNow::from_instant(1_709_208_000, &FixedOffset(-13 * 3600));
+        assert_eq!(
+            (l.month, l.day, l.weekday, l.hour, l.utc_offset_secs),
+            (2, 28, Weekday::Wednesday, 23, -13 * 3600)
+        );
+        assert_eq!(l.minute_of_day(), 23 * 60);
+        assert_eq!(Weekday::Monday.number_from_monday(), 1);
+        assert_eq!(Weekday::Sunday.number_from_monday(), 7);
+    }
 
     const H: i64 = 3600;
     // 2026-11-23 00:00 UTC, a Monday.
