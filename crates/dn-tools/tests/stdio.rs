@@ -23,7 +23,7 @@ fn client(cfg: McpServerConfig) -> McpClient {
 }
 
 fn stdio_cfg() -> McpServerConfig {
-    McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+    McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]).unsandboxed()
 }
 
 #[tokio::test]
@@ -203,11 +203,7 @@ async fn request_timeout_is_reported() {
 
 #[tokio::test]
 async fn spawn_failure_and_missing_secret() {
-    let c = client(McpServerConfig::stdio(
-        "nope",
-        "/definitely/not/here",
-        vec![],
-    ));
+    let c = client(McpServerConfig::stdio("nope", "/definitely/not/here", vec![]).unsandboxed());
     let e = c.connect().await.unwrap_err();
     assert_eq!(e.kind, dn_tools::error::ToolErrorKind::Connection);
 

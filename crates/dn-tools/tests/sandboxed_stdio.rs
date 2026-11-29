@@ -11,13 +11,13 @@ use dn_tools::{
 use std::sync::Arc;
 
 #[test]
-fn a_stored_config_without_the_choice_is_not_reviewed_and_unchanged() {
+fn a_config_without_the_choice_reads_as_missing() {
     let old = r#"{"id":"fs","transport":{"type":"stdio","command":"npx","args":["-y","pkg"]}}"#;
     let cfg: McpServerConfig = serde_json::from_str(old).unwrap();
     let McpTransport::Stdio { sandbox, .. } = &cfg.transport else {
         panic!("stdio")
     };
-    assert_eq!(*sandbox, StdioSandbox::NotReviewed);
+    assert_eq!(*sandbox, StdioSandbox::Missing);
     cfg.validate().unwrap();
     // The choice round-trips, so a stored "run without sandbox" or settings stay as chosen.
     for choice in [
@@ -59,6 +59,23 @@ fn a_sandboxed_config_needs_a_full_path_and_a_valid_allow_list() {
     sandboxed("/usr/bin/server", &["api.example.com:443"])
         .validate()
         .unwrap();
+}
+
+/// No fallback: without a choice the server doesn't start, and says so in a typed error.
+#[tokio::test]
+async fn a_server_without_a_choice_doesnt_start() {
+    let c = McpClient::new(
+        McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+        Arc::new(MemorySecretStore::new()),
+    )
+    .unwrap();
+    let e = c.connect().await.unwrap_err();
+    assert_eq!(e.kind, dn_tools::error::ToolErrorKind::NeedsSandboxChoice);
+    assert!(
+        e.to_string()
+            .contains("Choose whether fixture runs in the sandbox"),
+        "{e}"
+    );
 }
 
 #[tokio::test]

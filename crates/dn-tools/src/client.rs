@@ -520,7 +520,20 @@ impl McpClient {
                         let (cmd, proxy) = self.sandboxed(command, args, cwd, s, resolved).await?;
                         (cmd, proxy)
                     }
-                    StdioSandbox::NotReviewed | StdioSandbox::Unsandboxed => {
+                    StdioSandbox::Missing => {
+                        return Err(self.err(
+                            ToolErrorKind::NeedsSandboxChoice,
+                            format!(
+                                "Choose whether {} runs in the sandbox or with your full \
+                                 access before it can start.",
+                                self.config
+                                    .display_name
+                                    .as_deref()
+                                    .unwrap_or(&self.config.id)
+                            ),
+                        ));
+                    }
+                    StdioSandbox::Unsandboxed => {
                         let mut cmd = tokio::process::Command::new(command);
                         cmd.env_clear()
                             .envs(inherited_env())

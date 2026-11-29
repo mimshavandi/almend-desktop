@@ -38,10 +38,11 @@ fn default_connect_timeout_ms() -> u64 {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum StdioSandbox {
-    /// Stored before sandboxing existed, and not reviewed yet: runs as it always has, with
-    /// the person's rights. What happens to these is the owner's decision (#515).
+    /// No choice was made. Not a default: the server doesn't start, and its row asks the
+    /// person to choose ([`crate::ToolErrorKind::NeedsSandboxChoice`]). Never stored as a
+    /// choice.
     #[default]
-    NotReviewed,
+    Missing,
     /// The person chose "run without sandbox" for a server they added (Q-A1): it runs
     /// with their full access. Never for catalogue servers.
     Unsandboxed,
@@ -80,8 +81,8 @@ pub enum McpTransport {
         env: BTreeMap<String, ValueRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
-        /// Whether it runs in the OS sandbox (ADR-0021 Amendment A). A config stored before
-        /// this field reads as [`StdioSandbox::NotReviewed`] and runs as it always has.
+        /// Whether it runs in the OS sandbox (ADR-0021 Amendment A). It must be chosen: a
+        /// config without it reads as [`StdioSandbox::Missing`], and that server doesn't start.
         #[serde(default)]
         sandbox: StdioSandbox,
     },
@@ -170,12 +171,28 @@ impl McpServerConfig {
                 args,
                 env: BTreeMap::new(),
                 cwd: None,
-                sandbox: StdioSandbox::NotReviewed,
+                sandbox: StdioSandbox::Missing,
             },
             request_timeout_ms: default_request_timeout_ms(),
             connect_timeout_ms: default_connect_timeout_ms(),
             trust_annotations: None,
         }
+    }
+
+    /// A stdio server that runs with the person's full access ("run without sandbox", Q-A1).
+    pub fn unsandboxed(mut self) -> Self {
+        if let McpTransport::Stdio { sandbox, .. } = &mut self.transport {
+            *sandbox = StdioSandbox::Unsandboxed;
+        }
+        self
+    }
+
+    /// A stdio server in the sandbox with `settings`.
+    pub fn sandboxed(mut self, settings: SandboxSettings) -> Self {
+        if let McpTransport::Stdio { sandbox, .. } = &mut self.transport {
+            *sandbox = StdioSandbox::Sandboxed(settings);
+        }
+        self
     }
 
     pub fn http(id: impl Into<String>, url: impl Into<String>) -> Self {

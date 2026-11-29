@@ -16,7 +16,8 @@ async fn a_tool_list_change_marks_the_server_stale_until_it_is_settled() {
     let mut changes = ex.tool_changes();
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),
@@ -91,7 +92,8 @@ async fn removing_a_stale_server_clears_it() {
     let mut changes = ex.tool_changes();
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),
@@ -125,7 +127,8 @@ async fn an_approval_given_for_the_old_tool_does_not_run_the_changed_one() {
     let mut changes = ex.tool_changes();
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),
@@ -188,7 +191,8 @@ async fn a_review_only_settles_the_change_it_started_from() {
     let mut changes = ex.tool_changes();
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),
@@ -234,7 +238,8 @@ async fn a_failed_re_list_keeps_the_server_stale_and_its_tools_refused() {
     let mut changes = ex.tool_changes();
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),

@@ -1787,7 +1787,8 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        let cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
         let before = state_of(&st, "fx").unwrap();
@@ -1843,7 +1844,8 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        let cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
         assert_eq!(state_of(&st, "fx").unwrap().state, "connected");

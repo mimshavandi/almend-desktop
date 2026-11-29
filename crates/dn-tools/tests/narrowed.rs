@@ -31,7 +31,8 @@ fn ctx() -> ToolContext {
 async fn with_fixture(ex: &Arc<Executor>) {
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),

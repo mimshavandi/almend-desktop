@@ -28,7 +28,8 @@ async fn trait_contract() {
     let (ex, mut rx) = executor();
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),
