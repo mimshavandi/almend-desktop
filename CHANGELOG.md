@@ -26,13 +26,14 @@ Only changes people using the app or the `dn` command-line tool can notice are l
   - **What the model reads:** it gets the first 16,000 characters of a tool's result and a note with the rest's size, and can read on when it needs to.
   - **Where the rest is kept:** in the chat, up to 2 MB. It's deleted with the chat, removed with the data of a service you disconnect, and never kept for an incognito chat beyond the answer.
 
-  A result that can't be kept says so instead of being cut silently ([#510](https://github.com/mimshavandi/almend-desktop/issues/510)).
+  This covers Almend's own tools too: data files, the search of earlier chats and artifacts. A result that can't be kept says so instead of being cut silently ([#510](https://github.com/mimshavandi/almend-desktop/issues/510), [#526](https://github.com/mimshavandi/almend-desktop/issues/526)).
 - **A chat that gets stuck stops and says why:**
   - when the model asks for the same tool with the same input a third time, that call doesn't run;
   - when three tool calls in a row fail;
   - when one request runs longer than 10 minutes.
 
   What was done so far is kept, and the message says what happened in plain words ([#513](https://github.com/mimshavandi/almend-desktop/issues/513)).
+- **Long chats with many tool results keep going:** when a chat no longer fits what the model can read, the oldest tool results are left out of what's sent, with a short note in their place, before the chat stops. The newest results and the last error stay. The chat itself keeps every result in full ([#510](https://github.com/mimshavandi/almend-desktop/issues/510)).
 - **The Almend logo:** a new app icon, the Almend mark above “What can I help with?” and the Almend name as its logo in Settings › About ([#454](https://github.com/mimshavandi/demios-desktop/issues/454)).
 - **Demios is now Almend.** The app, its window, Settings, messages and the iPhone app use the new name. Your chats, settings, keys and models stay where they are, and updates keep working. The installers, the app in your Applications folder or Start menu, and the Linux packages are now called Almend Desktop; it is a new app: its id is now `ai.almend.app`, its data lives in new folders, model links start with `almend://` (not `demios://`), and chats, settings and downloaded models from the earlier Demios Desktop preview aren't carried over. It installs next to an old Demios Desktop; remove that app and its data folder when you no longer need them ([#460](https://github.com/mimshavandi/almend-desktop/issues/460)).
 - **Chat with Qwen3 8B, Llama 3.1 8B, Llama 3.2 3B and Mistral Small 24B:** a conversation with one of these downloaded models can now use their whole loaded context for what they read, instead of 60%, so longer chats and more project material fit before anything is left out. We measured that they find facts reliably across their whole window. Combining many facts from a long document is still hard for them. Other models keep the 60% limit until they're measured ([#350](https://github.com/mimshavandi/demios-desktop/issues/350)).

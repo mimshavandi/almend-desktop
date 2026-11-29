@@ -852,6 +852,8 @@ export interface AddonSummary {
   /** Held calls and "Run it now?" questions. */
   waiting: number;
   has_jobs: boolean;
+  /** Set when "Local models only" refused its last model run: the warning on its page and row. */
+  cloud_refused: string | null;
 }
 
 export interface AddonPermissionView {
@@ -920,6 +922,8 @@ export interface AddonDetail {
   knowledge_projects: Id[];
   jobs: AddonJob[];
   held: HeldCall[];
+  /** "Local models only" for its use of the person's models. */
+  models_local_only: boolean;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */

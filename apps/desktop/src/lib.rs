@@ -28,6 +28,7 @@ pub mod mcp;
 pub mod models;
 pub mod node;
 pub mod node_sync;
+pub mod origins;
 pub mod projects;
 pub mod remote;
 pub mod runs;
@@ -264,6 +265,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addon_set_permission,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,
+            addons::commands::addon_cloud_consent_begin,
             addons::commands::addons_start_jobs,
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,

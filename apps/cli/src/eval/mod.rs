@@ -30,6 +30,7 @@ mod longmemeval;
 mod parity;
 mod references;
 mod speed;
+mod tools;
 
 use crate::LoadArgs;
 use crate::bench::{gguf_json, machine_json, now};
@@ -74,6 +75,9 @@ enum Suite {
     /// How much of each turn's prompt Anthropic reads from its cache, and the input cost
     /// relative to no caching (#511). Sends the chat with your key.
     Cache(cache::CacheArgs),
+    /// Tool choice with every tool schema against tool search (#512), over a catalogue of
+    /// tools from many services; tools answer "done", so nothing runs.
+    Tools(tools::ToolsArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -86,6 +90,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::References(a) => references::run(a).await,
         Suite::Context(a) => context::run(a).await,
         Suite::Cache(a) => cache::run(a).await,
+        Suite::Tools(a) => tools::run(a).await,
     }
 }
 
@@ -246,22 +251,39 @@ pub async fn turn_with(
     cfg: &LoopConfig,
     history: Vec<ChatMessage>,
 ) -> Turn {
+    turn_with_messages(model, tools, cfg, history).await.0
+}
+
+/// [`turn_with`], also returning the messages the run produced (assistant turns and tool
+/// results; empty when it failed).
+pub async fn turn_with_messages(
+    model: &dyn ChatModel,
+    tools: &dyn dn_agent::ToolExecutor,
+    cfg: &LoopConfig,
+    history: Vec<ChatMessage>,
+) -> (Turn, Vec<ChatMessage>) {
     let mut meter = RunMeter::start(dn_core::Id::new(), cfg.caller.clone(), cfg.model.clone());
     let r = run_loop(model, tools, cfg, history, &CancelToken::new(), &mut |e| {
         dn_agent::observe_event(&mut meter, &e)
     })
     .await;
     match r {
-        Ok(o) => Turn {
-            text: o.final_text,
-            result: o.result,
-            error: None,
-        },
-        Err(e) => Turn {
-            text: String::new(),
-            result: meter.finish(StopReason::Failed),
-            error: Some(e.to_string()),
-        },
+        Ok(o) => (
+            Turn {
+                text: o.final_text,
+                result: o.result,
+                error: None,
+            },
+            o.messages,
+        ),
+        Err(e) => (
+            Turn {
+                text: String::new(),
+                result: meter.finish(StopReason::Failed),
+                error: Some(e.to_string()),
+            },
+            Vec::new(),
+        ),
     }
 }
 

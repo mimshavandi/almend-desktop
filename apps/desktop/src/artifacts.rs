@@ -307,6 +307,10 @@ fn changed(message_id: Id, conversation_id: Id, a: &Applied) -> ChatEvent {
 /// project chat `data_profile` (#366), and `contrast_check` when the chat's skill asks for it.
 pub struct RunTools {
     pub base: Arc<dyn ToolExecutor>,
+    /// Where the run's content came from (ADR-0022): every tool result's origins join it,
+    /// and a result that needs consent to go to a cloud model, and hasn't it, is withheld.
+    /// `None` only in tests.
+    pub gate: Option<OriginGate>,
     /// `None` in [`ArtifactMode::Unavailable`]: no artifact tools at all.
     pub artifacts: Option<ArtifactTools>,
     /// Offer `contrast_check` (#365): a pure function, so it runs without approval and
@@ -317,6 +321,69 @@ pub struct RunTools {
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
     /// the manifest allows it and the chat may search (see [`crate::chat_search`]).
     pub chats: Option<crate::chat_search::ChatSearch>,
+}
+
+/// What a run has read, and whether a tool result may reach its model (ADR-0022 §2, §4).
+#[derive(Clone)]
+pub struct OriginGate {
+    pub state: Arc<AppState>,
+    pub locality: dn_core::origin::Locality,
+    pub run: Arc<std::sync::Mutex<dn_core::origin::Origins>>,
+}
+
+impl OriginGate {
+    /// What the run has read so far.
+    pub fn read(&self) -> dn_core::origin::Origins {
+        self.run.lock().map(|o| o.clone()).unwrap_or_default()
+    }
+
+    /// Lets `out` through and adds its origins to the run, or withholds it when its
+    /// content needs consent this model doesn't have. Nothing of a withheld result reaches
+    /// the model or the chat.
+    /// A tool server's result takes its server's origin (ADR-0022 §1), stamped with the
+    /// origin's current generation and the clock. If it can't be stamped, the result isn't
+    /// used: content of a ruled service never goes on untagged.
+    pub fn stamp(&self, call: &ToolCall, mut out: ToolOutput) -> ToolOutput {
+        let Some(origin) = self
+            .state
+            .executor
+            .as_ref()
+            .and_then(|e| e.origin_for(&call.name))
+        else {
+            return out;
+        };
+        let stamp = self
+            .state
+            .db()
+            .ok()
+            .and_then(|db| dn_store::retention::stamp(&db, &origin).ok());
+        match stamp {
+            Some(s) => {
+                out.origins.add(origin, s);
+                out
+            }
+            None => ToolOutput::error("This result couldn't be checked, so it wasn't used."),
+        }
+    }
+
+    pub fn admit(&self, out: ToolOutput) -> ToolOutput {
+        if out.origins.is_empty() {
+            return out;
+        }
+        let Ok(settings) = self.state.settings() else {
+            return ToolOutput::error("This result couldn't be checked, so it wasn't used.");
+        };
+        if let Some(o) = crate::origins::missing_consent(&settings, &out.origins, self.locality) {
+            return ToolOutput::error(crate::origins::consent_message(&settings, &o));
+        }
+        match self.run.lock() {
+            Ok(mut run) => *run = run.union(&out.origins),
+            Err(_) => {
+                return ToolOutput::error("This result couldn't be recorded, so it wasn't used.");
+            }
+        }
+        out
+    }
 }
 
 /// Whether a run offers `contrast_check`: the model calls tools, the agent manifest allows
@@ -386,21 +453,44 @@ impl ToolExecutor for RunTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            let out = self.execute_inner(call, ctx).await?;
+            Ok(match &self.gate {
+                Some(g) => g.admit(g.stamp(call, out)),
+                None => out,
+            })
+        })
+    }
+}
+
+impl RunTools {
+    fn execute_inner<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
             if self.contrast && call.name == dn_tools::contrast::TOOL_NAME {
                 return Ok(match dn_tools::contrast::call(&call.arguments) {
                     Ok(json) => ToolOutput::text(json),
                     Err(e) => ToolOutput::error(e),
                 });
             }
+            // The built-in tools' results are cut like every other tool's, the rest kept
+            // and readable with `tool_result_more` (#510, #526). A data file is the person's
+            // own and has no origin; a chat search carries what the found chats came from.
             if crate::data_tools::is_data_tool(&call.name)
                 && let Some(d) = self.data.as_ref().filter(|d| d.offers(&call.name))
             {
-                return Ok(d.execute(call).await);
+                let out = d.execute(call).await;
+                return Ok(capped(&d.state, call, ctx, out));
             }
             if call.name == crate::chat_search::TOOL_NAME {
                 return Ok(
                     match self.chats.as_ref().filter(|c| !c.specs().is_empty()) {
-                        Some(c) => c.execute(call).await,
+                        Some(c) => {
+                            // Its output carries the found chats' origins (ADR-0022 §2).
+                            capped(&c.state, call, ctx, c.execute(call).await)
+                        }
                         None => ToolOutput::error(
                             "Searching earlier chats isn't available in this chat.",
                         ),
@@ -422,14 +512,16 @@ impl ToolExecutor for RunTools {
             };
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
-            let call = call.clone();
+            let owned = call.clone();
+            // A model-written version takes what the run read (ADR-0022 §2).
+            let read = self.gate.as_ref().map(OriginGate::read).unwrap_or_default();
             let applied = tauri::async_runtime::spawn_blocking(move || {
                 let db = state.db().map_err(|e| e.message)?;
                 Ok::<_, String>(dn_artifacts::execute_tool_call(
                     &ArtifactStore::new(&db),
                     conversation_id,
-                    &call,
-                    &OpContext::model(Some(message_id)),
+                    &owned,
+                    &OpContext::model(Some(message_id)).with_origins(read),
                 ))
             })
             .await
@@ -448,13 +540,23 @@ impl ToolExecutor for RunTools {
                 a.sink.send(changed(message_id, conversation_id, ap));
             }
             let text = dn_artifacts::tool_result(&result).to_string();
-            Ok(if result.is_ok() {
+            let out = if result.is_ok() {
                 ToolOutput::text(text)
             } else {
                 ToolOutput::error(text)
-            })
+            };
+            // An artifact is made in this chat, from this chat: its kept copy goes with the
+            // chat, like the artifact itself.
+            Ok(capped(&a.state, call, ctx, out))
         })
     }
+}
+
+/// A built-in tool's result as the model sees it (#526): see [`dn_tools::agent::cap_output`].
+fn capped(state: &AppState, call: &ToolCall, ctx: &ToolContext, out: ToolOutput) -> ToolOutput {
+    // The kept copy carries what the output came from (ADR-0022 §2).
+    let origins = out.origins.clone();
+    dn_tools::agent::cap_output(state.db_handle(), call, ctx, out, &origins)
 }
 
 #[cfg(test)]

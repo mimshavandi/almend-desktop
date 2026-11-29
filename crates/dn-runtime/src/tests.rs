@@ -378,3 +378,157 @@ fn with_tools_the_system_message_says_what_the_blocks_are() {
     let a = run(&local(8192), &Policy::chat(), p).unwrap();
     assert!(!texts(&a.request.messages[0])[0].contains(dn_core::untrusted::NOTICE));
 }
+
+/// A chat whose turns hold four tool calls: an old result with a kept-result ref, an old
+/// plain one, the last error, and (in the run's continuation) one the model hasn't read.
+fn tool_heavy() -> Parts {
+    use dn_core::chat::ToolCall;
+    let mut p = parts();
+    let call = |id: &str, name: &str| {
+        let mut m = ChatMessage::text(Role::Assistant, "");
+        m.tool_calls = vec![ToolCall {
+            id: id.into(),
+            name: name.into(),
+            arguments: serde_json::json!({}),
+        }];
+        m
+    };
+    let result = |id: &str, text: String| {
+        let mut m = ChatMessage::text(Role::Tool, text);
+        m.tool_call_id = Some(id.into());
+        m
+    };
+    p.turns.push(call("c1", "web_fetch"));
+    p.turns.push(result(
+        "c1",
+        format!(
+            "{}\n\n[5 more characters: call tool_result_more with ref \
+             tr_0123456789abcdef0123456789abcdef and offset 16000]",
+            "x".repeat(8000)
+        ),
+    ));
+    p.turns.push(call("c2", "files_read"));
+    p.turns.push(result("c2", "y".repeat(8000)));
+    p.turns.push(call("c3", "files_read"));
+    p.turns
+        .push(result("c3", format!("Error: {}", "z".repeat(2000))));
+    p.turns.push(ChatMessage::text(Role::Assistant, "Done."));
+    p.continuation.push(call("c4", "web_search"));
+    p.continuation.push(result("c4", "w".repeat(400)));
+    p
+}
+
+fn tool_text(a: &Assembled, id: &str) -> String {
+    let m = a
+        .request
+        .messages
+        .iter()
+        .find(|m| m.role == Role::Tool && m.tool_call_id.as_deref() == Some(id))
+        .unwrap();
+    texts(m).concat()
+}
+
+#[test]
+fn old_tool_results_become_placeholders_before_the_turn_fails() {
+    let p = tool_heavy();
+    let a = run(&local(2048), &Policy::chat(), p.clone()).unwrap();
+
+    // The oldest results are left out, the first with its kept-result ref.
+    let c1 = tool_text(&a, "c1");
+    assert!(
+        c1.contains(
+            "[An earlier result of web_fetch (8106 characters) was left out to fit. Call the \
+             tool again if you need it. Its full text is kept: call tool_result_more with ref \
+             tr_0123456789abcdef0123456789abcdef and offset 0.]"
+        ),
+        "{c1}"
+    );
+    assert!(!c1.contains("xxxx"));
+    let c2 = tool_text(&a, "c2");
+    assert!(
+        c2.contains("An earlier result of files_read (8000 characters)"),
+        "{c2}"
+    );
+    assert!(!c2.contains("tool_result_more"), "no ref, no pointer: {c2}");
+    // Still quoted as untrusted, under the same tool and call.
+    assert!(
+        c1.starts_with("<<<SOURCE tool:web_fetch call=\"c1\""),
+        "{c1}"
+    );
+
+    // The last error and the result the model hasn't read yet stay whole.
+    assert!(tool_text(&a, "c3").contains(&"z".repeat(2000)));
+    assert!(tool_text(&a, "c4").contains(&"w".repeat(400)));
+
+    // Each replacement is recorded, oldest first, after the droppable slots.
+    let placeholders: Vec<_> = a
+        .dropped
+        .iter()
+        .filter(|d| d.action == DropAction::Placeholder)
+        .collect();
+    assert_eq!(placeholders.len(), 2, "{:?}", a.dropped);
+    assert_eq!(placeholders[0].slot, Slot::Conversation);
+    assert_eq!(placeholders[0].source, "tool:web_fetch:c1");
+    assert_eq!(placeholders[1].source, "tool:files_read:c2");
+    assert!(placeholders.iter().all(|d| d.tokens > 1000));
+    let last = a
+        .dropped
+        .iter()
+        .rposition(|d| d.action == DropAction::Dropped);
+    let first = a
+        .dropped
+        .iter()
+        .position(|d| d.action == DropAction::Placeholder);
+    assert!(last < first, "slots go first: {:?}", a.dropped);
+
+    // The caller's messages are unchanged.
+    assert!(texts(&p.turns[3]).concat().starts_with("xxxx"));
+}
+
+#[test]
+fn tool_results_stay_when_the_chat_fits() {
+    let a = run(&local(32768), &Policy::chat(), tool_heavy()).unwrap();
+    assert!(a.dropped.is_empty(), "{:?}", a.dropped);
+    assert!(tool_text(&a, "c1").contains(&"x".repeat(8000)));
+}
+
+#[test]
+fn a_chat_that_still_does_not_fit_fails_clearly() {
+    // Even with every old result left out, the last error is too long for this model.
+    let e = run(&local(512), &Policy::chat(), tool_heavy()).unwrap_err();
+    assert!(matches!(e, AssembleError::TooLong { .. }), "{e:?}");
+}
+
+#[test]
+fn surfaces_without_placeholders_fail_instead() {
+    let mut policy = Policy::chat();
+    policy.tool_placeholders = false;
+    let e = run(&local(2048), &policy, tool_heavy()).unwrap_err();
+    assert!(matches!(e, AssembleError::TooLong { .. }), "{e:?}");
+}
+
+#[test]
+fn only_a_well_formed_kept_ref_is_carried() {
+    assert_eq!(
+        crate::assemble::kept_ref("… ref tr_0123456789abcdef0123456789abcdef and offset 9"),
+        Some("tr_0123456789abcdef0123456789abcdef")
+    );
+    assert_eq!(
+        crate::assemble::kept_ref("ref tr_0123456789ABCDEF0123456789abcdef"),
+        None
+    );
+    assert_eq!(crate::assemble::kept_ref("ref tr_0123"), None);
+    assert_eq!(
+        crate::assemble::kept_ref("ref tr_0123456789abcdef0123456789abcdeg"),
+        None
+    );
+    assert_eq!(
+        crate::assemble::kept_ref("ref tr_0123456789abcdef0123456789abcd€"),
+        None
+    );
+    assert_eq!(
+        crate::assemble::kept_ref("ref tr_0123456789abcdef0123456789abcdef0"),
+        None
+    );
+    assert_eq!(crate::assemble::kept_ref("no ref here"), None);
+}
