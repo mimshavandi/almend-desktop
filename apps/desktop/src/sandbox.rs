@@ -180,6 +180,33 @@ impl Limits {
         Ok(p)
     }
 
+    /// Another program a server may start: a full path to a regular file that can run, outside
+    /// the app's data folder. The sandbox grants read and run rights to the file itself, so a
+    /// folder, or a file that isn't a program (a key, the database), would open it to reading.
+    pub fn program(&self, raw: &str) -> Result<PathBuf, String> {
+        let p = normal(raw)?;
+        let meta = std::fs::metadata(&p)
+            .map_err(|_| format!("{raw} isn't a program on this computer."))?;
+        if !meta.is_file() {
+            return Err(format!(
+                "{raw} isn't a program: it is a folder or not a regular file."
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if meta.permissions().mode() & 0o111 == 0 {
+                return Err(format!("{raw} isn't a program: it can't be run."));
+            }
+        }
+        if let Some(d) = &self.data_dir
+            && p.starts_with(d)
+        {
+            return Err(format!("{raw} is inside Almend's own data folder."));
+        }
+        Ok(p)
+    }
+
     /// Checks a sandboxed server's settings and returns them with every folder resolved.
     pub fn check(
         &self,
@@ -194,14 +221,11 @@ impl Limits {
             .iter()
             .map(|r| self.read_folder(&r.to_string_lossy()))
             .collect::<Result<_, _>>()?;
-        for e in &s.executables {
-            if !e.is_absolute() {
-                return Err(format!(
-                    "{} isn't a full path, like /usr/bin/python3.",
-                    e.display()
-                ));
-            }
-        }
+        out.executables = s
+            .executables
+            .iter()
+            .map(|e| self.program(&e.to_string_lossy()))
+            .collect::<Result<_, _>>()?;
         Ok(out)
     }
 }
@@ -315,5 +339,51 @@ mod tests {
         };
         assert!(l.read_folder("/opt/notes").is_err());
         assert!(l.package_dir("/opt/notes/bin/x", None).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn other_programs_must_be_runnable_files_outside_the_data_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("dn-limits-{}", std::process::id()));
+        let data = dir.join("data");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&data).unwrap();
+        std::fs::create_dir_all(&bin).unwrap();
+        let make = |p: &Path, mode: u32| {
+            std::fs::write(p, b"x").unwrap();
+            std::fs::set_permissions(p, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let prog = bin.join("tool");
+        make(&prog, 0o755);
+        let key = bin.join("id_rsa");
+        make(&key, 0o600);
+        let db = data.join("app.db");
+        make(&db, 0o755);
+        let l = Limits {
+            home: Some("/nonexistent-home".into()),
+            data_dir: Some(data.canonicalize().unwrap()),
+        };
+        let s = |paths: &[&Path]| dn_tools::SandboxSettings {
+            executables: paths.iter().map(|p| p.to_path_buf()).collect(),
+            ..Default::default()
+        };
+        let cmd = prog.to_string_lossy().into_owned();
+        let ok = l.check(&cmd, None, &s(&[&prog])).unwrap();
+        assert_eq!(ok.executables, vec![prog.canonicalize().unwrap()]);
+        // A folder, a file that can't run, a file in the data folder, `..` and a relative path.
+        assert!(l.check(&cmd, None, &s(&[&dir])).is_err(), "folder");
+        assert!(l.check(&cmd, None, &s(&[&key])).is_err(), "not runnable");
+        assert!(l.check(&cmd, None, &s(&[&db])).is_err(), "data folder");
+        assert!(
+            l.check(&cmd, None, &s(&[&bin.join("../bin/tool")]))
+                .is_err(),
+            ".."
+        );
+        assert!(
+            l.check(&cmd, None, &s(&[Path::new("tool")])).is_err(),
+            "relative"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
