@@ -1,6 +1,6 @@
 # ADR-0013: Plugin API (`dn-plugin-api`): what add-ons may register, and how they stay inside the app's rules
 
-**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-demios-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
+**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26), §10 proposed · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-demios-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10 proposed) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
 
 ## Context
 ADR-0001 reserves `dn-plugin-api` as the "stable trait surface that add-ons plug into". Add-ons, including proprietary ones in a separate repository, build on it. ADR-0001 also sets two constraints:
@@ -332,6 +332,106 @@ Why: an add-on that reads mail and drafts replies showed four gaps, each of whic
 4. `dn-core`, `dn-tools` and `dn-jobs`: the `approval_required` class, token checks, and Allow-once-only cards.
 5. Pairing (ADR-0014 §2): the presence-bound key flag, and the Node setting that accepts only such devices for the class.
 6. Connect catalogue: the class marks on send, answer and pay tools.
+
+### 10. Amendment (proposed, 2026-11-29): views gain sections, person badges, model-written text, host actions and a loading state
+> **Status of this section: proposed.** It waits for the owner. §1–§9 stay as accepted. Where this section changes §9.3, it says so, and once accepted this section wins.
+
+Why: the first view designed for §9.3, one meeting in an add-on's morning brief (design reference, `MeetingBrief`), needs five things the block set can't say.
+1. **A card per meeting.** It's a region named by the meeting, with its people inside.
+2. **Badges on people.** These are the person's answer ("Organiser", "Accepted").
+3. **Text a model wrote.** It needs the model's badge and a note that it may be incomplete. Mail and calendar facts sit right next to it, and the two must never look alike.
+4. **Buttons that aren't the add-on's tools.** These open the last mail with someone, let the user choose another model when the chosen one isn't available, and open the add-on's own setting when its budget is reached.
+5. **A loading state.**
+
+Each addition below is plain, serialisable data, like the rest of the view document (§9.3).
+
+#### 10.1 Sections
+**Adds to the blocks in §9.3.**
+- **What it is:** a **section** has a title, an optional subtitle and child blocks.
+- **How it's drawn:** the host draws it as a card and as a region named by its title.
+- **Counts:** it counts toward the 4 levels of nesting.
+- **Limits:** the title is at most 200 characters and the subtitle at most 300.
+
+#### 10.2 Badges
+**Changes the item badges in §9.3.**
+- **What a badge is:** short plain text, at most 32 characters, with at most 3 on an item.
+- **Tone:** the host always draws them in the neutral tone.
+- **What an add-on can't do:** it can't choose a tone or an icon. A badge can't look like one of the host's own marks: where a model ran, local or cloud, approval, or incognito. Those come only from the host.
+- **For screen readers:** an item is named by its title and its first badge, joined by the host ("Ana Silva, organiser").
+
+#### 10.3 Model-written text
+**Adds a block.** A **model text** block holds lines the model wrote. It always says so.
+- **Lines:**
+  - each line is a short label the add-on wrote ("You're waiting for") and the text the model wrote;
+  - at most 20 lines, each at most 500 characters.
+- **Which run wrote it:**
+  - The block names the run by a **model receipt**. `Host::model()` gains a call that returns the answer together with a receipt id. That's additive, an API minor version. The host keeps each receipt with the model and where it ran, for as long as the add-on's data is kept (§5).
+  - The host draws the badge from the receipt: "On this device · Qwen3 8B", or the provider's name for a cloud model.
+  - The add-on never writes the badge's text. A receipt from another add-on, or one the host no longer has, is refused: the view says "Couldn't show this part: the model that wrote it isn't known." It never shows the text without a badge.
+- **Completeness:**
+  - The block says `complete` or `may_be_incomplete`.
+  - The note under it is fixed host text: "Written by the model from {source} and may be incomplete. Check {source} for anything important." `{source}` is a plain label the add-on gives, at most 40 characters, such as "your mail".
+  - With `complete`, the note leaves out "and may be incomplete". The note itself is always there: the add-on can't turn it off.
+- **One note per section:** in a section, the host draws the note once, under its last model text block. Each of those lines is described by it for screen readers ("Written by the model; may be incomplete").
+- **What it can never become:**
+  - The model's text is never a heading, a badge, an action, a link, a key in a key and value list, or the text of a notification.
+  - A notification about the view can say that it's ready. It never quotes model text.
+
+#### 10.4 Host actions: a fixed list of verbs
+**Changes the actions in §9.3.** An action is still one of the add-on's tools or another of its views. It can now also be a **host verb**.
+- **The verbs:**
+  - A fixed enum in `dn-plugin-api`, `#[non_exhaustive]`.
+  - Each verb has typed arguments, which the host checks before it draws the button and again when it's pressed.
+  - No verb takes a command name, an address, a path or a script.
+  - The host writes each verb's label and its accessible name. The add-on doesn't.
+- **What a press does:** a verb only opens one of the host's own screens or a page in the browser, where the person does the rest. It runs no tool and needs no approval. A host that doesn't know a verb draws no button, and shows "Update Demios to use this" in its place, as §9.3 does for blocks.
+- **The first three verbs:**
+
+| Verb | Arguments | What the host checks | What it opens | Label |
+|---|---|---|---|---|
+| `open_mail_thread` | tool server id, thread id (at most 256 characters of `[A-Za-z0-9_-]`) | The server is one the add-on may call. Its Connect entry (ADR-0018) has a thread address template | The thread in the browser, at an address the host builds from that template, through the link confirmation | "Open", named "Open last mail with {item title}" |
+| `choose_model` | a model slot (`chat`, `background`) | — | The slot's model choice in Settings | "Choose a model" |
+| `open_addon_setting` | the key of a field in the add-on's own settings panel (§2) | The key is in the add-on's declared settings | Settings › Add-ons › the add-on, at that field | The add-on's text, at most 24 characters ("Raise budget"), since it only opens its own settings |
+
+  If the check fails, the host draws no button. It shows "Can't open this here", and the add-on's log gets the reason.
+
+#### 10.5 Loading
+- **While the view is being drawn:** the host shows skeleton lines while a view's render handler runs, and the region is marked busy.
+- **The `loading` block:** it stands for a part that isn't ready yet. It has a label for screen readers and a size (`lines` 1 to 6, or `section`), which the host draws as a skeleton.
+- **When it's drawn again:** the add-on asks for the view to be redrawn with `Host::views().changed(view)`. That's at most once every 5 seconds per view, and more often is coalesced. A view with a `loading` block that hasn't changed in 10 minutes shows "This is taking longer than usual".
+
+#### 10.6 Notices
+**Changes the notice in §9.3.**
+- **Tones:** a notice can be information, warning or **error**.
+- **Buttons:** it can carry at most 2 actions, as an item can.
+
+#### 10.7 What stays as in §9.3
+- Every string is plain text: no markup, HTML, script or links.
+- Addresses open only through the link confirmation.
+- The limits apply: 200 blocks, 4 levels and the text sizes. The new blocks count toward them.
+- Phones and other paired devices draw the same blocks with the same rules.
+- The renderer is designed in the design reference first.
+
+#### 10.8 Options considered
+| Need | Chosen | Rejected | Why |
+|---|---|---|---|
+| A meeting card | A generic section | A meeting block | The API stays free of one add-on's domain; any add-on can group items |
+| The model's badge | A receipt the host resolves | The add-on writes the badge text | An add-on could claim "On this device" for a cloud run |
+| Host buttons | A fixed list of typed verbs | A free command name or an address | The add-on could reach any command or page; a verb is checked against what the add-on may already do |
+| Raise budget | Open the add-on's own setting | A budget verb | The budget belongs to the add-on, not the host |
+
+#### 10.9 Action items (to be filed as issues)
+1. `dn-plugin-api`:
+   - sections;
+   - badge limits;
+   - the model text block;
+   - model receipts on `Host::model()`;
+   - host verbs;
+   - `loading` and `Host::views().changed`;
+   - error notices;
+   - the conformance scenarios for each.
+2. The app: views (§9.3 with this section), with registration, a read-tier render command, and a renderer drawn from the design reference (`MeetingBrief` first), with every state.
+3. The Connect catalogue (ADR-0018): an optional thread address template on mail entries.
 
 ## Options considered
 
