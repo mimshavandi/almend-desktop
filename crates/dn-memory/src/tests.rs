@@ -840,5 +840,51 @@ mod origin {
             ),
             0
         );
+        // Every memory table, FTS shadow tables included, holds no trace of it.
+        let tables: Vec<String> = c
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'memory%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for t in tables {
+            let cols: Vec<String> = c
+                .prepare(&format!("SELECT name FROM pragma_table_info('{t}')"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            for col in cols {
+                let n: i64 = c
+                    .query_row(
+                        &format!(
+                            "SELECT COUNT(*) FROM \"{t}\" WHERE instr(CAST(\"{col}\" AS BLOB), CAST('sentinel' AS BLOB)) > 0 \
+                             OR instr(CAST(\"{col}\" AS BLOB), CAST('SENTINEL' AS BLOB)) > 0"
+                        ),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                assert_eq!(n, 0, "{t}.{col}");
+            }
+        }
     }
+}
+
+#[test]
+fn deleting_a_memory_leaves_no_words_in_the_search_index_shadow_tables() {
+    let c = db();
+    let it = add_user(&c, Scope::Account, Kind::Fact, "pin", "zqxsecret pin", None).unwrap();
+    add_user(&c, Scope::Account, Kind::Fact, "other", "other words", None).unwrap();
+    delete(&c, &it.id).unwrap();
+    let n: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM memory_fts_data WHERE instr(block, CAST('zqxsecret' AS BLOB)) > 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
 }

@@ -882,6 +882,9 @@ fn remove(conn: &Connection, id: &str) -> Result<()> {
         "INSERT OR REPLACE INTO memory_tombstones (id, deleted_at) VALUES (?1, ?2)",
         params![id, now_ms()],
     )?;
+    // FTS5 only marks a deleted row until its segments merge, so the words would stay in its
+    // shadow tables: merge now (memory's index is small).
+    conn.execute("INSERT INTO memory_fts(memory_fts) VALUES ('optimize')", [])?;
     Ok(())
 }
 
