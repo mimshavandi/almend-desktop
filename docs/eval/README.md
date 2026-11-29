@@ -296,6 +296,39 @@ dn eval speed <model> --draft <smaller model of the same family>
 
 With `--draft`, each run's result also counts the drafted and accepted tokens.
 
+## Keyword or hybrid search for past chats and memory
+
+```bash
+dn bench-search <embedding model>
+```
+
+Embeddings are derived data that ADR-0022 makes us tag and purge, so past-chat search and
+memory recall use them only if they clearly beat keyword search (BM25) alone (#517). The
+command runs two sets through the real code, and each question has one right document:
+
+- **passages** ([embed_set.json](../../apps/cli/src/embed_set.json)): English and German
+  paragraphs, like the chunks `search_chats` searches, through the knowledge index;
+- **memory** ([search_memory_set.json](../../apps/cli/src/search_memory_set.json)): short
+  facts, with questions that use their words or paraphrase them, through the knowledge index
+  and through the memory store's own keyword search.
+
+It reports recall@1, recall@3, MRR and "not found" per mode and language pair, and the
+questions each mode missed (`dn.bench-search.v1`).
+
+Result on 2026-11-29, nomic-embed-text-v2-moe Q8_0, Apple M3 Ultra:
+
+| Set | Mode | R@1 | R@3 | MRR | Not found |
+| --- | --- | --- | --- | --- | --- |
+| memory (30) | keyword (memory store; the index scores the same) | 0.27 | 0.47 | 0.37 | 14 |
+| memory (30) | hybrid | 0.47 | 0.70 | 0.61 | 0 |
+| passages (36) | keyword (the chat-search path) | 0.44 | 0.56 | 0.52 | 10 |
+| passages (36) | hybrid | 0.67 | 0.69 | 0.71 | 0 |
+
+Hybrid wins on both. Keyword search finds nothing for half the paraphrased memory questions
+and for every question asked in the other language. The sets are small, and the memory set
+leans on paraphrase, which is how people ask about what they told the assistant. Cross-language
+questions stay weak in both modes.
+
 ## Not yet
 
 These are tracked as issues:
