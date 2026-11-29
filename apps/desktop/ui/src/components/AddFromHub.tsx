@@ -45,7 +45,7 @@ export function forgetHubSearch(): void {
 /**
  * The add-model dialog's content (#174): search Hugging Face, open a repo, pick a version.
  * Download hands the version to `onDownload` (the On this device list runs it and shows its
- * progress) and the dialog closes. Opened by a demios:// link, it starts on that model.
+ * progress) and the dialog closes. Opened by an almend:// link, it starts on that model.
  */
 export function AddFromHub({
   api,
@@ -59,7 +59,7 @@ export function AddFromHub({
   onDownload: (d: HubDownload) => void;
   /** Whether a version is downloading now (started earlier from this list). */
   isDownloading: (key: string) => boolean;
-  /** Opened by a demios:// link: go straight to its confirmation. */
+  /** Opened by an almend:// link: go straight to its confirmation. */
   link?: AddModelLink | null;
 }) {
   const [text, setTextState] = useState(lastQuery);

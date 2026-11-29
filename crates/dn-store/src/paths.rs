@@ -13,14 +13,14 @@ use std::path::PathBuf;
 pub const APP_ID: &str = dn_core::APP_ID;
 
 /// File name of the main database inside the app-data directory.
-pub const DB_FILE: &str = "demios.sqlite3";
+pub const DB_FILE: &str = "almend.sqlite3";
 
 /// The app-data directory for `app_id`, or `None` if the OS gives no home directory.
 pub fn app_data_dir(app_id: &str) -> Option<PathBuf> {
     base_data_dir().map(|d| d.join(app_id))
 }
 
-/// `<app-data>/demios.sqlite3` for [`APP_ID`].
+/// `<app-data>/almend.sqlite3` for [`APP_ID`].
 pub fn default_db_path() -> Option<PathBuf> {
     app_data_dir(APP_ID).map(|d| d.join(DB_FILE))
 }
