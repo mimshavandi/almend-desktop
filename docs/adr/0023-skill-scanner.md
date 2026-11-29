@@ -68,6 +68,7 @@ Every family below is ported with its rule ids kept, so findings line up with Sk
 | `tree-sitter-javascript` | 0.25.0 | MIT | JS | Same as upstream |
 | `tree-sitter-typescript` | 0.23.2 | MIT | TS, TSX | Same as upstream |
 | `fancy-regex` | 0.20.2 | MIT | The patterns that need lookaround or backreferences (about 290 upstream) | Already in `Cargo.lock` through another crate; becomes a direct dependency. Every use has a backtracking limit. |
+| `unicode-normalization` | 0.1.26 | MIT/Apache-2.0 | NFKC for the normalised view (§2) | Added after acceptance; approved by the owner on 2026-11-29. Already in `Cargo.lock` through another crate; becomes a direct dependency. |
 
 **Not proposed: `yara-x` 1.25.0 (BSD-3-Clause).**
 - **Weight:** it always brings `wasmtime`, about 64 direct dependencies with a JIT compiler.
