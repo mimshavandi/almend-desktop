@@ -9,6 +9,7 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
 use common::fixture::Fixture;
+use dn_tools::oauth::FixedAuthServer;
 use dn_tools::{
     ConnectionStatus, McpClient, McpServerConfig, McpTransport, MemorySecretStore, OAuthManager,
     OAuthSettings, SecretStore,
@@ -23,6 +24,9 @@ struct AuthState {
     /// Like accounts.google.com: no registration endpoint, and the token endpoint takes only
     /// a pre-registered client with its secret (`client_secret_post` or `_basic`).
     own_client: bool,
+    /// Like Microsoft's consumers endpoints: a fixed, known server, a public client
+    /// (`my-entra-app`, no secret) and AADSTS codes in the error description.
+    public_client: bool,
     base: Arc<Mutex<String>>,
     challenge: Arc<Mutex<Option<String>>>,
     token_requests: Arc<Mutex<Vec<HashMap<String, String>>>>,
@@ -130,7 +134,18 @@ async fn token(
             Json(serde_json::json!({"error": "invalid_client"})),
         );
     }
-    if s.own_client && form.get("grant_type").map(String::as_str) == Some("refresh_token") {
+    if s.public_client && (client_id != "my-entra-app" || !client_secret.is_empty()) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "unauthorized_client",
+                "error_description": "AADSTS700016: Application with identifier was not found",
+            })),
+        );
+    }
+    if (s.own_client || s.public_client)
+        && form.get("grant_type").map(String::as_str) == Some("refresh_token")
+    {
         return (
             StatusCode::OK,
             Json(serde_json::json!({
@@ -156,7 +171,7 @@ async fn token(
             "token_type": "Bearer",
             // The own-client test makes the first token expire at once, to see the refresh
             // carry the secret.
-            "expires_in": if s.own_client { 1 } else { 3600 },
+            "expires_in": if s.own_client || s.public_client { 1 } else { 3600 },
             "refresh_token": "test-refresh-token",
         })),
     )
@@ -437,4 +452,118 @@ async fn a_missing_client_secret_is_a_clear_error_before_the_browser_opens() {
         o.client_id = None;
     }
     assert!(cfg.validate().is_err());
+}
+
+/// A known authorization server (Microsoft for Outlook, #475): fixed endpoints, no
+/// discovery or registration, the person's own public app with PKCE and no secret; tokens
+/// in the secret store, refreshed when they expire.
+#[tokio::test]
+async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
+    let (_, state) = spawn_with(AuthState {
+        public_client: true,
+        ..Default::default()
+    })
+    .await;
+    let base = state.base.lock().unwrap().clone();
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let server = FixedAuthServer {
+        source: "outlook".into(),
+        authorization_endpoint: format!("{base}/authorize"),
+        token_endpoint: format!("{base}/token"),
+        issuer: None,
+        client_id: "my-entra-app".into(),
+        scopes: vec!["Mail.Read".into(), "offline_access".into()],
+        credential_secret_id: "outlook.me.oauth".into(),
+    };
+
+    let e = oauth.access_token_fixed(&server).await.unwrap_err();
+    assert_eq!(e.kind, dn_tools::error::ToolErrorKind::AuthRequired);
+
+    let redirect = "http://127.0.0.1:1/callback";
+    let pending = oauth.begin_fixed(&server, redirect).await.unwrap();
+    let auth_url = reqwest::Url::parse(pending.authorize_url()).unwrap();
+    assert_eq!(
+        auth_url.as_str().split('?').next(),
+        Some(server.authorization_endpoint.as_str())
+    );
+    let q: HashMap<String, String> = auth_url.query_pairs().into_owned().collect();
+    assert_eq!(q.get("client_id").map(String::as_str), Some("my-entra-app"));
+    assert_eq!(
+        q.get("scope").map(String::as_str),
+        Some("Mail.Read offline_access")
+    );
+    assert_eq!(
+        q.get("code_challenge_method").map(String::as_str),
+        Some("S256")
+    );
+    let state_param = pending.state().unwrap();
+    pending
+        .complete(&format!("{redirect}?code=the-code&state={state_param}"))
+        .await
+        .unwrap();
+    assert!(oauth.has_credentials_fixed(&server).unwrap());
+    {
+        let reqs = state.token_requests.lock().unwrap();
+        let first = reqs.first().unwrap();
+        assert_eq!(first["seen_client_id"], "my-entra-app");
+        assert_eq!(
+            first["seen_client_secret"], "",
+            "a public client sends no secret"
+        );
+        assert!(first.contains_key("code_verifier"));
+    }
+
+    // The first token expires at once: asking for one refreshes it.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    assert_eq!(
+        oauth.access_token_fixed(&server).await.unwrap(),
+        ACCESS_TOKEN
+    );
+    assert!(
+        state
+            .token_requests
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|r| r.get("grant_type").map(String::as_str) == Some("refresh_token")),
+        "the token was refreshed"
+    );
+
+    oauth.sign_out_fixed(&server).unwrap();
+    assert!(!oauth.has_credentials_fixed(&server).unwrap());
+
+    // Another app id: Microsoft's AADSTS code in the description says what to fix.
+    let wrong = FixedAuthServer {
+        client_id: "someone-else".into(),
+        ..server.clone()
+    };
+    let pending = oauth.begin_fixed(&wrong, redirect).await.unwrap();
+    let state_param = pending.state().unwrap();
+    let e = pending
+        .complete(&format!("{redirect}?code=the-code&state={state_param}"))
+        .await
+        .unwrap_err();
+    assert!(
+        e.person_message
+            .as_deref()
+            .is_some_and(|m| m.contains("client ID")),
+        "{e:?}"
+    );
+
+    // And in the redirect itself.
+    let pending = oauth.begin_fixed(&server, redirect).await.unwrap();
+    let state_param = pending.state().unwrap();
+    let e = pending
+        .complete(&format!(
+            "{redirect}?error=invalid_request&error_description=AADSTS50011%3A+redirect+mismatch&state={state_param}"
+        ))
+        .await
+        .unwrap_err();
+    assert!(
+        e.person_message
+            .as_deref()
+            .is_some_and(|m| m.contains("127.0.0.1")),
+        "{e:?}"
+    );
 }

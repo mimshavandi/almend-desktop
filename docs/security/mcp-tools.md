@@ -143,6 +143,7 @@ an error message echoes a header.*
   - The secret lives only in the secret store (`OAuthSettings::client_secret_id`, keychain via `dn-secrets`). It's sent only to the token endpoint, never to the browser, and is set again when stored tokens are loaded, so refreshes carry it.
   - A named secret that's missing stops sign-in before the browser opens.
   - Desktop client secrets aren't confidential (Google says so); PKCE and the loopback redirect still protect the code.
+- A **fixed authorization server** (`FixedAuthServer`, for Microsoft Graph, #475) is never discovered: its endpoints are compiled in (Microsoft's `consumers` endpoints), must be https and on one server, and it takes only the person's own public client (PKCE, no secret) with an explicit, non-empty scope list. Tokens use the same keychain store; stored tokens from another issuer are discarded. Microsoft's `AADSTS` codes are matched whole and explained like OAuth error codes.
 
 ### T5. Duplicate or lost side effects
 - Writes are recorded in the ledger before they run (`claim → running`, `BEGIN IMMEDIATE`). A
