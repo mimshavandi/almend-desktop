@@ -1824,7 +1824,8 @@ mod tests {
     async fn an_addon_cant_call_a_tagged_servers_tool() {
         use dn_plugin_api::HostBackend;
         let (st, exec, keys, _rx) = app_with_exec();
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        let cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
         exec.add_server(
             dn_tools::McpClient::new(cfg, Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))))
                 .unwrap(),
