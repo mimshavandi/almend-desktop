@@ -435,6 +435,21 @@ pub trait HostBackend: Send + Sync {
         prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<String, PluginError>>;
 
+    /// Whether the model the user chose for `slot` runs on this computer. The add-on learns
+    /// nothing else about the model. Backends that don't offer models to add-ons keep this
+    /// default, which says so.
+    fn model_is_local<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        let _ = slot;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{} can't use your models: this version doesn't offer them to add-ons yet",
+            caller.plugin_name
+        )))))
+    }
+
     /// Calls a tool through the executor, so the approval gate always runs. The backend must
     /// use [`Caller::approval_scope`] for grants, refuse a tool above
     /// [`Caller::max_tool_tier`], keep [`Caller::allowed_tools`] for any nested call, and
@@ -715,7 +730,7 @@ impl Host {
         Knowledge(self)
     }
 
-    /// The user's chosen models.
+    /// The user's chosen models (`models`).
     pub fn model(&self) -> Model<'_> {
         Model(self)
     }
@@ -862,11 +877,19 @@ impl Model<'_> {
         prompt: ModelPrompt,
     ) -> Result<Untrusted<String>, PluginError> {
         let h = self.0;
-        h.gate(None, Op::Reach)?;
+        h.gate(Some(Permission::Models), Op::Reach)?;
         h.backend
             .run_model(&h.caller, slot, prompt)
             .await
             .map(Untrusted::new)
+    }
+
+    /// Whether the model the user chose for `slot` runs on this computer, so an add-on can
+    /// leave out what it shouldn't send off it. Nothing else about the model is shared.
+    pub async fn is_local(&self, slot: ModelSlot) -> Result<bool, PluginError> {
+        let h = self.0;
+        h.gate(Some(Permission::Models), Op::Reach)?;
+        h.backend.model_is_local(&h.caller, slot).await
     }
 }
 

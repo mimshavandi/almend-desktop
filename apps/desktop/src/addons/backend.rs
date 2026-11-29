@@ -75,6 +75,10 @@ fn ready<'a, T: Send + 'a>(v: T) -> BoxFuture<'a, T> {
 }
 
 fn in_scope(c: &dn_store::chat::Conversation, scope: &ChatScope) -> bool {
+    // An incognito chat is never an add-on's, whatever its consent covers (#346).
+    if c.incognito {
+        return false;
+    }
     match scope {
         ChatScope::All => true,
         ChatScope::Projects(p) => c.project_id.is_some_and(|id| p.contains(&id)),
@@ -186,10 +190,29 @@ impl HostBackend for AppBackend {
     fn run_model<'a>(
         &'a self,
         caller: &'a Caller,
-        _slot: ModelSlot,
-        _prompt: ModelPrompt,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<String, PluginError>> {
-        ready(Err(not_offered(caller, "your models")))
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::run(app, caller.clone(), slot, prompt).await
+        })
+    }
+
+    fn model_is_local<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            let caller = caller.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                super::model::is_local(&app, &caller, slot)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
     }
 
     fn call_tool<'a>(
@@ -600,5 +623,22 @@ impl Addons {
             grants,
             Caller::for_job_at(manifest, job_id, run, tier),
         )
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn an_incognito_chat_is_never_in_an_add_ons_scope() {
+        let c = dn_store::open_in_memory(&[]).unwrap();
+        let p = dn_store::project::create_project(&c, "Trips").unwrap();
+        let normal = dn_store::chat::create_conversation_with(&c, "a", Some(p.id), false).unwrap();
+        let secret = dn_store::chat::create_conversation_with(&c, "b", Some(p.id), true).unwrap();
+        for scope in [ChatScope::All, ChatScope::Projects(vec![p.id])] {
+            assert!(in_scope(&normal, &scope));
+            assert!(!in_scope(&secret, &scope), "{scope:?}");
+        }
     }
 }

@@ -1327,6 +1327,7 @@ dependencies = [
  "dn-inference",
  "dn-jobs",
  "dn-knowledge",
+ "dn-memory",
  "dn-models",
  "dn-plugin-api",
  "dn-providers",
@@ -1627,6 +1628,8 @@ version = "0.1.0"
 dependencies = [
  "dn-agent",
  "dn-core",
+ "dn-knowledge",
+ "dn-store",
  "futures-core",
  "rusqlite",
  "serde",

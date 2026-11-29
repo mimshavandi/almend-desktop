@@ -13,6 +13,9 @@ const CHOICES: { value: Exclude<ToolChoice, "default">; label: string }[] = [
   { value: "off", label: "Off: models can't use it" },
 ];
 
+/** A tool that sends, answers or pays asks every time; only these can be chosen for it. */
+const REQUIRED_CHOICES = CHOICES.filter((c) => c.value === "always_ask" || c.value === "off");
+
 /** What a tool of this tier could do, for the confirm before it stops asking. */
 const RISK_TEXT: Partial<Record<RiskTier, { label: string; harm: string }>> = {
   external_write: {
@@ -245,14 +248,27 @@ function ToolRow({
         </label>
         <Select
           id={selectId}
-          value={t.choice === "default" ? "" : t.choice}
+          value={
+            t.choice === "default"
+              ? ""
+              : // A stored "ask once" or "run without asking" doesn't apply to a tool that
+                // always asks: show what is in force.
+                t.approval_required && t.choice !== "always_ask" && t.choice !== "off"
+                ? "always_ask"
+                : t.choice
+          }
           placeholder="Follow its risk tier"
           emptyText=""
-          groups={[{ label: "Your choice", options: CHOICES }]}
-          {...(t.flag !== null ? { "aria-describedby": helpId } : {})}
+          groups={[{ label: "Your choice", options: t.approval_required ? REQUIRED_CHOICES : CHOICES }]}
+          {...(t.flag !== null || t.approval_required ? { "aria-describedby": helpId } : {})}
           onValueChange={(v) => onChoice(v === "" ? "default" : (v as ToolChoice), document.getElementById(selectId))}
         />
         {busy === `choice:${t.name}` && <span className="dn-help">Saving…</span>}
+        {t.approval_required && t.flag === null && (
+          <span id={helpId} className="dn-help">
+            It sends, answers or pays, so it asks every time and each use is recorded.
+          </span>
+        )}
         {t.flag !== null && (
           <>
             <span id={helpId} className="dn-help">
