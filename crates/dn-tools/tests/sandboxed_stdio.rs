@@ -108,10 +108,17 @@ mod real_sandbox {
 
     /// Linux on an Ubuntu that restricts user namespaces, with the test's launcher not under
     /// the AppArmor profile: a server with a network can't be sandboxed there, and must say so.
+    /// `DN_SANDBOX_REQUIRE_NETWORK=1` (the release check, docs/releasing.md) makes the full
+    /// network path required: the test then fails instead of checking the refusal.
     fn namespaces_restricted() -> bool {
-        cfg!(target_os = "linux")
+        let restricted = cfg!(target_os = "linux")
             && std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
-                .is_ok_and(|v| v.trim() == "1")
+                .is_ok_and(|v| v.trim() == "1");
+        assert!(
+            !restricted || std::env::var_os("DN_SANDBOX_REQUIRE_NETWORK").is_none(),
+            "DN_SANDBOX_REQUIRE_NETWORK is set, but user namespaces are restricted here"
+        );
+        restricted
     }
 
     /// dn-sandbox's launcher, built with the workspace (`cargo test --workspace`).

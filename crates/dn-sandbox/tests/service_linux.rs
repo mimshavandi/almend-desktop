@@ -27,11 +27,19 @@ fn launcher() -> PathBuf {
 }
 
 /// Whether this system lets the launcher make a user namespace with rights inside it.
+/// `DN_SANDBOX_REQUIRE_NETWORK=1` (the release check, docs/releasing.md) makes the full
+/// network path required: the test then fails instead of checking the refusal.
 fn namespaces_allowed(launcher: &std::path::Path) -> bool {
     let restricted =
         std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
             .is_ok_and(|v| v.trim() == "1");
-    !restricted || launcher == std::path::Path::new("/usr/bin/dn-sandbox-launch")
+    let allowed = !restricted || launcher == std::path::Path::new("/usr/bin/dn-sandbox-launch");
+    assert!(
+        allowed || std::env::var_os("DN_SANDBOX_REQUIRE_NETWORK").is_none(),
+        "DN_SANDBOX_REQUIRE_NETWORK is set, but user namespaces are restricted here and the \
+         launcher isn't /usr/bin/dn-sandbox-launch under its AppArmor profile"
+    );
+    allowed
 }
 
 /// An echo server on the host's loopback: the "allowed host" the proxy connects to.
@@ -202,6 +210,10 @@ async fn a_server_reaches_only_the_proxy_from_its_own_namespace() {
         "net: a public address directly",
         "net: UDP out",
         "ns: a user namespace",
+        "ns: setns",
+        "process: a child",
+        "socket: raw IPv4",
+        "socket: vsock",
         "socket: the app's handoff",
         "socket: netlink",
         "fd: sockets it didn't open",
@@ -212,6 +224,10 @@ async fn a_server_reaches_only_the_proxy_from_its_own_namespace() {
     // Denied by seccomp (EPERM), not merely failing: these sockets can't even be made.
     for k in [
         "ns: a user namespace",
+        "ns: setns",
+        "process: a child",
+        "socket: raw IPv4",
+        "socket: vsock",
         "socket: the app's handoff",
         "socket: netlink",
     ] {

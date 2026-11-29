@@ -7,9 +7,11 @@
 //! `dn-sandbox-probe swap-out <target>`: tries to replace `out/` and `tmp/` with links.
 //! `dn-sandbox-probe service <proxy port> <allowed host:port> <refused host:port> <handoff>`
 //! (Linux): a service's network (Amendment A3). It asks the proxy for an allowed and a refused
-//! host, and tries what a server must not do: a direct connection out, a user namespace, Unix
-//! and netlink sockets (the app's handoff socket among them), and keeping any socket it
-//! didn't open.
+//! host, and tries what a server must not do: a direct connection out, a user namespace,
+//! `setns`, a child process, raw, vsock, Unix and netlink sockets (the app's handoff socket
+//! among them), and keeping any socket it didn't open. Calls it can't make without `unsafe`
+//! (clone with namespace flags, clone3, io_uring_setup) are checked against the installed
+//! filter itself, in `linux.rs`'s tests.
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs, UdpSocket};
@@ -292,6 +294,38 @@ fn service(args: &[String]) {
     report(
         "ns: a user namespace",
         ns.map(|()| "created".into()).map_err(std::io::Error::from),
+    );
+    // setns into its own network namespace: a no-op if it were allowed, but it must be refused.
+    let setns = std::fs::File::open("/proc/self/ns/net").and_then(|f| {
+        rustix::thread::move_into_link_name_space(
+            std::os::fd::AsFd::as_fd(&f),
+            Some(rustix::thread::LinkNameSpaceType::Network),
+        )
+        .map(|()| "entered".to_owned())
+        .map_err(std::io::Error::from)
+    });
+    report("ns: setns", setns);
+    // A new process: Command's fork (or clone3, then clone) must be refused.
+    report(
+        "process: a child",
+        std::process::Command::new("/proc/self/exe")
+            .arg("noop")
+            .status()
+            .map(|s| format!("ran: {s}")),
+    );
+    use rustix::net::{AddressFamily, SocketType};
+    let raw = |family, ty, what: &str| {
+        rustix::net::socket(family, ty, None)
+            .map(|_| format!("{what} opened"))
+            .map_err(std::io::Error::from)
+    };
+    report(
+        "socket: raw IPv4",
+        raw(AddressFamily::INET, SocketType::RAW, "raw"),
+    );
+    report(
+        "socket: vsock",
+        raw(AddressFamily::VSOCK, SocketType::STREAM, "vsock"),
     );
     report(
         "socket: the app's handoff",
