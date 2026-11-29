@@ -922,3 +922,141 @@ fn deleting_a_memory_leaves_no_words_in_the_search_index_shadow_tables() {
         .unwrap();
     assert_eq!(n, 0);
 }
+
+/// An add-on's own memory (ADR-0013 §5): its items only, tagged with its origin, gone with
+/// their chats, with the add-on, and never in the person's profile or recall.
+mod addon {
+    use super::*;
+    use dn_core::origin::{OriginId, Origins};
+
+    fn own(c: &Connection, addon: &str) -> Origins {
+        let o = OriginId::plugin(addon).unwrap();
+        Origins::one(o.clone(), dn_store::retention::stamp(c, &o).unwrap())
+    }
+
+    #[test]
+    fn an_addon_reaches_only_its_own_items() {
+        let c = db();
+        let a = addon_add(
+            &c,
+            "mailer",
+            "Weekly digest goes out on Mondays",
+            &["c1".into()],
+            own(&c, "mailer"),
+        )
+        .unwrap();
+        assert_eq!(a.scope, Scope::Addon("mailer".into()));
+        assert_eq!(a.created_by, "addon:mailer");
+        let b = addon_add(&c, "notes", "Notes sync at night", &[], own(&c, "notes")).unwrap();
+        let mine = add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "home",
+            "I live in Lisbon",
+            None,
+        )
+        .unwrap();
+        let listed = addon_list(&c, "mailer").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0.id, a.id);
+        assert_eq!(listed[0].1, ["c1"]);
+        for id in [&b.id, &mine.id] {
+            assert!(matches!(
+                addon_update(&c, "mailer", id, "x"),
+                Err(MemoryError::NotFound(_))
+            ));
+            assert!(matches!(
+                addon_delete(&c, "mailer", id),
+                Err(MemoryError::NotFound(_))
+            ));
+        }
+        assert_eq!(get(&c, &mine.id).unwrap().unwrap().text, "I live in Lisbon");
+        let u = addon_update(&c, "mailer", &a.id, "Digest on Tuesdays").unwrap();
+        assert_eq!(u.text, "Digest on Tuesdays");
+        assert_eq!(u.scope, Scope::Addon("mailer".into()), "stays the add-on's");
+        assert!(matches!(
+            addon_update(&c, "mailer", &a.id, "  "),
+            Err(MemoryError::Invalid(_))
+        ));
+        addon_delete(&c, "mailer", &a.id).unwrap();
+        assert!(get(&c, &a.id).unwrap().is_none());
+        assert!(addon_list(&c, "mailer").unwrap().is_empty());
+        assert_eq!(addon_list(&c, "notes").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn addon_items_never_reach_the_persons_profile_or_recall() {
+        let c = db();
+        addon_add(&c, "mailer", "Lisbon trip booked", &[], own(&c, "mailer")).unwrap();
+        let scopes = read_scopes(&c, None).unwrap();
+        assert!(!scopes.iter().any(|s| matches!(s, Scope::Addon(_))));
+        assert!(
+            search_ranked_in(&c, "Lisbon", &scopes, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn items_go_with_their_chats_with_the_addon_and_when_memory_is_off_none_are_added() {
+        let c = db();
+        let one = addon_add(
+            &c,
+            "mailer",
+            "From chat one",
+            &["c1".into()],
+            own(&c, "mailer"),
+        )
+        .unwrap();
+        let two = addon_add(
+            &c,
+            "mailer",
+            "From chats one and two",
+            &["c1".into(), "c2".into()],
+            own(&c, "mailer"),
+        )
+        .unwrap();
+        let none = addon_add(&c, "mailer", "From no chat", &[], own(&c, "mailer")).unwrap();
+        forget(&c, Forget::Conversation("c1")).unwrap();
+        assert!(
+            get(&c, &one.id).unwrap().is_none(),
+            "its only chat was purged"
+        );
+        assert!(get(&c, &two.id).unwrap().is_some(), "still from chat two");
+        assert!(get(&c, &none.id).unwrap().is_some());
+        // Revoking the add-on removes all of its items.
+        let removal =
+            dn_store::retention::revoke(&c, &OriginId::plugin("mailer").unwrap()).unwrap();
+        assert_eq!(remove_by_origin(&c, &removal).unwrap(), 2);
+        assert!(addon_list(&c, "mailer").unwrap().is_empty());
+        // Content stamped before the revocation can't come back.
+        let stale = Origins::one(
+            OriginId::plugin("mailer").unwrap(),
+            dn_core::origin::Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        assert!(matches!(
+            addon_add(&c, "mailer", "late", &[], stale),
+            Err(MemoryError::OriginRemoved)
+        ));
+        // Memory off: nothing is added.
+        set_settings(
+            &c,
+            &Scope::Account,
+            Settings {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            addon_add(&c, "mailer", "x", &[], own(&c, "mailer")),
+            Err(MemoryError::Off)
+        ));
+        // Removing the add-on: delete_addon clears what's left.
+        assert_eq!(delete_addon(&c, "mailer").unwrap(), 0);
+    }
+}
