@@ -392,6 +392,28 @@ fn embedder(state: &AppState) -> Result<Option<LocalEmbedder>, String> {
     }))
 }
 
+/// The embedding of `text` as a search query, made with the "Project search" model without
+/// holding the database. `Ok(None)` with no embedding model downloaded (keyword search) or
+/// an empty text. A model that's there but fails is an error, never keyword search instead.
+/// Blocking.
+pub fn query_vector(state: &AppState, text: &str) -> Result<Option<QueryVector>, String> {
+    vector_for(embedder(state)?.as_ref(), text)
+}
+
+fn vector_for(emb: Option<&LocalEmbedder>, text: &str) -> Result<Option<QueryVector>, String> {
+    match emb {
+        Some(e) if !text.trim().is_empty() => Ok(Some(QueryVector {
+            model_id: e.model_id.clone(),
+            values: e
+                .embed_now(&[text.to_owned()], EmbedKind::Query)?
+                .into_iter()
+                .next()
+                .ok_or("no vector for the question")?,
+        })),
+        _ => Ok(None),
+    }
+}
+
 /// For a chat in a project: the question's excerpts, as untrusted items for the turn's
 /// retrieved slot (ADR-0020 §2), best first, with ids `S1`, `S2`, … that the answer cites.
 /// Records what the answer `message_id` was given. Empty for chats outside a project.
@@ -414,18 +436,7 @@ pub fn context_for(
         )
     };
     let emb = embedder(state).map_err(fail)?;
-    let query_vector = match &emb {
-        Some(e) if !question.trim().is_empty() => Some(QueryVector {
-            model_id: e.model_id.clone(),
-            values: e
-                .embed_now(&[question.to_owned()], EmbedKind::Query)
-                .map_err(fail)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| fail("no vector for the question".into()))?,
-        }),
-        _ => None,
-    };
+    let query_vector = vector_for(emb.as_ref(), question).map_err(fail)?;
     let hits = Index::new(db)
         .search_with(
             &[&project_id.to_string()],
