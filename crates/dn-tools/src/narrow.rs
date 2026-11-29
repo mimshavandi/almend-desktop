@@ -86,11 +86,17 @@ impl ToolExecutor for Narrowed {
     }
 
     fn tools(&self) -> Vec<ToolSpec> {
-        self.inner
+        let v: Vec<ToolSpec> = self
+            .inner
             .tools()
             .into_iter()
             .filter(|s| self.permits(&s.name))
-            .collect()
+            .collect();
+        // Reading on in a cut result goes with another tool, never alone.
+        if v.iter().all(|s| s.name == crate::results::MORE_TOOL) {
+            return Vec::new();
+        }
+        v
     }
 
     fn execute<'a>(

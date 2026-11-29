@@ -52,6 +52,9 @@ impl ToolExecutor for Executor {
             {
                 Ok(outcome) => {
                     let out = to_tool_output(&outcome.output);
+                    // The call's origins: none yet. Tagged servers come with the origin
+                    // wiring (ADR-0022, W-tools), which stamps the server's origin here,
+                    // before the copy is kept. Until then no server is tagged.
                     Ok(self.capped(call, ctx, out, &Origins::new()))
                 }
                 Err(e) => map_error(e),
@@ -166,7 +169,11 @@ impl Executor {
             },
         };
         let Some(stored) = stored else {
-            return ToolOutput::error(format!("No kept result {r} in this chat."));
+            return ToolOutput::error(format!(
+                "The rest of {r} isn't available in this chat: it's no longer kept (its source was \
+                 disconnected or its time ran out), or it isn't from this chat. Ask for the result \
+                 again if you need it."
+            ));
         };
         let c = results::chunk_of(&stored, offset);
         let tail = match c.next {

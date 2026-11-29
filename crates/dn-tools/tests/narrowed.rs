@@ -49,8 +49,14 @@ fn narrowed(ex: &Arc<Executor>, patterns: &[&str]) -> Arc<Narrowed> {
     ))
 }
 
+/// The tools offered, without `tool_result_more`, which goes with any other (#510).
 fn names(t: &dyn ToolExecutor) -> Vec<String> {
-    let mut v: Vec<String> = t.tools().into_iter().map(|s| s.name).collect();
+    let mut v: Vec<String> = t
+        .tools()
+        .into_iter()
+        .map(|s| s.name)
+        .filter(|n| n != dn_tools::results::MORE_TOOL)
+        .collect();
     v.sort();
     v
 }
@@ -61,6 +67,12 @@ async fn only_listed_tools_are_offered_and_others_are_refused_without_running() 
     with_fixture(&ex).await;
     let t = narrowed(&ex, &["mcp.fixture.echo"]);
     assert_eq!(names(&*t), ["mcp__fixture__echo"]);
+    // Reading on in this chat's cut results comes with it.
+    assert!(
+        t.tools()
+            .iter()
+            .any(|s| s.name == dn_tools::results::MORE_TOOL)
+    );
 
     // A write the skill doesn't list: refused before the executor, so no approval card.
     let out = t

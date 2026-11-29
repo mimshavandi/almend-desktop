@@ -161,7 +161,7 @@ async fn a_long_result_is_cut_and_the_rest_read_on_in_the_same_chat_only() {
         .await
         .unwrap();
     assert!(
-        nope.is_error && text(&nope).contains("No kept result"),
+        nope.is_error && text(&nope).contains("isn't available in this chat"),
         "{}",
         text(&nope)
     );
@@ -238,4 +238,31 @@ async fn an_incognito_chat_keeps_nothing_beyond_the_run() {
         .await
         .unwrap();
     assert!(nope.is_error);
+}
+
+#[tokio::test]
+async fn reading_on_in_a_removed_result_says_its_no_longer_available() {
+    let (ex, db) = executor(40_000);
+    let exec: &dyn ToolExecutor = &*ex;
+    let c = ctx(Some(Id::new()), Id::new(), false);
+    let out = exec
+        .execute(&call("plugin__acme_files__read", serde_json::json!({})), &c)
+        .await
+        .unwrap();
+    let r = ref_in(&text(&out));
+    // Removed (here as Delete all does; revocation and expiry remove the same row).
+    results::delete_all(&db.lock().unwrap()).unwrap();
+    let gone = exec
+        .execute(
+            &call(
+                MORE_TOOL,
+                serde_json::json!({"ref": r, "offset": MODEL_CAP}),
+            ),
+            &c,
+        )
+        .await
+        .unwrap();
+    assert!(gone.is_error);
+    let t = text(&gone);
+    assert!(t.contains("no longer kept") && !t.trim().is_empty(), "{t}");
 }
