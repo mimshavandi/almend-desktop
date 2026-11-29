@@ -95,7 +95,7 @@ enum ModelsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show what a `demios://models/add?…` link points at and ask before downloading
+    /// Show what an `almend://models/add?…` link points at and ask before downloading
     /// (never downloads without an interactive "y").
     Open {
         link: String,
