@@ -20,6 +20,7 @@
 pub mod backend;
 pub mod commands;
 pub mod jobs;
+pub mod model;
 pub mod store;
 
 use crate::state::AppState;
@@ -52,10 +53,10 @@ impl NotRunning {
             Self::Incompatible { message } => message.clone(),
             Self::FailedToStart { message } => format!("{name} couldn't start: {message}"),
             Self::Stopped { .. } => {
-                format!("{name} stopped after an error and is off until Demios restarts.")
+                format!("{name} stopped after an error and is off until Almend restarts.")
             }
             Self::DataDeleted => {
-                format!("{name}'s data was deleted. It starts again when Demios restarts.")
+                format!("{name}'s data was deleted. It starts again when Almend restarts.")
             }
         }
     }
@@ -330,7 +331,7 @@ impl Addons {
             .iter()
             .find(|e| e.manifest.id.as_str() == id)
             .map(|e| (e.manifest.clone(), e.grants.clone(), e.loaded()))
-            .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Demios."))
+            .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))
     }
 
     /// Settings › Add-ons: the list.
@@ -352,6 +353,34 @@ impl Addons {
     }
 
     /// Settings › Add-ons: one add-on's page.
+    /// Sets "Local models only" for an installed add-on. Turning it off is refused: using a
+    /// cloud model needs the person's consent, asked once in its own dialog, and that flow
+    /// isn't built yet. When it is, the off path goes only through it (a one-time consent
+    /// the backend checks), never through a bare `false` here.
+    pub fn set_models_local_only(
+        &self,
+        state: &AppState,
+        id: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        let plugin = {
+            let entries = lock(&self.entries);
+            entries
+                .iter()
+                .find(|e| e.manifest.id.as_str() == id)
+                .map(|e| e.manifest.id.clone())
+                .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))?
+        };
+        if !on {
+            return Err(format!(
+                "{id} can only use models on this computer for now: letting an add-on use a \
+                 cloud model needs your consent, and this version can't ask for it yet."
+            ));
+        }
+        let db = state.db().map_err(|e| e.message)?;
+        store::keep_models_local(&db, &plugin).map_err(|e| e.to_string())
+    }
+
     pub fn detail(&self, state: &AppState, id: &str) -> Result<AddonDetail, String> {
         let db = state.db().map_err(|e| e.message)?;
         let waiting = jobs::waiting_counts(state);
@@ -359,8 +388,10 @@ impl Addons {
         let e = entries
             .iter()
             .find(|e| e.manifest.id.as_str() == id)
-            .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Demios."))?;
+            .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))?;
         let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
+        let models_local_only =
+            store::models_local_only(&db, &e.manifest.id).map_err(|e| e.to_string())?;
         drop(db);
         let permissions = e
             .manifest
@@ -402,6 +433,7 @@ impl Addons {
             permissions,
             jobs,
             held: jobs::held_for(state, &e.manifest.id)?,
+            models_local_only,
         })
     }
 
@@ -698,6 +730,8 @@ pub struct AddonDetail {
     pub knowledge_projects: Vec<dn_core::Id>,
     pub jobs: Vec<jobs::JobView>,
     pub held: Vec<jobs::HeldView>,
+    /// "Local models only" for its use of the person's models (#272).
+    pub models_local_only: bool,
 }
 
 /// One consent dialog.
@@ -714,7 +748,7 @@ pub struct ConsentRequest {
 /// A clear message for a host service this version doesn't offer add-ons yet.
 pub(crate) fn not_offered(caller: &dn_plugin_api::Caller, what: &str) -> PluginError {
     PluginError::unavailable(format!(
-        "{} can't use {what}: this version of Demios doesn't offer it to add-ons yet",
+        "{} can't use {what}: this version of Almend doesn't offer it to add-ons yet",
         caller.plugin_name
     ))
 }

@@ -567,9 +567,12 @@ impl Executor {
         t: &PluginTool,
         ov: Option<&CapabilityOverride>,
     ) -> McpCapability {
-        let risk = ov.and_then(|o| o.risk).unwrap_or(t.risk).max(t.floor);
         // The add-on's mark can't be removed; the user can only add one.
         let approval_required = t.approval_required || ov.is_some_and(|o| o.approval_required);
+        let risk = crate::capability::floored_risk(
+            approval_required,
+            ov.and_then(|o| o.risk).unwrap_or(t.risk).max(t.floor),
+        );
         let (approval, approval_ignored) =
             crate::capability::effective_approval(approval_required, risk, ov);
         McpCapability {
@@ -1672,7 +1675,7 @@ mod poison_tests {
                 .unwrap_err();
             assert_eq!(e.kind, ToolErrorKind::Unavailable, "{name}");
             assert!(
-                e.user_message().contains("Restart Demios"),
+                e.user_message().contains("Restart Almend"),
                 "{}",
                 e.user_message()
             );

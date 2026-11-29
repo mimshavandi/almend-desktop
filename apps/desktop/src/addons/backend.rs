@@ -14,9 +14,9 @@ use crate::state::AppState;
 use dn_core::chat::{Role as CoreRole, ToolCall};
 use dn_plugin_api::{
     BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, ErrorKind, Grants,
-    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, KnowledgeHit, MemoryItem,
-    ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row, SqlValue,
-    ToolHandler, ToolInput, ToolResult,
+    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, JobUsage, KnowledgeHit,
+    MemoryItem, ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row,
+    SqlValue, ToolHandler, ToolInput, ToolResult,
 };
 use dn_tools::error::{ToolError, ToolErrorKind};
 use dn_tools::{CallContext, JobCall, McpCallOutput, PluginCall};
@@ -57,7 +57,7 @@ impl AppBackend {
     fn app(&self) -> Result<Arc<AppState>, PluginError> {
         self.state
             .upgrade()
-            .ok_or_else(|| PluginError::unavailable("Demios is closing"))
+            .ok_or_else(|| PluginError::unavailable("Almend is closing"))
     }
 
     fn db<T, E: std::fmt::Display>(
@@ -75,6 +75,10 @@ fn ready<'a, T: Send + 'a>(v: T) -> BoxFuture<'a, T> {
 }
 
 fn in_scope(c: &dn_store::chat::Conversation, scope: &ChatScope) -> bool {
+    // An incognito chat is never an add-on's, whatever its consent covers (#346).
+    if c.incognito {
+        return false;
+    }
     match scope {
         ChatScope::All => true,
         ChatScope::Projects(p) => c.project_id.is_some_and(|id| p.contains(&id)),
@@ -186,10 +190,56 @@ impl HostBackend for AppBackend {
     fn run_model<'a>(
         &'a self,
         caller: &'a Caller,
-        _slot: ModelSlot,
-        _prompt: ModelPrompt,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<String, PluginError>> {
-        ready(Err(not_offered(caller, "your models")))
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::run(app, caller.clone(), slot, prompt).await
+        })
+    }
+
+    fn model_is_local<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            let caller = caller.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                super::model::is_local(&app, &caller, slot)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
+    }
+
+    fn job_usage<'a>(
+        &'a self,
+        caller: &'a Caller,
+        days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            // The add-on is the caller's, never an argument: it only sees its own usage.
+            let plugin = caller.plugin_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+                let usage = app
+                    .addons
+                    .jobs
+                    .usage_of(&db, &plugin, days)
+                    .ok_or_else(|| PluginError::unavailable("background jobs aren't running yet"))?
+                    .map_err(|e| PluginError::failed(format!("the local database failed: {e}")))?;
+                Ok(usage
+                    .into_iter()
+                    .map(|u| JobUsage::new(u.job_id, u.day, u.tokens, u.runs))
+                    .collect())
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
     }
 
     fn call_tool<'a>(
@@ -565,7 +615,7 @@ impl dn_tools::InProcessTool for ToolBridge {
                     Err(
                         ToolError::new(id, ToolErrorKind::ToolFailed, "the handler panicked")
                             .with_model_message(format!(
-                                "{} stopped after an error and is off until Demios restarts.",
+                                "{} stopped after an error and is off until Almend restarts.",
                                 self.manifest.name
                             )),
                     )
@@ -600,5 +650,22 @@ impl Addons {
             grants,
             Caller::for_job_at(manifest, job_id, run, tier),
         )
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn an_incognito_chat_is_never_in_an_add_ons_scope() {
+        let c = dn_store::open_in_memory(&[]).unwrap();
+        let p = dn_store::project::create_project(&c, "Trips").unwrap();
+        let normal = dn_store::chat::create_conversation_with(&c, "a", Some(p.id), false).unwrap();
+        let secret = dn_store::chat::create_conversation_with(&c, "b", Some(p.id), true).unwrap();
+        for scope in [ChatScope::All, ChatScope::Projects(vec![p.id])] {
+            assert!(in_scope(&normal, &scope));
+            assert!(!in_scope(&secret, &scope), "{scope:?}");
+        }
     }
 }
