@@ -63,7 +63,15 @@ fn literals<'a>(ps: impl IntoIterator<Item = &'a Path>) -> String {
 /// re-execs its app bundle's binary); `reads` are the runtime's folders, the skill and `in/`;
 /// `writes` are `out/` and `tmp/`. Fork stays denied: a child that calls `setsid` would leave
 /// the run's process group and outlive the run (#431).
-pub fn profile(exes: &[PathBuf], reads: &[PathBuf], writes: &[PathBuf]) -> String {
+///
+/// `proxy_port`: a service run's one way out, the app's egress proxy on loopback
+/// (ADR-0021 Amendment A3); `None` keeps the network denied.
+pub fn profile(
+    exes: &[PathBuf],
+    reads: &[PathBuf],
+    writes: &[PathBuf],
+    proxy_port: Option<u16>,
+) -> String {
     let system: Vec<&Path> = SYSTEM_READS.iter().map(Path::new).collect();
     let reads_all = system.into_iter().chain(reads.iter().map(PathBuf::as_path));
     let exes_l = literals(exes.iter().map(PathBuf::as_path));
@@ -92,7 +100,10 @@ pub fn profile(exes: &[PathBuf], reads: &[PathBuf], writes: &[PathBuf]) -> Strin
         "(allow sysctl-read)".to_owned(),
         "(allow process-info-pidinfo (target self))".to_owned(),
         "(allow signal (target self))".to_owned(),
-        // Not allowed, so denied: process-fork, network*, mach-lookup (no Mach service at all:
+        proxy_port
+            .map(|p| format!("(allow network-outbound (remote ip \"localhost:{p}\"))"))
+            .unwrap_or_default(),
+        // Not allowed, so denied: process-fork, network* (but the proxy above), mach-lookup (no Mach service at all:
         // pasteboard, mDNSResponder, LaunchServices), iokit, ipc.
     ]
     .join("\n")
@@ -299,8 +310,12 @@ mod tests {
                 PathBuf::from("/a \"b\""),
             ],
             &[PathBuf::from("/data/runs/run-1/work/out")],
+            None,
         );
         assert!(p.starts_with("(version 1)\n(deny default)\n"));
+        assert!(!p.contains("network"), "no network for a script run");
+        let svc = profile(&[], &[], &[], Some(47011));
+        assert!(svc.contains("(allow network-outbound (remote ip \"localhost:47011\"))"));
         assert!(p.contains("(subpath \"/a \\\"b\\\"\")"));
         assert!(p.contains("(allow process-exec (literal \"/opt/rt/bin/python3\"))"));
         assert!(p.contains("(allow file-write* (subpath \"/data/runs/run-1/work/out\"))"));
