@@ -2,6 +2,7 @@
 //! hybrid search over them (BM25 through FTS5, plus embeddings, merged by reciprocal rank).
 
 use crate::chunk::{self, Skip};
+use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 
@@ -62,7 +63,32 @@ CREATE TABLE knowledge_prefs (
     value TEXT NOT NULL
 );
 "#,
+        // ADR-0022: where tool or add-on content in a chunk came from (a chat's chunk takes
+        // the union of the messages it spans).
+        r#"
+ALTER TABLE knowledge_chunks ADD COLUMN origins TEXT;
+CREATE INDEX knowledge_chunks_tagged ON knowledge_chunks (id) WHERE origins IS NOT NULL;
+"#,
     ]
+}
+
+/// The origins of some lines of a file (1-based, inclusive): a chat transcript's message,
+/// for example. A chunk takes the union of every range it overlaps (ADR-0022).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LineOrigins {
+    pub start_line: u32,
+    pub end_line: u32,
+    pub origins: Origins,
+}
+
+/// A file id's tagged line ranges.
+pub type TaggedLines = std::collections::HashMap<String, Vec<LineOrigins>>;
+
+fn chunk_origins(ranges: &[LineOrigins], start: u32, end: u32) -> Origins {
+    ranges
+        .iter()
+        .filter(|r| r.start_line <= end && start <= r.end_line)
+        .fold(Origins::new(), |acc, r| acc.union(&r.origins))
 }
 
 /// How a search ranked: both ways, or keywords only (no embedding model installed).
@@ -164,6 +190,9 @@ pub struct Hit {
     pub end_line: u32,
     pub text: String,
     pub score: f64,
+    /// Where tool or add-on content in it came from (ADR-0022): a caller putting it into a
+    /// run adds them to the run.
+    pub origins: Origins,
 }
 
 /// Counts for "Delete all local data" and the UI.
@@ -234,6 +263,19 @@ impl<'c> Index<'c> {
         files: &[SourceFile],
         embedder: Option<&dyn Embedder>,
     ) -> Result<SyncReport> {
+        self.sync_source_with_origins(source_id, files, &TaggedLines::new(), embedder)
+    }
+
+    /// [`Index::sync_source`] for files with tagged lines (ADR-0022): `origins` gives each
+    /// file's tagged line ranges, and each chunk takes the union of the ranges it overlaps.
+    /// A change in a file's origins re-chunks it like a change in its text.
+    pub fn sync_source_with_origins(
+        &self,
+        source_id: &str,
+        files: &[SourceFile],
+        origins: &TaggedLines,
+        embedder: Option<&dyn Embedder>,
+    ) -> Result<SyncReport> {
         let mut report = SyncReport::default();
         // Chunks deleted (files removed or re-indexed): their text must leave the FTS index too.
         let mut dropped = 0;
@@ -263,7 +305,24 @@ impl<'c> Index<'c> {
                     continue;
                 }
             };
-            let sha = sha256_hex(&f.content);
+            let ranges = origins.get(&f.file_id).map(Vec::as_slice).unwrap_or(&[]);
+            let sha = if ranges.is_empty() {
+                sha256_hex(&f.content)
+            } else {
+                let mut tagged = f.content.clone();
+                for r in ranges {
+                    tagged.extend_from_slice(
+                        format!(
+                            "\0{}:{}:{}",
+                            r.start_line,
+                            r.end_line,
+                            r.origins.to_json().unwrap_or_default()
+                        )
+                        .as_bytes(),
+                    );
+                }
+                sha256_hex(&tagged)
+            };
             if known.iter().any(|(id, s)| id == &f.file_id && s == &sha) {
                 tx.execute(
                     "UPDATE knowledge_files SET display_path = ?3 WHERE source_id = ?1 AND file_id = ?2",
@@ -278,9 +337,10 @@ impl<'c> Index<'c> {
                 params![source_id, f.file_id, f.display_path, sha],
             )?;
             for c in chunk::chunk(text) {
+                let o = chunk_origins(ranges, c.start_line, c.end_line);
                 tx.execute(
-                    "INSERT INTO knowledge_chunks (source_id, file_id, start_line, end_line, text) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![source_id, f.file_id, c.start_line, c.end_line, c.text],
+                    "INSERT INTO knowledge_chunks (source_id, file_id, start_line, end_line, text, origins) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![source_id, f.file_id, c.start_line, c.end_line, c.text, o.to_json()],
                 )?;
                 report.chunks += 1;
             }
@@ -502,11 +562,12 @@ impl<'c> Index<'c> {
             let hit = self
                 .conn
                 .query_row(
-                    "SELECT c.source_id, c.file_id, f.display_path, c.start_line, c.end_line, c.text \
+                    "SELECT c.source_id, c.file_id, f.display_path, c.start_line, c.end_line, c.text, c.origins \
                      FROM knowledge_chunks c JOIN knowledge_files f ON f.source_id = c.source_id AND f.file_id = c.file_id \
                      WHERE c.id = ?1",
                     [id],
                     |r| {
+                        let stored: Option<String> = r.get(6)?;
                         Ok(Hit {
                             chunk_id: id,
                             source_id: r.get(0)?,
@@ -516,6 +577,13 @@ impl<'c> Index<'c> {
                             end_line: r.get(4)?,
                             text: r.get(5)?,
                             score,
+                            origins: Origins::from_json(stored.as_deref()).map_err(|e| {
+                                rusqlite::Error::FromSqlConversionFailure(
+                                    6,
+                                    rusqlite::types::Type::Text,
+                                    Box::new(e),
+                                )
+                            })?,
                         })
                     },
                 )
@@ -574,6 +642,167 @@ fn optimize(conn: &Connection) -> Result<()> {
     conn.execute(
         "INSERT INTO knowledge_fts(knowledge_fts) VALUES ('optimize')",
         [],
+    )?;
+    Ok(())
+}
+
+fn corrupt(e: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
+}
+
+/// Removes the index's copies of `removal`'s origin (ADR-0022): every file with a matching
+/// chunk goes whole (its chunks, their search entries and its file row, so the owner's next
+/// sync re-indexes it from the redacted text), and recorded citations of those chunks are
+/// dropped. Idempotent, inside the caller's transaction (a savepoint). Returns how many
+/// chunks went.
+pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
+    conn.execute_batch("SAVEPOINT knowledge_origin")?;
+    let r = (|| {
+        let candidates: Vec<(String, String, String)> = conn
+            .prepare(
+                "SELECT source_id, file_id, origins FROM knowledge_chunks \
+                 WHERE origins IS NOT NULL AND EXISTS \
+                 (SELECT 1 FROM json_each(knowledge_chunks.origins) WHERE json_each.key = ?1)",
+            )?
+            .query_map([removal.origin().as_str()], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut files: Vec<(String, String)> = Vec::new();
+        for (source, file, stored) in candidates {
+            let o = Origins::from_json(Some(&stored)).map_err(corrupt)?;
+            if o.matches(removal) && !files.contains(&(source.clone(), file.clone())) {
+                files.push((source, file));
+            }
+        }
+        let mut gone_ids: Vec<i64> = Vec::new();
+        for (source, file) in &files {
+            let ids: Vec<i64> = conn
+                .prepare("SELECT id FROM knowledge_chunks WHERE source_id = ?1 AND file_id = ?2")?
+                .query_map(params![source, file], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            gone_ids.extend(ids);
+            remove_file(conn, source, file).map_err(|e| match e {
+                KnowledgeError::Db(e) => e,
+                other => corrupt(other),
+            })?;
+        }
+        if !gone_ids.is_empty() {
+            drop_citations(conn, &gone_ids)?;
+            optimize(conn).map_err(|e| match e {
+                KnowledgeError::Db(e) => e,
+                other => corrupt(other),
+            })?;
+        }
+        Ok(gone_ids.len())
+    })();
+    match r {
+        Ok(n) => {
+            conn.execute_batch("RELEASE knowledge_origin")?;
+            Ok(n)
+        }
+        Err(e) => {
+            let _ = conn.execute_batch("ROLLBACK TO knowledge_origin; RELEASE knowledge_origin");
+            Err(e)
+        }
+    }
+}
+
+/// Drops citations of `gone` chunks from every recorded answer; a record left with none goes.
+fn drop_citations(conn: &Connection, gone: &[i64]) -> rusqlite::Result<()> {
+    let rows: Vec<(String, String)> = conn
+        .prepare("SELECT message_id, citations FROM knowledge_sources")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (message_id, json) in rows {
+        let cites: Vec<crate::context::Citation> = serde_json::from_str(&json).map_err(corrupt)?;
+        let kept: Vec<_> = cites
+            .iter()
+            .filter(|c| !gone.contains(&c.chunk_id))
+            .cloned()
+            .collect();
+        if kept.len() == cites.len() {
+            continue;
+        }
+        if kept.is_empty() {
+            conn.execute(
+                "DELETE FROM knowledge_sources WHERE message_id = ?1",
+                [&message_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE knowledge_sources SET citations = ?2 WHERE message_id = ?1",
+                params![message_id, serde_json::to_string(&kept).map_err(corrupt)?],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// The origins in the index, each with its lowest generation and oldest content, for the
+/// sweep's next run.
+pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
+    let mut st = conn.prepare("SELECT origins FROM knowledge_chunks WHERE origins IS NOT NULL")?;
+    let mut all = Origins::new();
+    for stored in st.query_map([], |r| r.get::<_, String>(0))? {
+        all = all.union(&Origins::from_json(Some(&stored?)).map_err(corrupt)?);
+    }
+    Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
+}
+
+/// Test seam for the workspace's no-leftovers test (ADR-0022 §4): a file in `source_id`
+/// whose name and text are `text`, every line tagged `origin`, and a recorded citation of it.
+#[cfg(any(test, feature = "test-seams"))]
+#[doc(hidden)]
+pub fn seed_sentinel_for_tests(
+    conn: &Connection,
+    source_id: &str,
+    origin: &OriginId,
+    text: &str,
+) -> rusqlite::Result<()> {
+    let file_id = format!("seed-{text}");
+    let ranges = [LineOrigins {
+        start_line: 1,
+        end_line: u32::MAX,
+        origins: Origins::one(
+            origin.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 0,
+            },
+        ),
+    }];
+    let file = SourceFile {
+        file_id: file_id.clone(),
+        display_path: text.to_owned(),
+        content: text.as_bytes().to_vec(),
+    };
+    let idx = Index::new(conn);
+    idx.sync_source_with_origins(
+        source_id,
+        &[file],
+        &TaggedLines::from([(file_id, ranges.to_vec())]),
+        None,
+    )
+    .map_err(corrupt)?;
+    let hit = idx
+        .search(&[source_id], text, 1, None)
+        .map_err(corrupt)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| corrupt("the seeded chunk isn't searchable"))?;
+    let cite = crate::context::Citation {
+        label: "S1".into(),
+        chunk_id: hit.chunk_id,
+        file_id: hit.file_id,
+        display_path: hit.display_path,
+        start_line: hit.start_line,
+        end_line: hit.end_line,
+    };
+    conn.execute(
+        "INSERT INTO knowledge_sources (message_id, conversation_id, mode, citations) \
+         VALUES ('seed', 'seed', 'keyword', ?1)",
+        [serde_json::to_string(&[cite]).map_err(corrupt)?],
     )?;
     Ok(())
 }
@@ -683,4 +912,196 @@ pub fn delete_all(conn: &Connection) -> Result<()> {
     )?;
     tx.commit()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod origin_tests {
+    use super::*;
+
+    fn db() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        for m in migrations() {
+            c.execute_batch(m).unwrap();
+        }
+        c
+    }
+
+    fn mail() -> OriginId {
+        OriginId::mcp("gmail").unwrap()
+    }
+
+    fn tag(generation: u32, first_at_ms: i64) -> Origins {
+        Origins::one(
+            mail(),
+            Stamp {
+                generation,
+                first_at_ms,
+            },
+        )
+    }
+
+    /// A chat transcript: line 1 the person's, lines 3–4 a tool result's.
+    fn transcript(c: &Connection, tool_text: &str, tagged: Origins) {
+        let content =
+            format!("Person: what did Alice send?\n\nTool: {tool_text}\nTool: more of it\n");
+        let file = SourceFile {
+            file_id: "chat-1".into(),
+            display_path: "Weekly plan".into(),
+            content: content.into_bytes(),
+        };
+        let lines = TaggedLines::from([(
+            "chat-1".to_owned(),
+            vec![LineOrigins {
+                start_line: 3,
+                end_line: 4,
+                origins: tagged,
+            }],
+        )]);
+        Index::new(c)
+            .sync_source_with_origins("chat:1", &[file], &lines, None)
+            .unwrap();
+    }
+
+    #[test]
+    fn a_chunk_takes_the_origins_of_the_lines_it_spans_and_hits_carry_them() {
+        let c = db();
+        transcript(&c, "the lease ends in May", tag(0, 5));
+        let hits = Index::new(&c)
+            .search(&["chat:1"], "lease", 5, None)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].origins, tag(0, 5));
+        assert_eq!(
+            origins_present(&c).unwrap(),
+            vec![(
+                mail(),
+                Stamp {
+                    generation: 0,
+                    first_at_ms: 5
+                }
+            )]
+        );
+    }
+
+    #[test]
+    fn removal_takes_the_whole_file_and_its_citations_and_a_resync_restores_it() {
+        let c = db();
+        transcript(&c, "SECRET-lease ends in May", tag(1, 5));
+        let hit = Index::new(&c)
+            .search(&["chat:1"], "lease", 1, None)
+            .unwrap()
+            .remove(0);
+        record_sources(
+            &c,
+            "m9",
+            "conv",
+            &Sources {
+                mode: SearchMode::Keyword,
+                citations: vec![crate::context::Citation {
+                    label: "S1".into(),
+                    chunk_id: hit.chunk_id,
+                    file_id: hit.file_id.clone(),
+                    display_path: hit.display_path.clone(),
+                    start_line: hit.start_line,
+                    end_line: hit.end_line,
+                }],
+            },
+        )
+        .unwrap();
+        let revoke = |g| Removal::Revoke {
+            origin: mail(),
+            up_to_generation: g,
+        };
+        assert_eq!(
+            remove_by_origin(&c, &revoke(0)).unwrap(),
+            0,
+            "a newer generation stays"
+        );
+        assert!(remove_by_origin(&c, &revoke(1)).unwrap() >= 1);
+        let left: i64 = c
+            .query_row(
+                "SELECT (SELECT COUNT(*) FROM knowledge_chunks) + (SELECT COUNT(*) FROM knowledge_files) \
+                 + (SELECT COUNT(*) FROM knowledge_sources)",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0, "chunks, the file row and the citation all go");
+        assert!(
+            Index::new(&c)
+                .search(&["chat:1"], "SECRET", 5, None)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(remove_by_origin(&c, &revoke(1)).unwrap(), 0, "idempotent");
+        // The owner re-indexes from the redacted transcript: back, untagged.
+        transcript(
+            &c,
+            "Removed: the service this came from was disconnected.",
+            Origins::new(),
+        );
+        let hits = Index::new(&c)
+            .search(&["chat:1"], "Alice", 5, None)
+            .unwrap();
+        assert_eq!(hits.len(), 1);
+        assert!(hits[0].origins.is_empty());
+    }
+
+    #[test]
+    fn expiry_includes_the_exact_age_and_a_new_tag_alone_re_chunks() {
+        let c = db();
+        transcript(&c, "invoice due", Origins::new());
+        assert!(origins_present(&c).unwrap().is_empty());
+        // Same text, now tagged: the file is re-chunked, not skipped as unchanged.
+        transcript(&c, "invoice due", tag(0, 1_000));
+        assert_eq!(origins_present(&c).unwrap().len(), 1);
+        let expire = |before_ms| Removal::Expire {
+            origin: mail(),
+            before_ms,
+        };
+        assert_eq!(remove_by_origin(&c, &expire(999)).unwrap(), 0);
+        assert!(remove_by_origin(&c, &expire(1_000)).unwrap() >= 1);
+    }
+
+    #[test]
+    fn the_seed_seam_leaves_nothing_after_removal_fts_shadow_tables_included() {
+        let c = db();
+        seed_sentinel_for_tests(&c, "chat:9", &mail(), "SENTINEL-know").unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: mail(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        let tables: Vec<String> = c
+            .prepare(
+                "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'knowledge%'",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for t in tables {
+            let cols: Vec<String> = c
+                .prepare(&format!("SELECT name FROM pragma_table_info('{t}')"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            for col in cols {
+                let n: i64 = c
+                    .query_row(
+                        &format!("SELECT COUNT(*) FROM \"{t}\" WHERE instr(CAST(\"{col}\" AS BLOB), CAST('sentinel' AS BLOB)) > 0 OR instr(CAST(\"{col}\" AS BLOB), CAST('SENTINEL' AS BLOB)) > 0"),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                assert_eq!(n, 0, "{t}.{col}");
+            }
+        }
+    }
 }
