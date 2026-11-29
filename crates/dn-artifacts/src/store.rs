@@ -774,6 +774,21 @@ impl ArtifactStore<'_> {
     pub fn version_origins(&self, id: Id, n: u32) -> Result<Origins> {
         origins_of(self.conn, id, n)
     }
+
+    /// The origins of a title the model wrote in a tagged run (ADR-0022): a caller putting
+    /// the title into a run adds them too.
+    pub fn title_origins(&self, id: Id) -> Result<Origins> {
+        let stored: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT title_origins FROM artifact_artifacts WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .ok_or(ArtifactError::NotFound { id })?;
+        Origins::from_json(stored.as_deref()).map_err(|e| ArtifactError::Corrupt(e.to_string()))
+    }
 }
 
 /// Removes the content of `removal`'s origin from artifacts (ADR-0022): each matching
@@ -1516,6 +1531,11 @@ mod origin_tests {
             .update(conv, a.artifact_id, "May", "June", &OpContext::user())
             .unwrap();
         assert_eq!(
+            s.title_origins(a.artifact_id).unwrap().len(),
+            1,
+            "the generated title"
+        );
+        assert_eq!(
             s.version_origins(a.artifact_id, b.version.n).unwrap().len(),
             1
         );
@@ -1542,6 +1562,7 @@ mod origin_tests {
         assert_eq!(got.versions.len(), 2, "history keeps its place");
         assert!(got.versions.iter().all(|v| v.content == MARKER_REVOKED));
         assert_eq!(got.title, "Document");
+        assert!(s.title_origins(a.artifact_id).unwrap().is_empty());
         assert_eq!(
             s.get(mine.artifact_id).unwrap().versions[0].content,
             "untagged"
