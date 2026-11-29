@@ -1,6 +1,6 @@
 # ADR-0023: A skill and tool-server scanner in Rust, ported from SkillSpector
 
-**Status:** Proposed · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§7), [ADR-0021](0021-skill-scripts.md) · **Upstream:** [NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector) (Apache-2.0), analysed at `aadffa3c4284877924df1b63e559ec3e8318281c` (v2.13.7)
+**Status:** Accepted (owner, 2026-11-29) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§7), [ADR-0021](0021-skill-scripts.md) · **Upstream:** [NVIDIA/SkillSpector](https://github.com/NVIDIA/SkillSpector) (Apache-2.0), analysed at `aadffa3c4284877924df1b63e559ec3e8318281c` (v2.13.7)
 
 ## Context
 
@@ -196,9 +196,9 @@ Issues to file:
 - extracting more golden cases;
 - `yara-x` if third-party rule sets are wanted.
 
-## For the owner to decide
+## The owner's answers (2026-11-29)
 
-1. **New dependencies:** approve the six crates in §4 (tree-sitter and four grammars, fancy-regex).
-2. **No YARA engine:** agree to port the one Apache-2.0 YARA file as rules and exclude the other four, rather than adding `yara-x`.
-3. **In-app override:** keep "install anyway" for Do not install, per exact content, or block outright with no override.
-4. **Parity run:** allow the one-time maintainer run of SkillSpector, sandboxed and offline, to generate the golden results.
+1. **New dependencies:** yes, all six crates in §4.
+2. **No YARA engine:** yes. The one Apache-2.0 file is ported as rules; the other four are excluded.
+3. **The in-app override:** offered to the person, kept narrow as §6 describes. It applies per exact content, scanner version and ruleset, the app's own words come first, and there's no override for CRITICAL exfiltration, credential or hook findings.
+4. **The one-time parity run:** yes, as §5 describes. It uses a pinned and verified commit and runs sandboxed and offline, outside the repository. Only the golden results are committed, with attribution.
