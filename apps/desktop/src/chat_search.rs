@@ -62,11 +62,15 @@ impl ChatSearch {
                 return Err("Searching earlier chats isn't available in this chat.".to_owned());
             }
             let found = chats::search(&db, &asking, &query, None).map_err(|e| e.to_string())?;
-            Ok(chats::render(&found, iso_date))
+            // What was found carries where it came from (ADR-0022): the run inherits it.
+            let origins = found
+                .iter()
+                .fold(dn_core::origin::Origins::new(), |a, f| a.union(&f.origins));
+            Ok((chats::render(&found, iso_date), origins))
         })
         .await;
         match r {
-            Ok(Ok(text)) => ToolOutput::text(text),
+            Ok(Ok((text, origins))) => ToolOutput::text(text).with_origins(origins),
             Ok(Err(e)) => ToolOutput::error(e),
             Err(e) => {
                 tracing::warn!("search_chats failed: {e}");
@@ -74,6 +78,17 @@ impl ChatSearch {
             }
         }
     }
+}
+
+#[cfg(test)]
+fn summary_text(out: &ToolOutput) -> String {
+    out.content
+        .iter()
+        .filter_map(|p| match p {
+            dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// `YYYY-MM-DD` (UTC) for a time in milliseconds since 1970.
@@ -186,5 +201,77 @@ mod offer_tests {
         assert!(t.specs().is_empty());
         assert!(t.execute(&call("dentist")).await.is_error);
         assert!(t.execute(&call("  ")).await.is_error);
+    }
+
+    /// ADR-0022: a hit from a chat that read a connected service carries that origin, so
+    /// the run inherits it, and the gate withholds it from a cloud model without consent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_tagged_hit_tags_the_run_and_needs_consent_for_a_cloud_model() {
+        use dn_core::origin::{Locality, OriginId, Origins};
+        let st = state(true);
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let tagged = {
+            let db = st.db().unwrap();
+            let c = store::create_conversation_with(&db, "Mail", None, false).unwrap();
+            store::add_message(&db, c.id, NewMessage::user_text("what did Ann say")).unwrap();
+            let stamp = dn_store::retention::stamp(&db, &gmail).unwrap();
+            // The answer that quoted the mail carries its origin.
+            let a = store::add_message(&db, c.id, NewMessage::assistant_placeholder(None)).unwrap();
+            store::finish_message_with_origins(
+                &db,
+                a.id,
+                store::MessageOutcome {
+                    content: vec![dn_core::chat::ContentPart::Text {
+                        text: "Ann wrote that the invoice is due Friday".into(),
+                    }],
+                    tool_calls: vec![],
+                    status: store::MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                },
+                &Origins::one(gmail.clone(), stamp),
+            )
+            .unwrap();
+            chats::index_chat(&db, c.id, None).unwrap();
+            c.id
+        };
+        let asking = chat(&st, "Today", false, "hi");
+        let t = ChatSearch {
+            state: Arc::clone(&st),
+            conversation_id: asking,
+        };
+        let out = t.execute(&call("invoice")).await;
+        assert!(!out.is_error);
+        assert!(
+            out.origins.get(&gmail).is_some(),
+            "the hit from {tagged} carries mcp:gmail"
+        );
+
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        let gate = |locality| crate::artifacts::OriginGate {
+            state: Arc::clone(&st),
+            locality,
+            run: Arc::new(std::sync::Mutex::new(Origins::new())),
+        };
+        // A cloud model without consent: withheld, and the run reads nothing of it.
+        let cloud = gate(Locality::Cloud);
+        let refused = cloud.admit(out.clone());
+        assert!(refused.is_error && refused.origins.is_empty());
+        assert!(super::summary_text(&refused).contains("content from"));
+        assert!(cloud.read().is_empty());
+        // A local model: let through, and the run inherits the origin.
+        let local = gate(Locality::LocalNetwork);
+        assert!(!local.admit(out.clone()).is_error);
+        assert!(local.read().get(&gmail).is_some());
+        // With consent, a cloud model gets it too.
+        settings.cloud_consent.insert("mcp:gmail".into());
+        st.save_settings(&settings).unwrap();
+        let cloud = gate(Locality::Cloud);
+        assert!(!cloud.admit(out).is_error);
+        assert!(cloud.read().get(&gmail).is_some());
     }
 }

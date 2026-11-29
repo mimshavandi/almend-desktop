@@ -28,6 +28,7 @@ pub mod mcp;
 pub mod models;
 pub mod node;
 pub mod node_sync;
+pub mod origins;
 pub mod projects;
 pub mod remote;
 pub mod runs;

@@ -447,6 +447,14 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         .executor
         .clone()
         .ok_or_else(|| "Tools aren't available.".to_owned())?;
+    // Held before the service had a data rule: it still doesn't run for an add-on (ADR-0022).
+    if exec.origin_for(&call.tool).is_some() {
+        return Err(format!(
+            "{} can't use {}: add-ons can't read content from connected services yet, so the \
+             call wasn't run.",
+            manifest.name, call.tool
+        ));
+    }
     let name = state
         .addons
         .with_entry(&call.job.plugin, |e| e.manifest.name.clone())
