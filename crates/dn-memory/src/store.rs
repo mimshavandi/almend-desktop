@@ -18,8 +18,8 @@ pub enum MemoryError {
     /// Undo after the item's sources were deleted for good.
     #[error("this memory came from something that has since been deleted")]
     SourcesGone,
-    /// An Undo copy whose origin's content was removed meanwhile (ADR-0022): it can't come
-    /// back.
+    /// Content of a service whose data was removed (ADR-0022): a suggestion made from it
+    /// after the removal isn't stored, and an Undo copy of it can't come back.
     #[error("this came from a service whose data was removed, so it can't be restored")]
     OriginRemoved,
     /// The call breaks a rule (trust, kind, status); the message says which.
@@ -502,6 +502,13 @@ pub fn suggest(conn: &Connection, s: Suggestion) -> Result<Item> {
                 s.kind.as_str()
             )));
         }
+        // Extraction that read the excerpts before a revocation and stores after it must not
+        // bring them back: checked here, in the same savepoint, so no caller can skip it.
+        dn_store::retention::check_writable(conn, &s.origins).map_err(|e| match e {
+            dn_store::StoreError::OriginRemoved(_) => MemoryError::OriginRemoved,
+            dn_store::StoreError::Sqlite(e) => MemoryError::Sqlite(e),
+            other => MemoryError::Invalid(other.to_string()),
+        })?;
         let mut it = new_item(
             s.scope.clone(),
             s.kind,

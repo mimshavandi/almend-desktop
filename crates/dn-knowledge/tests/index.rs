@@ -442,8 +442,12 @@ fn the_caller_can_embed_outside_the_database_in_two_phases() {
         .collect();
     // A vector for text the chunk no longer holds (its id reused after a removal) is skipped.
     assert_eq!(
-        idx.store_embeddings("m", 64, &[(items[0].0, "other text".into(), items[0].2.clone())])
-            .unwrap(),
+        idx.store_embeddings(
+            "m",
+            64,
+            &[(items[0].0, "other text".into(), items[0].2.clone())]
+        )
+        .unwrap(),
         0
     );
     assert_eq!(idx.pending_embeddings(None, "m", 64, 10).unwrap().len(), 2);
