@@ -116,11 +116,20 @@ impl AllowList {
 pub fn is_public(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => public_v4(v4),
-        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped().or_else(|| ipv4_compatible(v6)) {
             Some(v4) => public_v4(v4),
             None => public_v6(v6),
         },
     }
+}
+
+/// The IPv4 address in a (deprecated) IPv4-compatible `::a.b.c.d`; `::` and `::1` aren't.
+fn ipv4_compatible(ip: Ipv6Addr) -> Option<Ipv4Addr> {
+    let seg = ip.segments();
+    (seg[..6] == [0; 6] && !ip.is_unspecified() && !ip.is_loopback()).then(|| {
+        let [.., a, b, c, d] = ip.octets();
+        Ipv4Addr::new(a, b, c, d)
+    })
 }
 
 fn public_v4(ip: Ipv4Addr) -> bool {
@@ -135,6 +144,7 @@ fn public_v4(ip: Ipv4Addr) -> bool {
         || a == 0
         || (a == 100 && (64..128).contains(&b)) // carrier-grade NAT
         || (a == 192 && b == 0 && ip.octets()[2] == 0) // IETF protocol assignments
+        || (a == 198 && (b == 18 || b == 19)) // benchmarking, often routed internally
         || a >= 240) // reserved
 }
 
@@ -145,14 +155,17 @@ fn public_v6(ip: Ipv6Addr) -> bool {
         || ip.is_multicast()
         || (seg[0] & 0xfe00) == 0xfc00 // unique local
         || (seg[0] & 0xffc0) == 0xfe80 // link local
+        || (seg[0] & 0xffc0) == 0xfec0 // site local (deprecated)
+        || seg[0] == 0x2002 // 6to4, which embeds any IPv4 address
+        || (seg[0] == 0x2001 && seg[1] == 0x0000) // Teredo
         || (seg[0] == 0x2001 && seg[1] == 0x0db8) // documentation
-        || (seg[0] == 0x0064 && seg[1] == 0xff9b)) // NAT64, which can map to private IPv4
+        || (seg[0] == 0x0064 && seg[1] == 0xff9b)) // NAT64 (64:ff9b::/32, so 64:ff9b:1::/48 too)
 }
 
 /// A refused connection, for the server's row and its log.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Refusal {
-    /// The `host:port` asked for, or the start of a request that wasn't `CONNECT`.
+    /// The `host:port` asked for, or the method of a request that wasn't `CONNECT`.
     pub target: String,
     pub reason: &'static str,
 }
@@ -308,8 +321,16 @@ async fn serve(mut conn: TcpStream, s: Arc<Shared>) {
         return reply(&mut conn, "400 Bad Request").await;
     };
     let Some((host, port)) = connect_target(&head) else {
-        let start: String = head.lines().next().unwrap_or("").chars().take(80).collect();
-        s.refuse(start, "only CONNECT is allowed");
+        // The method only: the rest of the line can hold a token in its query string.
+        let method: String = head
+            .split(' ')
+            .next()
+            .unwrap_or("")
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .take(16)
+            .collect();
+        s.refuse(format!("{method} request"), "only CONNECT is allowed");
         return reply(&mut conn, "405 Method Not Allowed").await;
     };
     let target = format!("{host}:{port}");
@@ -414,10 +435,23 @@ mod tests {
             "fe80::1",
             "::ffff:192.168.1.1",
             "64:ff9b::a00:1",
+            "198.18.0.1",
+            "198.19.255.1",
+            "fec0::1",
+            "64:ff9b:1::a00:1",
+            "2002:c0a8:101::1",
+            "2001:0:4136:e378::1",
+            "::192.168.1.1",
+            "::10.0.0.1",
         ] {
             assert!(!is_public(ip.parse().unwrap()), "{ip}");
         }
-        for ip in ["8.8.8.8", "140.82.112.3", "2606:4700::1111"] {
+        for ip in [
+            "8.8.8.8",
+            "140.82.112.3",
+            "2606:4700::1111",
+            "2001:4860:4860::8888",
+        ] {
             assert!(is_public(ip.parse().unwrap()), "{ip}");
         }
     }
@@ -487,6 +521,10 @@ mod tests {
         assert_eq!(log[0].target, "other.example.com:443");
         assert_eq!(log[0].reason, "not on the allow-list");
         assert_eq!(log[2].reason, "only CONNECT is allowed");
+        assert_eq!(
+            log[2].target, "GET request",
+            "the method only, never the URL"
+        );
         // An allowed name that resolves to a local address (DNS rebinding) is refused.
         let rebind = proxy(&["api.example.com:443"], to, is_public).await;
         let (s, _) = ask(&rebind, "CONNECT api.example.com:443 HTTP/1.1\r\n\r\n").await;
