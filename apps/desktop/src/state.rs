@@ -102,6 +102,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("jobs", dn_jobs::migrations()),
         MigrationSet::new("app_runs", crate::runs::migrations()),
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
+        MigrationSet::new("app_chat_profile", crate::chat_profile::migrations()),
     ]
 }
 
@@ -309,6 +310,10 @@ fn forget_chat_data(
     if let Err(e) = crate::runs::forget_chat(conn, id) {
         tracing::warn!("could not delete the run records of a deleted chat: {e}");
         failed.push("its usage records");
+    }
+    if let Err(e) = crate::chat_profile::forget_chat(conn, id) {
+        tracing::warn!("could not delete the core profile copy of a deleted chat: {e}");
+        failed.push("its copy of your memory");
     }
     if let Err(e) = dn_tools::results::remove_conversation(conn, &id.to_string()) {
         tracing::warn!("could not delete the kept tool results of a deleted chat: {e}");
@@ -924,6 +929,10 @@ impl AppState {
                 if let Err(e) = dn_knowledge::delete_all(&db) {
                     tracing::warn!("could not delete the knowledge index: {e}");
                     failed.push("knowledge index");
+                }
+                if let Err(e) = crate::chat_profile::delete_all(&db) {
+                    tracing::warn!("could not delete the chats' copies of memory: {e}");
+                    failed.push("memories");
                 }
                 if let Err(e) = dn_memory::delete_all_local(&db) {
                     tracing::warn!("could not delete memories: {e}");

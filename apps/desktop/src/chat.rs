@@ -399,6 +399,9 @@ pub(crate) struct TurnInput {
     pub summary: Option<(String, usize)>,
     /// The origins of the running summary, if any.
     pub summary_origins: dn_core::origin::Origins,
+    /// The frozen core profile's labels and origins (#346), if the chat has one.
+    pub profile_labels: Vec<(String, String)>,
+    pub profile_origins: dn_core::origin::Origins,
 }
 
 /// The turn's slots: the agent prompt, the shared answer rules, the chat's project
@@ -421,6 +424,18 @@ fn turn_parts(
         .unwrap_or_default();
     let retrieved = crate::knowledge::context_for(state, db, conversation_id, exclude, &question)?;
     let attached = attached_files_note(db, conversation_id)?;
+    // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
+    let conversation = store::get_conversation(db, conversation_id)?;
+    let settings = crate::settings::load(db)?;
+    let locality = conversation
+        .model
+        .as_deref()
+        .and_then(|m| m.parse::<ModelRef>().ok())
+        .map_or(dn_core::origin::Locality::Cloud, |m| {
+            crate::origins::locality(&settings, &m)
+        });
+    let profile = crate::chat_profile::for_turn(db, &conversation, &settings, locality)
+        .map_err(|e| IpcError::new("memory", format!("Couldn't read your memory: {e}")))?;
     let system: Vec<String> = state
         .agent
         .system_prompt()
@@ -466,6 +481,7 @@ fn turn_parts(
         parts: dn_runtime::Parts {
             system,
             retrieved,
+            profile: profile.as_ref().map(|p| p.text.clone()),
             recap: Some(format!("Today is {}.", crate::agent::today())),
             ..Default::default()
         },
@@ -474,6 +490,8 @@ fn turn_parts(
         stored,
         summary,
         summary_origins,
+        profile_labels: profile.as_ref().map(|p| p.labels.clone()).unwrap_or_default(),
+        profile_origins: profile.map(|p| p.origins).unwrap_or_default(),
     })
 }
 
@@ -530,6 +548,10 @@ impl dn_runtime::Compactor for ChatCompactor {
         };
         let db = self.state.db().map_err(|e| not_saved(e.message))?;
         dn_store::summary::set(&db, &s).map_err(|e| not_saved(e.to_string()))?;
+        // The prefix changes with the summary anyway: the next turn rebuilds the profile.
+        if let Err(e) = crate::chat_profile::forget_chat(&db, self.conversation_id) {
+            tracing::warn!("couldn't reset the chat's core profile after a summary: {e}");
+        }
         drop(db);
         self.sink.send(ChatEvent::Summarised {
             message_id: self.message_id,
@@ -578,6 +600,9 @@ fn start(
 ) {
     let conversation_id = reservation.conversation_id;
     let (token, cancel) = reservation.into_parts();
+    // The core profile is read too (ADR-0022 §2): the answer is stored with its origins.
+    let base_origins = base_origins.union(&history.profile_origins);
+    let profile_labels = history.profile_labels.clone();
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
     // A chat request stops after this long, saying so (#513).
@@ -681,6 +706,7 @@ fn start(
         )
         .await;
         calls.base = base_origins;
+        calls.profile_labels = profile_labels;
         let st = Arc::clone(&state);
         let live = state.live_text(message_id);
         // SQLite is blocking: keep it off the async workers.
@@ -762,6 +788,8 @@ struct CallLog {
     origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
     /// What the run read before any tool: the chat's own content.
     base: dn_core::origin::Origins,
+    /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
+    profile_labels: Vec<(String, String)>,
 }
 
 /// While storing a run: its calls, and what it had read up to the message being stored.
@@ -937,6 +965,8 @@ fn persist(
             });
         }
     };
+    let mut outcome = outcome;
+    let cited = strip_profile_citations(&mut outcome.messages, &calls.profile_labels);
     let (finish_reason, status, stop) = finish_of(outcome.result.stop);
     let note = outcome.stop_note.clone();
     // The run's end goes on its last assistant row (a run can end with tool results).
@@ -1016,6 +1046,14 @@ fn persist(
             &mut w,
         )?;
     }
+    // The profile items the answer cited (decision (b) on #346), on the answer's row.
+    if !cited.is_empty() {
+        let title = store::get_conversation(&db, conversation_id)?.title;
+        let used: Vec<(String, &str)> = cited.into_iter().map(|id| (id, "profile")).collect();
+        if let Err(e) = dn_memory::record_used(&db, &placeholder.to_string(), &title, &used) {
+            tracing::warn!("couldn't record which memories an answer used: {e}");
+        }
+    }
     if let Some(message) = note {
         // A stuck stop (#513): what was done is stored; the note says why it stopped.
         return Ok(ChatEvent::Error {
@@ -1030,6 +1068,32 @@ fn persist(
         usage: outcome.result.usage,
         stop,
     })
+}
+
+/// Takes the profile's memory labels (`[M2]`) out of the run's answers, and returns the
+/// items they cite, each once (#346). Labels the profile didn't give stay as written.
+fn strip_profile_citations(messages: &mut [ChatMessage], labels: &[(String, String)]) -> Vec<String> {
+    if labels.is_empty() {
+        return Vec::new();
+    }
+    let known: Vec<&str> = labels.iter().map(|(l, _)| l.as_str()).collect();
+    let mut items = Vec::new();
+    for m in messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+        for p in &mut m.content {
+            if let ContentPart::Text { text } = p {
+                let (clean, found) = dn_memory::read::cited(text, &known);
+                *text = clean;
+                for l in found {
+                    if let Some((_, id)) = labels.iter().find(|(x, _)| *x == l)
+                        && !items.contains(id)
+                    {
+                        items.push(id.clone());
+                    }
+                }
+            }
+        }
+    }
+    items
 }
 
 /// How the run ended; applied to its last assistant row.
@@ -2822,5 +2886,111 @@ mod tests {
         let next = all_text(&reqs[2]);
         assert!(next.contains("The person's flight number is LH 2024."));
         assert!(!next.contains("Question 0."));
+    }
+
+    // ---- the core profile (#346, #511)
+
+    /// Answers citing the first profile item, and records what it was sent.
+    #[derive(Default)]
+    struct Cites {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Cites {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            self.requests.lock().unwrap().push(req);
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Here it is, briefly [M1].".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_core_profile_is_in_the_stable_prefix_and_its_citations_are_recorded() {
+        let model = Arc::new(Cites::default());
+        let st = artifact_state("local:cites", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        let item = dn_memory::add_user(
+            &st.db().unwrap(),
+            dn_memory::Scope::Account,
+            dn_memory::Kind::Preference,
+            "answers",
+            "Prefers short answers.",
+            None,
+        )
+        .unwrap();
+
+        let (started, _) = turn(&st, conv.id, "Explain DNS.").await;
+        // A new memory between turns doesn't change the prefix.
+        dn_memory::add_user(
+            &st.db().unwrap(),
+            dn_memory::Scope::Account,
+            dn_memory::Kind::Style,
+            "tone",
+            "Likes a friendly tone.",
+            None,
+        )
+        .unwrap();
+        turn(&st, conv.id, "And HTTP?").await;
+
+        let reqs = model.requests.lock().unwrap();
+        let one = &reqs[0];
+        let profile_at = one
+            .messages
+            .iter()
+            .position(|m| all_text_of(m).contains("[M1] (preference, answers) Prefers short answers."))
+            .expect("the profile is in the request");
+        assert!(
+            (profile_at as u32) < one.cache_prefix.unwrap_or(0),
+            "in the stable prefix"
+        );
+        let two = &reqs[1];
+        let n = one.cache_prefix.unwrap() as usize;
+        assert_eq!(
+            serde_json::to_string(&one.messages[..n]).unwrap(),
+            serde_json::to_string(&two.messages[..n]).unwrap(),
+            "the next turn starts with the same prefix, byte for byte"
+        );
+        assert!(!all_text(two).contains("friendly tone"), "frozen for the chat");
+
+        // The stored answer has no label; the cited item is recorded as used.
+        let db = st.db().unwrap();
+        let stored = store::list_messages(&db, conv.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == started.assistant_message.id)
+            .unwrap();
+        assert_eq!(stored.text(), "Here it is, briefly.");
+        let used = dn_memory::used_by(&db, &started.assistant_message.id.to_string()).unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!((used[0].0.id.as_str(), used[0].1.as_str()), (item.id.as_str(), "profile"));
+    }
+
+    fn all_text_of(m: &ChatMessage) -> String {
+        m.content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 }
