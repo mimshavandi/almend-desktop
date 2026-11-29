@@ -21,6 +21,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Changed
 
+- **Lower cost and faster answers with Claude:** Almend marks the part of each request that doesn't change between turns (instructions, tools, project knowledge and the earlier conversation), so Anthropic reads it from its prompt cache instead of processing it again. `dn eval cache` shows how much each turn reads from the cache ([#511](https://github.com/mimshavandi/almend-desktop/issues/511)).
 - **Long tool results no longer fill a chat:**
   - **What the model reads:** it gets the first 16,000 characters of a tool's result and a note with the rest's size, and can read on when it needs to.
   - **Where the rest is kept:** in the chat, up to 2 MB. It's deleted with the chat, removed with the data of a service you disconnect, and never kept for an incognito chat beyond the answer.

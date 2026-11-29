@@ -7,6 +7,8 @@
 //!   outside any repository.
 //! - `longmemeval`: LongMemEval (MIT) questions over a long chat history, answered by
 //!   reading the history directly or through our own retrieval (dn-knowledge).
+//! - `cache`: prompt-cache hits and relative input cost per turn, on Anthropic (#511); sends
+//!   the chat with the owner's key.
 //! - `speed`: time to first token, tokens per second, p50/p95, cold and warm, from a list of
 //!   cases (format `dn.speed.v1`).
 //!
@@ -19,6 +21,7 @@
 //! Every answering run writes one JSON report (schema `dn.eval.v1`), never anything else, and
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
+mod cache;
 mod calibrate;
 mod context;
 mod judge;
@@ -68,6 +71,9 @@ enum Suite {
     /// How much of its context a local model uses well: retrieval (needle, multikey) and
     /// combining facts (multihop, count) at growing lengths (#350).
     Context(context::ContextArgs),
+    /// How much of each turn's prompt Anthropic reads from its cache, and the input cost
+    /// relative to no caching (#511). Sends the chat with your key.
+    Cache(cache::CacheArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -79,6 +85,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Calibrate(a) => calibrate::run(a).await,
         Suite::References(a) => references::run(a).await,
         Suite::Context(a) => context::run(a).await,
+        Suite::Cache(a) => cache::run(a).await,
     }
 }
 

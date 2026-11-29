@@ -220,6 +220,7 @@ mod tests {
             response_schema: None,
             reasoning: Default::default(),
             caller: "test".into(),
+            cache_prefix: None,
         }
     }
 

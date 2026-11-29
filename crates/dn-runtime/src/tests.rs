@@ -57,6 +57,7 @@ fn template() -> ChatRequest {
         response_schema: None,
         reasoning: Default::default(),
         caller: "chat.reply".into(),
+        cache_prefix: None,
     }
 }
 
@@ -285,6 +286,8 @@ fn the_summary_is_quoted_as_untrusted_data() {
     );
     assert_eq!(t.lines().filter(|l| *l == "SOURCE>>>").count(), 1);
     assert_eq!(a.stable_through, 4);
+    // What a provider may cache through (#511).
+    assert_eq!(a.request.cache_prefix, Some(4));
 }
 
 #[test]

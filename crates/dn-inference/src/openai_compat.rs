@@ -269,6 +269,7 @@ mod tests {
             response_schema: None,
             reasoning: Default::default(),
             caller: "test".into(),
+            cache_prefix: None,
         });
         let mut text = String::new();
         let mut done = false;

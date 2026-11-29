@@ -267,6 +267,28 @@ answer is scored), with 1,024 answer tokens unless `--answer-tokens` says otherw
 `empty_answers` counts answers that ran out of tokens before saying anything. It loads the model with a
 context just above the longest length, so long lengths need memory and time.
 
+## Cache: how much of each turn Anthropic reads from its cache
+
+```bash
+ANTHROPIC_API_KEY=… dn eval cache <anthropic model id> [--turns 4] [--api-key-env NAME] [--out report.json]
+```
+
+Runs a synthetic chat through the app's own path: the chat policy, and the context
+assembler, whose stable prefix becomes the cache breakpoints (#511). The chat has a long
+stable system prompt and project knowledge (several thousand tokens), then `--turns` short
+questions, each answer kept for the next turn.
+
+Per turn, the report gives:
+- the input tokens;
+- the tokens read from the cache and written to it;
+- the share read from the cache;
+- the input cost relative to no caching, with Anthropic's multipliers: reads cost 0.1 and
+  writes 1.25 of the input price.
+
+`hit_after_first` is the share read from the cache on every turn after the first.
+
+It sends the chat to Anthropic with your key, and only when you run it.
+
 ## Speed
 
 ```bash
