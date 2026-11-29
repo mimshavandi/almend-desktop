@@ -1,6 +1,6 @@
 # ADR-0021: Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback
 
-**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers proposed 2026-11-29, #515) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
+**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
 
 ## Context
 
@@ -210,9 +210,9 @@ The owner accepted the recommended answers:
 - **Q8** Yes: outputs come back only as artifacts and new project files (§3), never saved to folders outside the app, in this first version.
 - **Q9** One person per Node. Teams use the team server, so §2 needs no per-person separation on a Node.
 
-## Amendment A (proposed 2026-11-29, for the owner's review): stdio MCP servers run in the sandbox, with an egress allow-list (#515)
+## Amendment A (accepted, owner, 2026-11-29): stdio MCP servers run in the sandbox, with an egress allow-list (#515)
 
-**Status:** Proposed. Nothing in this section is built until the owner accepts it.
+**Status:** Accepted (owner, 2026-11-29: "All agreed as recommended"). The answers to Q-A1 to Q-A3 are at the end of this section.
 
 ### Why
 A stdio MCP server (ADR-0006) is a program the app starts and talks to over stdin and stdout. Today it runs with the person's full rights: it can read their home folder, the app's data and every other token it finds, and it can connect anywhere. It's inconsistent with this ADR, which never runs a skill script outside a sandbox. Today that applies to every stdio server the person adds. It will also apply to the pinned open-source Connect servers (ADR-0018 §2.2, #477, on hold), which would hold service tokens. Mail and calendar don't run as stdio servers: Gmail and Calendar are Google's remote servers (#478), and Outlook is the app's own in-process client (#501). A pinned server is code we review but don't write, and it changes when its pin does.
@@ -276,4 +276,10 @@ Approvals, risk levels and the tool history (ADR-0006), data origin and removal 
 - A-3 Windows spike: an LPAC with a named-pipe relay to the proxy.
 - A-4 Catalogue (with W-tools): the `pinned_local` kind and the `package`, `sandbox` and `secretless` fields, with the integrity check at install and start and the egress-in-vendor-domains check. Pinned servers stay on hold (#477) until this lands.
 - A-5 `dn-tools`: stdio spawn through `dn-sandbox` for every stdio server, never a direct spawn.
-- A-6 A Design System proposal for the server row and settings (sandbox state, allowed hosts and folders, refused connections).
+- A-6 A Design System proposal for the server row and settings (sandbox state, allowed hosts and folders, refused connections, and the "run without sandbox" switch from Q-A1), before any of that UI is built.
+
+### The owner's answers (2026-11-29)
+The owner accepted the recommended answers:
+- **Q-A1** Yes, only for servers the person adds themselves: a per-server **"run without sandbox"** switch, off by default and clearly labelled "runs with your full access". It's never offered for catalogue servers.
+- **Q-A2** On Linux without unprivileged user namespaces, a server that needs network is **unavailable** and says why. There's no weaker mode.
+- **Q-A3** Yes: **secretless is required** for mail and calendar servers wherever the server supports it.
