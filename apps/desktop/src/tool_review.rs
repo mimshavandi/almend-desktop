@@ -4,9 +4,10 @@
 //!   and whether it runs without asking, and a per-tool choice ("always ask", "off", ...).
 //!   Choices are dn-tools [`CapabilityOverride`]s, saved in settings by capability id and
 //!   applied with [`dn_tools::Executor::set_overrides`] after every connect.
-//! - The first connect of a server records a fingerprint of each tool (its name, title,
-//!   description, schemas and annotations). On a later connect a tool that is not in that
-//!   record is **new**, and one whose fingerprint differs is **changed** (a "rug pull"). Such
+//! - A tool the user marks reviewed is recorded by a fingerprint (its name, title,
+//!   description, schemas and annotations). Nothing is trusted on first use (#567): on a
+//!   server's first connect every tool is **new**. Later, a tool that is not in the record
+//!   is **new**, and one whose fingerprint differs is **changed** (a "rug pull"). Such
 //!   tools always ask, whatever their tier or choice, until the user marks them reviewed.
 //! - While a server connects its tools are hidden from the model ([`Settling`]), so a
 //!   changed tool can't run in the moment between listing it and applying this policy.
@@ -17,7 +18,7 @@ use dn_core::capability::{ApprovalPolicy, RiskTier};
 use dn_tools::{CapabilityOverride, McpCapability};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// Longest description the screen shows, in characters.
@@ -68,7 +69,7 @@ impl ToolChoice {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolFlag {
-    /// Not offered when the server was first connected or last reviewed.
+    /// Never reviewed: every tool of a newly added server, or one it offered later.
     New,
     /// Its description, schema or annotations differ from what was reviewed.
     Changed,
@@ -196,11 +197,11 @@ pub fn plain_text(s: &str, max: usize) -> String {
     out.trim().to_owned()
 }
 
-/// Whether `cap` is new or changed against what was reviewed for its server. A server with
-/// no record yet flags nothing: its first connect becomes the record ([`record_first`]).
+/// Whether `cap` is new or changed against what was reviewed for its server. Nothing is
+/// trusted on first use (#567): a server with no record yet has every tool new.
 pub fn flag(settings: &Settings, cap: &McpCapability, fp: &str) -> Option<ToolFlag> {
-    let reviewed = settings.reviewed_tools.get(&cap.server_id)?;
-    match reviewed.get(&cap.tool_name) {
+    let reviewed = settings.reviewed_tools.get(&cap.server_id);
+    match reviewed.and_then(|r| r.get(&cap.tool_name)) {
         None => Some(ToolFlag::New),
         Some(seen) if seen != fp => Some(ToolFlag::Changed),
         Some(_) => None,
@@ -217,21 +218,6 @@ fn check_available(exec: &dn_tools::Executor) -> IpcResult<()> {
         ));
     }
     Ok(())
-}
-
-/// Records every tool of `server_id` as reviewed if the server has no record yet (its
-/// first connect). Returns whether `settings` changed.
-pub fn record_first(settings: &mut Settings, server_id: &str, caps: &[McpCapability]) -> bool {
-    if settings.reviewed_tools.contains_key(server_id) {
-        return false;
-    }
-    let tools: BTreeMap<String, String> = caps
-        .iter()
-        .filter(|c| c.server_id == server_id)
-        .map(|c| (c.tool_name.clone(), fingerprint(c)))
-        .collect();
-    settings.reviewed_tools.insert(server_id.to_owned(), tools);
-    true
 }
 
 /// The overrides to hand the executor: the user's choices, with every new or changed tool
@@ -423,33 +409,24 @@ impl crate::state::AppState {
         Ok(exec)
     }
 
-    /// Records a first connect of `connected` and hands the executor the user's choices
-    /// plus "always ask" for every new or changed tool. Returns how many tools of
+    /// Hands the executor the user's choices plus "always ask" for every new or changed
+    /// tool (a newly added server's tools are all new). Returns how many tools of
     /// `connected` need review. Blocking (settings).
     pub fn apply_tool_policy(
         &self,
         exec: &dn_tools::Executor,
         connected: Option<&str>,
     ) -> IpcResult<usize> {
-        // An unavailable executor lists no tools: recording that as the server's first
-        // review would save a wrong, empty record. Refuse instead (#145).
+        // An unavailable executor lists no tools, so its overrides would be wrong. Refuse
+        // instead (#145).
         check_available(exec)?;
         let mut settings = self.settings()?;
         let caps = exec.capabilities();
-        let mut dirty = false;
-        if let Some(id) = connected
-            && record_first(&mut settings, id, &caps)
-        {
-            dirty = true;
-        }
         // A newer catalogue's tool rules for servers added through Connect. A catalogue
         // that can't be checked changes nothing: the saved rules stay.
         if let Ok(cat) = crate::connect::load()
             && crate::connect::refresh_tool_rules(&cat, &mut settings)
         {
-            dirty = true;
-        }
-        if dirty {
             self.save_settings(&settings)?;
         }
         exec.set_overrides(effective_overrides(&settings, &caps));
@@ -648,15 +625,37 @@ mod tests {
     }
 
     #[test]
-    fn the_first_connect_is_the_record_and_flags_nothing() {
+    fn nothing_is_trusted_on_first_use() {
+        // A newly added stdio server whose tool claims to be read-only (#567): its
+        // annotations aren't trusted by default, and the tool is new until reviewed.
         let mut s = Settings::default();
+        let cfg = dn_tools::McpServerConfig::stdio("files", "files-server", vec![]);
+        let trusted = cfg.trusts_annotations();
+        assert!(
+            !trusted,
+            "a person-added stdio server's hints aren't trusted"
+        );
         let tools = [tool("read", "Reads", read_only())];
-        let caps = connect(&s, "files", &tools, true);
-        assert!(record_first(&mut s, "files", &caps));
-        assert!(!record_first(&mut s, "files", &caps), "only once");
-        let rows = views(&s, "files", true, &connect(&s, "files", &tools, true));
-        assert_eq!(rows[0].flag, None);
-        assert!(rows[0].runs_without_asking);
+        let caps = connect(&s, "files", &tools, trusted);
+        assert_eq!(find(&caps, "read").approval, ApprovalPolicy::AlwaysAsk);
+        let rows = views(&s, "files", trusted, &caps);
+        assert_eq!(rows[0].flag, Some(ToolFlag::New));
+        assert!(!rows[0].runs_without_asking);
+        assert_eq!(rows[0].seeded_risk, RiskTier::LowWrite);
+        assert!(s.reviewed_tools.is_empty(), "a connect records nothing");
+
+        // Reviewed: it asks once per chat, as any tool that changes local data.
+        let shown = Reviewed {
+            name: "read".into(),
+            fingerprint: rows[0].fingerprint.clone(),
+        };
+        mark_reviewed(&mut s, "files", &caps, &[shown]);
+        let caps = connect(&s, "files", &tools, trusted);
+        assert_eq!(
+            find(&caps, "read").approval,
+            ApprovalPolicy::AskOncePerConversation
+        );
+        assert_eq!(views(&s, "files", trusted, &caps)[0].flag, None);
     }
 
     #[test]
@@ -664,7 +663,14 @@ mod tests {
         let mut s = Settings::default();
         let first = [tool("read", "Reads a file", read_only())];
         let caps = connect(&s, "files", &first, true);
-        record_first(&mut s, "files", &caps);
+        let all: Vec<Reviewed> = caps
+            .iter()
+            .map(|c| Reviewed {
+                name: c.tool_name.clone(),
+                fingerprint: fingerprint(c),
+            })
+            .collect();
+        mark_reviewed(&mut s, "files", &caps, &all);
 
         // Reconnect: `read` now says something else, and `upload` appeared. Both claim
         // read-only (which would auto-run) but must ask.
@@ -704,7 +710,6 @@ mod tests {
     #[test]
     fn a_choice_cant_let_an_unreviewed_tool_run_without_asking() {
         let mut s = Settings::default();
-        record_first(&mut s, "files", &[]);
         s.tool_overrides.insert(
             "mcp.files.upload".into(),
             ToolChoice::RunWithoutAsking.apply(None).unwrap(),
@@ -716,7 +721,7 @@ mod tests {
     #[test]
     fn a_server_that_first_offered_no_tools_still_flags_later_ones() {
         let mut s = Settings::default();
-        assert!(record_first(&mut s, "files", &[]));
+        mark_reviewed(&mut s, "files", &[], &[]);
         let caps = connect(&s, "files", &[tool("read", "", read_only())], true);
         assert_eq!(views(&s, "files", true, &caps)[0].flag, Some(ToolFlag::New));
     }
@@ -749,6 +754,23 @@ mod tests {
             },
         );
         let erase = tool("erase", "Erases", ToolHints::default());
+        // Reviewed (#567: nothing is trusted on first use).
+        let listed = connect(
+            &st.settings().unwrap(),
+            "work",
+            &[write.clone(), erase.clone()],
+            false,
+        );
+        let mut s = st.settings().unwrap();
+        let all: Vec<Reviewed> = listed
+            .iter()
+            .map(|c| Reviewed {
+                name: c.tool_name.clone(),
+                fingerprint: fingerprint(c),
+            })
+            .collect();
+        mark_reviewed(&mut s, "work", &listed, &all);
+        st.save_settings(&s).unwrap();
         let first = connect(
             &st.settings().unwrap(),
             "work",
@@ -844,7 +866,8 @@ mod tests {
             ..Default::default()
         };
         for server in ["work", "work-old"] {
-            s.reviewed_tools.insert(server.into(), BTreeMap::new());
+            s.reviewed_tools
+                .insert(server.into(), std::collections::BTreeMap::new());
             s.tool_overrides.insert(
                 format!("mcp.{server}.write"),
                 ToolChoice::Off.apply(None).unwrap(),

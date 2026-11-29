@@ -60,9 +60,9 @@ the approval gate, the side-effect ledger and MCP OAuth. Decision record: ADR-00
 results, or changes its tool list after approval ("rug pull").*
 - Annotations are treated as **hints** (MCP spec): they only seed the risk tier, and the most
   dangerous hint wins (`destructiveHint: true` beats `readOnlyHint: true`). Annotation trust is
-  per server (`McpServerConfig::trust_annotations`): by default only locally installed stdio
-  servers may seed `Read` (auto-run); for HTTP servers the seeded tier is never below
-  `LowWrite`, so nothing auto-runs without the user opting in. A trusted server that marks a
+  per server (`McpServerConfig::trust_annotations`) and off by default for every server, stdio
+  included: the seeded tier is never below `LowWrite`, so nothing auto-runs without the user
+  opting in, per tool or by trusting the server's annotations. A trusted server that marks a
   write as read-only still gets it auto-run, so the server settings screen must show each
   tool's seeded tier with an override.
 - Capabilities are namespaced `mcp.<server_id>.<tool>`; one server cannot shadow another's
@@ -77,10 +77,10 @@ results, or changes its tool list after approval ("rug pull").*
   (`Executor::recent_diagnostics`, capped): it can carry injected text and would otherwise be
   sent to a remote model provider.
 - `refresh` rebuilds a server's capabilities from scratch; overrides are keyed by capability id
-  and re-applied. The app pins tool definitions (T-SHELL-11): a server's first connect records
-  a SHA-256 of each tool (name, title, description, schemas, annotations). On every later
-  connect a tool that is missing from that record, or whose hash differs, is shown as new or
-  changed and gets "always ask", overriding the user's choice, until the user marks that
+  and re-applied. The app pins tool definitions (T-SHELL-11): a tool the user marks reviewed is
+  recorded by a SHA-256 of its name, title, description, schemas and annotations. There is no
+  trust on first use: on a server's first connect every tool is new. On every connect a tool
+  that is missing from that record, or whose hash differs, is shown as new or changed and gets "always ask", overriding the user's choice, until the user marks that
   version reviewed. While a server connects, its tools are hidden from the model, so a changed
   tool can't auto-run between listing and pinning. The settings screen shows each tool's
   description as plain text (control, bidi and zero-width characters removed), its seeded
