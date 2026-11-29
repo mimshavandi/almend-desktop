@@ -675,11 +675,24 @@ fn own_app<'a>(
 
 /// The person's own app, pasted in the guided setup (#478). `None` uses the app already
 /// set up for another service of the same provider.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct OwnAppInput {
     pub client_id: String,
     #[serde(default)]
     pub client_secret: Option<String>,
+}
+
+/// Never prints the secret.
+impl std::fmt::Debug for OwnAppInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnAppInput")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[hidden]"),
+            )
+            .finish()
+    }
 }
 
 /// The user-facing error for a catalogue that can't be used. No list, no older copy.
