@@ -744,6 +744,9 @@ export interface McpToolView {
   runs_without_asking: boolean;
   disabled: boolean;
   choice: ToolChoice;
+  /** It sends, answers or pays: it always asks and every call is recorded. Only "Ask every
+   * time" and "Off" can be chosen. */
+  approval_required: boolean;
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;

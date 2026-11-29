@@ -240,6 +240,7 @@ export function createMockApi(): Api {
     runs_without_asking: flag === null && risk === "read",
     disabled: false,
     choice: "default",
+    approval_required: false,
     flag,
     fingerprint: `fp-${name}`,
   });
