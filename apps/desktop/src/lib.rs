@@ -11,6 +11,7 @@ pub mod artifact_child;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
+pub mod chat_search;
 pub mod commands;
 pub mod connect;
 pub mod data_tools;
