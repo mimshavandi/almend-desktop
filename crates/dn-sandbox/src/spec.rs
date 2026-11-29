@@ -33,4 +33,19 @@ pub struct LaunchSpec {
     pub execs: Vec<PathBuf>,
     /// Linux: device files the run may read and write (`/dev/null`).
     pub devices: Vec<PathBuf>,
+    /// Linux: a service's network (ADR-0021 Amendment A3). When set, the launcher gives the
+    /// server its own user and network namespace with only a loopback, binds the proxy's
+    /// listener inside it and hands that listener to the app; otherwise no network at all.
+    #[serde(default)]
+    pub net: Option<NetSpec>,
+}
+
+/// Where a service's network comes from on Linux.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct NetSpec {
+    /// The port the listener is bound to inside the namespace, on `127.0.0.1`: the server's
+    /// `HTTPS_PROXY`.
+    pub port: u16,
+    /// The app's Unix socket, in the service's private folder, that receives the listener.
+    pub handoff: PathBuf,
 }

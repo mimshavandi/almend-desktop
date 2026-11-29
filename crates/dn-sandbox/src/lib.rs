@@ -19,7 +19,7 @@ pub mod egress;
 mod service;
 pub mod spec;
 
-pub use service::ServiceSpec;
+pub use service::{NetHandoff, ServiceCommand, ServiceSpec};
 
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
@@ -361,6 +361,7 @@ impl Sandbox {
             writes: Vec::new(),
             execs: Vec::new(),
             devices: Vec::new(),
+            net: None,
         };
         #[cfg(target_os = "macos")]
         {

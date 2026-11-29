@@ -99,10 +99,27 @@ async fn without_a_sandbox_in_the_app_a_sandboxed_server_doesnt_start() {
     assert!(e.to_string().contains("sandbox"), "{e}");
 }
 
-#[cfg(target_os = "macos")]
-mod macos {
+/// End to end in the real sandbox, on macOS and Linux (a server with allowed hosts gets its
+/// own network namespace there, ADR-0021 Amendment A3).
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+mod real_sandbox {
     use super::*;
     use std::path::PathBuf;
+
+    /// Linux on an Ubuntu that restricts user namespaces, with the test's launcher not under
+    /// the AppArmor profile: a server with a network can't be sandboxed there, and must say so.
+    /// `DN_SANDBOX_REQUIRE_NETWORK=1` (the release check, docs/releasing.md) makes the full
+    /// network path required: the test then fails instead of checking the refusal.
+    fn namespaces_restricted() -> bool {
+        let restricted = cfg!(target_os = "linux")
+            && std::fs::read_to_string("/proc/sys/kernel/apparmor_restrict_unprivileged_userns")
+                .is_ok_and(|v| v.trim() == "1");
+        assert!(
+            !restricted || std::env::var_os("DN_SANDBOX_REQUIRE_NETWORK").is_none(),
+            "DN_SANDBOX_REQUIRE_NETWORK is set, but user namespaces are restricted here"
+        );
+        restricted
+    }
 
     /// dn-sandbox's launcher, built with the workspace (`cargo test --workspace`).
     fn launcher() -> PathBuf {
@@ -151,6 +168,15 @@ mod macos {
     #[tokio::test]
     async fn its_proxy_lives_and_restarts_with_the_connection() {
         let (c, base) = client(&["api.example.com:443"]);
+        if namespaces_restricted() {
+            let e = c
+                .connect()
+                .await
+                .expect_err("no network namespace, no start");
+            assert!(e.to_string().contains("needs your permission first"), "{e}");
+            let _ = std::fs::remove_dir_all(base);
+            return;
+        }
         c.connect().await.unwrap();
         let (first, _) = c.egress_proxy().await.expect("a proxy while connected");
         assert!(tokio::net::TcpStream::connect(first).await.is_ok());
