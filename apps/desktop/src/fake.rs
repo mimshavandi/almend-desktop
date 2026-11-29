@@ -306,6 +306,7 @@ pub(crate) mod test_support {
             response_schema: None,
             reasoning: Reasoning::Off,
             caller: "test".into(),
+            cache_prefix: None,
         }
     }
 }
