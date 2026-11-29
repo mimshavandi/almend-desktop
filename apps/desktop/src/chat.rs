@@ -290,10 +290,19 @@ fn turn_skill(
 
 /// Model-facing tool name → capability id: artifact tools by name, MCP tools through the
 /// executor (read live). A name neither knows resolves to nothing, so `Narrowed` refuses it.
-/// The most searchable tool schemas a model gets per step (ADR-0020 §5, #512): small local
-/// models choose tools badly from long lists.
-pub const LOCAL_TOOL_CAP: usize = 5;
+/// The most searchable tool schemas a cloud model gets per step before it searches (#512).
 pub const CLOUD_TOOL_CAP: usize = 20;
+
+/// Whether a model's runs use tool search, and at which cap. **Local models don't**: on
+/// `dn eval tools`, search cut Llama 3.2 3B's tool choice from 0.82 to 0.12 (it reaches
+/// for an always-on tool instead of searching), so local models keep every tool until
+/// search measures at least as well for them.
+fn tool_cap(model: &ModelRef) -> Option<usize> {
+    match model {
+        ModelRef::Local { .. } => None,
+        _ => Some(CLOUD_TOOL_CAP),
+    }
+}
 
 /// The run's tools behind tool search: built-in tools and the ones the chat's skill names
 /// are always offered; MCP and Connect tools are found with `search_tools` once there are
@@ -304,10 +313,8 @@ fn with_tool_search(
     model: &ModelRef,
     skill: Option<&Skill>,
 ) -> Arc<dyn ToolExecutor> {
-    let cap = if matches!(model, ModelRef::Local { .. }) {
-        LOCAL_TOOL_CAP
-    } else {
-        CLOUD_TOOL_CAP
+    let Some(cap) = tool_cap(model) else {
+        return tools;
     };
     let resolve = tool_resolver(state);
     let named: Vec<String> = skill
@@ -918,7 +925,7 @@ mod tests {
     use std::time::Duration;
 
     /// Tool search (#512): built-in tools always offered; MCP tools behind `search_tools`
-    /// once there are more than the model's cap, which is lower for local models.
+    /// once a cloud model has more than its cap; local models keep every tool.
     #[test]
     fn many_mcp_tools_are_found_with_search_and_built_ins_stay() {
         struct Many(usize);
@@ -957,9 +964,10 @@ mod tests {
         let t = with_tool_search(&st, Arc::new(Many(3)), &local, None);
         assert_eq!(names(&t).len(), 4);
         assert!(!names(&t).contains(&dn_agent::SEARCH_TOOL.to_owned()));
-        // Many: built-ins and search for a local model.
-        let t = with_tool_search(&st, Arc::new(Many(12)), &local, None);
-        assert_eq!(names(&t), ["artifact_create", dn_agent::SEARCH_TOOL]);
+        // A local model keeps every tool, however many (search measured worse for it).
+        let t = with_tool_search(&st, Arc::new(Many(40)), &local, None);
+        assert_eq!(names(&t).len(), 41);
+        assert!(!names(&t).contains(&dn_agent::SEARCH_TOOL.to_owned()));
         // A cloud model takes up to its larger cap before searching.
         let t = with_tool_search(&st, Arc::new(Many(12)), &cloud, None);
         assert_eq!(names(&t).len(), 13);
