@@ -17,14 +17,17 @@ This note fixes the contract every storing crate builds against, then says what 
 ### 2.1 dn-core (`dn_core::origin`)
 
 ```rust
-/// `mcp:<server_id>` or `plugin:<id>`.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+/// `mcp:<server_id>` or `plugin:<id>`, checked on construction and on deserialisation:
+/// `^(mcp|plugin):[A-Za-z0-9_.-]{1,64}$`. No quote or backslash can reach SQL or JSON paths.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 pub struct OriginId(String);
+impl OriginId { pub fn new(s: &str) -> Result<OriginId, CoreError>; pub fn as_str(&self) -> &str; }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Stamp {
     pub generation: u32,
-    /// The oldest content from this origin in the row.
+    /// The oldest content from this origin in the row, in sync-clock milliseconds (never
+    /// below any time this runtime has seen; see §2.6).
     pub first_at_ms: i64,
 }
 
@@ -84,12 +87,39 @@ pub fn origins_present(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<(Ori
 - A row matches `Expire` when its set has `origin` with `first_at_ms < before_ms`.
 - A row matches `Revoke` when its set has `origin` with `generation <= up_to_generation`.
 - Matching on one origin is enough. Mixed rows go too (ADR-0022 §2).
-- JSON matching uses SQLite's `json_extract(origins, '$."<id>".first_at_ms')`. Ids are bound as parameters and never formatted into SQL.
+- **Matching** uses `json_each`, with the id bound as a parameter. No JSON path is built from an id:
+
+  ```sql
+  … WHERE origins IS NOT NULL AND EXISTS (
+      SELECT 1 FROM json_each(origins)
+      WHERE key = ?1 AND json_extract(value, '$.first_at_ms') < ?2)
+  ```
 - Each crate adds `CREATE INDEX <prefix>_origins ON <table>(id) WHERE origins IS NOT NULL` so the sweep never scans untagged rows.
 
 **Callers.** dn-store owns the runner. It calls each crate's `remove_by_origin` in one transaction in this order: memory, knowledge, artifacts, jobs, ledger, messages. The order runs from copies to source, so nothing is left with a dangling reference.
 
-### 2.3 What W-artifacts builds (dn-memory, dn-artifacts, knowledge)
+### 2.3 Every text column, and what removal does to it
+
+A column not listed here must not hold content from a tool result. A new text column in a storing table is added to this list in the same PR. The no-leftovers test (§4) catches anything missed.
+
+| Table | Column | On removal |
+|---|---|---|
+| `store_messages` | `content`, `tool_calls` (arguments), `error` | redacted to the marker / `[]` / NULL |
+| `store_conversations` | `title` | kept if the person set it. Otherwise, a title generated in a tagged run takes the run's origins and goes back to "Untitled chat" |
+| `tool_ledger_runs` | `arguments_json`, `output_json`, `error` | NULL. `idempotency_key` is kept, so it must never be derived from argument text (checked) |
+| `memory_items` | `subject`, `text` | row deleted |
+| `memory_versions` | `subject`, `text` | rows deleted with the item |
+| `memory_sources` | `title` | rows deleted with the item |
+| `memory_tombstones`, `memory_forgotten` | ids only | written; must hold no text |
+| memory and knowledge FTS (and their shadow tables) | indexed text | rows deleted. `secure_delete` covers the shadow tables |
+| `artifact_artifacts` | `title` | a title generated in a tagged run is replaced with the artifact type's name |
+| `artifact_versions` | `content` | redacted to the marker (`redacted_at` set) |
+| `knowledge_chunks` | `text`, `embedding` | rows deleted; the chat source is re-indexed from the redacted messages |
+| `held_approvals` | `arguments`, `summary` | row deleted |
+| `jobs_runs`, `jobs_questions` | `error`, question text | NULL / row deleted when the run's origins match |
+| sync tables (§2.5) | every change's payload | rows dropped; snapshot rebuilt |
+
+### 2.4 What W-artifacts builds (dn-memory, dn-artifacts, knowledge)
 
 - **dn-memory:**
   - `memory_items.origins`. `extract` stamps each item with the union of its excerpts' origins (`Excerpt` gains `origins`).
@@ -101,10 +131,11 @@ pub fn origins_present(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<(Ori
   - A version made by a run that read tagged content takes the run's origins (the app passes them in `new_version`).
   - An artifact whose every version is redacted keeps its title and history.
 - **Knowledge:**
-  - `knowledge_chunks.origins`. A chunk of an indexed chat message takes the message's origins.
-  - `remove_by_origin` deletes those chunks and their FTS rows. Re-indexing a redacted message indexes the marker only.
+  - `knowledge_chunks.origins`. Chat chunks span several messages (`chat:<id>` sources), so a chunk takes the union of the origins of every message it spans.
+  - `remove_by_origin` deletes matching chunks and their FTS rows, then marks the chat source for re-indexing from the (now redacted) messages.
+- **Reading back:** every function that returns stored rows to a tool or to the context also returns their origins: `search_chats`, memory retrieval and profile, knowledge search, artifact reads. The caller adds them to the run (ADR-0022 §2).
 
-### 2.4 What W-tools builds
+### 2.5 What W-tools builds
 
 - **dn-core:** §2.1.
 - **dn-store:**
@@ -116,7 +147,8 @@ pub fn origins_present(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<(Ori
   - Removal sets `arguments_json` and `output_json` to NULL and keeps the key, status and times, so idempotency still holds.
 - **dn-jobs:** `held_approvals.origins`. Removal deletes the held approval (its state becomes `expired`, with no arguments).
 - **Runtime:**
-  - The executor reports each result's origin (`ToolOutcome.origin: Option<OriginId>`, from the capability's source and the origin table).
+  - The executor reports each result's origins (`ToolOutcome.origins: Origins`). For a connected service, that's its own origin. For a built-in tool, it's the union of the rows it read (§2.4).
+  - Compaction summaries take the union of what they summarise.
   - The app's run writer carries the run's origin set forward (ADR-0022 §2).
   - The assembler gets a `Locality` and the consent set, and refuses as §4 of the ADR says.
 - **Connect:**
@@ -126,13 +158,25 @@ pub fn origins_present(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<(Ori
   - Revocation on disconnect, removal (after Undo), sign-out and a refused refresh.
   - The built-in Outlook connector uses `provider_mail`.
 
-### 2.5 Sync (owner to confirm)
+### 2.6 Sync (owner to confirm)
 
-- Every collection that syncs a tagged row syncs its `origins` field.
-- A new collection, `origin_revocations` (origin, generation, at), is written when an origin is revoked. Receiving one runs `Revoke` locally.
-- Redaction of an append-only message syncs as a `redacted` field set once: last writer wins, and redacted wins over content.
-- Expiry isn't synced: every runtime computes it from `first_at`.
-- The Node runs the same sweep.
+- Every collection that syncs a tagged row syncs its `origins` field. Each change also carries the union of its origins in its **unencrypted metadata**, so removal can find it without opening it.
+- **Removal also clears sync's copies** on devices and on the Node:
+  - log entries (`sync_envelopes`), `sync_outbox` and `sync_inbox` rows, and `sync_conflicts` values whose origins match are dropped;
+  - the sealed `sync_snapshot` and the Node's `sync_node_records` are rebuilt without them.
+  The signed log loses those entries. Their sequence numbers stay recorded as gaps the peers accept, because the gap is justified by a revocation or expiry the peer applies too.
+- A new collection, `origin_revocations` (origin, generation, at), is written when an origin is revoked. Receiving one runs `Revoke` locally. After that, any incoming change whose origins carry that origin with a generation at or below it is refused and recorded in `sync_notices`.
+- **Generations** are kept in a synced `origin_generations` collection. Reconnecting takes the highest known generation plus one. If two devices pick the same number, nothing breaks, because revocation matches `<= N`.
+- Redaction of an append-only message syncs as a `redacted` field that is set once. Redacted wins over content whatever the clock order, including an edit that arrives later with a higher clock.
+- **Expiry isn't synced:** every runtime computes it from `first_at`. The Node runs the same sweep.
+- **Clock:** `first_at` is taken from the hybrid logical clock (`max(wall, highest seen)`). The sweep's "now" is the highest time this runtime has seen, persisted, so setting the clock back never delays expiry.
+
+### 2.7 On disk
+
+- dn-store opens every connection with `PRAGMA secure_delete = ON`. That covers the FTS5 shadow tables in the same file.
+- After a sweep that removed anything, it runs `PRAGMA wal_checkpoint(TRUNCATE)`.
+- Databases use `auto_vacuum = INCREMENTAL`, and the sweep runs `incremental_vacuum`.
+- The privacy text names what the app can't reach: OS backups (Time Machine, iCloud Drive, File History) and the cloud provider's own retention.
 
 ## 3. Flows
 
@@ -169,10 +213,20 @@ pub fn origins_present(conn: &rusqlite::Connection) -> rusqlite::Result<Vec<(Ori
 | Revoke | purges every generation up to the revoked one, in every store, including mixed rows; other origins stay | each crate, runner |
 | Reconnect | content of generation 2 survives the revocation of generation 1 | dn-store |
 | Sync | a received revocation purges; an offline device purges on next sync; redaction wins over content | dn-sync |
-| No leftovers | after removal, the content (a sentinel string) is in no table, FTS index, tombstone, memory version or sync envelope | runner (scans every table) |
+| Read-back | a past-chat search, memory retrieval or compaction over tagged rows makes the run inherit their origins | dn-memory, dn-runtime, app |
+| No leftovers | after removal, the content (a sentinel string) is in no table, FTS shadow table, tombstone, memory version, sync log, inbox, outbox, conflict or snapshot, on a device and on the Node | workspace test (scans every table of all databases) |
+| Clock | a device whose clock is set back still expires on time; `first_at` never goes below the highest time seen | dn-store, dn-sync |
+| Late change | after a revocation, a change of the revoked generation from an offline device is refused | dn-sync |
+| Redaction race | an edit with a higher clock arriving after a redaction doesn't bring content back | dn-sync |
+| On disk | after removal and checkpoint, the sentinel isn't in the database file or its WAL | dn-store |
 | Consent | cloud model without consent: the tool call is refused, and the assembler refuses; with consent or a local model, both go ahead | dn-runtime, app |
 | No logs | a run at `debug` logs no tool-result text (the sentinel) | app |
 | Unruled | servers without a rule: no column set, nothing swept | each crate |
-| Undo | removing a server, then Undo within the window, keeps its content; after the window, the purge runs | app |
+| Undo | removing a server, then Undo within the window, keeps its content; during the window its tools aren't called and nothing goes to a cloud model; after the window, the purge runs. A refused refresh revokes at once | app |
 
-The "No leftovers" test is the main guard. It writes a unique sentinel through a tagged tool result, lets it spread (memory, artifact, index, ledger), removes the origin, then searches every table in the database (including FTS shadow tables) for the sentinel.
+The "No leftovers" test is the main guard, and it's one test for the whole workspace, not one per crate:
+1. It writes a unique sentinel through a tagged tool result.
+2. It lets the sentinel spread through memory, an artifact, the index, the ledger, a held approval, past-chat search and a compaction summary.
+3. It syncs the data to a second device and a Node.
+4. It removes the origin.
+5. It searches every table of every database, including FTS shadow tables and the raw database and WAL files, for the sentinel.

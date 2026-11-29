@@ -42,7 +42,13 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
 
 ### 2. Derived content inherits the origins of everything it was made from
 
-- **Within a run** (one turn of the agent loop), once a tool result with an origin has been read, every message the run writes after it inherits that origin: the answer may quote it. The person's own messages never inherit: we don't guess what a person typed or pasted.
+- **Within a run** (one turn of the agent loop), once a tool result with an origin has been read, every message the run writes after it inherits that origin: the answer and later tool-call arguments may quote it.
+- **Stored content passes its origins on.** A tool or context step that reads stored rows returns the union of their origins, and the run inherits it as if a connected service had answered. This covers:
+  - built-in tools: past-chat search, memory retrieval, knowledge search, artifact reads;
+  - the context assembler's compaction summaries;
+  - the memories, artifacts and past messages it puts into the prompt.
+  Without this, an answer quoting old mail through past-chat search would be stored untagged and never expire.
+- **The person's own messages never inherit.** We don't guess what a person typed or pasted. Text the person copies out of a mail into their own message is theirs, and Google's terms don't reach it.
 - **Across stores**, anything made from tagged content takes the union of its inputs' origin sets, keeping the oldest `first_at` per origin:
   - a memory from its source messages;
   - an artifact version from the run that wrote it;
@@ -54,16 +60,25 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
 ### 3. Expiry and purge remove content, not history
 
 - **Expiry:** a sweep runs at start-up and then every hour, on every device and the Node. It removes the content of every row whose origin rule has a `max_age` that has passed. Every runtime computes the same answer from the same `first_at`, so the sweep needs no network.
-- **Revocation:** disconnecting the server, removing it (once its Undo window ends), signing out, and a refresh refused with `invalid_grant` or a 401 all revoke the origin. The revocation is a synced record, so every device and the Node purge the origin's rows at once, and so does any device that comes online later. Reconnecting starts a new origin generation: earlier content stays gone.
+  - **Clock:** `first_at` comes from the sync clock (the hybrid logical clock, never lower than any time already seen), not the bare wall clock. The sweep compares against the highest time this runtime has seen, which never goes backwards. Setting a device's clock back can't keep content alive, and the Node's sweep still runs on its own clock.
+- **Revocation:** these all revoke the origin:
+  - disconnecting the server;
+  - removing it, once its Undo window ends;
+  - signing out;
+  - a refresh refused with `invalid_grant` or a 401, which revokes at once with no Undo window.
+
+  While a removal's Undo window is open, the origin's tools can't be called and its content can't go to a cloud model. The revocation is a synced record, so every device and the Node purge the origin's rows at once, and so does any device that comes online later. Reconnecting starts a new origin generation (the highest known plus one, merged across devices), and earlier content stays gone. Once a generation is revoked, a change carrying it is refused when it arrives, so an offline device can't bring it back.
 - **What removal means per store:**
   - Where a row can go without breaking anything, it is deleted: memories, index chunks, held approvals, ledger output.
   - Where a row holds a place in a history (a chat message, an artifact version), its content is replaced by a short marker ("Removed: this came from Gmail and is kept for 30 days."). The row and its id stay, so chats and version chains keep their shape.
-  - Deletions and redactions sync, carrying no content.
+  - Deletions and redactions sync, carrying no content. Redaction wins over any edit, whatever order they arrive in.
+  - **Sync's own copies go too.** Sync's logs, queues, conflicts and snapshots hold the content of every change, on devices and on the Node. Each change records its origins in its unencrypted metadata. Removal drops the matching log entries, inbox and outbox rows and conflicts, then makes a new snapshot without them.
+  - **On disk:** the stores turn on SQLite's `secure_delete`, which also covers the full-text index tables, and checkpoint the write-ahead log after a sweep, so deleted text doesn't stay in free pages. Copies the app can't reach (Time Machine, iCloud or other OS backups) are named in the privacy text.
 - Redacting a message also redacts every copy of it: the index chunk built from it, and memories whose only sources it was. That is the same cascade ADR-0020 §4.1 already uses.
 
 ### 4. Consent before tagged content goes to a cloud model
 
-- Connecting an entry whose rule has `cloud_consent` asks, besides sign-in: "Allow what <service>'s tools read to be sent to your cloud chat model?"
+- Connecting an entry whose rule has `cloud_consent` asks, besides sign-in: "Allow what <service>'s tools read to be sent to your cloud chat model?" The prompt says the provider keeps requests under its own terms, including caches and logs. We never ask a provider to cache longer than its default.
   - The answer is saved per origin.
   - It can be changed in the server's settings.
   - A local model needs no consent.
@@ -93,12 +108,16 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
 ## Tests that prove each rule
 
 Each rule has a test that fails if the rule breaks. The design note lists them per crate. In short:
-1. A tool result from a ruled origin is stored with its origin. Every later message of the same run inherits it; the person's messages don't.
+1. A tool result from a ruled origin is stored with its origin. Every later message of the same run inherits it, and so does a run that reads tagged rows back (past-chat search, memory, compaction). The person's messages don't.
 2. A memory, an artifact version, a held approval, an index chunk and a ledger entry made from tagged content carry the union of origins with the oldest `first_at`.
 3. At `first_at + 30 days − 1 minute` nothing is removed. At `+ 30 days`, every store has redacted or deleted the row. A row with two origins goes at the earlier time.
 4. Revoking an origin purges its rows in every store at once, including rows that have other origins too. Rows of other origins stay.
 5. A revocation record received by sync purges on the receiving device. A device that was offline purges when it next syncs.
-6. A purge or redaction never leaves the content in a tombstone, a sync envelope, the FTS index or a memory version.
+6. **The no-leftovers test,** a test of the whole workspace:
+   - a unique sentinel is spread through every store and synced to a second device and a Node;
+   - the origin is revoked, and separately it expires;
+   - the test then searches every table and full-text shadow table on all three databases, including sync logs and snapshots, and finds the sentinel nowhere.
+   A clock set back doesn't stop expiry. A revoked generation arriving late from an offline device is refused.
 7. With a cloud model and no consent, the tool call is refused and the assembler refuses a request holding tagged content. With consent or a local model, both go ahead.
 8. A run's logs at `debug` contain no tool-result text (a sentinel string is checked).
 9. Servers without a rule are untouched by all of this.
@@ -107,7 +126,7 @@ Each rule has a test that fails if the rule breaks. The design note lists them p
 
 - Gmail and Calendar can be offered once this is built (#484 gates them). Outlook (#475) needs nothing extra.
 - Chats that used mail lose those parts after 30 days. People will see markers where mail was. This is the owner's choice, and the marker says why.
-- Every storing crate gains one column (the origin set) and two functions (expire, purge). Rows without origins aren't touched by the sweep: it uses an index on "has origins".
+- Every storing crate gains one column (the origin set) and two functions (remove, list present origins). The design note lists every text column per table with what happens to it. Rows without origins aren't touched by the sweep: it uses an index on "has origins".
 - Migrations change append-only tables (messages, artifact versions): their triggers allow exactly one change, replacing the content with the marker.
 - The consent prompt adds a step to connecting mail. It's one question, asked once per service.
 
