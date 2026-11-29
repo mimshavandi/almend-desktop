@@ -128,7 +128,11 @@ an error message echoes a header.*
   addresses; loopback authorization servers are allowed only for loopback MCP servers.
 - Plain `http://` MCP URLs are rejected unless the host is loopback.
 - The loopback redirect listener binds `127.0.0.1` on an ephemeral port, serves one
-  `/callback`, then closes; connections that don't send a request within 5 s are dropped and
+  `/callback` carrying this sign-in's `state`, then closes. A callback with another or no
+  `state` gets a 400 and the wait goes on, and an `error=` redirect is acted on only with the
+  right `state`, so another local program can't end a sign-in in progress (tested). The
+  redirect's `error` and the authorization server's error text are logged without control
+  characters and cut to 300 characters. Connections that don't send a request within 5 s are dropped and
   `wait_timeout` bounds the whole wait. A local attacker racing the port only gets a code bound
   to our PKCE verifier, which it does not have. The redirect page doesn't claim success; the
   app reports the result of the token exchange.
