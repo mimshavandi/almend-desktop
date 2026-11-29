@@ -242,6 +242,35 @@ pub fn effective_overrides(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    // What a Connect entry says about its server's tools (#245, #332). A level only makes
+    // a tool stricter than the app's own; the person's own level still wins, as for any
+    // tool. An approval-required mark and "only listed tools" can't be undone by a setting.
+    for cap in caps {
+        let Some(rules) = settings.connect_tools.get(&cap.server_id) else {
+            continue;
+        };
+        let ov = out.entry(cap.spec.id.clone()).or_default();
+        match rules.tool(&cap.tool_name) {
+            Some(t) => {
+                if ov.risk.is_none() {
+                    let trusted = settings
+                        .mcp_servers
+                        .iter()
+                        .find(|s| s.id == cap.server_id)
+                        .is_some_and(|s| s.trusts_annotations());
+                    let seeded = dn_tools::capability::seed_risk(&cap.hints, trusted);
+                    if t.risk > seeded {
+                        ov.risk = Some(t.risk);
+                    }
+                }
+                if t.approval_required {
+                    ov.approval_required = true;
+                }
+            }
+            None if rules.only_listed => ov.disabled = true,
+            None => {}
+        }
+    }
     for cap in caps {
         if flag(settings, cap, &fingerprint(cap)).is_some() {
             out.entry(cap.spec.id.clone()).or_default().approval = Some(ApprovalPolicy::AlwaysAsk);
@@ -262,6 +291,9 @@ pub fn forget_removed(settings: &mut Settings) {
     let ids: HashSet<&str> = settings.mcp_servers.iter().map(|s| s.id.as_str()).collect();
     settings
         .reviewed_tools
+        .retain(|server, _| ids.contains(server.as_str()));
+    settings
+        .connect_tools
         .retain(|server, _| ids.contains(server.as_str()));
     // By each known server's own prefix, not by splitting the id: ids are `[a-z0-9_-]+`
     // (`McpServerConfig::validate`), but this doesn't depend on it.
@@ -366,9 +398,20 @@ impl crate::state::AppState {
         check_available(exec)?;
         let mut settings = self.settings()?;
         let caps = exec.capabilities();
+        let mut dirty = false;
         if let Some(id) = connected
             && record_first(&mut settings, id, &caps)
         {
+            dirty = true;
+        }
+        // A newer catalogue's tool rules for servers added through Connect. A catalogue
+        // that can't be checked changes nothing: the saved rules stay.
+        if let Ok(cat) = crate::connect::load()
+            && crate::connect::refresh_tool_rules(&cat, &mut settings)
+        {
+            dirty = true;
+        }
+        if dirty {
             self.save_settings(&settings)?;
         }
         exec.set_overrides(effective_overrides(&settings, &caps));
