@@ -18,8 +18,8 @@
 use crate::{MemoryError, Scope};
 use dn_core::Id;
 use dn_core::chat::{Role, ToolSpec};
-use dn_core::untrusted::{NOTICE, SourceRef, block};
 use dn_core::origin::Origins;
+use dn_core::untrusted::{NOTICE, SourceRef, block};
 use dn_knowledge::{Embedder, Index, LineOrigins, SourceFile, TaggedLines};
 use dn_store::chat::{self as chat_store, Conversation, MessageStatus};
 use rusqlite::Connection;
@@ -89,7 +89,8 @@ fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOr
         if !m.origins.is_empty() {
             // Lines are 1-based; a line starts after as many newlines as come before it.
             let start = u32::try_from(out.matches('\n').count() + 1).unwrap_or(u32::MAX);
-            let end = start.saturating_add(u32::try_from(entry.matches('\n').count()).unwrap_or(u32::MAX));
+            let end = start
+                .saturating_add(u32::try_from(entry.matches('\n').count()).unwrap_or(u32::MAX));
             tagged.push(LineOrigins {
                 start_line: start,
                 end_line: end,
@@ -186,8 +187,8 @@ pub struct Found {
     pub title: String,
     pub updated_at: i64,
     pub excerpt: String,
-    /// Where tool content in the excerpt came from (ADR-0022): the caller adds them to the
-    /// run, so a cloud model gets it only with consent.
+    /// Where tool content in the excerpt and the title came from (ADR-0022): the caller adds
+    /// them to the run, so a cloud model gets it only with consent.
     pub origins: Origins,
 }
 
@@ -225,7 +226,7 @@ pub fn search(
             title: c.title,
             updated_at: c.updated_at,
             excerpt: h.text,
-            origins: h.origins,
+            origins: h.origins.union(&c.title_origins),
         });
         if out.len() == MAX_HITS {
             break;
@@ -403,6 +404,134 @@ mod tests {
             "and leaves the index"
         );
         assert!(search(&c, &b, "  ", None).is_err());
+    }
+
+    /// Mail quoted into an answer: tagged in the index and in the results, and a revoke takes
+    /// it out of the chunks, the search entries and the embeddings (ADR-0022).
+    #[test]
+    fn tagged_answers_carry_their_origin_and_a_revoke_removes_every_copy() {
+        use dn_core::chat::ContentPart;
+        use dn_core::origin::OriginId;
+        use dn_knowledge::EmbedKind;
+        use dn_store::chat::MessageStatus as Status;
+
+        struct Fake;
+        impl Embedder for Fake {
+            fn model_id(&self) -> &str {
+                "fake"
+            }
+            fn dimension(&self) -> usize {
+                4
+            }
+            fn embed(
+                &self,
+                texts: &[String],
+                _: EmbedKind,
+            ) -> std::result::Result<Vec<Vec<f32>>, String> {
+                Ok(texts.iter().map(|_| vec![0.5; 4]).collect())
+            }
+        }
+        let c = db();
+        let mail = OriginId::mcp("gmail").unwrap();
+        let tag = Origins::one(mail.clone(), dn_store::retention::stamp(&c, &mail).unwrap());
+        let a = chat(&c, "Trip", None, false, "When is my flight?");
+        chat_store::add_message(
+            &c,
+            a.id,
+            NewMessage {
+                role: Role::Assistant,
+                content: vec![ContentPart::Text {
+                    text: "Your mail says the flight is at 07:40 zebracode".into(),
+                }],
+                tool_call_id: None,
+                model: None,
+                status: Status::Complete,
+                origins: Origins::new(),
+            }
+            .with_origins(tag.clone()),
+        )
+        .unwrap();
+        index_chat(&c, a.id, Some(&Fake)).unwrap();
+        let b = chat(&c, "Other", None, false, "x");
+        let found = search(&c, &b, "zebracode", None).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].origins, tag,
+            "the result carries the mail's origin"
+        );
+        let untagged = search(&c, &b, "flight", None).unwrap();
+        assert!(untagged.iter().all(|f| f.origins == tag));
+        let embedded: i64 = c
+            .query_row(
+                "SELECT count(*) FROM knowledge_chunks WHERE embedding IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(embedded > 0);
+
+        let removal = dn_store::retention::revoke(&c, &mail).unwrap();
+        assert!(dn_knowledge::remove_by_origin(&c, &removal).unwrap() > 0);
+        let count = |sql: &str| -> i64 { c.query_row(sql, [], |r| r.get(0)).unwrap() };
+        assert_eq!(
+            count("SELECT count(*) FROM knowledge_chunks WHERE instr(text, 'zebracode') > 0"),
+            0,
+            "the chunk is gone"
+        );
+        assert_eq!(
+            count(&format!(
+                "SELECT count(*) FROM knowledge_chunks WHERE source_id = '{}'",
+                source_id(a.id)
+            )),
+            0,
+            "the chat's chunks and their embeddings are gone"
+        );
+        assert_eq!(
+            count("SELECT count(*) FROM knowledge_chunks WHERE embedding IS NOT NULL"),
+            0,
+            "no embedding of it is left"
+        );
+        for table in [
+            "knowledge_fts_data",
+            "knowledge_fts_idx",
+            "knowledge_fts_docsize",
+        ] {
+            let cols: Vec<String> = c
+                .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            for col in cols {
+                assert_eq!(
+                    count(&format!(
+                        "SELECT count(*) FROM {table} \
+                         WHERE instr(CAST({col} AS BLOB), CAST('zebracode' AS BLOB)) > 0"
+                    )),
+                    0,
+                    "no search entry in {table}.{col}"
+                );
+            }
+        }
+        assert!(search(&c, &b, "zebracode", None).unwrap().is_empty());
+    }
+
+    /// A title made in a tagged run brings its origin into the results.
+    #[test]
+    fn a_tagged_title_adds_its_origin_to_the_result() {
+        use dn_core::origin::OriginId;
+        let c = db();
+        let mail = OriginId::mcp("gmail").unwrap();
+        let tag = Origins::one(mail.clone(), dn_store::retention::stamp(&c, &mail).unwrap());
+        let a = chat(&c, "", None, false, "Dentist on Friday");
+        dn_store::retention::set_generated_title(&c, a.id, "Dentist from mail", &tag).unwrap();
+        index_chat(&c, a.id, None).unwrap();
+        let b = chat(&c, "Other", None, false, "x");
+        let found = search(&c, &b, "dentist", None).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Dentist from mail");
+        assert_eq!(found[0].origins, tag);
     }
 
     #[test]
