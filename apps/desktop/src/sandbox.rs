@@ -131,7 +131,20 @@ pub const SENSITIVE: &[(&str, &str)] = &[
     (".config/chromium", "your Chromium profile"),
     (".config/microsoft-edge", "your Edge profile"),
     (".config/BraveSoftware", "your Brave profile"),
+    ("Library/Application Support/Arc", "your Arc profile"),
+    (
+        "Library/Application Support/Vivaldi",
+        "your Vivaldi profile",
+    ),
+    ("snap/firefox/common/.mozilla", "your Firefox profile"),
+    ("snap/chromium/common/chromium", "your Chromium profile"),
+    (".var/app/org.mozilla.firefox", "your Firefox profile"),
+    (".var/app/com.google.Chrome", "your Chrome profile"),
+    (".var/app/org.chromium.Chromium", "your Chromium profile"),
+    (".var/app/com.microsoft.Edge", "your Edge profile"),
+    (".var/app/com.brave.Browser", "your Brave profile"),
     (".local/share/keyrings", "your keyrings"),
+    (".zsh_sessions", "your shell history"),
     (".bash_history", "your shell history"),
     (".zsh_history", "your shell history"),
     (".zhistory", "your shell history"),
@@ -293,7 +306,8 @@ impl Limits {
         if let Some(home) = &self.home {
             for (rel, what_is) in SENSITIVE {
                 let entry = home.join(rel);
-                if p.starts_with(&entry) {
+                let real = entry.canonicalize().unwrap_or_else(|_| entry.clone());
+                if p.starts_with(&entry) || p.starts_with(&real) {
                     return Err(format!(
                         "{raw} is inside a place that holds {what_is} (~/{rel})."
                     ));
@@ -532,5 +546,27 @@ mod tests {
         };
         assert!(l.program(&f.to_string_lossy()).is_err());
         let _ = std::fs::remove_dir_all(&home);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_behind_a_symlinked_sensitive_place_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = std::env::temp_dir().join(format!("dn-sym-{}", std::process::id()));
+        let home = base.join("home");
+        let dotfiles = base.join("dotfiles-ssh");
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::create_dir_all(&dotfiles).unwrap();
+        std::os::unix::fs::symlink(&dotfiles, home.join(".ssh")).unwrap();
+        let f = dotfiles.join("tool");
+        std::fs::write(&f, b"x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let l = Limits {
+            home: Some(home.canonicalize().unwrap()),
+            data_dir: None,
+        };
+        // The program's real path is outside home, but it is what ~/.ssh points to.
+        assert!(l.program(&f.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }
