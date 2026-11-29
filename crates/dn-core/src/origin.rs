@@ -124,13 +124,14 @@ impl Origins {
     }
 
     /// Adds an origin. If it's there already, the row keeps the older `first_at_ms` and
-    /// the higher generation: the row now holds content of both.
+    /// the **lower** generation: the row holds content of both, and revoking the older
+    /// generation must still remove it.
     pub fn add(&mut self, id: OriginId, stamp: Stamp) {
         self.0
             .entry(id)
             .and_modify(|s| {
                 s.first_at_ms = s.first_at_ms.min(stamp.first_at_ms);
-                s.generation = s.generation.max(stamp.generation);
+                s.generation = s.generation.min(stamp.generation);
             })
             .or_insert(stamp);
     }
@@ -148,9 +149,9 @@ impl Origins {
     /// enough: mixed content isn't split (ADR-0022 §2).
     pub fn matches(&self, removal: &Removal) -> bool {
         match removal {
-            Removal::Expire { origin, before_ms } => {
-                self.get(origin).is_some_and(|s| s.first_at_ms < *before_ms)
-            }
+            Removal::Expire { origin, before_ms } => self
+                .get(origin)
+                .is_some_and(|s| s.first_at_ms <= *before_ms),
             Removal::Revoke {
                 origin,
                 up_to_generation,
@@ -231,7 +232,8 @@ impl Locality {
 /// What a storing crate is asked to remove.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Removal {
-    /// Content of `origin` whose `first_at_ms` is before `before_ms`.
+    /// Content of `origin` whose `first_at_ms` is at or before `before_ms` (the runner
+    /// passes `now - max_age`, so content exactly `max_age` old goes).
     Expire { origin: OriginId, before_ms: i64 },
     /// Content of `origin` from every generation up to and including `up_to_generation`.
     Revoke {
@@ -307,18 +309,22 @@ mod tests {
     fn a_set_keeps_the_oldest_time_and_round_trips() {
         let mut o = Origins::one(id("mcp:gmail"), st(1, 500));
         o.add(id("mcp:gmail"), st(2, 900));
-        assert_eq!(o.get(&id("mcp:gmail")), Some(st(2, 500)));
+        assert_eq!(
+            o.get(&id("mcp:gmail")),
+            Some(st(1, 500)),
+            "revoking generation 1 must still reach it"
+        );
 
         let other = Origins::one(id("plugin:outlook"), st(1, 100))
             .union(&Origins::one(id("mcp:gmail"), st(1, 300)));
         let u = o.union(&other);
         assert_eq!(u.len(), 2);
-        assert_eq!(u.get(&id("mcp:gmail")), Some(st(2, 300)));
+        assert_eq!(u.get(&id("mcp:gmail")), Some(st(1, 300)));
 
         let json = u.to_json().unwrap();
         assert_eq!(
             json,
-            r#"{"mcp:gmail":{"generation":2,"first_at_ms":300},"plugin:outlook":{"generation":1,"first_at_ms":100}}"#
+            r#"{"mcp:gmail":{"generation":1,"first_at_ms":300},"plugin:outlook":{"generation":1,"first_at_ms":100}}"#
         );
         assert_eq!(Origins::from_json(Some(&json)).unwrap(), u);
         assert_eq!(Origins::new().to_json(), None);
@@ -346,8 +352,11 @@ mod tests {
             origin: id(o),
             up_to_generation: g,
         };
-        assert!(!mixed.matches(&expire("mcp:gmail", 1_000)));
-        assert!(mixed.matches(&expire("mcp:gmail", 1_001)));
+        assert!(!mixed.matches(&expire("mcp:gmail", 999)));
+        assert!(
+            mixed.matches(&expire("mcp:gmail", 1_000)),
+            "exactly max_age old goes"
+        );
         assert!(!mixed.matches(&expire("mcp:other", i64::MAX)));
         assert!(mixed.matches(&revoke("mcp:notes", 3)));
         assert!(
@@ -355,6 +364,10 @@ mod tests {
             "a newer generation stays"
         );
         assert!(!Origins::new().matches(&revoke("mcp:gmail", u32::MAX)));
+        // A row that took in a newer generation is still revoked with the older one.
+        let mut both = Origins::one(id("mcp:gmail"), st(2, 9_000));
+        both.add(id("mcp:gmail"), st(1, 9_500));
+        assert!(both.matches(&revoke("mcp:gmail", 1)));
         assert_eq!(expire("mcp:gmail", 1).marker(), MARKER_EXPIRED);
         assert_eq!(revoke("mcp:gmail", 1).marker(), MARKER_REVOKED);
     }
