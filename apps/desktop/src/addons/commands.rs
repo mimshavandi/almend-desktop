@@ -72,16 +72,29 @@ pub async fn addon_set_enabled(state: AppStateRef<'_>, id: String, on: bool) -> 
 }
 
 /// "Local models only" for an add-on's use of the person's models (#272, #349): on by
-/// default. `on: false` is refused until the cloud-model consent flow exists (see
-/// [`super::Addons::set_models_local_only`]).
+/// default. `on: false` needs `consent`, from [`addon_cloud_consent_begin`] after the person
+/// confirmed "Let ‹add-on› use a cloud model?" (see [`super::Addons::set_models_local_only`]).
 #[tauri::command]
 pub async fn addon_set_models_local_only(
     state: AppStateRef<'_>,
     id: String,
     on: bool,
+    consent: Option<String>,
 ) -> IpcResult<()> {
     blocking(&state, move |s| {
-        s.addons.set_models_local_only(s, &id, on).map_err(bad)
+        s.addons
+            .set_models_local_only(s, &id, on, consent.as_deref())
+            .map_err(bad)
+    })
+    .await
+}
+
+/// A one-time consent for turning an add-on's "Local models only" off, issued when the
+/// confirm dialog opens and valid for two minutes.
+#[tauri::command]
+pub async fn addon_cloud_consent_begin(state: AppStateRef<'_>, id: String) -> IpcResult<String> {
+    blocking(&state, move |s| {
+        s.addons.begin_cloud_consent(&id).map_err(bad)
     })
     .await
 }

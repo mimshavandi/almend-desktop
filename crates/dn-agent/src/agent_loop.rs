@@ -37,6 +37,8 @@ pub struct LoopConfig {
     pub max_tool_error_streak: u32,
     /// The run's wall-clock limit (#513); `None` for none.
     pub time_limit: Option<std::time::Duration>,
+    /// The run belongs to an incognito chat (passed to tools, #510).
+    pub incognito: bool,
 }
 
 /// The default for [`LoopConfig::max_identical_calls`].
@@ -58,6 +60,7 @@ impl LoopConfig {
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
+            incognito: false,
         }
     }
 
@@ -74,6 +77,7 @@ impl LoopConfig {
             max_identical_calls: MAX_IDENTICAL_CALLS,
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
+            incognito: false,
         }
     }
 }
@@ -222,9 +226,41 @@ pub async fn run_loop_with(
     cancel: &CancelToken,
     on_event: &mut (dyn FnMut(AgentEvent) + Send),
 ) -> Result<RunOutcome, CoreError> {
-    let specs = tools.tools();
     // One id per run: the idempotency scope for tool calls (see `ToolContext::run_id`).
     let run_id = dn_core::Id::new();
+    // However the run ends, tools drop what they kept only for it: also when this future is
+    // dropped mid-run (a cancelled task), through the guard.
+    let _finish = Finished { tools, run_id };
+    run(
+        model, tools, cfg, history, builder, cancel, on_event, run_id,
+    )
+    .await
+}
+
+/// Calls [`ToolExecutor::run_finished`] when dropped.
+struct Finished<'a> {
+    tools: &'a dyn ToolExecutor,
+    run_id: dn_core::Id,
+}
+
+impl Drop for Finished<'_> {
+    fn drop(&mut self) {
+        self.tools.run_finished(self.run_id);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run(
+    model: &dyn ChatModel,
+    tools: &dyn ToolExecutor,
+    cfg: &LoopConfig,
+    history: Vec<ChatMessage>,
+    builder: &dyn RequestBuilder,
+    cancel: &CancelToken,
+    on_event: &mut (dyn FnMut(AgentEvent) + Send),
+    run_id: dn_core::Id,
+) -> Result<RunOutcome, CoreError> {
+    let specs = tools.tools();
     // Seeded from the conversation so far: a backend that reuses `call_0` across runs must
     // not put a duplicate tool-call id into the history (Anthropic rejects those).
     let mut seen_ids: std::collections::HashSet<String> = history
@@ -296,10 +332,12 @@ pub async fn run_loop_with(
         }
         meter.step();
         on_event(AgentEvent::StepStarted { step });
+        // Read at each step: a tool found by `search_tools` is offered from the next one.
+        let specs = tools.tools();
         let base = ChatRequest {
             model: cfg.model.clone(),
             messages: Vec::new(),
-            tools: specs.clone(),
+            tools: specs,
             max_tokens: cfg.max_tokens,
             temperature: cfg.temperature,
             response_schema: None,
@@ -459,6 +497,7 @@ pub async fn run_loop_with(
             step,
             cancel: cancel.clone(),
             allowed_tools: Vec::new(),
+            incognito: cfg.incognito,
         };
         for (i, call) in calls.iter().enumerate() {
             if time_up() {
