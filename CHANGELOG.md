@@ -54,7 +54,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Fixed
 
-- Tool servers you add are offered to the assistant whatever you name them. Only a server named `filesystem` used to be; the others connected but the assistant couldn't use their tools. Each tool still asks per its risk level and your choice for it ([#PR](https://github.com/mimshavandi/almend-desktop/pull/PR)).
+- Tool servers you add are offered to the assistant whatever you name them. Only a server named `filesystem` used to be; the others connected but the assistant couldn't use their tools. Each tool still asks per its risk level and your choice for it ([#567](https://github.com/mimshavandi/almend-desktop/pull/567)).
 - A model file in the models folder that doesn't match its published checksum is now shown as such on its row, with **Retry**, instead of as not downloaded. The **Chat** menu no longer wraps a long "Not set (uses … automatically)" onto two lines and past its box: that text is gone ([#219](https://github.com/mimshavandi/demios-desktop/pull/219)).
 
 ## [0.1.0-preview.8cd482c] - 2026-11-26
