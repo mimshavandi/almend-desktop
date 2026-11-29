@@ -1,6 +1,6 @@
 # ADR-0013: Plugin API (`dn-plugin-api`): what add-ons may register, and how they stay inside the app's rules
 
-**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26), §10 proposed · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-demios-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10 proposed) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
+**Status:** Accepted (owner, 2026-11-26), amended (§9, owner 2026-11-26; §10, owner 2026-11-29) · **Date:** 2026-11-25 (amended 2026-11-25 for [ADR-0014](0014-demios-node.md); amended 2026-11-26: missed-run rules; amended 2026-11-26: §9; 2026-11-29: §10) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0005](0005-agent-skill-manifests.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md)
 
 ## Context
 ADR-0001 reserves `dn-plugin-api` as the "stable trait surface that add-ons plug into". Add-ons, including proprietary ones in a separate repository, build on it. ADR-0001 also sets two constraints:
@@ -333,8 +333,8 @@ Why: an add-on that reads mail and drafts replies showed four gaps, each of whic
 5. Pairing (ADR-0014 §2): the presence-bound key flag, and the Node setting that accepts only such devices for the class.
 6. Connect catalogue: the class marks on send, answer and pay tools.
 
-### 10. Amendment (proposed, 2026-11-29): views gain sections, person badges, model-written text, host actions and a loading state
-> **Status of this section: proposed.** It waits for the owner. §1–§9 stay as accepted. Where this section changes §9.3, it says so, and once accepted this section wins.
+### 10. Amendment (accepted, owner 2026-11-29): views gain sections, person badges, model-written text, host actions and a loading state
+> **Status of this section: accepted** (owner, 2026-11-29). Where this section changes §9.3, it says so, and this section wins.
 
 Why: the first view designed for §9.3, one meeting in an add-on's morning brief (design reference, `MeetingBrief`), needs five things the block set can't say.
 1. **A card per meeting.** It's a region named by the meeting, with its people inside.
