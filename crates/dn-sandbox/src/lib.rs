@@ -470,9 +470,11 @@ impl RunFolder {
         make_private_dir(&f.work).map_err(io("work/"))?;
         #[cfg(target_os = "macos")]
         {
+            // Marked before the attach: a try that mounted but still reported a failure is
+            // detached with the folder (drop), not left until the next start's sweep.
+            f.attached = true;
             macos::attach(runs, disk, &f.root.join("volume.sparseimage"), &f.work)
                 .map_err(Error::Refused)?;
-            f.attached = true;
         }
         #[cfg(not(target_os = "macos"))]
         let _ = disk;
