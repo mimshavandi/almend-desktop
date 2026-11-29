@@ -19,6 +19,8 @@ use std::process::Command;
 /// One stdio server to start in the sandbox.
 #[derive(Clone, Debug)]
 pub struct ServiceSpec {
+    /// The server's id, for messages and logs.
+    pub name: String,
     pub runtime: Runtime,
     /// The pinned package: readable, never writable.
     pub package_dir: PathBuf,
@@ -43,7 +45,8 @@ impl Sandbox {
             return Err(Error::Limits("the file size cap must be above zero".into()));
         }
         unsupported(spec)?;
-        make_private_dir_all(&spec.state_dir).map_err(io("the server's folder"))?;
+        make_private_dir_all(&spec.state_dir)
+            .map_err(io(format!("the folder of tool server {}", spec.name)))?;
         let real =
             |p: &Path| std::fs::canonicalize(p).map_err(io(format!("{} isn't there", p.display())));
         let state = real(&spec.state_dir)?;

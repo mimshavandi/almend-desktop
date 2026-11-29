@@ -34,6 +34,36 @@ fn default_connect_timeout_ms() -> u64 {
     30_000
 }
 
+/// How a stdio server runs (ADR-0021 Amendment A).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum StdioSandbox {
+    /// Stored before sandboxing existed, and not reviewed yet: runs as it always has, with
+    /// the person's rights. What happens to these is the owner's decision (#515).
+    #[default]
+    NotReviewed,
+    /// The person chose "run without sandbox" for a server they added (Q-A1): it runs
+    /// with their full access. Never for catalogue servers.
+    Unsandboxed,
+    /// In the sandbox: reads only `read` (and its runtime), writes only its own state folder,
+    /// and reaches only the `allow` hosts through the app's egress proxy.
+    Sandboxed(SandboxSettings),
+}
+
+/// What a sandboxed stdio server may use.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxSettings {
+    /// `host:port` pairs it may reach (`*.domain:port` for a vendor), through the proxy.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Folders and files it may read, besides its command's folder.
+    #[serde(default)]
+    pub read: Vec<std::path::PathBuf>,
+    /// Further executables it starts (an interpreter's real binary, say).
+    #[serde(default)]
+    pub executables: Vec<std::path::PathBuf>,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum McpTransport {
@@ -50,6 +80,10 @@ pub enum McpTransport {
         env: BTreeMap<String, ValueRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// Whether it runs in the OS sandbox (ADR-0021 Amendment A). A config stored before
+        /// this field reads as [`StdioSandbox::NotReviewed`] and runs as it always has.
+        #[serde(default)]
+        sandbox: StdioSandbox,
     },
     /// Streamable HTTP (MCP 2025-03-26+).
     StreamableHttp {
@@ -136,6 +170,7 @@ impl McpServerConfig {
                 args,
                 env: BTreeMap::new(),
                 cwd: None,
+                sandbox: StdioSandbox::NotReviewed,
             },
             request_timeout_ms: default_request_timeout_ms(),
             connect_timeout_ms: default_connect_timeout_ms(),
@@ -197,11 +232,27 @@ impl McpServerConfig {
             Ok(())
         };
         match &self.transport {
-            McpTransport::Stdio { command, env, .. } => {
+            McpTransport::Stdio {
+                command,
+                env,
+                sandbox,
+                ..
+            } => {
                 if command.trim().is_empty() {
                     return Err(err("stdio command is empty".into()));
                 }
                 check_values(env)?;
+                if let StdioSandbox::Sandboxed(s) = sandbox {
+                    if !std::path::Path::new(command).is_absolute() {
+                        return Err(err(
+                            "a sandboxed server's command must be a full path: the sandbox \
+                             doesn't search PATH"
+                                .into(),
+                        ));
+                    }
+                    dn_sandbox::egress::AllowList::parse(&s.allow)
+                        .map_err(|e| err(format!("allowed hosts: {e}")))?;
+                }
             }
             McpTransport::StreamableHttp {
                 url,

@@ -1781,6 +1781,7 @@ dependencies = [
  "dn-core",
  "dn-jobs",
  "dn-plugin-api",
+ "dn-sandbox",
  "dn-secrets",
  "dn-store",
  "dn-tools",

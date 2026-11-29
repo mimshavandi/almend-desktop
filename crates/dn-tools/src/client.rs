@@ -127,6 +127,11 @@ impl rmcp::ClientHandler for Notifications {
 /// Owns a stdio server's process. The child leads its own process group (Unix) or job object
 /// (Windows), so terminating it also stops grandchildren (e.g. the node process an `npx`
 /// launcher starts).
+/// The largest file a sandboxed server can write (`RLIMIT_FSIZE`).
+const SANDBOX_FILE_CAP: u64 = 100 * 1024 * 1024;
+
+use crate::config::StdioSandbox;
+
 struct ChildGuard {
     child: Option<Box<dyn process_wrap::tokio::ChildWrapper>>,
 }
@@ -161,6 +166,9 @@ impl Drop for ChildGuard {
 struct Conn {
     service: Service,
     child: Option<ChildGuard>,
+    /// A sandboxed server's egress proxy: it lives exactly as long as this connection, and
+    /// each new connection starts its own before the server does (ADR-0021 A3).
+    _proxy: Option<dn_sandbox::egress::EgressProxy>,
 }
 
 impl Conn {
@@ -223,6 +231,9 @@ pub struct McpClient {
     connects: std::sync::atomic::AtomicU32,
     /// Where `tools/list_changed` goes (set by the executor when the server is added).
     tools_changed: Arc<StdMutex<Option<ToolsChangedSink>>>,
+    /// The OS sandbox, and the folder its servers' state folders go under
+    /// (`<root>/<server id>/`). Without it, a sandboxed server doesn't start.
+    sandbox: Option<(Arc<dn_sandbox::Sandbox>, std::path::PathBuf)>,
 }
 
 impl std::fmt::Debug for McpClient {
@@ -247,7 +258,19 @@ impl McpClient {
             secret_values: StdMutex::new(Vec::new()),
             connects: std::sync::atomic::AtomicU32::new(0),
             tools_changed: Arc::new(StdMutex::new(None)),
+            sandbox: None,
         })
+    }
+
+    /// Runs [`StdioSandbox::Sandboxed`] servers in `sandbox`, each with its state folder
+    /// under `state_root`.
+    pub fn with_sandbox(
+        mut self,
+        sandbox: Arc<dn_sandbox::Sandbox>,
+        state_root: std::path::PathBuf,
+    ) -> Self {
+        self.sandbox = Some((sandbox, state_root));
+        self
     }
 
     /// Where this server's `tools/list_changed` notifications go.
@@ -407,6 +430,69 @@ impl McpClient {
         self.set_status(ConnectionStatus::Disconnected);
     }
 
+    /// The command for a sandboxed stdio server (ADR-0021 Amendment A): its egress proxy
+    /// first, when it has allowed hosts, then the launcher. Secrets go only in its
+    /// environment, never in its arguments, so they don't show in process listings. No
+    /// sandbox here, or one that can't be set up: it doesn't start, and says why.
+    async fn sandboxed(
+        &self,
+        command: &str,
+        args: &[String],
+        cwd: &Option<String>,
+        s: &crate::config::SandboxSettings,
+        env: Vec<(String, String)>,
+    ) -> Result<
+        (
+            tokio::process::Command,
+            Option<dn_sandbox::egress::EgressProxy>,
+        ),
+        ToolError,
+    > {
+        let unavailable = |m: String| self.err(ToolErrorKind::Connection, m);
+        let Some((sandbox, root)) = &self.sandbox else {
+            return Err(unavailable(
+                "this server runs in the sandbox, which isn't available in this app".into(),
+            ));
+        };
+        let proxy = if s.allow.is_empty() {
+            None
+        } else {
+            let allow = dn_sandbox::egress::AllowList::parse(&s.allow)
+                .map_err(|e| self.err(ToolErrorKind::Config, format!("allowed hosts: {e}")))?;
+            Some(
+                dn_sandbox::egress::EgressProxy::start(allow)
+                    .await
+                    .map_err(|e| unavailable(format!("couldn't start its network proxy: {e}")))?,
+            )
+        };
+        let program = std::path::PathBuf::from(command);
+        let package_dir = match cwd {
+            Some(c) => std::path::PathBuf::from(c),
+            None => program
+                .parent()
+                .map(std::path::Path::to_path_buf)
+                .unwrap_or_else(|| std::path::PathBuf::from("/")),
+        };
+        let spec = dn_sandbox::ServiceSpec {
+            name: self.config.id.clone(),
+            runtime: dn_sandbox::Runtime {
+                program,
+                executables: s.executables.clone(),
+                read_dirs: s.read.clone(),
+            },
+            package_dir,
+            state_dir: root.join(&self.config.id),
+            args: args.to_vec(),
+            env,
+            proxy_port: proxy.as_ref().map(|p| p.addr().port()),
+            file_size_cap: SANDBOX_FILE_CAP,
+        };
+        let cmd = sandbox
+            .service_command(&spec)
+            .map_err(|e| unavailable(format!("can't run sandboxed: {e}")))?;
+        Ok((tokio::process::Command::from(cmd), proxy))
+    }
+
     async fn open(&self) -> Result<Conn, ToolError> {
         match &self.config.transport {
             McpTransport::Stdio {
@@ -414,18 +500,28 @@ impl McpClient {
                 args,
                 env,
                 cwd,
+                sandbox,
             } => {
                 let prefix = format!("mcp.{}", self.config.id);
                 let resolved = resolve_values(&prefix, env, self.secrets.as_ref())?;
                 self.remember_secrets(env, &resolved);
-                let mut cmd = tokio::process::Command::new(command);
-                cmd.env_clear()
-                    .envs(inherited_env())
-                    .args(args)
-                    .envs(resolved);
-                if let Some(cwd) = cwd {
-                    cmd.current_dir(cwd);
-                }
+                let (mut cmd, proxy) = match sandbox {
+                    StdioSandbox::Sandboxed(s) => {
+                        let (cmd, proxy) = self.sandboxed(command, args, cwd, s, resolved).await?;
+                        (cmd, proxy)
+                    }
+                    StdioSandbox::NotReviewed | StdioSandbox::Unsandboxed => {
+                        let mut cmd = tokio::process::Command::new(command);
+                        cmd.env_clear()
+                            .envs(inherited_env())
+                            .args(args)
+                            .envs(resolved);
+                        if let Some(cwd) = cwd {
+                            cmd.current_dir(cwd);
+                        }
+                        (cmd, None)
+                    }
+                };
                 cmd.stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
@@ -466,6 +562,7 @@ impl McpClient {
                     Ok(service) => Ok(Conn {
                         service,
                         child: Some(guard),
+                        _proxy: proxy,
                     }),
                     Err(e) => {
                         guard.terminate().await;
@@ -523,6 +620,7 @@ impl McpClient {
                     .map(|service| Conn {
                         service,
                         child: None,
+                        _proxy: None,
                     })
                     .map_err(|e| {
                         if e.is_authorization_required() {

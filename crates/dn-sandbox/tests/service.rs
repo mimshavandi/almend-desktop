@@ -32,6 +32,7 @@ impl World {
 
     fn spec(&self, program: &str, args: &[&str], proxy_port: Option<u16>) -> ServiceSpec {
         ServiceSpec {
+            name: "test".into(),
             runtime: Runtime {
                 program: PathBuf::from(program),
                 executables: vec![],
