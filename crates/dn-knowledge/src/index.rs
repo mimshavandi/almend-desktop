@@ -380,7 +380,11 @@ impl<'c> Index<'c> {
                     batch.len()
                 )));
             }
-            let items: Vec<(i64, Vec<f32>)> = batch.iter().map(|(id, _)| *id).zip(vecs).collect();
+            let items: Vec<(i64, String, Vec<f32>)> = batch
+                .into_iter()
+                .zip(vecs)
+                .map(|((id, text), v)| (id, text, v))
+                .collect();
             done += self.store_embeddings(embedder.model_id(), embedder.dimension(), &items)?;
         }
     }
@@ -410,16 +414,18 @@ impl<'c> Index<'c> {
         Ok(rows)
     }
 
-    /// Stores embeddings made by `model_id` for chunk ids (from [`Index::pending_embeddings`]).
-    /// Every vector must be `dim` long; chunks removed meanwhile are skipped. Returns how many
-    /// were stored.
+    /// Stores embeddings made by `model_id` for chunks (from [`Index::pending_embeddings`]),
+    /// each with the text it was made from. Every vector must be `dim` long. A chunk removed
+    /// meanwhile, or whose id now holds other text (a chunk id can be reused after a removal),
+    /// is skipped: a vector is never stored for text it wasn't made from (ADR-0022). Returns
+    /// how many were stored.
     pub fn store_embeddings(
         &self,
         model_id: &str,
         dim: usize,
-        items: &[(i64, Vec<f32>)],
+        items: &[(i64, String, Vec<f32>)],
     ) -> Result<usize> {
-        if let Some((_, v)) = items.iter().find(|(_, v)| v.len() != dim) {
+        if let Some((_, _, v)) = items.iter().find(|(_, _, v)| v.len() != dim) {
             return Err(KnowledgeError::Embed(format!(
                 "a vector of size {} from a model of size {dim}",
                 v.len()
@@ -428,10 +434,11 @@ impl<'c> Index<'c> {
         let d = i64::try_from(dim).unwrap_or(i64::MAX);
         let tx = self.conn.unchecked_transaction()?;
         let mut n = 0;
-        for (id, v) in items {
+        for (id, text, v) in items {
             n += tx.execute(
-                "UPDATE knowledge_chunks SET embedding = ?2, embed_model = ?3, embed_dim = ?4 WHERE id = ?1",
-                params![id, to_blob(v), model_id, d],
+                "UPDATE knowledge_chunks SET embedding = ?2, embed_model = ?3, embed_dim = ?4 \
+                 WHERE id = ?1 AND text = ?5",
+                params![id, to_blob(v), model_id, d, text],
             )?;
         }
         tx.commit()?;

@@ -267,7 +267,11 @@ fn embed_pending_with(
         if vecs.len() != batch.len() {
             return Err("the embedding model returned the wrong number of vectors".into());
         }
-        let items: Vec<(i64, Vec<f32>)> = batch.iter().map(|(id, _)| *id).zip(vecs).collect();
+        let items: Vec<(i64, String, Vec<f32>)> = batch
+            .into_iter()
+            .zip(vecs)
+            .map(|((id, text), v)| (id, text, v))
+            .collect();
         let db = state.db().map_err(|e| e.message)?;
         Index::new(&db)
             .store_embeddings(emb.model_id(), emb.dimension(), &items)
