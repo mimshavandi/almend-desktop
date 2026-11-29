@@ -13,3 +13,10 @@ Guidance for Claude Code sessions in demios-desktop.
 - Persistence: crates that store data use `rusqlite` against a `&rusqlite::Connection` the app passes in, and export `pub fn migrations() -> &'static [&'static str]` (their own tables, prefixed by crate, e.g. `artifact_`, `tool_ledger_`). `dn-store` composes and runs them. Don't reach into another crate's tables.
 - Chat: local backends and providers implement `dn_core::chat::ChatModel`; the agent loop only uses that trait.
 - Shared files (`Cargo.toml` workspace deps, `docs/dependencies.md`) will conflict between workers: rebase on `main` before opening a PR and keep edits to them minimal.
+
+## How to work
+
+- Before coding, state the assumptions your change rests on. If the brief can be read two ways, or a simpler approach would do, ask the lead instead of guessing.
+- Write the least code that does the task: no features nobody asked for, and no abstractions for something used once. This never means hiding failures: errors stay typed and visible, and there are no silent fallbacks.
+- Touch only what the task needs. Don't reformat, rename or "improve" nearby code. Remove only what your own change left unused. Report unrelated problems to the lead; don't fix them in the same PR.
+- Turn the task into checks before you build it: a failing test first where you can, and for multi-step work a short plan with a check for each step.
