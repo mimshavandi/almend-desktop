@@ -14,6 +14,8 @@ type AddonApi = Pick<
   | "addonConsent"
   | "addonSetPermission"
   | "addonSetEnabled"
+  | "addonCloudConsentBegin"
+  | "addonSetModelsLocalOnly"
   | "addonsStartJobs"
   | "addonsPaused"
   | "addonsSetPaused"
@@ -28,10 +30,12 @@ export function mockAddons(): AddonApi {
   let watch: (() => void) | null = null;
   let paused = false;
   let enabled = true;
+  let localOnly = true;
   const perms: AddonPermissionView[] = [
     { permission: "chats.read", asked: false, allowed: false, tools: [], hosts: [] },
     { permission: "tools.call", asked: false, allowed: false, tools: ["mcp.calendar.*"], hosts: [] },
     { permission: "jobs", asked: false, allowed: false, tools: [], hosts: [] },
+    { permission: "models", asked: false, allowed: false, tools: [], hosts: [] },
   ];
   const job: AddonJob = {
     id: "morning",
@@ -79,6 +83,7 @@ export function mockAddons(): AddonApi {
     needs_consent: perms.some((p) => !p.asked),
     waiting: held.length,
     has_jobs: true,
+    cloud_refused: null,
   });
   return {
     addonsList: async () => [summary()],
@@ -94,6 +99,7 @@ export function mockAddons(): AddonApi {
       knowledge_projects: [],
       jobs: [{ ...job }],
       held,
+      models_local_only: localOnly,
     }),
     addonsPendingConsent: async () =>
       perms.some((p) => !p.asked)
@@ -123,6 +129,11 @@ export function mockAddons(): AddonApi {
     },
     addonSetEnabled: async (_id, on) => {
       enabled = on;
+      return null;
+    },
+    addonCloudConsentBegin: async () => "mock-consent",
+    addonSetModelsLocalOnly: async (_id, on) => {
+      localOnly = on;
       return null;
     },
     addonsStartJobs: async () => null,
