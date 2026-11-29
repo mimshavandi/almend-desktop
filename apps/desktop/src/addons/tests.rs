@@ -175,6 +175,32 @@ async fn run_tool(st: &AppState, name: &str) -> Result<dn_tools::ToolOutcome, dn
     .await
 }
 
+/// "Local models only" can't be turned off: a cloud model needs consent the app can't ask
+/// for yet. An "off" stored earlier is put back on by the migration.
+#[test]
+fn local_models_only_cannot_be_turned_off_without_consent() {
+    with_state(async |st| {
+        let a = TestAddon::new("notes", vec![PermissionRequest::ChatsRead], Does::ListChats);
+        Addons::install(&st, vec![Arc::new(a)]);
+        let id = PluginId::new("notes").unwrap();
+        let e = st
+            .addons
+            .set_models_local_only(&st, "notes", false)
+            .unwrap_err();
+        assert!(e.contains("needs your consent"), "{e}");
+        assert!(store::models_local_only(&st.db().unwrap(), &id).unwrap());
+        st.addons.set_models_local_only(&st, "notes", true).unwrap();
+        assert!(store::models_local_only(&st.db().unwrap(), &id).unwrap());
+        // An off stored before the rule: the migration's statement turns it back on.
+        let db = st.db().unwrap();
+        store::set_models_local_only(&db, &id, false).unwrap();
+        assert!(!store::models_local_only(&db, &id).unwrap());
+        db.execute_batch(store::migrations().last().unwrap())
+            .unwrap();
+        assert!(store::models_local_only(&db, &id).unwrap());
+    });
+}
+
 #[test]
 fn the_regular_build_has_no_add_ons() {
     with_state(async |st| {
