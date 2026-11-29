@@ -15,6 +15,7 @@
 //!
 //! There's no unsandboxed mode: where the sandbox can't be set up, [`Sandbox::new`] says why.
 
+pub mod egress;
 pub mod spec;
 
 #[cfg(target_os = "linux")]
