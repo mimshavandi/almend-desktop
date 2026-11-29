@@ -2367,10 +2367,11 @@ mod tests {
             check_consent(&db, conv.id, &cloud).is_ok(),
             "no rule: nothing to ask"
         );
-        let mut s = st.settings().unwrap();
+        // Settings are in this database: read and write them on the connection held here.
+        let mut s = crate::settings::load(&db).unwrap();
         s.data_rules
             .insert("mcp:gmail".into(), "provider_mail".into());
-        st.save_settings(&s).unwrap();
+        crate::settings::save(&db, &s).unwrap();
         let e = check_consent(&db, conv.id, &cloud).unwrap_err();
         assert_eq!(e.code, "consent_needed");
         assert!(check_consent(&db, conv.id, &local).is_ok());

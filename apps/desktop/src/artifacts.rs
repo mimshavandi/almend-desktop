@@ -340,6 +340,32 @@ impl OriginGate {
     /// Lets `out` through and adds its origins to the run, or withholds it when its
     /// content needs consent this model doesn't have. Nothing of a withheld result reaches
     /// the model or the chat.
+    /// A tool server's result takes its server's origin (ADR-0022 §1), stamped with the
+    /// origin's current generation and the clock. If it can't be stamped, the result isn't
+    /// used: content of a ruled service never goes on untagged.
+    pub fn stamp(&self, call: &ToolCall, mut out: ToolOutput) -> ToolOutput {
+        let Some(origin) = self
+            .state
+            .executor
+            .as_ref()
+            .and_then(|e| e.origin_for(&call.name))
+        else {
+            return out;
+        };
+        let stamp = self
+            .state
+            .db()
+            .ok()
+            .and_then(|db| dn_store::retention::stamp(&db, &origin).ok());
+        match stamp {
+            Some(s) => {
+                out.origins.add(origin, s);
+                out
+            }
+            None => ToolOutput::error("This result couldn't be checked, so it wasn't used."),
+        }
+    }
+
     pub fn admit(&self, out: ToolOutput) -> ToolOutput {
         if out.origins.is_empty() {
             return out;
@@ -425,7 +451,7 @@ impl ToolExecutor for RunTools {
         Box::pin(async move {
             let out = self.execute_inner(call, ctx).await?;
             Ok(match &self.gate {
-                Some(g) => g.admit(out),
+                Some(g) => g.admit(g.stamp(call, out)),
                 None => out,
             })
         })

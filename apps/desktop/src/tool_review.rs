@@ -444,6 +444,17 @@ impl crate::state::AppState {
             self.save_settings(&settings)?;
         }
         exec.set_overrides(effective_overrides(&settings, &caps));
+        // Servers whose results carry an origin (ADR-0022), from their Connect data rules.
+        exec.set_tagged_servers(
+            settings
+                .data_rules
+                .keys()
+                .filter_map(|o| {
+                    let server = o.strip_prefix("mcp:")?;
+                    Some((server.to_owned(), dn_core::origin::OriginId::new(o).ok()?))
+                })
+                .collect(),
+        );
         Ok(connected.map_or(0, |id| review_count(&settings, id, &caps)))
     }
 
