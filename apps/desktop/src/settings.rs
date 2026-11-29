@@ -150,10 +150,10 @@ pub struct Settings {
     /// The user dismissed the first-run AI notice (T-STORE-09). "Delete all local data"
     /// clears it, so the notice shows again.
     pub ai_notice_seen: bool,
-    /// Check for updates once when Demios starts (#95). Off by default; only self-updating
+    /// Check for updates once when Almend starts (#95). Off by default; only self-updating
     /// direct downloads ever act on it.
     pub check_updates_at_launch: bool,
-    /// The one-time "Check for updates when Demios starts?" question was answered (either
+    /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
     pub launch_check_offered: bool,
     /// MCP servers the tool runtime connects to at startup (secret *ids* only).
@@ -167,6 +167,10 @@ pub struct Settings {
     /// counts). Tools that are new or differ always ask until reviewed (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_tools: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per server added through Connect, what its catalogue entry says about its tools
+    /// (risk levels, approval-required marks, only listed tools). #245, #332.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connect_tools: BTreeMap<String, crate::connect::ToolRules>,
     /// OpenAI-compatible servers (T-PRV-05); their keys are in the keychain
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]

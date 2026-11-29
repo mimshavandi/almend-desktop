@@ -110,6 +110,10 @@ impl Clock for AppClock {
         self.refresh();
         now()
     }
+
+    fn time_zone(&self) -> Option<String> {
+        self.zone().name().map(str::to_owned)
+    }
 }
 
 impl LocalTime for AppClock {
@@ -155,6 +159,38 @@ fn err(e: dn_jobs::JobsError) -> String {
 
 impl Jobs {
     /// Tells the UI something changed (set by the app at start).
+    /// The cancel token of `key`'s current run, if it's running.
+    pub fn cancel_token(&self, key: &JobKey) -> Option<dn_plugin_api::CancelToken> {
+        self.scheduler()?.current_cancel(key)
+    }
+
+    /// Today as the job budget counts days (the person's time zone), once the job clock runs.
+    pub fn local_day_now(&self) -> Option<i64> {
+        self.clock
+            .get()
+            .map(|c| dn_jobs::budget::local_day(now(), c.as_ref()))
+    }
+
+    /// What `plugin`'s jobs used over the last `days` local days, today included, in the
+    /// person's time zone; `None` until the job clock runs.
+    pub fn usage_of(
+        &self,
+        conn: &rusqlite::Connection,
+        plugin: &dn_plugin_api::PluginId,
+        days: u32,
+    ) -> Option<dn_jobs::Result<Vec<dn_jobs::budget::DayUsage>>> {
+        let clock = self.clock.get()?;
+        let today = dn_jobs::budget::local_day(now(), clock.as_ref());
+        let from = today - i64::from(days.max(1)) + 1;
+        Some(dn_jobs::budget::usage_for_plugin(
+            conn,
+            plugin,
+            from,
+            today,
+            clock.as_ref(),
+        ))
+    }
+
     pub fn on_change(&self, f: Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.notify_ui) = Some(f);
     }
@@ -705,12 +741,12 @@ impl JobHost for AppJobHost {
         &'a self,
         job: &'a JobKey,
         ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         Box::pin(async move {
             let state = self
                 .state
                 .upgrade()
-                .ok_or_else(|| PluginError::unavailable("Demios is closing"))?;
+                .ok_or_else(|| PluginError::unavailable("Almend is closing"))?;
             let found = state
                 .addons
                 .loaded()
@@ -731,7 +767,7 @@ impl JobHost for AppJobHost {
                 None => {
                     state.addons.stop_after_panic(&manifest.id);
                     Err(PluginError::failed(format!(
-                        "{} stopped after an error and is off until Demios restarts.",
+                        "{} stopped after an error and is off until Almend restarts.",
                         manifest.name
                     )))
                 }

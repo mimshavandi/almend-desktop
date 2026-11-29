@@ -220,7 +220,7 @@ export function createMockApi(): Api {
         type: "streamable_http",
         url: "https://mcp.tracker.example/mcp",
         headers: [{ name: "X-Workspace-Token", secret: true, value: null, stored: true }],
-        oauth: { scopes: ["read"], client_id: null, signed_in: false },
+        oauth: { scopes: ["read"], client_id: null, client_secret_stored: false, signed_in: false },
       },
     },
   ];
@@ -240,6 +240,7 @@ export function createMockApi(): Api {
     runs_without_asking: flag === null && risk === "read",
     disabled: false,
     choice: "default",
+    approval_required: false,
     flag,
     fingerprint: `fp-${name}`,
   });
@@ -279,7 +280,7 @@ export function createMockApi(): Api {
     url: url!,
     scopes: [],
     terms_url: `https://${id}.example/terms`,
-    data: `Goes between ${vendor} and this app; Demios's servers never see it.`,
+    data: `Goes between ${vendor} and this app; Almend's servers never see it.`,
     review_date: "2026-11-26",
     review_source: `https://${id}.example/docs/mcp`,
     reviewed: true,
@@ -827,7 +828,7 @@ export function createMockApi(): Api {
     nodeJoinBegin: async (link) => {
       await new Promise((r) => setTimeout(r, 300));
       if (!link.startsWith("demios://pair?"))
-        throw { code: "node_link", message: "That isn't a Demios pairing link: it doesn't start with demios://pair." };
+        throw { code: "node_link", message: "That isn't a Almend pairing link: it doesn't start with demios://pair." };
       joinLink = link;
       return { numbers: ["4821", "0937", "5512"], address: "192.168.1.20:7443" };
     },
@@ -1004,7 +1005,7 @@ export function createMockApi(): Api {
         id: e.id,
         name: e.service,
         status: null,
-        transport: { type: "streamable_http", url: e.url, headers: [], oauth: { scopes: [], client_id: null, signed_in: false } },
+        transport: { type: "streamable_http", url: e.url, headers: [], oauth: { scopes: [], client_id: null, client_secret_stored: false, signed_in: false } },
       };
       mcpServers = [...mcpServers, server];
       mcpSet(server, "needs_auth");
@@ -1034,7 +1035,7 @@ export function createMockApi(): Api {
                 url: input.transport.url,
                 headers: vals(input.transport.headers, prev),
                 oauth: input.transport.oauth
-                  ? { scopes: input.transport.scopes, client_id: input.transport.client_id, signed_in: false }
+                  ? { scopes: input.transport.scopes, client_id: input.transport.client_id, client_secret_stored: false, signed_in: false }
                   : null,
               },
       };
