@@ -19,6 +19,7 @@ use dn_agent::{BoxFuture, ToolContext, ToolExecutor, ToolOutput};
 use dn_artifacts::{Applied, ArtifactError, ArtifactStore, ArtifactSummary, OpContext};
 use dn_core::artifact::{Artifact, ArtifactType, ArtifactVersion};
 use dn_core::chat::{ToolCall, ToolSpec};
+use dn_core::origin::Origins;
 use dn_core::{CoreError, Id};
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
@@ -392,15 +393,22 @@ impl ToolExecutor for RunTools {
                     Err(e) => ToolOutput::error(e),
                 });
             }
+            // The built-in tools' results are cut like every other tool's, the rest kept
+            // and readable with `tool_result_more` (#510, #526). A data file is the person's
+            // own and has no origin; a chat search carries what the found chats came from.
             if crate::data_tools::is_data_tool(&call.name)
                 && let Some(d) = self.data.as_ref().filter(|d| d.offers(&call.name))
             {
-                return Ok(d.execute(call).await);
+                let out = d.execute(call).await;
+                return Ok(capped(&d.state, call, ctx, out, &Origins::new()));
             }
             if call.name == crate::chat_search::TOOL_NAME {
                 return Ok(
                     match self.chats.as_ref().filter(|c| !c.specs().is_empty()) {
-                        Some(c) => c.execute(call).await,
+                        Some(c) => {
+                            let (out, origins) = c.execute_found(call).await;
+                            capped(&c.state, call, ctx, out, &origins)
+                        }
                         None => ToolOutput::error(
                             "Searching earlier chats isn't available in this chat.",
                         ),
@@ -422,13 +430,13 @@ impl ToolExecutor for RunTools {
             };
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
-            let call = call.clone();
+            let owned = call.clone();
             let applied = tauri::async_runtime::spawn_blocking(move || {
                 let db = state.db().map_err(|e| e.message)?;
                 Ok::<_, String>(dn_artifacts::execute_tool_call(
                     &ArtifactStore::new(&db),
                     conversation_id,
-                    &call,
+                    &owned,
                     &OpContext::model(Some(message_id)),
                 ))
             })
@@ -448,13 +456,27 @@ impl ToolExecutor for RunTools {
                 a.sink.send(changed(message_id, conversation_id, ap));
             }
             let text = dn_artifacts::tool_result(&result).to_string();
-            Ok(if result.is_ok() {
+            let out = if result.is_ok() {
                 ToolOutput::text(text)
             } else {
                 ToolOutput::error(text)
-            })
+            };
+            // An artifact is made in this chat, from this chat: its kept copy goes with the
+            // chat, like the artifact itself.
+            Ok(capped(&a.state, call, ctx, out, &Origins::new()))
         })
     }
+}
+
+/// A built-in tool's result as the model sees it (#526): see [`dn_tools::agent::cap_output`].
+fn capped(
+    state: &AppState,
+    call: &ToolCall,
+    ctx: &ToolContext,
+    out: ToolOutput,
+    origins: &Origins,
+) -> ToolOutput {
+    dn_tools::agent::cap_output(state.db_handle(), call, ctx, out, origins)
 }
 
 #[cfg(test)]

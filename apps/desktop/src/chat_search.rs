@@ -12,6 +12,7 @@ use crate::state::AppState;
 use dn_agent::ToolOutput;
 use dn_core::Id;
 use dn_core::chat::{ToolCall, ToolSpec};
+use dn_core::origin::Origins;
 use dn_memory::chats;
 use std::sync::Arc;
 
@@ -47,9 +48,20 @@ impl ChatSearch {
     }
 
     pub async fn execute(&self, call: &ToolCall) -> ToolOutput {
+        self.execute_found(call).await.0
+    }
+
+    /// The result, and the union of the found chats' origins (ADR-0022 §2): what the result
+    /// came from, for the kept copy of a long one (#526).
+    pub async fn execute_found(&self, call: &ToolCall) -> (ToolOutput, Origins) {
         let query = match call.arguments.get("query").and_then(|q| q.as_str()) {
             Some(q) if !q.trim().is_empty() => q.to_owned(),
-            _ => return ToolOutput::error("search_chats needs a `query`: what to look for."),
+            _ => {
+                return (
+                    ToolOutput::error("search_chats needs a `query`: what to look for."),
+                    Origins::new(),
+                );
+            }
         };
         let state = Arc::clone(&self.state);
         let conversation_id = self.conversation_id;
@@ -62,15 +74,21 @@ impl ChatSearch {
                 return Err("Searching earlier chats isn't available in this chat.".to_owned());
             }
             let found = chats::search(&db, &asking, &query, None).map_err(|e| e.to_string())?;
-            Ok(chats::render(&found, iso_date))
+            let origins = found
+                .iter()
+                .fold(Origins::new(), |all, f| all.union(&f.origins));
+            Ok((chats::render(&found, iso_date), origins))
         })
         .await;
         match r {
-            Ok(Ok(text)) => ToolOutput::text(text),
-            Ok(Err(e)) => ToolOutput::error(e),
+            Ok(Ok((text, origins))) => (ToolOutput::text(text), origins),
+            Ok(Err(e)) => (ToolOutput::error(e), Origins::new()),
             Err(e) => {
                 tracing::warn!("search_chats failed: {e}");
-                ToolOutput::error("Earlier chats couldn't be searched.")
+                (
+                    ToolOutput::error("Earlier chats couldn't be searched."),
+                    Origins::new(),
+                )
             }
         }
     }

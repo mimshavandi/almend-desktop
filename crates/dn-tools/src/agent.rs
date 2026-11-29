@@ -70,9 +70,6 @@ impl ToolExecutor for Executor {
 }
 
 impl Executor {
-    /// `out` as the model sees it: at most [`MODEL_CAP`] characters, the rest kept and
-    /// pointed to (#510). `origins` are the call's; the kept copy carries them (ADR-0022).
-    /// Nothing is cut silently: when the rest can't be kept, the note says so.
     fn capped(
         &self,
         call: &ToolCall,
@@ -80,58 +77,7 @@ impl Executor {
         out: ToolOutput,
         origins: &Origins,
     ) -> ToolOutput {
-        let full = text_of(&out.content);
-        let (shown, total) = results::take_chars(&full, MODEL_CAP);
-        if total <= MODEL_CAP {
-            return out;
-        }
-        let left = total - MODEL_CAP;
-        let note = match self.keep(call, ctx, &full, origins) {
-            Ok(r) => results::more_note(&r, MODEL_CAP, left),
-            Err(why) => format!("\n\n[{left} more characters weren't kept: {why}]"),
-        };
-        ToolOutput {
-            content: vec![ContentPart::Text {
-                text: format!("{shown}{note}"),
-            }],
-            ..out
-        }
-    }
-
-    /// Keeps `full` for this chat, or only for this run (an incognito chat, or no chat).
-    fn keep(
-        &self,
-        call: &ToolCall,
-        ctx: &ToolContext,
-        full: &str,
-        origins: &Origins,
-    ) -> Result<String, String> {
-        match ctx.conversation_id.filter(|_| !ctx.incognito) {
-            Some(conv) => {
-                let db = self
-                    .db()
-                    .lock()
-                    .map_err(|_| "the store isn't available".to_owned())?;
-                results::store(&db, &conv.to_string(), &call.name, full, origins)
-                    .map_err(|e| e.to_string())
-            }
-            None => {
-                let (kept, total) = results::take_chars(full, results::STORED_CAP);
-                let r = results::new_ref();
-                let mut m = RUN_RESULTS
-                    .lock()
-                    .map_err(|_| "the store isn't available".to_owned())?;
-                m.entry(ctx.run_id).or_default().insert(
-                    r.clone(),
-                    results::Stored {
-                        content: kept.to_owned(),
-                        total_chars: total,
-                        origins: origins.clone(),
-                    },
-                );
-                Ok(r)
-            }
-        }
+        cap_output(self.db(), call, ctx, out, origins)
     }
 
     /// [`MORE_TOOL`]: the next part of a kept result of this run or this chat. A ref of
@@ -188,6 +134,73 @@ impl Executor {
             None => String::new(),
         };
         ToolOutput::text(format!("{}{tail}", c.text))
+    }
+}
+
+/// `out` as the model sees it: at most [`MODEL_CAP`] characters, the rest kept and
+/// pointed to, readable with [`MORE_TOOL`] (#510). `origins` are the call's; the kept copy
+/// carries them (ADR-0022). Nothing is cut silently: when the rest can't be kept, the note
+/// says so.
+///
+/// For tools that answer outside the [`Executor`] too (the app's built-in tools, #526).
+/// `db` is a connection to the app's database, which holds the `tool_result_full` table.
+pub fn cap_output(
+    db: &Mutex<rusqlite::Connection>,
+    call: &ToolCall,
+    ctx: &ToolContext,
+    out: ToolOutput,
+    origins: &Origins,
+) -> ToolOutput {
+    let full = text_of(&out.content);
+    let (shown, total) = results::take_chars(&full, MODEL_CAP);
+    if total <= MODEL_CAP {
+        return out;
+    }
+    let left = total - MODEL_CAP;
+    let note = match keep(db, call, ctx, &full, origins) {
+        Ok(r) => results::more_note(&r, MODEL_CAP, left),
+        Err(why) => format!("\n\n[{left} more characters weren't kept: {why}]"),
+    };
+    ToolOutput {
+        content: vec![ContentPart::Text {
+            text: format!("{shown}{note}"),
+        }],
+        ..out
+    }
+}
+
+/// Keeps `full` for this chat, or only for this run (an incognito chat, or no chat).
+fn keep(
+    db: &Mutex<rusqlite::Connection>,
+    call: &ToolCall,
+    ctx: &ToolContext,
+    full: &str,
+    origins: &Origins,
+) -> Result<String, String> {
+    match ctx.conversation_id.filter(|_| !ctx.incognito) {
+        Some(conv) => {
+            let db = db
+                .lock()
+                .map_err(|_| "the store isn't available".to_owned())?;
+            results::store(&db, &conv.to_string(), &call.name, full, origins)
+                .map_err(|e| e.to_string())
+        }
+        None => {
+            let (kept, total) = results::take_chars(full, results::STORED_CAP);
+            let r = results::new_ref();
+            let mut m = RUN_RESULTS
+                .lock()
+                .map_err(|_| "the store isn't available".to_owned())?;
+            m.entry(ctx.run_id).or_default().insert(
+                r.clone(),
+                results::Stored {
+                    content: kept.to_owned(),
+                    total_chars: total,
+                    origins: origins.clone(),
+                },
+            );
+            Ok(r)
+        }
     }
 }
 

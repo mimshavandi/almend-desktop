@@ -556,6 +556,12 @@ impl AppState {
         &self.db
     }
 
+    /// The database connection itself, for code that locks it on its own terms (the tool
+    /// result cap, #526). Everything else uses [`Self::db`].
+    pub fn db_handle(&self) -> &Mutex<Connection> {
+        &self.db
+    }
+
     pub fn db(&self) -> IpcResult<MutexGuard<'_, Connection>> {
         self.db
             .lock()
