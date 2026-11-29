@@ -763,6 +763,17 @@ mod time_zone {
         });
     }
 
+    /// A run's `JobContext` names the zone the job clock follows, and follows a change.
+    #[test]
+    fn the_job_clock_names_its_time_zone() {
+        let (source, current) = switchable("Europe/Berlin");
+        let c = AppClock::new(source).unwrap();
+        assert_eq!(c.time_zone().as_deref(), Some("Europe/Berlin"));
+        *current.lock().unwrap() = Some("Asia/Tokyo");
+        let _ = c.now();
+        assert_eq!(c.time_zone().as_deref(), Some("Asia/Tokyo"));
+    }
+
     #[test]
     fn the_system_zone_is_readable_here() {
         assert!(Zone::system().is_ok());
