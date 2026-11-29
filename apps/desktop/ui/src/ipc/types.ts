@@ -250,7 +250,7 @@ export interface Settings {
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
-  /** Check for updates once when Demios starts (#95). Off by default. */
+  /** Check for updates once when Almend starts (#95). Off by default. */
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
@@ -549,7 +549,13 @@ export type McpTransportView =
       type: "streamable_http";
       url: string;
       headers: McpValueView[];
-      oauth: { scopes: string[]; client_id: string | null; signed_in: boolean } | null;
+      oauth: {
+        scopes: string[];
+        client_id: string | null;
+        /** A client secret is saved for this client (never the secret itself). */
+        client_secret_stored: boolean;
+        signed_in: boolean;
+      } | null;
     };
 
 export interface McpServerView {
@@ -604,6 +610,8 @@ export type McpTransportInput =
       oauth: boolean;
       scopes: string[];
       client_id: string | null;
+      /** The pre-registered client's secret; omitted or null keeps a stored one. */
+      client_secret?: string | null;
     };
 
 export interface McpServerInput {

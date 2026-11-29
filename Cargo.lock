@@ -1627,6 +1627,8 @@ version = "0.1.0"
 dependencies = [
  "dn-agent",
  "dn-core",
+ "dn-knowledge",
+ "dn-store",
  "futures-core",
  "rusqlite",
  "serde",

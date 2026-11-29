@@ -739,7 +739,7 @@ pub const LOCAL_REMOVE_UNDO: std::time::Duration = std::time::Duration::from_sec
 /// Removes a downloaded model with Undo (#176). At once: the model is no longer offered or
 /// loaded, and every task it was the model for is emptied (the task then asks for a choice
 /// instead of quietly using another model). When the undo window ends, its files are deleted
-/// (everything Demios wrote for it, nothing else). Refused, with a user message and nothing
+/// (everything Almend wrote for it, nothing else). Refused, with a user message and nothing
 /// changed, for Hugging Face cache models and a folder the user chose (the row's
 /// `remove_blocked` says why). Row updates arrive through `watch_local_models`.
 #[tauri::command]
@@ -1040,7 +1040,11 @@ pub async fn sign_in_mcp_server(
                 tracing::warn!("oauth begin for `{}`: {e}", cfg.id);
                 IpcError::new(
                     "sign_in",
-                    "The server didn't offer a way to sign in. Check its address, then try again.",
+                    e.person_message.unwrap_or_else(|| {
+                        "The server didn't offer a way to sign in. Check its address, then try \
+                         again."
+                            .into()
+                    }),
                 )
             })?;
         let url = pending.authorize_url().to_owned();
@@ -1048,7 +1052,7 @@ pub async fn sign_in_mcp_server(
             tracing::warn!("refusing to open a non-https sign-in URL for `{}`", cfg.id);
             return Err(IpcError::new(
                 "sign_in",
-                "The server's sign-in page isn't a secure (https) address, so Demios didn't open it.",
+                "The server's sign-in page isn't a secure (https) address, so Almend didn't open it.",
             ));
         }
         app.opener().open_url(url, None::<&str>).map_err(|e| {
@@ -1061,7 +1065,11 @@ pub async fn sign_in_mcp_server(
             .map_err(|_| IpcError::new("timeout", "Sign-in took too long. Try again."))?;
         pending.complete(&callback).await.map_err(|e| {
             tracing::warn!("oauth complete for `{}`: {e}", cfg.id);
-            IpcError::new("sign_in", "Sign-in didn't finish. Try again.")
+            IpcError::new(
+                "sign_in",
+                e.person_message
+                    .unwrap_or_else(|| "Sign-in didn't finish. Try again.".into()),
+            )
         })?;
         // The token is for the server as it was when sign-in started. If it was removed or
         // changed meanwhile, throw the token away instead of connecting.
@@ -1484,7 +1492,7 @@ fn remote_ref(model_ref: &str) -> IpcResult<dn_core::model::ModelRef> {
     }
 }
 
-/// What Demios knows about `model`'s size: from the provider or server, its table of
+/// What Almend knows about `model`'s size: from the provider or server, its table of
 /// published sizes, or the person. Blocking: may read a key and ask the provider.
 fn model_context_of(s: &AppState, model: &dn_core::model::ModelRef) -> IpcResult<ModelContext> {
     let backend = s
