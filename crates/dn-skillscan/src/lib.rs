@@ -131,7 +131,8 @@ pub struct Coverage {
     /// Every file fully read and every pattern fully matched.
     pub complete: bool,
     pub files: Vec<FileCoverage>,
-    /// Binary files that can't run and weren't matched (images, fonts). Not a gap.
+    /// Binary files in a passive format (images, fonts, audio): matched only as lossy text,
+    /// and not a gap. Their findings count like any other.
     pub skipped_binary: Vec<String>,
 }
 

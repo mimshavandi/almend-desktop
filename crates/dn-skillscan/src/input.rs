@@ -237,17 +237,22 @@ impl Reader<'_> {
         let executable = surface::is_executable(&path, head, exec_bit(&opened));
         let critical = surface::is_coverage_critical(&path, executable);
         let decoded = decode(&bytes);
-        if decoded.binary {
-            // Only a file whose extension and full signature agree on a passive format, and
-            // that can't run and isn't an instruction, hook or settings file, is skipped.
-            // Anything else is matched as far as its text goes and is a gap.
-            if !executable && !critical && passive_binary(&path, head) {
-                self.tree.skipped_binary.push(path);
-                return;
-            }
+        // A PDF carries text an agent may read, and its compressed streams can't be read yet
+        // (#574): never skipped, always a gap.
+        if is_pdf(&path, head) {
             gaps.push(Gap::Binary);
+        } else if decoded.binary {
+            // A file whose extension and full signature agree on a passive format, and that
+            // can't run and isn't an instruction, hook or settings file, is a skipped binary:
+            // no gap. Its lossy text is still matched, and its findings count. Anything else
+            // is matched as far as its text goes and is a gap.
+            if !executable && !critical && passive_binary(&path, head) {
+                self.tree.skipped_binary.push(path.clone());
+            } else {
+                gaps.push(Gap::Binary);
+            }
         }
-        let critical = critical || (decoded.binary && text_by_name(&path));
+        let critical = critical || (gaps.contains(&Gap::Binary) && text_by_name(&path));
         self.tree.files.push(File {
             text: Some(decoded.text),
             also: decoded.also,
@@ -366,7 +371,12 @@ fn text_by_name(path: &str) -> bool {
     }
 }
 
-/// A passive binary format (images, fonts, PDF, audio): skipped only when its extension and
+/// Whether the file is a PDF, by name or by its signature.
+fn is_pdf(path: &str, head: &[u8]) -> bool {
+    head.starts_with(b"%PDF-") || path.to_ascii_lowercase().ends_with(".pdf")
+}
+
+/// A passive binary format (images, fonts, audio): skipped only when its extension and
 /// its full signature agree. Weak signatures (BMP's `BM`, MP3's `ID3`) aren't accepted.
 fn passive_binary(path: &str, head: &[u8]) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
@@ -381,7 +391,6 @@ fn passive_binary(path: &str, head: &[u8]) -> bool {
         "png" => head.starts_with(b"\x89PNG\r\n\x1a\n"),
         "jpg" | "jpeg" => head.starts_with(b"\xff\xd8\xff"),
         "gif" => head.starts_with(b"GIF87a") || head.starts_with(b"GIF89a"),
-        "pdf" => head.starts_with(b"%PDF-"),
         "webp" => riff(b"WEBP"),
         "wav" => riff(b"WAVE"),
         "ico" => head.starts_with(b"\x00\x00\x01\x00"),
@@ -541,6 +550,11 @@ mod tests {
         );
         assert!(!passive_binary("song.mp3", b"ID3\x00"));
         assert!(!passive_binary("README", b"%PDF-"));
+        assert!(
+            !passive_binary("guide.pdf", b"%PDF-1.7\x00"),
+            "a PDF is never skipped"
+        );
+        assert!(is_pdf("guide.PDF", b"") && is_pdf("guide", b"%PDF-1.4"));
         assert!(text_by_name("README") && text_by_name("guide.html") && text_by_name("x.mdx"));
         assert!(!text_by_name("logo.png"));
     }
