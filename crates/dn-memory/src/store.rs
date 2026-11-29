@@ -18,6 +18,10 @@ pub enum MemoryError {
     /// Undo after the item's sources were deleted for good.
     #[error("this memory came from something that has since been deleted")]
     SourcesGone,
+    /// An Undo copy whose origin's content was removed meanwhile (ADR-0022): it can't come
+    /// back.
+    #[error("this came from a service whose data was removed, so it can't be restored")]
+    OriginRemoved,
     /// The call breaks a rule (trust, kind, status); the message says which.
     #[error("{0}")]
     Invalid(String),
@@ -890,9 +894,18 @@ pub fn delete(conn: &Connection, id: &str) -> Result<Deleted> {
     })
 }
 
-/// Undo a delete.
-pub fn restore(conn: &Connection, d: &Deleted) -> Result<()> {
+/// Undo a delete. `still_allowed` says whether the copy's origins may come back: the app
+/// answers from what was revoked or expired since the delete (ADR-0022), so a copy held
+/// across its origin's removal is refused, never restored.
+pub fn restore(
+    conn: &Connection,
+    d: &Deleted,
+    still_allowed: impl Fn(&Origins) -> bool,
+) -> Result<()> {
     atomic(conn, || {
+        if !d.detail.item.origins.is_empty() && !still_allowed(&d.detail.item.origins) {
+            return Err(MemoryError::OriginRemoved);
+        }
         let forgotten = |kind: &str, id: &str| -> Result<bool> {
             Ok(conn
                 .query_row(

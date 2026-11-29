@@ -483,8 +483,11 @@ pub async fn supersede_for(
     }
     // Someone else's content goes only to a model on this computer, enforced here: a claim as
     // the new item needs a local model, and with any other model older claims are left out.
+    // A tagged item counts too, even after the person edited it into their own words (an
+    // edit keeps the origin, ADR-0022).
     let local = model.is_local();
-    if item.third_party && !local {
+    let not_own = |i: &Item| i.third_party || !i.origins.is_empty();
+    if not_own(&item) && !local {
         return Err(ExtractError::NotLocal);
     }
     let older: Vec<Item> = store::list(
@@ -496,7 +499,7 @@ pub async fn supersede_for(
         },
     )?
     .into_iter()
-    .filter(|o| o.id != item.id && o.created_at <= item.created_at && (local || !o.third_party))
+    .filter(|o| o.id != item.id && o.created_at <= item.created_at && (local || !not_own(o)))
     .take(5)
     .collect();
     if older.is_empty() {
@@ -1013,5 +1016,74 @@ mod tests {
         .await;
         assert!(matches!(e, Err(ExtractError::NotLocal)), "{e:?}");
         assert!(fake_local.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_edited_tagged_memory_never_reaches_a_cloud_model_through_supersede() {
+        use dn_core::origin::{OriginId, Origins, Stamp};
+        let c = db();
+        let tag = Origins::one(
+            OriginId::mcp("gmail").unwrap(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 1,
+            },
+        );
+        let claim = store::suggest(
+            &c,
+            Suggestion {
+                scope: Scope::Account,
+                kind: Kind::Fact,
+                subject: "Lease".into(),
+                text: "Alice says the lease ends in May".into(),
+                third_party: true,
+                created_by: "model:qwen@memory-extract-v1".into(),
+                sources: vec![Source {
+                    kind: SourceKind::Message,
+                    ref_id: "m1".into(),
+                    conversation_id: Some("c1".into()),
+                    title: "Mail".into(),
+                    at: 1,
+                }],
+                origins: tag,
+            },
+        )
+        .unwrap();
+        // Edit then Keep: now the person's words (not a claim), still tagged.
+        let edited = store::edit(
+            &c,
+            &claim.id,
+            store::Edit {
+                text: "Lease ends in May SECRET-44".into(),
+                kind: Kind::Fact,
+                subject: "Lease".into(),
+                scope: Scope::Account,
+            },
+        )
+        .unwrap();
+        assert!(!edited.third_party && !edited.origins.is_empty());
+        let cloud = Scripted::new(&[]);
+        assert!(matches!(
+            supersede_for(&c, &edited.id, &uses(&cloud, "claude-x", false)).await,
+            Err(ExtractError::NotLocal)
+        ));
+        // As an older item for the person's own new memory: left out on a cloud model.
+        let mine = store::add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "Lease",
+            "Lease ends in June",
+            None,
+        )
+        .unwrap();
+        supersede_for(&c, &mine.id, &uses(&cloud, "claude-x", false))
+            .await
+            .unwrap();
+        assert!(
+            cloud.seen().iter().all(|s| !s.contains("SECRET-44")),
+            "{:?}",
+            cloud.seen()
+        );
     }
 }

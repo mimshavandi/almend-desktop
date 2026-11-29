@@ -379,7 +379,7 @@ fn delete_restores_with_undo_and_delete_all_keeps_addon_memories() {
             .unwrap(),
         1
     );
-    restore(&c, &d).unwrap();
+    restore(&c, &d, |_| true).unwrap();
     let back = detail(&c, &a.id).unwrap().unwrap();
     // The chat message, and the edit that made it the person's.
     assert_eq!((back.sources.len(), back.versions.len()), (2, 1));
@@ -518,7 +518,10 @@ fn undo_cant_bring_back_what_a_purge_removed_and_edits_survive_the_purge() {
     .unwrap();
     let held = delete(&c, &a.id).unwrap();
     forget(&c, Forget::Conversation("c1")).unwrap();
-    assert!(matches!(restore(&c, &held), Err(MemoryError::SourcesGone)));
+    assert!(matches!(
+        restore(&c, &held, |_| true),
+        Err(MemoryError::SourcesGone)
+    ));
     assert!(get(&c, &a.id).unwrap().is_none());
     // An item the person edited is theirs: deleting its chat keeps it.
     let b = suggest(
@@ -741,9 +744,14 @@ mod origin {
             up_to_generation: 0,
         };
         remove_by_origin(&c, &removal).unwrap();
-        // The app's Undo checks the held copy's origins against what was removed meanwhile
-        // (design §2.4): the edit's settings source would otherwise let it back in.
+        // Undo: the app answers from what was removed meanwhile (design §2.4). The edit's
+        // settings source would otherwise let it back in.
         assert!(held.detail.item.origins.matches(&removal));
+        assert!(matches!(
+            restore(&c, &held, |o| !o.matches(&removal)),
+            Err(MemoryError::OriginRemoved)
+        ));
+        assert!(get(&c, &it.id).unwrap().is_none(), "nothing came back");
     }
 
     #[test]
