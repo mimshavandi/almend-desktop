@@ -78,13 +78,41 @@ pub fn check() -> Result<u32, String> {
         } => {
             let abi = kernel_abi.unwrap_or(effective_abi as i32);
             if abi < 3 {
+                let os = std::fs::read_to_string("/etc/os-release").unwrap_or_default();
                 Err(format!(
-                    "Landlock ABI 3 is needed; this kernel ({kernel}) has ABI {abi}"
+                    "Landlock ABI 3 is needed (Linux 6.2 or later); this kernel ({kernel}) has \
+                     ABI {abi}. {}",
+                    kernel_fix(&os)
                 ))
             } else {
                 Ok(abi as u32)
             }
         }
+    }
+}
+
+/// How to get a kernel with Landlock ABI 3, for the system `os_release` (`/etc/os-release`)
+/// describes. Both named kernels come from the distribution itself, and the #515 spike ran
+/// the sandbox's tests on them (ABI 4 and 6).
+fn kernel_fix(os_release: &str) -> &'static str {
+    let field = |key: &str| {
+        os_release.lines().find_map(|l| {
+            l.strip_prefix(key)
+                .and_then(|v| v.strip_prefix('='))
+                .map(|v| v.trim().trim_matches('"'))
+        })
+    };
+    match (field("ID"), field("VERSION_ID")) {
+        (Some("ubuntu"), Some("22.04")) => {
+            "Ubuntu 22.04's hardware enablement kernel has it: \
+             `sudo apt install linux-generic-hwe-22.04`, then restart."
+        }
+        (Some("debian"), Some("12")) => {
+            "Debian 12's backports kernel has it: add bookworm-backports to your apt \
+             sources, run `sudo apt install -t bookworm-backports linux-image-$(dpkg \
+             --print-architecture)`, then restart."
+        }
+        _ => "Install a Linux kernel 6.2 or later from your distribution, then restart.",
     }
 }
 
@@ -339,4 +367,23 @@ pub fn seccomp(pid: u32) -> Result<(), String> {
         rules.insert(n, vec![all(&[(0, Ne, pid)])?]);
     }
     install(rules, SeccompAction::Errno(EPERM))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::kernel_fix;
+
+    #[test]
+    fn the_refusal_names_the_kernel_to_install() {
+        let jammy = "NAME=\"Ubuntu\"\nVERSION_ID=\"22.04\"\nID=ubuntu\nID_LIKE=debian\n";
+        assert!(kernel_fix(jammy).contains("linux-generic-hwe-22.04"));
+        let bookworm =
+            "PRETTY_NAME=\"Debian GNU/Linux 12 (bookworm)\"\nVERSION_ID=\"12\"\nID=debian\n";
+        assert!(kernel_fix(bookworm).contains("bookworm-backports"));
+        // ID_LIKE=debian on Ubuntu isn't mistaken for Debian, and an unknown system gets the
+        // general advice.
+        assert!(!kernel_fix(jammy).contains("backports"));
+        assert!(kernel_fix("ID=fedora\nVERSION_ID=38\n").contains("6.2 or later"));
+        assert!(kernel_fix("").contains("6.2 or later"));
+    }
 }
