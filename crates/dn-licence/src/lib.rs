@@ -49,7 +49,7 @@ pub const FORMAT: u32 = 1;
 /// anything else the same key might sign.
 pub const SIGNING_LABEL: &[u8] = b"demios-licence/1\n";
 
-/// The entitlement for the Demios Node (`dn node run`, `dn node pair`).
+/// The entitlement for the Almend Node (`dn node run`, `dn node pair`).
 pub const NODE: &str = "node";
 
 /// How far back the clock may move before a licence check refuses to trust it: one day.

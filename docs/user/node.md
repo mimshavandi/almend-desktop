@@ -1,4 +1,4 @@
-# Your Demios Node
+# Your Almend Node
 
 A Node is Demios running as a service on a machine you own, such as a home PC, a Mac mini or a server. You pair this computer with it, and your chats and projects sync through it to your other paired devices. The Node is an early preview: this page covers what it does today, and the [limits](#current-limits) at the end.
 

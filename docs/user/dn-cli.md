@@ -68,11 +68,11 @@ Results are kept in the models folder, so a large file is hashed only once.
 - The draft model below is off unless you ask for it:
 - **`--draft <file>`:** a smaller model of the same family suggests the next few tokens and the model checks them all at once, so it writes faster. The answer is the same as without it. The two must share a vocabulary (for example Qwen3 32B with Qwen3 8B); if they don't, the model doesn't load and the message says what differs. The draft model needs memory of its own, which the automatic settings don't count yet.
 
-## Demios Node (early preview)
+## Almend Node (early preview)
 
 A Node is the Demios engine running as a service on a machine you own, such as a home PC, a Mac mini or a server, so background work can go on while the app is closed. It keeps your data on that machine, unencrypted while it works on it, so only run one on hardware you control.
 
-For pairing, what syncs, removing devices and the current limits, see [Your Demios Node](node.md).
+For pairing, what syncs, removing devices and the current limits, see [Your Almend Node](node.md).
 
 ```sh
 dn node init --data-dir /var/lib/demios --name "Home server" --secrets systemd-credential:demios-node --time-zone Europe/Berlin
