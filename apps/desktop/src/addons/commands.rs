@@ -72,7 +72,8 @@ pub async fn addon_set_enabled(state: AppStateRef<'_>, id: String, on: bool) -> 
 }
 
 /// "Local models only" for an add-on's use of the person's models (#272, #349): on by
-/// default; off lets it use a model that doesn't run on this computer.
+/// default. `on: false` is refused until the cloud-model consent flow exists (see
+/// [`super::Addons::set_models_local_only`]).
 #[tauri::command]
 pub async fn addon_set_models_local_only(
     state: AppStateRef<'_>,
