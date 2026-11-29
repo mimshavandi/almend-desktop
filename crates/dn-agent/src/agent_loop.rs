@@ -332,10 +332,12 @@ async fn run(
         }
         meter.step();
         on_event(AgentEvent::StepStarted { step });
+        // Read at each step: a tool found by `search_tools` is offered from the next one.
+        let specs = tools.tools();
         let base = ChatRequest {
             model: cfg.model.clone(),
             messages: Vec::new(),
-            tools: specs.clone(),
+            tools: specs,
             max_tokens: cfg.max_tokens,
             temperature: cfg.temperature,
             response_schema: None,
