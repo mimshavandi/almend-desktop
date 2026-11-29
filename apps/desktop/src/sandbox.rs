@@ -82,6 +82,64 @@ pub fn open(launcher: Option<&Path>, data_dir: Option<&Path>) -> Setup {
     }
 }
 
+/// Places inside the home folder that hold credentials, keys, cookies or history, as paths
+/// below home and what is in them. A sandboxed server is never given one to read, as a read
+/// folder, as its program's folder or as another program (equal to or under an entry is
+/// refused with the reason). A folder that holds one is allowed, and the start prompt says it
+/// does. This is a safety net for a mistaken choice, not a guarantee: it is a fixed list, and
+/// a secret kept anywhere else isn't covered (docs/user/tools-and-approvals.md).
+pub const SENSITIVE: &[(&str, &str)] = &[
+    (".ssh", "your SSH keys"),
+    (".gnupg", "your GPG keys"),
+    (".aws", "your AWS credentials"),
+    (".azure", "your Azure credentials"),
+    (".config/gcloud", "your Google Cloud credentials"),
+    (".kube", "your Kubernetes credentials"),
+    (".docker", "your Docker credentials"),
+    (".netrc", "saved logins (netrc)"),
+    (".git-credentials", "saved Git passwords"),
+    (".npmrc", "npm access tokens"),
+    (".pypirc", "PyPI access tokens"),
+    (".cargo/credentials", "your crates.io token"),
+    (".cargo/credentials.toml", "your crates.io token"),
+    (".password-store", "your password store"),
+    ("Library/Keychains", "your keychains"),
+    ("Library/Cookies", "browser cookies"),
+    (".mozilla", "your Firefox profile"),
+    (
+        "Library/Application Support/Firefox",
+        "your Firefox profile",
+    ),
+    (
+        "Library/Application Support/Google/Chrome",
+        "your Chrome profile",
+    ),
+    (
+        "Library/Application Support/Chromium",
+        "your Chromium profile",
+    ),
+    (
+        "Library/Application Support/Microsoft Edge",
+        "your Edge profile",
+    ),
+    (
+        "Library/Application Support/BraveSoftware",
+        "your Brave profile",
+    ),
+    ("Library/Safari", "your Safari data"),
+    (".config/google-chrome", "your Chrome profile"),
+    (".config/chromium", "your Chromium profile"),
+    (".config/microsoft-edge", "your Edge profile"),
+    (".config/BraveSoftware", "your Brave profile"),
+    (".local/share/keyrings", "your keyrings"),
+    (".bash_history", "your shell history"),
+    (".zsh_history", "your shell history"),
+    (".zhistory", "your shell history"),
+    (".sh_history", "your shell history"),
+    (".history", "your shell history"),
+    (".local/share/fish/fish_history", "your shell history"),
+];
+
 /// Folders a sandboxed server may never be given to read: the root, the person's home folder,
 /// and the app's own data folder (or anything above or inside it: it holds the database).
 #[derive(Clone, Debug, Default)]
@@ -162,7 +220,35 @@ impl Limits {
                 p.display()
             ));
         }
+        for (rel, what_is) in SENSITIVE {
+            let entry = home.join(rel);
+            let real = entry.canonicalize().unwrap_or_else(|_| entry.clone());
+            if p.starts_with(&entry) || p.starts_with(&real) {
+                return Err(format!(
+                    "{what} ({}) is, or is inside, a place that holds {what_is} ({}).",
+                    p.display(),
+                    entry.display()
+                ));
+            }
+        }
         Ok(())
+    }
+
+    /// What a folder holds from the list: the things it is above (it isn't refused, but the
+    /// start prompt says so).
+    pub fn sensitive_inside(&self, p: &Path) -> Vec<String> {
+        let Some(home) = &self.home else {
+            return vec![];
+        };
+        SENSITIVE
+            .iter()
+            .filter(|(rel, _)| {
+                let entry = home.join(rel);
+                let real = entry.canonicalize().unwrap_or_else(|_| entry.clone());
+                (entry.starts_with(p) && entry != p) || (real.starts_with(p) && real != p)
+            })
+            .map(|(rel, what_is)| format!("{what_is} (~/{rel})"))
+            .collect()
     }
 
     /// A folder a server may read, as a full path.
@@ -203,6 +289,16 @@ impl Limits {
             && p.starts_with(d)
         {
             return Err(format!("{raw} is inside Almend's own data folder."));
+        }
+        if let Some(home) = &self.home {
+            for (rel, what_is) in SENSITIVE {
+                let entry = home.join(rel);
+                if p.starts_with(&entry) {
+                    return Err(format!(
+                        "{raw} is inside a place that holds {what_is} (~/{rel})."
+                    ));
+                }
+            }
         }
         Ok(p)
     }
@@ -385,5 +481,56 @@ mod tests {
             "relative"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_sensitive_place_is_refused_and_a_folder_above_it_is_named() {
+        let l = Limits::with("/Users/me", "/Users/me/Library/App");
+        for (rel, _) in SENSITIVE {
+            let p = format!("/Users/me/{rel}");
+            assert!(l.read_folder(&p).is_err(), "{p}");
+            assert!(l.read_folder(&format!("{p}/inside")).is_err(), "{p}/inside");
+            assert!(
+                l.package_dir("/opt/x/bin/tool", Some(Path::new(&p)))
+                    .is_err(),
+                "program folder {p}"
+            );
+            let inside = l.sensitive_inside(Path::new("/Users/me"));
+            assert!(
+                inside.iter().any(|t| t.contains(&format!("~/{rel}"))),
+                "{rel} is listed under home"
+            );
+        }
+        // A sibling that only shares a prefix is fine, and a folder above one is allowed.
+        assert!(l.read_folder("/Users/me/.ssh-notes").is_ok());
+        assert!(l.read_folder("/Users/me/.config").is_ok());
+        assert!(
+            l.sensitive_inside(Path::new("/Users/me/.config"))
+                .iter()
+                .any(|t| t.contains("~/.config/gcloud"))
+        );
+        assert!(l.sensitive_inside(Path::new("/Users/me/notes")).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_program_inside_a_sensitive_place_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = std::env::temp_dir()
+            .join(format!("dn-sens-{}", std::process::id()))
+            .canonicalize()
+            .unwrap_or_else(|_| {
+                std::env::temp_dir().join(format!("dn-sens-{}", std::process::id()))
+            });
+        std::fs::create_dir_all(home.join(".ssh")).unwrap();
+        let f = home.join(".ssh/tool");
+        std::fs::write(&f, b"x").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let l = Limits {
+            home: Some(home.canonicalize().unwrap()),
+            data_dir: None,
+        };
+        assert!(l.program(&f.to_string_lossy()).is_err());
+        let _ = std::fs::remove_dir_all(&home);
     }
 }

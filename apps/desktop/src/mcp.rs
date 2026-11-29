@@ -275,6 +275,9 @@ pub enum LaunchSandbox {
         /// The folder the sandbox always lets the program read: its working folder, else the
         /// one its command is in.
         program_folder: String,
+        /// Known-sensitive places inside the folders it may read (not refused: the prompt
+        /// says it can reach them).
+        contains: Vec<String>,
     },
 }
 
@@ -297,19 +300,32 @@ impl LaunchRequest {
                         allow,
                         read,
                         executables,
-                    } => LaunchSandbox::Sandboxed {
-                        allow,
-                        read,
-                        executables,
+                    } => {
                         // Where the folder is unusable the server doesn't start, so this
                         // is never approved empty.
-                        program_folder: crate::sandbox::program_folder(
+                        let program_folder = crate::sandbox::program_folder(
                             command,
                             cwd.as_deref().map(std::path::Path::new),
                         )
                         .map(|p| p.display().to_string())
-                        .unwrap_or_default(),
-                    },
+                        .unwrap_or_default();
+                        let limits = crate::sandbox::Limits::new(None);
+                        let mut contains: Vec<String> = Vec::new();
+                        for f in read.iter().chain(std::iter::once(&program_folder)) {
+                            for c in limits.sensitive_inside(std::path::Path::new(f)) {
+                                if !contains.contains(&c) {
+                                    contains.push(c);
+                                }
+                            }
+                        }
+                        LaunchSandbox::Sandboxed {
+                            allow,
+                            read,
+                            executables,
+                            program_folder,
+                            contains,
+                        }
+                    }
                 },
                 server_name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
                 command: command.clone(),
@@ -371,6 +387,7 @@ impl LaunchRequest {
                 read,
                 executables,
                 program_folder,
+                contains,
             } => {
                 let list = |v: &[String], none: &str| {
                     if v.is_empty() {
@@ -383,6 +400,14 @@ impl LaunchRequest {
                     String::new()
                 } else {
                     format!(" It may also start: {}.", executables.join(", "))
+                };
+                let others = if contains.is_empty() {
+                    others
+                } else {
+                    format!(
+                        "{others} Those folders hold {}, and it can read them.",
+                        contains.join(", ")
+                    )
                 };
                 format!(
                     "\n\nIt runs in the sandbox. It can read only: {}, and the folder its program is in ({}). It can reach only: {}.{} It can write only in its own folder. You'll be asked again if the command or what it may use changes.",
