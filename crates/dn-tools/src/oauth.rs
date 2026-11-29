@@ -136,8 +136,8 @@ pub fn explain_oauth_error(code: &str) -> Option<&'static str> {
              the app."
         }
         "client_user_mismatch" => {
-            "This client belongs to another Google account. A Personal-mode client only \
-             works for the account that made it."
+            "This app belongs to another Google account. Sign in with the account that made \
+             it."
         }
         "admin_policy_enforced" | "org_internal" => {
             "Your organisation's admin doesn't allow this app. Ask them to allow it."
@@ -164,8 +164,41 @@ fn oauth_code_in(text: &str) -> Option<&'static str> {
     .find(|c| text.contains(c))
 }
 
+/// Text from outside (a redirect's `error`, the authorization server's error body via rmcp)
+/// as it may go into logs and developer messages: no control characters, at most
+/// `MAX_OUTSIDE_TEXT` characters.
+const MAX_OUTSIDE_TEXT: usize = 300;
+
+fn outside_text(text: &str) -> String {
+    let mut out: String = text
+        .chars()
+        .map(|c| {
+            // Control characters, line and paragraph separators, and bidi overrides.
+            let hidden = c.is_control()
+                || matches!(c, '\u{2028}' | '\u{2029}' | '\u{200e}' | '\u{200f}')
+                || ('\u{202a}'..='\u{202e}').contains(&c)
+                || ('\u{2066}'..='\u{2069}').contains(&c);
+            if hidden { ' ' } else { c }
+        })
+        .take(MAX_OUTSIDE_TEXT)
+        .collect();
+    if text.chars().count() > MAX_OUTSIDE_TEXT {
+        out.push('…');
+    }
+    out
+}
+
+/// The value of `name` in `url`'s query, if any.
+fn query_value(url: &str, name: &str) -> Option<String> {
+    reqwest::Url::parse(url).ok().and_then(|u| {
+        u.query_pairs()
+            .find(|(k, _)| k == name)
+            .map(|(_, v)| v.into_owned())
+    })
+}
+
 fn auth_err(config: &McpServerConfig, e: AuthError) -> ToolError {
-    let text = e.to_string();
+    let text = outside_text(&e.to_string());
     let explained = oauth_code_in(&text).and_then(explain_oauth_error);
     let kind = match e {
         AuthError::AuthorizationRequired
@@ -250,20 +283,35 @@ impl PendingAuthorization {
         &self.session.redirect_uri
     }
 
+    /// The `state` this sign-in sent; its redirect must carry the same one. Pass it to
+    /// [`LoopbackRedirect::wait`].
+    pub fn state(&self) -> Option<String> {
+        query_value(self.authorize_url(), "state").filter(|s| !s.is_empty())
+    }
+
     /// Exchange the code from the redirect URL (validates `state`, sends the PKCE verifier)
     /// and store the tokens.
     pub async fn complete(self, callback_url: &str) -> Result<(), ToolError> {
+        // Only a redirect for this sign-in counts, including an error one: another program
+        // on this computer could otherwise end the sign-in with a made-up `error=`.
+        let expected = self.state();
+        if expected.is_none() || query_value(callback_url, "state") != expected {
+            return Err(err(
+                &self.config,
+                ToolErrorKind::AuthRequired,
+                "oauth: the redirect isn't for this sign-in (its state doesn't match)",
+            ));
+        }
         // The service sent the browser back with an error (RFC 6749 §4.1.2.1): say what it
         // means instead of a generic failure.
-        if let Some(code) = reqwest::Url::parse(callback_url).ok().and_then(|u| {
-            u.query_pairs()
-                .find(|(k, _)| k == "error")
-                .map(|(_, v)| v.into_owned())
-        }) {
+        if let Some(code) = query_value(callback_url, "error") {
             let e = err(
                 &self.config,
                 ToolErrorKind::AuthRequired,
-                format!("oauth: the service refused sign-in: {code}"),
+                format!(
+                    "oauth: the service refused sign-in: {}",
+                    outside_text(&code)
+                ),
             );
             return Err(match explain_oauth_error(&code) {
                 Some(m) => e.with_person_message(m),
@@ -410,17 +458,30 @@ impl LoopbackRedirect {
 
     /// Like [`Self::wait`], giving up with `TimedOut` after `timeout` (the user closed the
     /// browser tab, …).
-    pub async fn wait_timeout(self, timeout: std::time::Duration) -> std::io::Result<String> {
-        tokio::time::timeout(timeout, self.wait())
+    pub async fn wait_timeout(
+        self,
+        state: &str,
+        timeout: std::time::Duration,
+    ) -> std::io::Result<String> {
+        tokio::time::timeout(timeout, self.wait(state))
             .await
             .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "no OAuth redirect"))?
     }
 
-    /// Wait for the browser to hit `/callback`; returns the full redirect URL. The page only
-    /// says to return to the app: whether sign-in worked is known after
-    /// [`PendingAuthorization::complete`]. Requests to other paths (favicon…) get a 404, and a
-    /// connection that doesn't send a request line within 5 s is dropped.
-    pub async fn wait(self) -> std::io::Result<String> {
+    /// Wait for the browser to hit `/callback` with this sign-in's `state`
+    /// ([`PendingAuthorization::state`]); returns the full redirect URL. The page only says
+    /// to return to the app: whether sign-in worked is known after
+    /// [`PendingAuthorization::complete`]. A callback with another or no `state` gets a 400
+    /// and waiting goes on, so another program can't end the sign-in. Requests to other
+    /// paths (favicon…) get a 404, and a connection that doesn't send a request line within
+    /// 5 s is dropped.
+    pub async fn wait(self, state: &str) -> std::io::Result<String> {
+        if state.is_empty() {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "a sign-in needs its state to wait for",
+            ));
+        }
         loop {
             let (mut sock, _) = self.listener.accept().await?;
             let mut buf = vec![0u8; 8192];
@@ -449,6 +510,18 @@ impl LoopbackRedirect {
                 .and_then(|l| l.split_whitespace().nth(1))
                 .unwrap_or("")
                 .to_owned();
+            let base = self.redirect_uri.trim_end_matches("/callback");
+            let url = format!("{base}{target}");
+            if target.starts_with("/callback")
+                && query_value(&url, "state").as_deref() != Some(state)
+            {
+                let _ = sock
+                    .write_all(
+                        b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                continue;
+            }
             if target.starts_with("/callback") {
                 let body = "<html><body>Almend received the sign-in response. You can close \
                             this window and return to the app.</body></html>";
@@ -458,8 +531,7 @@ impl LoopbackRedirect {
                     body.len()
                 );
                 sock.write_all(resp.as_bytes()).await?;
-                let base = self.redirect_uri.trim_end_matches("/callback");
-                return Ok(format!("{base}{target}"));
+                return Ok(url);
             }
             let _ = sock
                 .write_all(
@@ -524,7 +596,7 @@ mod tests {
     async fn loopback_captures_callback() {
         let lb = LoopbackRedirect::bind().await.unwrap();
         let uri = lb.redirect_uri().to_owned();
-        let waiter = tokio::spawn(lb.wait());
+        let waiter = tokio::spawn(async move { lb.wait("xyz").await });
         let addr = uri
             .trim_start_matches("http://")
             .trim_end_matches("/callback")
@@ -533,11 +605,43 @@ mod tests {
         s.write_all(b"GET /favicon.ico HTTP/1.1\r\nHost: x\r\n\r\n")
             .await
             .unwrap();
+        // Another program's callback, with another or no state: answered 400, not taken.
+        for forged in [
+            "GET /callback?error=access_denied&state=other HTTP/1.1\r\nHost: x\r\n\r\n",
+            "GET /callback?error=access_denied HTTP/1.1\r\nHost: x\r\n\r\n",
+        ] {
+            let mut s = tokio::net::TcpStream::connect(&addr).await.unwrap();
+            s.write_all(forged.as_bytes()).await.unwrap();
+            let mut answer = String::new();
+            s.read_to_string(&mut answer).await.unwrap();
+            assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+        }
         let mut s = tokio::net::TcpStream::connect(&addr).await.unwrap();
         s.write_all(b"GET /callback?code=abc&state=xyz HTTP/1.1\r\nHost: x\r\n\r\n")
             .await
             .unwrap();
         let got = waiter.await.unwrap().unwrap();
         assert_eq!(got, format!("{uri}?code=abc&state=xyz"));
+
+        // Without a state to wait for, nothing is accepted.
+        let lb = LoopbackRedirect::bind().await.unwrap();
+        assert_eq!(
+            lb.wait("").await.unwrap_err().kind(),
+            std::io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn outside_text_has_no_control_characters_and_is_capped() {
+        assert_eq!(
+            outside_text("bad\r\nINFO forged line\u{1b}[31m"),
+            "bad  INFO forged line [31m"
+        );
+        let long = "x".repeat(MAX_OUTSIDE_TEXT + 50);
+        let cut = outside_text(&long);
+        assert_eq!(cut.chars().count(), MAX_OUTSIDE_TEXT + 1);
+        assert!(cut.ends_with('…'));
+        assert_eq!(outside_text("access_denied"), "access_denied");
+        assert_eq!(outside_text("a\u{2028}b\u{202e}c\u{2066}d"), "a b c d");
     }
 }
