@@ -118,6 +118,7 @@ pub fn to_tool_output(out: &McpCallOutput) -> ToolOutput {
     ToolOutput {
         content: parts,
         is_error: out.is_error,
+        origins: dn_core::origin::Origins::new(),
     }
 }
 

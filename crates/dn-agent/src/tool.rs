@@ -44,6 +44,9 @@ pub struct ToolOutput {
     /// The tool ran (or was refused) and failed in a way the model should see and may
     /// recover from (bad arguments, not found, user denied approval, ...).
     pub is_error: bool,
+    /// Where its content came from (ADR-0022): a connected service with a data rule, or
+    /// stored content read back (past chats). The run inherits them.
+    pub origins: dn_core::origin::Origins,
 }
 
 impl ToolOutput {
@@ -51,13 +54,21 @@ impl ToolOutput {
         Self {
             content: vec![ContentPart::Text { text: text.into() }],
             is_error: false,
+            origins: dn_core::origin::Origins::new(),
         }
+    }
+
+    /// With the origins of what its content came from.
+    pub fn with_origins(mut self, origins: dn_core::origin::Origins) -> Self {
+        self.origins = origins;
+        self
     }
 
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             content: vec![ContentPart::Text { text: text.into() }],
             is_error: true,
+            origins: dn_core::origin::Origins::new(),
         }
     }
 }
