@@ -92,12 +92,13 @@ pub fn set(conn: &Connection, s: &Summary) -> Result<()> {
     Ok(())
 }
 
-/// The conversation's summary, if any.
+/// The conversation's summary, if any (none for a deleted chat).
 pub fn get(conn: &Connection, conversation_id: Id) -> Result<Option<Summary>> {
     let row: Option<(String, String, Option<String>, String, i64)> = conn
         .query_row(
-            "SELECT first_verbatim, text, origins, model, updated_at
-             FROM store_summaries WHERE conversation_id = ?1",
+            "SELECT s.first_verbatim, s.text, s.origins, s.model, s.updated_at
+             FROM store_summaries s JOIN store_conversations c ON c.id = s.conversation_id
+             WHERE s.conversation_id = ?1 AND c.deleted_at IS NULL",
             [conversation_id.to_string()],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
         )
@@ -206,6 +207,23 @@ mod tests {
             set(&c, &summary(conv, ids[1], "late", tag)),
             Err(StoreError::OriginRemoved(_))
         ));
+    }
+
+    #[test]
+    fn an_edit_above_the_marker_removes_it() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let (conv, ids) = chat_with(&c, false);
+        set(&c, &summary(conv, ids[2], "s", Origins::new())).unwrap();
+        chat::truncate_from(&c, conv, ids[2]).unwrap();
+        assert_eq!(get(&c, conv).unwrap(), None);
+        // Cutting below the marker keeps it.
+        let (conv, ids) = chat_with(&c, false);
+        set(&c, &summary(conv, ids[1], "s", Origins::new())).unwrap();
+        chat::truncate_from(&c, conv, ids[2]).unwrap();
+        assert!(get(&c, conv).unwrap().is_some());
+        // A deleted chat's summary isn't read.
+        chat::delete_conversation(&c, conv).unwrap();
+        assert_eq!(get(&c, conv).unwrap(), None);
     }
 
     #[test]

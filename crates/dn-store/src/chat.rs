@@ -809,6 +809,13 @@ pub fn truncate_from(conn: &Connection, conversation_id: Id, from: Id) -> Result
          WHERE conversation_id = ?1 AND (created_at, id) >= (?2, ?3)",
         params![conversation_id.to_string(), created_at, id],
     )?;
+    // A running summary whose first verbatim message went with them no longer matches
+    // the chat (#510): it goes now, not at the next turn.
+    tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id = ?1 AND first_verbatim NOT IN
+             (SELECT id FROM store_messages WHERE conversation_id = ?1)",
+        [conversation_id.to_string()],
+    )?;
     bump_conversation(&tx, conversation_id, now_ms())?;
     tx.commit()?;
     Ok(n)
