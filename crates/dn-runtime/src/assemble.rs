@@ -111,7 +111,7 @@ impl From<AssembleError> for CoreError {
             } => CoreError::ModelUnavailable {
                 user_message: format!("This chat is too long for {model}."),
                 developer_message: format!("{needed} input tokens, budget {budget}"),
-                recovery: vec![],
+                recovery: vec![dn_core::RecoveryAction::NewChat],
             },
             AssembleError::Count(e) => e,
         }
@@ -194,7 +194,7 @@ fn render(parts: &Parts, template: &ChatRequest) -> (ChatRequest, usize) {
 }
 
 /// Tool call id → tool name, from the assistant messages' calls.
-fn tool_names<'a>(
+pub(crate) fn tool_names<'a>(
     messages: impl Iterator<Item = &'a ChatMessage>,
 ) -> std::collections::HashMap<String, String> {
     messages
@@ -300,7 +300,7 @@ pub async fn assemble(
                 continue;
             }
             return match policy.overflow {
-                Overflow::Fail => Err(AssembleError::TooLong {
+                Overflow::Fail | Overflow::Compact => Err(AssembleError::TooLong {
                     model: name,
                     needed: used,
                     budget,
