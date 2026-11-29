@@ -195,7 +195,6 @@ pub async fn run_loop_with(
     cancel: &CancelToken,
     on_event: &mut (dyn FnMut(AgentEvent) + Send),
 ) -> Result<RunOutcome, CoreError> {
-    let specs = tools.tools();
     // One id per run: the idempotency scope for tool calls (see `ToolContext::run_id`).
     let run_id = dn_core::Id::new();
     // Seeded from the conversation so far: a backend that reuses `call_0` across runs must
@@ -250,10 +249,12 @@ pub async fn run_loop_with(
         }
         meter.step();
         on_event(AgentEvent::StepStarted { step });
+        // Read at each step: a tool found by `search_tools` is offered from the next one.
+        let specs = tools.tools();
         let base = ChatRequest {
             model: cfg.model.clone(),
             messages: Vec::new(),
-            tools: specs.clone(),
+            tools: specs,
             max_tokens: cfg.max_tokens,
             temperature: cfg.temperature,
             response_schema: None,

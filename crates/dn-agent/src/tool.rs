@@ -80,6 +80,20 @@ pub trait ToolExecutor: Send + Sync {
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>>;
 }
 
+impl<T: ToolExecutor + ?Sized> ToolExecutor for std::sync::Arc<T> {
+    fn tools(&self) -> Vec<ToolSpec> {
+        (**self).tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        (**self).execute(call, ctx)
+    }
+}
+
 /// No tools: the loop degenerates to a single streamed model reply.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoTools;
