@@ -417,6 +417,8 @@ fn start(
     let (token, cancel) = reservation.into_parts();
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
+    // A chat request stops after this long, saying so (#513).
+    cfg.time_limit = Some(CHAT_TIME_LIMIT);
     let state = Arc::clone(state);
     let message_id = assistant.id;
     let model_ref = model.to_string();
@@ -450,6 +452,10 @@ fn start(
                 conversation_id: Some(conversation_id),
             },
         ),
+        chats: (mode == ArtifactMode::Tools).then(|| crate::chat_search::ChatSearch {
+            state: Arc::clone(&state),
+            conversation_id,
+        }),
     });
     // The chat's skill only narrows: approvals are decided behind this, by the executor.
     let tools = match &skill {
@@ -500,6 +506,8 @@ fn start(
         })
         .await;
         state.end_live(message_id);
+        // The turn is stored: the chat's entry in the past-chats index follows (#346).
+        crate::knowledge::chat_changed(conversation_id);
         // This run's waiting approvals closed with it; report them expired now.
         state.prune_closed_approvals();
         state.release(conversation_id, token);
@@ -517,6 +525,9 @@ fn start(
         }
     });
 }
+
+/// How long one chat request may run before it stops, saying so (#513).
+pub const CHAT_TIME_LIMIT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 
 /// Runs the agent loop and streams its events.
 #[allow(clippy::too_many_arguments)]
@@ -643,6 +654,10 @@ fn finish_of(stop: StopReason) -> (FinishReason, MessageStatus, &'static str) {
             "cancelled",
         ),
         StopReason::Failed => (FinishReason::Error, MessageStatus::Error, "failed"),
+        // Stuck caps (#513): the run's note says why, as the message's error.
+        StopReason::RepeatedCall => (FinishReason::Error, MessageStatus::Error, "repeated_call"),
+        StopReason::ToolErrors => (FinishReason::Error, MessageStatus::Error, "tool_errors"),
+        StopReason::TimeLimit => (FinishReason::Error, MessageStatus::Error, "time_limit"),
     }
 }
 
@@ -694,10 +709,16 @@ fn persist(
         }
     };
     let (finish_reason, status, stop) = finish_of(outcome.result.stop);
+    let note = outcome.stop_note.clone();
+    // The run's end goes on its last assistant row (a run can end with tool results).
+    let last_assistant = outcome
+        .messages
+        .iter()
+        .rposition(|m| m.role == Role::Assistant);
     let mut msgs = outcome.messages.into_iter();
     match msgs.next() {
         Some(first) if first.role == Role::Assistant => {
-            let last_row = msgs.len() == 0;
+            let last_row = last_assistant == Some(0);
             store::finish_message(
                 &db,
                 placeholder,
@@ -714,7 +735,7 @@ fn persist(
                     } else {
                         FinishReason::ToolCalls
                     }),
-                    error: None,
+                    error: if last_row { note.clone() } else { None },
                 },
             )?;
         }
@@ -728,7 +749,7 @@ fn persist(
                     tool_calls: vec![],
                     status,
                     finish_reason: Some(finish_reason),
-                    error: None,
+                    error: note.clone(),
                 },
             )?;
             if let Some(m) = other {
@@ -740,6 +761,7 @@ fn persist(
                     RunEnd {
                         status,
                         finish_reason,
+                        error: note.clone(),
                     },
                     true,
                     failed_calls,
@@ -748,7 +770,6 @@ fn persist(
         }
     }
     let rest: Vec<ChatMessage> = msgs.collect();
-    let n = rest.len();
     for (i, m) in rest.into_iter().enumerate() {
         add_run_message(
             &db,
@@ -758,10 +779,19 @@ fn persist(
             RunEnd {
                 status,
                 finish_reason,
+                error: note.clone(),
             },
-            i + 1 == n,
+            last_assistant == Some(i + 1),
             failed_calls,
         )?;
+    }
+    if let Some(message) = note {
+        // A stuck stop (#513): what was done is stored; the note says why it stopped.
+        return Ok(ChatEvent::Error {
+            message_id: placeholder,
+            message,
+            recovery: vec![],
+        });
     }
     Ok(ChatEvent::Done {
         message_id: placeholder,
@@ -772,10 +802,12 @@ fn persist(
 }
 
 /// How the run ended; applied to its last assistant row.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct RunEnd {
     status: MessageStatus,
     finish_reason: FinishReason,
+    /// Why a stuck run stopped (#513), on its last assistant row.
+    error: Option<String>,
 }
 
 fn add_run_message(
@@ -790,6 +822,7 @@ fn add_run_message(
     let RunEnd {
         status,
         finish_reason,
+        error,
     } = end;
     let failed_tool = m.role == Role::Tool
         && m.tool_call_id
@@ -802,6 +835,7 @@ fn add_run_message(
             role: m.role,
             content: m.content.clone(),
             tool_call_id: m.tool_call_id.clone(),
+            origins: dn_core::origin::Origins::new(),
             model: (m.role == Role::Assistant).then(|| model.to_string()),
             status: if failed_tool {
                 MessageStatus::Error
@@ -827,7 +861,7 @@ fn add_run_message(
                 } else {
                     FinishReason::ToolCalls
                 }),
-                error: None,
+                error: if last { error } else { None },
             },
         )?;
     }
@@ -835,7 +869,7 @@ fn add_run_message(
 }
 
 /// The measured effective context of a local catalogue model, by catalogue id (#350).
-fn measured_context(state: &AppState, model: &ModelRef) -> Option<u32> {
+pub(crate) fn measured_context(state: &AppState, model: &ModelRef) -> Option<u32> {
     let ModelRef::Local { model_id } = model else {
         return None;
     };
@@ -1048,15 +1082,29 @@ mod tests {
         }
         assert!(stop(&st, conv.id));
         wait_idle(&st, conv.id).await;
-        let db = st.db().unwrap();
-        let msgs = store::list_messages(&db, conv.id).unwrap();
-        assert_eq!(msgs[1].status, MessageStatus::Cancelled);
-        let full = FakeChatModel::reply_for(&crate::fake::test_support::request("stop me"));
-        assert!(msgs[1].text().len() < full.len());
-        let run = crate::runs::for_message(&db, msgs[1].id)
+        {
+            let db = st.db().unwrap();
+            let msgs = store::list_messages(&db, conv.id).unwrap();
+            assert_eq!(msgs[1].status, MessageStatus::Cancelled);
+            let full = FakeChatModel::reply_for(&crate::fake::test_support::request("stop me"));
+            assert!(msgs[1].text().len() < full.len());
+            let run = crate::runs::for_message(&db, msgs[1].id)
+                .unwrap()
+                .expect("a run record");
+            assert_eq!(run.stop, StopReason::Cancelled);
+        }
+        // The Done event is sent after the row is stored and the busy flag is released, so
+        // wait for it rather than assume it's there (flaky on CI otherwise).
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !events
+            .lock()
             .unwrap()
-            .expect("a run record");
-        assert_eq!(run.stop, StopReason::Cancelled);
+            .iter()
+            .any(|e| matches!(e, ChatEvent::Done { .. }))
+        {
+            assert!(std::time::Instant::now() < deadline, "no Done event");
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
         assert!(matches!(
             events.lock().unwrap().last(),
             Some(ChatEvent::Done {
@@ -1377,6 +1425,98 @@ mod tests {
         let tool = tool.expect("tool result stored");
         assert_eq!(tool.status, MessageStatus::Error);
         assert!(tool.text().contains("calculator offline"));
+    }
+
+    /// Asks for the same calculation every time, never answering.
+    struct AlwaysCalc;
+
+    impl ChatModel for AlwaysCalc {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::{StreamEvent, ToolCall};
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::ToolCall {
+                        call: ToolCall {
+                            id: "call_1".into(),
+                            name: "calc".into(),
+                            arguments: serde_json::json!({ "q": "6*7" }),
+                        },
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::ToolCalls,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stuck_run_is_stored_and_says_why_it_stopped() {
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(AlwaysCalc));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        s.tools = Arc::new(Calc(false));
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (events, s1) = sink();
+        send(&st, conv.id, "what is 6*7?".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        for _ in 0..100 {
+            if events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, ChatEvent::Error { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let evs = events.lock().unwrap().clone();
+        let Some(ChatEvent::Error { message, .. }) = evs.last() else {
+            panic!("{evs:?}");
+        };
+        assert!(message.contains("seems stuck"), "{message}");
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let roles: Vec<Role> = msgs.iter().map(|m| m.role).collect();
+        assert_eq!(
+            roles,
+            [
+                Role::User,
+                Role::Assistant,
+                Role::Tool,
+                Role::Assistant,
+                Role::Tool,
+                Role::Assistant,
+                Role::Tool
+            ]
+        );
+        // The last assistant row carries the stop; the third call has a result but didn't run.
+        let last = &msgs[5];
+        assert_eq!(last.status, MessageStatus::Error);
+        assert_eq!(last.error.as_deref(), Some(message.as_str()));
+        assert!(msgs[6].text().contains("Not run"));
+        assert!(
+            msgs[1..5]
+                .iter()
+                .all(|m| m.status == MessageStatus::Complete)
+        );
     }
 
     // ---- artifacts (T-ART-06)
@@ -1756,6 +1896,7 @@ mod tests {
             artifacts: None,
             contrast: true,
             data: None,
+            chats: None,
         };
         let ctx = dn_agent::ToolContext {
             agent_id: "assistant.default".into(),

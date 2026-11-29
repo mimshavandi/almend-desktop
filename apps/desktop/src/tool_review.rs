@@ -89,6 +89,9 @@ pub struct ToolView {
     pub runs_without_asking: bool,
     pub disabled: bool,
     pub choice: ToolChoice,
+    /// It sends, answers or pays: it always asks and every call is recorded; only "Ask
+    /// every time" and "Off" can be chosen.
+    pub approval_required: bool,
     pub flag: Option<ToolFlag>,
     /// Sent back by "Mark reviewed", so only the version the user saw is recorded.
     pub fingerprint: String,
@@ -210,7 +213,7 @@ fn check_available(exec: &dn_tools::Executor) -> IpcResult<()> {
         return Err(IpcError::new(
             "unavailable",
             "Tools are turned off after an internal error, so your tool settings can't be \
-             skipped. Restart Demios to use tools again.",
+             skipped. Restart Almend to use tools again.",
         ));
     }
     Ok(())
@@ -242,12 +245,66 @@ pub fn effective_overrides(
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
+    // What a Connect entry says about its server's tools (#245, #332). A level only makes
+    // a tool stricter than the app's own; the person's own level still wins, as for any
+    // tool. An approval-required mark and "only listed tools" can't be undone by a setting.
+    for cap in caps {
+        let Some(rules) = settings.connect_tools.get(&cap.server_id) else {
+            continue;
+        };
+        let ov = out.entry(cap.spec.id.clone()).or_default();
+        match rules.tool(&cap.tool_name) {
+            Some(t) => {
+                if ov.risk.is_none() {
+                    let trusted = settings
+                        .mcp_servers
+                        .iter()
+                        .find(|s| s.id == cap.server_id)
+                        .is_some_and(|s| s.trusts_annotations());
+                    let seeded = dn_tools::capability::seed_risk(&cap.hints, trusted);
+                    if t.risk > seeded {
+                        ov.risk = Some(t.risk);
+                    }
+                }
+                if t.approval_required {
+                    ov.approval_required = true;
+                }
+            }
+            None if rules.only_listed => ov.disabled = true,
+            None => {}
+        }
+    }
+    // A tool that sends, answers or pays is never set below external_write: at Read its
+    // calls would skip the side-effect ledger. The capability enforces it too.
+    for ov in out.values_mut() {
+        if ov.approval_required
+            && let Some(r) = ov.risk
+        {
+            ov.risk = Some(dn_tools::capability::floored_risk(true, r));
+        }
+    }
     for cap in caps {
         if flag(settings, cap, &fingerprint(cap)).is_some() {
             out.entry(cap.spec.id.clone()).or_default().approval = Some(ApprovalPolicy::AlwaysAsk);
         }
     }
     out
+}
+
+/// A tool that sends, answers or pays asks every time: only "Ask every time", "Off" and
+/// the default (which asks every time for it) can be chosen.
+fn allowed_choice(approval_required: bool, choice: ToolChoice) -> IpcResult<()> {
+    if approval_required
+        && matches!(
+            choice,
+            ToolChoice::AskOncePerChat | ToolChoice::RunWithoutAsking
+        )
+    {
+        return Err(IpcError::invalid(
+            "This tool sends, answers or pays, so it asks every time. You can turn it off.",
+        ));
+    }
+    Ok(())
 }
 
 /// How many tools of `server_id` are new or changed.
@@ -262,6 +319,9 @@ pub fn forget_removed(settings: &mut Settings) {
     let ids: HashSet<&str> = settings.mcp_servers.iter().map(|s| s.id.as_str()).collect();
     settings
         .reviewed_tools
+        .retain(|server, _| ids.contains(server.as_str()));
+    settings
+        .connect_tools
         .retain(|server, _| ids.contains(server.as_str()));
     // By each known server's own prefix, not by splitting the id: ids are `[a-z0-9_-]+`
     // (`McpServerConfig::validate`), but this doesn't depend on it.
@@ -321,6 +381,7 @@ pub fn views(
                 runs_without_asking: c.approval == ApprovalPolicy::Auto && !c.disabled,
                 disabled: c.disabled,
                 choice: ToolChoice::of(settings.tool_overrides.get(&c.spec.id)),
+                approval_required: c.spec.approval_required,
                 flag: flag(settings, c, &fp),
                 fingerprint: fp,
             }
@@ -366,9 +427,20 @@ impl crate::state::AppState {
         check_available(exec)?;
         let mut settings = self.settings()?;
         let caps = exec.capabilities();
+        let mut dirty = false;
         if let Some(id) = connected
             && record_first(&mut settings, id, &caps)
         {
+            dirty = true;
+        }
+        // A newer catalogue's tool rules for servers added through Connect. A catalogue
+        // that can't be checked changes nothing: the saved rules stay.
+        if let Ok(cat) = crate::connect::load()
+            && crate::connect::refresh_tool_rules(&cat, &mut settings)
+        {
+            dirty = true;
+        }
+        if dirty {
             self.save_settings(&settings)?;
         }
         exec.set_overrides(effective_overrides(&settings, &caps));
@@ -407,6 +479,11 @@ impl crate::state::AppState {
             return Err(IpcError::new("not_found", "That server no longer exists."));
         }
         let id = dn_tools::capability::capability_id(server_id, tool);
+        let required = exec
+            .capabilities()
+            .iter()
+            .any(|c| c.spec.id == id && c.spec.approval_required);
+        allowed_choice(required, choice)?;
         let current = settings.tool_overrides.remove(&id);
         if let Some(ov) = choice.apply(current) {
             settings.tool_overrides.insert(id, ov);
@@ -486,6 +563,37 @@ mod tests {
 
     fn find<'a>(caps: &'a [McpCapability], name: &str) -> &'a McpCapability {
         caps.iter().find(|c| c.tool_name == name).unwrap()
+    }
+
+    /// A tool that sends, answers or pays can't be put below external_write by a stored
+    /// level, nor set to stop asking.
+    #[test]
+    fn an_approval_required_tool_keeps_its_floor_and_asks() {
+        let mut settings = Settings::default();
+        settings.tool_overrides.insert(
+            "mcp.mail.send".into(),
+            CapabilityOverride {
+                risk: Some(RiskTier::Read),
+                approval_required: true,
+                ..Default::default()
+            },
+        );
+        let send = tool("send", "Sends mail", read_only());
+        let caps = connect(&settings, "mail", &[send], true);
+        let ov = effective_overrides(&settings, &caps);
+        assert_eq!(ov["mcp.mail.send"].risk, Some(RiskTier::ExternalWrite));
+        let c = find(&caps, "send");
+        assert_eq!(c.spec.risk, RiskTier::ExternalWrite);
+        assert_eq!(c.approval, ApprovalPolicy::AlwaysAsk);
+        assert!(views(&settings, "mail", true, &caps)[0].approval_required);
+
+        for c in [ToolChoice::AskOncePerChat, ToolChoice::RunWithoutAsking] {
+            assert_eq!(allowed_choice(true, c).unwrap_err().code, "invalid_input");
+            assert!(allowed_choice(false, c).is_ok());
+        }
+        for c in [ToolChoice::AlwaysAsk, ToolChoice::Off, ToolChoice::Default] {
+            assert!(allowed_choice(true, c).is_ok());
+        }
     }
 
     #[test]

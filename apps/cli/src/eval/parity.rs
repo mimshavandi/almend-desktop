@@ -980,6 +980,7 @@ pub fn history(set: &Set, root: &SetRoot, case: &Case) -> Result<Vec<ChatMessage
             end_line: text.lines().count().max(1) as u32,
             text,
             score: 1.0,
+            origins: Default::default(),
         });
     }
     let (block, _) = dn_knowledge::context_block(&hits);

@@ -11,6 +11,7 @@ export const PERMISSION_ORDER: AddonPermission[] = [
   "notify",
   "network",
   "jobs",
+  "models",
 ];
 
 export function permissionLabel(p: AddonPermission): string {
@@ -29,6 +30,9 @@ export function permissionLabel(p: AddonPermission): string {
       return "Send data to the internet";
     case "jobs":
       return "Run background jobs";
+    case "models":
+      // Its plain name until the owner approves the consent wording (Design System).
+      return "models";
   }
 }
 
@@ -49,6 +53,8 @@ export function permissionHelp(v: AddonPermissionView): string {
       return `Only to ${v.hosts.join(", ")}. What it sends there leaves this computer, and Delete all local data can't remove it.`;
     case "jobs":
       return "Each job stays off until you turn it on. Jobs never approve anything on their own.";
+    case "models":
+      return "";
   }
 }
 
@@ -105,7 +111,7 @@ export function runText(r: JobRun): string {
         : `Last ran ${timeText(r.started_at)}`;
     case "skipped":
       return r.not_fresh
-        ? `Skipped ${timeText(r.scheduled_for)}: it was no longer useful by the time Demios was open`
+        ? `Skipped ${timeText(r.scheduled_for)}: it was no longer useful by the time Almend was open`
         : `Skipped ${timeText(r.scheduled_for)}`;
     case "failed":
       return `Last run failed at ${timeText(r.started_at)}${r.error === null ? "" : `: ${r.error}`}`;
@@ -114,6 +120,6 @@ export function runText(r: JobRun): string {
     case "cancelled":
       return `Last run at ${timeText(r.started_at)} was stopped`;
     case "interrupted":
-      return `Last run at ${timeText(r.started_at)} was interrupted when Demios closed`;
+      return `Last run at ${timeText(r.started_at)} was interrupted when Almend closed`;
   }
 }
