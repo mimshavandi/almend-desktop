@@ -124,14 +124,14 @@ impl rmcp::ClientHandler for Notifications {
     }
 }
 
-/// Owns a stdio server's process. The child leads its own process group (Unix) or job object
-/// (Windows), so terminating it also stops grandchildren (e.g. the node process an `npx`
-/// launcher starts).
+use crate::config::StdioSandbox;
+
 /// The largest file a sandboxed server can write (`RLIMIT_FSIZE`).
 const SANDBOX_FILE_CAP: u64 = 100 * 1024 * 1024;
 
-use crate::config::StdioSandbox;
-
+/// Owns a stdio server's process. The child leads its own process group (Unix) or job object
+/// (Windows), so terminating it also stops grandchildren (e.g. the node process an `npx`
+/// launcher starts).
 struct ChildGuard {
     child: Option<Box<dyn process_wrap::tokio::ChildWrapper>>,
 }
@@ -416,7 +416,6 @@ impl McpClient {
         }
     }
 
-    /// Drop the current connection (kills a stdio child) and connect again.
     /// A sandboxed server's egress proxy while it's connected: its address and how many
     /// connections it refused (for the server's row).
     pub async fn egress_proxy(&self) -> Option<(std::net::SocketAddr, u64)> {
@@ -427,6 +426,7 @@ impl McpClient {
             .map(|p| (p.addr(), p.refused()))
     }
 
+    /// Drop the current connection (kills a stdio child) and connect again.
     pub async fn restart(&self) -> Result<(), ToolError> {
         self.shutdown().await;
         self.connect().await
@@ -478,10 +478,16 @@ impl McpClient {
         let program = std::path::PathBuf::from(command);
         let package_dir = match cwd {
             Some(c) => std::path::PathBuf::from(c),
-            None => program
-                .parent()
-                .map(std::path::Path::to_path_buf)
-                .unwrap_or_else(|| std::path::PathBuf::from("/")),
+            None => match program.parent() {
+                // Never `/`: that would let it read the whole disk.
+                Some(p) if p.parent().is_some() => p.to_path_buf(),
+                _ => {
+                    return Err(self.err(
+                        ToolErrorKind::Config,
+                        "a sandboxed server's command must be inside a folder it may read",
+                    ));
+                }
+            },
         };
         let spec = dn_sandbox::ServiceSpec {
             name: self.config.id.clone(),

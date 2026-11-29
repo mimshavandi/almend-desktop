@@ -281,8 +281,9 @@ pub fn destination(cfg: &McpServerConfig) -> String {
     }
 }
 
-/// An edit keeps what the form doesn't show: timeouts, annotation trust, the working
-/// directory and the sandbox choice stay as they were.
+/// An edit keeps what the form doesn't show: timeouts, annotation trust and the working
+/// directory stay as they were, and so does the sandbox choice while the program (command
+/// and arguments) is the same.
 pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpServerConfig {
     let mut out = existing.clone();
     out.display_name = edited.display_name;
@@ -291,14 +292,29 @@ pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpSer
             McpTransport::Stdio {
                 command, args, env, ..
             },
-            McpTransport::Stdio { cwd, sandbox, .. },
-        ) => McpTransport::Stdio {
-            command,
-            args,
-            env,
-            cwd: cwd.clone(),
-            sandbox: sandbox.clone(),
-        },
+            McpTransport::Stdio {
+                cwd,
+                sandbox,
+                command: old_command,
+                args: old_args,
+                ..
+            },
+        ) => {
+            // A choice made for one program never carries over to another: a new command
+            // or arguments need a new choice.
+            let same = command == *old_command && args == *old_args;
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd: cwd.clone(),
+                sandbox: if same {
+                    sandbox.clone()
+                } else {
+                    dn_tools::StdioSandbox::Missing
+                },
+            }
+        }
         (t, _) => t,
     };
     out
@@ -1497,6 +1513,29 @@ mod tests {
         assert!(st.mcp_server("other").is_ok());
         drop(st);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A sandbox choice belongs to one program: an edit that changes the command or its
+    /// arguments needs a new choice; one that changes only the name keeps it.
+    #[test]
+    fn a_sandbox_choice_doesnt_carry_over_to_another_program() {
+        let existing =
+            McpServerConfig::stdio("files", "/bin/mcp-files", vec!["-v".into()]).unsandboxed();
+        let sandbox_of = |c: &McpServerConfig| match &c.transport {
+            McpTransport::Stdio { sandbox, .. } => sandbox.clone(),
+            _ => panic!("stdio"),
+        };
+        let edited = |command: &str, args: Vec<String>| {
+            let mut e = McpServerConfig::stdio("files", command, args);
+            e.display_name = Some("Files".into());
+            e
+        };
+        let same = merge_edit(&existing, edited("/bin/mcp-files", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&same), dn_tools::StdioSandbox::Unsandboxed);
+        let other_program = merge_edit(&existing, edited("/bin/other", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&other_program), dn_tools::StdioSandbox::Missing);
+        let other_args = merge_edit(&existing, edited("/bin/mcp-files", vec!["--all".into()]));
+        assert_eq!(sandbox_of(&other_args), dn_tools::StdioSandbox::Missing);
     }
 
     #[test]
