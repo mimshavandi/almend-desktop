@@ -106,6 +106,7 @@
     "allow-addon-set-permission",
     "allow-addon-set-enabled",
     "allow-addon-set-models-local-only",
+    "allow-addon-cloud-consent-begin",
     "allow-addons-start-jobs",
     "allow-addons-paused",
     "allow-addons-set-paused",

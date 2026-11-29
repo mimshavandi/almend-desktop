@@ -12,6 +12,7 @@ import {
   type MissedRunRule,
 } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { permissionHelp, permissionLabel, ruleLabel, runText, scheduleText, sortPermissions, timeText } from "./addonText";
 import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch } from "./primitives";
 import { useToast } from "./toast";
@@ -128,7 +129,13 @@ export function AddonsPage({ api }: { api: Api }) {
                 <span className="row-title">
                   {a.name} <StatusBadge a={a} paused={paused === true} />
                 </span>
-                <span className="dn-help">{a.state === "not_running" && a.reason !== null ? a.reason : `Version ${a.version}`}</span>
+                <span className="dn-help">
+                  {a.state === "not_running" && a.reason !== null
+                    ? a.reason
+                    : a.cloud_refused !== null
+                      ? firstSentence(a.cloud_refused)
+                      : `Version ${a.version}`}
+                </span>
               </div>
               <div className="row-actions">
                 <Button
@@ -271,6 +278,7 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
         )}
       </div>
       {!running && a.reason !== null && <InlineMessage tone="error">{a.reason}</InlineMessage>}
+      {running && a.cloud_refused !== null && <InlineMessage tone="warning">{a.cloud_refused}</InlineMessage>}
 
       {d.permissions.length > 0 && (
         <section className="card" aria-labelledby="addon-perms-h">
@@ -290,20 +298,32 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
             </InlineMessage>
           )}
           {sortPermissions(d.permissions).map((p) => (
-            <PermissionRow
-              key={p.permission}
-              view={p}
-              detail={d}
-              disabled={!running}
-              onChange={(on) => {
-                if (on && !p.asked) void askConsent();
-                else
-                  void act(
-                    api.addonSetPermission(a.id, p.permission, on),
-                    `${permissionLabel(p.permission)} ${on ? "turned on" : "turned off"}`,
-                  );
-              }}
-            />
+            <div key={p.permission}>
+              <PermissionRow
+                view={p}
+                detail={d}
+                disabled={!running}
+                onChange={(on) => {
+                  if (on && !p.asked) void askConsent();
+                  else
+                    void act(
+                      api.addonSetPermission(a.id, p.permission, on),
+                      `${permissionLabel(p.permission)} ${on ? "turned on" : "turned off"}`,
+                    );
+                }}
+              />
+              {p.permission === "models" && (
+                <LocalOnlyRow
+                  api={api}
+                  id={a.id}
+                  name={a.name}
+                  on={d.models_local_only}
+                  allowed={p.allowed}
+                  disabled={!running}
+                  act={act}
+                />
+              )}
+            </div>
           ))}
         </section>
       )}
@@ -346,6 +366,94 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
         />
       )}
     </div>
+  );
+}
+
+/** The first sentence of a message, for an add-on's row in the list. */
+function firstSentence(text: string): string {
+  const i = text.indexOf(". ");
+  return i === -1 ? text : text.slice(0, i + 1);
+}
+
+/**
+ * "Local models only" under "Use your Chat model" (Design System v49, AddonsSettings): on by
+ * default, disabled while the permission is off. Turning it off asks once; the confirm
+ * opens with a one-time consent from the backend, which turning it off needs.
+ */
+function LocalOnlyRow({
+  api,
+  id,
+  name,
+  on,
+  allowed,
+  disabled,
+  act,
+}: {
+  api: Api;
+  id: string;
+  name: string;
+  on: boolean;
+  allowed: boolean;
+  disabled: boolean;
+  act: (what: Promise<unknown>, done?: string) => Promise<void>;
+}) {
+  const [consent, setConsent] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const help = !allowed
+    ? "Allow “Use your Chat model” first."
+    : on
+      ? `${name} uses your Chat model only when it runs on this computer.`
+      : `${name} uses your Chat model wherever it runs, including in the cloud. What it reads goes to that model.`;
+  const ask = async () => {
+    setError(null);
+    try {
+      setConsent(await api.addonCloudConsentBegin(id));
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+  return (
+    <>
+      <Switch
+        label="Local models only"
+        ariaLabel={`Local models only for ${name}`}
+        description={help}
+        checked={on}
+        disabled={disabled || !allowed}
+        onCheckedChange={(v) => {
+          if (v) void act(api.addonSetModelsLocalOnly(id, true), `Local models only is on for ${name}`);
+          else void ask();
+        }}
+      />
+      {error !== null && consent === null && <InlineMessage tone="error">{error}</InlineMessage>}
+      <ConfirmDialog
+        open={consent !== null}
+        onOpenChange={(o) => {
+          if (!o && !busy) setConsent(null);
+        }}
+        title={`Let ${name} use a cloud model?`}
+        cancelLabel="Keep local only"
+        confirmLabel="Allow cloud"
+        busy={busy}
+        error={error}
+        onConfirm={() => {
+          if (consent === null) return;
+          setBusy(true);
+          setError(null);
+          void api
+            .addonSetModelsLocalOnly(id, false, consent)
+            .then(() => act(Promise.resolve(), `${name} may use a cloud model`))
+            .then(() => setConsent(null))
+            .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
+            .finally(() => setBusy(false));
+        }}
+      >
+        <p>
+          What {name} reads (your chats, files or tool results) may then be sent to your Chat model&rsquo;s provider.
+        </p>
+      </ConfirmDialog>
+    </>
   );
 }
 

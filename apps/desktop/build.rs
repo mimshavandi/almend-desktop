@@ -104,6 +104,7 @@ const COMMANDS: &[&str] = &[
     "addon_set_permission",
     "addon_set_enabled",
     "addon_set_models_local_only",
+    "addon_cloud_consent_begin",
     "addons_start_jobs",
     "addons_paused",
     "addons_set_paused",

@@ -15,6 +15,7 @@
 //!
 //! There's no unsandboxed mode: where the sandbox can't be set up, [`Sandbox::new`] says why.
 
+pub mod egress;
 mod service;
 pub mod spec;
 
