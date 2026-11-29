@@ -575,7 +575,17 @@ mod tests {
         // The person's title is theirs: a later removal doesn't reset it.
         let now = Origins::one(g.clone(), stamp(&c, &g).unwrap());
         set_generated_title(&c, conv.id, "Generated", &now).unwrap();
+        assert_eq!(
+            chat::get_conversation(&c, conv.id).unwrap().title_origins,
+            now
+        );
         chat::rename_conversation(&c, conv.id, "My own").unwrap();
+        assert!(
+            chat::get_conversation(&c, conv.id)
+                .unwrap()
+                .title_origins
+                .is_empty()
+        );
         revoke_and_remove(&mut c, &g, &[remove_by_origin]).unwrap();
         assert_eq!(chat::get_conversation(&c, conv.id).unwrap().title, "My own");
     }
