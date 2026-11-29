@@ -434,7 +434,19 @@ fn the_caller_can_embed_outside_the_database_in_two_phases() {
     assert_eq!(todo.len(), 2);
     let texts: Vec<String> = todo.iter().map(|(_, t)| t.clone()).collect();
     let vecs = e.embed(&texts, EmbedKind::Document).unwrap();
-    let items: Vec<(i64, Vec<f32>)> = todo.iter().map(|(id, _)| *id).zip(vecs).collect();
+    let items: Vec<(i64, String, Vec<f32>)> = todo
+        .iter()
+        .cloned()
+        .zip(vecs)
+        .map(|((id, t), v)| (id, t, v))
+        .collect();
+    // A vector for text the chunk no longer holds (its id reused after a removal) is skipped.
+    assert_eq!(
+        idx.store_embeddings("m", 64, &[(items[0].0, "other text".into(), items[0].2.clone())])
+            .unwrap(),
+        0
+    );
+    assert_eq!(idx.pending_embeddings(None, "m", 64, 10).unwrap().len(), 2);
     assert_eq!(idx.store_embeddings("m", 64, &items).unwrap(), 2);
     assert!(
         idx.pending_embeddings(None, "m", 64, 10)
@@ -443,7 +455,7 @@ fn the_caller_can_embed_outside_the_database_in_two_phases() {
     );
     // Wrong-size vectors are refused.
     assert!(
-        idx.store_embeddings("m", 64, &[(items[0].0, vec![0.0; 3])])
+        idx.store_embeddings("m", 64, &[(items[0].0, items[0].1.clone(), vec![0.0; 3])])
             .is_err()
     );
     // A query vector made by the caller ranks like the embedder path.
@@ -541,7 +553,11 @@ fn a_model_added_later_embeds_the_existing_chunks_without_rechunking_and_a_new_m
         }
         let texts: Vec<String> = todo.iter().map(|(_, t)| t.clone()).collect();
         let v = e.embed(&texts, EmbedKind::Document).unwrap();
-        let items: Vec<(i64, Vec<f32>)> = todo.iter().map(|(id, _)| *id).zip(v).collect();
+        let items: Vec<(i64, String, Vec<f32>)> = todo
+            .into_iter()
+            .zip(v)
+            .map(|((id, t), v)| (id, t, v))
+            .collect();
         idx.store_embeddings(e.model_id(), e.dimension(), &items)
             .unwrap();
     };

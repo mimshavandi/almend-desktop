@@ -19,7 +19,8 @@ use crate::{MemoryError, Scope};
 use dn_core::Id;
 use dn_core::chat::{Role, ToolSpec};
 use dn_core::untrusted::{NOTICE, SourceRef, block};
-use dn_knowledge::{Embedder, Index, SourceFile};
+use dn_core::origin::Origins;
+use dn_knowledge::{Embedder, Index, LineOrigins, SourceFile, TaggedLines};
 use dn_store::chat::{self as chat_store, Conversation, MessageStatus};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -65,9 +66,12 @@ pub fn tool_spec() -> ToolSpec {
     }
 }
 
-/// The text indexed for a chat: its finished user and assistant messages, one per paragraph.
-fn transcript(conn: &Connection, c: &Conversation) -> Result<String> {
+/// The text indexed for a chat: its finished user and assistant messages, one per paragraph,
+/// with the lines of each tagged message and its origins (ADR-0022), so every chunk that
+/// holds a tool's content (an answer that quoted mail, say) carries its origin.
+fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOrigins>)> {
     let mut out = String::new();
+    let mut tagged = Vec::new();
     for m in chat_store::list_messages(conn, c.id)? {
         if m.status == MessageStatus::Streaming {
             continue;
@@ -81,9 +85,21 @@ fn transcript(conn: &Connection, c: &Conversation) -> Result<String> {
         if text.trim().is_empty() {
             continue;
         }
-        out.push_str(&format!("{who}: {}\n\n", text.trim()));
+        let entry = format!("{who}: {}", text.trim());
+        if !m.origins.is_empty() {
+            // Lines are 1-based; a line starts after as many newlines as come before it.
+            let start = u32::try_from(out.matches('\n').count() + 1).unwrap_or(u32::MAX);
+            let end = start.saturating_add(u32::try_from(entry.matches('\n').count()).unwrap_or(u32::MAX));
+            tagged.push(LineOrigins {
+                start_line: start,
+                end_line: end,
+                origins: m.origins.clone(),
+            });
+        }
+        out.push_str(&entry);
+        out.push_str("\n\n");
     }
-    Ok(out)
+    Ok((out, tagged))
 }
 
 /// Brings one chat's index entry in step: indexed while it's live and not incognito, removed
@@ -103,17 +119,20 @@ pub fn index_chat(
         }
         Err(e) => return Err(e.into()),
     };
-    let text = transcript(conn, &c)?;
+    let (text, tagged) = transcript(conn, &c)?;
     let files = if text.is_empty() {
         Vec::new()
     } else {
         vec![SourceFile {
             file_id: c.id.to_string(),
-            display_path: c.title.clone(),
+            // The chat's id, never its title: a title can come from a tagged run, and the
+            // results show the live title from the store instead (ADR-0022).
+            display_path: c.id.to_string(),
             content: text.into_bytes(),
         }]
     };
-    idx.sync_source(&src, &files, embedder)?;
+    let lines = TaggedLines::from([(c.id.to_string(), tagged)]);
+    idx.sync_source_with_origins(&src, &files, &lines, embedder)?;
     Ok(())
 }
 
@@ -167,6 +186,9 @@ pub struct Found {
     pub title: String,
     pub updated_at: i64,
     pub excerpt: String,
+    /// Where tool content in the excerpt came from (ADR-0022): the caller adds them to the
+    /// run, so a cloud model gets it only with consent.
+    pub origins: Origins,
 }
 
 /// Searches the chats `asking` may search; the best excerpt per chat, best first.
@@ -203,6 +225,7 @@ pub fn search(
             title: c.title,
             updated_at: c.updated_at,
             excerpt: h.text,
+            origins: h.origins,
         });
         if out.len() == MAX_HITS {
             break;
