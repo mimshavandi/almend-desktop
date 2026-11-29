@@ -254,6 +254,18 @@ impl HostBackend for AppBackend {
                 .executor
                 .clone()
                 .ok_or_else(|| PluginError::unavailable("Tools aren't available"))?;
+            // A connected service's content carries its origin and consent (ADR-0022). An
+            // add-on has no consent of its own yet, and could pass the content on to its own
+            // model untagged: such a tool isn't offered to add-ons at all.
+            if let Some(origin) = exec.origin_for(&capability_id) {
+                return Err(PluginError::not_allowed(format!(
+                    "{} can't use {capability_id}: add-ons can't read content from {} yet",
+                    caller.plugin_name,
+                    app.settings()
+                        .map(|s| crate::origins::service_name(&s, &origin))
+                        .unwrap_or_else(|_| origin.to_string()),
+                )));
+            }
             let job = match &caller.origin {
                 Origin::Job { job_id } => Some(job_id.clone()),
                 _ => None,

@@ -906,8 +906,6 @@ impl Executor {
         }
     }
 
-    /// Every capability, sorted by id. Empty once [`Self::is_unavailable`]: no tool is
-    /// offered, and every call is refused with a clear error.
     /// Which servers' results carry an origin (ADR-0022), replacing the previous set.
     pub fn set_tagged_servers(&self, tagged: HashMap<String, dn_core::origin::OriginId>) {
         if let Some(mut t) = self.wr(&self.tagged) {
@@ -925,11 +923,18 @@ impl Executor {
         let server = self
             .rd(&self.capabilities)?
             .get(&id)
-            .filter(|c| matches!(c.spec.source, dn_core::capability::CapabilitySource::Mcp { .. }))
+            .filter(|c| {
+                matches!(
+                    c.spec.source,
+                    dn_core::capability::CapabilitySource::Mcp { .. }
+                )
+            })
             .map(|c| c.server_id.clone())?;
         self.rd(&self.tagged)?.get(&server).cloned()
     }
 
+    /// Every capability, sorted by id. Empty once [`Self::is_unavailable`]: no tool is
+    /// offered, and every call is refused with a clear error.
     pub fn capabilities(&self) -> Vec<McpCapability> {
         if self.is_unavailable() {
             return vec![];

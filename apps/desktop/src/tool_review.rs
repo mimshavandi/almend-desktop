@@ -323,6 +323,15 @@ pub fn forget_removed(settings: &mut Settings) {
     settings
         .connect_tools
         .retain(|server, _| ids.contains(server.as_str()));
+    // A removed server's data rule and consent go with it: a new server under the same id
+    // never inherits them (ADR-0022). Other origins (`plugin:…`) are kept.
+    let kept = |origin: &str| {
+        origin
+            .strip_prefix("mcp:")
+            .is_none_or(|server| ids.contains(server))
+    };
+    settings.data_rules.retain(|o, _| kept(o));
+    settings.cloud_consent.retain(|o| kept(o));
     // By each known server's own prefix, not by splitting the id: ids are `[a-z0-9_-]+`
     // (`McpServerConfig::validate`), but this doesn't depend on it.
     let prefixes: Vec<String> = ids.iter().map(|id| format!("mcp.{id}.")).collect();

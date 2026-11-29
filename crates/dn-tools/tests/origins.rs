@@ -31,10 +31,18 @@ async fn a_tagged_servers_tools_give_its_origin() {
     let origin = OriginId::new("mcp:fixture").unwrap();
     ex.set_tagged_servers(HashMap::from([("fixture".to_string(), origin.clone())]));
     assert_eq!(ex.origin_for("mcp.fixture.echo"), Some(origin.clone()));
-    assert_eq!(ex.origin_for(&echo.llm_name), Some(origin), "by the model's name too");
+    assert_eq!(
+        ex.origin_for(&echo.llm_name),
+        Some(origin),
+        "by the model's name too"
+    );
     assert_eq!(ex.origin_for("mcp.other.echo"), None);
     assert_eq!(ex.origin_for("search_chats"), None);
 
     ex.set_tagged_servers(HashMap::new());
-    assert_eq!(ex.origin_for("mcp.fixture.echo"), None, "replaced, not added to");
+    assert_eq!(
+        ex.origin_for("mcp.fixture.echo"),
+        None,
+        "replaced, not added to"
+    );
 }

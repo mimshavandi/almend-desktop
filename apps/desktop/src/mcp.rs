@@ -1777,6 +1777,53 @@ mod tests {
         path
     }
 
+    /// ADR-0022 review: a tagged server's tool isn't offered to an add-on, whose own model
+    /// could receive the content untagged and without consent; the call is refused before
+    /// it runs or is held. Untagged servers are unaffected.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_addon_cant_call_a_tagged_servers_tool() {
+        use dn_plugin_api::HostBackend;
+        let (st, exec, keys, _rx) = app_with_exec();
+        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        exec.add_server(
+            dn_tools::McpClient::new(cfg, Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        exec.set_tagged_servers(std::collections::HashMap::from([(
+            "fx".to_string(),
+            dn_core::origin::OriginId::new("mcp:fx").unwrap(),
+        )]));
+        let backend = crate::addons::backend::AppBackend::new(&st);
+        let manifest = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("mailer").unwrap(),
+            "Mailer",
+            "1.0.0",
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "digest", dn_core::Id::new());
+        let e = backend
+            .call_tool(
+                &caller,
+                "mcp.fx.echo".into(),
+                serde_json::json!({"text": "hi"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("can't read content"), "{}", e.message);
+        // Untagged, the same call goes on to the job's usual path (held for the person).
+        exec.set_tagged_servers(Default::default());
+        let e = backend
+            .call_tool(
+                &caller,
+                "mcp.fx.echo".into(),
+                serde_json::json!({"text": "hi"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(!e.message.contains("can't read content"), "{}", e.message);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_changes_its_tools_mid_session_is_reviewed_again() {
         use dn_core::capability::ApprovalPolicy;
