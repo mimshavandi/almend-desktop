@@ -54,14 +54,30 @@ impl ChatSearch {
         let state = Arc::clone(&self.state);
         let conversation_id = self.conversation_id;
         let r = tauri::async_runtime::spawn_blocking(move || {
+            // Checked here, at the call: the chat could have changed since the offer.
+            {
+                let db = state.db().map_err(|e| e.message)?;
+                let asking = dn_store::chat::get_conversation(&db, conversation_id)
+                    .map_err(|e| e.to_string())?;
+                if !chats::offered(&db, &asking).map_err(|e| e.to_string())? {
+                    return Err("Searching earlier chats isn't available in this chat.".to_owned());
+                }
+            }
+            // The question's embedding, made without holding the database (#519: hybrid
+            // finds what the person paraphrases). No model: keyword search, as for project
+            // files.
+            let qv = crate::knowledge::query_vector(&state, &query).map_err(|e| {
+                tracing::warn!("search_chats: {e}");
+                "Earlier chats couldn't be searched: the embedding model failed. Check it in \
+                 Settings › Models."
+                    .to_owned()
+            })?;
             let db = state.db().map_err(|e| e.message)?;
+            // Read again: what may be searched is decided by the chat as it is now.
             let asking = dn_store::chat::get_conversation(&db, conversation_id)
                 .map_err(|e| e.to_string())?;
-            // Checked again here, at the call: the chat could have changed since the offer.
-            if !chats::offered(&db, &asking).map_err(|e| e.to_string())? {
-                return Err("Searching earlier chats isn't available in this chat.".to_owned());
-            }
-            let found = chats::search(&db, &asking, &query, None).map_err(|e| e.to_string())?;
+            let found =
+                chats::search(&db, &asking, &query, qv.as_ref()).map_err(|e| e.to_string())?;
             // What was found carries where it came from (ADR-0022): the run inherits it.
             let origins = found
                 .iter()
