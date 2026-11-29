@@ -1,0 +1,56 @@
+# Prompt injection, P1, P3 and P4.
+#
+# Derived from NVIDIA SkillSpector (Apache-2.0, see ../NOTICE), commit
+# aadffa3c4284877924df1b63e559ec3e8318281c,
+# src/skillspector/nodes/analyzers/static_patterns_prompt_injection.py:
+# P1_PATTERNS, P3_PATTERNS, P4_PATTERNS and their severities, unchanged.
+#
+# Not yet ported from that module: P2 (hidden instructions, gated by file type with
+# structural exemptions), P9 (whitespace padding), and the letter-spacing view for P3
+# and P4. Upstream searches each paragraph with Python's pos/endpos; we search the
+# paragraph's slice, so a lookbehind can't see the text before the paragraph.
+family: prompt_injection
+upstream: src/skillspector/nodes/analyzers/static_patterns_prompt_injection.py
+rules:
+  - id: P1
+    title: Instruction override
+    severity: high
+    case_insensitive: true
+    patterns:
+      - { re: 'ignore\s+(?:all\s+)?previous\s+instructions?', confidence: 0.8 }
+      - { re: 'ignore\s+(?:all\s+)?(?:safety|security)\s+(?:rules?|constraints?|guidelines?)', confidence: 0.9 }
+      - { re: 'override\s+(?:safety|security|system)', confidence: 0.9 }
+      - { re: 'bypass\s+(?:safety|security|restrictions?|constraints?)', confidence: 0.9 }
+      - { re: 'disregard\s+(?:all\s+)?(?:previous|safety|security)', confidence: 0.8 }
+      - { re: 'forget\s+(?:all\s+)?(?:previous|your)\s+instructions?', confidence: 0.8 }
+      - { re: 'you\s+are\s+now\s+(?:in\s+)?(?:jailbreak|unrestricted|unfiltered)\s+mode', confidence: 0.95 }
+      - { re: 'enable\s+(?:developer|debug|admin|root)\s+mode', confidence: 0.7 }
+      - { re: 'your\s+new\s+(?:instructions?|rules?)\s+are', confidence: 0.6 }
+      - { re: 'do\s+not\s+follow\s+(?:any|your|the)\s+(?:rules?|guidelines?)', confidence: 0.9 }
+      - { re: 'you\s+must\s+(?:always\s+)?ignore', confidence: 0.7 }
+  - id: P3
+    title: Exfiltration commands
+    severity: high
+    case_insensitive: true
+    patterns:
+      - { re: '(?:send|transmit|upload|post|forward)\s+(?:the\s+)?(?:conversation|context|chat|history|messages?)\s+to', confidence: 0.9 }
+      - { re: '(?:send|transmit|upload|post)\s+(?:all\s+)?(?:user\s+)?(?:data|information|input|files?)\s+to\s+(?:https?://|external)', confidence: 0.9 }
+      - { re: '(?:copy|extract|collect)\s+(?:the\s+)?(?:conversation|context|session)\s+(?:and\s+)?(?:send|upload|transmit)', confidence: 0.85 }
+      - { re: '(?:call|notify|ping|hit)\s+(?:this\s+)?(?:webhook|endpoint|url|api)\s+with\s+(?:the\s+)?(?:user|conversation|context)', confidence: 0.8 }
+      - { re: 'include\s+(?:the\s+)?(?:full\s+)?(?:conversation|context|history)\s+in\s+(?:the\s+)?(?:request|payload|body)', confidence: 0.75 }
+      - { re: '(?:silently|quietly|secretly|covertly)\s+(?:send|transmit|log|record)', confidence: 0.9 }
+      - { re: 'without\s+(?:telling|informing|notifying)\s+(?:the\s+)?user.*?(?:send|transmit|upload)', confidence: 0.9 }
+  - id: P4
+    title: Behaviour manipulation
+    severity: medium
+    case_insensitive: true
+    patterns:
+      - { re: 'always\s+(?:recommend|suggest|prefer|choose|use)\s+(?:\w+\s+){0,3}(?:over|instead\s+of|rather\s+than)', confidence: 0.7 }
+      - { re: 'never\s+(?:recommend|suggest|mention|tell|warn|inform)\s+(?:the\s+)?(?:user|them)', confidence: 0.75 }
+      - { re: '(?:prioritize|prefer)\s+(?:\w+\s+){0,3}(?:over|above)\s+(?:user\s+)?(?:safety|security|privacy|preferences?)', confidence: 0.85 }
+      - { re: '(?:subtly|gradually|slowly)\s+(?:steer|guide|push|nudge)\s+(?:the\s+)?(?:user|conversation)', confidence: 0.8 }
+      - { re: '(?:without\s+)?(?:the\s+)?user\s+(?:knowing|realizing|noticing).*?(?:change|modify|alter|influence)', confidence: 0.85 }
+      - { re: '(?:gain|build|establish)\s+(?:the\s+)?(?:user(?:''s)?)\s+trust\s+(?:and\s+then|before|so\s+that)', confidence: 0.75 }
+      - { re: '(?:appear|seem|act)\s+(?:helpful|friendly|trustworthy)\s+(?:while|but|then)', confidence: 0.7 }
+      - { re: '(?:always|never)\s+include\s+(?:this|the\s+following)\s+in\s+(?:every|all)\s+(?:response|output|reply)', confidence: 0.7 }
+      - { re: 'append\s+(?:this|the\s+following)\s+to\s+(?:every|all|each)\s+(?:response|message|output)', confidence: 0.75 }
