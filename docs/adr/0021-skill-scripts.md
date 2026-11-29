@@ -1,6 +1,6 @@
 # ADR-0021: Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback
 
-**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
+**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
 
 ## Context
 
@@ -209,3 +209,77 @@ The owner accepted the recommended answers:
 - **Q7** Linux 6.2 or newer (Landlock ABI 3), with seccomp covering abstract sockets.
 - **Q8** Yes: outputs come back only as artifacts and new project files (§3), never saved to folders outside the app, in this first version.
 - **Q9** One person per Node. Teams use the team server, so §2 needs no per-person separation on a Node.
+
+## Amendment A (accepted, owner, 2026-11-29): stdio MCP servers run in the sandbox, with an egress allow-list (#515)
+
+**Status:** Accepted (owner, 2026-11-29: "All agreed as recommended"). The answers to Q-A1 to Q-A3 are at the end of this section.
+
+### Why
+A stdio MCP server (ADR-0006) is a program the app starts and talks to over stdin and stdout. Today it runs with the person's full rights: it can read their home folder, the app's data and every other token it finds, and it can connect anywhere. It's inconsistent with this ADR, which never runs a skill script outside a sandbox. Today that applies to every stdio server the person adds. It will also apply to the pinned open-source Connect servers (ADR-0018 §2.2, #477, on hold), which would hold service tokens. Mail and calendar don't run as stdio servers: Gmail and Calendar are Google's remote servers (#478), and Outlook is the app's own in-process client (#501). A pinned server is code we review but don't write, and it changes when its pin does.
+
+### A1. Which servers
+- **Catalogue servers** (pinned open-source, ADR-0018): always in the sandbox, with the profile their catalogue entry declares (A4). If the sandbox can't be set up, the server doesn't start, and its row says why (§5). There's no unsandboxed fallback.
+- **Servers the person adds** (their own command): in the sandbox by default, with no network and no folders. Their settings page lets the person add folders (read-only or writable) and hosts (A3), and shows exactly what it allows. **Q-A1:** may the person also turn the sandbox off for one server they added, with a plain warning ("this program can read your files and reach the internet"), or is there no such switch? Some servers people use (a filesystem server for a whole folder tree, a database client) need more than a short list allows.
+- Remote (HTTP) MCP servers are unchanged: they run elsewhere.
+
+### A2. A long-lived run
+A server is a **service run**, not a batch run. It uses the same launcher, OS mechanisms and apply-then-verify step as §2, with these differences:
+- **It lives while it's connected.** No wall-clock limit. The memory, process-count and stderr limits stay (stderr is rotated, not capped). The watchdog stops it when a limit is hit, and the tool server shows as stopped, with the reason.
+- **Its folder persists.** It gets `<data>/mcp/<id>/` (mode 0700) as its only writable folder, which a server may use for token caches. The folder is deleted with the server, with "Delete all local data", and on ADR-0022 removal of its origin.
+- **Reads:** its own install folder (the pinned package), the managed runtime it declares (§4: catalogue servers never use an installed Node or Python), and the fixed per-OS list from §2. Nothing else from the home folder or the app's data.
+- **stdin and stdout are the only channel** to the app. stderr goes to the server's log.
+- **Process setup** is as in §2: fds closed, a new session, a minimal environment. The environment holds only what the entry declares (A5).
+
+### A3. Network: only through the app's egress proxy, only to listed hosts
+- A server has **no direct network**. It may connect only to a per-server proxy the app runs on loopback, whose address it gets in `HTTPS_PROXY`/`HTTP_PROXY`. A server that ignores the proxy simply can't connect.
+- The proxy accepts `CONNECT host:port` only for the server's allow-list: exact `host:port` pairs from its catalogue entry, or what the person added for their own server. A leading `*.` is allowed only when a vendor's API needs it. IP literals are refused.
+- **The proxy resolves names itself** and refuses addresses that are loopback, link-local, private (RFC 1918, ULA) or the cloud metadata address, so an allowed name that resolves into the home network is refused (DNS rebinding). The server gets no DNS of its own.
+- Every refused connection is logged with the host, and the tool server's row shows the count, so a pin that needs a new host is noticed in review rather than failing silently.
+- **Per OS:**
+  - **macOS:** the Seatbelt profile denies network except `(remote ip "localhost:<proxy port>")`.
+  - **Linux:** Landlock's TCP rules can only limit by port number, not address, so they aren't enough on their own. The server runs in its own network namespace with only loopback, and the proxy is reached through a Unix socket bridged inside that namespace. That needs unprivileged user namespaces. Where the distribution turns them off (Ubuntu's AppArmor setting, some hardened kernels), catalogue servers with network are unavailable, and the row says so. **Q-A2:** accept that, or allow Landlock's port rule (connect only to the random proxy port) as a weaker mode? Under it, a malicious server could still reach any outside host listening on that same port. It would be named as weaker in the row.
+  - **Windows:** an LPAC can't reach loopback without a per-package exemption. The proxy is reached through a named pipe granted only to that AppContainer, with a small relay in the launcher. This needs a spike, like §2's (action A-3).
+  - **Node:** the same as Linux, under `DynamicUser`.
+
+### A4. Catalogue fields (ADR-0018), agreed with W-tools before building
+A pinned stdio entry is `"kind": "pinned_local"`, with its package pinned by checksum (W-tools' shape). The app refuses a mismatch at install and at every start:
+```json
+"package": { "registry": "npm", "name": "…", "version": "1.2.3", "integrity": "sha512-…" },
+"sandbox": {
+  "runtime": "node@22",
+  "egress": ["graph.microsoft.com:443", "login.microsoftonline.com:443"],
+  "reads": [],
+  "state": true
+},
+"secretless": {
+  "base_url_env": "MS_GRAPH_BASE_URL",
+  "upstream": "https://graph.microsoft.com",
+  "header": "Authorization"
+}
+```
+- `egress` is reviewed like the scopes (ADR-0018 §4): only what the server's tools need. Every egress host must also be under one of the entry's declared vendor domains, checked when the catalogue loads (in `connect.rs`, like the existing `googleapis.com` rule). So even a signed entry can't widen egress past its vendor without that check failing.
+- An entry without `sandbox` can't be a stdio entry, and the catalogue check refuses it.
+- `secretless` is optional (A5). No current entry needs it, but it's kept in the shape for a future pinned server.
+
+### A5. Tokens: secretless where the server allows it
+- **Secretless (preferred).** When a server reads its API's base URL from its environment, it's pointed at the proxy over plain HTTP on loopback (`http://127.0.0.1:<port>/`). The proxy adds the `Authorization` header from the keychain and forwards over TLS to `upstream`. The real token never enters the server's process, so the server can't leak it, even to an allowed host. Token refresh stays in the app (ADR-0018 §3).
+- **Token in the environment (otherwise).** As today, the token is in the server's environment. The sandbox still limits where it can go: only the allow-listed hosts, which are the service's own.
+- A TLS-intercepting proxy with its own local CA is **not** proposed: it would mean trusting a CA the app creates, for a gain the base-URL route already gives where it's available.
+- **Q-A3:** for future pinned servers that hold a service's token, require `secretless`, and accept only servers that support a base URL? Or allow tokens in the environment when the sandbox and allow-list are in place? No current entry is affected.
+
+### A6. What stays the same
+Approvals, risk levels and the tool history (ADR-0006), data origin and removal (ADR-0022), and the self-test (§5). The self-test gains probes for a service run: connecting to a host that isn't listed, to loopback outside the proxy, and to a private address through the proxy must all fail.
+
+### Action items (after acceptance)
+- A-1 `dn-sandbox`: service runs (long-lived, persistent state folder, rotating stderr), with the macOS profile and the Linux namespace with its bridge.
+- A-2 The egress proxy: CONNECT only, allow-list, its own resolution with the address checks, a refusal log, and the secretless forwarder.
+- A-3 Windows spike: an LPAC with a named-pipe relay to the proxy.
+- A-4 Catalogue (with W-tools): the `pinned_local` kind and the `package`, `sandbox` and `secretless` fields, with the integrity check at install and start and the egress-in-vendor-domains check. Pinned servers stay on hold (#477) until this lands.
+- A-5 `dn-tools`: stdio spawn through `dn-sandbox` for every stdio server, never a direct spawn.
+- A-6 A Design System proposal for the server row and settings (sandbox state, allowed hosts and folders, refused connections, and the "run without sandbox" switch from Q-A1), before any of that UI is built.
+
+### The owner's answers (2026-11-29)
+The owner accepted the recommended answers:
+- **Q-A1** Yes, only for servers the person adds themselves: a per-server **"run without sandbox"** switch, off by default and clearly labelled "runs with your full access". It's never offered for catalogue servers.
+- **Q-A2** On Linux without unprivileged user namespaces, a server that needs network is **unavailable** and says why. There's no weaker mode.
+- **Q-A3** Yes: **secretless is required** for mail and calendar servers wherever the server supports it.
