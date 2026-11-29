@@ -3,10 +3,13 @@
 //! ADR-0022 makes us tag and purge, so they stay only where they clearly win.
 //!
 //! Two sets, each question with one right document:
-//! - **passages** (`embed_set.json`, English and German, the bench-embed set): paragraph
-//!   excerpts like the chunks `search_chats` searches;
-//! - **memory** (`search_memory_set.json`): short facts like memory items, with questions
-//!   that use their words or paraphrase them.
+//! - **passages** (`search_passages_set.json`): 40 chat-like excerpts in English, German,
+//!   French and Spanish, like the chunks `search_chats` searches;
+//! - **memory** (`search_memory_set.json`): 50 short facts like memory items, in the same
+//!   four languages.
+//!
+//! Each has about 100 questions that use the text's words or paraphrase them, in the text's
+//! language or another one.
 //!
 //! Each runs through the real code: the knowledge index (`dn_knowledge::Index`, which chat
 //! search uses) for keyword and hybrid (BM25 and vectors fused by reciprocal rank), and for
@@ -24,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-const PASSAGES: &str = include_str!("embed_set.json");
+const PASSAGES: &str = include_str!("search_passages_set.json");
 const MEMORY: &str = include_str!("search_memory_set.json");
 const SOURCE: &str = "bench";
 
@@ -153,7 +156,7 @@ fn parse(json: &str, name: &str) -> Result<Set, String> {
 }
 
 pub async fn run(a: SearchArgs) -> Result<(), String> {
-    let passages = parse(PASSAGES, "embed_set.json")?;
+    let passages = parse(PASSAGES, "search_passages_set.json")?;
     let memory = parse(MEMORY, "search_memory_set.json")?;
     let path = resolve_model(&a.model)?;
     let checked = crate::check_model(&path, a.accept_model_warnings).await?;
