@@ -55,6 +55,7 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - a job's held approval from the run that queued it;
   - an index chunk from the message it indexes;
   - a ledger entry from its capability's origin.
+- **Edits keep origins.** Editing a tagged memory or making a new artifact version from a tagged one keeps the earlier origins; only deleting the item clears them. An Undo never restores content whose origin was removed or expired during its window.
 - **Mixed content isn't split.** A row with several origins follows all of their rules: it expires at the earliest `first_at + max_age` among them and is purged when any one of them is revoked. A memory built from a chat message and a mail is treated as mail.
 
 ### 3. Expiry and purge remove content, not history

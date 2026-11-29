@@ -111,18 +111,26 @@ A column not listed here must not hold content from a tool result. A new text co
 | `memory_versions` | `subject`, `text` | rows deleted with the item |
 | `memory_sources` | `title` | rows deleted with the item |
 | `memory_tombstones`, `memory_forgotten` | ids only | written; must hold no text |
+| `memory_used` | ids only | rows deleted with the item, so none names a removed item |
+| `memory_items.superseded_by` | id | set to NULL where it named a removed item; the older item stays superseded (nothing comes back on its own; the person can restore it) |
 | memory and knowledge FTS (and their shadow tables) | indexed text | rows deleted. `secure_delete` covers the shadow tables |
 | `artifact_artifacts` | `title` | a title generated in a tagged run is replaced with the artifact type's name |
+| `artifact_artifacts` | `alias` | must stay NULL (unused); the no-leftovers test covers it |
 | `artifact_versions` | `content` | redacted to the marker (`redacted_at` set) |
 | `knowledge_chunks` | `text`, `embedding` | rows deleted; the chat source is re-indexed from the redacted messages |
+| `knowledge_files` | `display_path` (a chat's title for `chat:<id>` sources) | rewritten on re-index, after the title is reset |
+| `knowledge_sources` | `citations` (JSON; each names a `display_path`) | entries naming a removed chunk are dropped; others' `display_path` rewritten on re-index |
 | `held_approvals` | `arguments`, `summary` | row deleted |
 | `jobs_runs`, `jobs_questions` | `error`, question text | NULL / row deleted when the run's origins match |
 | sync tables (§2.5) | every change's payload | rows dropped; snapshot rebuilt |
 
 ### 2.4 What W-artifacts builds (dn-memory, dn-artifacts, knowledge)
 
+- **Edits keep origins.** A new version or an edit of a tagged row takes the union of the previous version's origins with whatever the edit adds: an edited memory, a person-authored artifact version made from a tagged model version. Only the person deleting the item clears it. (A memory the person edited survives its chat's purge by memory's own rule; it doesn't survive its origin's.)
+- **Held Undo copies.** The app holds deleted or dismissed memories, artifact chat files and removed tool servers in memory for a short Undo. A removal during that window drops held copies whose origins match, and an Undo restores nothing that carries an origin removed or expired meanwhile (it checks the generations table and `before_ms`).
 - **dn-memory:**
-  - `memory_items.origins`. `extract` stamps each item with the union of its excerpts' origins (`Excerpt` gains `origins`).
+  - `memory_items.origins`. `extract` stamps each item with the union of its excerpts' origins (`Excerpt` gains `origins`). Tagged excerpts count as third-party, so their items are claims (`third_party = 1`, trust 0) and go through the pending queue like any third-party claim.
+  - `memory_fts` isn't tied to `memory_items` by a trigger, so `remove_by_origin` deletes its rows explicitly.
   - `remove_by_origin` deletes matching items, their sources and their versions. It writes a `memory_forgotten` row per (kind, ref) so Undo can't bring them back, and a tombstone with no text.
   - Tagged excerpts count as `Who::ThirdParty`, so they only reach a local model.
 - **dn-artifacts:**
@@ -133,7 +141,7 @@ A column not listed here must not hold content from a tool result. A new text co
 - **Knowledge:**
   - `knowledge_chunks.origins`. Chat chunks span several messages (`chat:<id>` sources), so a chunk takes the union of the origins of every message it spans.
   - `remove_by_origin` deletes matching chunks and their FTS rows, then marks the chat source for re-indexing from the (now redacted) messages.
-- **Reading back:** every function that returns stored rows to a tool or to the context also returns their origins: `search_chats`, memory retrieval and profile, knowledge search, artifact reads. The caller adds them to the run (ADR-0022 §2).
+- **Reading back:** every function that returns stored rows to a tool or to the context returns origins **per hit** (`dn_knowledge::Hit.origins`, `chats::Found.origins`, memory retrieval and profile, artifact reads), so the caller adds only the origins of what it actually puts in context (ADR-0022 §2).
 
 ### 2.5 What W-tools builds
 
