@@ -1067,8 +1067,12 @@ pub async fn sign_in_mcp_server(
             tracing::warn!("could not open the browser: {e}");
             IpcError::new("unavailable", "Couldn't open your browser.")
         })?;
+        let state = pending.state().ok_or_else(|| {
+            tracing::warn!("sign-in URL for `{}` has no state", cfg.id);
+            IpcError::new("sign_in", "Sign-in couldn't start safely. Try again.")
+        })?;
         let callback = redirect
-            .wait_timeout(SIGN_IN_TIMEOUT)
+            .wait_timeout(&state, SIGN_IN_TIMEOUT)
             .await
             .map_err(|_| IpcError::new("timeout", "Sign-in took too long. Try again."))?;
         pending.complete(&callback).await.map_err(|e| {
