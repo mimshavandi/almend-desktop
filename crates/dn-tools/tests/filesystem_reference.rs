@@ -34,7 +34,7 @@ fn launcher(root: &str) -> McpServerConfig {
         ),
     };
     args.push(root.to_owned());
-    let mut cfg = McpServerConfig::stdio("filesystem", cmd, args);
+    let mut cfg = McpServerConfig::stdio("filesystem", cmd, args).unsandboxed();
     cfg.connect_timeout_ms = 120_000;
     cfg
 }
