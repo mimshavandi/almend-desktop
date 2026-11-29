@@ -1,0 +1,626 @@
+{
+ "docs": [
+  {
+   "id": "p01",
+   "text": "We decided to move the team offsite to Lisbon in May. Flights are booked for the 14th, the hotel is near Cais do Sodré, and everyone pays their own dinners."
+  },
+  {
+   "id": "p02",
+   "text": "The bug was in the CSV export: dates were written in the local time zone, so rows near midnight landed on the wrong day. The fix writes UTC and adds the offset column."
+  },
+  {
+   "id": "p03",
+   "text": "For the garden I ordered two raised beds, a bag of compost and tomato seedlings. They arrive Thursday; the beds need assembling before the soil goes in."
+  },
+  {
+   "id": "p04",
+   "text": "My landlord agreed to fix the bathroom extractor fan next week and to lower the rent by 50 euros until it's done."
+  },
+  {
+   "id": "p05",
+   "text": "Notes from the call with the bank: the mortgage offer is valid for six months, the fixed rate is 3.4 percent for ten years, and early repayment is free up to 10 percent a year."
+  },
+  {
+   "id": "p06",
+   "text": "The kids' school trip to the science museum costs 18 euros each and needs the signed form back by Friday. Packed lunch, no fizzy drinks."
+  },
+  {
+   "id": "p07",
+   "text": "We compared three vacuum cleaners and picked the cordless one: lighter, 40 minutes of battery, and the dust box is easy to empty."
+  },
+  {
+   "id": "p08",
+   "text": "Plan for the product launch: press embargo lifts Tuesday 9:00 CET, the blog post goes out at the same time, and support gets the FAQ a day earlier."
+  },
+  {
+   "id": "p09",
+   "text": "The physiotherapist said to do the knee exercises twice a day, avoid running for three weeks, and come back if the swelling doesn't go down."
+  },
+  {
+   "id": "p10",
+   "text": "To renew the passport I need the old one, two biometric photos, and to book an appointment at the town hall; it takes about four weeks."
+  },
+  {
+   "id": "p11",
+   "text": "Wir haben beschlossen, die Küche im Herbst zu renovieren. Die Arbeitsplatte wird aus Eiche, die Geräte bleiben, und der Elektriker kommt zuerst."
+  },
+  {
+   "id": "p12",
+   "text": "Beim Elternabend wurde erklärt, dass die Klassenfahrt nach Hamburg geht, drei Nächte, 240 Euro pro Kind, Anzahlung bis Ende des Monats."
+  },
+  {
+   "id": "p13",
+   "text": "Der Steuerberater braucht bis zum 15. März die Belege für die Handwerkerkosten und die Bescheinigung über die Kinderbetreuung."
+  },
+  {
+   "id": "p14",
+   "text": "Mein Fahrrad hat einen Platten am Hinterrad; der Laden um die Ecke wechselt Schlauch und Mantel für 35 Euro, Termin am Samstag."
+  },
+  {
+   "id": "p15",
+   "text": "Für die Hochzeit meiner Schwester übernehme ich die Musik: Playlist bis zum Abendessen, danach der DJ, und um Mitternacht das Feuerwerk."
+  },
+  {
+   "id": "p16",
+   "text": "Der Arzt hat ein Blutbild angeordnet, nüchtern, morgens vor 9 Uhr, und die Ergebnisse bespricht er nächste Woche telefonisch."
+  },
+  {
+   "id": "p17",
+   "text": "Im Verein haben wir die Beiträge erhöht: Erwachsene zahlen jetzt 60 Euro im Jahr, Jugendliche 30, Familien 120."
+  },
+  {
+   "id": "p18",
+   "text": "Der Umzug ist am 2. Juni; die Firma bringt Kartons eine Woche vorher, und der Halteverbotsschild muss beim Ordnungsamt beantragt werden."
+  },
+  {
+   "id": "p19",
+   "text": "Die neue Heizung braucht eine Wartung einmal im Jahr; der Vertrag kostet 180 Euro und deckt Ersatzteile bis 200 Euro ab."
+  },
+  {
+   "id": "p20",
+   "text": "Für den Spanischkurs am Donnerstag sollen wir die Vergangenheitsformen üben und einen kurzen Text über unseren letzten Urlaub schreiben."
+  },
+  {
+   "id": "p21",
+   "text": "Nous avons choisi le traiteur pour l'anniversaire de mamie : buffet froid, un gâteau au chocolat et une option végétarienne pour trois personnes."
+  },
+  {
+   "id": "p22",
+   "text": "Le garagiste a dit que les plaquettes de frein avant sont usées ; il faut les changer avant le contrôle technique du mois prochain."
+  },
+  {
+   "id": "p23",
+   "text": "La réunion de copropriété a voté le ravalement de la façade ; les travaux commencent en septembre et durent environ deux mois."
+  },
+  {
+   "id": "p24",
+   "text": "Pour le stage d'été, la colonie accepte les enfants de 8 à 12 ans, du 7 au 18 juillet, avec activités nautiques et randonnée."
+  },
+  {
+   "id": "p25",
+   "text": "Le nouveau contrat d'électricité est à prix fixe pendant deux ans ; la résiliation est possible sans frais avec un mois de préavis."
+  },
+  {
+   "id": "p26",
+   "text": "Ma recette de soupe à l'oignon : faire caraméliser les oignons quarante minutes, ajouter du bouillon de bœuf et gratiner avec du comté."
+  },
+  {
+   "id": "p27",
+   "text": "Le médecin a prescrit des antibiotiques pendant sept jours, à prendre au milieu du repas, et du repos jusqu'à la fin de la semaine."
+  },
+  {
+   "id": "p28",
+   "text": "Le club de lecture se retrouve le premier mardi du mois ; ce mois-ci on lit un roman policier suédois."
+  },
+  {
+   "id": "p29",
+   "text": "Pour la déclaration d'impôts en ligne, il faut le numéro fiscal et l'avis de l'an dernier ; la date limite dépend du département."
+  },
+  {
+   "id": "p30",
+   "text": "On a réservé un gîte en Bretagne pour la Toussaint, trois chambres, à dix minutes de la plage, animaux acceptés."
+  },
+  {
+   "id": "p31",
+   "text": "Hemos decidido pintar el salón de color verde claro; compramos la pintura el sábado y la vecina nos presta la escalera."
+  },
+  {
+   "id": "p32",
+   "text": "La entrevista de trabajo es el lunes a las diez por videollamada; tengo que preparar ejemplos de proyectos y preguntas sobre el equipo."
+  },
+  {
+   "id": "p33",
+   "text": "El veterinario dijo que el perro necesita la vacuna de la rabia este mes y una revisión dental antes del verano."
+  },
+  {
+   "id": "p34",
+   "text": "Para la fiesta de fin de curso cada familia trae un plato; nosotros llevamos tortilla de patatas y limonada."
+  },
+  {
+   "id": "p35",
+   "text": "El seguro del coche vence en abril; la nueva oferta es 40 euros más barata pero tiene una franquicia de 300 euros."
+  },
+  {
+   "id": "p36",
+   "text": "En el viaje a Sevilla visitaremos el Alcázar el viernes por la mañana; las entradas están compradas para las nueve."
+  },
+  {
+   "id": "p37",
+   "text": "Mi abuela necesita ayuda con la compra los miércoles; mi hermano va por la mañana y yo por la tarde."
+  },
+  {
+   "id": "p38",
+   "text": "El fontanero viene el martes a cambiar el calentador; corta el agua durante unas tres horas."
+  },
+  {
+   "id": "p39",
+   "text": "Para el maratón, el plan es correr cuatro días a la semana y una tirada larga los domingos de hasta 30 kilómetros."
+  },
+  {
+   "id": "p40",
+   "text": "La biblioteca municipal amplía el horario en época de exámenes: abre hasta medianoche de lunes a viernes."
+  }
+ ],
+ "queries": [
+  {
+   "lang": "en",
+   "text": "When is the team trip to Lisbon?",
+   "doc": "p01"
+  },
+  {
+   "lang": "en",
+   "text": "Where are we staying for the offsite?",
+   "doc": "p01"
+  },
+  {
+   "lang": "en",
+   "text": "Why were some exported rows on the wrong date?",
+   "doc": "p02"
+  },
+  {
+   "lang": "en",
+   "text": "How did we fix the CSV time zone problem?",
+   "doc": "p02"
+  },
+  {
+   "lang": "en",
+   "text": "What did I buy for growing vegetables?",
+   "doc": "p03"
+  },
+  {
+   "lang": "en",
+   "text": "When do the raised beds arrive?",
+   "doc": "p03"
+  },
+  {
+   "lang": "en",
+   "text": "Will the rent go down while the fan is broken?",
+   "doc": "p04"
+  },
+  {
+   "lang": "en",
+   "text": "How long is the mortgage offer valid?",
+   "doc": "p05"
+  },
+  {
+   "lang": "en",
+   "text": "Can I pay back part of the loan early without a fee?",
+   "doc": "p05"
+  },
+  {
+   "lang": "en",
+   "text": "How much is the museum trip per child?",
+   "doc": "p06"
+  },
+  {
+   "lang": "en",
+   "text": "By when does the school form have to be returned?",
+   "doc": "p06"
+  },
+  {
+   "lang": "en",
+   "text": "Which vacuum cleaner did we choose and why?",
+   "doc": "p07"
+  },
+  {
+   "lang": "en",
+   "text": "At what time does the press embargo end?",
+   "doc": "p08"
+  },
+  {
+   "lang": "en",
+   "text": "When does support get the FAQ for the launch?",
+   "doc": "p08"
+  },
+  {
+   "lang": "en",
+   "text": "How often should I do the knee exercises?",
+   "doc": "p09"
+  },
+  {
+   "lang": "en",
+   "text": "Am I allowed to go running after the knee injury?",
+   "doc": "p09"
+  },
+  {
+   "lang": "en",
+   "text": "What documents do I need for a new passport?",
+   "doc": "p10"
+  },
+  {
+   "lang": "de",
+   "text": "Aus welchem Holz wird die Arbeitsplatte?",
+   "doc": "p11"
+  },
+  {
+   "lang": "de",
+   "text": "Wer kommt bei der Küchenrenovierung zuerst?",
+   "doc": "p11"
+  },
+  {
+   "lang": "de",
+   "text": "Wohin geht die Klassenfahrt?",
+   "doc": "p12"
+  },
+  {
+   "lang": "de",
+   "text": "Was kostet die Klassenfahrt pro Kind?",
+   "doc": "p12"
+  },
+  {
+   "lang": "de",
+   "text": "Welche Unterlagen will der Steuerberater haben?",
+   "doc": "p13"
+  },
+  {
+   "lang": "de",
+   "text": "Wie viel kostet die Reparatur am Fahrrad?",
+   "doc": "p14"
+  },
+  {
+   "lang": "de",
+   "text": "Was passiert um Mitternacht auf der Hochzeit?",
+   "doc": "p15"
+  },
+  {
+   "lang": "de",
+   "text": "Muss ich für die Blutabnahme nüchtern sein?",
+   "doc": "p16"
+  },
+  {
+   "lang": "de",
+   "text": "Wie hoch ist der Vereinsbeitrag für Familien?",
+   "doc": "p17"
+  },
+  {
+   "lang": "de",
+   "text": "Wann ist der Umzug?",
+   "doc": "p18"
+  },
+  {
+   "lang": "de",
+   "text": "Wo beantrage ich das Halteverbot für den Umzugswagen?",
+   "doc": "p18"
+  },
+  {
+   "lang": "de",
+   "text": "Was deckt der Wartungsvertrag für die Heizung ab?",
+   "doc": "p19"
+  },
+  {
+   "lang": "de",
+   "text": "Welche Hausaufgabe gibt es für den Spanischkurs?",
+   "doc": "p20"
+  },
+  {
+   "lang": "fr",
+   "text": "Qu'est-ce qu'on a commandé pour l'anniversaire de mamie ?",
+   "doc": "p21"
+  },
+  {
+   "lang": "fr",
+   "text": "Qu'est-ce qui doit être changé sur la voiture ?",
+   "doc": "p22"
+  },
+  {
+   "lang": "fr",
+   "text": "Pourquoi faut-il réparer les freins bientôt ?",
+   "doc": "p22"
+  },
+  {
+   "lang": "fr",
+   "text": "Quand commencent les travaux de façade ?",
+   "doc": "p23"
+  },
+  {
+   "lang": "fr",
+   "text": "Quel âge faut-il avoir pour la colonie d'été ?",
+   "doc": "p24"
+  },
+  {
+   "lang": "fr",
+   "text": "Peut-on résilier le contrat d'électricité sans frais ?",
+   "doc": "p25"
+  },
+  {
+   "lang": "fr",
+   "text": "Combien de temps faut-il caraméliser les oignons ?",
+   "doc": "p26"
+  },
+  {
+   "lang": "fr",
+   "text": "Comment faut-il prendre les antibiotiques ?",
+   "doc": "p27"
+  },
+  {
+   "lang": "fr",
+   "text": "Quand se réunit le club de lecture ?",
+   "doc": "p28"
+  },
+  {
+   "lang": "fr",
+   "text": "De quoi ai-je besoin pour déclarer mes impôts en ligne ?",
+   "doc": "p29"
+  },
+  {
+   "lang": "fr",
+   "text": "Est-ce que le gîte accepte les chiens ?",
+   "doc": "p30"
+  },
+  {
+   "lang": "es",
+   "text": "¿De qué color vamos a pintar el salón?",
+   "doc": "p31"
+  },
+  {
+   "lang": "es",
+   "text": "¿A qué hora es la entrevista de trabajo?",
+   "doc": "p32"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué tengo que preparar para la entrevista?",
+   "doc": "p32"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué vacuna necesita el perro?",
+   "doc": "p33"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué llevamos a la fiesta de fin de curso?",
+   "doc": "p34"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuánto es la franquicia del nuevo seguro del coche?",
+   "doc": "p35"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuándo visitamos el Alcázar?",
+   "doc": "p36"
+  },
+  {
+   "lang": "es",
+   "text": "¿Quién ayuda a la abuela con la compra?",
+   "doc": "p37"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuánto tiempo estará cortada el agua?",
+   "doc": "p38"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuántos días a la semana hay que entrenar para el maratón?",
+   "doc": "p39"
+  },
+  {
+   "lang": "es",
+   "text": "¿Hasta qué hora abre la biblioteca en exámenes?",
+   "doc": "p40"
+  },
+  {
+   "lang": "de-en",
+   "text": "Wann fliegen wir nach Lissabon?",
+   "doc": "p01"
+  },
+  {
+   "lang": "fr-en",
+   "text": "Combien coûte la sortie au musée pour un enfant ?",
+   "doc": "p06"
+  },
+  {
+   "lang": "es-en",
+   "text": "¿Cuánto tiempo tarda el pasaporte nuevo?",
+   "doc": "p10"
+  },
+  {
+   "lang": "de-en",
+   "text": "Welchen Staubsauger haben wir gekauft?",
+   "doc": "p07"
+  },
+  {
+   "lang": "fr-en",
+   "text": "À quel taux est l'offre de prêt immobilier ?",
+   "doc": "p05"
+  },
+  {
+   "lang": "es-en",
+   "text": "¿Qué compré para el jardín?",
+   "doc": "p03"
+  },
+  {
+   "lang": "en-de",
+   "text": "How much does the school trip to Hamburg cost?",
+   "doc": "p12"
+  },
+  {
+   "lang": "en-de",
+   "text": "When is the moving day?",
+   "doc": "p18"
+  },
+  {
+   "lang": "fr-de",
+   "text": "Combien coûte la cotisation du club pour un adulte ?",
+   "doc": "p17"
+  },
+  {
+   "lang": "es-de",
+   "text": "¿Cuándo es la cita en la tienda de bicicletas?",
+   "doc": "p14"
+  },
+  {
+   "lang": "en-fr",
+   "text": "When does the summer camp run?",
+   "doc": "p24"
+  },
+  {
+   "lang": "de-fr",
+   "text": "Was hat der Arzt gegen die Infektion verschrieben?",
+   "doc": "p27"
+  },
+  {
+   "lang": "es-fr",
+   "text": "¿Cuándo empiezan las obras de la fachada?",
+   "doc": "p23"
+  },
+  {
+   "lang": "en-fr",
+   "text": "What is in the onion soup recipe?",
+   "doc": "p26"
+  },
+  {
+   "lang": "en-es",
+   "text": "When is the plumber coming?",
+   "doc": "p38"
+  },
+  {
+   "lang": "de-es",
+   "text": "Wann ist das Vorstellungsgespräch?",
+   "doc": "p32"
+  },
+  {
+   "lang": "fr-es",
+   "text": "Quand faut-il vacciner le chien contre la rage ?",
+   "doc": "p33"
+  },
+  {
+   "lang": "en-es",
+   "text": "How long is the long run on Sundays?",
+   "doc": "p39"
+  },
+  {
+   "lang": "en",
+   "text": "Is everyone covering their own evening meals on the trip?",
+   "doc": "p01"
+  },
+  {
+   "lang": "en",
+   "text": "What changed in the export so dates are right?",
+   "doc": "p02"
+  },
+  {
+   "lang": "en",
+   "text": "Who is responsible for repairing the bathroom ventilation?",
+   "doc": "p04"
+  },
+  {
+   "lang": "en",
+   "text": "What should the kids not bring to drink on the excursion?",
+   "doc": "p06"
+  },
+  {
+   "lang": "en",
+   "text": "When should I see the physio again?",
+   "doc": "p09"
+  },
+  {
+   "lang": "de",
+   "text": "Was wird bei der Küche nicht ersetzt?",
+   "doc": "p11"
+  },
+  {
+   "lang": "de",
+   "text": "Bis wann muss die Anzahlung für die Fahrt bezahlt sein?",
+   "doc": "p12"
+  },
+  {
+   "lang": "de",
+   "text": "Wer legt nach dem Essen auf?",
+   "doc": "p15"
+  },
+  {
+   "lang": "de",
+   "text": "Wann bekomme ich die Ergebnisse vom Bluttest?",
+   "doc": "p16"
+  },
+  {
+   "lang": "de",
+   "text": "Wann bringt die Firma die Umzugskartons?",
+   "doc": "p18"
+  },
+  {
+   "lang": "fr",
+   "text": "Combien de personnes mangent végétarien à l'anniversaire ?",
+   "doc": "p21"
+  },
+  {
+   "lang": "fr",
+   "text": "Combien de temps durent les travaux de l'immeuble ?",
+   "doc": "p23"
+  },
+  {
+   "lang": "fr",
+   "text": "Quel fromage met-on sur la soupe ?",
+   "doc": "p26"
+  },
+  {
+   "lang": "fr",
+   "text": "Quel genre de livre lit le club ce mois-ci ?",
+   "doc": "p28"
+  },
+  {
+   "lang": "fr",
+   "text": "À quelle distance de la mer se trouve la location ?",
+   "doc": "p30"
+  },
+  {
+   "lang": "es",
+   "text": "¿Quién nos deja la escalera?",
+   "doc": "p31"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuándo hay que hacer la revisión de los dientes del perro?",
+   "doc": "p33"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuándo vence el seguro del coche?",
+   "doc": "p35"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué día por la tarde voy yo a hacer la compra con la abuela?",
+   "doc": "p37"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué días de la semana abre hasta tarde la biblioteca?",
+   "doc": "p40"
+  },
+  {
+   "lang": "en",
+   "text": "How much did the landlord take off the rent?",
+   "doc": "p04"
+  },
+  {
+   "lang": "de",
+   "text": "Bis wann brauche ich die Belege für die Handwerker?",
+   "doc": "p13"
+  }
+ ]
+}

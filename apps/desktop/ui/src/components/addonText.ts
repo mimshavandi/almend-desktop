@@ -31,8 +31,7 @@ export function permissionLabel(p: AddonPermission): string {
     case "jobs":
       return "Run background jobs";
     case "models":
-      // Its plain name until the owner approves the consent wording (Design System).
-      return "models";
+      return "Use your Chat model";
   }
 }
 
@@ -54,9 +53,13 @@ export function permissionHelp(v: AddonPermissionView): string {
     case "jobs":
       return "Each job stays off until you turn it on. Jobs never approve anything on their own.";
     case "models":
-      return "";
+      return MODELS_HELP;
   }
 }
+
+/** Word for word the app's `addons::model::CONSENT_TEXT` (a Rust test checks it). */
+export const MODELS_HELP =
+  "Can use your Chat model. It may send what it reads to that model. With “Local models only” on, it uses only a model on this computer.";
 
 export function sortPermissions(v: AddonPermissionView[]): AddonPermissionView[] {
   return [...v].sort((a, b) => PERMISSION_ORDER.indexOf(a.permission) - PERMISSION_ORDER.indexOf(b.permission));
