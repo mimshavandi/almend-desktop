@@ -54,6 +54,16 @@ CREATE TABLE jobs_runtime (
 ) WITHOUT ROWID;
 ";
 
+/// A scheduled time held for quiet hours, and a run the job deferred ("not now").
+pub(crate) const MIGRATION_HOLD_DEFER: &str = "
+-- An on-time run that came due inside quiet hours: it runs when they end, whatever the
+-- missed-run rule says (ADR-0013: it waits).
+ALTER TABLE jobs_jobs ADD COLUMN held_for INTEGER;
+-- A run the job deferred: its scheduled time runs again, late, at deferred_until.
+ALTER TABLE jobs_jobs ADD COLUMN deferred_for INTEGER;
+ALTER TABLE jobs_jobs ADD COLUMN deferred_until INTEGER;
+";
+
 /// A job's stored settings and state.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct JobState {
@@ -63,6 +73,10 @@ pub struct JobState {
     pub missed_rule: Option<MissedRunRule>,
     pub last_scheduled_for: Option<i64>,
     pub last_success: Option<i64>,
+    /// An on-time run held for quiet hours ([`hold_for_quiet_hours`]).
+    pub held_for: Option<i64>,
+    /// A deferred run: its scheduled time, and when it runs again ([`defer`]).
+    pub deferred: Option<(i64, i64)>,
 }
 
 impl JobState {
@@ -175,6 +189,11 @@ pub fn set_enabled(conn: &Connection, key: &JobKey, enabled: bool, now: i64) -> 
             "DELETE FROM jobs_questions WHERE plugin_id = ?1 AND job_id = ?2",
             params![p, j],
         )?;
+        conn.execute(
+            "UPDATE jobs_jobs SET held_for = NULL, deferred_for = NULL, deferred_until = NULL
+             WHERE plugin_id = ?1 AND job_id = ?2",
+            params![p, j],
+        )?;
     }
     Ok(())
 }
@@ -203,27 +222,41 @@ pub fn job_state(conn: &Connection, key: &JobKey) -> Result<JobState> {
     let (p, j) = key_params(key);
     let row = conn
         .query_row(
-            "SELECT enabled, enabled_at, missed_rule, last_scheduled_for, last_success
+            "SELECT enabled, enabled_at, missed_rule, last_scheduled_for, last_success,
+                    held_for, deferred_for, deferred_until
              FROM jobs_jobs WHERE plugin_id = ?1 AND job_id = ?2",
             params![p, j],
             |r| {
                 Ok((
-                    r.get::<_, bool>(0)?,
-                    r.get::<_, Option<i64>>(1)?,
-                    r.get::<_, Option<String>>(2)?,
-                    r.get::<_, Option<i64>>(3)?,
-                    r.get::<_, Option<i64>>(4)?,
+                    (
+                        r.get::<_, bool>(0)?,
+                        r.get::<_, Option<i64>>(1)?,
+                        r.get::<_, Option<String>>(2)?,
+                        r.get::<_, Option<i64>>(3)?,
+                        r.get::<_, Option<i64>>(4)?,
+                    ),
+                    (
+                        r.get::<_, Option<i64>>(5)?,
+                        r.get::<_, Option<i64>>(6)?,
+                        r.get::<_, Option<i64>>(7)?,
+                    ),
                 ))
             },
         )
         .optional()?;
-    let Some((enabled, enabled_at, rule, last_scheduled_for, last_success)) = row else {
+    let Some((
+        (enabled, enabled_at, rule, last_scheduled_for, last_success),
+        (held_for, deferred_for, deferred_until),
+    )) = row
+    else {
         return Ok(JobState {
             enabled: false,
             enabled_at: None,
             missed_rule: None,
             last_scheduled_for: None,
             last_success: None,
+            held_for: None,
+            deferred: None,
         });
     };
     let missed_rule = rule
@@ -236,14 +269,69 @@ pub fn job_state(conn: &Connection, key: &JobKey) -> Result<JobState> {
         missed_rule,
         last_scheduled_for,
         last_success,
+        held_for,
+        deferred: deferred_for.zip(deferred_until),
     })
+}
+
+/// Records that the on-time run for `scheduled_for` came due inside quiet hours, so it runs
+/// when they end instead of following the missed-run rule.
+pub fn hold_for_quiet_hours(conn: &Connection, key: &JobKey, scheduled_for: i64) -> Result<()> {
+    let (p, j) = key_params(key);
+    conn.execute(
+        "UPDATE jobs_jobs SET held_for = MAX(COALESCE(held_for, ?3), ?3)
+         WHERE plugin_id = ?1 AND job_id = ?2 AND enabled = 1",
+        params![p, j, scheduled_for],
+    )?;
+    Ok(())
+}
+
+/// The job said "not now" in `run`: the run is removed (it isn't a run: not in the history,
+/// the run counts or the expected need; tokens it used still count toward the day's
+/// budget), and its scheduled time runs again, late, at `until`. False when the run is gone
+/// ("Delete all", or its add-on was removed while it ran).
+pub fn defer(conn: &Connection, run: Id, until: i64) -> Result<bool> {
+    let tx = conn.unchecked_transaction()?;
+    let row: Option<(String, String, i64)> = tx
+        .query_row(
+            "SELECT plugin_id, job_id, scheduled_for FROM jobs_runs
+             WHERE id = ?1 AND outcome = 'running'",
+            [run.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((p, j, scheduled_for)) = row else {
+        return Ok(false);
+    };
+    tx.execute("DELETE FROM jobs_runs WHERE id = ?1", [run.to_string()])?;
+    tx.execute(
+        "UPDATE jobs_jobs SET deferred_for = ?3, deferred_until = ?4
+         WHERE plugin_id = ?1 AND job_id = ?2",
+        params![p, j, scheduled_for, until],
+    )?;
+    tx.commit()?;
+    Ok(true)
+}
+
+/// Drops a deferral whose time was overtaken (a newer scheduled time came due).
+pub fn clear_deferral(conn: &Connection, key: &JobKey) -> Result<()> {
+    let (p, j) = key_params(key);
+    conn.execute(
+        "UPDATE jobs_jobs SET deferred_for = NULL, deferred_until = NULL
+         WHERE plugin_id = ?1 AND job_id = ?2",
+        params![p, j],
+    )?;
+    Ok(())
 }
 
 fn settle(conn: &Connection, key: &JobKey, scheduled_for: i64) -> Result<()> {
     ensure_row(conn, key)?;
     let (p, j) = key_params(key);
     conn.execute(
-        "UPDATE jobs_jobs SET last_scheduled_for = MAX(COALESCE(last_scheduled_for, ?3), ?3)
+        "UPDATE jobs_jobs SET last_scheduled_for = MAX(COALESCE(last_scheduled_for, ?3), ?3),
+             held_for = CASE WHEN held_for <= ?3 THEN NULL ELSE held_for END,
+             deferred_until = CASE WHEN deferred_for <= ?3 THEN NULL ELSE deferred_until END,
+             deferred_for = CASE WHEN deferred_for <= ?3 THEN NULL ELSE deferred_for END
          WHERE plugin_id = ?1 AND job_id = ?2",
         params![p, j, scheduled_for],
     )?;

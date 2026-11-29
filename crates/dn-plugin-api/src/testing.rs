@@ -18,7 +18,7 @@ use crate::error::{ErrorKind, PluginError};
 use crate::host::{Caller, ChatScope, Consent, Grants, GrantsHandle, Host, HostBackend};
 use crate::manifest::{Permission, check_compatible};
 use crate::plugin::Plugin;
-use crate::registrar::{CancelToken, JobContext, Registrar, Registrations, ToolInput};
+use crate::registrar::{CancelToken, JobContext, JobOutcome, Registrar, Registrations, ToolInput};
 use crate::{BoxFuture, Id, RiskTier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -728,7 +728,7 @@ impl<P: Plugin> Kit<P> {
     }
 
     /// Runs the job `id` once, on time.
-    pub async fn run_job(&self, id: &str) -> Result<(), PluginError> {
+    pub async fn run_job(&self, id: &str) -> Result<JobOutcome, PluginError> {
         let j = self
             .registrations
             .jobs
@@ -864,7 +864,7 @@ mod tests {
             &'a self,
             host: &'a Host,
             _ctx: &'a JobContext,
-        ) -> BoxFuture<'a, Result<(), PluginError>> {
+        ) -> BoxFuture<'a, Result<JobOutcome, PluginError>> {
             Box::pin(async move {
                 host.http()
                     .send(HttpRequest::new(
@@ -872,7 +872,7 @@ mod tests {
                         "https://api.example.com/x",
                     ))
                     .await?;
-                Ok(())
+                Ok(JobOutcome::Done)
             })
         }
     }

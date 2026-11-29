@@ -236,6 +236,23 @@ impl JobContext {
     }
 }
 
+/// How a job's run ended, when it didn't fail.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobOutcome {
+    /// It did its work.
+    Done,
+    /// "Not now": the job couldn't do its work yet (the mail it waits for hasn't arrived,
+    /// say). It isn't a run and isn't a failure. The same scheduled time runs again, late,
+    /// at `until` (Unix seconds), or as soon as quiet hours and pause-all allow after it.
+    /// The host moves `until` to at least a minute from now, and never past the job's next
+    /// scheduled time: that one runs instead.
+    Defer {
+        /// When to try again, Unix seconds.
+        until: i64,
+    },
+}
+
 /// Runs a background job.
 pub trait JobHandler: Send + Sync {
     /// Runs once. A job reports to the user only through notifications.
@@ -243,7 +260,7 @@ pub trait JobHandler: Send + Sync {
         &'a self,
         host: &'a Host,
         ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>>;
+    ) -> BoxFuture<'a, Result<JobOutcome, PluginError>>;
 }
 
 /// A skill, as `SKILL.md` text. The host parses it with the same parser and rules as the
