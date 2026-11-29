@@ -93,6 +93,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("app", settings::migrations()),
         MigrationSet::new("app_skills", crate::skills::migrations()),
         MigrationSet::new("tool_ledger", dn_tools::migrations()),
+        MigrationSet::new("tool_result", dn_tools::results::migrations()),
         MigrationSet::new("artifact", dn_artifacts::migrations()),
         MigrationSet::new("knowledge", dn_knowledge::migrations()),
         MigrationSet::new("memory", dn_memory::migrations()),
@@ -308,6 +309,10 @@ fn forget_chat_data(
     if let Err(e) = crate::runs::forget_chat(conn, id) {
         tracing::warn!("could not delete the run records of a deleted chat: {e}");
         failed.push("its usage records");
+    }
+    if let Err(e) = dn_tools::results::remove_conversation(conn, &id.to_string()) {
+        tracing::warn!("could not delete the kept tool results of a deleted chat: {e}");
+        failed.push("its tool results");
     }
     if let Err(e) = dn_knowledge::remove_conversation_sources(conn, &id.to_string()) {
         tracing::warn!("could not delete the sources of a deleted chat: {e}");
@@ -911,6 +916,10 @@ impl AppState {
                 if let Err(e) = dn_sync::link::forget(&db) {
                     tracing::warn!("could not forget the paired Node: {e}");
                     failed.push("the paired Node");
+                }
+                if let Err(e) = dn_tools::results::delete_all(&db) {
+                    tracing::warn!("could not delete kept tool results: {e}");
+                    failed.push("tool results");
                 }
                 if let Err(e) = dn_knowledge::delete_all(&db) {
                     tracing::warn!("could not delete the knowledge index: {e}");

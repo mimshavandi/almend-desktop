@@ -424,11 +424,14 @@ fn start(
     let model_ref = model.to_string();
     let sink: Arc<dyn EventSink> = Arc::new(sink);
     // The chat's project, for the data tool (the callers have released the database).
-    let project_id = state
+    let conversation = state
         .db()
         .ok()
-        .and_then(|db| store::get_conversation(&db, conversation_id).ok())
-        .and_then(|c| c.project_id);
+        .and_then(|db| store::get_conversation(&db, conversation_id).ok());
+    let project_id = conversation.as_ref().and_then(|c| c.project_id);
+    // Tools keep nothing of an incognito chat beyond the run (#510). A chat that can't be
+    // read is treated as incognito: nothing kept is the safe side.
+    cfg.incognito = conversation.as_ref().is_none_or(|c| c.incognito);
     let has_chat_files = state
         .db()
         .ok()
@@ -1906,6 +1909,7 @@ mod tests {
             step: 0,
             cancel: Default::default(),
             allowed_tools: vec![],
+            incognito: false,
         };
         let call = |args: serde_json::Value| dn_core::chat::ToolCall {
             id: "c1".into(),
