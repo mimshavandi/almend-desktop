@@ -1,6 +1,6 @@
 # ADR-0021: Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback
 
-**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction proposed 2026-11-29) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
+**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction accepted by the owner 2026-11-29, Option 1) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
 
 ## Context
 
@@ -284,9 +284,9 @@ The owner accepted the recommended answers:
 - **Q-A2** On Linux without unprivileged user namespaces, a server that needs network is **unavailable** and says why. There's no weaker mode.
 - **Q-A3** Yes: **secretless is required** for mail and calendar servers wherever the server supports it.
 
-## Amendment B (proposed 2026-11-29, for the owner's decision): Linux network isolation on Ubuntu's restricted user namespaces (#515)
+## Amendment B (accepted, owner, 2026-11-29: Option 1): Linux network isolation on Ubuntu's restricted user namespaces (#515)
 
-**Status:** Proposed. Nothing in this section is built until the owner decides.
+**Status:** Accepted (owner, 2026-11-29): **Option 1**. The .deb installs an AppArmor profile allowing `userns,` for `dn-sandbox-launch` only, loaded in `postinst` and removed in `postrm`. Option 2 below is kept for the record. The spike items at the end come first when it's built, and the Linux path counts as untested until CI covers it (that needs the owner's word on the workflow step).
 
 ### Why
 Amendment A3 gives a tool server its network on Linux through a network namespace: it gets only a loopback, and the app's egress proxy is reached through a bridge inside it. Making that namespace needs an unprivileged **user namespace**.
