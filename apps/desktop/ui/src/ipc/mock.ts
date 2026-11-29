@@ -505,6 +505,9 @@ export function createMockApi(): Api {
     review_date: "2026-11-26",
     review_source: `https://${id}.example/docs/mcp`,
     reviewed: true,
+    offered: true,
+    sign_in: "oauth" as const,
+    own_app_ready: false,
     server_id: null,
   }));
   const connectView = (): ConnectView => ({
@@ -1526,6 +1529,9 @@ export function createMockApi(): Api {
     ],
     pickMcpFolder: async () => "/Users/you/Documents/notes",
     connectCatalogue: async () => connectView(),
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "That service isn't in the list any more." };
+    },
     connectService: async (entryId) => {
       const e = connectEntries.find((x) => x.id === entryId);
       if (e === undefined) throw { code: "not_found", message: "That service isn't in the list any more." };

@@ -7,6 +7,7 @@ import type {
   JoinStarted,
   NodeOverview,
   ConnectView,
+  OwnAppInput,
   KnowledgeStatus,
   MessageSources,
   AppInfo,
@@ -112,6 +113,7 @@ interface Commands {
   remove_mcp_server: { args: { serverId: string }; ret: McpServersView };
   connect_catalogue: { args: Record<string, never>; ret: ConnectView };
   connect_service: { args: { entryId: string }; ret: ConnectView };
+  connect_own_app: { args: { entryId: string; app: OwnAppInput | null }; ret: ConnectView };
   restore_mcp_server: { args: { serverId: string }; ret: McpServersView };
   reconnect_mcp_server: { args: { serverId: string }; ret: null };
   sign_in_mcp_server: { args: { serverId: string }; ret: null };
@@ -328,6 +330,8 @@ export const api = {
   connectCatalogue: () => call("connect_catalogue", {}),
   /** Adds a reviewed service as an ordinary tool server; sign in with `signInMcpServer`. */
   connectService: (entryId: string) => call("connect_service", { entryId }),
+  /** Adds a service that signs in with the person's own app (`null`: the one already set up). */
+  connectOwnApp: (entryId: string, app: OwnAppInput | null) => call("connect_own_app", { entryId, app }),
   /** Opens the server's sign-in page in the browser and waits (up to 5 minutes). */
   signInMcpServer: (serverId: string) => call("sign_in_mcp_server", { serverId }),
   /** Deletes the server's stored sign-in tokens. */

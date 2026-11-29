@@ -294,6 +294,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::remove_mcp_server,
             commands::connect_catalogue,
             commands::connect_service,
+            commands::connect_own_app,
             commands::restore_mcp_server,
             commands::reconnect_mcp_server,
             commands::sign_in_mcp_server,

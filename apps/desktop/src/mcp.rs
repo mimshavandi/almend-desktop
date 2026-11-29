@@ -164,6 +164,10 @@ pub enum TransportInput {
         /// `client_id`.
         #[serde(default)]
         client_secret: Option<String>,
+        /// The only hosts sign-in may use (Connect sets Google's for a person's own Google
+        /// app). Not settable from the Add form.
+        #[serde(skip)]
+        auth_hosts: Vec<String>,
     },
 }
 
@@ -588,6 +592,7 @@ pub fn config_from_input(
             scopes,
             client_id,
             client_secret,
+            auth_hosts,
         } => {
             let mut c = McpServerConfig::http(&id, url.trim());
             let client_id = client_id
@@ -635,6 +640,7 @@ pub fn config_from_input(
                         .collect(),
                     client_id,
                     client_secret_id,
+                    auth_hosts: auth_hosts.clone(),
                 });
             }
             c
@@ -1174,6 +1180,7 @@ mod tests {
                 scopes: vec!["read".into(), " ".into()],
                 client_id: Some("  ".into()),
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         }
     }
@@ -1606,6 +1613,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         };
         // Keeping the saved secret for a new host is refused (it would be sent there).
@@ -2665,6 +2673,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         };
         st.save_mcp_server(&moved, Some("work")).unwrap();
