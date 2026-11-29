@@ -19,3 +19,4 @@
 
 # Private keys never go in the repository (the Connect catalogue key stays on the owner's hardware).
 *.pem
+/target-*/
