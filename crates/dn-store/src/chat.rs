@@ -76,6 +76,10 @@ pub struct Conversation {
     pub incognito: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The origins of a title made from tagged content (ADR-0022): whoever shows the
+    /// title passes them on, like any tagged content. Empty for the person's own title.
+    #[serde(default, skip_serializing_if = "Origins::is_empty")]
+    pub title_origins: Origins,
 }
 
 /// Lifecycle of a stored message. Assistant messages start `Streaming` and end in one of
@@ -243,10 +247,13 @@ fn conversation_from_row(r: &Row<'_>) -> Result<Conversation> {
             .map(parse_id)
             .transpose()?,
         incognito: r.get::<_, i64>(6)? == 1,
+        title_origins: Origins::from_json(r.get::<_, Option<String>>(7)?.as_deref())
+            .map_err(|e| StoreError::Invalid(e.to_string()))?,
     })
 }
 
-const CONVERSATION_COLS: &str = "id, title, model, created_at, updated_at, project_id, incognito";
+const CONVERSATION_COLS: &str =
+    "id, title, model, created_at, updated_at, project_id, incognito, title_origins";
 
 pub fn create_conversation(conn: &Connection, title: &str) -> Result<Conversation> {
     create_conversation_in(conn, title, None)
@@ -281,6 +288,7 @@ pub fn create_conversation_with(
         incognito,
         created_at: now,
         updated_at: now,
+        title_origins: Origins::new(),
     };
     tx.execute(
         "INSERT INTO store_conversations
