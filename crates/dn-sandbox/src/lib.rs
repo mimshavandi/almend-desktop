@@ -274,6 +274,7 @@ impl Sandbox {
         let mut child = Command::new(&self.launcher)
             .arg(json)
             .env_clear()
+            .envs(launch.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

@@ -122,6 +122,34 @@ fn a_service_talks_over_stdio_and_writes_only_its_state_folder() {
     assert!(!state.iter().any(|n| n.ends_with(".sb")), "{state:?}");
 }
 
+/// A secret in a server's environment reaches the server, and never the launcher's
+/// arguments, which any local user can read.
+#[test]
+fn secrets_reach_the_server_through_its_environment_never_the_arguments() {
+    let w = World::new("env");
+    let mut spec = w.spec("/bin/sh", &["-c", "echo \"token=$API_TOKEN\""], None);
+    spec.runtime.executables = vec![PathBuf::from("/bin/bash")];
+    spec.env = vec![("API_TOKEN".into(), "s3cr3t-value".into())];
+    let cmd = w.sandbox.service_command(&spec).unwrap();
+    let argv: Vec<String> = std::iter::once(cmd.get_program())
+        .chain(cmd.get_args())
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    assert!(argv.iter().all(|a| !a.contains("s3cr3t-value")), "{argv:?}");
+    let out = w
+        .sandbox
+        .service_command(&spec)
+        .unwrap()
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&out.stdout).trim(),
+        "token=s3cr3t-value"
+    );
+}
+
 #[test]
 fn a_service_reaches_only_the_proxy_port() {
     let w = World::new("net");

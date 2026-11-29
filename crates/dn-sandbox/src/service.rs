@@ -115,7 +115,11 @@ impl Sandbox {
         let _ = (exes, reads, writes);
         let json = serde_json::to_string(&launch).map_err(|e| Error::Refused(e.to_string()))?;
         let mut cmd = Command::new(&self.launcher);
-        cmd.arg(json).env_clear();
+        // The environment, secrets included, is the launcher's own; only the description
+        // without it goes in the argument, which any local user can read.
+        cmd.arg(json)
+            .env_clear()
+            .envs(launch.env.iter().map(|(k, v)| (k, v)));
         Ok(cmd)
     }
 
