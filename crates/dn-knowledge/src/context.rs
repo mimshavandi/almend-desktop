@@ -78,6 +78,7 @@ mod tests {
             end_line: 9,
             text: text.into(),
             score: 1.0,
+            origins: Default::default(),
         }
     }
 
