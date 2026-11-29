@@ -83,7 +83,12 @@ pub struct Addons {
     entries: Mutex<Vec<Entry>>,
     pub(crate) jobs: jobs::Jobs,
     state: Mutex<Weak<AppState>>,
+    /// One-time consents to let an add-on use a cloud model: (token, add-on, issued).
+    cloud_consents: Mutex<Vec<(String, PluginId, std::time::Instant)>>,
 }
+
+/// How long the "Let ‹add-on› use a cloud model?" dialog's consent stays valid.
+pub const CLOUD_CONSENT_TTL: std::time::Duration = std::time::Duration::from_secs(120);
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -353,32 +358,61 @@ impl Addons {
     }
 
     /// Settings › Add-ons: one add-on's page.
-    /// Sets "Local models only" for an installed add-on. Turning it off is refused: using a
-    /// cloud model needs the person's consent, asked once in its own dialog, and that flow
-    /// isn't built yet. When it is, the off path goes only through it (a one-time consent
-    /// the backend checks), never through a bare `false` here.
+    /// Starts the "Let ‹add-on› use a cloud model?" dialog: a one-time consent for `id`,
+    /// valid for [`CLOUD_CONSENT_TTL`], that [`Addons::set_models_local_only`] takes to turn
+    /// "Local models only" off. 16 random bytes, hex.
+    pub fn begin_cloud_consent(&self, id: &str) -> Result<String, String> {
+        let plugin = self.installed(id)?;
+        let bytes = dn_sync::change::GroupId::random()
+            .map_err(|e| format!("couldn't make the consent: {e}"))?
+            .0;
+        let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+        let mut c = lock(&self.cloud_consents);
+        c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+        c.push((token.clone(), plugin, std::time::Instant::now()));
+        Ok(token)
+    }
+
+    fn installed(&self, id: &str) -> Result<PluginId, String> {
+        lock(&self.entries)
+            .iter()
+            .find(|e| e.manifest.id.as_str() == id)
+            .map(|e| e.manifest.id.clone())
+            .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))
+    }
+
+    /// Sets "Local models only" for an installed add-on. Turning it off needs `consent`, the
+    /// token of a dialog the person confirmed ([`Addons::begin_cloud_consent`]): for this
+    /// add-on, unexpired, and used once. A bare `false` is refused.
     pub fn set_models_local_only(
         &self,
         state: &AppState,
         id: &str,
         on: bool,
+        consent: Option<&str>,
     ) -> Result<(), String> {
-        let plugin = {
-            let entries = lock(&self.entries);
-            entries
-                .iter()
-                .find(|e| e.manifest.id.as_str() == id)
-                .map(|e| e.manifest.id.clone())
-                .ok_or_else(|| format!("There is no add-on `{id}` in this copy of Almend."))?
-        };
-        if !on {
+        let plugin = self.installed(id)?;
+        let db = state.db().map_err(|e| e.message)?;
+        if on {
+            return store::keep_models_local(&db, &plugin).map_err(|e| e.to_string());
+        }
+        let confirmed = consent.is_some_and(|token| {
+            let mut c = lock(&self.cloud_consents);
+            c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+            match c.iter().position(|(t, p, _)| t == token && *p == plugin) {
+                Some(i) => {
+                    c.remove(i);
+                    true
+                }
+                None => false,
+            }
+        });
+        if !confirmed {
             return Err(format!(
-                "{id} can only use models on this computer for now: letting an add-on use a \
-                 cloud model needs your consent, and this version can't ask for it yet."
+                "Letting {id} use a cloud model needs your consent: confirm it in the dialog."
             ));
         }
-        let db = state.db().map_err(|e| e.message)?;
-        store::keep_models_local(&db, &plugin).map_err(|e| e.to_string())
+        store::allow_cloud_models(&db, &plugin).map_err(|e| e.to_string())
     }
 
     pub fn detail(&self, state: &AppState, id: &str) -> Result<AddonDetail, String> {
