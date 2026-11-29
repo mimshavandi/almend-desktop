@@ -9,14 +9,18 @@
 //! 2. Receive the redirect (e.g. with [`LoopbackRedirect`]).
 //! 3. [`PendingAuthorization::complete`] with the full redirect URL → tokens are stored.
 //! 4. Reconnect the server; [`McpClient`](crate::client::McpClient) picks the tokens up.
+//!
+//! A service the app reaches itself, not through an MCP server (Microsoft Graph for Outlook),
+//! signs in the same way with a [`FixedAuthServer`]: [`OAuthManager::begin_fixed`], then
+//! [`OAuthManager::access_token_fixed`] for each request.
 
 use crate::client::HttpAuthProvider;
 use crate::config::{McpServerConfig, McpTransport, OAuthSettings};
 use crate::error::{ToolError, ToolErrorKind};
 use crate::secrets::SecretStore;
 use rmcp::transport::auth::{
-    AuthError, AuthorizationManager, AuthorizationRequest, AuthorizationSession, CredentialStore,
-    OAuthClientConfig, StoredCredentials,
+    AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationRequest,
+    AuthorizationSession, CredentialStore, OAuthClientConfig, StoredCredentials,
 };
 use std::future::Future;
 use std::pin::Pin;
@@ -113,12 +117,18 @@ impl std::fmt::Debug for OAuthManager {
     }
 }
 
-fn err(config: &McpServerConfig, kind: ToolErrorKind, msg: impl Into<String>) -> ToolError {
-    ToolError::new(format!("mcp.{}", config.id), kind, msg)
+/// Where an error comes from: `mcp.<id>` for an MCP server, the target's own name for a
+/// [`FixedAuthServer`].
+fn source(config: &McpServerConfig) -> String {
+    format!("mcp.{}", config.id)
+}
+
+fn err(source: &str, kind: ToolErrorKind, msg: impl Into<String>) -> ToolError {
+    ToolError::new(source, kind, msg)
 }
 
 /// What an OAuth error code means for the person, and what to fix (RFC 6749 §4.1.2.1 and
-/// §5.2, and Google's own codes for a person's own app).
+/// §5.2, Google's own codes for a person's own app, and Microsoft's `AADSTS` codes).
 pub fn explain_oauth_error(code: &str) -> Option<&'static str> {
     Some(match code {
         "access_denied" => "Sign-in was cancelled or not allowed. Try again and allow access.",
@@ -126,11 +136,24 @@ pub fn explain_oauth_error(code: &str) -> Option<&'static str> {
             "The service didn't accept the app's client id or secret. Check both, and that the \
              client is a Desktop app (for Google, marked for an AI-powered agent)."
         }
-        "redirect_uri_mismatch" => {
-            "The app's redirect address isn't allowed for this client. For a Desktop client \
-             no redirect needs adding; for Microsoft, add http://localhost under \
+        "redirect_uri_mismatch" | "AADSTS50011" => {
+            "The app's redirect address isn't allowed for this client. For a Google Desktop \
+             client no redirect needs adding; for Microsoft, add http://127.0.0.1 under \
              \"Mobile and desktop applications\"."
         }
+        "AADSTS700016" => {
+            "Microsoft didn't find an app with this client ID for personal accounts. Check the \
+             Application (client) ID, and that the app allows personal Microsoft accounts."
+        }
+        "AADSTS65001" => {
+            "The permissions weren't granted. Sign in again and accept them, or add Mail.Read \
+             and Calendars.Read to the app."
+        }
+        "AADSTS50020" => {
+            "This account can't use the app. Sign in with a personal Microsoft account \
+             (Outlook.com, Hotmail, Live)."
+        }
+        "AADSTS70008" | "AADSTS700082" => "Sign-in expired. Sign in again.",
         "invalid_scope" => {
             "The service didn't accept the permissions asked for. Check the scopes added to \
              the app."
@@ -147,8 +170,38 @@ pub fn explain_oauth_error(code: &str) -> Option<&'static str> {
     })
 }
 
-/// The first OAuth error code named in `text`, if any.
+/// Microsoft's `AADSTS<digits>` codes that [`explain_oauth_error`] knows.
+const AADSTS_CODES: &[&str] = &[
+    "AADSTS50011",
+    "AADSTS700016",
+    "AADSTS65001",
+    "AADSTS50020",
+    "AADSTS70008",
+    "AADSTS700082",
+];
+
+/// The first known `AADSTS` code in `text`, matched whole (`AADSTS70008` isn't
+/// `AADSTS700082`).
+fn aadsts_code_in(text: &str) -> Option<&'static str> {
+    let mut rest = text;
+    while let Some(at) = rest.find("AADSTS") {
+        let after = &rest[at + "AADSTS".len()..];
+        let digits = after.len() - after.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+        let code = &rest[at..at + "AADSTS".len() + digits];
+        if let Some(known) = AADSTS_CODES.iter().find(|k| **k == code) {
+            return Some(known);
+        }
+        rest = &after[digits..];
+    }
+    None
+}
+
+/// The first OAuth error code named in `text`, if any. A Microsoft `AADSTS` code says more
+/// than the OAuth code next to it, so it wins.
 fn oauth_code_in(text: &str) -> Option<&'static str> {
+    if let Some(code) = aadsts_code_in(text) {
+        return Some(code);
+    }
     [
         "access_denied",
         "invalid_client",
@@ -197,7 +250,7 @@ fn query_value(url: &str, name: &str) -> Option<String> {
     })
 }
 
-fn auth_err(config: &McpServerConfig, e: AuthError) -> ToolError {
+fn auth_err(source: &str, e: AuthError) -> ToolError {
     let text = outside_text(&e.to_string());
     let explained = oauth_code_in(&text).and_then(explain_oauth_error);
     let kind = match e {
@@ -210,7 +263,7 @@ fn auth_err(config: &McpServerConfig, e: AuthError) -> ToolError {
         }
         _ => ToolErrorKind::Config,
     };
-    let e = err(config, kind, format!("oauth: {text}"));
+    let e = err(source, kind, format!("oauth: {text}"));
     match explained {
         Some(m) => e.with_person_message(m),
         None => e,
@@ -231,7 +284,7 @@ impl OAuthManager {
         match self.secrets.get(id) {
             Ok(Some(v)) if !v.trim().is_empty() => Ok(Some(v)),
             Ok(_) => Err(err(
-                config,
+                &source(config),
                 ToolErrorKind::Config,
                 "the client secret for this server isn't stored any more; enter it again",
             )
@@ -239,7 +292,7 @@ impl OAuthManager {
                 "The app's client secret isn't saved any more. Enter it again in the server's \
                  settings.",
             )),
-            Err(e) => Err(err(config, ToolErrorKind::Config, e.to_string())),
+            Err(e) => Err(err(&source(config), ToolErrorKind::Config, e.to_string())),
         }
     }
 }
@@ -252,7 +305,7 @@ fn http_oauth(config: &McpServerConfig) -> Result<(&str, &OAuthSettings), ToolEr
             ..
         } => Ok((url.as_str(), o)),
         _ => Err(err(
-            config,
+            &source(config),
             ToolErrorKind::Config,
             "server is not an HTTP server with oauth settings",
         )),
@@ -262,13 +315,13 @@ fn http_oauth(config: &McpServerConfig) -> Result<(&str, &OAuthSettings), ToolEr
 /// A started authorization, waiting for the browser redirect.
 pub struct PendingAuthorization {
     session: AuthorizationSession,
-    config: McpServerConfig,
+    source: String,
 }
 
 impl std::fmt::Debug for PendingAuthorization {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PendingAuthorization")
-            .field("server_id", &self.config.id)
+            .field("source", &self.source)
             .finish_non_exhaustive()
     }
 }
@@ -297,7 +350,7 @@ impl PendingAuthorization {
         let expected = self.state();
         if expected.is_none() || query_value(callback_url, "state") != expected {
             return Err(err(
-                &self.config,
+                &self.source,
                 ToolErrorKind::AuthRequired,
                 "oauth: the redirect isn't for this sign-in (its state doesn't match)",
             ));
@@ -305,15 +358,20 @@ impl PendingAuthorization {
         // The service sent the browser back with an error (RFC 6749 §4.1.2.1): say what it
         // means instead of a generic failure.
         if let Some(code) = query_value(callback_url, "error") {
+            // Microsoft puts its specific AADSTS code in the description.
+            let explained = query_value(callback_url, "error_description")
+                .and_then(|d| aadsts_code_in(&d))
+                .and_then(explain_oauth_error)
+                .or_else(|| explain_oauth_error(&code));
             let e = err(
-                &self.config,
+                &self.source,
                 ToolErrorKind::AuthRequired,
                 format!(
                     "oauth: the service refused sign-in: {}",
                     outside_text(&code)
                 ),
             );
-            return Err(match explain_oauth_error(&code) {
+            return Err(match explained {
                 Some(m) => e.with_person_message(m),
                 None => e,
             });
@@ -322,7 +380,7 @@ impl PendingAuthorization {
             .handle_callback_url(callback_url)
             .await
             .map(|_| ())
-            .map_err(|e| auth_err(&self.config, e))
+            .map_err(|e| auth_err(&self.source, e))
     }
 }
 
@@ -337,7 +395,7 @@ impl OAuthManager {
         // loopback (local dev/test servers) and always rejects link-local/metadata addresses.
         let mut manager = AuthorizationManager::new(url)
             .await
-            .map_err(|e| auth_err(config, e))?;
+            .map_err(|e| auth_err(&source(config), e))?;
         manager.set_credential_store(SecretCredentialStore::new(
             self.secrets.clone(),
             settings.credential_secret_id.clone(),
@@ -357,7 +415,7 @@ impl OAuthManager {
         let resolution = manager
             .resolve_metadata()
             .await
-            .map_err(|e| auth_err(config, e))?;
+            .map_err(|e| auth_err(&source(config), e))?;
         manager.set_metadata(resolution.metadata);
         let mut request = AuthorizationRequest::new(redirect_uri).with_client_name(CLIENT_NAME);
         if !settings.scopes.is_empty() {
@@ -371,10 +429,10 @@ impl OAuthManager {
         }
         let session = AuthorizationSession::new(manager, request)
             .await
-            .map_err(|(_, e)| auth_err(config, e))?;
+            .map_err(|(_, e)| auth_err(&source(config), e))?;
         Ok(PendingAuthorization {
             session,
-            config: config.clone(),
+            source: source(config),
         })
     }
 
@@ -384,7 +442,7 @@ impl OAuthManager {
         self.secrets
             .get(&settings.credential_secret_id)
             .map(|v| v.is_some())
-            .map_err(|e| err(config, ToolErrorKind::Config, e.to_string()))
+            .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))
     }
 
     /// Forget stored tokens ("disconnect account").
@@ -392,7 +450,205 @@ impl OAuthManager {
         let (_, settings) = http_oauth(config)?;
         self.secrets
             .delete(&settings.credential_secret_id)
-            .map_err(|e| err(config, ToolErrorKind::Config, e.to_string()))
+            .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))
+    }
+}
+
+/// An authorization server the app knows in advance, for a service the app reaches
+/// itself rather than through an MCP server (Microsoft Graph for Outlook, #475). Its
+/// endpoints are fixed: no discovery, no dynamic registration. The person's own app is
+/// a public client (PKCE, no secret), and its tokens live in the [`SecretStore`] under
+/// `credential_secret_id`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FixedAuthServer {
+    /// Names the target in errors and logs (`outlook`).
+    pub source: String,
+    pub authorization_endpoint: String,
+    pub token_endpoint: String,
+    /// The issuer, if known; stored tokens from another issuer are discarded.
+    pub issuer: Option<String>,
+    /// The API the tokens are for, sent as the RFC 8707 `resource` (rmcp always sends one).
+    /// It must match the scopes (Microsoft refuses a mismatch, AADSTS9010010).
+    pub resource: String,
+    /// The person's own app.
+    pub client_id: String,
+    /// Exactly what is asked for; never empty.
+    pub scopes: Vec<String>,
+    pub credential_secret_id: String,
+}
+
+/// Microsoft's endpoints for personal accounts (Outlook.com, Hotmail, Live).
+pub mod microsoft {
+    use super::FixedAuthServer;
+
+    pub const CONSUMERS_AUTHORIZE: &str =
+        "https://login.microsoftonline.com/consumers/oauth2/v2.0/authorize";
+    pub const CONSUMERS_TOKEN: &str =
+        "https://login.microsoftonline.com/consumers/oauth2/v2.0/token";
+    /// Microsoft Graph, the API the tokens are for.
+    pub const GRAPH_RESOURCE: &str = "https://graph.microsoft.com";
+    /// Without it Microsoft issues no refresh token.
+    pub const OFFLINE_ACCESS: &str = "offline_access";
+    /// The issuer of personal-account tokens (the consumers tenant).
+    pub const CONSUMERS_ISSUER: &str =
+        "https://login.microsoftonline.com/9188040d-6c67-4c5b-b112-36a304b66dad/v2.0";
+
+    /// Personal Microsoft accounts with the person's own Entra app, for Microsoft Graph.
+    /// `offline_access` is always asked for, so sign-in lasts.
+    pub fn consumers(
+        source: impl Into<String>,
+        client_id: impl Into<String>,
+        mut scopes: Vec<String>,
+        credential_secret_id: impl Into<String>,
+    ) -> FixedAuthServer {
+        if !scopes.iter().any(|s| s == OFFLINE_ACCESS) {
+            scopes.push(OFFLINE_ACCESS.into());
+        }
+        FixedAuthServer {
+            source: source.into(),
+            authorization_endpoint: CONSUMERS_AUTHORIZE.into(),
+            token_endpoint: CONSUMERS_TOKEN.into(),
+            issuer: Some(CONSUMERS_ISSUER.into()),
+            resource: GRAPH_RESOURCE.into(),
+            client_id: client_id.into(),
+            scopes,
+            credential_secret_id: credential_secret_id.into(),
+        }
+    }
+}
+
+/// `https`, or `http` to a loopback address (local test servers), like MCP server URLs.
+fn fixed_endpoint_ok(raw: &str) -> bool {
+    reqwest::Url::parse(raw).is_ok_and(|u| {
+        let host = u.host_str().unwrap_or("");
+        let loopback = host == "localhost"
+            || host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        (u.scheme() == "https" || (u.scheme() == "http" && loopback))
+            && u.host_str().is_some_and(|h| !h.is_empty())
+            && u.username().is_empty()
+            && u.password().is_none()
+    })
+}
+
+impl FixedAuthServer {
+    pub fn validate(&self) -> Result<(), ToolError> {
+        let bad = |m: &str| Err(err(&self.source, ToolErrorKind::Config, m));
+        if self.client_id.trim().is_empty() {
+            return bad("the app's client ID is missing");
+        }
+        if self.scopes.is_empty() || self.scopes.iter().any(|s| s.trim().is_empty()) {
+            return bad("the scopes to ask for are missing");
+        }
+        if self.credential_secret_id.trim().is_empty() {
+            return bad("no keychain entry is named for the tokens");
+        }
+        if !fixed_endpoint_ok(&self.authorization_endpoint)
+            || !fixed_endpoint_ok(&self.token_endpoint)
+            || !fixed_endpoint_ok(&self.resource)
+        {
+            return bad("the sign-in endpoints must be https");
+        }
+        let origin = |raw: &str| reqwest::Url::parse(raw).ok().map(|u| u.origin());
+        if origin(&self.authorization_endpoint) != origin(&self.token_endpoint) {
+            return bad("the sign-in endpoints must be on one server");
+        }
+        Ok(())
+    }
+
+    fn metadata(&self) -> AuthorizationMetadata {
+        let mut m = AuthorizationMetadata::default();
+        m.authorization_endpoint = self.authorization_endpoint.clone();
+        m.token_endpoint = self.token_endpoint.clone();
+        m.issuer = self.issuer.clone();
+        m.response_types_supported = Some(vec!["code".into()]);
+        // Microsoft's metadata doesn't list it, but its v2.0 endpoints take S256 PKCE.
+        m.code_challenge_methods_supported = Some(vec!["S256".into()]);
+        m
+    }
+}
+
+impl OAuthManager {
+    async fn fixed_manager(
+        &self,
+        server: &FixedAuthServer,
+    ) -> Result<AuthorizationManager, ToolError> {
+        server.validate()?;
+        // rmcp sends its base URL as the `resource` of every authorization and token
+        // request, so the base is the API itself. Nothing is fetched from it.
+        let mut manager = AuthorizationManager::new(server.resource.as_str())
+            .await
+            .map_err(|e| auth_err(&server.source, e))?;
+        manager.set_metadata(server.metadata());
+        // Azure AD v2 wants the scopes again on a refresh.
+        manager.set_refresh_scopes(server.scopes.iter().cloned());
+        manager.set_credential_store(SecretCredentialStore::new(
+            self.secrets.clone(),
+            server.credential_secret_id.clone(),
+        ));
+        Ok(manager)
+    }
+
+    /// Start sign-in with a [`FixedAuthServer`]: PKCE S256 with the person's own app, no
+    /// discovery and no registration. Then as for an MCP server:
+    /// [`PendingAuthorization::complete`] stores the tokens.
+    pub async fn begin_fixed(
+        &self,
+        server: &FixedAuthServer,
+        redirect_uri: &str,
+    ) -> Result<PendingAuthorization, ToolError> {
+        let manager = self.fixed_manager(server).await?;
+        let request = AuthorizationRequest::new(redirect_uri)
+            .with_client_name(CLIENT_NAME)
+            .with_scopes(server.scopes.iter().cloned())
+            .with_preregistered_client(server.client_id.clone());
+        let session = AuthorizationSession::new(manager, request)
+            .await
+            .map_err(|(_, e)| auth_err(&server.source, e))?;
+        Ok(PendingAuthorization {
+            session,
+            source: server.source.clone(),
+        })
+    }
+
+    /// A current access token for a [`FixedAuthServer`], refreshed when it has expired.
+    /// `AuthRequired` when nobody has signed in, or the refresh was refused (then sign in
+    /// again).
+    pub async fn access_token_fixed(&self, server: &FixedAuthServer) -> Result<String, ToolError> {
+        let mut manager = self.fixed_manager(server).await?;
+        let ready = manager
+            .initialize_from_store()
+            .await
+            .map_err(|e| auth_err(&server.source, e))?;
+        if !ready {
+            return Err(err(
+                &server.source,
+                ToolErrorKind::AuthRequired,
+                "no stored OAuth credentials; sign in first",
+            ));
+        }
+        manager
+            .get_access_token()
+            .await
+            .map_err(|e| auth_err(&server.source, e))
+    }
+
+    /// Whether tokens are stored for a [`FixedAuthServer`].
+    pub fn has_credentials_fixed(&self, server: &FixedAuthServer) -> Result<bool, ToolError> {
+        self.secrets
+            .get(&server.credential_secret_id)
+            .map(|v| v.is_some())
+            .map_err(|e| err(&server.source, ToolErrorKind::Config, e.to_string()))
+    }
+
+    /// Forget the stored tokens of a [`FixedAuthServer`].
+    pub fn sign_out_fixed(&self, server: &FixedAuthServer) -> Result<(), ToolError> {
+        self.secrets
+            .delete(&server.credential_secret_id)
+            .map_err(|e| err(&server.source, ToolErrorKind::Config, e.to_string()))
     }
 }
 
@@ -407,10 +663,10 @@ impl HttpAuthProvider for OAuthManager {
             let ready = manager
                 .initialize_from_store()
                 .await
-                .map_err(|e| auth_err(&config, e))?;
+                .map_err(|e| auth_err(&source(&config), e))?;
             if !ready {
                 return Err(err(
-                    &config,
+                    &source(&config),
                     ToolErrorKind::AuthRequired,
                     "no stored OAuth credentials; sign in first",
                 ));
@@ -427,7 +683,7 @@ impl HttpAuthProvider for OAuthManager {
                         OAuthClientConfig::new(client_id.clone(), "http://127.0.0.1/callback")
                             .with_client_secret(secret),
                     )
-                    .map_err(|e| auth_err(&config, e))?;
+                    .map_err(|e| auth_err(&source(&config), e))?;
             }
             Ok(manager)
         })
@@ -628,6 +884,56 @@ mod tests {
         assert_eq!(
             lb.wait("").await.unwrap_err().kind(),
             std::io::ErrorKind::InvalidInput
+        );
+    }
+
+    #[test]
+    fn microsoft_codes_are_matched_whole_and_win() {
+        assert_eq!(
+            oauth_code_in("invalid_grant: AADSTS700082: The refresh token has expired"),
+            Some("AADSTS700082")
+        );
+        assert_eq!(
+            oauth_code_in("AADSTS70008: expired code"),
+            Some("AADSTS70008")
+        );
+        assert_eq!(oauth_code_in("AADSTS7000821 unknown"), None);
+        assert_eq!(
+            oauth_code_in("invalid_client: AADSTS999999 then AADSTS700016"),
+            Some("AADSTS700016")
+        );
+        assert_eq!(oauth_code_in("AADSTS"), None);
+        for code in AADSTS_CODES {
+            assert!(explain_oauth_error(code).is_some(), "{code}");
+        }
+    }
+
+    #[test]
+    fn a_fixed_server_is_checked() {
+        let ok = microsoft::consumers(
+            "outlook",
+            "00000000-0000-0000-0000-000000000000",
+            vec!["Mail.Read".into(), "offline_access".into()],
+            "outlook.me.oauth",
+        );
+        ok.validate().unwrap();
+        let bad = |f: &dyn Fn(&mut FixedAuthServer)| {
+            let mut s = ok.clone();
+            f(&mut s);
+            assert!(s.validate().is_err(), "{s:?}");
+        };
+        bad(&|s| s.client_id = " ".into());
+        bad(&|s| s.scopes.clear());
+        bad(&|s| s.credential_secret_id.clear());
+        bad(&|s| s.token_endpoint = "http://login.example/token".into());
+        bad(&|s| s.token_endpoint = "https://elsewhere.example/token".into());
+        bad(&|s| s.authorization_endpoint = "https://user:pw@login.microsoftonline.com/a".into());
+        bad(&|s| s.resource = "http://graph.example".into());
+        assert!(ok.scopes.iter().any(|s| s == microsoft::OFFLINE_ACCESS));
+        assert_eq!(
+            microsoft::consumers("o", "id", vec!["offline_access".into()], "k").scopes,
+            vec!["offline_access".to_string()],
+            "not asked for twice"
         );
     }
 
