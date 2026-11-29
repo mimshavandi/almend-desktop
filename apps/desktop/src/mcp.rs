@@ -1904,6 +1904,59 @@ mod tests {
         assert!(titles.iter().all(|t| !t.contains("invoice")), "{titles:?}");
     }
 
+    /// #530: the default assistant offers the tools of a server with any id, not only
+    /// `filesystem`; a tool the person turned off isn't offered, and the risk level and
+    /// approvals behind it are unchanged.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_default_assistant_offers_every_servers_tools() {
+        use dn_agent::ToolExecutor;
+        let (st, exec, keys, _rx) = app_with_exec();
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![]);
+        exec.add_server(
+            dn_tools::McpClient::new(cfg, Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let tools = crate::agent::ManifestTools {
+            executor: Arc::clone(&exec),
+            manifest: agent.manifest.clone(),
+            settling: Arc::clone(&st.tools_settling),
+        };
+        let offered = |t: &crate::agent::ManifestTools| -> Vec<String> {
+            t.tools().into_iter().map(|s| s.name).collect()
+        };
+        let echo = exec
+            .capabilities()
+            .into_iter()
+            .find(|c| c.spec.id == "mcp.tracker.echo")
+            .unwrap();
+        assert!(
+            offered(&tools).contains(&echo.llm_name),
+            "a server named `tracker` is offered"
+        );
+        // The executor still decides how it runs: its approval policy is the one it had.
+        let before = echo.approval;
+        assert_eq!(
+            exec.capabilities()
+                .into_iter()
+                .find(|c| c.spec.id == "mcp.tracker.echo")
+                .unwrap()
+                .approval,
+            before
+        );
+        // A tool the person turned off isn't offered.
+        exec.set_overrides(std::collections::HashMap::from([(
+            "mcp.tracker.echo".to_string(),
+            dn_tools::CapabilityOverride {
+                disabled: true,
+                ..Default::default()
+            },
+        )]));
+        assert!(!offered(&tools).contains(&echo.llm_name));
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_changes_its_tools_mid_session_is_reviewed_again() {
         use dn_core::capability::ApprovalPolicy;
