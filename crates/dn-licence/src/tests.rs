@@ -113,7 +113,7 @@ fn another_key_or_an_unknown_key_id_is_refused() {
     assert_eq!(
         verify(file.as_bytes(), TRUSTED),
         Err(LicenceError::UnknownKey("test-1".into())),
-        "no key is trusted until the owner's is added"
+        "a test key is never trusted by a build"
     );
 }
 

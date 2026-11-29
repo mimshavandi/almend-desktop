@@ -445,4 +445,117 @@ mod tests {
         });
         let _ = std::fs::remove_dir_all(dir);
     }
+
+    /// #526: a long data result reaches the model cut, with the rest kept for the chat and
+    /// read on with `tool_result_more`; an incognito chat keeps nothing past the run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_data_result_is_cut_and_read_on() {
+        use dn_agent::{ToolContext, ToolExecutor};
+        use dn_tools::results::{MODEL_CAP, MORE_TOOL};
+        let header: Vec<String> = (0..600)
+            .map(|i| format!("measurement_column_{i}"))
+            .collect();
+        let row: Vec<String> = (0..600).map(|i| i.to_string()).collect();
+        let csv = format!(
+            "{}\n{}\n{}\n",
+            header.join(","),
+            row.join(","),
+            row.join(",")
+        );
+        let (st, project, dir) = state_with(&[("wide.csv", csv.as_bytes())]);
+        let text = |o: &dn_agent::ToolOutput| -> String {
+            o.content
+                .iter()
+                .filter_map(|p| match p {
+                    dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let tools_for = |conv: Id| crate::artifacts::RunTools {
+            base: Arc::clone(&st.tools),
+            gate: None,
+            artifacts: None,
+            contrast: false,
+            data: Some(DataTools {
+                state: Arc::clone(&st),
+                project_id: Some(project),
+                conversation_id: Some(conv),
+            }),
+            chats: None,
+        };
+        let ctx = |conv: Id, run: Id, incognito: bool| ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(conv),
+            run_id: run,
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito,
+        };
+        let more = |r: &str, offset: usize| dn_core::chat::ToolCall {
+            id: "c2".into(),
+            name: MORE_TOOL.into(),
+            arguments: serde_json::json!({"ref": r, "offset": offset}),
+        };
+        let ref_in = |t: &str| {
+            let i = t.find("ref tr_").expect("a ref") + 4;
+            t[i..i + 35].to_owned()
+        };
+        for incognito in [false, true] {
+            let conv = {
+                let db = st.db().unwrap();
+                dn_store::chat::create_conversation_with(&db, "t", Some(project), incognito)
+                    .unwrap()
+                    .id
+            };
+            let tools = tools_for(conv);
+            let run = Id::new();
+            let out = tools
+                .execute(
+                    &call(serde_json::json!({"file": "wide.csv"})),
+                    &ctx(conv, run, incognito),
+                )
+                .await
+                .unwrap();
+            let t = text(&out);
+            assert!(!out.is_error, "{t}");
+            assert!(
+                t.contains("more characters: call tool_result_more"),
+                "{}",
+                t.len()
+            );
+            let r = ref_in(&t);
+            // Read on in a later run of the same chat, or, incognito, only in the same run.
+            let later = if incognito { run } else { Id::new() };
+            let next = tools
+                .execute(&more(&r, MODEL_CAP), &ctx(conv, later, incognito))
+                .await
+                .unwrap();
+            assert!(!next.is_error, "{}", text(&next));
+            if incognito {
+                tools.run_finished(run);
+                let gone = tools
+                    .execute(&more(&r, MODEL_CAP), &ctx(conv, run, incognito))
+                    .await
+                    .unwrap();
+                assert!(
+                    gone.is_error,
+                    "an incognito chat keeps nothing past the run"
+                );
+            }
+            let kept: i64 = st
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM tool_result_full WHERE conversation_id = ?1",
+                    [conv.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(kept, i64::from(!incognito));
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

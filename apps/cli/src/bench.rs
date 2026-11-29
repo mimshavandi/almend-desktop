@@ -201,6 +201,7 @@ async fn chat_once(
         response_schema: None,
         reasoning: Reasoning::Off,
         caller: "bench".into(),
+        cache_prefix: None,
     });
     let (mut first, mut usage) = (None, None);
     while let Some(ev) = next_event(&mut s).await {

@@ -101,6 +101,11 @@ pub struct ChatRequest {
     pub reasoning: Reasoning,
     /// Dotted id of the code path making the call, e.g. `chat.reply`, `artifact.update`.
     pub caller: String,
+    /// `messages[..n]` stay byte for byte the same from one turn to the next (the context
+    /// assembler's stable prefix, ADR-0020 §2.3): a provider may cache through them (§6).
+    /// `None`: nothing is known to be stable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_prefix: Option<u32>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,0 +1,29 @@
+#!/bin/sh
+# Almend .deb postinst: installs and loads the sandbox launcher's AppArmor profile
+# (ADR-0021 Amendment B, Option 1).
+#
+# Only where AppArmor 4 is present: its abi/4.0 is what knows the `userns` rule. On older
+# AppArmor (Ubuntu 22.04, Debian 12) the profile can't be parsed, and user namespaces
+# aren't restricted, so nothing is installed there. Without AppArmor, nothing changes.
+set -e
+
+PROFILE=usr.bin.dn-sandbox-launch
+SRC=/usr/share/almend/apparmor/$PROFILE
+DST=/etc/apparmor.d/$PROFILE
+
+case "$1" in
+    configure)
+        if [ -e /etc/apparmor.d/abi/4.0 ] && command -v apparmor_parser >/dev/null 2>&1; then
+            install -m 0644 "$SRC" "$DST"
+            # Load it now if AppArmor is running; otherwise it's loaded at the next boot.
+            if [ -d /sys/kernel/security/apparmor ]; then
+                if ! apparmor_parser -r -T -W "$DST"; then
+                    echo "almend: the sandbox launcher's AppArmor profile didn't load;" \
+                        "tool servers that need the internet stay unavailable until it does." >&2
+                fi
+            fi
+        fi
+        ;;
+esac
+
+exit 0
