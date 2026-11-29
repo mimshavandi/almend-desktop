@@ -16,8 +16,13 @@ mod index;
 
 pub use context::{Citation, MAX_CONTEXT_CHARS, context_block};
 pub use index::{
-    Counts, EmbedKind, Embedder, Hit, Index, KnowledgeError, MAX_RESULTS, QueryVector, Result,
-    SearchMode, SourceFile, Sources, SyncReport, conversations_with_sources, delete_all,
-    embedding_counts, fts_query, get_pref, migrations, record_sources, remove_conversation_sources,
-    set_pref, sources_for,
+    Counts, EmbedKind, Embedder, Hit, Index, KnowledgeError, LineOrigins, MAX_RESULTS, QueryVector,
+    Result, SearchMode, SourceFile, Sources, SyncReport, TaggedLines, conversations_with_sources,
+    delete_all, embedding_counts, fts_query, get_pref, migrations, origins_present, record_sources,
+    remove_by_origin, remove_conversation_sources, set_pref, sources_for,
 };
+
+/// Test seam for the workspace's no-leftovers test (ADR-0022 §4).
+#[cfg(feature = "test-seams")]
+#[doc(hidden)]
+pub use index::seed_sentinel_for_tests;
