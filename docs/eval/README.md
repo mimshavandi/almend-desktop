@@ -306,28 +306,40 @@ Embeddings are derived data that ADR-0022 makes us tag and purge, so past-chat s
 memory recall use them only if they clearly beat keyword search (BM25) alone (#517). The
 command runs two sets through the real code, and each question has one right document:
 
-- **passages** ([embed_set.json](../../apps/cli/src/embed_set.json)): English and German
-  paragraphs, like the chunks `search_chats` searches, through the knowledge index;
-- **memory** ([search_memory_set.json](../../apps/cli/src/search_memory_set.json)): short
-  facts, with questions that use their words or paraphrase them, through the knowledge index
-  and through the memory store's own keyword search.
+- **passages** ([search_passages_set.json](../../apps/cli/src/search_passages_set.json)): 40
+  chat-like excerpts in English, German, French and Spanish, like the chunks `search_chats`
+  searches, through the knowledge index;
+- **memory** ([search_memory_set.json](../../apps/cli/src/search_memory_set.json)): 50 short
+  facts in the same four languages, through the knowledge index and through the memory store's
+  own keyword search.
 
-It reports recall@1, recall@3, MRR and "not found" per mode and language pair, and the
-questions each mode missed (`dn.bench-search.v1`).
+Each set has about 100 questions. Some use the text's words and some paraphrase them; most
+are in the text's language and about a fifth in another one. The report gives recall@1,
+recall@3, MRR and "not found" per mode and language pair, and the questions each mode missed
+(`dn.bench-search.v1`).
 
 Result on 2026-11-29, nomic-embed-text-v2-moe Q8_0, Apple M3 Ultra:
 
 | Set | Mode | R@1 | R@3 | MRR | Not found |
 | --- | --- | --- | --- | --- | --- |
-| memory (30) | keyword (memory store; the index scores the same) | 0.27 | 0.47 | 0.37 | 14 |
-| memory (30) | hybrid | 0.47 | 0.70 | 0.61 | 0 |
-| passages (36) | keyword (the chat-search path) | 0.44 | 0.56 | 0.52 | 10 |
-| passages (36) | hybrid | 0.67 | 0.69 | 0.71 | 0 |
+| memory (94) | keyword (memory store; the index scores the same) | 0.48 | 0.59 | 0.54 | 34 |
+| memory (94) | hybrid | 0.61 | 0.72 | 0.70 | 0 |
+| passages (92) | keyword (the chat-search path) | 0.66 | 0.75 | 0.71 | 17 |
+| passages (92) | hybrid | 0.76 | 0.82 | 0.81 | 0 |
 
-Hybrid wins on both. Keyword search finds nothing for half the paraphrased memory questions
-and for every question asked in the other language. The sets are small, and the memory set
-leans on paraphrase, which is how people ask about what they told the assistant. Cross-language
-questions stay weak in both modes.
+By language (MRR):
+
+| Set | Mode | Same language | Another language |
+| --- | --- | --- | --- |
+| memory | keyword | 0.68 (72) | 0.05 (22) |
+| memory | hybrid | 0.82 (72) | 0.30 (22) |
+| passages | keyword | 0.88 (74) | 0.04 (18) |
+| passages | hybrid | 0.95 (74) | 0.20 (18) |
+
+Hybrid wins on both sets, in the same language too. Keyword search finds nothing for a third
+of the memory questions, mostly paraphrases and other languages. Questions in another
+language stay weak in both modes, so the model's cross-language matching is the next thing to
+measure. (An earlier, smaller run, 30 and 36 questions in two languages, pointed the same way.)
 
 ## Not yet
 
