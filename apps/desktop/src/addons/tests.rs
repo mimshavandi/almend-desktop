@@ -46,12 +46,12 @@ impl dn_plugin_api::JobHandler for Job {
         &'a self,
         host: &'a Host,
         _ctx: &'a dn_plugin_api::JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         Box::pin(async move {
             host.tools()
                 .call("plugin.notes.save", serde_json::json!({"x": 1}))
                 .await?;
-            Ok(())
+            Ok(dn_plugin_api::JobOutcome::Done)
         })
     }
 }

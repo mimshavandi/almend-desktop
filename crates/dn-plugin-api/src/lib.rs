@@ -59,8 +59,8 @@ pub use licence::LicenceStatus;
 pub use manifest::{Permission, PermissionRequest, PluginManifest, risk_floor};
 pub use plugin::Plugin;
 pub use registrar::{
-    CancelToken, JobContext, JobDecl, JobHandler, RegisteredJob, RegisteredTool, Registrar,
-    Registrations, SkillDecl, ToolDecl, ToolHandler, ToolInput,
+    CancelToken, JobContext, JobDecl, JobHandler, JobOutcome, RegisteredJob, RegisteredTool,
+    Registrar, Registrations, SkillDecl, ToolDecl, ToolHandler, ToolInput,
 };
 pub use schedule::{FixedOffset, LocalTime, MissedRunRule, MissedRuns, Schedule, missed_runs};
 pub use settings::{ChoiceOption, Field, FieldKind, SettingsPanel};

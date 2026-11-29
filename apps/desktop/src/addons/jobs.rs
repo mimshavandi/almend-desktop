@@ -737,7 +737,7 @@ impl JobHost for AppJobHost {
         &'a self,
         job: &'a JobKey,
         ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         Box::pin(async move {
             let state = self
                 .state
