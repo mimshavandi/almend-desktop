@@ -21,6 +21,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Changed
 
+- **Chats use what you've told Almend to remember:** with memory on, a chat reads the memories you said or confirmed (never pending suggestions, never in an incognito chat). An answer that uses one cites it, and the chat keeps a record of which memories it used. The list is fixed for each chat, so later turns reuse what the model already read: in our measurement with Qwen3 8B, 99% of each turn was reused, against 50% when a new memory changed the list every turn. It's updated when one of its memories is edited or removed, or after earlier messages are summarised. A memory from a connected service whose content needs your consent doesn't go to a cloud model without it ([#346](https://github.com/mimshavandi/almend-desktop/issues/346), [#511](https://github.com/mimshavandi/almend-desktop/issues/511)).
 - **Lower cost and faster answers with Claude:** Almend marks the part of each request that doesn't change between turns (instructions, tools, project knowledge and the earlier conversation), so Anthropic reads it from its prompt cache instead of processing it again. `dn eval cache` shows how much each turn reads from the cache ([#511](https://github.com/mimshavandi/almend-desktop/issues/511)).
 - **Long tool results no longer fill a chat:**
   - **What the model reads:** it gets the first 16,000 characters of a tool's result and a note with the rest's size, and can read on when it needs to.

@@ -137,7 +137,11 @@ pub fn for_turn(
 }
 
 /// The frozen profile, if every item in it is unchanged and it was built for `locality`.
-fn frozen(db: &Connection, conversation_id: Id, locality: Locality) -> Result<Option<Frozen>, Error> {
+fn frozen(
+    db: &Connection,
+    conversation_id: Id,
+    locality: Locality,
+) -> Result<Option<Frozen>, Error> {
     let row: Option<(String, String, String, Option<String>, String)> = db
         .query_row(
             "SELECT text, labels, items, origins, locality FROM app_chat_profile
@@ -277,7 +281,11 @@ mod tests {
         let db = st.db().unwrap();
         let short = remember(&db, "Prefers short answers.");
         let first = turn(&db, &c, Locality::OnDevice).expect("a profile");
-        assert!(first.text.contains("[M1] (preference, answers) Prefers short answers."));
+        assert!(
+            first
+                .text
+                .contains("[M1] (preference, answers) Prefers short answers.")
+        );
         // A new memory doesn't change the frozen profile (the cached prefix holds).
         remember(&db, "Writes in British English.");
         assert_eq!(turn(&db, &c, Locality::OnDevice).unwrap(), first);
@@ -356,7 +364,10 @@ mod tests {
         let (st, c) = setup();
         let db = st.db().unwrap();
         let mail = dn_core::origin::OriginId::mcp("gmail").unwrap();
-        let tag = Origins::one(mail.clone(), dn_store::retention::stamp(&db, &mail).unwrap());
+        let tag = Origins::one(
+            mail.clone(),
+            dn_store::retention::stamp(&db, &mail).unwrap(),
+        );
         let it = remember(&db, "Flies to Porto on Friday.");
         db.execute(
             "UPDATE memory_items SET origins = ?2 WHERE id = ?1",
@@ -365,7 +376,8 @@ mod tests {
         .unwrap();
         remember(&db, "Prefers short answers.");
         let mut s = crate::settings::load(&db).unwrap();
-        s.data_rules.insert("mcp:gmail".into(), "provider_mail".into());
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
         crate::settings::save(&db, &s).unwrap();
 
         // A cloud model without consent: left out. On this device: in, with its origin.
@@ -373,9 +385,17 @@ mod tests {
         assert!(!cloud.text.contains("Porto"));
         assert!(cloud.origins.is_empty());
         let local = turn(&db, &c, Locality::OnDevice).unwrap();
-        assert!(local.text.contains("Porto"), "rebuilt for the other locality");
+        assert!(
+            local.text.contains("Porto"),
+            "rebuilt for the other locality"
+        );
         assert_eq!(local.origins, tag);
-        assert!(origins_present(&db).unwrap().iter().any(|(o, _)| *o == mail));
+        assert!(
+            origins_present(&db)
+                .unwrap()
+                .iter()
+                .any(|(o, _)| *o == mail)
+        );
 
         // Revoking the origin removes the frozen copy.
         let removal = Removal::Revoke {

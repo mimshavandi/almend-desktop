@@ -490,7 +490,10 @@ fn turn_parts(
         stored,
         summary,
         summary_origins,
-        profile_labels: profile.as_ref().map(|p| p.labels.clone()).unwrap_or_default(),
+        profile_labels: profile
+            .as_ref()
+            .map(|p| p.labels.clone())
+            .unwrap_or_default(),
         profile_origins: profile.map(|p| p.origins).unwrap_or_default(),
     })
 }
@@ -1072,7 +1075,10 @@ fn persist(
 
 /// Takes the profile's memory labels (`[M2]`) out of the run's answers, and returns the
 /// items they cite, each once (#346). Labels the profile didn't give stay as written.
-fn strip_profile_citations(messages: &mut [ChatMessage], labels: &[(String, String)]) -> Vec<String> {
+fn strip_profile_citations(
+    messages: &mut [ChatMessage],
+    labels: &[(String, String)],
+) -> Vec<String> {
     if labels.is_empty() {
         return Vec::new();
     }
@@ -2956,7 +2962,9 @@ mod tests {
         let profile_at = one
             .messages
             .iter()
-            .position(|m| all_text_of(m).contains("[M1] (preference, answers) Prefers short answers."))
+            .position(|m| {
+                all_text_of(m).contains("[M1] (preference, answers) Prefers short answers.")
+            })
             .expect("the profile is in the request");
         assert!(
             (profile_at as u32) < one.cache_prefix.unwrap_or(0),
@@ -2969,7 +2977,10 @@ mod tests {
             serde_json::to_string(&two.messages[..n]).unwrap(),
             "the next turn starts with the same prefix, byte for byte"
         );
-        assert!(!all_text(two).contains("friendly tone"), "frozen for the chat");
+        assert!(
+            !all_text(two).contains("friendly tone"),
+            "frozen for the chat"
+        );
 
         // The stored answer has no label; the cited item is recorded as used.
         let db = st.db().unwrap();
@@ -2981,7 +2992,10 @@ mod tests {
         assert_eq!(stored.text(), "Here it is, briefly.");
         let used = dn_memory::used_by(&db, &started.assistant_message.id.to_string()).unwrap();
         assert_eq!(used.len(), 1);
-        assert_eq!((used[0].0.id.as_str(), used[0].1.as_str()), (item.id.as_str(), "profile"));
+        assert_eq!(
+            (used[0].0.id.as_str(), used[0].1.as_str()),
+            (item.id.as_str(), "profile")
+        );
     }
 
     fn all_text_of(m: &ChatMessage) -> String {

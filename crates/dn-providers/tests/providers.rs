@@ -483,7 +483,10 @@ async fn anthropic_marks_the_stable_prefix_for_caching() {
     // The prefix ends at the tool result; the request ends at the new input.
     assert_eq!(marks, vec![(2, 0), (2, 1)], "{b}");
     assert_eq!(b["messages"][2]["content"][0]["type"], "tool_result");
-    assert!(marks.len() < 4, "at most four breakpoints, with the system one");
+    assert!(
+        marks.len() < 4,
+        "at most four breakpoints, with the system one"
+    );
 
     // Without a prefix, nothing is marked and the system stays one string.
     req.cache_prefix = None;
