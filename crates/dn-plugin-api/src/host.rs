@@ -21,7 +21,7 @@
 //! target tool's tier, the chats in scope, and holding a background job's calls for the user.
 
 use crate::data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse,
+    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse, JobUsage,
     KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
 };
 use crate::error::{ErrorKind, PluginError};
@@ -31,6 +31,9 @@ use crate::pattern::matches_any;
 use crate::{BoxFuture, Id, RiskTier, Untrusted};
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
+
+/// The most days [`Usage::jobs`] covers: the host keeps job usage this long.
+pub const MAX_USAGE_DAYS: u32 = 30;
 
 /// The longest path in an add-on's file area, in bytes.
 pub const MAX_PATH_LEN: usize = 255;
@@ -450,6 +453,22 @@ pub trait HostBackend: Send + Sync {
         )))))
     }
 
+    /// What the caller's add-on's jobs used over the last `days` local days, today included
+    /// (1 to [`MAX_USAGE_DAYS`]). The backend must take the add-on from `caller`, never
+    /// from anything else, so an add-on only ever sees its own usage. Backends that don't
+    /// run jobs keep this default, which says so.
+    fn job_usage<'a>(
+        &'a self,
+        caller: &'a Caller,
+        days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        let _ = days;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{}'s usage isn't available: this version doesn't run add-on jobs",
+            caller.plugin_name
+        )))))
+    }
+
     /// Calls a tool through the executor, so the approval gate always runs. The backend must
     /// use [`Caller::approval_scope`] for grants, refuse a tool above
     /// [`Caller::max_tool_tier`], keep [`Caller::allowed_tools`] for any nested call, and
@@ -730,6 +749,12 @@ impl Host {
         Knowledge(self)
     }
 
+    /// What the add-on's own jobs used, per job and local day. Like its own data, it needs
+    /// no permission, and it never covers another add-on.
+    pub fn usage(&self) -> Usage<'_> {
+        Usage(self)
+    }
+
     /// The user's chosen models (`models`).
     pub fn model(&self) -> Model<'_> {
         Model(self)
@@ -890,6 +915,25 @@ impl Model<'_> {
         let h = self.0;
         h.gate(Some(Permission::Models), Op::Reach)?;
         h.backend.model_is_local(&h.caller, slot).await
+    }
+}
+
+/// See [`Host::usage`].
+pub struct Usage<'h>(&'h Host);
+
+impl Usage<'_> {
+    /// Tokens and runs of each of the add-on's jobs over the last `days` local days, today
+    /// included (1 to [`MAX_USAGE_DAYS`]), by job then day. A day a job neither ran nor
+    /// used tokens is left out.
+    pub async fn jobs(&self, days: u32) -> Result<Vec<JobUsage>, PluginError> {
+        let h = self.0;
+        if !(1..=MAX_USAGE_DAYS).contains(&days) {
+            return Err(PluginError::invalid(format!(
+                "days must be between 1 and {MAX_USAGE_DAYS}"
+            )));
+        }
+        h.gate(None, Op::ReadOwn)?;
+        h.backend.job_usage(&h.caller, days).await
     }
 }
 

@@ -730,6 +730,39 @@ mod time_zone {
         });
     }
 
+    /// `Host::usage().jobs`: an add-on reads its own jobs' tokens and runs by local day,
+    /// and never another add-on's.
+    #[test]
+    fn an_addon_reads_only_its_own_job_usage() {
+        with_state(async |st| {
+            use dn_plugin_api::HostBackend;
+            let backend = backend::AppBackend::new(&st);
+            let mine = PluginManifest::new(PluginId::new("mailer").unwrap(), "Mailer", "1.0.0");
+            let theirs = PluginManifest::new(PluginId::new("other").unwrap(), "Other", "1.0.0");
+            let caller = dn_plugin_api::Caller::for_job(&mine, "digest", Id::new());
+            let e = backend.job_usage(&caller, 7).await.unwrap_err();
+            assert!(e.message.contains("aren't running"), "{}", e.message);
+            let (source, _) = switchable("Europe/Berlin");
+            st.addons.jobs.start_with(&st, source).unwrap();
+            let today = st.addons.jobs.local_day_now().unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            {
+                let db = st.db().unwrap();
+                for (m, tokens) in [(&mine, 300), (&theirs, 999)] {
+                    let key = dn_jobs::JobKey::new(m.id.clone(), "digest");
+                    dn_jobs::store::set_enabled(&db, &key, true, 1).unwrap();
+                    let run = dn_jobs::store::start_run(&db, &key, now, false, 1, now).unwrap();
+                    dn_jobs::budget::record_usage(&db, run, today, tokens).unwrap();
+                }
+            }
+            let u = backend.job_usage(&caller, 7).await.unwrap();
+            assert_eq!(u, [dn_plugin_api::JobUsage::new("digest", today, 300, 1)]);
+        });
+    }
+
     #[test]
     fn the_system_zone_is_readable_here() {
         assert!(Zone::system().is_ok());

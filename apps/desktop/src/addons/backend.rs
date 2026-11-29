@@ -14,9 +14,9 @@ use crate::state::AppState;
 use dn_core::chat::{Role as CoreRole, ToolCall};
 use dn_plugin_api::{
     BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, ErrorKind, Grants,
-    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, KnowledgeHit, MemoryItem,
-    ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row, SqlValue,
-    ToolHandler, ToolInput, ToolResult,
+    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, JobUsage, KnowledgeHit,
+    MemoryItem, ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row,
+    SqlValue, ToolHandler, ToolInput, ToolResult,
 };
 use dn_tools::error::{ToolError, ToolErrorKind};
 use dn_tools::{CallContext, JobCall, McpCallOutput, PluginCall};
@@ -209,6 +209,33 @@ impl HostBackend for AppBackend {
             let caller = caller.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 super::model::is_local(&app, &caller, slot)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
+    }
+
+    fn job_usage<'a>(
+        &'a self,
+        caller: &'a Caller,
+        days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            // The add-on is the caller's, never an argument: it only sees its own usage.
+            let plugin = caller.plugin_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+                let usage = app
+                    .addons
+                    .jobs
+                    .usage_of(&db, &plugin, days)
+                    .ok_or_else(|| PluginError::unavailable("background jobs aren't running yet"))?
+                    .map_err(|e| PluginError::failed(format!("the local database failed: {e}")))?;
+                Ok(usage
+                    .into_iter()
+                    .map(|u| JobUsage::new(u.job_id, u.day, u.tokens, u.runs))
+                    .collect())
             })
             .await
             .map_err(|e| PluginError::failed(e.to_string()))?

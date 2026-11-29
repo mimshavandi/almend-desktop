@@ -11,7 +11,7 @@
 //! recorded, and queries return the rows set with [`FakeBackend::set_query_rows`].
 
 use crate::data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpRequest, HttpResponse, KnowledgeHit,
+    ChatMessage, ConversationSummary, HeldCall, HttpRequest, HttpResponse, JobUsage, KnowledgeHit,
     MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
 };
 use crate::error::{ErrorKind, PluginError};
@@ -91,6 +91,7 @@ struct State {
     secrets: BTreeMap<String, String>,
     files: BTreeMap<String, Vec<u8>>,
     query_rows: Vec<Row>,
+    job_usage: Vec<JobUsage>,
     tool_results: BTreeMap<String, (RiskTier, ToolResult)>,
     /// Held calls: the call, and whether it is still held (ADR-0013 §9.2).
     held: Vec<(HeldCall, bool)>,
@@ -138,6 +139,11 @@ impl FakeBackend {
     /// The rows every query returns.
     pub fn set_query_rows(&self, rows: Vec<Row>) {
         self.st().query_rows = rows;
+    }
+
+    /// Sets what `Host::usage().jobs` returns.
+    pub fn set_job_usage(&self, usage: Vec<JobUsage>) {
+        self.st().job_usage = usage;
     }
 
     /// The add-on's memory items.
@@ -332,6 +338,14 @@ impl HostBackend for FakeBackend {
         _slot: ModelSlot,
     ) -> BoxFuture<'a, Result<bool, PluginError>> {
         ready(Ok(true))
+    }
+
+    fn job_usage<'a>(
+        &'a self,
+        _: &'a Caller,
+        _days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        ready(Ok(self.st().job_usage.clone()))
     }
 
     fn call_tool<'a>(
@@ -1100,6 +1114,37 @@ mod tests {
         ] {
             assert_eq!(e.kind, ErrorKind::TierLimit, "{e}");
         }
+    }
+
+    #[test]
+    fn usage_needs_no_permission_and_refuses_a_bad_range() {
+        let (host, backend) = host_for(|m| {
+            Caller::for_tool(m, "plugin.notes.read", RiskTier::Read, Id::new(), vec![])
+        });
+        backend.set_job_usage(vec![JobUsage::new("digest", 20_781, 400, 2)]);
+        assert_eq!(
+            block_on(host.usage().jobs(7)).unwrap(),
+            [JobUsage::new("digest", 20_781, 400, 2)]
+        );
+        for bad in [0, crate::host::MAX_USAGE_DAYS + 1] {
+            let e = block_on(host.usage().jobs(bad)).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::InvalidInput, "{bad}");
+        }
+        // Without any permission granted, it still reads its own usage.
+        let m = manifest(vec![]);
+        let grants = GrantsHandle::new(Grants::new(&m, Consent::new([])).unwrap());
+        let host = Host::new(
+            backend.clone(),
+            grants.clone(),
+            Caller::for_job(&m, "digest", Id::new()),
+        );
+        assert_eq!(block_on(host.usage().jobs(1)).unwrap().len(), 1);
+        // A closed handle can't.
+        grants.close();
+        assert_eq!(
+            block_on(host.usage().jobs(1)).unwrap_err().kind,
+            ErrorKind::Revoked
+        );
     }
 
     #[test]
