@@ -67,7 +67,8 @@ pub struct Assembled {
     pub context: ContextUse,
     pub dropped: Vec<Dropped>,
     /// `request.messages[..stable_through]` only grows from one turn to the next (except
-    /// after a compaction): what a cache can reuse.
+    /// after a compaction, or when old tool results become placeholders): what a cache can
+    /// reuse.
     pub stable_through: usize,
     /// The estimate's measure, for [`Estimator::calibrate`] once the provider reports.
     pub units: f64,
@@ -281,6 +282,21 @@ pub async fn assemble(
         }
         // Leave out the last item of the lowest-priority droppable slot that has any.
         let Some(slot) = policy.droppable.iter().copied().find(|s| has(&parts, *s)) else {
+            // Then old tool results become placeholders, one at a time (ADR-0020 §2.5).
+            if policy.tool_placeholders
+                && let Some(source) = placeholder_one(&mut parts)
+            {
+                (req, stable_through) = render(&parts, template);
+                let (now, how) = count(&req)?;
+                dropped.push(Dropped {
+                    slot: Slot::Conversation,
+                    source,
+                    tokens: used.saturating_sub(now),
+                    action: DropAction::Placeholder,
+                });
+                (used, counted_by) = (now, how);
+                continue;
+            }
             return match policy.overflow {
                 Overflow::Fail => Err(AssembleError::TooLong {
                     model: name,
@@ -300,6 +316,75 @@ pub async fn assemble(
         });
         (used, counted_by) = (now, how);
     }
+}
+
+/// How a placeholder starts: one already in place isn't replaced again.
+const PLACEHOLDER: &str = "[An earlier result of ";
+
+fn text_of(m: &ChatMessage) -> String {
+    m.content
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+/// The kept-result ref in a cut result's note ("… ref tr_<32 hex> …", #510 step 1), if any.
+/// Only that exact shape is taken, so nothing else of the tool's text gets into the
+/// placeholder.
+pub(crate) fn kept_ref(text: &str) -> Option<&str> {
+    text.match_indices("ref tr_").find_map(|(i, _)| {
+        let r = text.get(i + 4..i + 4 + 35)?;
+        let lower_hex = |b: u8| b.is_ascii_hexdigit() && !b.is_ascii_uppercase();
+        let ends = !text.as_bytes().get(i + 39).copied().is_some_and(lower_hex);
+        (r[3..].bytes().all(lower_hex) && ends).then_some(r)
+    })
+}
+
+/// The placeholder for a result of `tool` whose text was `original`.
+fn placeholder_text(tool: &str, original: &str) -> String {
+    let n = original.chars().count();
+    let mut t = format!(
+        "{PLACEHOLDER}{tool} ({n} characters) was left out to fit. Call the tool again if you \
+         need it."
+    );
+    if let Some(r) = kept_ref(original) {
+        t.push_str(&format!(
+            " Its full text is kept: call tool_result_more with ref {r} and offset 0."
+        ));
+    }
+    t.push(']');
+    t
+}
+
+/// Replaces the oldest tool result that may go with a placeholder, and returns what it was
+/// ("tool:<name>:<call id>"). The results after the last assistant message (the model
+/// hasn't read them yet) and the last error stay (ADR-0020 §2.5). `None`: nothing left.
+fn placeholder_one(p: &mut Parts) -> Option<String> {
+    let names = tool_names(p.turns.iter().chain(&p.continuation));
+    let n_turns = p.turns.len();
+    let all: Vec<&ChatMessage> = p.turns.iter().chain(&p.continuation).collect();
+    let last_assistant = all.iter().rposition(|m| m.role == Role::Assistant)?;
+    let last_error = all
+        .iter()
+        .rposition(|m| m.role == Role::Tool && text_of(m).starts_with("Error: "));
+    let i = (0..last_assistant).find(|&i| {
+        all[i].role == Role::Tool
+            && Some(i) != last_error
+            && !text_of(all[i]).starts_with(PLACEHOLDER)
+    })?;
+    let m = if i < n_turns {
+        &mut p.turns[i]
+    } else {
+        &mut p.continuation[i - n_turns]
+    };
+    let id = m.tool_call_id.clone().unwrap_or_default();
+    let tool = names.get(&id).map_or("a tool", String::as_str).to_owned();
+    let text = placeholder_text(&tool, &text_of(m));
+    m.content = vec![ContentPart::Text { text }];
+    Some(format!("tool:{tool}:{id}"))
 }
 
 fn has(p: &Parts, s: Slot) -> bool {
