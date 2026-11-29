@@ -546,6 +546,10 @@ impl FixedAuthServer {
         if self.credential_secret_id.trim().is_empty() {
             return bad("no keychain entry is named for the tokens");
         }
+        // MCP servers' tokens are `mcp.<id>.oauth`: a fixed server never shares one.
+        if self.credential_secret_id.starts_with("mcp.") {
+            return bad("a fixed server's tokens can't use an MCP server's keychain entry");
+        }
         if !fixed_endpoint_ok(&self.authorization_endpoint)
             || !fixed_endpoint_ok(&self.token_endpoint)
             || !fixed_endpoint_ok(&self.resource)
@@ -571,6 +575,22 @@ impl FixedAuthServer {
     }
 }
 
+/// Each scope as requested and, for a URL-style scope, its last path part.
+fn refresh_scopes(scopes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in scopes {
+        for form in [Some(s.as_str()), s.rsplit_once('/').map(|(_, short)| short)]
+            .into_iter()
+            .flatten()
+        {
+            if !form.is_empty() && !out.iter().any(|o| o == form) {
+                out.push(form.to_owned());
+            }
+        }
+    }
+    out
+}
+
 impl OAuthManager {
     async fn fixed_manager(
         &self,
@@ -583,8 +603,11 @@ impl OAuthManager {
             .await
             .map_err(|e| auth_err(&server.source, e))?;
         manager.set_metadata(server.metadata());
-        // Azure AD v2 wants the scopes again on a refresh.
-        manager.set_refresh_scopes(server.scopes.iter().cloned());
+        // Azure AD v2 wants the scopes again on a refresh. rmcp sends only those that are in
+        // the token response's granted list, and Azure may list them shortened
+        // (`Mail.Read` for `https://graph.microsoft.com/Mail.Read`) and leaves
+        // `offline_access` out: give both forms, so whichever it granted matches.
+        manager.set_refresh_scopes(refresh_scopes(&server.scopes));
         manager.set_credential_store(SecretCredentialStore::new(
             self.secrets.clone(),
             server.credential_secret_id.clone(),
@@ -929,6 +952,18 @@ mod tests {
         bad(&|s| s.token_endpoint = "https://elsewhere.example/token".into());
         bad(&|s| s.authorization_endpoint = "https://user:pw@login.microsoftonline.com/a".into());
         bad(&|s| s.resource = "http://graph.example".into());
+        bad(&|s| s.credential_secret_id = "mcp.gmail.oauth".into());
+        assert_eq!(
+            refresh_scopes(&[
+                "https://graph.microsoft.com/Mail.Read".into(),
+                "offline_access".into()
+            ]),
+            [
+                "https://graph.microsoft.com/Mail.Read",
+                "Mail.Read",
+                "offline_access"
+            ]
+        );
         assert!(ok.scopes.iter().any(|s| s == microsoft::OFFLINE_ACCESS));
         assert_eq!(
             microsoft::consumers("o", "id", vec!["offline_access".into()], "k").scopes,
