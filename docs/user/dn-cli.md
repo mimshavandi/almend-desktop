@@ -21,7 +21,7 @@ Or run it without installing: `cargo run -p dn -- <command>`.
 | `dn models search <text>` | Search Hugging Face for GGUF models |
 | `dn models files <owner/name>` | List the size and quality versions (quantisations) of a Hugging Face model, and its licence |
 | `dn models pull <owner/name> --quant Q4_K_M` | Download one version of a Hugging Face model, at a fixed revision |
-| `dn models open <link>` | Open a `demios://models/add?…` link: show the Hugging Face model it points at, its licence and whether it fits, then download it only if you type `y` |
+| `dn models open <link>` | Open an `almend://models/add?…` link: show the Hugging Face model it points at, its licence and whether it fits, then download it only if you type `y` |
 | `dn fit <model>` | Say whether a model fits this machine and which settings to use |
 | `dn run -m <model> "prompt"` | Chat with a model in the terminal |
 | `dn run --endpoint <url> -m <model> "prompt"` | Chat with a model on an OpenAI-compatible server, such as Ollama or llama-server |
@@ -40,7 +40,7 @@ Or run it without installing: `cargo run -p dn -- <command>`.
 
 ## Add-model links
 
-A `demios://models/add?…` link names a Hugging Face model, and can name one version of it. The app opens them too (see [Adding a model](models.md#links-that-add-a-model)). `dn models open` never downloads without your `y`, and if the link doesn't pick one version, it lists the `dn models pull` commands for each one instead.
+An `almend://models/add?…` link names a Hugging Face model, and can name one version of it. The app opens them too (see [Adding a model](models.md#links-that-add-a-model)). `dn models open` never downloads without your `y`, and if the link doesn't pick one version, it lists the `dn models pull` commands for each one instead.
 
 ## Settings chosen for you
 
@@ -50,13 +50,15 @@ A `demios://models/add?…` link names a Hugging Face model, and can name one ve
 
 Before a local model is used for the first time, and again whenever its file changes, `dn` checks it for known issues:
 
-- bytes hidden after the model's data;
-- settings that hold a large block of data;
-- a damaged file layout;
-- a file in the Hugging Face cache that no longer matches its hash, or points outside the cache;
-- a chat template with web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters.
+- **The file:** bytes hidden after the model's data, settings that hold a large block of data, or a damaged file layout. The model is never loaded.
+- **The Hugging Face cache:** a file that no longer matches its hash, or points outside the cache. The model is never loaded.
+- **The tokenizer:** a copy of a model in the catalogue whose tokenizer, which turns text into tokens, isn't the original's. The model is never loaded.
+- **The chat template:**
+  - **Same as a known original:** the model loads.
+  - **A copy of a catalogue model with another template:** the original's template is used instead. It's read once from the model's pinned file on Hugging Face and kept in the models folder. The model loads, and a note says so.
+  - **Nothing to compare it with:** the template is "not verified against an original", and the model loads only with `--accept-model-warnings`. If such a template also has web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters, it's never loaded.
 
-A model with a problem in the first group is never loaded, and the message says why. A model with only Warnings, such as an unusual chat template, is loaded only with `--accept-model-warnings`. Results are kept in the models folder, so a large file is hashed only once.
+Results are kept in the models folder, so a large file is hashed only once.
 
 "Checked for known issues" means none of the problems above were found. It doesn't mean a model is safe.
 

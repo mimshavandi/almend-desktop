@@ -421,7 +421,7 @@ export interface HubRepoView {
   license: HubLicense;
   card_url: string;
   variants: HubVariant[];
-  /** The variant a demios:// link chose, if it chose exactly one. */
+  /** The variant an almend:// link chose, if it chose exactly one. */
   selected: string | null;
   /** The fit couldn't be worked out (header unreadable). */
   fit_unknown: boolean;
@@ -429,7 +429,7 @@ export interface HubRepoView {
   traits: ModelTraits | null;
 }
 
-/** A demios://models/add link, validated by the backend (T-INF-12). */
+/** An almend://models/add link, validated by the backend (T-INF-12). */
 export interface AddModelLink {
   repo: string;
   file: string | null;
@@ -852,6 +852,8 @@ export interface AddonSummary {
   /** Held calls and "Run it now?" questions. */
   waiting: number;
   has_jobs: boolean;
+  /** Set when "Local models only" refused its last model run: the warning on its page and row. */
+  cloud_refused: string | null;
 }
 
 export interface AddonPermissionView {
@@ -920,6 +922,8 @@ export interface AddonDetail {
   knowledge_projects: Id[];
   jobs: AddonJob[];
   held: HeldCall[];
+  /** "Local models only" for its use of the person's models. */
+  models_local_only: boolean;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */

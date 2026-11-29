@@ -51,10 +51,10 @@
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
       <Extensions>
-        <!-- demios:// add-model links (deeplink.rs). Installers register the scheme; a release
+        <!-- almend:// add-model links (deeplink.rs). Installers register the scheme; a release
              build never registers it itself, so the package has to. -->
         <uap:Extension Category="windows.protocol">
-          <uap:Protocol Name="demios">
+          <uap:Protocol Name="almend">
             <uap:DisplayName>Demios link</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>

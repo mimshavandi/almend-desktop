@@ -60,6 +60,18 @@ impl AppBackend {
             .ok_or_else(|| PluginError::unavailable("Almend is closing"))
     }
 
+    /// Runs `f` on the database for the caller's add-on, which is always the caller's: an
+    /// add-on only reaches its own memory (ADR-0013 §5).
+    fn memory<T>(
+        &self,
+        caller: &Caller,
+        f: impl FnOnce(&rusqlite::Connection, &str) -> Result<T, PluginError>,
+    ) -> Result<T, PluginError> {
+        let app = self.app()?;
+        let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+        f(&db, caller.plugin_id.as_str())
+    }
+
     fn db<T, E: std::fmt::Display>(
         &self,
         f: impl FnOnce(&rusqlite::Connection) -> Result<T, E>,
@@ -86,18 +98,47 @@ fn in_scope(c: &dn_store::chat::Conversation, scope: &ChatScope) -> bool {
     }
 }
 
+/// What an add-on sees instead of stored content from a connected service with a data rule
+/// (ADR-0022): add-ons have no consent of their own yet, and could pass it on untagged. The
+/// row keeps its place; `None` when nothing of `origins` is ruled.
+fn left_out(
+    settings: &crate::settings::Settings,
+    origins: &dn_core::origin::Origins,
+) -> Option<String> {
+    origins
+        .iter()
+        .map(|(o, _)| o)
+        .find(|o| crate::origins::rule_for(settings, o).is_some())
+        .map(|o| {
+            format!(
+                "[Left out: this came from {}, which add-ons can't read yet.]",
+                crate::origins::service_name(settings, o)
+            )
+        })
+}
+
 impl HostBackend for AppBackend {
     fn list_conversations<'a>(
         &'a self,
         _caller: &'a Caller,
         scope: &'a ChatScope,
     ) -> BoxFuture<'a, Result<Vec<ConversationSummary>, PluginError>> {
-        let r = self.db(dn_store::chat::list_conversations).map(|v| {
-            v.into_iter()
-                .filter(|c| in_scope(c, scope))
-                .map(|c| ConversationSummary::new(c.id, c.project_id, c.title, c.updated_at))
-                .collect()
-        });
+        let r = self
+            .db(|db| {
+                Ok::<_, String>((
+                    dn_store::chat::list_conversations(db).map_err(|e| e.to_string())?,
+                    crate::settings::load(db).map_err(|e| e.to_string())?,
+                ))
+            })
+            .map(|(v, settings)| {
+                v.into_iter()
+                    .filter(|c| in_scope(c, scope))
+                    .map(|c| {
+                        let title = left_out(&settings, &c.title_origins).unwrap_or(c.title);
+                        ConversationSummary::new(c.id, c.project_id, title, c.updated_at)
+                    })
+                    .collect()
+            });
         ready(r)
     }
 
@@ -109,20 +150,23 @@ impl HostBackend for AppBackend {
     ) -> BoxFuture<'a, Result<Vec<ChatMessage>, PluginError>> {
         let r = self
             .db(|db| {
-                let c = dn_store::chat::list_conversations(db)?
+                let c = dn_store::chat::list_conversations(db)
+                    .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|c| c.id == conversation);
                 match c {
-                    Some(c) if in_scope(&c, scope) => {
-                        dn_store::chat::list_messages(db, conversation).map(Some)
-                    }
+                    Some(c) if in_scope(&c, scope) => Ok::<_, String>(Some((
+                        dn_store::chat::list_messages(db, conversation)
+                            .map_err(|e| e.to_string())?,
+                        crate::settings::load(db).map_err(|e| e.to_string())?,
+                    ))),
                     _ => Ok(None),
                 }
             })
             .and_then(|m| {
                 m.ok_or_else(|| PluginError::not_allowed("That chat isn't one the add-on may read"))
             })
-            .map(|msgs| {
+            .map(|(msgs, settings)| {
                 msgs.into_iter()
                     .filter_map(|m| {
                         let role = match m.role {
@@ -130,7 +174,8 @@ impl HostBackend for AppBackend {
                             CoreRole::Assistant => Role::Assistant,
                             _ => return None,
                         };
-                        Some(ChatMessage::new(m.id, role, m.text(), m.created_at))
+                        let text = left_out(&settings, &m.origins).unwrap_or_else(|| m.text());
+                        Some(ChatMessage::new(m.id, role, text, m.created_at))
                     })
                     .collect()
             });
@@ -141,40 +186,76 @@ impl HostBackend for AppBackend {
         &'a self,
         caller: &'a Caller,
     ) -> BoxFuture<'a, Result<Vec<MemoryItem>, PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            dn_memory::addon_list(db, addon)
+                .map_err(memory_err)?
+                .into_iter()
+                .map(|(it, chats)| {
+                    Ok(MemoryItem::new(
+                        parse_id(&it.id)?,
+                        it.text,
+                        chats.iter().filter_map(|c| parse_id(c).ok()).collect(),
+                        it.created_at / 1000,
+                        it.updated_at / 1000,
+                    ))
+                })
+                .collect()
+        }))
     }
 
     fn memory_add<'a>(
         &'a self,
         caller: &'a Caller,
-        _item: NewMemory,
+        item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            // Tagged with the add-on's own origin (ADR-0022): revoking or removing the
+            // add-on removes what it remembered.
+            let origin = dn_core::origin::OriginId::plugin(addon)
+                .map_err(|e| PluginError::failed(e.to_string()))?;
+            let stamp = dn_store::retention::stamp(db, &origin)
+                .map_err(|e| PluginError::failed(e.to_string()))?;
+            let chats: Vec<String> = item.sources.iter().map(Id::to_string).collect();
+            let it = dn_memory::addon_add(
+                db,
+                addon,
+                &item.text,
+                &chats,
+                dn_core::origin::Origins::one(origin, stamp),
+            )
+            .map_err(memory_err)?;
+            parse_id(&it.id)
+        }))
     }
 
     fn memory_update<'a>(
         &'a self,
         caller: &'a Caller,
-        _id: Id,
-        _text: String,
+        id: Id,
+        text: String,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            dn_memory::addon_update(db, addon, &id.to_string(), &text).map_err(memory_err)?;
+            Ok(())
+        }))
     }
 
     fn memory_delete<'a>(
         &'a self,
         caller: &'a Caller,
-        _id: Id,
+        id: Id,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            dn_memory::addon_delete(db, addon, &id.to_string()).map_err(memory_err)?;
+            Ok(())
+        }))
     }
 
     fn memory_clear<'a>(&'a self, caller: &'a Caller) -> BoxFuture<'a, Result<(), PluginError>> {
-        // Nothing can have been stored: there is nothing to clear.
-        if caller.origin == Origin::Deletion {
-            return ready(Ok(()));
-        }
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            dn_memory::delete_addon(db, addon).map_err(memory_err)?;
+            Ok(())
+        }))
     }
 
     fn knowledge_search<'a>(
@@ -254,6 +335,18 @@ impl HostBackend for AppBackend {
                 .executor
                 .clone()
                 .ok_or_else(|| PluginError::unavailable("Tools aren't available"))?;
+            // A connected service's content carries its origin and consent (ADR-0022). An
+            // add-on has no consent of its own yet, and could pass the content on to its own
+            // model untagged: such a tool isn't offered to add-ons at all.
+            if let Some(origin) = exec.origin_for(&capability_id) {
+                return Err(PluginError::not_allowed(format!(
+                    "{} can't use {capability_id}: add-ons can't read content from {} yet",
+                    caller.plugin_name,
+                    app.settings()
+                        .map(|s| crate::origins::service_name(&s, &origin))
+                        .unwrap_or_else(|_| origin.to_string()),
+                )));
+            }
             let job = match &caller.origin {
                 Origin::Job { job_id } => Some(job_id.clone()),
                 _ => None,
@@ -650,6 +743,28 @@ impl Addons {
             grants,
             Caller::for_job_at(manifest, job_id, run, tier),
         )
+    }
+}
+
+fn parse_id(s: &str) -> Result<Id, PluginError> {
+    serde_json::from_value(serde_json::Value::String(s.to_owned()))
+        .map_err(|_| PluginError::failed(format!("a stored id `{s}` is damaged")))
+}
+
+fn memory_err(e: dn_memory::MemoryError) -> PluginError {
+    use dn_memory::MemoryError as M;
+    match e {
+        M::Off => PluginError::unavailable("Memory is off, so nothing is remembered"),
+        M::NotFound(_) => PluginError::new(
+            ErrorKind::NotAllowed,
+            "That isn't one of this add-on's memories",
+        ),
+        M::Invalid(m) => PluginError::invalid(m),
+        M::OriginRemoved => PluginError::new(
+            ErrorKind::NotAllowed,
+            "This add-on's data was removed, so it can't be remembered again",
+        ),
+        other => PluginError::failed(format!("the local database failed: {other}")),
     }
 }
 

@@ -474,6 +474,7 @@ mod tests {
         };
         let tools_for = |conv: Id| crate::artifacts::RunTools {
             base: Arc::clone(&st.tools),
+            gate: None,
             artifacts: None,
             contrast: false,
             data: Some(DataTools {
