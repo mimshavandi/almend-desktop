@@ -368,6 +368,15 @@ mod tests {
         );
     }
 
+    #[test]
+    fn the_consent_screen_says_exactly_consent_text() {
+        let ui = include_str!("../../ui/src/components/addonText.ts");
+        let escaped = CONSENT_TEXT
+            .replace('\u{201c}', "\\u201c")
+            .replace('\u{201d}', "\\u201d");
+        assert!(ui.contains(&escaped), "addonText.ts must say: {escaped}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn background_isnt_offered_and_bad_prompts_are_refused() {
         let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));

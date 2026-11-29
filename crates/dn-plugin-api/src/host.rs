@@ -730,7 +730,7 @@ impl Host {
         Knowledge(self)
     }
 
-    /// The user's chosen models.
+    /// The user's chosen models (`models`).
     pub fn model(&self) -> Model<'_> {
         Model(self)
     }
@@ -877,7 +877,7 @@ impl Model<'_> {
         prompt: ModelPrompt,
     ) -> Result<Untrusted<String>, PluginError> {
         let h = self.0;
-        h.gate(None, Op::Reach)?;
+        h.gate(Some(Permission::Models), Op::Reach)?;
         h.backend
             .run_model(&h.caller, slot, prompt)
             .await
@@ -888,7 +888,7 @@ impl Model<'_> {
     /// leave out what it shouldn't send off it. Nothing else about the model is shared.
     pub async fn is_local(&self, slot: ModelSlot) -> Result<bool, PluginError> {
         let h = self.0;
-        h.gate(None, Op::Reach)?;
+        h.gate(Some(Permission::Models), Op::Reach)?;
         h.backend.model_is_local(&h.caller, slot).await
     }
 }
