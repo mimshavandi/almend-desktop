@@ -542,6 +542,12 @@ function SandboxDetails({
         ))}
         <div>Its program's folder{how.read.length === 0 ? ", nothing else." : "."}</div>
       </dd>
+      {how.executables.length > 0 && (
+        <>
+          <dt>Also starts</dt>
+          {lines(how.executables, "")}
+        </>
+      )}
       <dt>Writes</dt>
       <dd>
         Only its own folder

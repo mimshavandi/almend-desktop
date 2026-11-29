@@ -299,7 +299,7 @@ describe("McpServersCard", () => {
       mode: "sandboxed",
       allow: ["api.example.com:443", "b.example.com:443"],
       read: ["/Users/you/notes"],
-      executables: [],
+      executables: ["/usr/bin/python3.12"],
     });
     const raw = sandboxed("raw", "Raw", { mode: "unsandboxed" });
     const { api } = fake({ servers: [files, raw], local_servers_allowed: true, sandbox: sbx }, [
@@ -314,6 +314,7 @@ describe("McpServersCard", () => {
     fireEvent.click(within(filesRow).getByRole("button", { name: "Details of Files" }));
     expect(await screen.findByText("telemetry.example.net:443 · 3 times")).toBeTruthy();
     expect(screen.getByText("/data/mcp/files")).toBeTruthy();
+    expect(screen.getByText("/usr/bin/python3.12")).toBeTruthy();
     const rawRow = rows.find((r) => within(r).queryByText("Raw") !== null) as HTMLElement;
     expect(within(rawRow).getByText("Full access")).toBeTruthy();
     expect(within(rawRow).getByText("Runs with your full access.")).toBeTruthy();
