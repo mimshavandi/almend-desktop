@@ -44,6 +44,7 @@ pub struct Frozen {
 /// whether it may be read, gives another fingerprint.
 fn fingerprint(i: &dn_memory::Item) -> String {
     let fields = serde_json::json!([
+        i.scope,
         i.kind,
         i.subject,
         i.text,
@@ -88,7 +89,7 @@ pub fn for_turn(
         forget_chat(db, conversation.id)?;
         return Ok(None);
     }
-    if let Some(f) = frozen(db, conversation.id, locality)? {
+    if let Some(f) = frozen(db, conversation.id, locality, &scopes, settings)? {
         return Ok(Some(f));
     }
     let keep = |i: &dn_memory::Item| {
@@ -137,10 +138,15 @@ pub fn for_turn(
 }
 
 /// The frozen profile, if every item in it is unchanged and it was built for `locality`.
+/// Every item must still be in a scope the chat may read now (a moved chat, a moved memory,
+/// "Use account memory" turned off), and its origins must still be allowed to go to the
+/// model (consent can be taken back).
 fn frozen(
     db: &Connection,
     conversation_id: Id,
     locality: Locality,
+    scopes: &[dn_memory::Scope],
+    settings: &crate::settings::Settings,
 ) -> Result<Option<Frozen>, Error> {
     let row: Option<(String, String, String, Option<String>, String)> = db
         .query_row(
@@ -162,6 +168,9 @@ fn frozen(
             Some(i)
                 if i.status == dn_memory::Status::Active
                     && i.valid_to.is_none()
+                    && scopes.contains(&i.scope)
+                    && crate::origins::missing_consent(settings, &i.origins, locality)
+                        .is_none()
                     && fingerprint(&i) == *fp => {}
             _ => return Ok(None),
         }
@@ -407,6 +416,79 @@ mod tests {
             .query_row("SELECT count(*) FROM app_chat_profile", [], |r| r.get(0))
             .unwrap();
         assert_eq!(n, 0);
+    }
+
+    #[test]
+    fn a_moved_chat_or_memory_doesnt_keep_memories_it_may_not_read() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        let a = dn_store::project::create_project(&db, "A").unwrap();
+        let b = dn_store::project::create_project(&db, "B").unwrap();
+        let secret = dn_memory::add_user(
+            &db,
+            Scope::Project(a.id.to_string()),
+            Kind::Fact,
+            "client",
+            "Client A's budget is 2M.",
+            None,
+        )
+        .unwrap();
+        let has = |c: &dn_store::chat::Conversation| {
+            turn(&db, c, Locality::OnDevice).is_some_and(|p| p.text.contains("2M"))
+        };
+        let in_project = |p: Option<Id>| {
+            dn_store::chat::set_conversation_project(&db, c.id, p).unwrap();
+            dn_store::chat::get_conversation(&db, c.id).unwrap()
+        };
+        assert!(has(&in_project(Some(a.id))));
+        // The chat moves to project B: project A's memory doesn't go with it.
+        assert!(!has(&in_project(Some(b.id))));
+        // Back in A, then the memory moves to B with the same words: A's chat drops it.
+        let back = in_project(Some(a.id));
+        assert!(has(&back));
+        dn_memory::edit(
+            &db,
+            &secret.id,
+            dn_memory::Edit {
+                text: "Client A's budget is 2M.".into(),
+                kind: Kind::Fact,
+                subject: "client".into(),
+                scope: Scope::Project(b.id.to_string()),
+            },
+        )
+        .unwrap();
+        assert!(!has(&back));
+    }
+
+    #[test]
+    fn consent_taken_back_drops_the_item_from_a_frozen_profile() {
+        let (st, c) = setup();
+        let db = st.db().unwrap();
+        let mail = dn_core::origin::OriginId::mcp("gmail").unwrap();
+        let tag = Origins::one(
+            mail.clone(),
+            dn_store::retention::stamp(&db, &mail).unwrap(),
+        );
+        let it = remember(&db, "Flies to Porto on Friday.");
+        db.execute(
+            "UPDATE memory_items SET origins = ?2 WHERE id = ?1",
+            params![it.id, tag.to_json()],
+        )
+        .unwrap();
+        let mut s = crate::settings::load(&db).unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        s.cloud_consent.insert("mcp:gmail".into());
+        crate::settings::save(&db, &s).unwrap();
+        assert!(
+            turn(&db, &c, Locality::Cloud)
+                .unwrap()
+                .text
+                .contains("Porto")
+        );
+        s.cloud_consent.clear();
+        crate::settings::save(&db, &s).unwrap();
+        assert!(turn(&db, &c, Locality::Cloud).is_none_or(|p| !p.text.contains("Porto")));
     }
 
     #[test]
