@@ -1,0 +1,347 @@
+//! The person's permission for the sandbox to give tool servers their own network, on an
+//! Ubuntu that restricts user namespaces (ADR-0021 Amendment B, Option 1 with consent; the
+//! Design System's SandboxPermission).
+//!
+//! The `.deb` ships the launcher's AppArmor profile inactive, under `/usr/share`, with two
+//! root helpers and their polkit actions (`packaging/linux`). Nothing here runs as root: the
+//! app asks `pkexec` to run one fixed helper, with no arguments, and the system asks for the
+//! password. The helpers' exit codes become the dialog's causes.
+
+use serde::Serialize;
+use std::path::{Path, PathBuf};
+
+/// Where the pieces are on a system with Almend's `.deb`.
+#[derive(Clone, Debug)]
+pub struct Paths {
+    /// Ubuntu's switch: `1` when unprivileged user namespaces are restricted.
+    pub restriction: PathBuf,
+    pub pkexec: PathBuf,
+    pub allow_helper: PathBuf,
+    pub remove_helper: PathBuf,
+    /// The profile the package shipped, inactive.
+    pub shipped: PathBuf,
+    /// The profile once the person agreed.
+    pub installed: PathBuf,
+}
+
+impl Default for Paths {
+    fn default() -> Self {
+        Self {
+            restriction: "/proc/sys/kernel/apparmor_restrict_unprivileged_userns".into(),
+            pkexec: "/usr/bin/pkexec".into(),
+            allow_helper: "/usr/libexec/almend/almend-sandbox-allow".into(),
+            remove_helper: "/usr/libexec/almend/almend-sandbox-remove".into(),
+            shipped: "/usr/share/almend/apparmor/usr.bin.dn-sandbox-launch".into(),
+            installed: "/etc/apparmor.d/usr.bin.dn-sandbox-launch".into(),
+        }
+    }
+}
+
+/// The rule's state, as Settings › Tools › Sandbox on this computer shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum SandboxPermission {
+    /// Not Linux, or this Linux doesn't restrict user namespaces: the row isn't shown.
+    NotNeeded,
+    /// Restricted, but this install has no helpers (an AppImage or tarball).
+    NoPackage,
+    NotAllowed,
+    /// Allowed since this time (milliseconds since 1970).
+    Allowed {
+        since_ms: i64,
+    },
+    /// The agreed rule differs from the one this version ships: off until the person
+    /// reviews it (a wider rule is never refreshed quietly).
+    NeedsReview,
+}
+
+/// What the person sees when allowing or removing didn't work. Each maps to one line of the
+/// dialog's "Couldn't add the rule" message, or to "Nothing was changed."
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Cancelled,
+    NoPassword,
+    NoPackage,
+    TooOld,
+    NotRunning,
+    DidntLoad,
+    Other(String),
+}
+
+impl Failure {
+    pub fn message(&self) -> String {
+        match self {
+            Self::Cancelled => "Nothing was changed.".into(),
+            Self::NoPassword => "Couldn't add the rule: your system has no way to ask for your \
+                 password here. Nothing was changed."
+                .into(),
+            Self::NoPackage => "Couldn't add the rule: the helper isn't installed (reinstall \
+                 Almend's .deb). Nothing was changed."
+                .into(),
+            Self::TooOld => "Couldn't add the rule: this system's AppArmor is too old for it. \
+                 Nothing was changed."
+                .into(),
+            Self::NotRunning => "Couldn't add the rule: AppArmor isn't running on this \
+                 system. Nothing was changed."
+                .into(),
+            Self::DidntLoad => {
+                "Couldn't add the rule: AppArmor didn't load it. Nothing was changed.".into()
+            }
+            Self::Other(why) => format!("Couldn't change the rule: {why}. Nothing was changed."),
+        }
+    }
+
+    /// From `pkexec`'s exit code: the helper's own codes, or pkexec's 126 (the person
+    /// dismissed the prompt) and 127 (not authorised, or no agent to ask).
+    fn from_exit(code: Option<i32>) -> Self {
+        match code {
+            Some(10) => Self::NoPackage,
+            Some(11) => Self::TooOld,
+            Some(12) => Self::NotRunning,
+            Some(13) => Self::DidntLoad,
+            Some(126) => Self::Cancelled,
+            Some(127) => Self::NoPassword,
+            Some(c) => Self::Other(format!("the helper exited with {c}")),
+            None => Self::Other("the helper was stopped".into()),
+        }
+    }
+}
+
+fn is_file(p: &Path) -> bool {
+    std::fs::metadata(p).is_ok_and(|m| m.is_file())
+}
+
+/// The rule's state on this computer.
+pub fn status(paths: &Paths) -> SandboxPermission {
+    let restricted = std::fs::read_to_string(&paths.restriction).is_ok_and(|v| v.trim() == "1");
+    if !cfg!(target_os = "linux") || !restricted {
+        return SandboxPermission::NotNeeded;
+    }
+    if !is_file(&paths.allow_helper) || !is_file(&paths.remove_helper) || !is_file(&paths.shipped) {
+        return SandboxPermission::NoPackage;
+    }
+    let Ok(installed) = std::fs::read(&paths.installed) else {
+        return SandboxPermission::NotAllowed;
+    };
+    if std::fs::read(&paths.shipped).ok().as_deref() != Some(installed.as_slice()) {
+        return SandboxPermission::NeedsReview;
+    }
+    let since_ms = std::fs::metadata(&paths.installed)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    SandboxPermission::Allowed { since_ms }
+}
+
+/// Runs one helper through `pkexec`. Blocks while the system asks for the password.
+fn run_helper(paths: &Paths, helper: &Path) -> Result<(), Failure> {
+    if !is_file(&paths.pkexec) {
+        return Err(Failure::NoPassword);
+    }
+    if !is_file(helper) {
+        return Err(Failure::NoPackage);
+    }
+    let out = std::process::Command::new(&paths.pkexec)
+        .arg(helper)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|e| Failure::Other(format!("couldn't start pkexec ({e})")))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let failure = Failure::from_exit(out.status.code());
+    tracing::warn!(
+        "sandbox permission helper {} failed: {failure:?}; stderr: {}",
+        helper.display(),
+        String::from_utf8_lossy(&out.stderr)
+            .chars()
+            .take(400)
+            .collect::<String>()
+    );
+    Err(failure)
+}
+
+/// Adds the rule: the allow helper, then the new state.
+pub fn allow(paths: &Paths) -> Result<SandboxPermission, Failure> {
+    run_helper(paths, &paths.allow_helper)?;
+    Ok(status(paths))
+}
+
+/// Removes the rule: the remove helper, then the new state.
+pub fn remove(paths: &Paths) -> Result<SandboxPermission, Failure> {
+    run_helper(paths, &paths.remove_helper)?;
+    Ok(status(paths))
+}
+
+pub mod commands {
+    use super::{Failure, Paths, SandboxPermission};
+    use crate::error::IpcError;
+
+    type IpcResult<T> = Result<T, IpcError>;
+
+    fn ipc(f: Failure) -> IpcError {
+        let code = if f == Failure::Cancelled {
+            "sandbox_permission_cancelled"
+        } else {
+            "sandbox_permission_failed"
+        };
+        IpcError::new(code, f.message())
+    }
+
+    async fn blocking<T: Send + 'static>(
+        f: impl FnOnce() -> Result<T, Failure> + Send + 'static,
+    ) -> IpcResult<T> {
+        tauri::async_runtime::spawn_blocking(f)
+            .await
+            .map_err(|e| IpcError::new("sandbox_permission_failed", e.to_string()))?
+            .map_err(ipc)
+    }
+
+    /// Settings › Tools › Sandbox on this computer: the rule's state.
+    #[tauri::command]
+    pub async fn sandbox_permission_status() -> IpcResult<SandboxPermission> {
+        blocking(|| Ok(super::status(&Paths::default()))).await
+    }
+
+    /// The dialog's Allow: the system asks for the password, then the rule is added.
+    #[tauri::command]
+    pub async fn sandbox_permission_allow() -> IpcResult<SandboxPermission> {
+        blocking(|| super::allow(&Paths::default())).await
+    }
+
+    /// Settings' Remove permission: the system's password prompt is the confirmation.
+    #[tauri::command]
+    pub async fn sandbox_permission_remove() -> IpcResult<SandboxPermission> {
+        blocking(|| super::remove(&Paths::default())).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Fixture {
+        dir: PathBuf,
+        paths: Paths,
+    }
+
+    impl Fixture {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!("almend-sp-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            let paths = Paths {
+                restriction: dir.join("restrict"),
+                pkexec: dir.join("pkexec"),
+                allow_helper: dir.join("allow"),
+                remove_helper: dir.join("remove"),
+                shipped: dir.join("shipped"),
+                installed: dir.join("installed"),
+            };
+            Self { dir, paths }
+        }
+        fn write(&self, p: &Path, s: &str) {
+            std::fs::write(p, s).unwrap();
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn each_state_of_the_rule() {
+        let f = Fixture::new("states");
+        let p = &f.paths;
+        // No restriction (22.04, Debian, or the switch off): not needed.
+        assert_eq!(status(p), SandboxPermission::NotNeeded);
+        f.write(&p.restriction, "0\n");
+        assert_eq!(status(p), SandboxPermission::NotNeeded);
+        // Restricted, but no helpers: an AppImage or tarball.
+        f.write(&p.restriction, "1\n");
+        assert_eq!(status(p), SandboxPermission::NoPackage);
+        f.write(&p.allow_helper, "#!/bin/sh\n");
+        f.write(&p.remove_helper, "#!/bin/sh\n");
+        f.write(&p.shipped, "profile v1\n");
+        assert_eq!(status(p), SandboxPermission::NotAllowed);
+        // Agreed: the installed copy is the shipped one.
+        f.write(&p.installed, "profile v1\n");
+        assert!(matches!(status(p), SandboxPermission::Allowed { since_ms } if since_ms > 0));
+        // A new version ships a different rule, and postinst didn't refresh it.
+        f.write(&p.shipped, "profile v2, wider\n");
+        assert_eq!(status(p), SandboxPermission::NeedsReview);
+    }
+
+    #[test]
+    fn not_needed_off_linux() {
+        if cfg!(target_os = "linux") {
+            return;
+        }
+        let f = Fixture::new("nolinux");
+        f.write(&f.paths.restriction, "1\n");
+        assert_eq!(status(&f.paths), SandboxPermission::NotNeeded);
+    }
+
+    #[test]
+    fn helper_and_pkexec_exits_name_the_cause() {
+        assert_eq!(Failure::from_exit(Some(126)), Failure::Cancelled);
+        assert_eq!(Failure::from_exit(Some(127)), Failure::NoPassword);
+        assert_eq!(Failure::from_exit(Some(10)), Failure::NoPackage);
+        assert_eq!(Failure::from_exit(Some(11)), Failure::TooOld);
+        assert_eq!(Failure::from_exit(Some(12)), Failure::NotRunning);
+        assert_eq!(Failure::from_exit(Some(13)), Failure::DidntLoad);
+        assert!(matches!(Failure::from_exit(Some(3)), Failure::Other(_)));
+        assert_eq!(Failure::Cancelled.message(), "Nothing was changed.");
+        // The dialog's wording, from the Design System.
+        assert!(
+            Failure::DidntLoad
+                .message()
+                .contains("AppArmor didn't load it")
+        );
+        assert!(
+            Failure::NoPassword
+                .message()
+                .contains("no way to ask for your password here")
+        );
+        assert!(
+            Failure::NoPackage
+                .message()
+                .contains("reinstall Almend's .deb")
+        );
+        assert!(Failure::TooOld.message().contains("too old for it"));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_missing_pkexec_or_helper_never_runs_anything() {
+        let f = Fixture::new("missing");
+        assert_eq!(allow(&f.paths), Err(Failure::NoPassword));
+        f.write(&f.paths.pkexec, "#!/bin/sh\nexit 0\n");
+        assert_eq!(allow(&f.paths), Err(Failure::NoPackage));
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn pkexec_runs_exactly_the_fixed_helper_and_nothing_else() {
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new("argv");
+        let log = f.dir.join("argv");
+        // A stand-in pkexec that records its arguments and exits like a cancelled prompt.
+        f.write(
+            &f.paths.pkexec,
+            &format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > {}\nexit 126\n",
+                log.display()
+            ),
+        );
+        std::fs::set_permissions(&f.paths.pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.write(&f.paths.allow_helper, "#!/bin/sh\n");
+        assert_eq!(allow(&f.paths), Err(Failure::Cancelled));
+        let argv = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(argv.trim(), f.paths.allow_helper.display().to_string());
+    }
+}

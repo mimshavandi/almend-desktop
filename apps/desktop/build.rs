@@ -7,6 +7,10 @@ const COMMANDS: &[&str] = &[
     "report_problem",
     "open_link",
     "list_mcp_servers",
+    // Settings › Tools › Sandbox on this computer (ADR-0021 Amendment B, with consent).
+    "sandbox_permission_status",
+    "sandbox_permission_allow",
+    "sandbox_permission_remove",
     "save_mcp_server",
     "remove_mcp_server",
     // Connect (ADR-0018): the reviewed services, and adding one as a tool server.
