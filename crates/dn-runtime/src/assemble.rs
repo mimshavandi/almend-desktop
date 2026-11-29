@@ -186,6 +186,8 @@ fn render(parts: &Parts, template: &ChatRequest) -> (ChatRequest, usize) {
     let req = ChatRequest {
         messages,
         tools,
+        // What a provider may cache through (ADR-0020 §6, #511).
+        cache_prefix: u32::try_from(stable_through).ok(),
         ..template.clone()
     };
     (req, stable_through)
