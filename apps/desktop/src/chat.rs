@@ -324,7 +324,24 @@ fn with_tool_search(
         Box::new(move |s: &dn_core::chat::ToolSpec| {
             !s.name.starts_with("mcp__") || resolve(&s.name).is_some_and(|id| named.contains(&id))
         });
-    Arc::new(dn_agent::SearchingTools::new(tools, always_on, cap))
+    Arc::new(dn_agent::SearchingTools::new(Shared(tools), always_on, cap))
+}
+
+/// A shared executor as an owned one, for wrappers that take their executor by value.
+struct Shared(Arc<dyn ToolExecutor>);
+
+impl ToolExecutor for Shared {
+    fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+        self.0.tools()
+    }
+
+    fn execute<'a>(
+        &'a self,
+        call: &'a dn_core::chat::ToolCall,
+        ctx: &'a dn_agent::ToolContext,
+    ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, dn_core::CoreError>> {
+        self.0.execute(call, ctx)
+    }
 }
 
 fn tool_resolver(state: &AppState) -> CapabilityResolver {
