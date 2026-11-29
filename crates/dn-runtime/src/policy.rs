@@ -10,6 +10,11 @@ use dn_core::run::Slot;
 pub enum Overflow {
     /// The turn fails with a clear message. Nothing the person wrote is dropped silently.
     Fail,
+    /// The oldest turns become a running summary at 70% of the budget, or when the prompt
+    /// doesn't fit (ADR-0020 §3), through the surface's [`crate::Compactor`]. Without one,
+    /// or when summarising fails and the prompt doesn't fit, the turn fails as with
+    /// [`Overflow::Fail`].
+    Compact,
 }
 
 /// A surface's context policy.
@@ -34,12 +39,17 @@ pub struct Policy {
     /// citation rules (`answer.rules`, #364) on every turn. Others (add-ons, memory) read
     /// this rather than keeping their own list of surfaces.
     pub answer_rules: bool,
+    /// When the droppable slots are gone and the prompt still doesn't fit, old tool
+    /// results are replaced by short placeholders, oldest first, before the turn fails
+    /// (ADR-0020 §2.5, #510). The newest results and the last error stay.
+    pub tool_placeholders: bool,
 }
 
 impl Policy {
     /// A chat answer. Retrieved items go first, then project knowledge, then the profile
-    /// and the skills index. The conversation isn't dropped: until compaction (ADR-0020
-    /// §3) a chat that doesn't fit fails clearly.
+    /// and the skills index, then old tool results become placeholders. The conversation
+    /// is never dropped: its oldest part is summarised (ADR-0020 §3), and a chat that still
+    /// doesn't fit fails clearly.
     pub fn chat() -> Self {
         Self {
             surface: "chat.reply",
@@ -52,8 +62,9 @@ impl Policy {
                 Slot::Profile,
                 Slot::Skills,
             ],
-            overflow: Overflow::Fail,
+            overflow: Overflow::Compact,
             answer_rules: true,
+            tool_placeholders: true,
         }
     }
 
@@ -69,6 +80,7 @@ impl Policy {
             droppable: vec![Slot::Knowledge],
             overflow: Overflow::Fail,
             answer_rules: false,
+            tool_placeholders: false,
         }
     }
 
@@ -83,6 +95,7 @@ impl Policy {
             droppable: Vec::new(),
             overflow: Overflow::Fail,
             answer_rules: false,
+            tool_placeholders: false,
         }
     }
 

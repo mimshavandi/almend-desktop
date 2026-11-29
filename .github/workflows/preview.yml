@@ -80,7 +80,7 @@ jobs:
       - name: No dev-only code in the bundle
         run: |
           set -euo pipefail
-          bin="${{ steps.pkg.outputs.app }}/Contents/MacOS/demios-desktop"
+          bin="${{ steps.pkg.outputs.app }}/Contents/MacOS/almend-desktop"
           for s in 'DEMIOS_FAKE_DELAY_MS' 'Made by the dev fake model' 'remote-debugging-port' 'spike_open_child' 'spike_child_report'; do
             if strings -a "$bin" | grep -qF -- "$s"; then echo "::error::found dev-only string '$s' in $bin"; exit 1; fi
           done

@@ -129,7 +129,7 @@ mod tests {
             "data:text/html,<script>alert(1)</script>",
             "vbscript:msgbox",
             "mailto:a@example.com",
-            "demios://models/add?repo=x/y",
+            "almend://models/add?repo=x/y",
             "ms-settings:privacy",
             "smb://server/share",
             "/relative/path",

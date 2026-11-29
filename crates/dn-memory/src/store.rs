@@ -1081,6 +1081,120 @@ pub fn export(conn: &Connection) -> Result<serde_json::Value> {
     Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items }))
 }
 
+// ---- an add-on's own memory (ADR-0013 §5, ADR-0020 R6)
+//
+// An add-on keeps a small store of its own items: text and the chats they came from. They
+// live in `Scope::Addon(id)`, which no chat ever reads, so they never reach the person's
+// profile or recall. Each carries the add-on's origin (`plugin:<id>`, ADR-0022), so
+// revoking or removing the add-on removes them. The add-on can only reach its own items.
+
+/// The refusal for an item that isn't `addon_id`'s (another add-on's, or the person's).
+fn not_the_addons(id: &str) -> MemoryError {
+    MemoryError::NotFound(id.into())
+}
+
+/// `id`, when it is one of `addon_id`'s items.
+fn addon_item(conn: &Connection, addon_id: &str, id: &str) -> Result<Item> {
+    let it = get(conn, id)?.ok_or_else(|| not_the_addons(id))?;
+    if it.scope != Scope::Addon(addon_id.into()) {
+        return Err(not_the_addons(id));
+    }
+    Ok(it)
+}
+
+/// An item the add-on remembers, with the chats it came from (`chats`, which may be
+/// empty). When every one of those chats is purged, the item goes ([`forget`]). Refused while
+/// memory is off, and for content of an origin revoked meanwhile (`origins`: at least the
+/// add-on's own stamp).
+pub fn addon_add(
+    conn: &Connection,
+    addon_id: &str,
+    text: &str,
+    chats: &[String],
+    origins: Origins,
+) -> Result<Item> {
+    atomic(conn, || {
+        if !enabled(conn)? {
+            return Err(MemoryError::Off);
+        }
+        dn_store::retention::check_writable(conn, &origins).map_err(|e| match e {
+            dn_store::StoreError::OriginRemoved(_) => MemoryError::OriginRemoved,
+            dn_store::StoreError::Sqlite(e) => MemoryError::Sqlite(e),
+            other => MemoryError::Invalid(other.to_string()),
+        })?;
+        let mut it = new_item(
+            Scope::Addon(addon_id.into()),
+            Kind::Fact,
+            addon_id.to_owned(),
+            clean("text", text)?,
+        );
+        // Derived from the person's own data by a tool they installed; never in a profile.
+        it.trust = Trust::OwnContent;
+        it.created_by = format!("addon:{addon_id}");
+        it.origins = origins;
+        let sources: Vec<Source> = chats
+            .iter()
+            .map(|c| Source {
+                kind: SourceKind::Addon,
+                ref_id: c.clone(),
+                conversation_id: Some(c.clone()),
+                title: String::new(),
+                at: it.created_at,
+            })
+            .collect();
+        insert(conn, &it, &sources)?;
+        Ok(it)
+    })
+}
+
+/// Everything `addon_id` remembers, newest first, each with the chats it came from.
+pub fn addon_list(conn: &Connection, addon_id: &str) -> Result<Vec<(Item, Vec<String>)>> {
+    let items = list(
+        conn,
+        &Filter {
+            scope: Some(Scope::Addon(addon_id.into())),
+            ..Default::default()
+        },
+    )?;
+    let mut st = conn.prepare(
+        "SELECT conversation_id FROM memory_sources \
+         WHERE item_id = ?1 AND conversation_id IS NOT NULL ORDER BY at, conversation_id",
+    )?;
+    items
+        .into_iter()
+        .map(|it| {
+            let chats = st
+                .query_map([&it.id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((it, chats))
+        })
+        .collect()
+}
+
+/// Changes what one of `addon_id`'s items says. Another add-on's item, or the person's, is
+/// "not found".
+pub fn addon_update(conn: &Connection, addon_id: &str, id: &str, text: &str) -> Result<Item> {
+    atomic(conn, || {
+        addon_item(conn, addon_id, id)?;
+        let text = clean("text", text)?;
+        conn.execute(
+            "UPDATE memory_items SET text = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, text, now_ms()],
+        )?;
+        let it = must(conn, id)?;
+        index(conn, &it)?;
+        Ok(it)
+    })
+}
+
+/// Forgets one of `addon_id`'s items for good (an add-on's delete has no Undo).
+pub fn addon_delete(conn: &Connection, addon_id: &str, id: &str) -> Result<()> {
+    atomic(conn, || {
+        addon_item(conn, addon_id, id)?;
+        remove(conn, id)
+    })
+}
+
 // ---- data origin (ADR-0022)
 
 fn to_sql(e: MemoryError) -> rusqlite::Error {

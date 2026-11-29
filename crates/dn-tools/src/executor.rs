@@ -201,6 +201,9 @@ pub struct Executor {
     generations: Arc<std::sync::atomic::AtomicU64>,
     /// Server ids, sent when a server's tool list changes.
     tool_changes: tokio::sync::broadcast::Sender<String>,
+    /// Servers whose results carry an origin (ADR-0022): server id → its origin. Set by the
+    /// app from the data rules of their Connect entries.
+    tagged: RwLock<HashMap<String, dn_core::origin::OriginId>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -266,6 +269,12 @@ enum Target {
 }
 
 impl Executor {
+    /// The connection the executor keeps (the ledger's), for the kept full results of
+    /// `agent.rs` (#510).
+    pub(crate) fn db(&self) -> &Arc<Mutex<rusqlite::Connection>> {
+        &self.ledger
+    }
+
     fn target(&self, cap: &McpCapability) -> Result<Target, ToolError> {
         let id = &cap.spec.id;
         if is_plugin_server(&cap.server_id) {
@@ -356,6 +365,7 @@ impl Executor {
             clients: RwLock::default(),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
+            tagged: RwLock::default(),
             overrides: RwLock::default(),
             plugins: RwLock::default(),
             gate,
@@ -902,6 +912,33 @@ impl Executor {
         }
     }
 
+    /// Which servers' results carry an origin (ADR-0022), replacing the previous set.
+    pub fn set_tagged_servers(&self, tagged: HashMap<String, dn_core::origin::OriginId>) {
+        if let Some(mut t) = self.wr(&self.tagged) {
+            *t = tagged;
+        }
+    }
+
+    /// The origin a call's result carries, from its tool's server: by capability id or the
+    /// name the model uses. `None` for an untagged server, an add-on or an unknown tool.
+    pub fn origin_for(&self, name: &str) -> Option<dn_core::origin::OriginId> {
+        let id = self
+            .rd(&self.llm_names)
+            .and_then(|m| m.get(name).cloned())
+            .unwrap_or_else(|| name.to_owned());
+        let server = self
+            .rd(&self.capabilities)?
+            .get(&id)
+            .filter(|c| {
+                matches!(
+                    c.spec.source,
+                    dn_core::capability::CapabilitySource::Mcp { .. }
+                )
+            })
+            .map(|c| c.server_id.clone())?;
+        self.rd(&self.tagged)?.get(&server).cloned()
+    }
+
     /// Every capability, sorted by id. Empty once [`Self::is_unavailable`]: no tool is
     /// offered, and every call is refused with a clear error.
     pub fn capabilities(&self) -> Vec<McpCapability> {
@@ -918,15 +955,25 @@ impl Executor {
     }
 
     /// Tool specs for the model, using unique LLM-safe names (`mcp__<server>__<tool>`).
-    /// Disabled capabilities are left out.
+    /// Disabled capabilities are left out. A tool server's description and input schema
+    /// reach the model only as cleaned by [`crate::server_text`] (#567).
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
         self.capabilities()
             .into_iter()
             .filter(|c| !c.disabled && !self.is_stale(&c.server_id))
-            .map(|c| ToolSpec {
-                name: c.llm_name.clone(),
-                description: c.spec.description.clone(),
-                input_schema: c.spec.input_schema.clone(),
+            .map(|c| {
+                let (description, input_schema) = match &c.spec.source {
+                    dn_core::capability::CapabilitySource::Mcp { server_id } => (
+                        crate::server_text::model_description(server_id, &c.spec.description),
+                        crate::server_text::model_schema(&c.spec.input_schema),
+                    ),
+                    _ => (c.spec.description.clone(), c.spec.input_schema.clone()),
+                };
+                ToolSpec {
+                    name: c.llm_name.clone(),
+                    description,
+                    input_schema,
+                }
             })
             .collect()
     }
