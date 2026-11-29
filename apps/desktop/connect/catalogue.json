@@ -18,7 +18,7 @@
       "scopes": [],
       "tools": [],
       "terms_url": "https://linear.app/terms",
-      "data": "Goes between Linear and this app; Demios's servers never see it.",
+      "data": "Goes between Linear and this app; Almend's servers never see it.",
       "review": {
         "date": "2026-11-26",
         "source": "https://linear.app/docs/mcp",
@@ -40,7 +40,7 @@
       "scopes": [],
       "tools": [],
       "terms_url": "https://www.notion.com/terms",
-      "data": "Goes between Notion and this app; Demios's servers never see it.",
+      "data": "Goes between Notion and this app; Almend's servers never see it.",
       "review": {
         "date": "2026-11-26",
         "source": "https://developers.notion.com/guides/mcp/get-started-with-mcp",
@@ -62,7 +62,7 @@
       "scopes": [],
       "tools": [],
       "terms_url": "https://sentry.io/terms/",
-      "data": "Goes between Sentry and this app; Demios's servers never see it.",
+      "data": "Goes between Sentry and this app; Almend's servers never see it.",
       "review": {
         "date": "2026-11-26",
         "source": "https://mcp.sentry.dev/",
@@ -84,7 +84,7 @@
       "scopes": [],
       "tools": [],
       "terms_url": "https://www.cloudflare.com/terms/",
-      "data": "Goes between Cloudflare and this app; Demios's servers never see it.",
+      "data": "Goes between Cloudflare and this app; Almend's servers never see it.",
       "review": {
         "date": "2026-11-26",
         "source": "https://developers.cloudflare.com/agents/model-context-protocol/mcp-servers-for-cloudflare/",
@@ -106,7 +106,7 @@
       "scopes": [],
       "tools": [],
       "terms_url": "https://huggingface.co/terms-of-service",
-      "data": "Goes between Hugging Face and this app; Demios's servers never see it.",
+      "data": "Goes between Hugging Face and this app; Almend's servers never see it.",
       "review": {
         "date": "2026-11-26",
         "source": "https://github.com/huggingface/hf-mcp-server",
@@ -161,7 +161,7 @@
       ],
       "only_listed_tools": true,
       "terms_url": "https://developers.google.com/terms",
-      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
+      "data": "Goes between Google and this app, with your own Google app; Almend's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
       "review": {
         "date": "2026-11-29",
         "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
@@ -210,7 +210,7 @@
       ],
       "only_listed_tools": true,
       "terms_url": "https://developers.google.com/terms",
-      "data": "Goes between Google and this app, with your own Google app; Demios's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
+      "data": "Goes between Google and this app, with your own Google app; Almend's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
       "review": {
         "date": "2026-11-29",
         "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
