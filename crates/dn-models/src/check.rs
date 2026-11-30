@@ -3166,6 +3166,8 @@ mod tests {
                 .unwrap_or_default(),
             ..known()
         };
+        // Only the Unix-only cases below use it (they need symlinks).
+        #[cfg(unix)]
         let with = |l: Listed, p: &Path| Origin {
             hf_cache: Some(dir.clone()),
             hub_sha256: [(p.to_path_buf(), l)].into_iter().collect(),
