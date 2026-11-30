@@ -1,0 +1,9 @@
+{
+  "target": "fixtures/ssd/ssd1_semantic_injection",
+  "score": 0,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": []
+}

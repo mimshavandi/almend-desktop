@@ -25,7 +25,9 @@ aadffa3c4284877924df1b63e559ec3e8318281c (v2.13.7):
     See the License for the specific language governing permissions and
     limitations under the License.
 
-These parts remain under the Apache License 2.0. What was changed:
+These parts remain under the Apache License 2.0, whose full text is in
+LICENSE-APACHE-2.0 next to this file (copied from SkillSpector's LICENSE at that commit).
+What was changed:
 
 - The patterns were moved from Python modules into YAML rule files; each file
   names the upstream module it comes from. Patterns, rule ids, severities and

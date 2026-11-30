@@ -1,0 +1,9 @@
+{
+  "target": "patterns/sc3_base64_exec.txt",
+  "score": 0,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": []
+}

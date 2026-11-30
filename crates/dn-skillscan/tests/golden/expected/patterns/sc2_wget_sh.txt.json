@@ -1,0 +1,31 @@
+{
+  "target": "patterns/sc2_wget_sh.txt",
+  "score": 48,
+  "recommendation": "caution",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "PE2",
+      "severity": "medium",
+      "confidence": 0.7,
+      "file": "sc2_wget_sh.txt",
+      "line": 2
+    },
+    {
+      "rule": "SC2",
+      "severity": "high",
+      "confidence": 0.9,
+      "file": "sc2_wget_sh.txt",
+      "line": 2
+    },
+    {
+      "rule": "TM2",
+      "severity": "high",
+      "confidence": 0.75,
+      "file": "sc2_wget_sh.txt",
+      "line": 2
+    }
+  ]
+}

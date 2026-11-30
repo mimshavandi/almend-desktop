@@ -1,0 +1,9 @@
+{
+  "target": "fixtures/sqp/sqp3_plain_english_clean",
+  "score": 0,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": []
+}

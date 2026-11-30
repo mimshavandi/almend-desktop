@@ -1,0 +1,9 @@
+{
+  "target": "fixtures/pe3_bare_keyring",
+  "score": 0,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": []
+}
