@@ -692,6 +692,7 @@ mod tests {
         let pin = crate::catalog::LoadPin {
             n_ctx: 32768,
             kv: KvType::Q8_0,
+            prompt_cache_mib: Some(1024),
         };
         let m = qwen30b_iq4xs();
         // 32 GB of unified memory: the pin fits, at exactly its settings.

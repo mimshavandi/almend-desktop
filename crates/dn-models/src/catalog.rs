@@ -66,6 +66,10 @@ pub struct EffectiveContext {
 pub struct LoadPin {
     pub n_ctx: u32,
     pub kv: crate::fit::KvType,
+    /// The most RAM, in MiB, the prompt cache may keep for other chats while this pin
+    /// applies (lower than the machine's default, to keep headroom). `None`: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_mib: Option<u32>,
 }
 
 /// For which machines a catalogue model is recommended.
@@ -379,7 +383,8 @@ mod tests {
             c.get("qwen3-30b-a3b-iq4_xs").unwrap().load,
             Some(LoadPin {
                 n_ctx: 32768,
-                kv: crate::fit::KvType::Q8_0
+                kv: crate::fit::KvType::Q8_0,
+                prompt_cache_mib: Some(1024),
             })
         );
         // Each memory pick is the model its notes call the default for that size.

@@ -565,6 +565,11 @@ pub fn load_options(
     };
     let fp = ModelFootprint::from_gguf(&g);
     if let Some(e) = dn_models::fit::pinned(&fp, machine, pin) {
+        // A pin may lower the prompt cache's RAM, to keep headroom (#586).
+        let mut prompt_cache = prompt_cache;
+        if let Some(mib) = pin.and_then(|p| p.prompt_cache_mib) {
+            prompt_cache.ram_bytes = prompt_cache.ram_bytes.min(u64::from(mib) << 20);
+        }
         return LoadOptions {
             prompt_cache,
             n_ctx: Some(e.n_ctx),
@@ -2185,10 +2190,13 @@ mod tests {
         let pin = dn_models::LoadPin {
             n_ctx: 32768,
             kv: dn_models::fit::KvType::Q8_0,
+            prompt_cache_mib: Some(1024),
         };
-        // It fits: exactly the pinned context and KV type, not llama.cpp's default.
+        // It fits: exactly the pinned context and KV type, not llama.cpp's default, and the
+        // prompt cache at most the pinned 1 GiB (32 GB's default would be 2 GiB).
         let o = load_options(&path, &Machine::unified(32 * gib), Some(pin));
         assert_eq!((o.n_ctx, o.kv_cache), (Some(32768), KvCacheQuant::Q8_0));
+        assert_eq!(o.prompt_cache.ram_bytes, gib);
         // It doesn't fit (a machine with almost no memory): the estimator decides, as
         // without a pin.
         let tiny = Machine::unified(1 << 20);
