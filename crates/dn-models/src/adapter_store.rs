@@ -103,8 +103,9 @@ pub fn upstream(
     }
 }
 
-/// The local model an adapter is for: its GGUF header, its upstream, and its file's sha256
-/// (from the model check).
+/// The local model an adapter is for: its GGUF header, its upstream, and its file's sha256.
+/// The caller hashes the model file again for every attach ([`check::sha256_file`]), never
+/// from a cache, so a model swapped since its last check is caught.
 pub struct Target<'a> {
     pub gguf: &'a Gguf,
     pub upstream: &'a Upstream,
@@ -459,14 +460,14 @@ pub fn remove(conn: &Connection, store: &Store, id: &str) -> Result<()> {
 
 /// What identifies the stored file that was checked: its size and modification time and, on
 /// Unix, its device, inode and change time (which a program can't set back, so a write in
-/// place is seen too). Windows has no file id or change time in std, so there it's only
-/// size and modification time.
+/// place is seen too). On Windows the volume, the 128-bit file id and the change time come
+/// from the open handle ([`crate::winfile`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Identity {
     size: u64,
     modified_ns: u128,
     dev: u64,
-    ino: u64,
+    ino: u128,
     changed_ns: i128,
 }
 
@@ -481,7 +482,7 @@ impl Identity {
             use std::os::unix::fs::MetadataExt;
             (
                 m.dev(),
-                m.ino(),
+                u128::from(m.ino()),
                 i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec()),
             )
         };
@@ -494,6 +495,38 @@ impl Identity {
             ino,
             changed_ns,
         })
+    }
+}
+
+impl Identity {
+    /// The identity of an open file. On Windows it includes what only the handle knows.
+    fn of_file(file: &std::fs::File) -> std::io::Result<Identity> {
+        let id = Identity::of(&file.metadata()?)?;
+        #[cfg(windows)]
+        {
+            let w = crate::winfile::windows_file_identity(file)?;
+            Ok(Identity {
+                dev: w.volume,
+                ino: w.file_id,
+                changed_ns: i128::from(w.changed),
+                ..id
+            })
+        }
+        #[cfg(not(windows))]
+        Ok(id)
+    }
+
+    /// Whether this handle's identity matches what the path's own metadata shows (on
+    /// Windows the path's metadata has no file id, so only size and time are compared).
+    fn matches_path(&self, path_view: &Identity) -> bool {
+        #[cfg(windows)]
+        {
+            self.size == path_view.size && self.modified_ns == path_view.modified_ns
+        }
+        #[cfg(not(windows))]
+        {
+            self == path_view
+        }
     }
 }
 
@@ -521,8 +554,8 @@ fn open_stored(path: &Path) -> Result<(std::fs::File, Identity)> {
     }
     let file = options.open(path).map_err(|_| replaced())?;
     let m = file.metadata()?;
-    let id = Identity::of(&m)?;
-    if !m.file_type().is_file() || id != Identity::of(&before)? {
+    let id = Identity::of_file(&file)?;
+    if !m.file_type().is_file() || !id.matches_path(&Identity::of(&before)?) {
         return Err(replaced());
     }
     Ok((file, id))
@@ -557,7 +590,7 @@ fn hashes_to(file: &mut std::fs::File, sha256: &str) -> Result<()> {
 /// Refuses the open file if it was written to since it was opened: its identity, read again
 /// from the handle, isn't `id`.
 fn not_written(file: &std::fs::File, id: &Identity) -> Result<()> {
-    if Identity::of(&file.metadata()?)? != *id {
+    if Identity::of_file(file)? != *id {
         return Err(replaced());
     }
     Ok(())
