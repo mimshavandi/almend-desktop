@@ -107,6 +107,7 @@ mod tests {
             reasoning: Default::default(),
             caller: "t".into(),
             cache_prefix: None,
+            adapter: None,
         }
     }
 

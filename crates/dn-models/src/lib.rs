@@ -6,6 +6,7 @@
 //! No llama.cpp dependency: the fit estimator works from the GGUF header alone, so it runs
 //! in CI and in the UI before a model is ever loaded.
 
+pub mod adapter;
 pub mod cache;
 pub mod catalog;
 pub mod check;
@@ -20,6 +21,8 @@ pub mod official;
 pub mod template;
 #[cfg(test)]
 mod testserver;
+#[cfg(windows)]
+mod winfile;
 
 pub use catalog::{Catalog, CatalogEntry, EffectiveContext, Recommendation};
 pub use fit::{FitReport, Machine, MemoryKind, ModelFootprint, fit};
