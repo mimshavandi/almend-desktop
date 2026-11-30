@@ -12,13 +12,16 @@
 //!   instructions, its quoted material as untrusted blocks, and its request. Nothing of the
 //!   person's (no profile, memory, chats or project files), no tools, one step.
 //! - **Accounting:** the run is recorded in usage under `addon.<id>`, and a job's run counts
-//!   against the daily token budget.
+//!   against the daily token budget. Once that budget is used up, a job's further model
+//!   calls (runs and embeds) are refused, not only its next start.
 //! - The add-on gets the answer's text only (no reasoning) and, through `is_local`, whether
 //!   the model runs on this computer. Nothing else about the model.
 //! - **Embeddings** ([`embed`]): only from the local Project search model, the one the
-//!   knowledge index uses, run in this process. No model set up there is an `Unavailable`
-//!   error, never another model. At most [`EMBED_CALLS_PER_MINUTE`] calls per add-on, and a
-//!   job's call counts against the daily token budget (estimated at four characters a token).
+//!   knowledge index uses, run in this process, and only while the add-on's "Local models
+//!   only" is on (its model runs could otherwise pass the vectors to a cloud model). No model
+//!   set up there is an `Unavailable` error, never another model. `dn-plugin-api` limits the
+//!   calls per add-on a minute, and a job's call counts against the daily token budget
+//!   (estimated at four characters a token).
 
 use super::store;
 use crate::state::AppState;
@@ -33,8 +36,6 @@ use std::sync::Arc;
 pub const DEFAULT_MAX_OUTPUT: u32 = 2048;
 /// The most it may ask for.
 pub const MAX_OUTPUT: u32 = 8192;
-/// The most `Host::model().embed` calls one add-on makes in a minute.
-pub const EMBED_CALLS_PER_MINUTE: usize = 60;
 
 /// The help under "Use your Chat model" on the consent screen and the add-on's page, as
 /// approved in the Design System (v49). Only a model on this computer counts as local
@@ -116,6 +117,24 @@ fn job_run(app: &AppState, caller: &Caller) -> Result<Option<JobRun>, PluginErro
     }))
 }
 
+/// Refuses a job's model call once today's daily token budget is used up: the scheduler
+/// checks the budget only when a run starts. Blocking (database).
+fn check_budget(app: &AppState, caller: &Caller, job: Option<&JobRun>) -> Result<(), PluginError> {
+    let Some(j) = job else { return Ok(()) };
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    let failed =
+        |e: dn_jobs::JobsError| PluginError::failed(format!("the local database failed: {e}"));
+    if let Some(budget) = dn_jobs::budget::daily_budget(&db).map_err(failed)?
+        && dn_jobs::budget::used(&db, j.day).map_err(failed)? >= budget
+    {
+        return Err(PluginError::unavailable(format!(
+            "{} can't use your models from this job: the daily token budget is used up",
+            caller.plugin_name
+        )));
+    }
+    Ok(())
+}
+
 /// Runs the add-on's prompt and returns the answer's text.
 pub async fn run(
     app: Arc<AppState>,
@@ -134,15 +153,27 @@ pub async fn embed(
     caller: Caller,
     texts: Vec<String>,
 ) -> Result<Embedding, PluginError> {
-    let name = caller.plugin_name.clone();
-    if !app.addons.take_embed_call(&caller.plugin_id) {
-        return Err(PluginError::unavailable(format!(
-            "{name} embedded text {EMBED_CALLS_PER_MINUTE} times in the last minute: try again \
-             in a moment"
-        )));
-    }
     let job = job_run(&app, &caller)?;
+    embed_with(app, caller, texts, job).await
+}
+
+/// [`embed`] with the job's day given.
+async fn embed_with(
+    app: Arc<AppState>,
+    caller: Caller,
+    texts: Vec<String>,
+    job: Option<JobRun>,
+) -> Result<Embedding, PluginError> {
+    let name = caller.plugin_name.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        // Its model runs could pass the vectors on to a cloud model.
+        if !local_only(&app, &caller)? {
+            return Err(PluginError::not_allowed(format!(
+                "{name} can't embed text: \u{201c}Local models only\u{201d} is off for it, so \
+                 its model runs could send the vectors to a model off this computer"
+            )));
+        }
+        check_budget(&app, &caller, job.as_ref())?;
         // Only the in-process local model: a slot set to anything else is `None` here.
         let emb = crate::knowledge::embedder(&app)
             .map_err(|e| {
@@ -166,7 +197,15 @@ pub async fn embed(
                     "{name} can't embed text right now: your Project search model failed"
                 ))
             })?;
-        if vectors.len() != texts.len() {
+        let truncated = emb
+            .truncated(&texts, dn_knowledge::EmbedKind::Document)
+            .map_err(|e| {
+                tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
+                PluginError::unavailable(format!(
+                    "{name} can't embed text right now: your Project search model failed"
+                ))
+            })?;
+        if vectors.len() != texts.len() || truncated.len() != texts.len() {
             return Err(PluginError::failed(format!(
                 "the Project search model returned {} vectors for {} texts",
                 vectors.len(),
@@ -181,8 +220,9 @@ pub async fn embed(
         }
         Ok(Embedding::new(
             dn_knowledge::Embedder::model_id(&emb),
-            emb.sha256(),
+            emb.sha256().map(str::to_owned),
             vectors,
+            truncated,
         ))
     })
     .await
@@ -230,7 +270,9 @@ pub async fn run_with(
     let (model, backend, measured) = {
         let app = Arc::clone(&app);
         let caller = caller.clone();
+        let job = job.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            check_budget(&app, &caller, job.as_ref())?;
             let model = resolve(&app, &caller, slot)?;
             let refused = local_only(&app, &caller)? && !matches!(model, ModelRef::Local { .. });
             app.addons.note_cloud_refused(&caller.plugin_id, refused);
@@ -689,31 +731,94 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn embed_is_limited_per_add_on_per_minute() {
+    async fn embed_is_refused_while_local_models_only_is_off() {
         let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
-        let limited = |e: &PluginError| e.message.contains("times in the last minute");
-        for _ in 0..EMBED_CALLS_PER_MINUTE {
-            let e = embed(Arc::clone(&st), caller(), vec!["a".into()])
-                .await
-                .unwrap_err();
-            assert!(!limited(&e), "{e:?}");
-        }
+        store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
         let e = embed(Arc::clone(&st), caller(), vec!["a".into()])
             .await
             .unwrap_err();
-        assert_eq!(e.kind, ErrorKind::Unavailable);
-        assert!(limited(&e), "{}", e.message);
-        // Another add-on has its own limit.
-        let m = PluginManifest::new(PluginId::new("other").unwrap(), "Other", "1.0.0");
-        let other = Caller::for_tool(
-            &m,
-            "plugin.other.find",
-            dn_plugin_api::RiskTier::Read,
-            dn_core::Id::new(),
-            vec![],
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
+        assert!(e.message.contains("Local models only"), "{}", e.message);
+        // Back on: past that check (no search model is set up here).
+        store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, true).unwrap();
+        let e = embed(st, caller(), vec!["a".into()]).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable, "{e:?}");
+    }
+
+    /// A job whose day's budget is used up: (state, caller, job run).
+    fn spent_job(rec: Arc<Rec>) -> (Arc<AppState>, Caller, JobRun) {
+        let st = state("local:qwen3-8b-q4_k_m", rec);
+        let m = PluginManifest::new(PluginId::new("mailer").unwrap(), "Mailer", "1.0.0");
+        let key = dn_jobs::JobKey::new(m.id.clone(), "digest");
+        let run = {
+            let db = st.db().unwrap();
+            dn_jobs::store::set_enabled(&db, &key, true, 1).unwrap();
+            let run = dn_jobs::store::start_run(&db, &key, 1, false, 1, 1).unwrap();
+            dn_jobs::budget::set_daily_budget(&db, Some(1_000)).unwrap();
+            dn_jobs::budget::record_usage(&db, run, 20_000, 1_000).unwrap();
+            run
+        };
+        let job = JobRun {
+            day: 20_000,
+            cancel: dn_plugin_api::CancelToken::new(),
+        };
+        (st, Caller::for_job(&m, "digest", run), job)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jobs_model_run_is_refused_once_the_daily_budget_is_used_up() {
+        let rec = Arc::new(Rec::default());
+        let (st, caller, job) = spent_job(rec.clone());
+        let e = run_with(
+            Arc::clone(&st),
+            caller.clone(),
+            ModelSlot::Chat,
+            prompt(),
+            Some(job.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable, "{e:?}");
+        assert!(
+            e.message.contains("daily token budget is used up"),
+            "{}",
+            e.message
         );
-        let e = embed(st, other, vec!["a".into()]).await.unwrap_err();
-        assert!(!limited(&e), "{}", e.message);
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+        // Under the budget, it runs.
+        dn_jobs::budget::set_daily_budget(&st.db().unwrap(), Some(1_000_000)).unwrap();
+        run_with(st, caller, ModelSlot::Chat, prompt(), Some(job))
+            .await
+            .unwrap();
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jobs_embed_is_refused_once_the_daily_budget_is_used_up() {
+        let (st, caller, job) = spent_job(Arc::new(Rec::default()));
+        let e = embed_with(
+            Arc::clone(&st),
+            caller.clone(),
+            vec!["a".into()],
+            Some(job.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.message.contains("daily token budget is used up"),
+            "{}",
+            e.message
+        );
+        // Under the budget: past that check (no search model is set up here).
+        dn_jobs::budget::set_daily_budget(&st.db().unwrap(), Some(1_000_000)).unwrap();
+        let e = embed_with(st, caller, vec!["a".into()], Some(job))
+            .await
+            .unwrap_err();
+        assert!(
+            e.message.contains("no local Project search model"),
+            "{}",
+            e.message
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

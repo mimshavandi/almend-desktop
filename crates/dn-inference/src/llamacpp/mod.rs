@@ -288,6 +288,21 @@ impl LlamaCppBackend {
             .unwrap_or(false)
     }
 
+    /// Per text of `input`, whether [`InferenceBackend::embed`] reads only its start: the text
+    /// takes more tokens than one embedding reads (the context or the batch, whichever is
+    /// smaller). Tokenizes only; nothing is decoded.
+    pub fn embed_truncates(&self, h: &ModelHandle, input: &[String]) -> Result<Vec<bool>> {
+        let l = self.get(h)?;
+        let vocab = l.model.vocab();
+        Ok(input
+            .iter()
+            .map(|t| {
+                let n = vocab.tokenize(t.as_bytes(), true, false).len();
+                embed_len(&l, n) < n
+            })
+            .collect())
+    }
+
     fn get(&self, h: &ModelHandle) -> Result<Arc<Loaded>> {
         Ok(self.entry(h)?.0)
     }
@@ -801,16 +816,19 @@ fn piece(vocab: &llama_cpp_2::vocab::LlamaVocab<'_>, token: LlamaToken) -> Vec<u
     p
 }
 
+/// How many of a text's `tokens` an embedding reads: the context or one batch, whichever is
+/// smaller. The rest is cut.
+fn embed_len(l: &Loaded, tokens: usize) -> usize {
+    tokens.min(l.n_ctx as usize).min(l.opts.n_batch as usize)
+}
+
 fn embed_blocking(l: &Loaded, input: &[String]) -> Result<Vec<Vec<f32>>> {
     let mut ctx = context(l, true)?;
     let vocab = l.model.vocab();
     let mut out = Vec::with_capacity(input.len());
     for text in input {
         let tokens = vocab.tokenize(text.as_bytes(), true, false);
-        let n = tokens
-            .len()
-            .min(l.n_ctx as usize)
-            .min(l.opts.n_batch as usize);
+        let n = embed_len(l, tokens.len());
         let mut batch = LlamaBatch::new(n.max(1), 1);
         for (i, &t) in tokens[..n].iter().enumerate() {
             batch

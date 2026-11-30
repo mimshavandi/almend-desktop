@@ -138,6 +138,24 @@ async fn embeds_normalised_vectors() {
     assert!((norm - 1.0).abs() < 1e-3);
 }
 
+/// A text past what one embedding reads (one batch here) is reported cut, a short one isn't,
+/// and two texts that differ only past the cut get the same vector.
+#[tokio::test]
+#[ignore = "needs DN_TEST_GGUF"]
+async fn says_which_texts_an_embedding_cuts_short() {
+    let m = model().await;
+    let long = "word ".repeat(2000);
+    let input = vec![
+        "hello".to_owned(),
+        format!("{long}one"),
+        format!("{long}two"),
+    ];
+    let cut = m.backend().embed_truncates(m.handle(), &input).unwrap();
+    assert_eq!(cut, [false, true, true]);
+    let v = m.embed(&input).await.unwrap();
+    assert_eq!(v[1], v[2]);
+}
+
 /// Runs `r` to the end: (text, usage).
 async fn run(m: &LoadedModel<LlamaCppBackend>, r: ChatRequest) -> (String, dn_core::chat::Usage) {
     let mut s = m.chat(r);

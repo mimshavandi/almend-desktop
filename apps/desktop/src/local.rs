@@ -292,8 +292,9 @@ impl<B: InferenceBackend> Drop for Resident<B> {
     }
 }
 
-/// The loaded embedding model: its id, the model, and its file's SHA-256.
-type EmbeddingSlot<B> = (String, Arc<LoadedModel<B>>, String);
+/// The loaded embedding model: its id, the model, and its file's SHA-256 (the catalogue's;
+/// `None` for a model from elsewhere).
+type EmbeddingSlot<B> = (String, Arc<LoadedModel<B>>, Option<String>);
 
 pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     dir: PathBuf,
@@ -317,7 +318,7 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// The one local model the app holds (others may live on briefly in running replies).
     loaded: tokio::sync::Mutex<Option<(String, Arc<Resident<B>>)>>,
     /// The embedding model for knowledge search (#116), in its own slot so it never evicts
-    /// the chat model, with the SHA-256 of its file, hashed when it was loaded.
+    /// the chat model, with the SHA-256 of its file (see [`Self::embedding_model`]).
     embedding: tokio::sync::Mutex<Option<EmbeddingSlot<B>>>,
     /// Hub downloads and Hugging Face cache models (see [`Self::refresh_externals`]).
     externals: Mutex<Vec<External>>,
@@ -1894,12 +1895,13 @@ impl<B: InferenceBackend> LocalModels<B> {
     /// The embedding model `local:<id>` for knowledge search (#116): loaded on first use and
     /// kept in its own slot, so it never evicts the chat model. Same refusals as
     /// [`Self::chat_model`]: not an embedding model, not downloaded, or won't fit. Comes with
-    /// the SHA-256 of the file it was loaded from, hashed after the model check and before
-    /// the check's files are confirmed unchanged, so it is the file that loaded.
+    /// the SHA-256 of the file it was loaded from: the catalogue's, which the download
+    /// verified the file against. `None` for a model from elsewhere (a Hub download or the
+    /// Hugging Face cache), which the catalogue has no hash for.
     pub async fn embedding_model(
         &self,
         id: &str,
-    ) -> Result<(Arc<LoadedModel<B>>, String), CoreError> {
+    ) -> Result<(Arc<LoadedModel<B>>, Option<String>), CoreError> {
         let unavailable = |user: String, dev: String| CoreError::ModelUnavailable {
             user_message: user,
             developer_message: dev,
@@ -1955,20 +1957,23 @@ impl<B: InferenceBackend> LocalModels<B> {
         // saw. A small embedding model needs no GPU/CPU split (`load_options`).
         let path = self.path(&e);
         let checked = self.check_before_load(&e.name, &path).await?;
-        let sha256 = {
-            let path = path.clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                dn_models::check::sha256_file(&path, |_| {})
-            })
-            .await
-            .map_err(|e| e.to_string())
-            .and_then(|r| r.map_err(|e| e.to_string()))
-            .map_err(|err| {
-                unavailable(
-                    format!("{} couldn't be read.", e.name),
-                    format!("hash {id}: {err}"),
-                )
-            })?
+        // The catalogue's hash, not a re-read of the file (hundreds of MB at every load): the
+        // download wrote the `.sha256` marker only after the file hashed to it
+        // (`dn_models::download`), the marker still says so with the file at its size, and
+        // `confirm()` below makes sure the file is still the one the check saw. A marker that
+        // no longer matches is refused, never reported as the catalogue's hash.
+        let sha256 = if self.is_external(id) || e.sha256.is_empty() {
+            None
+        } else if dn_models::download::is_verified(&path, e.size, &e.sha256).await {
+            Some(e.sha256.clone())
+        } else {
+            return Err(unavailable(
+                format!(
+                    "{} doesn't match its checksum. Download it again in Settings → Models.",
+                    e.name
+                ),
+                format!("{id}: the verified marker doesn't match the catalogue's sha256"),
+            ));
         };
         let n_ctx = {
             let path = path.clone();
@@ -2890,7 +2895,7 @@ mod tests {
     async fn the_embedding_model_has_its_own_slot_and_never_unloads_the_chat_model() {
         let dir = Dir(std::env::temp_dir().join(format!("dn-local-embed-{}", dn_core::Id::new())));
         std::fs::create_dir_all(&dir.0).unwrap();
-        for id in ["a", "e", "f"] {
+        for id in ["a", "e", "f", "g"] {
             std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
             std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
         }
@@ -2905,7 +2910,12 @@ mod tests {
             dir.0.clone(),
             Catalog {
                 version: 1,
-                models: vec![entry("a", n, "aa"), embedding("e"), embedding("f")],
+                models: vec![
+                    entry("a", n, "aa"),
+                    embedding("e"),
+                    embedding("f"),
+                    embedding("g"),
+                ],
             },
             Machine::cpu_only(16 << 30),
             pull_fetch(),
@@ -2913,11 +2923,8 @@ mod tests {
         );
         let chat = lm.chat_model("a").await.unwrap();
         let (emb, sha) = lm.embedding_model("e").await.unwrap();
-        // The file it loaded from, hashed.
-        assert_eq!(
-            sha,
-            dn_models::check::sha256_file(&dir.0.join("e.gguf"), |_| {}).unwrap()
-        );
+        // The catalogue's hash, which the download's marker vouches for (not a re-read).
+        assert_eq!(sha.as_deref(), Some("aa"));
         // Loaded once, then reused; the chat model stays loaded.
         let (again, sha_again) = lm.embedding_model("e").await.unwrap();
         assert!(Arc::ptr_eq(&emb, &again));
@@ -2927,6 +2934,13 @@ mod tests {
         drop((emb, again));
         drop(lm.embedding_model("f").await.unwrap());
         assert_eq!(*lock(&rec.0), ["load a", "load e", "unload e", "load f"]);
+        // A file whose marker no longer matches the catalogue's hash isn't loaded.
+        std::fs::write(dir.0.join("g.gguf.sha256"), "bb").unwrap();
+        let Err(err) = lm.embedding_model("g").await else {
+            panic!("a file that doesn't match its checksum loaded");
+        };
+        assert!(format!("{err:?}").contains("checksum"), "{err:?}");
+        assert!(!lock(&rec.0).iter().any(|l| l == "load g"));
         // A chat model isn't an embedding model (and the other way round).
         let Err(err) = lm.embedding_model("a").await else {
             panic!("a chat model loaded as an embedding model");

@@ -296,26 +296,40 @@ pub fn prefix(model_id: &str, kind: EmbedKind) -> &'static str {
         })
 }
 
-/// The local embedding model, loaded: its id, its file's SHA-256 (hashed when it loaded) and
-/// vector size, and a blocking `embed`.
+/// The local embedding model, loaded: its id, its file's SHA-256 (the catalogue's, verified
+/// at download; `None` for a model from elsewhere) and vector size, and a blocking `embed`.
 pub struct LocalEmbedder {
     model_id: String,
-    sha256: String,
+    sha256: Option<String>,
     dimension: usize,
     model: Arc<dn_inference::LoadedModel<dn_inference::LlamaCppBackend>>,
 }
 
 impl LocalEmbedder {
-    /// The SHA-256 of the model's file, hashed when the model was loaded.
-    pub fn sha256(&self) -> &str {
-        &self.sha256
+    /// The SHA-256 of the model's file: the catalogue's, which the download verified the file
+    /// against. `None` for a model from elsewhere.
+    pub fn sha256(&self) -> Option<&str> {
+        self.sha256.as_deref()
+    }
+
+    fn input(&self, texts: &[String], kind: EmbedKind) -> Vec<String> {
+        let p = prefix(&self.model_id, kind);
+        texts.iter().map(|t| format!("{p}{t}")).collect()
     }
 
     /// Embeds `texts` (with the model's task prefix). Blocks; call it off the async workers.
     pub fn embed_now(&self, texts: &[String], kind: EmbedKind) -> Result<Vec<Vec<f32>>, String> {
-        let p = prefix(&self.model_id, kind);
-        let input: Vec<String> = texts.iter().map(|t| format!("{p}{t}")).collect();
+        let input = self.input(texts, kind);
         tauri::async_runtime::block_on(self.model.embed(&input)).map_err(err)
+    }
+
+    /// Per text, whether [`Self::embed_now`] reads only its start (it takes more of the
+    /// model's tokens, prefix included, than one embedding reads).
+    pub fn truncated(&self, texts: &[String], kind: EmbedKind) -> Result<Vec<bool>, String> {
+        self.model
+            .backend()
+            .embed_truncates(self.model.handle(), &self.input(texts, kind))
+            .map_err(err)
     }
 }
 

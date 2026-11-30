@@ -346,7 +346,8 @@ impl HostBackend for FakeBackend {
         ready(Ok(true))
     }
 
-    /// One vector per text, `[characters, 1.0]`, from the model `local:fake-embed`.
+    /// One vector per text, `[characters, 1.0]`, none cut short, from the model
+    /// `local:fake-embed`.
     fn embed_texts<'a>(
         &'a self,
         _: &'a Caller,
@@ -356,11 +357,13 @@ impl HostBackend for FakeBackend {
             .iter()
             .map(|t| vec![t.chars().count() as f32, 1.0])
             .collect();
+        let truncated = vec![false; texts.len()];
         self.st().log.push(Recorded::Embed { texts });
         ready(Ok(Embedding::new(
             "local:fake-embed",
-            "00".repeat(32),
+            Some("00".repeat(32)),
             vectors,
+            truncated,
         )))
     }
 
@@ -1575,7 +1578,10 @@ mod tests {
     }
 
     fn embed_host(perms: Vec<PermissionRequest>) -> (Host, Arc<FakeBackend>) {
-        let m = manifest(perms);
+        embed_host_of(manifest(perms))
+    }
+
+    fn embed_host_of(m: PluginManifest) -> (Host, Arc<FakeBackend>) {
         let consent = Consent::new(Permission::ALL.into_iter().filter(|p| m.asks_for(*p)));
         let grants = GrantsHandle::new(Grants::new(&m, consent).unwrap());
         let backend = Arc::new(FakeBackend::new());
@@ -1599,8 +1605,9 @@ mod tests {
         let (h, b) = embed_host(vec![PermissionRequest::Models]);
         let e = block_on(h.model().embed(&[quoted("abc"), quoted("hello")])).unwrap();
         assert_eq!(e.model_id, "local:fake-embed");
-        assert_eq!(e.model_sha256.len(), 64);
+        assert_eq!(e.model_sha256.as_deref().map(str::len), Some(64));
         assert_eq!(e.vectors, vec![vec![3.0, 1.0], vec![5.0, 1.0]]);
+        assert_eq!(e.truncated, [false, false]);
         assert_eq!(
             b.log(),
             vec![Recorded::Embed {
@@ -1676,5 +1683,29 @@ mod tests {
             .map(|_| quoted(&"é".repeat(MAX_EMBED_CHARS)))
             .collect();
         assert_eq!(block_on(h.model().embed(&most)).unwrap().vectors.len(), 64);
+    }
+
+    #[test]
+    fn embed_is_limited_per_add_on_per_minute_across_its_hosts() {
+        use crate::host::EMBED_CALLS_PER_MINUTE;
+        // Its own id: the limit is process-wide, shared with the other tests' add-on.
+        let of = |id: &str| {
+            PluginManifest::new(PluginId::new(id).unwrap(), "Limited", "1.0.0")
+                .with_permission(PermissionRequest::Models)
+        };
+        // Two hosts of one add-on (each with its own grants handle) share one limit.
+        let (a, ba) = embed_host_of(of("limited"));
+        let (b, bb) = embed_host_of(of("limited"));
+        for i in 0..EMBED_CALLS_PER_MINUTE {
+            let h = if i % 2 == 0 { &a } else { &b };
+            block_on(h.model().embed(&[quoted("x")])).unwrap();
+        }
+        let e = block_on(b.model().embed(&[quoted("x")])).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable, "{e}");
+        assert!(e.message.contains("times in the last minute"), "{e}");
+        assert_eq!(embedded(&ba) + embedded(&bb), EMBED_CALLS_PER_MINUTE);
+        // Another add-on has its own limit.
+        let (c, _) = embed_host_of(of("unlimited"));
+        block_on(c.model().embed(&[quoted("x")])).unwrap();
     }
 }
