@@ -51,7 +51,7 @@ An `almend://models/add?…` link names a Hugging Face model, and can name one v
 Before a local model is used for the first time, and again whenever its file changes, `dn` checks it for known issues:
 
 - **The file:** bytes hidden after the model's data, settings that hold a large block of data, or a damaged file layout. The model is never loaded.
-- **The Hugging Face cache:** a file that no longer matches its hash, or points outside the cache. The model is never loaded.
+- **The Hugging Face cache:** a file that no longer matches its hash, isn't the file Hugging Face lists for that revision, or points outside the cache. The model is never loaded. The list is looked up once, when the model is first checked. Offline, or for a file Hugging Face doesn't list, only the cache's own hash is checked until the list can be read.
 - **The tokenizer:** a copy of a model in the catalogue whose tokenizer, which turns text into tokens, isn't the original's. The model is never loaded.
 - **The chat template:**
   - **Same as a known original:** the model loads.

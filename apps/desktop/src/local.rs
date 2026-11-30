@@ -327,9 +327,9 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// Results of the model check (#421), kept in the models folder so a model is hashed
     /// once, and again only when it changes.
     checks: Arc<dn_models::check::CheckCache>,
-    /// Read original chat templates from the Hub when a copy's differs (the app's instance;
-    /// never in tests).
-    fetch_originals: bool,
+    /// Read original chat templates from the Hub when a copy's differs, and compare Hugging
+    /// Face cache files with the Hub's listing (the app's instance; never in tests).
+    check_online: bool,
     /// Models removed with Undo still possible (#176), each with the token of its removal so
     /// an old timer never finishes a later removal of the same model.
     removing: Mutex<HashMap<String, u64>>,
@@ -683,7 +683,7 @@ impl LocalModels {
             dn_models::detect_machine(),
         );
         lm.owns_dir = std::env::var_os("DN_MODELS_DIR").is_none();
-        lm.fetch_originals = true;
+        lm.check_online = true;
         lm.probes = Mutex::new(crate::tool_probe::Store::open(
             crate::data_dir().map(|d| d.join("tool-probes.json")),
         ));
@@ -750,7 +750,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             traits: Mutex::new(HashMap::new()),
             probes: Mutex::new(crate::tool_probe::Store::default()),
             checks,
-            fetch_originals: false,
+            check_online: false,
             compute: Mutex::new(None),
             removing: Mutex::new(HashMap::new()),
             remove_errors: Mutex::new(HashMap::new()),
@@ -1656,13 +1656,21 @@ impl<B: InferenceBackend> LocalModels<B> {
         // The models this app knows are its originals (the built-in catalogue in the app).
         origin.catalog = Some(self.catalog.clone());
         origin.render = Some(dn_inference::llamacpp::render_probes);
-        // A copy of a catalogue model with another template needs the original: read once
-        // from the Hub. If that fails, the check says the original couldn't be read.
-        if self.fetch_originals {
+        if self.check_online {
             match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
                 Ok(hub) => {
+                    // A copy of a catalogue model with another template needs the original:
+                    // read once from the Hub. If that fails, the check says the original
+                    // couldn't be read.
                     if let Err(e) = check::ensure_original(path, &origin, &hub).await {
                         tracing::warn!(model = %path.display(), "model check: {e}");
+                    }
+                    // A file in the Hugging Face cache is compared with the hash the Hub lists
+                    // for it: one listing request, only when there's no stored result.
+                    if let Some(hf) = origin.hf_cache.clone()
+                        && self.checks.needs_hub(path, &origin)
+                    {
+                        origin.hub_sha256 = check::hub_hashes(path, &hf, &hub).await;
                     }
                 }
                 Err(e) => tracing::warn!("model check: {e}"),
