@@ -2186,7 +2186,19 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("dn-local-pin-{}", dn_core::Id::new()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("m.gguf");
-        std::fs::write(&path, tiny_gguf()).unwrap();
+        // A model trained for 40k tokens, so a 32k pin is within it.
+        let gguf = {
+            use dn_models::gguf::write::{V, gguf};
+            gguf(
+                &[
+                    ("general.architecture", V::Str("llama")),
+                    ("llama.context_length", V::U32(40_960)),
+                    ("tokenizer.chat_template", V::Str(TINY_TEMPLATE)),
+                ],
+                &[("a.weight", &[8], 0, 32)],
+            )
+        };
+        std::fs::write(&path, gguf).unwrap();
         let pin = dn_models::LoadPin {
             n_ctx: 32768,
             kv: dn_models::fit::KvType::Q8_0,
