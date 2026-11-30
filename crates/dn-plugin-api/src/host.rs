@@ -21,16 +21,22 @@
 //! target tool's tier, the chats in scope, and holding a background job's calls for the user.
 
 use crate::data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse, JobUsage,
-    KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
+    ChatMessage, ConversationSummary, Embedding, HeldCall, HttpMethod, HttpRequest, HttpResponse,
+    JobUsage, KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue,
+    ToolResult,
 };
 use crate::error::{ErrorKind, PluginError};
 use crate::id::{PluginId, check_name};
 use crate::manifest::{Permission, PluginManifest, check_host};
 use crate::pattern::matches_any;
-use crate::{BoxFuture, Id, RiskTier, Untrusted};
+use crate::{BoxFuture, Id, Quoted, RiskTier, Untrusted};
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
+
+/// The most texts one [`Model::embed`] call takes.
+pub const MAX_EMBED_INPUTS: usize = 64;
+/// The longest text [`Model::embed`] takes, in characters.
+pub const MAX_EMBED_CHARS: usize = 8192;
 
 /// The longest memory item an add-on may store, in characters.
 pub const MAX_MEMORY_TEXT: usize = 2_000;
@@ -469,6 +475,23 @@ pub trait HostBackend: Send + Sync {
         let _ = slot;
         Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
             "{} can't use your models: this version doesn't offer them to add-ons yet",
+            caller.plugin_name
+        )))))
+    }
+
+    /// Embeds `texts` with the user's local embedding model, run inside the host process on
+    /// this computer, and names that model and its file's SHA-256. Never another model in its
+    /// place: no local embedding model is an `Unavailable` error. [`Model::embed`] has
+    /// already checked the permission, the network rule and the limits. Backends that don't
+    /// offer embeddings keep this default, which says so.
+    fn embed_texts<'a>(
+        &'a self,
+        caller: &'a Caller,
+        texts: Vec<String>,
+    ) -> BoxFuture<'a, Result<Embedding, PluginError>> {
+        let _ = texts;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{} can't embed text: this version doesn't offer embeddings to add-ons yet",
             caller.plugin_name
         )))))
     }
@@ -947,6 +970,44 @@ impl Model<'_> {
         let h = self.0;
         h.gate(Some(Permission::Models), Op::Reach)?;
         h.backend.model_is_local(&h.caller, slot).await
+    }
+
+    /// Embeds `texts` (1 to [`MAX_EMBED_INPUTS`], each at most [`MAX_EMBED_CHARS`]
+    /// characters) with the user's local embedding model, and names the model and its file's
+    /// SHA-256 so vectors from two models are never mixed.
+    ///
+    /// The vectors come only from a local model, run inside the host process on this
+    /// computer; nothing is sent anywhere. They are as sensitive as their input, since the
+    /// text can largely be rebuilt from them, so an add-on that asks for or holds `network`
+    /// can't get them. Taking [`Quoted`] marks the input as untrusted; that alone isn't a
+    /// control.
+    pub async fn embed(&self, texts: &[Quoted]) -> Result<Embedding, PluginError> {
+        let h = self.0;
+        h.gate(Some(Permission::Models), Op::Reach)?;
+        let name = &h.caller.plugin_name;
+        if h.scope(|g| g.allows(Permission::Network) || !g.hosts.is_empty())? {
+            return Err(PluginError::not_allowed(format!(
+                "{name} can't embed text: it can reach the network, and text can largely be \
+                 rebuilt from its vectors"
+            )));
+        }
+        if texts.is_empty() || texts.len() > MAX_EMBED_INPUTS {
+            return Err(PluginError::invalid(format!(
+                "embed takes 1 to {MAX_EMBED_INPUTS} texts, not {}",
+                texts.len()
+            )));
+        }
+        if let Some(i) = texts
+            .iter()
+            .position(|q| q.text.as_ref().into_inner().chars().count() > MAX_EMBED_CHARS)
+        {
+            return Err(PluginError::invalid(format!(
+                "text {} is longer than {MAX_EMBED_CHARS} characters",
+                i + 1
+            )));
+        }
+        let texts = texts.iter().map(|q| q.text.clone().into_inner()).collect();
+        h.backend.embed_texts(&h.caller, texts).await
     }
 }
 

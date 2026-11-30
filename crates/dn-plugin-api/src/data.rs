@@ -147,6 +147,36 @@ impl JobUsage {
     }
 }
 
+/// Vectors from the user's local embedding model ([`crate::host::Model::embed`]), with the
+/// model that made them, so an add-on never compares vectors from two models. They are as
+/// sensitive as the text they came from: text can largely be rebuilt from them.
+#[non_exhaustive]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Embedding {
+    /// The embedding model's id (`local:<id>`).
+    pub model_id: String,
+    /// SHA-256 of the model's file, hex, hashed when the model was loaded.
+    pub model_sha256: String,
+    /// One vector per text, in the order given.
+    pub vectors: Vec<Vec<f32>>,
+}
+
+impl Embedding {
+    /// Vectors made by the model `model_id` whose file hashes to `model_sha256` (built by the
+    /// host).
+    pub fn new(
+        model_id: impl Into<String>,
+        model_sha256: impl Into<String>,
+        vectors: Vec<Vec<f32>>,
+    ) -> Self {
+        Self {
+            model_id: model_id.into(),
+            model_sha256: model_sha256.into(),
+            vectors,
+        }
+    }
+}
+
 /// A passage found by project search.
 #[non_exhaustive]
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

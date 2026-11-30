@@ -296,14 +296,21 @@ pub fn prefix(model_id: &str, kind: EmbedKind) -> &'static str {
         })
 }
 
-/// The local embedding model, loaded: its id and vector size, and a blocking `embed`.
+/// The local embedding model, loaded: its id, its file's SHA-256 (hashed when it loaded) and
+/// vector size, and a blocking `embed`.
 pub struct LocalEmbedder {
     model_id: String,
+    sha256: String,
     dimension: usize,
     model: Arc<dn_inference::LoadedModel<dn_inference::LlamaCppBackend>>,
 }
 
 impl LocalEmbedder {
+    /// The SHA-256 of the model's file, hashed when the model was loaded.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     /// Embeds `texts` (with the model's task prefix). Blocks; call it off the async workers.
     pub fn embed_now(&self, texts: &[String], kind: EmbedKind) -> Result<Vec<Vec<f32>>, String> {
         let p = prefix(&self.model_id, kind);
@@ -370,13 +377,13 @@ pub fn fill_embed_slot(state: &AppState, settings: &mut Settings) -> Result<bool
 }
 
 /// The embedding model, loaded on first use. `Ok(None)`: none is downloaded (keyword only).
-/// A model that is downloaded but fails to load is an error, not keyword search.
-fn embedder(state: &AppState) -> Result<Option<LocalEmbedder>, String> {
+/// A model that is downloaded but fails to load is an error, not keyword search. Blocking.
+pub(crate) fn embedder(state: &AppState) -> Result<Option<LocalEmbedder>, String> {
     let Some(id) = embed_model_id(state)? else {
         return Ok(None);
     };
     let local = state.models.local.as_ref().ok_or("no local models")?;
-    let model = tauri::async_runtime::block_on(local.embedding_model(&id))
+    let (model, sha256) = tauri::async_runtime::block_on(local.embedding_model(&id))
         .map_err(|e| format!("the embedding model couldn't be loaded: {e}"))?;
     // The vector size, from the model itself (it fixes the index's dimension guard).
     let probe = tauri::async_runtime::block_on(model.embed(&["dimension probe".to_owned()]))
@@ -387,6 +394,7 @@ fn embedder(state: &AppState) -> Result<Option<LocalEmbedder>, String> {
     }
     Ok(Some(LocalEmbedder {
         model_id: format!("local:{id}"),
+        sha256,
         dimension,
         model,
     }))

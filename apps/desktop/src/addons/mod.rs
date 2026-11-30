@@ -88,6 +88,9 @@ pub struct Addons {
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
     /// and row until a run gets a model or the switch goes off.
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// When each add-on's `Host::model().embed` calls of the last minute were made.
+    embed_calls:
+        Mutex<std::collections::HashMap<PluginId, std::collections::VecDeque<std::time::Instant>>>,
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -399,6 +402,25 @@ impl Addons {
         if changed {
             self.jobs.changed();
         }
+    }
+
+    /// Counts one embed call of `plugin`. False when it already made
+    /// [`model::EMBED_CALLS_PER_MINUTE`] in the last minute (that call isn't counted).
+    pub(crate) fn take_embed_call(&self, plugin: &PluginId) -> bool {
+        let now = std::time::Instant::now();
+        let mut all = lock(&self.embed_calls);
+        let calls = all.entry(plugin.clone()).or_default();
+        while calls
+            .front()
+            .is_some_and(|t| now.duration_since(*t) >= std::time::Duration::from_secs(60))
+        {
+            calls.pop_front();
+        }
+        if calls.len() >= model::EMBED_CALLS_PER_MINUTE {
+            return false;
+        }
+        calls.push_back(now);
+        true
     }
 
     fn refused(&self, plugin: &PluginId) -> bool {

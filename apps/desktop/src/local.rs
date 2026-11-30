@@ -292,6 +292,9 @@ impl<B: InferenceBackend> Drop for Resident<B> {
     }
 }
 
+/// The loaded embedding model: its id, the model, and its file's SHA-256.
+type EmbeddingSlot<B> = (String, Arc<LoadedModel<B>>, String);
+
 pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     dir: PathBuf,
     catalog: Catalog,
@@ -314,8 +317,8 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// The one local model the app holds (others may live on briefly in running replies).
     loaded: tokio::sync::Mutex<Option<(String, Arc<Resident<B>>)>>,
     /// The embedding model for knowledge search (#116), in its own slot so it never evicts
-    /// the chat model.
-    embedding: tokio::sync::Mutex<Option<(String, Arc<LoadedModel<B>>)>>,
+    /// the chat model, with the SHA-256 of its file, hashed when it was loaded.
+    embedding: tokio::sync::Mutex<Option<EmbeddingSlot<B>>>,
     /// Hub downloads and Hugging Face cache models (see [`Self::refresh_externals`]).
     externals: Mutex<Vec<External>>,
     /// The user's Hugging Face cache, read for models to reuse; `None` = don't look (tests).
@@ -1349,9 +1352,9 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         drop(loaded);
         let mut emb = self.embedding.lock().await;
-        if let Some((cur, m)) = emb.take() {
+        if let Some((cur, m, sha)) = emb.take() {
             if cur != id {
-                *emb = Some((cur, m));
+                *emb = Some((cur, m, sha));
             } else {
                 match Arc::try_unwrap(m) {
                     Ok(idle) => {
@@ -1360,7 +1363,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                         }
                     }
                     Err(in_use) => {
-                        *emb = Some((cur, in_use));
+                        *emb = Some((cur, in_use, sha));
                         return Err(busy());
                     }
                 }
@@ -1769,7 +1772,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                 Err(in_use) => drop(in_use),
             }
         }
-        if let Some((_, m)) = self.embedding.lock().await.take()
+        if let Some((_, m, _)) = self.embedding.lock().await.take()
             && let Ok(idle) = Arc::try_unwrap(m)
             && let Err(e) = idle.unload().await
         {
@@ -1890,8 +1893,13 @@ impl<B: InferenceBackend> LocalModels<B> {
 
     /// The embedding model `local:<id>` for knowledge search (#116): loaded on first use and
     /// kept in its own slot, so it never evicts the chat model. Same refusals as
-    /// [`Self::chat_model`]: not an embedding model, not downloaded, or won't fit.
-    pub async fn embedding_model(&self, id: &str) -> Result<Arc<LoadedModel<B>>, CoreError> {
+    /// [`Self::chat_model`]: not an embedding model, not downloaded, or won't fit. Comes with
+    /// the SHA-256 of the file it was loaded from, hashed after the model check and before
+    /// the check's files are confirmed unchanged, so it is the file that loaded.
+    pub async fn embedding_model(
+        &self,
+        id: &str,
+    ) -> Result<(Arc<LoadedModel<B>>, String), CoreError> {
         let unavailable = |user: String, dev: String| CoreError::ModelUnavailable {
             user_message: user,
             developer_message: dev,
@@ -1931,12 +1939,12 @@ impl<B: InferenceBackend> LocalModels<B> {
             ));
         }
         let mut slot = self.embedding.lock().await;
-        if let Some((cur, m)) = slot.as_ref()
+        if let Some((cur, m, sha)) = slot.as_ref()
             && cur == id
         {
-            return Ok(Arc::clone(m));
+            return Ok((Arc::clone(m), sha.clone()));
         }
-        if let Some((_, old)) = slot.take()
+        if let Some((_, old, _)) = slot.take()
             && let Ok(idle) = Arc::try_unwrap(old)
             && let Err(err) = idle.unload().await
         {
@@ -1947,6 +1955,21 @@ impl<B: InferenceBackend> LocalModels<B> {
         // saw. A small embedding model needs no GPU/CPU split (`load_options`).
         let path = self.path(&e);
         let checked = self.check_before_load(&e.name, &path).await?;
+        let sha256 = {
+            let path = path.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                dn_models::check::sha256_file(&path, |_| {})
+            })
+            .await
+            .map_err(|e| e.to_string())
+            .and_then(|r| r.map_err(|e| e.to_string()))
+            .map_err(|err| {
+                unavailable(
+                    format!("{} couldn't be read.", e.name),
+                    format!("hash {id}: {err}"),
+                )
+            })?
+        };
         let n_ctx = {
             let path = path.clone();
             tauri::async_runtime::spawn_blocking(move || embedding_ctx(&path))
@@ -1967,8 +1990,8 @@ impl<B: InferenceBackend> LocalModels<B> {
                 )
             })?;
         let m = Arc::new(m);
-        *slot = Some((id.to_string(), Arc::clone(&m)));
-        Ok(m)
+        *slot = Some((id.to_string(), Arc::clone(&m), sha256.clone()));
+        Ok((m, sha256))
     }
 }
 
@@ -2889,10 +2912,16 @@ mod tests {
             Arc::clone(&rec),
         );
         let chat = lm.chat_model("a").await.unwrap();
-        let emb = lm.embedding_model("e").await.unwrap();
+        let (emb, sha) = lm.embedding_model("e").await.unwrap();
+        // The file it loaded from, hashed.
+        assert_eq!(
+            sha,
+            dn_models::check::sha256_file(&dir.0.join("e.gguf"), |_| {}).unwrap()
+        );
         // Loaded once, then reused; the chat model stays loaded.
-        let again = lm.embedding_model("e").await.unwrap();
+        let (again, sha_again) = lm.embedding_model("e").await.unwrap();
         assert!(Arc::ptr_eq(&emb, &again));
+        assert_eq!(sha, sha_again);
         assert_eq!(*lock(&rec.0), ["load a", "load e"]);
         // Switching embedding models unloads the idle old one, still not the chat model.
         drop((emb, again));
