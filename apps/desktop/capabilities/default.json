@@ -16,6 +16,8 @@
     "allow-sandbox-permission-allow",
     "allow-sandbox-permission-remove",
     "allow-sandbox-permission-cancel",
+    "allow-mcp-sandbox-activity",
+    "allow-pick-mcp-folder",
     "allow-save-mcp-server",
     "allow-remove-mcp-server",
     "allow-connect-catalogue",

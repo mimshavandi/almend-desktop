@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type McpServerToolsView, type McpToolView, type RiskTier, type ToolChoice } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Badge, Button, InlineMessage, Select, Skeleton } from "./primitives";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { Badge, Button, ICON, InlineMessage, Select, Skeleton } from "./primitives";
 import { useToast } from "./toast";
 import { RiskBadge } from "./ToolCards";
 
@@ -227,6 +228,12 @@ function ToolRow({
 }) {
   const selectId = useId();
   const helpId = useId();
+  const inputsId = useId();
+  // A new or changed tool shows its inputs: the review covers them. A reviewed one folds
+  // them under "Inputs (n)" (#575).
+  const flagged = t.flag !== null;
+  const [inputsOpen, setInputsOpen] = useState(false);
+  const showInputs = t.inputs.length > 0 && (flagged || inputsOpen);
   return (
     <li className="mcp-tool" data-testid="mcp-tool" data-tool={t.name}>
       <div className="mcp-tool-head">
@@ -236,9 +243,24 @@ function ToolRow({
       </div>
       {/* Plain text from the server: rendered as text, never as Markdown or HTML. */}
       <p className="mcp-tool-desc">{t.description === "" ? "No description." : t.description}</p>
+      {t.inputs.length > 0 && !flagged && (
+        <div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={inputsOpen}
+            aria-controls={inputsOpen ? inputsId : undefined}
+            aria-label={`Inputs of ${t.name} (${t.inputs.length})`}
+            icon={inputsOpen ? <ChevronDown {...ICON} aria-hidden="true" /> : <ChevronRight {...ICON} aria-hidden="true" />}
+            onClick={() => setInputsOpen((o) => !o)}
+          >
+            Inputs ({t.inputs.length})
+          </Button>
+        </div>
+      )}
       {/* What the model reads about each input (#567), also plain text: a review covers it. */}
-      {t.inputs.length > 0 && (
-        <dl className="mcp-tool-inputs" aria-label={`Inputs of ${t.name}`} data-testid="mcp-tool-inputs">
+      {showInputs && (
+        <dl id={inputsId} className="mcp-tool-inputs" aria-label={`Inputs of ${t.name}`} data-testid="mcp-tool-inputs">
           {t.inputs.map((i, n) => (
             <div key={`${i.name}-${n}`} className="mcp-tool-input">
               <dt>

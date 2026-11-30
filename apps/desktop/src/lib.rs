@@ -32,6 +32,7 @@ pub mod origins;
 pub mod projects;
 pub mod remote;
 pub mod runs;
+pub mod sandbox;
 pub mod sandbox_permission;
 pub mod secrets;
 pub mod settings;
@@ -284,6 +285,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             sandbox_permission::commands::sandbox_permission_allow,
             sandbox_permission::commands::sandbox_permission_remove,
             sandbox_permission::commands::sandbox_permission_cancel,
+            commands::mcp_sandbox_activity,
+            commands::pick_mcp_folder,
             commands::save_mcp_server,
             commands::remove_mcp_server,
             commands::connect_catalogue,

@@ -51,15 +51,17 @@ An `almend://models/add?…` link names a Hugging Face model, and can name one v
 Before a local model is used for the first time, and again whenever its file changes, `dn` checks it for known issues:
 
 - **The file:** bytes hidden after the model's data, settings that hold a large block of data, or a damaged file layout. The model is never loaded.
-- **The Hugging Face cache:** a file that no longer matches its hash, or points outside the cache. The model is never loaded.
+- **The Hugging Face cache:** a file that no longer matches its hash, isn't the file Hugging Face lists for that revision, or points outside the cache. The model is never loaded. The list is looked up once, when the model is first checked. Offline, or for a file Hugging Face doesn't list, only the cache's own hash is checked until the list can be read.
 - **The tokenizer:** a copy of a model in the catalogue whose tokenizer, which turns text into tokens, isn't the original's. The model is never loaded.
 - **The chat template:**
   - **Same as a known original:** the model loads.
   - **An exact copy of a publisher's own template** (from Qwen, Mistral, Microsoft or NVIDIA, reviewed and listed in Almend): the model loads, and a note says it's the official template. What the scan finds in it is shown as a note too.
   - **A copy of a catalogue model with another template:** the original's template is used instead. It's read once from the model's pinned file on Hugging Face and kept in the models folder. The model loads, and a note says so.
-  - **Nothing to compare it with:** the template is "not verified against an original", and the model loads only with `--accept-model-warnings`. If such a template also has web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters, it's never loaded.
+  - **Nothing to compare it with:** the template is "not verified against an original", and the model isn't loaded. The message prints the template's SHA-256. To use exactly that template for that file, pass `--accept-template <sha256>`. That's remembered for the file, so later runs don't need it. If the file changes, or its template is another one, the model is refused again. The same applies to a copy of a catalogue model whose original template can't be read, for example offline. `--accept-model-warnings` doesn't cover templates. If such a template also has web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters, it's never loaded. That counts what's written in the template and, as a best effort, what it builds when it's filled in for a range of test chats: a template can still hide text for chats it isn't tested with, which is why a template that can't be compared with an original is never simply trusted.
 
-Results are kept in the models folder, so a large file is hashed only once.
+Results are kept in the models folder, so a large file is hashed only once. Templates you accepted are kept there too, in `.accepted-templates.json`. Delete that file to take the acceptances back.
+
+`--accept-model-warnings` loads a model despite its other Warnings, such as a file in the Hugging Face cache that couldn't be checked against its download. Nothing loads a model the check blocks.
 
 "Checked for known issues" means none of the problems above were found. It doesn't mean a model is safe.
 

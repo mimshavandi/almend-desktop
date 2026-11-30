@@ -94,7 +94,7 @@ These steps are the owner's. Nothing here does them.
    - `ai.almend.app.yml`, with the `type: dir` source swapped for the release:
      ```yaml
      - type: git
-       url: https://github.com/mimshavandi/demios-desktop.git
+       url: https://github.com/mimshavandi/almend-desktop.git
        tag: v0.1.0
        commit: <full sha of the tag>
      ```

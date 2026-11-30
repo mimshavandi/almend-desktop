@@ -71,7 +71,7 @@ It writes the private key where you say (it refuses a path inside the repository
 
 ## Signed releases
 
-> The release workflow is being added under [#120](https://github.com/mimshavandi/demios-desktop/issues/120). Until it lands, steps 5 and 6 above describe how releases will work, and the secrets below can already be set up.
+> The release workflow is being added under [#120](https://github.com/mimshavandi/almend-desktop/issues/120). Until it lands, steps 5 and 6 above describe how releases will work, and the secrets below can already be set up.
 
 The release workflow (`.github/workflows/release.yml`) runs for a `v*` tag, or by hand from `main`. Its jobs use the GitHub Environment **`release`**, which only `main` and `v*` tags may use. The signing secrets live there, so a pull-request build can't read them.
 
@@ -95,3 +95,12 @@ The updater secrets can also stay at repository level; the release jobs read the
 - **Without the updater key** no release is built: every release must be able to update itself.
 
 `scripts/release/signing-check.mjs` makes these decisions, and `scripts/release/latest-json.mjs` writes the updater manifest from the signed bundles. Both have tests in CI.
+### The sandbox launcher
+
+Local tool servers and skill scripts run through `dn-sandbox-launch` (ADR-0021, Amendment A). Every release build stages it first, with `node scripts/package/stage-sandbox-launcher.mjs`, and passes `--config tauri.sandbox.conf.json` to `tauri build`. Tauri then puts the launcher next to the app's own executable:
+
+- **macOS:** `Contents/MacOS/dn-sandbox-launch`, signed with the app's identity and hardened runtime and notarized with it. A launcher left unsigned would fail notarization, so check it with `codesign --verify --strict` after a build.
+- **Linux:** `/usr/bin/dn-sandbox-launch` in the `.deb` and `.rpm`, `usr/bin/` in the AppImage.
+- **Windows:** no launcher yet. A local tool server there says the sandbox isn't available; it never runs without one unless the person chose "Run without sandbox".
+
+Development builds don't list the launcher in `tauri.conf.json`, so they, `cargo test` and clippy never need the staged file. Run `cargo build -p dn-sandbox` to put a launcher next to a debug app. Every workflow that builds a release must run the same stage step before it builds.

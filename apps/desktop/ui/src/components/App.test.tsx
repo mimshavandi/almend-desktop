@@ -202,6 +202,8 @@ function fakeApi() {
     compute: null,
   });
   const api: Api = {
+    mcpSandboxActivity: async () => [],
+    pickMcpFolder: async () => null,
     // The Windows artifact webview has no browser equivalent.
     artifactChildOpen: async () => {
       throw { code: "invalid", message: "the artifact webview is only used on Windows" };
@@ -232,19 +234,19 @@ function fakeApi() {
     hfTokenStatus: async () => false,
     setHfToken: async () => true,
     deleteHfToken: async () => false,
-    listMcpServers: async () => ({ servers: [], local_servers_allowed: true }),
+    listMcpServers: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     sandboxPermissionStatus: async () => ({ state: "not_needed" }),
     sandboxPermissionAllow: async () => ({ state: "allowed", since_ms: 0 }),
     sandboxPermissionRemove: async () => ({ state: "not_allowed" }),
     sandboxPermissionCancel: async () => null,
-    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
-    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
+    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     connectCatalogue: async () => ({ entries: [] }),
     connectService: async () => ({ entries: [] }),
-    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     reconnectMcpServer: async () => null,
     signInMcpServer: async () => null,
-    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     markMcpToolsReviewed: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
