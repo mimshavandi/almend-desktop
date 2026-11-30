@@ -882,12 +882,44 @@ pub fn sha256_file(path: &Path, mut progress: impl FnMut(u64)) -> std::io::Resul
 /// A re-hash result, also compared with the hash the Hub lists for the file when that's
 /// known. Matching the listing verifies a plain copy; not matching it is Blocked, even for a
 /// blob whose name matches its content (someone can add a matching blob and relink).
-fn against_hub(r: &Rehash, listed: Option<&String>, part: &Path) -> Option<Finding> {
+fn against_hub(r: &Rehash, listed: Option<&Listed>, part: &Path) -> Vec<Finding> {
     let actual = match r {
         Rehash::Matches { sha256 } | Rehash::NoName { sha256 } => Some(sha256),
         Rehash::Mismatch { actual, .. } => Some(actual),
         Rehash::Outside { .. } => None,
     };
+    let want = match listed {
+        Some(Listed::Sha256(s)) => Some(s),
+        Some(Listed::Missing) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::blocked(
+                "rehash.hub_unlisted",
+                "Hugging Face doesn't list this file for this revision.",
+                part.display().to_string(),
+            ));
+            return out;
+        }
+        Some(Listed::Unavailable(e)) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::new(
+                "rehash.hub_unavailable",
+                Severity::Info,
+                "The file couldn't be compared with Hugging Face's list this time; it will be on the next check.",
+                format!("{}: {}", part.display(), printable(e)),
+            ));
+            return out;
+        }
+        None => None,
+    };
+    Vec::from_iter(against_listed(r, want, actual, part))
+}
+
+fn against_listed(
+    r: &Rehash,
+    listed: Option<&String>,
+    actual: Option<&String>,
+    part: &Path,
+) -> Option<Finding> {
     match (listed, actual) {
         (Some(want), Some(got)) if want != got => Some(Finding::blocked(
             "rehash.hub_mismatch",
@@ -1093,7 +1125,7 @@ pub struct Origin {
     pub render: Option<Render>,
     /// The SHA-256 the Hub lists for each part at its snapshot's revision ([`hub_hashes`]).
     /// A part whose content isn't that is Blocked; a plain copy that matches is verified.
-    pub hub_sha256: std::collections::HashMap<PathBuf, String>,
+    pub hub_sha256: std::collections::HashMap<PathBuf, Listed>,
 }
 
 /// A template renderer for the scan: `(template, bos, eos)` → the prompt it builds for each
@@ -1478,39 +1510,55 @@ fn hf_snapshot_of(file: &Path, cache: &Path) -> Option<(String, String, String)>
     Some((format!("{org}/{name}"), rev.to_string(), rest.join("/")))
 }
 
-/// The SHA-256 the Hub lists for each part of the model at `first`, when it's in a Hugging
-/// Face cache snapshot: one listing request per revision, no file download. A part the Hub
-/// doesn't list, or a listing that can't be read (offline), is left out; the check then
-/// says what it couldn't verify.
+/// What the Hub's listing says about one part of a model in a Hugging Face cache snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// The SHA-256 the Hub lists for it at the snapshot's revision.
+    Sha256(String),
+    /// The listing was read and doesn't have this file, or the Hub doesn't know the
+    /// revision: it isn't a file Hugging Face published there.
+    Missing,
+    /// The listing couldn't be read (offline, a gated repo, an error), or lists the file
+    /// without a SHA-256: nothing to compare with this time.
+    Unavailable(String),
+}
+
+/// What the Hub lists for each part of the model at `first`, when it's in a Hugging Face
+/// cache snapshot: one listing request per revision, no file download. A part that isn't in
+/// a snapshot isn't in the result.
 pub async fn hub_hashes(
     first: &Path,
     cache: &Path,
     hub: &crate::hub::HubClient,
-) -> std::collections::HashMap<PathBuf, String> {
+) -> std::collections::HashMap<PathBuf, Listed> {
+    use crate::hub::HubError;
     let mut out = std::collections::HashMap::new();
     let parts = model_files(first).unwrap_or_else(|_| vec![first.to_path_buf()]);
-    let mut listings: std::collections::HashMap<(String, String), Vec<crate::hub::RepoFile>> =
-        std::collections::HashMap::new();
+    let mut listings: std::collections::HashMap<
+        (String, String),
+        Result<Vec<crate::hub::RepoFile>, HubError>,
+    > = std::collections::HashMap::new();
     for p in parts {
         let Some((repo, rev, path)) = hf_snapshot_of(&p, cache) else {
             continue;
         };
         let key = (repo, rev);
         if !listings.contains_key(&key) {
-            match hub.files(&key.0, &key.1).await {
-                Ok(files) => {
-                    listings.insert(key.clone(), files);
-                }
-                Err(_) => continue,
-            }
+            let files = hub.files(&key.0, &key.1).await;
+            listings.insert(key.clone(), files);
         }
-        if let Some(sha) = listings[&key]
-            .iter()
-            .find(|f| f.path == path)
-            .and_then(|f| f.sha256.clone())
-        {
-            out.insert(p, sha.to_ascii_lowercase());
-        }
+        let listed = match &listings[&key] {
+            Ok(files) => match files.iter().find(|f| f.path == path) {
+                None => Listed::Missing,
+                Some(f) => match &f.sha256 {
+                    Some(sha) => Listed::Sha256(sha.to_ascii_lowercase()),
+                    None => Listed::Unavailable("the Hub lists no SHA-256 for it".into()),
+                },
+            },
+            Err(HubError::NotFound(_)) => Listed::Missing,
+            Err(e) => Listed::Unavailable(e.to_string()),
+        };
+        out.insert(p, listed);
     }
     out
 }
@@ -1599,7 +1647,12 @@ impl CheckKey {
             files,
             sidecar: FileId::of(&side).ok(),
             hf_cache: origin.hf_cache.clone(),
-            hub_listed: !origin.hub_sha256.is_empty(),
+            // Compared with the Hub only when every part got an answer from it.
+            hub_listed: !origin.hub_sha256.is_empty()
+                && origin
+                    .hub_sha256
+                    .values()
+                    .all(|l| !matches!(l, Listed::Unavailable(_))),
             rules: RULES,
         })
     }
@@ -1641,8 +1694,6 @@ impl CheckCache {
             .take()
     }
 
-    /// The stored result for `key`. Its state is worked out again from its findings, and a
-    /// result from other rules isn't used.
     /// Whether a result for `first` as it is now is stored (so nothing needs fetching).
     pub fn has(&self, first: &Path, origin: &Origin) -> bool {
         CheckKey::of(first, origin).is_ok_and(|k| self.get(&k).is_some())
@@ -1658,6 +1709,8 @@ impl CheckCache {
         self.get(&k).is_none()
     }
 
+    /// The stored result for `key`. Its state is worked out again from its findings, and a
+    /// result from other rules isn't used.
     fn get(&self, key: &CheckKey) -> Option<Report> {
         let e = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         e.iter()
@@ -1759,7 +1812,9 @@ pub fn gate(
             // waiting on something that can change: the original template, or a listing that
             // couldn't be read.
             let transient = r.findings.iter().any(|f| {
-                f.code == "template.original_unavailable" || f.code == "rehash.unverified"
+                f.code == "template.original_unavailable"
+                    || f.code == "rehash.unverified"
+                    || f.code == "rehash.hub_unavailable"
             });
             if !transient && CheckKey::of(first, origin).is_ok_and(|now| now == key) {
                 cache.put(key.clone(), r.clone());
@@ -2714,8 +2769,17 @@ mod tests {
         let origin = |listed: Option<&str>, p: &Path| Origin {
             hf_cache: Some(dir.clone()),
             hub_sha256: listed
-                .map(|s| [(p.to_path_buf(), s.to_string())].into_iter().collect())
+                .map(|s| {
+                    [(p.to_path_buf(), Listed::Sha256(s.to_string()))]
+                        .into_iter()
+                        .collect()
+                })
                 .unwrap_or_default(),
+            ..known()
+        };
+        let with = |l: Listed, p: &Path| Origin {
+            hf_cache: Some(dir.clone()),
+            hub_sha256: [(p.to_path_buf(), l)].into_iter().collect(),
             ..known()
         };
         // A plain copy: unverified alone, verified by the listing, Blocked if it differs.
@@ -2738,6 +2802,21 @@ mod tests {
             assert_eq!(r.state, State::Checked);
             let r = check_model(&link, &origin(Some(&"1".repeat(64)), &link), |_| {});
             assert_eq!(codes(&r.findings), ["rehash.hub_mismatch"]);
+            // A file Hugging Face doesn't list there (another name in a real snapshot, or a
+            // revision the Hub doesn't know): Blocked, though the blob matches its name.
+            let r = check_model(&link, &with(Listed::Missing, &link), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_unlisted"]);
+            assert_eq!(r.state, State::Blocked);
+            // A listing that couldn't be read: a note, not stored, and not "compared".
+            let o = with(Listed::Unavailable("offline".into()), &link);
+            let r = check_model(&link, &o, |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_unavailable"]);
+            assert_eq!(r.state, State::Checked);
+            assert!(!CheckKey::of(&link, &o).unwrap().hub_listed);
+            let c = CheckCache::open(None);
+            let _ = gate(&link, &o, &c, OnWarnings::Refuse, |_| {});
+            assert!(!c.has(&link, &o));
+            assert!(c.needs_hub(&link, &o));
         }
         // An unverified result isn't stored: it can change once the listing can be read.
         let cache = CheckCache::open(None);
@@ -2830,8 +2909,8 @@ mod tests {
         let mut matched = 0;
         for m in crate::cache::discover(&cache) {
             let listed = hub_hashes(&m.path, &cache, &hub).await;
-            let Some(sha) = listed.get(&m.path) else {
-                eprintln!("{}: not listed", m.repo);
+            let Some(Listed::Sha256(sha)) = listed.get(&m.path) else {
+                eprintln!("{}: {:?}", m.repo, listed.get(&m.path));
                 continue;
             };
             let blob = std::fs::canonicalize(&m.path).unwrap();
