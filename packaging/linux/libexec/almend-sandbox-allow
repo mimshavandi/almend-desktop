@@ -11,7 +11,7 @@
 #   10  the package's profile isn't there (reinstall Almend's .deb)
 #   11  this system's AppArmor is too old for it (no abi/4.0, or no apparmor_parser)
 #   12  AppArmor isn't running
-#   13  AppArmor didn't load it (nothing is left installed)
+#   13  AppArmor didn't load it (a previously agreed rule, if any, is put back as it was)
 #   64  called with arguments
 #   77  not run as root
 set -eu
@@ -42,11 +42,22 @@ if [ ! -d /sys/kernel/security/apparmor ]; then
     exit 12
 fi
 
+# The rule already in place (Review: a version that changes it), kept until the new one
+# loads, so a failure leaves the file and the kernel as they were.
+rm -f "$DST.almend-old"
+if [ -e "$DST" ]; then
+    cp -p "$DST" "$DST.almend-old"
+fi
 # Written beside its final name, then moved, so a half-written profile is never in place.
 install -m 0644 -o root -g root "$SRC" "$DST.almend-new"
 mv -f "$DST.almend-new" "$DST"
 if ! apparmor_parser -r -T -W "$DST"; then
-    rm -f "$DST"
+    if [ -e "$DST.almend-old" ]; then
+        mv -f "$DST.almend-old" "$DST"
+    else
+        rm -f "$DST"
+    fi
     exit 13
 fi
+rm -f "$DST.almend-old"
 exit 0

@@ -65,6 +65,8 @@ pub enum Failure {
     TooOld,
     NotRunning,
     DidntLoad,
+    /// Remove: the file is gone, but AppArmor still has the rule loaded.
+    StillLoaded,
     Other(String),
 }
 
@@ -87,17 +89,23 @@ impl Failure {
             Self::DidntLoad => {
                 "Couldn't add the rule: AppArmor didn't load it. Nothing was changed.".into()
             }
+            Self::StillLoaded => "Couldn't fully remove the rule: AppArmor still has it loaded. \
+                 Restart your computer to finish removing it."
+                .into(),
             Self::Other(why) => format!("Couldn't change the rule: {why}. Nothing was changed."),
         }
     }
 
     /// From `pkexec`'s exit code: the helper's own codes, or pkexec's 126 (the person
-    /// dismissed the prompt) and 127 (not authorised, or no agent to ask).
-    fn from_exit(code: Option<i32>) -> Self {
+    /// dismissed the prompt) and 127 (not authorised, or no agent to ask). `removing`: the
+    /// remove helper's 13 means the rule is still loaded; the allow helper's, that it didn't
+    /// load.
+    fn from_exit(code: Option<i32>, removing: bool) -> Self {
         match code {
             Some(10) => Self::NoPackage,
             Some(11) => Self::TooOld,
             Some(12) => Self::NotRunning,
+            Some(13) if removing => Self::StillLoaded,
             Some(13) => Self::DidntLoad,
             Some(126) => Self::Cancelled,
             Some(127) => Self::NoPassword,
@@ -148,6 +156,7 @@ pub fn cancel() {
 
 /// Runs one helper through `pkexec`. Blocks while the system asks for the password.
 fn run_helper(paths: &Paths, helper: &Path) -> Result<(), Failure> {
+    let removing = helper == paths.remove_helper;
     use std::io::Read;
     if !is_file(&paths.pkexec) {
         return Err(Failure::NoPassword);
@@ -168,27 +177,36 @@ fn run_helper(paths: &Paths, helper: &Path) -> Result<(), Failure> {
         .stderr(std::process::Stdio::piped())
         .spawn()
         .map_err(|e| Failure::Other(format!("couldn't start pkexec ({e})")))?;
+    let mut stopped = false;
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
             Ok(None) => {}
             Err(e) => return Err(Failure::Other(format!("couldn't wait for pkexec ({e})"))),
         }
-        if CANCEL.swap(false, std::sync::atomic::Ordering::SeqCst) {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(Failure::Cancelled);
+        // Not now: stop pkexec while it waits for the password. Once the helper runs as
+        // root the signal is refused, and then the helper's own result decides.
+        if CANCEL.swap(false, std::sync::atomic::Ordering::SeqCst) && child.kill().is_ok() {
+            stopped = true;
+            match child.wait() {
+                Ok(status) => break status,
+                Err(e) => return Err(Failure::Other(format!("couldn't wait for pkexec ({e})"))),
+            }
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     };
     if status.success() {
         return Ok(());
     }
+    // Stopped by Not now (no exit code: it ended on the signal) before anything ran.
+    if stopped && status.code().is_none() {
+        return Err(Failure::Cancelled);
+    }
     let mut stderr = String::new();
     if let Some(mut e) = child.stderr.take() {
         let _ = e.read_to_string(&mut stderr);
     }
-    let failure = Failure::from_exit(status.code());
+    let failure = Failure::from_exit(status.code(), removing);
     tracing::warn!(
         "sandbox permission helper {} failed: {failure:?}; stderr: {}",
         helper.display(),
@@ -370,13 +388,22 @@ mod tests {
 
     #[test]
     fn helper_and_pkexec_exits_name_the_cause() {
-        assert_eq!(Failure::from_exit(Some(126)), Failure::Cancelled);
-        assert_eq!(Failure::from_exit(Some(127)), Failure::NoPassword);
-        assert_eq!(Failure::from_exit(Some(10)), Failure::NoPackage);
-        assert_eq!(Failure::from_exit(Some(11)), Failure::TooOld);
-        assert_eq!(Failure::from_exit(Some(12)), Failure::NotRunning);
-        assert_eq!(Failure::from_exit(Some(13)), Failure::DidntLoad);
-        assert!(matches!(Failure::from_exit(Some(3)), Failure::Other(_)));
+        assert_eq!(Failure::from_exit(Some(126), false), Failure::Cancelled);
+        assert_eq!(Failure::from_exit(Some(127), false), Failure::NoPassword);
+        assert_eq!(Failure::from_exit(Some(10), false), Failure::NoPackage);
+        assert_eq!(Failure::from_exit(Some(11), false), Failure::TooOld);
+        assert_eq!(Failure::from_exit(Some(12), false), Failure::NotRunning);
+        assert_eq!(Failure::from_exit(Some(13), false), Failure::DidntLoad);
+        assert_eq!(Failure::from_exit(Some(13), true), Failure::StillLoaded);
+        assert!(
+            Failure::StillLoaded
+                .message()
+                .contains("still has it loaded")
+        );
+        assert!(matches!(
+            Failure::from_exit(Some(3), false),
+            Failure::Other(_)
+        ));
         assert_eq!(Failure::Cancelled.message(), "Nothing was changed.");
         // The dialog's wording, from the Design System.
         assert!(
@@ -427,6 +454,20 @@ mod tests {
             started.elapsed() < std::time::Duration::from_secs(5),
             "stopped, not waited out"
         );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_not_now_from_an_earlier_prompt_doesnt_cancel_the_next() {
+        let _turn = serial();
+        use std::os::unix::fs::PermissionsExt;
+        let f = Fixture::new("late-cancel");
+        // A Not now left over from an earlier prompt; this one succeeds.
+        f.write(&f.paths.pkexec, "#!/bin/sh\nexit 0\n");
+        std::fs::set_permissions(&f.paths.pkexec, std::fs::Permissions::from_mode(0o755)).unwrap();
+        f.write(&f.paths.allow_helper, "#!/bin/sh\n");
+        cancel();
+        assert!(allow(&f.paths).is_ok());
     }
 
     #[test]

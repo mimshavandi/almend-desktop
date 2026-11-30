@@ -19,6 +19,65 @@ fn rules(text: &str) -> Vec<&str> {
         .collect()
 }
 
+/// The profile, byte for byte. AppArmor still honours the legacy `#include <…>` form, so a
+/// rule can hide in what looks like a comment: the whole file is pinned, not only its rules.
+/// Changing it means the person must agree again (the app shows Needs your review).
+const PINNED: &str = r#"# AppArmor profile for Almend's sandbox launcher (ADR-0021 Amendment B, Option 1).
+#
+# Ubuntu 23.10 and later give a program no rights inside a user namespace it creates,
+# unless its profile allows `userns`. This profile attaches to the installed launcher and
+# allows that, and nothing else: the launcher otherwise stays unconfined, as it is without
+# the profile.
+#
+# Residual risk: like Ubuntu's own browser profiles, an unconfined profile with `userns` can
+# be entered by local code already running as the person (`aa-exec -p dn-sandbox-launch`
+# where kernel.apparmor_restrict_unprivileged_unconfined is 0, LD_PRELOAD into the launcher,
+# or ptracing a launcher it started). A sandboxed server can't do any of that.
+#
+# What it doesn't do: take the right away from what the launcher starts. A program the
+# launcher execs inherits this profile, so it could create user namespaces too. The
+# launcher's seccomp filter is what denies a server new namespaces (every call that makes or
+# enters one: clone with CLONE_NEW*, setns, clone3), before the server starts.
+#
+# The package ships this file inactive, under /usr/share/almend/apparmor/. It's copied to
+# /etc/apparmor.d/ and loaded only after the person agrees in the app, and only where
+# AppArmor 4 is present (abi/4.0): older parsers (Ubuntu 22.04, Debian 12) can't read the
+# `userns` rule, and don't restrict user namespaces anyway.
+abi <abi/4.0>,
+include <tunables/global>
+
+profile dn-sandbox-launch /usr/bin/dn-sandbox-launch flags=(unconfined) {
+  userns,
+
+  include if exists <local/dn-sandbox-launch>
+}
+"#;
+
+#[test]
+fn the_profile_is_exactly_the_one_the_person_agreed_to() {
+    assert_eq!(
+        packaging("apparmor/usr.bin.dn-sandbox-launch"),
+        PINNED,
+        "the profile changed: a different profile needs the person's consent again \
+         (ADR-0021 Amendment B), so the app must ask, not the package refresh it"
+    );
+}
+
+#[test]
+fn no_include_hides_in_a_comment() {
+    for (n, line) in packaging("apparmor/usr.bin.dn-sandbox-launch")
+        .lines()
+        .enumerate()
+    {
+        let l = line.trim_start();
+        assert!(
+            !l.starts_with("#include") && !l.starts_with("# include"),
+            "line {}: AppArmor honours `#include`, even though it looks like a comment",
+            n + 1
+        );
+    }
+}
+
 #[test]
 fn the_profile_grants_user_namespaces_to_the_launcher_and_nothing_else() {
     assert_eq!(

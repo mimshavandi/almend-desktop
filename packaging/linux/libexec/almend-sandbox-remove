@@ -7,6 +7,7 @@
 #
 # Exit codes:
 #   0   removed (or there was nothing to remove)
+#   13  the file is gone, but AppArmor still has the rule loaded
 #   64  called with arguments
 #   77  not run as root
 set -eu
@@ -36,6 +37,10 @@ if [ -d /sys/kernel/security/apparmor ]; then
         printf '%s' "$NAME" > /sys/kernel/security/apparmor/.remove || true
     fi
 fi
-rm -f "$DST" "$DST.almend-new"
+rm -f "$DST" "$DST.almend-new" "$DST.almend-old"
 rm -f /var/cache/apparmor/*/"$PROFILE" 2>/dev/null || true
+# Removed means unloaded too: say so if the kernel still has it.
+if grep -q "^$NAME " /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+    exit 13
+fi
 exit 0
