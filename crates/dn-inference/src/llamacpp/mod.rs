@@ -40,6 +40,7 @@ mod slots;
 mod utf8;
 mod worker;
 
+pub use jinja::render_probes;
 pub use worker::CacheStats;
 
 use crate::backend::{TokenStream, normalize};
