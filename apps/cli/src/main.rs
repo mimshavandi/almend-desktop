@@ -459,8 +459,9 @@ pub fn resolve_model(s: &str) -> Result<PathBuf, String> {
 /// in the Hugging Face cache, its hash. Blocked findings always refuse the model; Warnings
 /// refuse it unless `accept_warnings`. A copy of a catalogue model whose template differs
 /// from the original loads with the original, read once from the Hub and kept in the models
-/// folder. Results are kept there too, so a model is hashed once and again only when it
-/// changes.
+/// folder. A file in the Hugging Face cache is compared with the hash the Hub lists for it.
+/// Results are kept in the models folder too, so a model is hashed once and again only when
+/// it changes.
 pub async fn check_model(path: &std::path::Path, accept: &Accept) -> Result<Checked, String> {
     let dir = dn_models::download::default_models_dir();
     let cache = dn_models::check::CheckCache::open(Some(dir.join(".model-checks.json")));
@@ -476,6 +477,12 @@ pub async fn check_model(path: &std::path::Path, accept: &Accept) -> Result<Chec
         Ok(hub) => {
             if let Err(e) = dn_models::check::ensure_original(path, &origin, &hub).await {
                 eprintln!("[dn] model check: {e}");
+            }
+            // One listing request, only when there's no stored result.
+            if let Some(hf) = origin.hf_cache.clone()
+                && cache.needs_hub(path, &origin)
+            {
+                origin.hub_sha256 = dn_models::check::hub_hashes(path, &hf, &hub).await;
             }
         }
         Err(e) => eprintln!("[dn] model check: {e}"),
@@ -789,6 +796,7 @@ fn chat<B: InferenceBackend>(
         // A person reads this answer, like a chat reply.
         caller: "chat.reply".into(),
         cache_prefix: None,
+        adapter: None,
     })
 }
 

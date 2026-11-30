@@ -37,6 +37,7 @@ import type {
   LocalDataSummary,
   ReportKind,
   McpServerInput,
+  McpSandboxActivity,
   McpServersView,
   McpServerToolsView,
   ToolChoice,
@@ -83,6 +84,8 @@ interface Commands {
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
+  mcp_sandbox_activity: { args: Record<string, never>; ret: McpSandboxActivity[] };
+  pick_mcp_folder: { args: Record<string, never>; ret: string | null };
   save_mcp_server: { args: { input: McpServerInput; editing: string | null }; ret: McpServersView };
   remove_mcp_server: { args: { serverId: string }; ret: McpServersView };
   connect_catalogue: { args: Record<string, never>; ret: ConnectView };
@@ -244,6 +247,10 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listMcpServers: () => call("list_mcp_servers", {}),
+  /** What each connected sandboxed server tried to reach and was refused. */
+  mcpSandboxActivity: () => call("mcp_sandbox_activity", {}),
+  /** The system folder picker; `null` when the person closes it. */
+  pickMcpFolder: () => call("pick_mcp_folder", {}),
   /** Adds (`editing: null`) or updates a server, then connects it. */
   saveMcpServer: (input: McpServerInput, editing: string | null) => call("save_mcp_server", { input, editing }),
   /** Deletes the server with its secrets and sign-in. Can't be undone. */

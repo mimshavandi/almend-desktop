@@ -343,6 +343,7 @@ async fn run(
             reasoning: cfg.reasoning,
             caller: cfg.caller.clone(),
             cache_prefix: None,
+            adapter: None,
         };
         let built = builder.build(&messages, base).await?;
         last = (built.context, built.dropped);

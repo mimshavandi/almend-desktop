@@ -880,6 +880,68 @@ pub fn sha256_file(path: &Path, mut progress: impl FnMut(u64)) -> std::io::Resul
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// A re-hash result, also compared with the hash the Hub lists for the file when that's
+/// known. Matching the listing verifies a plain copy; not matching it is Blocked, even for a
+/// blob whose name matches its content (someone can add a matching blob and relink).
+fn against_hub(r: &Rehash, listed: Option<&Listed>, part: &Path) -> Vec<Finding> {
+    let actual = match r {
+        Rehash::Matches { sha256 } | Rehash::NoName { sha256 } => Some(sha256),
+        Rehash::Mismatch { actual, .. } => Some(actual),
+        Rehash::Outside { .. } => None,
+    };
+    let want = match listed {
+        Some(Listed::Sha256(s)) => Some(s),
+        Some(Listed::Missing) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::blocked(
+                "rehash.hub_unlisted",
+                "Hugging Face doesn't list this file for this revision.",
+                part.display().to_string(),
+            ));
+            return out;
+        }
+        Some(Listed::NotSnapshot) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::blocked(
+                "rehash.not_snapshot",
+                "The file isn't in a Hugging Face cache snapshot, so it can't be compared with Hugging Face's list.",
+                part.display().to_string(),
+            ));
+            return out;
+        }
+        Some(Listed::Unavailable(e)) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::new(
+                "rehash.hub_unavailable",
+                Severity::Info,
+                "The file couldn't be compared with Hugging Face's list this time; it will be on the next check.",
+                format!("{}: {}", part.display(), printable(e)),
+            ));
+            return out;
+        }
+        None => None,
+    };
+    Vec::from_iter(against_listed(r, want, actual, part))
+}
+
+fn against_listed(
+    r: &Rehash,
+    listed: Option<&String>,
+    actual: Option<&String>,
+    part: &Path,
+) -> Option<Finding> {
+    match (listed, actual) {
+        (Some(want), Some(got)) if want != got => Some(Finding::blocked(
+            "rehash.hub_mismatch",
+            "The file isn't the one Hugging Face lists for this revision.",
+            format!("{}: listed SHA-256 {want}, found {got}", part.display()),
+        )),
+        // It's the listed file: a plain copy is verified.
+        (Some(_), Some(_)) if matches!(r, Rehash::NoName { .. }) => None,
+        _ => r.finding(),
+    }
+}
+
 /// What re-hashing a file in the Hugging Face cache found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rehash {
@@ -931,6 +993,8 @@ pub fn rehash_hf_blob(
     progress: impl FnMut(u64),
 ) -> std::io::Result<Rehash> {
     let target = std::fs::canonicalize(path)?;
+    // Taken before the cache is resolved: the path is written against the cache as given.
+    let rel = cache_rel(path, cache);
     let cache = std::fs::canonicalize(cache)?;
     let in_blobs = target.parent().is_some_and(|d| {
         d.file_name().is_some_and(|n| n == "blobs")
@@ -941,8 +1005,17 @@ pub fn rehash_hf_blob(
                         .is_some_and(|n| n.starts_with("models--"))
             })
     });
+    // A file under a repo of the cache links only into that repo's own blobs.
+    let same_repo = match rel.as_deref() {
+        Some([repo, ..]) => target
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == repo.as_str()),
+        _ => true,
+    };
     let linked = std::fs::symlink_metadata(path)?.file_type().is_symlink();
-    if linked && !in_blobs {
+    if linked && !(in_blobs && same_repo) {
         return Ok(Rehash::Outside { target });
     }
     let expected = target
@@ -1117,6 +1190,9 @@ pub struct Origin {
     /// Renders a template with a few plain chats (dn-inference's `render_probes`), so text it
     /// only builds at render time is scanned too. `None`: the source alone is scanned.
     pub render: Option<Render>,
+    /// The SHA-256 the Hub lists for each part at its snapshot's revision ([`hub_hashes`]).
+    /// A part whose content isn't that is Blocked; a plain copy that matches is verified.
+    pub hub_sha256: std::collections::HashMap<PathBuf, Listed>,
 }
 
 /// A template renderer for the scan: `(template, bos, eos)` → the prompt it builds for each
@@ -1477,6 +1553,107 @@ fn printable(s: &str) -> String {
         .collect()
 }
 
+/// `file`'s path below the Hugging Face cache `cache`, taken from the path as written (the
+/// cache as configured or its canonical form), each component plain UTF-8. `None` if it
+/// isn't below the cache, or if the folder it's in resolves anywhere else: a directory
+/// symlink below the cache would otherwise lend the file another repo's identity.
+fn cache_rel(file: &Path, cache: &Path) -> Option<Vec<String>> {
+    let canon_cache = std::fs::canonicalize(cache).ok()?;
+    let abs = std::path::absolute(file).ok()?;
+    let given = std::path::absolute(cache).ok()?;
+    let rel = abs
+        .strip_prefix(&given)
+        .or_else(|_| abs.strip_prefix(&canon_cache))
+        .ok()?;
+    let comps: Vec<String> = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let parent = rel.parent()?;
+    (std::fs::canonicalize(abs.parent()?).ok()? == canon_cache.join(parent)).then_some(comps)
+}
+
+/// `(org/name, revision, path in the snapshot)` for a file in the Hugging Face cache
+/// `cache`: the path below the cache must be exactly `models--org--name/snapshots/<40 hex>/
+/// <path>` as written ([`cache_rel`]), with no `models--…` folder nested inside, so neither
+/// a nested folder nor a directory symlink can pass as another repo.
+fn hf_snapshot_of(file: &Path, cache: &Path) -> Option<(String, String, String)> {
+    let comps = cache_rel(file, cache)?;
+    let [repo, snapshots, rev, rest @ ..] = comps.as_slice() else {
+        return None;
+    };
+    let (org, name) = repo.strip_prefix("models--")?.split_once("--")?;
+    if snapshots != "snapshots" || rest.is_empty() || rest.iter().any(|c| c.starts_with("models--"))
+    {
+        return None;
+    }
+    if rev.len() != 40 || !rev.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((format!("{org}/{name}"), rev.to_string(), rest.join("/")))
+}
+
+/// What the Hub's listing says about one part of a model in a Hugging Face cache snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// The SHA-256 the Hub lists for it at the snapshot's revision.
+    Sha256(String),
+    /// The listing was read and doesn't have this file, or the Hub doesn't know the
+    /// revision: it isn't a file Hugging Face published there.
+    Missing,
+    /// The listing couldn't be read (offline, a gated repo, an error), or lists the file
+    /// without a SHA-256: nothing to compare with this time.
+    Unavailable(String),
+    /// The file is in the cache but not at a snapshot path the Hub's listing can name (a
+    /// blob given directly, a nested or linked folder): it can't be compared, so it's
+    /// Blocked.
+    NotSnapshot,
+}
+
+/// What the Hub lists for each part of the model at `first`, when it's in a Hugging Face
+/// cache snapshot: one listing request per revision, no file download. Every part gets an
+/// answer; one that isn't at a snapshot path is [`Listed::NotSnapshot`].
+pub async fn hub_hashes(
+    first: &Path,
+    cache: &Path,
+    hub: &crate::hub::HubClient,
+) -> std::collections::HashMap<PathBuf, Listed> {
+    use crate::hub::HubError;
+    let mut out = std::collections::HashMap::new();
+    let parts = model_files(first).unwrap_or_else(|_| vec![first.to_path_buf()]);
+    let mut listings: std::collections::HashMap<
+        (String, String),
+        Result<Vec<crate::hub::RepoFile>, HubError>,
+    > = std::collections::HashMap::new();
+    for p in parts {
+        let Some((repo, rev, path)) = hf_snapshot_of(&p, cache) else {
+            out.insert(p, Listed::NotSnapshot);
+            continue;
+        };
+        let key = (repo, rev);
+        if !listings.contains_key(&key) {
+            let files = hub.files(&key.0, &key.1).await;
+            listings.insert(key.clone(), files);
+        }
+        let listed = match &listings[&key] {
+            Ok(files) => match files.iter().find(|f| f.path == path) {
+                None => Listed::Missing,
+                Some(f) => match &f.sha256 {
+                    Some(sha) => Listed::Sha256(sha.to_ascii_lowercase()),
+                    None => Listed::Unavailable("the Hub lists no SHA-256 for it".into()),
+                },
+            },
+            Err(HubError::NotFound(_)) => Listed::Missing,
+            Err(e) => Listed::Unavailable(e.to_string()),
+        };
+        out.insert(p, listed);
+    }
+    out
+}
+
 /// Runs every check on the model at `first` (all its parts, the embedded chat template and
 /// the stored `.chat_template.jinja` next to it). A file that can't be read is Blocked,
 /// never passed.
@@ -1505,7 +1682,13 @@ pub fn check_model(first: &Path, origin: &Origin, mut progress: impl FnMut(u64))
         let cache = hf_cache_of_blob(p).or_else(|| origin.hf_cache.clone());
         if let Some(cache) = cache {
             match rehash_hf_blob(p, &cache, |n| progress(done + n)) {
-                Ok(r) => findings.extend(r.finding()),
+                Ok(r) => {
+                    // Once the Hub was asked, a part it gave no answer for isn't verified.
+                    let listed = origin.hub_sha256.get(p).or_else(|| {
+                        (!origin.hub_sha256.is_empty()).then_some(&Listed::NotSnapshot)
+                    });
+                    findings.extend(against_hub(&r, listed, p))
+                }
                 Err(e) => findings.push(unreadable(p, e)),
             }
         }
@@ -1542,6 +1725,10 @@ pub struct CheckKey {
     /// isn't reused.
     #[serde(default)]
     pub hf_cache: Option<PathBuf>,
+    /// The Hub's listing was compared: a result from a check without it (offline) is
+    /// checked again once it can be read ([`CheckCache::needs_hub`]).
+    #[serde(default)]
+    pub hub_listed: bool,
     pub rules: u32,
 }
 
@@ -1564,6 +1751,12 @@ impl CheckKey {
             files,
             sidecar,
             hf_cache: origin.hf_cache.clone(),
+            // Compared with the Hub only when every part got an answer from it.
+            hub_listed: !origin.hub_sha256.is_empty()
+                && origin
+                    .hub_sha256
+                    .values()
+                    .all(|l| !matches!(l, Listed::Unavailable(_))),
             rules: RULES,
         })
     }
@@ -1603,6 +1796,21 @@ impl CheckCache {
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
+    }
+
+    /// Whether a result for `first` as it is now is stored (so nothing needs fetching).
+    pub fn has(&self, first: &Path, origin: &Origin) -> bool {
+        CheckKey::of(first, origin).is_ok_and(|k| self.get(&k).is_some())
+    }
+
+    /// Whether the Hub's listing should be read for `first`: there's no stored result that
+    /// was compared with it.
+    pub fn needs_hub(&self, first: &Path, origin: &Origin) -> bool {
+        let Ok(mut k) = CheckKey::of(first, origin) else {
+            return true;
+        };
+        k.hub_listed = true;
+        self.get(&k).is_none()
     }
 
     /// The stored result for `key`. Its state is worked out again from its findings, and a
@@ -1817,17 +2025,23 @@ pub fn gate(
             )]));
         }
     };
-    let report = match cache.get(&key) {
+    // A stored result that was compared with the Hub's listing is the better one: it's used
+    // even when this run has no listing (the callers don't fetch one again then), so a file
+    // the listing Blocked stays Blocked and a plain copy it verified stays verified.
+    let mut listed = key.clone();
+    listed.hub_listed = true;
+    let report = match cache.get(&listed).or_else(|| cache.get(&key)) {
         Some(r) => r,
         None => {
             let r = check_model(first, origin, progress);
-            // Store it only if the files didn't change while they were checked.
-            // A result that waits for the original template isn't kept: it changes once the
-            // original can be read.
-            let transient = r
-                .findings
-                .iter()
-                .any(|f| f.code == "template.original_unavailable");
+            // Store it only if the files didn't change while they were checked, and it isn't
+            // waiting on something that can change: the original template, or a listing that
+            // couldn't be read.
+            let transient = r.findings.iter().any(|f| {
+                f.code == "template.original_unavailable"
+                    || f.code == "rehash.unverified"
+                    || f.code == "rehash.hub_unavailable"
+            });
             if !transient && CheckKey::of(first, origin).is_ok_and(|now| now == key) {
                 cache.put(key.clone(), r.clone());
             }
@@ -1890,6 +2104,7 @@ pub fn origin_of(first: &Path, hf_cache: Option<&Path>, originals: Option<&Path>
         catalog: None,
         official: None,
         render: None,
+        hub_sha256: Default::default(),
     }
 }
 
@@ -2890,6 +3105,306 @@ mod tests {
         assert!(matches!(r, Rehash::NoName { .. }));
         assert_eq!(r.finding().unwrap().code, "rehash.unverified");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cache_paths_name_their_repo_revision_and_file() {
+        let cache = std::env::temp_dir().join(format!("dn-check-paths-{}", std::process::id()));
+        let rev = "a".repeat(40);
+        let snap = cache.join("models--org--m").join("snapshots").join(&rev);
+        let file = |rel: &str| {
+            let p = snap.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        assert_eq!(
+            hf_snapshot_of(&file("sub/m.gguf"), &cache),
+            Some(("org/m".into(), rev.clone(), "sub/m.gguf".into()))
+        );
+        // Another repo's layout nested inside this snapshot isn't that repo.
+        let nested = file(&format!(
+            "models--evil--x/snapshots/{}/m.gguf",
+            "b".repeat(40)
+        ));
+        assert_eq!(hf_snapshot_of(&nested, &cache), None);
+        // Not under this cache, or not a snapshot.
+        let elsewhere = std::env::temp_dir().join(format!("dn-check-other-{}", std::process::id()));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(hf_snapshot_of(&file("m.gguf"), &elsewhere), None);
+        let blob = cache.join("models--org--m").join("blobs").join("x");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, b"x").unwrap();
+        assert_eq!(hf_snapshot_of(&blob, &cache), None);
+        // A symlinked snapshot or repo folder doesn't lend its name: the folder the file is
+        // in must resolve to the path written.
+        #[cfg(unix)]
+        {
+            let evil = cache.join("models--evil--x").join("snapshots").join(&rev);
+            std::fs::create_dir_all(&evil).unwrap();
+            std::fs::write(evil.join("e.gguf"), b"x").unwrap();
+            let good_rev = "c".repeat(40);
+            let good = cache
+                .join("models--org--m")
+                .join("snapshots")
+                .join(&good_rev);
+            std::os::unix::fs::symlink(&evil, &good).unwrap();
+            assert_eq!(hf_snapshot_of(&good.join("e.gguf"), &cache), None);
+            std::os::unix::fs::symlink(
+                cache.join("models--evil--x"),
+                cache.join("models--good--y"),
+            )
+            .unwrap();
+            let via = cache
+                .join("models--good--y")
+                .join("snapshots")
+                .join(&rev)
+                .join("e.gguf");
+            assert_eq!(hf_snapshot_of(&via, &cache), None);
+        }
+        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_snapshot_file_links_only_into_its_own_repos_blobs() {
+        let cache = std::env::temp_dir().join(format!("dn-check-xrepo-{}", std::process::id()));
+        let bytes = b"same content".to_vec();
+        let sha = sha256_file_bytes(&bytes);
+        let other = cache.join("models--evil--x").join("blobs");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(&sha), &bytes).unwrap();
+        let snap = cache
+            .join("models--org--m")
+            .join("snapshots")
+            .join("a".repeat(40));
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::create_dir_all(cache.join("models--org--m").join("blobs")).unwrap();
+        let f = snap.join("m.gguf");
+        std::os::unix::fs::symlink(other.join(&sha), &f).unwrap();
+        assert!(matches!(
+            rehash_hf_blob(&f, &cache, |_| {}).unwrap(),
+            Rehash::Outside { .. }
+        ));
+        // Its own repo's blob is fine.
+        let own = cache.join("models--org--m").join("blobs").join(&sha);
+        std::fs::write(&own, &bytes).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        std::os::unix::fs::symlink(&own, &f).unwrap();
+        assert!(matches!(
+            rehash_hf_blob(&f, &cache, |_| {}).unwrap(),
+            Rehash::Matches { .. }
+        ));
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_in_place_write_that_restores_the_mtime_is_seen() {
+        let dir = std::env::temp_dir().join(format!("dn-check-ctime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("m.gguf");
+        std::fs::write(&f, b"aaaa").unwrap();
+        let before = FileId::of(&f).unwrap();
+        let mtime = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&f, b"bbbb").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let after = FileId::of(&f).unwrap();
+        assert_eq!(
+            (after.size, after.modified_ns, after.ino),
+            (before.size, before.modified_ns, before.ino)
+        );
+        assert_ne!(after, before, "the change time differs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cache_file_is_compared_with_the_hubs_listing() {
+        let dir = std::env::temp_dir().join(format!("dn-check-hub-{}", std::process::id()));
+        let repo = dir.join("models--org--m");
+        let snap = repo.join("snapshots").join("b".repeat(40));
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::create_dir_all(&snap).unwrap();
+        let bytes = model(&base());
+        let sha = sha256_file_bytes(&bytes);
+        let origin = |listed: Option<&str>, p: &Path| Origin {
+            hf_cache: Some(dir.clone()),
+            hub_sha256: listed
+                .map(|s| {
+                    [(p.to_path_buf(), Listed::Sha256(s.to_string()))]
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default(),
+            ..known()
+        };
+        // Only the Unix-only cases below use it (they need symlinks).
+        #[cfg(unix)]
+        let with = |l: Listed, p: &Path| Origin {
+            hf_cache: Some(dir.clone()),
+            hub_sha256: [(p.to_path_buf(), l)].into_iter().collect(),
+            ..known()
+        };
+        // A plain copy: unverified alone, verified by the listing, Blocked if it differs.
+        let copy = snap.join("copy.gguf");
+        std::fs::write(&copy, &bytes).unwrap();
+        let r = check_model(&copy, &origin(None, &copy), |_| {});
+        assert_eq!(codes(&r.findings), ["rehash.unverified"]);
+        let r = check_model(&copy, &origin(Some(&sha), &copy), |_| {});
+        assert_eq!((r.state, codes(&r.findings)), (State::Checked, vec![]));
+        let r = check_model(&copy, &origin(Some(&"0".repeat(64)), &copy), |_| {});
+        assert_eq!(codes(&r.findings), ["rehash.hub_mismatch"]);
+        assert_eq!(r.state, State::Blocked);
+        // A blob whose name matches its content, but not the file the Hub lists: Blocked.
+        #[cfg(unix)]
+        {
+            std::fs::write(repo.join("blobs").join(&sha), &bytes).unwrap();
+            let link = snap.join("m.gguf");
+            std::os::unix::fs::symlink(repo.join("blobs").join(&sha), &link).unwrap();
+            let r = check_model(&link, &origin(Some(&sha), &link), |_| {});
+            assert_eq!(r.state, State::Checked);
+            let r = check_model(&link, &origin(Some(&"1".repeat(64)), &link), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_mismatch"]);
+            // A file Hugging Face doesn't list there (another name in a real snapshot, or a
+            // revision the Hub doesn't know): Blocked, though the blob matches its name.
+            let r = check_model(&link, &with(Listed::Missing, &link), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_unlisted"]);
+            assert_eq!(r.state, State::Blocked);
+            // Not at a snapshot path (a blob given directly): Blocked once the Hub was asked.
+            let blob = repo.join("blobs").join(&sha);
+            let r = check_model(&blob, &with(Listed::NotSnapshot, &blob), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.not_snapshot"]);
+            assert_eq!(r.state, State::Blocked);
+            // A part the listing gave no answer for, while it answered for another: Blocked.
+            let r = check_model(&link, &with(Listed::Sha256(sha.clone()), &copy), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.not_snapshot"]);
+            assert_eq!(r.state, State::Blocked);
+            // A listing that couldn't be read: a note, not stored, and not "compared".
+            let o = with(Listed::Unavailable("offline".into()), &link);
+            let r = check_model(&link, &o, |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_unavailable"]);
+            assert_eq!(r.state, State::Checked);
+            assert!(!CheckKey::of(&link, &o).unwrap().hub_listed);
+            let c = CheckCache::open(None);
+            let _ = gate(&link, &o, &c, OnWarnings::Refuse, &[], |_| {});
+            assert!(!c.has(&link, &o));
+            assert!(c.needs_hub(&link, &o));
+        }
+        // An unverified result isn't stored: it can change once the listing can be read.
+        let cache = CheckCache::open(None);
+        let o = origin(None, &copy);
+        let _ = gate(&copy, &o, &cache, OnWarnings::Accept, &[], |_| {});
+        assert!(!cache.has(&copy, &o));
+        // A file the listing Blocked stays Blocked on the next load, when no listing is
+        // fetched (needs_hub says none is needed).
+        #[cfg(unix)]
+        {
+            let evil = snap.join("evil.gguf");
+            let blob = repo.join("blobs").join(&sha);
+            std::os::unix::fs::symlink(&blob, &evil).unwrap();
+            let other = "2".repeat(64);
+            let first = gate(
+                &evil,
+                &origin(Some(&other), &evil),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(matches!(first, Verdict::Refuse(_)), "{first:?}");
+            assert!(!cache.needs_hub(&evil, &origin(None, &evil)));
+            let again = gate(
+                &evil,
+                &origin(None, &evil),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(
+                matches!(again, Verdict::Refuse(_)),
+                "the Blocked result is kept: {again:?}"
+            );
+            // A plain copy the listing verified stays verified, with no listing this time.
+            let _ = gate(
+                &copy,
+                &origin(Some(&sha), &copy),
+                &cache,
+                OnWarnings::Refuse,
+                &[],
+                |_| {},
+            );
+            let v = gate(
+                &copy,
+                &origin(None, &copy),
+                &cache,
+                OnWarnings::Refuse,
+                &[],
+                |_| {},
+            );
+            assert!(
+                matches!(&v, Verdict::Load(r, _) if r.findings.is_empty()),
+                "{v:?}"
+            );
+        }
+        // A blob link checked offline is stored, but the listing is still wanted later; once
+        // compared with it, it isn't.
+        #[cfg(unix)]
+        {
+            let link = snap.join("m.gguf");
+            let _ = gate(
+                &link,
+                &origin(None, &link),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(cache.has(&link, &origin(None, &link)));
+            assert!(cache.needs_hub(&link, &origin(None, &link)));
+            let _ = gate(
+                &link,
+                &origin(Some(&sha), &link),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(!cache.needs_hub(&link, &origin(None, &link)));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The Hub lists the same hash as the blob name for each GGUF in the local Hugging Face
+    /// cache. Run with `--ignored`; it reads one listing per snapshot, nothing else.
+    #[tokio::test]
+    #[ignore = "network: reads Hub listings for the local Hugging Face cache"]
+    async fn the_hub_lists_the_local_cache_files() {
+        let Some(cache) = crate::cache::hf_cache_dir() else {
+            return;
+        };
+        let hub = crate::hub::HubClient::new(crate::hub::HubConfig::from_env()).unwrap();
+        let mut matched = 0;
+        for m in crate::cache::discover(&cache) {
+            let listed = hub_hashes(&m.path, &cache, &hub).await;
+            let Some(Listed::Sha256(sha)) = listed.get(&m.path) else {
+                eprintln!("{}: {:?}", m.repo, listed.get(&m.path));
+                continue;
+            };
+            let blob = std::fs::canonicalize(&m.path).unwrap();
+            let name = blob.file_name().unwrap().to_str().unwrap();
+            assert_eq!(name, sha, "{}", m.repo);
+            matched += 1;
+        }
+        eprintln!("{matched} files match the Hub's listing");
+        assert!(matched > 0);
     }
 
     fn sha256_file_bytes(b: &[u8]) -> String {

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-mcp-sandbox-activity"
+description = "Enables the mcp_sandbox_activity command without any pre-configured scope."
+commands.allow = ["mcp_sandbox_activity"]
+
+[[permission]]
+identifier = "deny-mcp-sandbox-activity"
+description = "Denies the mcp_sandbox_activity command without any pre-configured scope."
+commands.deny = ["mcp_sandbox_activity"]

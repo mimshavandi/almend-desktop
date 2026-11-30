@@ -7,6 +7,8 @@ const COMMANDS: &[&str] = &[
     "report_problem",
     "open_link",
     "list_mcp_servers",
+    "mcp_sandbox_activity",
+    "pick_mcp_folder",
     "save_mcp_server",
     "remove_mcp_server",
     // Connect (ADR-0018): the reviewed services, and adding one as a tool server.
