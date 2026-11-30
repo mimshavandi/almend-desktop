@@ -107,7 +107,7 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "dn-core",
             "dn-secrets",
             "reqwest",
-            // The adapter catalogue (#589); approved by the lead, 2026-11-30.
+            // The adapter catalogue (#589): only as a normal dependency (NORMAL_ONLY).
             "rusqlite",
             "serde",
             "serde-json",
@@ -119,6 +119,11 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
         ],
     ),
 ];
+
+/// Allowed dependencies of a guarded crate that may only be a plain normal dependency:
+/// `[dependencies] name = { workspace = true }`, nothing else (no features, no dev, build or
+/// target tables). rusqlite in dn-models: the owner's approval, 2026-11-30.
+const NORMAL_ONLY: [(&str, &str); 1] = [(MODELS, "rusqlite")];
 
 /// The `path` attributes and `include!` calls outside the guarded crates, per file, exactly
 /// as `scan` records them. Their targets are tracked `.rs` files, which this check reads.
@@ -1019,6 +1024,17 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
                 if !allowed.contains(&crate_name(name).as_str()) {
                     found.push(format!(
                         "{file}: [{where_}] {name}: a new dependency of this crate needs the lead's OK and an entry in crates/xtask-unsafe (its macros can bring in `unsafe`)"
+                    ));
+                    continue;
+                }
+                let plain_workspace = spec.as_table().is_some_and(|t| {
+                    t.len() == 1 && t.get("workspace").and_then(|w| w.as_bool()) == Some(true)
+                });
+                if NORMAL_ONLY.contains(&(rel, crate_name(name).as_str()))
+                    && !(where_ == "dependencies" && plain_workspace)
+                {
+                    found.push(format!(
+                        "{file}: [{where_}] {name}: allowed here only as `[dependencies] {name} = {{ workspace = true }}`"
                     ));
                     continue;
                 }
