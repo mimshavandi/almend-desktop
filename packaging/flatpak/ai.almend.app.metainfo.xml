@@ -31,10 +31,10 @@
     <binary>almend-desktop</binary>
   </provides>
 
-  <url type="homepage">https://github.com/mimshavandi/demios-desktop</url>
-  <url type="bugtracker">https://github.com/mimshavandi/demios-desktop/issues</url>
-  <url type="vcs-browser">https://github.com/mimshavandi/demios-desktop</url>
-  <url type="contribute">https://github.com/mimshavandi/demios-desktop/blob/main/CONTRIBUTING.md</url>
+  <url type="homepage">https://github.com/mimshavandi/almend-desktop</url>
+  <url type="bugtracker">https://github.com/mimshavandi/almend-desktop/issues</url>
+  <url type="vcs-browser">https://github.com/mimshavandi/almend-desktop</url>
+  <url type="contribute">https://github.com/mimshavandi/almend-desktop/blob/main/CONTRIBUTING.md</url>
   <update_contact>hello@almend.ai</update_contact>
 
   <categories>
@@ -68,19 +68,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>An answer from a model running on your computer</caption>
-      <image>https://raw.githubusercontent.com/mimshavandi/demios-desktop/main/apps/desktop/docs/screenshots/light-answer.jpg</image>
+      <image>https://raw.githubusercontent.com/mimshavandi/almend-desktop/main/apps/desktop/docs/screenshots/light-answer.jpg</image>
     </screenshot>
     <screenshot>
       <caption>Download models that fit your computer</caption>
-      <image>https://raw.githubusercontent.com/mimshavandi/demios-desktop/main/apps/desktop/docs/screenshots/light-local-models.jpg</image>
+      <image>https://raw.githubusercontent.com/mimshavandi/almend-desktop/main/apps/desktop/docs/screenshots/light-local-models.jpg</image>
     </screenshot>
     <screenshot>
       <caption>Tools that change something wait for your OK</caption>
-      <image>https://raw.githubusercontent.com/mimshavandi/demios-desktop/main/apps/desktop/docs/screenshots/light-approval.jpg</image>
+      <image>https://raw.githubusercontent.com/mimshavandi/almend-desktop/main/apps/desktop/docs/screenshots/light-approval.jpg</image>
     </screenshot>
     <screenshot>
       <caption>What the model makes opens next to the chat</caption>
-      <image>https://raw.githubusercontent.com/mimshavandi/demios-desktop/main/apps/desktop/docs/screenshots/dark-artifact-pane.jpg</image>
+      <image>https://raw.githubusercontent.com/mimshavandi/almend-desktop/main/apps/desktop/docs/screenshots/dark-artifact-pane.jpg</image>
     </screenshot>
   </screenshots>
 
@@ -108,7 +108,7 @@
           <li>Delete all local data, and a list of the open-source licences of every package shipped</li>
         </ul>
       </description>
-      <url type="details">https://github.com/mimshavandi/demios-desktop/blob/main/CHANGELOG.md</url>
+      <url type="details">https://github.com/mimshavandi/almend-desktop/blob/main/CHANGELOG.md</url>
     </release>
   </releases>
 </component>

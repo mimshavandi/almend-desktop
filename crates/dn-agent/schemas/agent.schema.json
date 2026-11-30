@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mimshavandi/demios-desktop/crates/dn-agent/schemas/agent.schema.json",
+  "$id": "https://github.com/mimshavandi/almend-desktop/crates/dn-agent/schemas/agent.schema.json",
   "title": "agent.yaml",
   "description": "An agent: system prompt, model slots, allowed skills and tools, loop policies (ADR-0005).",
   "type": "object",

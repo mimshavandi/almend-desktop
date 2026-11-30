@@ -22,7 +22,7 @@ use tauri::ipc::Channel;
 /// uploads to the newest GitHub release. Must match `plugins.updater.endpoints` in
 /// `tauri.conf.json` (a test checks).
 pub const ENDPOINT: &str =
-    "https://github.com/mimshavandi/demios-desktop/releases/latest/download/latest.json";
+    "https://github.com/mimshavandi/almend-desktop/releases/latest/download/latest.json";
 
 /// The update public key given at build time, if any (it wins over `tauri.conf.json`).
 pub const BUILD_PUBKEY: Option<&str> = option_env!("DEMIOS_UPDATER_PUBKEY");
