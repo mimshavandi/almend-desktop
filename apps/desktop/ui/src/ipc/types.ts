@@ -223,7 +223,7 @@ export interface ApprovalPrompt {
 export interface McpServerStatus {
   server_id: string;
   name: string;
-  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed";
+  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed" | "needs_sandbox_permission";
   message: string | null;
   tools: number;
   /** Tools that are new or changed since they were reviewed; they always ask meanwhile. */

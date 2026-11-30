@@ -1,7 +1,7 @@
 import { Check, ExternalLink } from "lucide-react";
 import { type ReactElement, useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorCode, errorMessage, type SandboxPermission } from "../ipc/types";
+import { errorCode, errorMessage, type McpServerStatus, type SandboxPermission } from "../ipc/types";
 import { Dialog } from "./Dialog";
 import { Badge, Button, ICON, InlineMessage } from "./primitives";
 import { useToast } from "./toast";
@@ -19,6 +19,14 @@ import { useToast } from "./toast";
 /** "How the sandbox works": the user docs' section on this permission. */
 export const SANDBOX_DOCS_URL =
   "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/tools-and-approvals.md#tool-servers-that-need-the-internet-on-ubuntu";
+
+/**
+ * Whether a server's row shows "Needs permission" with Review permission (ToolServers): it
+ * needs the internet, and the sandbox needs the person's permission for its network here.
+ */
+export function needsSandboxPermission(status: Pick<McpServerStatus, "state">): boolean {
+  return status.state === "needs_sandbox_permission";
+}
 
 type PermissionApi = Pick<
   Api,
@@ -139,7 +147,13 @@ function addedOn(ms: number): string {
 }
 
 /** Settings › Tools › Sandbox on this computer. Shown only where the restriction applies. */
-export function SandboxPermissionCard({ api, onChanged }: { api: PermissionApi; onChanged?: () => void }) {
+export function SandboxPermissionCard({
+  api,
+  onChanged,
+}: {
+  api: PermissionApi;
+  onChanged?: (() => void) | undefined;
+}) {
   const toast = useToast();
   const [status, setStatus] = useState<SandboxPermission | null>(null);
   const [dialog, setDialog] = useState(false);

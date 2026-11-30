@@ -192,8 +192,9 @@ fn enter_network(net: &dn_sandbox::spec::NetSpec) -> Result<(), String> {
     unshare_user_and_net().map_err(|e| format!("a network namespace for the server: {e}"))?;
     dn_sandbox::linux::map_ids(uid, gid).map_err(|e| {
         format!(
-            "this system doesn't let the sandbox make a network namespace for the server \
-             ({e}); on Ubuntu, it needs your permission first"
+            "{}: the sandbox can't make a network namespace for the server ({e}); on Ubuntu, \
+             it needs your permission first",
+            dn_sandbox::spec::REFUSED_USERNS
         )
     })?;
     dn_sandbox::linux::loopback_up()?;

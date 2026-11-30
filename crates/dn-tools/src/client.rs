@@ -76,6 +76,9 @@ pub enum ConnectionStatus {
     Connected,
     /// Remote server wants OAuth (or the stored token was rejected).
     NeedsAuth,
+    /// A sandboxed server needs the internet, and the sandbox needs the person's permission
+    /// for its network on this system ([`ToolErrorKind::NeedsSandboxPermission`]).
+    NeedsSandboxPermission,
     Failed {
         developer_message: String,
     },
@@ -394,12 +397,14 @@ impl McpClient {
                 Ok(())
             }
             Ok(Err(e)) => {
-                self.set_status(if e.kind == ToolErrorKind::AuthRequired {
-                    ConnectionStatus::NeedsAuth
-                } else {
-                    ConnectionStatus::Failed {
-                        developer_message: e.developer_message.clone(),
+                self.set_status(match e.kind {
+                    ToolErrorKind::AuthRequired => ConnectionStatus::NeedsAuth,
+                    ToolErrorKind::NeedsSandboxPermission => {
+                        ConnectionStatus::NeedsSandboxPermission
                     }
+                    _ => ConnectionStatus::Failed {
+                        developer_message: e.developer_message.clone(),
+                    },
                 });
                 Err(e)
             }
@@ -640,7 +645,14 @@ impl McpClient {
                 {
                     guard.terminate().await;
                     let tail = self.diagnostic_tail();
-                    return Err(self.err(ToolErrorKind::Connection, format!("{e}; stderr: {tail}")));
+                    // The launcher's refusal when this system restricts user namespaces:
+                    // the person's permission is needed, not a repair.
+                    let kind = if tail.contains(dn_sandbox::spec::REFUSED_USERNS) {
+                        ToolErrorKind::NeedsSandboxPermission
+                    } else {
+                        ToolErrorKind::Connection
+                    };
+                    return Err(self.err(kind, format!("{e}; stderr: {tail}")));
                 }
                 match self.notifications().serve((stdout, stdin)).await {
                     Ok(service) => Ok(Conn {
