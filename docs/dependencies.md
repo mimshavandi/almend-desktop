@@ -121,6 +121,17 @@ Exact versions pinned in `package.json` and `package-lock.json`. Runtime librari
 | sucrase 3.35.1 | bundled | in-frame JSX/TS transpiler for React artifacts; chosen over esbuild-wasm (pure JS, no wasm CSP, small) | MIT | T-ART-04 |
 | marked 18.3.0 | bundled | Markdown artifacts | MIT | T-ART-02 |
 | mermaid 12.3.0 | bundled, lazy chunk (≈3.7 MB) | Mermaid artifacts. **Heavy**: loaded only when a diagram is shown. Its optional `elkjs` dependency (EPL-2.0 OR GPL-3.0) is stubbed out of the bundle; other transitive deps are MIT/ISC/BSD-3-Clause/Apache-2.0, plus dompurify (MPL-2.0 OR Apache-2.0, used under Apache-2.0) and robust-predicates (Unlicense) | MIT | T-ART-02 |
+| **Approved, not yet added** (owner, 2026-11-30, [ADR-0024](adr/0024-artifacts-target-architecture.md) §3): the artifact library set, pinned when rollout step 1 adds them. The set's budget is 5–10 MB on disk; each is lazy-loaded from `artifact://localhost/lib/` only when an artifact imports it | | | | |
+| @tailwindcss/browser 4.x | bundled, lazy (≈0.3 MB) | Tailwind classes in React artifacts, CSS generated in the frame | MIT | ADR-0024 |
+| recharts 3.x | bundled, lazy (≈0.5 MB with its d3 parts) | charts | MIT | ADR-0024 |
+| lucide-react 0.x | bundled, lazy (≈0.8 MB) | icons | ISC | ADR-0024 |
+| d3 7.x | bundled, lazy (≈0.3 MB) | visualisations | ISC | ADR-0024 |
+| three 0.17x | bundled, lazy (≈0.7 MB) | 3D (WebGL in the frame) | MIT | ADR-0024 |
+| papaparse 5.x | bundled, lazy (≈0.02 MB) | CSV | MIT | ADR-0024 |
+| SheetJS (`xlsx`) Community Edition 0.20.x | bundled, lazy (≈0.9 MB) | spreadsheets. **From the `cdn.sheetjs.com` tarball with its checksum, never npm's `xlsx` 0.18.5** (unmaintained there, with known advisories). SheetJS Pro isn't used | Apache-2.0 | ADR-0024 |
+| mathjs 13.x | bundled, lazy (≈0.7 MB) | maths; its dependencies are MIT | Apache-2.0 | ADR-0024 |
+| date-fns 4.x | bundled, lazy (≈0.3 MB) | dates | MIT | ADR-0024 |
+| @almend/ui (ours) | bundled, lazy (≈0.1 MB) | a small UI kit from the Design System's tokens | Apache-2.0 | ADR-0024 |
 | esbuild 0.28.2 | dev | bundles runtimes and the host library | MIT | T-ART-02 |
 | typescript 5.9.3 | dev | strict type-check | Apache-2.0 | T-ART-02 |
 | @playwright/test 1.57.0 | dev | UI flow and sandbox escape tests in Chromium + WebKit | Apache-2.0 | T-ART-05 |
