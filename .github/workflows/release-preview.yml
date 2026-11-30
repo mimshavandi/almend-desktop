@@ -447,6 +447,9 @@ jobs:
           echo "- AppImage bundles the pinned Vulkan loader (.text sha256 $got)" >> "$GITHUB_STEP_SUMMARY"
           dpkg-deb -f "out/$PREFIX-linux-amd64.deb" Depends | grep -q libvulkan1 || { echo "::error::deb does not depend on libvulkan1"; exit 1; }
           # The sandbox launcher (ADR-0021 Amendment A, #515) is in every Linux package.
+          # Show what the deb holds, so a failed check below can be read without the file.
+          dpkg-deb -c "out/$PREFIX-linux-amd64.deb" | grep -E ' \./(usr/bin|usr/share/almend|etc)|sandbox' || true
+          mkdir -p "$RUNNER_TEMP/debctl" && dpkg-deb -e "out/$PREFIX-linux-amd64.deb" "$RUNNER_TEMP/debctl" && ls -l "$RUNNER_TEMP/debctl"
           dpkg-deb -c "out/$PREFIX-linux-amd64.deb" | grep -q ' \./usr/bin/dn-sandbox-launch$' || { echo "::error::deb has no /usr/bin/dn-sandbox-launch"; exit 1; }
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/out/$PREFIX-linux-x86_64.AppImage" --appimage-extract usr/bin/dn-sandbox-launch > /dev/null)
           test -x "$RUNNER_TEMP/squashfs-root/usr/bin/dn-sandbox-launch" || { echo "::error::AppImage has no usr/bin/dn-sandbox-launch"; exit 1; }
