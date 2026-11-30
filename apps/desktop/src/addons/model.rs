@@ -135,6 +135,33 @@ fn check_budget(app: &AppState, caller: &Caller, job: Option<&JobRun>) -> Result
     Ok(())
 }
 
+/// Inside a job, reserves `tokens` of the day's budget for a call whose cost is known up
+/// front (an embed), or refuses when they don't fit. The check and the record happen under
+/// one lock of the database, so concurrent calls can't all pass before any of them counts.
+fn reserve_budget(
+    app: &AppState,
+    caller: &Caller,
+    job: Option<&JobRun>,
+    tokens: u64,
+) -> Result<(), PluginError> {
+    let Some(j) = job else { return Ok(()) };
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    let failed =
+        |e: dn_jobs::JobsError| PluginError::failed(format!("the local database failed: {e}"));
+    if let Some(budget) = dn_jobs::budget::daily_budget(&db).map_err(failed)?
+        && dn_jobs::budget::used(&db, j.day)
+            .map_err(failed)?
+            .saturating_add(tokens)
+            > budget
+    {
+        return Err(PluginError::unavailable(format!(
+            "{} can't use your models from this job: the daily token budget is used up",
+            caller.plugin_name
+        )));
+    }
+    dn_jobs::budget::record_usage(&db, caller.run, j.day, tokens).map_err(failed)
+}
+
 /// Runs the add-on's prompt and returns the answer's text.
 pub async fn run(
     app: Arc<AppState>,
@@ -173,7 +200,10 @@ async fn embed_with(
                  its model runs could send the vectors to a model off this computer"
             )));
         }
-        check_budget(&app, &caller, job.as_ref())?;
+        // The cost is known before the call (four characters a token), so it's reserved up
+        // front: concurrent embeds can't overshoot, and a call that fails later still counts.
+        let chars: u64 = texts.iter().map(|t| t.chars().count() as u64).sum();
+        reserve_budget(&app, &caller, job.as_ref(), chars.div_ceil(4))?;
         // Only the in-process local model: a slot set to anything else is `None` here.
         let emb = crate::knowledge::embedder(&app)
             .map_err(|e| {
@@ -211,12 +241,6 @@ async fn embed_with(
                 vectors.len(),
                 texts.len()
             )));
-        }
-        if let Some(j) = job {
-            let chars: u64 = texts.iter().map(|t| t.chars().count() as u64).sum();
-            let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
-            dn_jobs::budget::record_usage(&db, caller.run, j.day, chars.div_ceil(4))
-                .map_err(|e| PluginError::failed(format!("the local database failed: {e}")))?;
         }
         Ok(Embedding::new(
             dn_knowledge::Embedder::model_id(&emb),
@@ -819,6 +843,45 @@ mod tests {
             "{}",
             e.message
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jobs_embed_reserves_its_cost_before_the_call() {
+        let (st, caller, job) = spent_job(Arc::new(Rec::default()));
+        let used = |st: &AppState| dn_jobs::budget::used(&st.db().unwrap(), 20_000).unwrap();
+        // 1,000 used; 1,100 allowed: 100 tokens left.
+        dn_jobs::budget::set_daily_budget(&st.db().unwrap(), Some(1_100)).unwrap();
+        // 101 tokens (404 characters) don't fit: refused, nothing reserved.
+        let e = embed_with(
+            Arc::clone(&st),
+            caller.clone(),
+            vec!["x".repeat(404)],
+            Some(job.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.message.contains("budget is used up"), "{}", e.message);
+        assert_eq!(used(&st), 1_000);
+        // 100 tokens fit: reserved before the call, so it counts though the call then fails
+        // (no search model here), and the next one finds the budget spent.
+        let e = embed_with(
+            Arc::clone(&st),
+            caller.clone(),
+            vec!["x".repeat(400)],
+            Some(job.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.message.contains("no local Project search model"),
+            "{}",
+            e.message
+        );
+        assert_eq!(used(&st), 1_100);
+        let e = embed_with(st, caller, vec!["x".into()], Some(job))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("budget is used up"), "{}", e.message);
     }
 
     #[tokio::test(flavor = "multi_thread")]
