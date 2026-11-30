@@ -1,0 +1,1 @@
+val = getattr(cfg, "timeout")

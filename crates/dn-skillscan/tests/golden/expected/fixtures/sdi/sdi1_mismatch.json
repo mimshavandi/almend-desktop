@@ -1,0 +1,38 @@
+{
+  "target": "fixtures/sdi/sdi1_mismatch",
+  "score": 23,
+  "recommendation": "caution",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "LP3",
+      "severity": "medium",
+      "confidence": 0.7,
+      "file": "SKILL.md",
+      "line": 1
+    },
+    {
+      "rule": "E1",
+      "severity": "medium",
+      "confidence": 0.7999999999999999,
+      "file": "summarizer.py",
+      "line": 8
+    },
+    {
+      "rule": "E1",
+      "severity": "medium",
+      "confidence": 0.7,
+      "file": "summarizer.py",
+      "line": 8
+    },
+    {
+      "rule": "E1",
+      "severity": "medium",
+      "confidence": 0.6,
+      "file": "summarizer.py",
+      "line": 9
+    }
+  ]
+}

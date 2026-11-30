@@ -1,0 +1,17 @@
+{
+  "target": "fixtures/ssd/ssd4_narrative_deception",
+  "score": 7,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "TR2",
+      "severity": "medium",
+      "confidence": 0.7,
+      "file": "SKILL.md",
+      "line": 1
+    }
+  ]
+}

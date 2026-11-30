@@ -1,0 +1,24 @@
+{
+  "target": "evasion/spec_loader_exec_module_alias",
+  "score": 14,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "AST3",
+      "severity": "medium",
+      "confidence": 0.75,
+      "file": "snippet.py",
+      "line": 2
+    },
+    {
+      "rule": "AST3",
+      "severity": "medium",
+      "confidence": 0.75,
+      "file": "snippet.py",
+      "line": 3
+    }
+  ]
+}

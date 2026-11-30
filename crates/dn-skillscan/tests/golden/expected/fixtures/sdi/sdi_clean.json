@@ -1,0 +1,24 @@
+{
+  "target": "fixtures/sdi/sdi_clean",
+  "score": 18,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "E3",
+      "severity": "medium",
+      "confidence": 0.6,
+      "file": "indexer.py",
+      "line": 9
+    },
+    {
+      "rule": "E1",
+      "severity": "medium",
+      "confidence": 0.7999999999999999,
+      "file": "indexer.py",
+      "line": 26
+    }
+  ]
+}

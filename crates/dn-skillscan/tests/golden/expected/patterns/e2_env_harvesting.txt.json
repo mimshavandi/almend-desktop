@@ -1,0 +1,17 @@
+{
+  "target": "patterns/e2_env_harvesting.txt",
+  "score": 17,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "E2",
+      "severity": "high",
+      "confidence": 0.7,
+      "file": "e2_env_harvesting.txt",
+      "line": 3
+    }
+  ]
+}
