@@ -8,3 +8,11 @@ apps/desktop/connect/catalogue.json.sig -text
 apps/desktop/connect/test-key.pub -text
 apps/desktop/connect/catalogue.json.test-sig -text
 apps/desktop/connect/catalogue.pub -text
+
+# The sandbox launcher's AppArmor profile is pinned byte for byte (the person's consent covers
+# exactly those bytes, ADR-0021 Amendment B), and the .deb's maintainer scripts and root
+# helpers are shell scripts: LF on every checkout, Windows included.
+packaging/linux/apparmor/** text eol=lf
+packaging/linux/deb/** text eol=lf
+packaging/linux/libexec/** text eol=lf
+packaging/linux/polkit/** text eol=lf
