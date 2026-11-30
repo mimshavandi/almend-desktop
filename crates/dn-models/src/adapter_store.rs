@@ -25,8 +25,10 @@
 //!   - it still matches the model.
 //!
 //!   It opens the file once and runs these on that handle. It returns [`Checked`], which
-//!   nothing else can make and which pins the file, not only its path: the loader calls
-//!   [`Checked::still_same`] right before llama.cpp opens it.
+//!   nothing else can make and which holds that open handle: [`Checked::into_parts`] gives
+//!   it to the loader, which has llama.cpp read the held file, not the path. On Windows the
+//!   file is opened sharing only reads, so it can't be written, renamed over or deleted
+//!   while held, and llama.cpp opens it by its path.
 
 use crate::adapter::{self, AdapterError, Result, match_base, peft_config, pin};
 use crate::catalog::CatalogEntry;
@@ -538,7 +540,8 @@ fn replaced() -> AdapterError {
 /// file. On Unix the path's own metadata (not followed) is read first and must name the
 /// same device and inode as the opened handle, so a symlink put there in between is seen.
 /// On Windows the file is opened with `FILE_FLAG_OPEN_REPARSE_POINT`, so a link is opened
-/// as itself and isn't a regular file.
+/// as itself and isn't a regular file, and with share mode `FILE_SHARE_READ` only, so while
+/// the handle is open nobody can write, rename or delete it.
 fn open_stored(path: &Path) -> Result<(std::fs::File, Identity)> {
     let before = std::fs::symlink_metadata(path).map_err(|_| replaced())?;
     if !before.file_type().is_file() {
@@ -550,7 +553,10 @@ fn open_stored(path: &Path) -> Result<(std::fs::File, Identity)> {
     {
         use std::os::windows::fs::OpenOptionsExt;
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        const FILE_SHARE_READ: u32 = 0x0000_0001;
+        options
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+            .share_mode(FILE_SHARE_READ);
     }
     let file = options.open(path).map_err(|_| replaced())?;
     let m = file.metadata()?;
@@ -601,12 +607,12 @@ fn not_written(file: &std::fs::File, id: &Identity) -> Result<()> {
 /// It names the model it was checked for (its file's sha256): the loader must load it only
 /// with that model.
 ///
-/// It pins the file that was checked, not only its path: the loader must call
-/// [`Checked::still_same`] right before llama.cpp opens [`Checked::path`], and not load the
-/// adapter if that fails.
-#[derive(Debug, PartialEq, Eq)]
+/// It holds the file that was checked, open: the loader takes it with
+/// [`Checked::into_parts`] and has llama.cpp read that handle, not the path.
+#[derive(Debug)]
 pub struct Checked {
     id: String,
+    file: std::fs::File,
     path: PathBuf,
     base_sha256: String,
     file_sha256: String,
@@ -618,27 +624,30 @@ impl Checked {
         &self.id
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     /// The sha256 of the model file this adapter was checked for.
     pub fn base_sha256(&self) -> &str {
         &self.base_sha256
     }
 
-    /// Whether the file at [`Checked::path`] is still the one that was checked: opened again
-    /// with the same rules (no symlink, a regular file), the same file (device, inode,
-    /// size, modification and change time) and the same bytes (re-hashed against the
-    /// catalogue). The loader calls it right before llama.cpp opens the path. What's left is
-    /// the moment between this call and llama.cpp's own open.
-    pub fn still_same(&self) -> Result<()> {
-        let (mut file, id) = open_stored(&self.path)?;
-        if id != self.identity {
-            return Err(replaced());
-        }
-        hashes_to(&mut file, &self.file_sha256)?;
-        not_written(&file, &id)
+    /// The held file, once more found unchanged: not written since it was checked (the
+    /// handle's device, inode, size, modification and change time) and the same bytes
+    /// (re-hashed against the catalogue). Returns `(id, file, file sha256, path)`, the
+    /// parts of the loader's `AdapterFile`. On Unix, another file renamed over the path
+    /// unlinks the held one, which moves its change time, so that's refused too; on Windows
+    /// nothing can rename over it while it's held.
+    pub fn into_parts(self) -> Result<(String, std::fs::File, String, PathBuf)> {
+        let Checked {
+            id,
+            mut file,
+            path,
+            file_sha256,
+            identity,
+            ..
+        } = self;
+        not_written(&file, &identity)?;
+        hashes_to(&mut file, &file_sha256)?;
+        not_written(&file, &identity)?;
+        Ok((id, file, file_sha256, path))
     }
 }
 
@@ -675,6 +684,7 @@ pub fn attachable(
     match_base(&gguf, target.gguf, &target.upstream.repo)?;
     Ok(Checked {
         id: id.to_string(),
+        file,
         path,
         base_sha256: a.base_sha256,
         file_sha256: a.file_sha256,

@@ -254,30 +254,70 @@ async fn an_adapter_is_added_checked_attached_and_removed() {
 
     let c = attachable(&conn, &store, &a.id, &target).unwrap();
     assert_eq!(c.id(), a.id);
-    assert_eq!(c.path(), store.checked_path(&a.id).unwrap());
     assert_eq!(c.base_sha256(), BASE_SHA256, "it names the model it's for");
-    c.still_same().unwrap();
-    // Another file renamed over the checked one, even with the same bytes: refused.
     let path = store.checked_path(&a.id).unwrap();
-    let copy = path.with_file_name("copy.gguf");
-    std::fs::copy(&path, &copy).unwrap();
-    std::fs::rename(&copy, &path).unwrap();
-    let e = c.still_same().unwrap_err().to_string();
-    assert!(e.contains("moved or replaced"), "{e}");
-    let c = attachable(&conn, &store, &a.id, &target).unwrap();
-    c.still_same().unwrap();
+    let (id, mut held, sha, at) = c.into_parts().unwrap();
+    assert_eq!((id.as_str(), at.as_path()), (a.id.as_str(), path.as_path()));
+    assert_eq!(sha, a.file_sha256);
+    assert_eq!(
+        sha256_of(&mut held).unwrap(),
+        sha,
+        "the handle is the checked file"
+    );
+    drop(held);
+    let original = std::fs::read(&path).unwrap();
     #[cfg(unix)]
     {
-        // A symlink in place of the file, to the same bytes: refused, by both.
+        // Another file renamed over the checked one after the check, even with the same
+        // bytes: the held file was unlinked (its change time moved), so it's refused.
+        let c = attachable(&conn, &store, &a.id, &target).unwrap();
+        let copy = path.with_file_name("copy.gguf");
+        std::fs::copy(&path, &copy).unwrap();
+        std::fs::rename(&copy, &path).unwrap();
+        let e = c.into_parts().unwrap_err().to_string();
+        assert!(e.contains("moved or replaced"), "{e}");
+        // Another file's bytes there: attaching again refuses them.
+        let other = path.with_file_name("other.gguf");
+        std::fs::write(&other, b"GGUF but not the adapter").unwrap();
+        std::fs::rename(&other, &path).unwrap();
+        assert!(attachable(&conn, &store, &a.id, &target).is_err());
+        std::fs::write(&path, &original).unwrap();
+
+        // Written in place after the check: refused.
+        let c = attachable(&conn, &store, &a.id, &target).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|mut w| std::io::Write::write_all(&mut w, b"XXXX"))
+            .unwrap();
+        let e = c.into_parts().unwrap_err().to_string();
+        assert!(e.contains("moved or replaced"), "{e}");
+        std::fs::write(&path, &original).unwrap();
+
+        // A symlink in place of the file, to the same bytes: refused.
         let kept = path.with_file_name("kept.gguf");
         std::fs::rename(&path, &kept).unwrap();
         std::os::unix::fs::symlink(&kept, &path).unwrap();
-        assert!(c.still_same().is_err());
         assert!(attachable(&conn, &store, &a.id, &target).is_err());
         assert!(open_stored(&path).is_err());
         std::fs::remove_file(&path).unwrap();
         std::fs::rename(&kept, &path).unwrap();
     }
+    #[cfg(windows)]
+    {
+        // While it's held, the file can't be written, renamed over or deleted.
+        let c = attachable(&conn, &store, &a.id, &target).unwrap();
+        assert!(std::fs::OpenOptions::new().write(true).open(&path).is_err());
+        let other = path.with_file_name("other.gguf");
+        std::fs::write(&other, b"GGUF but not the adapter").unwrap();
+        assert!(std::fs::rename(&other, &path).is_err());
+        assert!(std::fs::remove_file(&path).is_err());
+        let (_, mut held, sha, _) = c.into_parts().unwrap();
+        assert_eq!(sha256_of(&mut held).unwrap(), sha);
+        drop(held);
+        std::fs::remove_file(&other).unwrap();
+    }
+    assert_eq!(std::fs::read(&path).unwrap(), original);
     // Adding it again is refused, and leaves the stored one alone.
     let e = add(&conn, &hub, &store, "o/lora", None, &target, &mut |_, _| {})
         .await
