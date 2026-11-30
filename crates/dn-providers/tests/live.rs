@@ -48,6 +48,7 @@ async fn smoke(mut cfg: ProviderConfig, model: &str) {
         reasoning: Reasoning::Auto,
         caller: "chat.title".into(),
         cache_prefix: None,
+        adapter: None,
     });
     let mut text = String::new();
     let mut done = false;

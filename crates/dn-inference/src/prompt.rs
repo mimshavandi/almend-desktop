@@ -221,6 +221,7 @@ mod tests {
             reasoning: Default::default(),
             caller: "test".into(),
             cache_prefix: None,
+            adapter: None,
         }
     }
 

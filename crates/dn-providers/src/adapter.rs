@@ -438,8 +438,16 @@ impl Inner {
     }
 
     /// The model id this request targets. A ref for another provider is an error, never a
-    /// silent re-route.
+    /// silent re-route. So is a LoRA adapter (#589): providers can't apply one, and answering
+    /// without it would be a silent fallback.
     pub fn model_id(&self, req: &ChatRequest) -> Result<String, CoreError> {
+        if let Some(a) = &req.adapter {
+            return Err(unavailable(
+                "Adapters work only with local models. Detach it to use this model.",
+                format!("{}: request names adapter `{}`", self.cfg.provider_id, a.id),
+                vec![],
+            ));
+        }
         match &req.model {
             ModelRef::Byok {
                 provider_id,
