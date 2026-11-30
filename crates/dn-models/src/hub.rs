@@ -566,7 +566,7 @@ impl HubClient {
             .https_only(!loopback)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent(concat!("demios/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("almend/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| HubError::Http(e.to_string()))?;
         Ok(Self {

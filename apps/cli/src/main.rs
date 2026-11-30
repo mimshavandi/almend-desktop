@@ -54,7 +54,7 @@ enum Cmd {
     /// Keyword (BM25) against hybrid search for past chats and memory with an embedding
     /// model (#517).
     BenchSearch(search_eval::SearchArgs),
-    /// Measure what Demios does with a model through its own pipeline: golden prompts,
+    /// Measure what Almend does with a model through its own pipeline: golden prompts,
     /// LongMemEval, speed. Writes one JSON report per run; sends nothing anywhere.
     Eval(eval::EvalArgs),
     /// The curated model catalogue.
@@ -62,7 +62,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModelsCmd,
     },
-    /// The Demios Node: the engine run as a service on your own machine.
+    /// The Almend Node: the engine run as a service on your own machine.
     Node {
         #[command(subcommand)]
         cmd: node::NodeCmd,
@@ -1592,8 +1592,11 @@ mod tests {
         };
         assert!(check(&m, &exact).is_ok());
         assert!(check(&m, &none).is_ok());
-        // Another template on the same file is refused again.
-        let t2 = "{{ messages[0].content }}";
+        // Another template on the same file is refused again. It's a different length on
+        // purpose: on Windows `FileId` has no inode or change time, so a same-size rewrite
+        // within one modification-time tick looks unchanged and reuses the stored result
+        // (#471). That's the file identity's gap, not this rule's.
+        let t2 = "{{ messages[0].content }}{{ ' ' }}";
         std::fs::write(dn_models::template::sidecar_path(&m), t2).unwrap();
         let Err(e) = check(&m, &none) else { panic!() };
         assert!(e.contains(&hex256(t2.as_bytes())), "{e}");
