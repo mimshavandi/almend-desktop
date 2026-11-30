@@ -23,6 +23,14 @@
 - rustix's deprecated *safe* `unshare` (`rustix::thread::unshare`, sound only without
   `CLONE_FILES`) isn't used anywhere, so it can't carry flags past this check, except in the
   sandbox's probe, which calls it with `NEWUSER` only, to check that it's refused.
+- `dn-models` sets `unsafe_code = "deny"` too, for one Windows function (#471, the owner's
+  decision, 2026-11-30): `windows_file_identity` in `src/winfile.rs`, which reads a file's
+  volume serial number, 128-bit file id and change time with two
+  `GetFileInformationByHandleEx` calls. The whole file, without comment lines and
+  whitespace, must be exactly the approved text (`WINFILE_PINNED`), so any change to it
+  fails until this check is updated with it. No other dn-models file has `unsafe` or lowers
+  the lint, none uses `#[path]` or `include!` (data through `include_str!` is fine), and
+  `crates/dn-models/Cargo.toml` must not rename windows-sys (`package =`).
 - No other source file anywhere lowers the lint (`allow`, `expect` or `warn` naming
   `unsafe_code`), and dn-mobile uses no `#[path]`.
 
@@ -39,8 +47,42 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 EXCEPTION = "crates/dn-mobile"
 SANDBOX = "crates/dn-sandbox"
 LAUNCHER = SANDBOX + "/src/bin/dn-sandbox-launch.rs"
+MODELS = "crates/dn-models"
+WINFILE = MODELS + "/src/winfile.rs"
+# src/winfile.rs, comment lines dropped and whitespace removed (#471, approved 2026-11-30).
+WINFILE_PINNED = 'usestd::os::windows::io::AsRawHandle;usewindows_sys::Win32::Storage::FileSystem::{FILE_BASIC_INFO,FILE_ID_INFO,FileBasicInfo,FileIdInfo,GetFileInformationByHandleEx,};pub(crate)structWindowsFileId{pubvolume:u64,pubfile_id:u128,pubchanged:i64,}#[allow(unsafe_code)]pub(crate)fnwindows_file_identity(file:&std::fs::File)->std::io::Result<WindowsFileId>{lethandle=file.as_raw_handle();letmutid=FILE_ID_INFO::default();letmutbasic=FILE_BASIC_INFO::default();letok=unsafe{GetFileInformationByHandleEx(handle,FileIdInfo,(&rawmutid).cast(),size_of::<FILE_ID_INFO>()asu32,)!=0&&GetFileInformationByHandleEx(handle,FileBasicInfo,(&rawmutbasic).cast(),size_of::<FILE_BASIC_INFO>()asu32,)!=0};if!ok{returnErr(std::io::Error::last_os_error());}Ok(WindowsFileId{volume:id.VolumeSerialNumber,file_id:u128::from_le_bytes(id.FileId.Identifier),changed:basic.ChangeTime,})}'
 PROBE = SANDBOX + "/src/bin/dn-sandbox-probe.rs"
 problems = []
+
+def models_manifest_problems(rel, text):
+    """dn-models' manifest: `windows-sys` is the registry crate, never renamed or redirected,
+    and nothing points the crate at source files this check doesn't read."""
+    found = []
+    for n, line in enumerate(text.splitlines(), 1):
+        if re.match(r"\s*windows-sys\s*=", line) and re.search(r"\b(package|path|git|registry)\s*=", line):
+            found.append(f"{rel}/Cargo.toml:{n}: windows-sys must be the registry crate (no package, path, git or registry)")
+        if re.search(r'package\s*=\s*"windows-sys"', line) and not re.match(r"\s*windows-sys\s*=", line):
+            found.append(f"{rel}/Cargo.toml:{n}: another name for windows-sys isn't allowed")
+        if re.match(r"\s*\[[^\]]*dependencies\.windows-sys\s*\]", line):
+            found.append(f"{rel}/Cargo.toml:{n}: windows-sys only as an inline entry, so its source can be checked")
+        if re.match(r"\s*\[\s*(lib|\[\s*(bin|test|bench|example)\s*\])", line) or re.match(r"\s*build\s*=", line):
+            found.append(f"{rel}/Cargo.toml:{n}: no [lib], targets or build script that could point at unchecked files")
+    return found
+
+
+def workspace_problems(text):
+    """The workspace manifest: no [patch] or [replace] that could swap in another windows-sys."""
+    return [f"Cargo.toml:{n}: [patch] or [replace] isn't allowed (it could replace windows-sys)"
+            for n, line in enumerate(text.splitlines(), 1) if re.match(r"\s*\[\s*(patch|replace)\b", line)]
+
+
+def winfile_problems(rel, text):
+    """dn-models' src/winfile.rs: exactly the approved text, comment lines and whitespace aside."""
+    body = "".join(re.sub(r"\s+", "", l) for l in text.splitlines() if not l.lstrip().startswith("//"))
+    if body != WINFILE_PINNED:
+        return [f"{rel}: differs from the approved windows_file_identity (#471); update WINFILE_PINNED only with an approved change"]
+    return []
+
 
 def manifest_problems(rel, text):
     """dn-sandbox's manifest: its `rustix` dependency is the real crate, never renamed, so
@@ -58,18 +100,26 @@ manifests = sorted(ROOT.glob("crates/*/Cargo.toml")) + sorted(ROOT.glob("apps/*/
 for manifest in manifests:
     rel = manifest.parent.relative_to(ROOT).as_posix()
     text = manifest.read_text()
-    if rel in (EXCEPTION, SANDBOX):
+    if rel in (EXCEPTION, SANDBOX, MODELS):
         if not re.search(r'^\[lints\.rust\]\s*\nunsafe_code\s*=\s*"deny"', text, re.M):
             problems.append(f'{rel}/Cargo.toml: [lints.rust] must set unsafe_code = "deny"')
     elif not re.search(r"^\[lints\]\s*\nworkspace\s*=\s*true", text, re.M):
         problems.append(f"{rel}/Cargo.toml: must use the workspace lints ([lints] workspace = true)")
     if rel == SANDBOX:
         problems.extend(manifest_problems(rel, text))
+    if rel == MODELS:
+        problems.extend(models_manifest_problems(rel, text))
+
+problems.extend(workspace_problems((ROOT / "Cargo.toml").read_text()))
 
 # The lint lowered anywhere: allow, expect or warn, alone or in a list, also inside cfg_attr.
 LOWERED = re.compile(r"\b(allow|expect|warn)\s*\([^)]*\bunsafe_code\b")
 UNSAFE = re.compile(r"\bunsafe\b")
-PATH_ATTR = re.compile(r"#\s*\[\s*path\b|\binclude(_str)?\s*!")
+# A module path attribute, also inside cfg_attr (`#[cfg_attr(all(), path = "x.txt")]`).
+MODULE_PATH = r"#\s*!?\s*\[\s*(?:path\b|cfg_attr\b[^\]]*\bpath\s*=)"
+PATH_ATTR = re.compile(MODULE_PATH + r"|\binclude(_str)?\s*!")
+# Code pulled in from another file; `include_str!` is data and is fine in dn-models.
+CODE_INCLUDE = re.compile(MODULE_PATH + r"|\binclude\s*!")
 # A `rustix` module of dn-sandbox's own, which a launcher import could put in scope.
 OWN_RUSTIX = re.compile(r"\bmod\s+(?:r#)?rustix\b")
 # rustix's deprecated safe `unshare`: the word on its own (not `unshare_unsafe`, not
@@ -86,6 +136,9 @@ def problems_in(rel, text):
     in_sandbox = rel.startswith(SANDBOX + "/")
     if rel == LAUNCHER:
         return launcher_problems(rel, text)
+    if rel == WINFILE:
+        return winfile_problems(rel, text)
+    in_models = rel.startswith(MODELS + "/")
     for n, line in enumerate(text.splitlines(), 1):
         if line.lstrip().startswith("//"):
             continue
@@ -99,6 +152,10 @@ def problems_in(rel, text):
             found.append(f"{rel}:{n}: `unsafe` in dn-sandbox outside the launcher's two approved functions")
         if (in_mobile or in_sandbox) and PATH_ATTR.search(line):
             found.append(f"{rel}:{n}: #[path], include! or include_str! could pull in code this check doesn't see")
+        if in_models and UNSAFE.search(line):
+            found.append(f"{rel}:{n}: `unsafe` in dn-models outside src/winfile.rs")
+        if in_models and CODE_INCLUDE.search(line):
+            found.append(f"{rel}:{n}: #[path] or include! could pull in code this check doesn't see")
         if in_sandbox and OWN_RUSTIX.search(line):
             found.append(f"{rel}:{n}: dn-sandbox may not declare a module named rustix")
     return found
@@ -279,6 +336,42 @@ if len(sys.argv) > 1 and sys.argv[1] == "--self-test":
     assert problems_in(SANDBOX + "/src/lib.rs", "unsafe { }"), "unsafe elsewhere in dn-sandbox"
     assert problems_in(SANDBOX + "/src/lib.rs", "#[allow(unsafe_code)]"), "allow elsewhere in dn-sandbox"
     assert problems_in(SANDBOX + "/src/linux.rs", approved), "the approved call outside the launcher"
+    # dn-models: the approved Windows function and nothing else.
+    win = (ROOT / WINFILE).read_text()
+    assert not winfile_problems(WINFILE, win), winfile_problems(WINFILE, win)
+    assert not winfile_problems(WINFILE, win.replace("    let handle", "    // a comment\n    let handle")), "a comment line is fine"
+    for change in [
+        ("FileIdInfo,\n", "FileIdInfo,\n            "),  # whitespace only: fine
+    ]:
+        assert not winfile_problems(WINFILE, win.replace(*change)), f"whitespace: {change}"
+    for change in [
+        ("size_of::<FILE_ID_INFO>() as u32", "64"),
+        ("FileBasicInfo,", "FileNameInfo,"),
+        ("(&raw mut basic).cast()", "core::ptr::null_mut()"),
+        ("    if !ok {", "    unsafe { core::ptr::null_mut::<u8>().write(0) };\n    if !ok {"),
+        ("#[allow(unsafe_code)]\n", "#[allow(unsafe_code)]\n#[inline]\n"),
+        ("use std::os::windows::io::AsRawHandle;", "use std::os::windows::io::AsRawHandle;\nmod m {}"),
+        ("GetFileInformationByHandleEx,\n};", "GetFileInformationByHandleEx, SetFileInformationByHandle,\n};"),
+    ]:
+        assert winfile_problems(WINFILE, win.replace(*change)), f"changed winfile accepted: {change}"
+    assert problems_in(WINFILE, win + "\nfn extra() {}\n"), "an extra function"
+    assert problems_in(MODELS + "/src/check.rs", "    let x = unsafe { f() };"), "unsafe elsewhere in dn-models"
+    assert problems_in(MODELS + "/src/check.rs", "#[allow(unsafe_code)]"), "allow elsewhere in dn-models"
+    assert problems_in(MODELS + "/src/lib.rs", '#[path = "winfile2.rs"] mod w;'), "#[path] in dn-models"
+    assert problems_in(MODELS + "/src/lib.rs", 'include!("x.rs");'), "include! in dn-models"
+    assert not problems_in(MODELS + "/src/catalog.rs", 'serde_json::from_str(include_str!("../catalog.json"))'), "include_str! data"
+    for attr in ['#[cfg_attr(all(), path = "x.txt")] mod m;', '#[cfg_attr(windows, path="w.txt")]', '#![path = "x"]']:
+        assert problems_in(MODELS + "/src/lib.rs", attr), f"module path: {attr}"
+        assert problems_in(SANDBOX + "/src/lib.rs", attr), f"module path in dn-sandbox: {attr}"
+        assert problems_in(EXCEPTION + "/src/lib.rs", attr), f"module path in dn-mobile: {attr}"
+    for m in ['windows-sys = { path = "../evil", version = "0.61" }', 'windows-sys = { git = "https://x", version = "0.61" }',
+              "[target.'cfg(windows)'.dependencies.windows-sys]", '[lib]', '[[bin]]', 'build = "build.rs"']:
+        assert models_manifest_problems(MODELS, m), f"manifest: {m}"
+    assert workspace_problems("[patch.crates-io]\nwindows-sys = { path = 'x' }"), "a [patch]"
+    assert not workspace_problems("[workspace]\nmembers = []"), "no patch"
+    assert models_manifest_problems(MODELS, 'windows-sys = { package = "evil", version = "0.61" }'), "windows-sys renamed"
+    assert models_manifest_problems(MODELS, 'ws = { package = "windows-sys", version = "0.61" }'), "another name"
+    assert not models_manifest_problems(MODELS, 'windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }')
     print("check-unsafe self-test: ok")
     sys.exit(0)
 

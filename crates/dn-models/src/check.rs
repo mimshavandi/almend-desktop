@@ -26,7 +26,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The rules' version. A stored result from older rules is checked again.
-pub const RULES: u32 = 4;
+pub const RULES: u32 = 7;
 
 /// The largest `general.alignment` accepted (llama.cpp writes 32).
 pub const MAX_ALIGNMENT: u64 = 64 << 10;
@@ -1022,18 +1022,52 @@ fn hf_cache_of_blob(path: &Path) -> Option<PathBuf> {
 }
 
 /// What identifies a file's content for the stored result: a changed file has a different
-/// size, modification time or (on Unix) inode, and is checked again.
+/// size, modification time, file (inode on Unix, volume and 128-bit file id on Windows) or
+/// change time, and is checked again (#471):
+/// - **A file replaced by renaming another over it** has another inode or file id.
+/// - **An in-place write that restores the modification time:**
+///   - on Unix it's still seen, since a program can't set the change time back;
+///   - on Windows it's seen unless the writer also sets `ChangeTime` back, which needs
+///     only the right to write the file's attributes;
+///   - on FAT and exFAT there's no change time, so it isn't seen.
+///
+///   Someone with that much access to the models folder can also edit the stored results.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileId {
     pub path: PathBuf,
     pub size: u64,
     pub modified_ns: u128,
+    /// The device on Unix; the volume serial number on Windows.
     pub dev: u64,
+    /// The inode on Unix; 0 on Windows (see `file_id`).
     pub ino: u64,
+    /// The file's 128-bit id on its volume, on Windows; 0 elsewhere.
+    #[serde(default)]
+    pub file_id: u128,
+    /// The change time in nanoseconds (Unix `ctime`; Windows `ChangeTime`, since 1601).
+    #[serde(default)]
+    pub changed_ns: i128,
 }
 
 impl FileId {
     pub fn of(path: &Path) -> std::io::Result<Self> {
+        // On Windows, everything comes from one handle, so a file swapped between two reads
+        // can't give a mixed identity. It's opened for its attributes only, sharing
+        // everything, so a file someone else holds open is still read, never taken as gone.
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .open(path)?
+        };
+        #[cfg(windows)]
+        let m = file.metadata()?;
+        #[cfg(not(windows))]
         let m = std::fs::metadata(path)?;
         let modified_ns = m
             .modified()?
@@ -1041,18 +1075,30 @@ impl FileId {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         #[cfg(unix)]
-        let (dev, ino) = {
+        let (dev, ino, file_id, changed_ns) = {
             use std::os::unix::fs::MetadataExt;
-            (m.dev(), m.ino())
+            (
+                m.dev(),
+                m.ino(),
+                0,
+                i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec()),
+            )
         };
-        #[cfg(not(unix))]
-        let (dev, ino) = (0, 0);
+        #[cfg(windows)]
+        let (dev, ino, file_id, changed_ns) = {
+            let w = crate::winfile::windows_file_identity(&file)?;
+            (w.volume, 0, w.file_id, i128::from(w.changed) * 100)
+        };
+        #[cfg(not(any(unix, windows)))]
+        let (dev, ino, file_id, changed_ns) = (0, 0, 0, 0);
         Ok(Self {
             path: path.to_path_buf(),
             size: m.len(),
             modified_ns,
             dev,
             ino,
+            file_id,
+            changed_ns,
         })
     }
 }
@@ -1507,9 +1553,16 @@ impl CheckKey {
             .map(|p| FileId::of(p))
             .collect::<std::io::Result<_>>()?;
         let side = crate::template::sidecar_path(first);
+        // Only a sidecar that isn't there is "none". One that can't be read (locked, no
+        // permission) is an error, so it's never mistaken for an absent template.
+        let sidecar = match FileId::of(&side) {
+            Ok(id) => Some(id),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
         Ok(Self {
             files,
-            sidecar: FileId::of(&side).ok(),
+            sidecar,
             hf_cache: origin.hf_cache.clone(),
             rules: RULES,
         })
@@ -2424,6 +2477,41 @@ mod tests {
         ));
         assert_eq!(cache.take_save_error(), None);
         assert!(file.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_sidecar_someone_holds_locked_is_still_seen() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("dn-check-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(&m, model(&base())).unwrap();
+        let side = crate::template::sidecar_path(&m);
+        std::fs::write(&side, "{{ 'x' }}").unwrap();
+        // Another process holds it open, sharing nothing.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&side)
+            .unwrap();
+        let key = CheckKey::of(&m, &known()).unwrap();
+        assert!(
+            key.sidecar.is_some(),
+            "a locked sidecar isn't an absent one"
+        );
+        drop(lock);
+        // Rewritten at the same size with the modification time put back: another key.
+        let mtime = std::fs::metadata(&side).unwrap().modified().unwrap();
+        std::fs::write(&side, "{{ 'y' }}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&side)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_ne!(CheckKey::of(&m, &known()).unwrap(), key);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
