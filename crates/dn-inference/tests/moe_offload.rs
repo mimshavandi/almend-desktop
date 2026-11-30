@@ -43,6 +43,7 @@ async fn generate(moe: MoeOffload) -> String {
         reasoning: Default::default(),
         caller: "test".into(),
         cache_prefix: None,
+        adapter: None,
     });
     let mut text = String::new();
     while let Some(ev) = next_event(&mut s).await {

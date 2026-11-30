@@ -270,6 +270,7 @@ mod tests {
             reasoning: Default::default(),
             caller: "test".into(),
             cache_prefix: None,
+            adapter: None,
         });
         let mut text = String::new();
         let mut done = false;

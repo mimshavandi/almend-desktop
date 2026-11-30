@@ -153,6 +153,19 @@ pub struct LoadOptions {
     /// check found this copy's template differs from it (#421). `None`: the file's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_template: Option<String>,
+    /// LoRA adapters a request may name in [`dn_core::chat::AdapterRef`] (llama.cpp only,
+    /// #589). Each is loaded with the model, and checked against it then: one that doesn't
+    /// fit the model fails the load with the reason. The caller passes only adapters pinned
+    /// to this model's base.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub adapters: Vec<AdapterFile>,
+}
+
+/// A GGUF LoRA adapter file and the id requests name it by.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdapterFile {
+    pub id: String,
+    pub path: std::path::PathBuf,
 }
 
 /// A draft model for speculative decoding (ADR-0020 §6). It must share the target's
@@ -233,6 +246,7 @@ impl Default for LoadOptions {
             prompt_cache: PromptCache::default(),
             draft: None,
             chat_template: None,
+            adapters: Vec::new(),
         }
     }
 }

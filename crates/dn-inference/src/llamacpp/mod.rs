@@ -57,8 +57,8 @@ use llama_cpp_2::context::LlamaContext;
 use llama_cpp_2::context::params::{KvCacheType, LlamaContextParams, LlamaPoolingType};
 use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
-use llama_cpp_2::model::LlamaModel;
 use llama_cpp_2::model::params::LlamaModelParams;
+use llama_cpp_2::model::{LlamaLoraAdapter, LlamaModel};
 use llama_cpp_2::sampling::LlamaSampler;
 use llama_cpp_2::token::LlamaToken;
 use serde::{Deserialize, Serialize};
@@ -140,6 +140,9 @@ struct Loaded {
     swa_window: Option<u32>,
     /// The draft model for speculative decoding, when one was asked for.
     draft: Option<DraftLoaded>,
+    /// The LoRA adapters loaded with the model, by id (#589). llama.cpp frees them with the
+    /// model; the lock is for `lora_adapter_set`, which takes the adapter mutably.
+    adapters: HashMap<String, Mutex<LlamaLoraAdapter>>,
 }
 
 struct DraftLoaded {
@@ -493,8 +496,9 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
             params.as_mut().add_cpu_buft_override(&partial);
         }
     }
-    let model = LlamaModel::load_from_file(backend, path, &params)
+    let mut model = LlamaModel::load_from_file(backend, path, &params)
         .map_err(|e| InferenceError::Load(format!("{}: {e}", path.display())))?;
+    let adapters = load_adapters(&mut model, &opts.adapters)?;
     let n_ctx = opts
         .n_ctx
         .unwrap_or_else(|| model.n_ctx_train().clamp(512, 8192));
@@ -545,12 +549,63 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         prefix_reuse,
         swa_window,
         draft,
+        adapters,
         kv_f16_only: std::sync::atomic::AtomicBool::new(false),
         gate: Arc::new(Semaphore::new(1)),
         n_ctx,
         opts: opts.clone(),
         path: path.clone(),
     })
+}
+
+/// The request's adapter must be one loaded with this model, at a strength in range.
+fn check_adapter(l: &Loaded, req: &ChatRequest) -> Result<()> {
+    let Some(a) = &req.adapter else {
+        return Ok(());
+    };
+    if !a.scale_ok() {
+        return Err(InferenceError::Adapter(format!(
+            "strength {} is outside 0 to {}",
+            a.scale,
+            dn_core::chat::AdapterRef::MAX_SCALE
+        )));
+    }
+    if !l.adapters.contains_key(&a.id) {
+        return Err(InferenceError::Adapter(format!(
+            "{} wasn't loaded with this model",
+            a.id
+        )));
+    }
+    Ok(())
+}
+
+/// Loads each adapter for `model`. llama.cpp refuses one made for another architecture or
+/// with tensors of other shapes; the load then fails, naming the adapter.
+fn load_adapters(
+    model: &mut LlamaModel,
+    files: &[crate::AdapterFile],
+) -> Result<HashMap<String, Mutex<LlamaLoraAdapter>>> {
+    let mut out = HashMap::new();
+    for a in files {
+        if a.id.is_empty() || out.contains_key(&a.id) {
+            return Err(InferenceError::Load(format!(
+                "adapter ids must be unique and not empty: {:?}",
+                a.id
+            )));
+        }
+        if !a.path.is_file() {
+            return Err(InferenceError::NotFound(a.path.display().to_string()));
+        }
+        let lora = model.lora_adapter_init(&a.path).map_err(|e| {
+            InferenceError::Load(format!(
+                "adapter {} ({}) doesn't fit this model: {e}",
+                a.id,
+                a.path.display()
+            ))
+        })?;
+        out.insert(a.id.clone(), Mutex::new(lora));
+    }
+    Ok(out)
 }
 
 /// Loads `d` as the draft for `target`, or fails with why it can't draft for it.
@@ -815,6 +870,7 @@ impl InferenceBackend for LlamaCppBackend {
 
     async fn chat(&self, h: &ModelHandle, req: ChatRequest) -> Result<TokenStream> {
         let (l, jobs) = self.entry(h)?;
+        check_adapter(&l, &req)?;
         let thinking = self.reasoning.thinking(&req);
         let permit = acquire(&l.gate, GATE_WAIT).await?;
         let (tx, rx) = mpsc::channel::<Item>(64);
