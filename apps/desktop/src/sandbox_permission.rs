@@ -315,8 +315,10 @@ mod tests {
 
     /// The helper runs share the module's cancel flag and one-at-a-time lock: these tests
     /// take turns.
+    #[cfg(unix)]
     static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+    #[cfg(unix)]
     fn serial() -> std::sync::MutexGuard<'static, ()> {
         SERIAL.lock().unwrap_or_else(|p| p.into_inner())
     }
