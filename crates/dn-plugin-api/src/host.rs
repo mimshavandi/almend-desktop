@@ -981,6 +981,10 @@ impl Model<'_> {
     /// text can largely be rebuilt from them, so an add-on that asks for or holds `network`,
     /// or `tools.call` (another add-on's or a server's tool could send them on), can't get
     /// them. Taking [`Quoted`] marks the input as untrusted; that alone isn't a control.
+    ///
+    /// The check is made at each call, against the add-on's permissions then. A permission
+    /// granted later, for example by an update that adds `network`, isn't checked against
+    /// vectors (or any other data) the add-on already received and kept.
     pub async fn embed(&self, texts: &[Quoted]) -> Result<Embedding, PluginError> {
         let h = self.0;
         h.gate(Some(Permission::Models), Op::Reach)?;
