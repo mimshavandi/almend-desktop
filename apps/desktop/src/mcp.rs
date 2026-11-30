@@ -2693,6 +2693,7 @@ mod tests {
         assert!(has(&keys, "mcp.pkg.env.API_TOKEN"));
     }
 
+    #[cfg(unix)]
     fn sandboxed_input(allow: &[&str], read: &[&str]) -> SandboxInput {
         SandboxInput::Sandboxed {
             allow: allow.iter().map(|s| s.to_string()).collect(),
@@ -2701,6 +2702,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     fn stdio_input(sandbox: Option<SandboxInput>) -> ServerInput {
         ServerInput {
             id: "notes".into(),
