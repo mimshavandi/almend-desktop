@@ -7,6 +7,10 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[features]
+# The workspace no-leftovers test seeds through this (ADR-0022 §4); never in a build.
+test-seams = []
+
 [dependencies]
 dn-core.workspace = true
 rusqlite.workspace = true

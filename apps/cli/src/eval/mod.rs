@@ -7,6 +7,9 @@
 //!   outside any repository.
 //! - `longmemeval`: LongMemEval (MIT) questions over a long chat history, answered by
 //!   reading the history directly or through our own retrieval (dn-knowledge).
+//! - `cache`: prompt-cache hits and relative input cost per turn, on Anthropic (#511); sends
+//!   the chat with the owner's key.
+//! - `compaction`: facts kept and recalled after a long chat is summarised (#510).
 //! - `speed`: time to first token, tokens per second, p50/p95, cold and warm, from a list of
 //!   cases (format `dn.speed.v1`).
 //!
@@ -19,7 +22,9 @@
 //! Every answering run writes one JSON report (schema `dn.eval.v1`), never anything else, and
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
+mod cache;
 mod calibrate;
+mod compaction;
 mod context;
 mod judge;
 mod judge_memory;
@@ -27,6 +32,7 @@ mod longmemeval;
 mod parity;
 mod references;
 mod speed;
+mod tools;
 
 use crate::LoadArgs;
 use crate::bench::{gguf_json, machine_json, now};
@@ -68,6 +74,15 @@ enum Suite {
     /// How much of its context a local model uses well: retrieval (needle, multikey) and
     /// combining facts (multihop, count) at growing lengths (#350).
     Context(context::ContextArgs),
+    /// How much of each turn's prompt Anthropic reads from its cache, and the input cost
+    /// relative to no caching (#511). Sends the chat with your key.
+    Cache(cache::CacheArgs),
+    /// Tool choice with every tool schema against tool search (#512), over a catalogue of
+    /// tools from many services; tools answer "done", so nothing runs.
+    Tools(tools::ToolsArgs),
+    /// Whether a long chat keeps working once its earlier messages are summarised: facts
+    /// kept in the summary and recalled, against the whole chat (#510).
+    Compaction(compaction::CompactionArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -79,6 +94,9 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Calibrate(a) => calibrate::run(a).await,
         Suite::References(a) => references::run(a).await,
         Suite::Context(a) => context::run(a).await,
+        Suite::Cache(a) => cache::run(a).await,
+        Suite::Tools(a) => tools::run(a).await,
+        Suite::Compaction(a) => compaction::run(a).await,
     }
 }
 
@@ -174,13 +192,13 @@ impl ModelArgs {
             });
         }
         let path = crate::resolve_model(&self.model)?;
-        let checked = self.load.check(&path)?;
+        let checked = self.load.check(&path).await?;
         let load = match (min_ctx, self.load.ctx()) {
             (Some(min), None) => self.load.with_ctx(min),
             _ => self.load.clone(),
         };
-        let (opts, _) = load.auto_options(&path)?;
-        checked.confirm()?;
+        let (mut opts, _) = load.auto_options(&path)?;
+        opts.chat_template = checked.confirm()?;
         let t0 = Instant::now();
         let chat = LoadedModel::load(
             Arc::new(LlamaCppBackend::new()),
@@ -239,22 +257,39 @@ pub async fn turn_with(
     cfg: &LoopConfig,
     history: Vec<ChatMessage>,
 ) -> Turn {
+    turn_with_messages(model, tools, cfg, history).await.0
+}
+
+/// [`turn_with`], also returning the messages the run produced (assistant turns and tool
+/// results; empty when it failed).
+pub async fn turn_with_messages(
+    model: &dyn ChatModel,
+    tools: &dyn dn_agent::ToolExecutor,
+    cfg: &LoopConfig,
+    history: Vec<ChatMessage>,
+) -> (Turn, Vec<ChatMessage>) {
     let mut meter = RunMeter::start(dn_core::Id::new(), cfg.caller.clone(), cfg.model.clone());
     let r = run_loop(model, tools, cfg, history, &CancelToken::new(), &mut |e| {
         dn_agent::observe_event(&mut meter, &e)
     })
     .await;
     match r {
-        Ok(o) => Turn {
-            text: o.final_text,
-            result: o.result,
-            error: None,
-        },
-        Err(e) => Turn {
-            text: String::new(),
-            result: meter.finish(StopReason::Failed),
-            error: Some(e.to_string()),
-        },
+        Ok(o) => (
+            Turn {
+                text: o.final_text,
+                result: o.result,
+                error: None,
+            },
+            o.messages,
+        ),
+        Err(e) => (
+            Turn {
+                text: String::new(),
+                result: meter.finish(StopReason::Failed),
+                error: Some(e.to_string()),
+            },
+            Vec::new(),
+        ),
     }
 }
 

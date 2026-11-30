@@ -31,12 +31,38 @@ struct Checked {
     path: PathBuf,
     origin: dn_models::check::Origin,
     key: dn_models::check::CheckKey,
+    /// The original template to load it with (its SHA-256), when its own differs.
+    template: Option<String>,
 }
 
 impl Checked {
-    fn confirm(&self) -> Result<(), CoreError> {
+    /// The chat template to load the model with: `Some(original)` when its own differs from
+    /// the original, `None` for its own. Fails if a file changed after the check, or the
+    /// original it needs is gone.
+    fn confirm(&self) -> Result<Option<String>, CoreError> {
         if dn_models::check::still_same(&self.path, &self.origin, &self.key) {
-            return Ok(());
+            let Some(sha) = &self.template else {
+                return Ok(None);
+            };
+            return self
+                .origin
+                .originals
+                .as_deref()
+                .and_then(|d| dn_models::check::read_original(d, sha))
+                .map(Some)
+                .ok_or_else(|| CoreError::ModelUnavailable {
+                    user_message: format!(
+                        "{}'s original chat template is missing, so it isn't used. Try again.",
+                        self.name
+                    ),
+                    developer_message: format!(
+                        "model check {}: original template {sha} not found",
+                        self.path.display()
+                    ),
+                    recovery: vec![RecoveryAction::Retry {
+                        after_seconds: None,
+                    }],
+                });
         }
         Err(CoreError::ModelUnavailable {
             user_message: format!(
@@ -109,7 +135,7 @@ pub struct FitView {
 pub enum ModelOrigin {
     /// The built-in catalogue (downloadable from Settings).
     Catalog,
-    /// Downloaded from Hugging Face by Demios or the `dn` CLI (`models_dir/hf/…`, verified).
+    /// Downloaded from Hugging Face by Almend or the `dn` CLI (`models_dir/hf/…`, verified).
     Hub,
     /// Found in the user's own Hugging Face cache; used in place, never changed.
     HfCache,
@@ -301,8 +327,8 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// Results of the model check (#421), kept in the models folder so a model is hashed
     /// once, and again only when it changes.
     checks: Arc<dn_models::check::CheckCache>,
-    /// Compare Hugging Face cache files with the Hub's listing (the app's instance; never in
-    /// tests).
+    /// Read original chat templates from the Hub when a copy's differs, and compare Hugging
+    /// Face cache files with the Hub's listing (the app's instance; never in tests).
     check_online: bool,
     /// Models removed with Undo still possible (#176), each with the token of its removal so
     /// an old timer never finishes a later removal of the same model.
@@ -339,7 +365,7 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Hub downloads in `models_dir/hf/` (verified; Demios's or the `dn` CLI's), as externals.
+/// Hub downloads in `models_dir/hf/` (verified; Almend's or the `dn` CLI's), as externals.
 /// Id: `hf/<owner>/<name>/<file stem>`.
 pub fn hub_downloads(models_dir: &Path) -> Vec<External> {
     dn_models::cache::list_downloaded(models_dir)
@@ -381,7 +407,7 @@ pub fn cache_models(found: &[dn_models::cache::CachedModel]) -> Vec<External> {
                 &c.revision,
                 c.variant.total_size,
                 String::new(),
-                "From your Hugging Face cache. Demios uses the file where it is and never changes it.",
+                "From your Hugging Face cache. Almend uses the file where it is and never changes it.",
             ),
             path: c.path.clone(),
             origin: ModelOrigin::HfCache,
@@ -436,6 +462,8 @@ fn external_entry(
         license,
         notes: notes.to_string(),
         tool_support: None,
+        template_sha256: None,
+        tokenizer_sha256: None,
     }
 }
 
@@ -825,7 +853,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
     }
 
-    /// Re-reads Hub downloads in the models folder (verified, from Demios or the `dn` CLI)
+    /// Re-reads Hub downloads in the models folder (verified, from Almend or the `dn` CLI)
     /// and GGUF models in the Hugging Face cache. A file that's already listed (same repo and
     /// file name) is listed once: a downloaded catalogue model first, then Hub downloads,
     /// then the cache. Blocking.
@@ -1228,7 +1256,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         );
     }
 
-    /// Why `id` can't be removed, in the user's words (#176); `None` when it can. Demios never
+    /// Why `id` can't be removed, in the user's words (#176); `None` when it can. Almend never
     /// deletes files in the user's Hugging Face cache or in a models folder the user chose.
     pub fn remove_blocked(&self, id: &str) -> Option<String> {
         if self
@@ -1236,14 +1264,14 @@ impl<B: InferenceBackend> LocalModels<B> {
             .is_some_and(|x| x.origin == ModelOrigin::HfCache)
         {
             return Some(
-                "This model is in your Hugging Face cache. Demios uses it there but never \
+                "This model is in your Hugging Face cache. Almend uses it there but never \
                  deletes files in it; remove it with the Hugging Face tools."
                     .into(),
             );
         }
         if !self.owns_dir {
             return Some(format!(
-                "This model is in a folder you chose ({}). Demios doesn't delete files there; \
+                "This model is in a folder you chose ({}). Almend doesn't delete files there; \
                  remove it in your file manager.",
                 self.dir.display()
             ));
@@ -1251,7 +1279,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         None
     }
 
-    /// Everything Demios wrote for `e`: the GGUF (every part of a Hub download), its checksum,
+    /// Everything Almend wrote for `e`: the GGUF (every part of a Hub download), its checksum,
     /// partial and lock files, a Hub download's manifest and a stored chat template. Only
     /// paths inside the models folder.
     fn files_of(&self, e: &CatalogEntry) -> Vec<PathBuf> {
@@ -1354,7 +1382,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         if let Some(reason) = self.remove_blocked(id) {
             return Err(CoreError::ModelUnavailable {
                 user_message: reason,
-                developer_message: format!("{id}: removal refused (not Demios's folder)"),
+                developer_message: format!("{id}: removal refused (not Almend's folder)"),
                 recovery: vec![],
             });
         }
@@ -1414,7 +1442,7 @@ impl<B: InferenceBackend> LocalModels<B> {
     }
 
     /// Removes a downloaded model from this computer (#176): stops its download, unloads it
-    /// if nothing is using it, and deletes what Demios wrote for it ([`Self::files_of`]).
+    /// if nothing is using it, and deletes what Almend wrote for it ([`Self::files_of`]).
     /// Refused, with nothing deleted, for models in the Hugging Face cache or a folder the
     /// user chose ([`Self::remove_blocked`]) and for a model a reply is using.
     pub async fn remove(&self, id: &str) -> Result<(), CoreError> {
@@ -1426,7 +1454,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         if let Some(reason) = self.remove_blocked(id) {
             return Err(CoreError::ModelUnavailable {
                 user_message: reason,
-                developer_message: format!("{id}: removal refused (not Demios's folder)"),
+                developer_message: format!("{id}: removal refused (not Almend's folder)"),
                 recovery: vec![],
             });
         }
@@ -1619,26 +1647,38 @@ impl<B: InferenceBackend> LocalModels<B> {
         out
     }
 
-    /// The model check (#421) before the model `name` at `path` loads. Blocked findings
-    /// refuse it. Warnings are only logged for now: the app enforces them from PR 3 of #421
-    /// (#452), when the originals of chat templates are known.
+    /// The model check (#421) before the model `name` at `path` loads. Blocked findings and
+    /// Warnings refuse it (until a person can accept a Warning, which needs the designed
+    /// screens). A copy whose template differs from its original loads with the original.
     async fn check_before_load(&self, name: &str, path: &Path) -> Result<Checked, CoreError> {
         use dn_models::check::{self, OnWarnings, Verdict};
-        let mut origin = check::origin_of(path, self.hf_cache.as_deref());
-        // A file in the Hugging Face cache is compared with the hash the Hub lists for it: one
-        // listing request, only when there's no stored result (the app's instance, never tests).
-        if let Some(hf) = origin.hf_cache.clone().filter(|_| self.check_online)
-            && self.checks.needs_hub(path, &origin)
-        {
+        let mut origin = check::origin_of(path, self.hf_cache.as_deref(), Some(&self.dir));
+        // The models this app knows are its originals (the built-in catalogue in the app).
+        origin.catalog = Some(self.catalog.clone());
+        origin.render = Some(dn_inference::llamacpp::render_probes);
+        if self.check_online {
             match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
-                Ok(hub) => origin.hub_sha256 = check::hub_hashes(path, &hf, &hub).await,
+                Ok(hub) => {
+                    // A copy of a catalogue model with another template needs the original:
+                    // read once from the Hub. If that fails, the check says the original
+                    // couldn't be read.
+                    if let Err(e) = check::ensure_original(path, &origin, &hub).await {
+                        tracing::warn!(model = %path.display(), "model check: {e}");
+                    }
+                    // A file in the Hugging Face cache is compared with the hash the Hub lists
+                    // for it: one listing request, only when there's no stored result.
+                    if let Some(hf) = origin.hf_cache.clone()
+                        && self.checks.needs_hub(path, &origin)
+                    {
+                        origin.hub_sha256 = check::hub_hashes(path, &hf, &hub).await;
+                    }
+                }
                 Err(e) => tracing::warn!("model check: {e}"),
             }
         }
         let (checks, p, o) = (Arc::clone(&self.checks), path.to_path_buf(), origin.clone());
-        let (verdict, origin) = tauri::async_runtime::spawn_blocking(move || {
-            let v = check::gate(&p, &o, &checks, OnWarnings::Log, |_| {});
-            (v, o)
+        let verdict = tauri::async_runtime::spawn_blocking(move || {
+            check::gate(&p, &o, &checks, OnWarnings::Refuse, |_| {})
         })
         .await
         .map_err(|e| CoreError::ModelUnavailable {
@@ -1653,12 +1693,13 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         match verdict {
             Verdict::Load(r, key) => {
-                // Temporary (#452): Warnings don't stop the load in the app until #421's PR 3.
+                // Only notes reach here (Warnings are refused): e.g. the original template is
+                // used instead of this copy's.
                 for f in &r.findings {
-                    tracing::warn!(
+                    tracing::info!(
                         model = %path.display(),
                         rule = %f.code,
-                        "model check warning: {} ({})",
+                        "model check: {} ({})",
                         f.reason,
                         f.detail
                     );
@@ -1668,6 +1709,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                     path: path.to_path_buf(),
                     origin,
                     key,
+                    template: r.template,
                 })
             }
             Verdict::Refuse(r) => Err(CoreError::ModelUnavailable {
@@ -1823,13 +1865,13 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         let path = self.path(&e);
         let checked = self.check_before_load(&e.name, &path).await?;
-        let opts = {
+        let mut opts = {
             let (path, machine) = (path.clone(), self.machine());
             tauri::async_runtime::spawn_blocking(move || load_options(&path, &machine))
                 .await
                 .unwrap_or_default()
         };
-        checked.confirm()?;
+        opts.chat_template = checked.confirm()?;
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
             .map_err(|err| CoreError::ModelUnavailable {
@@ -1951,6 +1993,9 @@ mod tests {
             license: "apache-2.0".into(),
             notes: String::new(),
             tool_support: None,
+            // The fixtures' template is these test models' original.
+            template_sha256: Some(dn_models::check::template_sha256(TINY_TEMPLATE)),
+            tokenizer_sha256: None,
         }
     }
 
@@ -2506,15 +2551,15 @@ mod tests {
 
     /// The smallest model file that passes the model check (#421): a valid GGUF header and
     /// one 32-byte tensor.
+    /// The chat template of [`tiny_gguf`], known to the test catalogue ([`entry`]).
+    const TINY_TEMPLATE: &str = "{{ messages[0].content }}";
+
     fn tiny_gguf() -> Vec<u8> {
         use dn_models::gguf::write::{V, gguf};
         gguf(
             &[
                 ("general.architecture", V::Str("llama")),
-                (
-                    "tokenizer.chat_template",
-                    V::Str("{{ messages[0].content }}"),
-                ),
+                ("tokenizer.chat_template", V::Str(TINY_TEMPLATE)),
             ],
             &[("a.weight", &[8], 0, 32)],
         )
@@ -2692,7 +2737,7 @@ mod tests {
         assert_eq!(lm.rows()[0].state, DownloadState::NotDownloaded);
     }
 
-    /// A downloaded catalogue model in a folder Demios owns, for the Remove tests (#176).
+    /// A downloaded catalogue model in a folder Almend owns, for the Remove tests (#176).
     fn owned_with_ready(tag: &str) -> (Dir, LocalModels) {
         let dir = Dir(std::env::temp_dir().join(format!("dn-local-{tag}-{}", dn_core::Id::new())));
         std::fs::create_dir_all(&dir.0).unwrap();
@@ -2933,11 +2978,20 @@ mod tests {
         poisoned.extend(b"MZ\x90\x00 hidden program");
         std::fs::write(dir.0.join("p.gguf"), &poisoned).unwrap();
         std::fs::write(dir.0.join("p.gguf.sha256"), "aa").unwrap();
-        std::fs::write(dir.0.join("w.gguf"), tiny_gguf()).unwrap();
+        // A model without a template of its own, whose stored one nothing can verify: a
+        // Warning.
+        let bare = {
+            use dn_models::gguf::write::{V, gguf};
+            gguf(
+                &[("general.architecture", V::Str("llama"))],
+                &[("a.weight", &[8], 0, 32)],
+            )
+        };
+        std::fs::write(dir.0.join("w.gguf"), &bare).unwrap();
         std::fs::write(dir.0.join("w.gguf.sha256"), "aa").unwrap();
         std::fs::write(
             dir.0.join("w.gguf.chat_template.jinja"),
-            "{{ 'see https://x' }}",
+            "{{ messages[1].content }}",
         )
         .unwrap();
         let rec = Arc::new(Recorder::default());
@@ -2947,7 +3001,7 @@ mod tests {
                 version: 1,
                 models: vec![
                     entry("p", poisoned.len() as u64, "aa"),
-                    entry("w", tiny_gguf().len() as u64, "aa"),
+                    entry("w", bare.len() as u64, "aa"),
                 ],
             },
             Machine::cpu_only(16 << 30),
@@ -2974,8 +3028,17 @@ mod tests {
             !lock(&rec.0).iter().any(|l| l.starts_with("load ")),
             "never loaded"
         );
-        // Warnings don't stop the app yet (#452): the model loads.
-        drop(lm.chat_model("w").await.unwrap());
+        // Warnings stop the app's load too (#452 closed): a person can't accept them yet.
+        let Err(CoreError::ModelUnavailable {
+            developer_message, ..
+        }) = lm.chat_model("w").await
+        else {
+            panic!("a model with Warnings loaded");
+        };
+        assert!(
+            developer_message.contains("template"),
+            "{developer_message}"
+        );
         // The result is stored next to the models.
         assert!(dir.0.join(CHECKS_FILE).exists());
     }

@@ -18,9 +18,24 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 1. Pick the version. Before 1.0, a minor bump (0.1 → 0.2) for new features or breaking changes, a patch bump for fixes only.
 2. In `CHANGELOG.md`, rename **Unreleased** to the version and date, for example `## [0.2.0] - 2027-01-15`, and add a new empty **Unreleased** section above it. This pull request, and any later correction to a released section, needs the label `changelog: edit released`, or the `changelog` check fails. The same check fails when a pull request removes more than half of `CHANGELOG.md`.
 3. Update the links at the bottom of the file: the new version compares against the previous tag, and **Unreleased** compares the new tag against `main`.
-4. Set the same version in the workspace `Cargo.toml`, `apps/desktop/tauri.conf.json` and `apps/desktop/package.json`. Add a `<release>` for it at the top of `packaging/flatpak/io.demios.app.metainfo.xml` (`type="stable"`, same date, a short summary of the CHANGELOG section).
+4. Set the same version in the workspace `Cargo.toml`, `apps/desktop/tauri.conf.json` and `apps/desktop/package.json`. Add a `<release>` for it at the top of `packaging/flatpak/ai.almend.app.metainfo.xml` (`type="stable"`, same date, a short summary of the CHANGELOG section).
 5. **Check the published context sizes.** Run `cargo test -p dn-providers --lib published_sizes_are_recent -- --ignored`. It fails, naming them, for entries of the table of model context sizes (`crates/dn-providers/src/limits.rs`, `PUBLISHED`) last checked more than six months ago. For each one, open its `source`, correct the size if the page says otherwise, and set `checked` to today. Add a new model only from the page that states its size, never by analogy with a sibling: a model that isn't in the table stays unknown, and the app asks the person for its size.
-6. **Sign the Connect catalogue (owner).** If `apps/desktop/connect/catalogue.json` changed since it was last signed, sign it on your own computer with your catalogue key, in the release pull request:
+6. **Check the Linux tool-server sandbox's network path.** A tool server with allowed hosts gets its own network namespace on Linux (ADR-0021 Amendment A3). Where the system restricts user namespaces (Ubuntu 23.10 and later, and maybe CI's Linux runner) and the launcher isn't covered by its AppArmor profile, the tests check only that the run is refused, with the reason. So run the full path yourself, once per release:
+   - On Ubuntu 22.04 with the HWE kernel, or Debian 12 with the bookworm-backports kernel (Linux 6.2 or later, where user namespaces aren't restricted):
+
+     ```sh
+     DN_SANDBOX_REQUIRE_NETWORK=1 cargo test -p dn-sandbox --test service_linux
+     DN_SANDBOX_REQUIRE_NETWORK=1 cargo test -p dn-tools --test sandboxed_stdio
+     ```
+
+   - On Ubuntu 24.04, with the release's .deb installed and the sandbox's permission given in the app (so the profile is loaded for `/usr/bin/dn-sandbox-launch`):
+
+     ```sh
+     DN_SANDBOX_REQUIRE_NETWORK=1 DN_SANDBOX_LAUNCHER=/usr/bin/dn-sandbox-launch cargo test -p dn-sandbox --test service_linux
+     ```
+
+   With `DN_SANDBOX_REQUIRE_NETWORK` set, a test that would only check the refusal fails instead. All must pass: the allowed host is reached through the proxy, and every probe the server must not do is refused.
+7. **Sign the Connect catalogue (owner).** If `apps/desktop/connect/catalogue.json` changed since it was last signed, sign it on your own computer with your catalogue key, in the release pull request:
 
    ```sh
    node scripts/connect/sign-catalogue.mjs ~/path/to/demios-catalogue-key.pem
@@ -28,8 +43,8 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
    ```
 
    The script checks that the key matches `apps/desktop/connect/catalogue.pub`. The release workflows run `node scripts/connect/check-signature.mjs` first and stop the release if the signature is missing, stale or made with another key; no secret is involved. While `catalogue.pub` is empty, releases go ahead and show Connect as not available (see [Connect catalogue key](#connect-catalogue-key-owner)).
-7. Merge that pull request, then tag the merge commit `v<version>` and push the tag. The release workflow builds, signs and tests the installers and creates a **draft** release (see [Signed releases](#signed-releases)).
-8. Check the draft: the assets, the "-unsigned" labels if any, and the notes. Its notes are the version's section of `CHANGELOG.md`, copied as written. Then select **Publish release**. Publishing makes it the latest release, and installed apps that check for updates are offered it.
+8. Merge that pull request, then tag the merge commit `v<version>` and push the tag. The release workflow builds, signs and tests the installers and creates a **draft** release (see [Signed releases](#signed-releases)).
+9. Check the draft: the assets, the "-unsigned" labels if any, and the notes. Its notes are the version's section of `CHANGELOG.md`, copied as written. Then select **Publish release**. Publishing makes it the latest release, and installed apps that check for updates are offered it.
 
 ## Connect catalogue key (owner)
 
@@ -39,11 +54,11 @@ The Connect list (ADR-0018) is used only if the catalogue is signed with the own
 node scripts/connect/new-key.mjs ~/path/outside/the/repo/demios-catalogue-key.pem
 ```
 
-It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/connect/catalogue.pub`, which you commit; release builds compile it in. Then sign the catalogue (step 6 above). Anyone who edits the catalogue signs it again with the test key (`node scripts/connect/sign-catalogue.mjs --test`) so debug builds with the `connect-test-key` feature can read it; a test fails until they do.
+It writes the private key where you say (it refuses a path inside the repository) and the public key to `apps/desktop/connect/catalogue.pub`, which you commit; release builds compile it in. Then sign the catalogue (step 7 above). Anyone who edits the catalogue signs it again with the test key (`node scripts/connect/sign-catalogue.mjs --test`) so debug builds with the `connect-test-key` feature can read it; a test fails until they do.
 
 ## Signed releases
 
-> The release workflow is being added under [#120](https://github.com/mimshavandi/demios-desktop/issues/120). Until it lands, steps 5 and 6 above describe how releases will work, and the secrets below can already be set up.
+> The release workflow is being added under [#120](https://github.com/mimshavandi/almend-desktop/issues/120). Until it lands, steps 5 and 6 above describe how releases will work, and the secrets below can already be set up.
 
 The release workflow (`.github/workflows/release.yml`) runs for a `v*` tag, or by hand from `main`. Its jobs use the GitHub Environment **`release`**, which only `main` and `v*` tags may use. The signing secrets live there, so a pull-request build can't read them.
 
@@ -67,3 +82,12 @@ The updater secrets can also stay at repository level; the release jobs read the
 - **Without the updater key** no release is built: every release must be able to update itself.
 
 `scripts/release/signing-check.mjs` makes these decisions, and `scripts/release/latest-json.mjs` writes the updater manifest from the signed bundles. Both have tests in CI.
+### The sandbox launcher
+
+Local tool servers and skill scripts run through `dn-sandbox-launch` (ADR-0021, Amendment A). Every release build stages it first, with `node scripts/package/stage-sandbox-launcher.mjs`, and passes `--config tauri.sandbox.conf.json` to `tauri build`. Tauri then puts the launcher next to the app's own executable:
+
+- **macOS:** `Contents/MacOS/dn-sandbox-launch`, signed with the app's identity and hardened runtime and notarized with it. A launcher left unsigned would fail notarization, so check it with `codesign --verify --strict` after a build.
+- **Linux:** `/usr/bin/dn-sandbox-launch` in the `.deb` and `.rpm`, `usr/bin/` in the AppImage.
+- **Windows:** no launcher yet. A local tool server there says the sandbox isn't available; it never runs without one unless the person chose "Run without sandbox".
+
+Development builds don't list the launcher in `tauri.conf.json`, so they, `cargo test` and clippy never need the staged file. Run `cargo build -p dn-sandbox` to put a launcher next to a debug app. Every workflow that builds a release must run the same stage step before it builds.

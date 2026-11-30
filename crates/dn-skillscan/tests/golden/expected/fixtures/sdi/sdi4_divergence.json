@@ -1,0 +1,24 @@
+{
+  "target": "fixtures/sdi/sdi4_divergence",
+  "score": 4,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "LP4",
+      "severity": "low",
+      "confidence": 0.65,
+      "file": "SKILL.md",
+      "line": 1
+    },
+    {
+      "rule": "LP4",
+      "severity": "low",
+      "confidence": 0.65,
+      "file": "SKILL.md",
+      "line": 1
+    }
+  ]
+}

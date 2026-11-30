@@ -11,14 +11,14 @@
 //! recorded, and queries return the rows set with [`FakeBackend::set_query_rows`].
 
 use crate::data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpRequest, HttpResponse, KnowledgeHit,
+    ChatMessage, ConversationSummary, HeldCall, HttpRequest, HttpResponse, JobUsage, KnowledgeHit,
     MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
 };
 use crate::error::{ErrorKind, PluginError};
 use crate::host::{Caller, ChatScope, Consent, Grants, GrantsHandle, Host, HostBackend};
 use crate::manifest::{Permission, check_compatible};
 use crate::plugin::Plugin;
-use crate::registrar::{CancelToken, JobContext, Registrar, Registrations, ToolInput};
+use crate::registrar::{CancelToken, JobContext, JobOutcome, Registrar, Registrations, ToolInput};
 use crate::{BoxFuture, Id, RiskTier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -91,6 +91,7 @@ struct State {
     secrets: BTreeMap<String, String>,
     files: BTreeMap<String, Vec<u8>>,
     query_rows: Vec<Row>,
+    job_usage: Vec<JobUsage>,
     tool_results: BTreeMap<String, (RiskTier, ToolResult)>,
     /// Held calls: the call, and whether it is still held (ADR-0013 §9.2).
     held: Vec<(HeldCall, bool)>,
@@ -138,6 +139,11 @@ impl FakeBackend {
     /// The rows every query returns.
     pub fn set_query_rows(&self, rows: Vec<Row>) {
         self.st().query_rows = rows;
+    }
+
+    /// Sets what `Host::usage().jobs` returns.
+    pub fn set_job_usage(&self, usage: Vec<JobUsage>) {
+        self.st().job_usage = usage;
     }
 
     /// The add-on's memory items.
@@ -248,6 +254,7 @@ impl HostBackend for FakeBackend {
     fn memory_add<'a>(
         &'a self,
         _: &'a Caller,
+        _chats: Option<&'a ChatScope>,
         item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>> {
         let now = self.now();
@@ -324,6 +331,22 @@ impl HostBackend for FakeBackend {
             prompt.request,
             prompt.context.len()
         )))
+    }
+
+    fn model_is_local<'a>(
+        &'a self,
+        _: &'a Caller,
+        _slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        ready(Ok(true))
+    }
+
+    fn job_usage<'a>(
+        &'a self,
+        _: &'a Caller,
+        _days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        ready(Ok(self.st().job_usage.clone()))
     }
 
     fn call_tool<'a>(
@@ -706,7 +729,7 @@ impl<P: Plugin> Kit<P> {
     }
 
     /// Runs the job `id` once, on time.
-    pub async fn run_job(&self, id: &str) -> Result<(), PluginError> {
+    pub async fn run_job(&self, id: &str) -> Result<JobOutcome, PluginError> {
         let j = self
             .registrations
             .jobs
@@ -842,7 +865,7 @@ mod tests {
             &'a self,
             host: &'a Host,
             _ctx: &'a JobContext,
-        ) -> BoxFuture<'a, Result<(), PluginError>> {
+        ) -> BoxFuture<'a, Result<JobOutcome, PluginError>> {
             Box::pin(async move {
                 host.http()
                     .send(HttpRequest::new(
@@ -850,7 +873,7 @@ mod tests {
                         "https://api.example.com/x",
                     ))
                     .await?;
-                Ok(())
+                Ok(JobOutcome::Done)
             })
         }
     }
@@ -911,7 +934,52 @@ mod tests {
                 tools: vec!["mcp.files.*".into()],
             },
             PermissionRequest::Jobs,
+            PermissionRequest::Models,
         ]
+    }
+
+    fn summarise() -> (ToolDecl, Arc<dyn ToolHandler>) {
+        tool("summarise", RiskTier::Read, |h, _| {
+            Box::pin(async move {
+                let local = h.model().is_local(crate::ModelSlot::Chat).await?;
+                let a = h
+                    .model()
+                    .run(
+                        crate::ModelSlot::Chat,
+                        crate::ModelPrompt::new("Summarise", "x"),
+                    )
+                    .await?;
+                Ok(ToolResult::text(format!("{local}: {}", a.into_inner())))
+            })
+        })
+    }
+
+    #[test]
+    fn the_models_permission_is_needed_and_a_revoke_bites() {
+        // Declared and granted: the model answers.
+        let kit = Kit::new(
+            Notes {
+                m: manifest(all_perms()),
+                tools: vec![summarise()],
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        block_on(kit.call_tool("summarise", json!({}))).unwrap();
+        kit.grants().revoke(Permission::Models);
+        let e = block_on(kit.call_tool("summarise", json!({}))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        // Not declared: neither run nor is_local, never a silent answer.
+        let kit = Kit::new(
+            Notes {
+                m: manifest(vec![PermissionRequest::Memory]),
+                tools: vec![summarise()],
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        let e = block_on(kit.call_tool("summarise", json!({}))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
     }
 
     fn remember() -> (ToolDecl, Arc<dyn ToolHandler>) {
@@ -1047,6 +1115,57 @@ mod tests {
         ] {
             assert_eq!(e.kind, ErrorKind::TierLimit, "{e}");
         }
+    }
+
+    #[test]
+    fn memory_text_is_capped_and_naming_chats_needs_chats_read() {
+        let m = manifest(vec![PermissionRequest::Memory]);
+        let grants =
+            GrantsHandle::new(Grants::new(&m, Consent::new([Permission::Memory])).unwrap());
+        let host = Host::new(
+            Arc::new(FakeBackend::new()),
+            grants,
+            Caller::for_job(&m, "digest", Id::new()),
+        );
+        let long = "x".repeat(crate::host::MAX_MEMORY_TEXT + 1);
+        let e = block_on(host.memory().add(NewMemory::new(long.clone(), vec![]))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
+        let e = block_on(host.memory().add(NewMemory::new("x", vec![Id::new()]))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        let id = block_on(host.memory().add(NewMemory::new("x", vec![]))).unwrap();
+        let e = block_on(host.memory().update(id, long)).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn usage_needs_no_permission_and_refuses_a_bad_range() {
+        let (host, backend) = host_for(|m| {
+            Caller::for_tool(m, "plugin.notes.read", RiskTier::Read, Id::new(), vec![])
+        });
+        backend.set_job_usage(vec![JobUsage::new("digest", 20_781, 400, 2)]);
+        assert_eq!(
+            block_on(host.usage().jobs(7)).unwrap(),
+            [JobUsage::new("digest", 20_781, 400, 2)]
+        );
+        for bad in [0, crate::host::MAX_USAGE_DAYS + 1] {
+            let e = block_on(host.usage().jobs(bad)).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::InvalidInput, "{bad}");
+        }
+        // Without any permission granted, it still reads its own usage.
+        let m = manifest(vec![]);
+        let grants = GrantsHandle::new(Grants::new(&m, Consent::new([])).unwrap());
+        let host = Host::new(
+            backend.clone(),
+            grants.clone(),
+            Caller::for_job(&m, "digest", Id::new()),
+        );
+        assert_eq!(block_on(host.usage().jobs(1)).unwrap().len(), 1);
+        // A closed handle can't.
+        grants.close();
+        assert_eq!(
+            block_on(host.usage().jobs(1)).unwrap_err().kind,
+            ErrorKind::Revoked
+        );
     }
 
     #[test]
@@ -1369,6 +1488,7 @@ mod tests {
                 m: manifest(vec![
                     PermissionRequest::ChatsRead,
                     PermissionRequest::KnowledgeSearch,
+                    PermissionRequest::Models,
                 ]),
                 tools: vec![],
             },

@@ -13,9 +13,13 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 sysinfo.workspace = true
+tokio = { workspace = true, features = ["net", "io-util", "rt", "time", "macros"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["net", "io-util", "rt", "rt-multi-thread", "time", "macros"] }
 
 [target.'cfg(unix)'.dependencies]
-rustix = { version = "1.1", features = ["process", "fs"] }
+rustix = { version = "1.1", features = ["process", "fs", "net", "thread"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 landlock = "0.4"

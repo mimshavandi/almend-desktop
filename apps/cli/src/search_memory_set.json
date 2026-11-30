@@ -1,0 +1,726 @@
+{
+ "docs": [
+  {
+   "id": "m01",
+   "subject": "meetings",
+   "text": "Prefers meetings after 10:00 and never on Friday afternoons."
+  },
+  {
+   "id": "m02",
+   "subject": "Mia",
+   "text": "Daughter Mia's birthday is on 14 March."
+  },
+  {
+   "id": "m03",
+   "subject": "diet",
+   "text": "Is vegetarian and allergic to hazelnuts."
+  },
+  {
+   "id": "m04",
+   "subject": "car",
+   "text": "Drives a 2019 Skoda Octavia estate; the next service is due in June."
+  },
+  {
+   "id": "m05",
+   "subject": "work",
+   "text": "Works as a structural engineer at a firm in Duisburg."
+  },
+  {
+   "id": "m06",
+   "subject": "language",
+   "text": "Wants replies in German when the question is in German."
+  },
+  {
+   "id": "m07",
+   "subject": "running",
+   "text": "Training for the Berlin half marathon in April, four runs a week."
+  },
+  {
+   "id": "m08",
+   "subject": "flat",
+   "text": "Rents a flat in Essen-Rüttenscheid; the landlord is Mr Brandt."
+  },
+  {
+   "id": "m09",
+   "subject": "manager",
+   "text": "Reports to Sabine Krüger, head of the bridges team."
+  },
+  {
+   "id": "m10",
+   "subject": "editor",
+   "text": "Writes code in Zed with the vim keymap."
+  },
+  {
+   "id": "m11",
+   "subject": "coffee",
+   "text": "Drinks oat-milk flat whites, no sugar."
+  },
+  {
+   "id": "m12",
+   "subject": "holiday",
+   "text": "Booked a holiday in Porto from 3 to 10 August."
+  },
+  {
+   "id": "m13",
+   "subject": "doctor",
+   "text": "Her GP is Dr Aydin at the practice on Kettwiger Straße."
+  },
+  {
+   "id": "m14",
+   "subject": "cat",
+   "text": "Has a cat called Pixel who needs a pill every evening."
+  },
+  {
+   "id": "m15",
+   "subject": "partner",
+   "text": "Her partner Tom works night shifts at the hospital."
+  },
+  {
+   "id": "m16",
+   "subject": "gym",
+   "text": "Goes to the climbing gym on Monday evenings."
+  },
+  {
+   "id": "m17",
+   "subject": "phone",
+   "text": "Uses an iPhone 13 and doesn't want app suggestions for Android."
+  },
+  {
+   "id": "m18",
+   "subject": "reading",
+   "text": "Is reading through all of Ursula K. Le Guin's novels this year."
+  },
+  {
+   "id": "m19",
+   "subject": "Steuer",
+   "text": "Die Steuererklärung macht Herr Vogel, ihr Steuerberater, jedes Jahr bis Ende Juli."
+  },
+  {
+   "id": "m20",
+   "subject": "Sport",
+   "text": "Spielt dienstags Volleyball im Verein in Bochum."
+  },
+  {
+   "id": "m21",
+   "subject": "Bank",
+   "text": "Hat ihr Girokonto bei der Sparkasse und eine Kreditkarte bei der DKB."
+  },
+  {
+   "id": "m22",
+   "subject": "Eltern",
+   "text": "Ihre Eltern wohnen in Münster; sonntags telefoniert sie mit ihrer Mutter."
+  },
+  {
+   "id": "m23",
+   "subject": "Auto",
+   "text": "Der TÜV für das Auto läuft im September ab."
+  },
+  {
+   "id": "m24",
+   "subject": "Lernen",
+   "text": "Lernt Spanisch mit einem Kurs an der Volkshochschule, donnerstags um 18 Uhr."
+  },
+  {
+   "id": "m25",
+   "subject": "Wohnung",
+   "text": "Sucht eine größere Wohnung mit Balkon, höchstens 1.400 Euro warm."
+  },
+  {
+   "id": "m26",
+   "subject": "Arbeitsweg",
+   "text": "Fährt mit der S-Bahn zur Arbeit, die S1 um 7:42 Uhr."
+  },
+  {
+   "id": "m27",
+   "subject": "Musik",
+   "text": "Spielt seit der Schulzeit Cello, heute im Kammerorchester."
+  },
+  {
+   "id": "m28",
+   "subject": "Urlaub",
+   "text": "Mag keine Flugreisen und fährt lieber mit dem Zug in den Urlaub."
+  },
+  {
+   "id": "m29",
+   "subject": "Garten",
+   "text": "Hat einen Schrebergarten mit Tomaten und Kürbissen."
+  },
+  {
+   "id": "m30",
+   "subject": "Bruder",
+   "text": "Ihr Bruder Jonas lebt in Wien und arbeitet als Koch."
+  },
+  {
+   "id": "m31",
+   "subject": "Allergie",
+   "text": "Hat Heuschnupfen im Frühling und nimmt dann Cetirizin."
+  },
+  {
+   "id": "m32",
+   "subject": "cuisine",
+   "text": "Aime cuisiner le dimanche, surtout des plats indiens."
+  },
+  {
+   "id": "m33",
+   "subject": "voisine",
+   "text": "Sa voisine Claire garde le chat quand elle part en voyage."
+  },
+  {
+   "id": "m34",
+   "subject": "vélo",
+   "text": "Va au bureau à vélo quand il ne pleut pas."
+  },
+  {
+   "id": "m35",
+   "subject": "sommeil",
+   "text": "Se couche vers 23 heures et se lève à 6 h 30."
+  },
+  {
+   "id": "m36",
+   "subject": "assurance",
+   "text": "Son assurance habitation est chez la MAIF, renouvellement en octobre."
+  },
+  {
+   "id": "m37",
+   "subject": "langue",
+   "text": "Parle français avec sa grand-mère à Lyon."
+  },
+  {
+   "id": "m38",
+   "subject": "film",
+   "text": "Préfère les films en version originale sous-titrée."
+  },
+  {
+   "id": "m39",
+   "subject": "dentiste",
+   "text": "Son dentiste est le docteur Morel, contrôle tous les six mois."
+  },
+  {
+   "id": "m40",
+   "subject": "bebida",
+   "text": "No bebe alcohol entre semana."
+  },
+  {
+   "id": "m41",
+   "subject": "amiga",
+   "text": "Su mejor amiga, Lucía, vive en Valencia y tiene dos hijos."
+  },
+  {
+   "id": "m42",
+   "subject": "trabajo remoto",
+   "text": "Trabaja desde casa los martes y los jueves."
+  },
+  {
+   "id": "m43",
+   "subject": "guitarra",
+   "text": "Está aprendiendo guitarra con vídeos los fines de semana."
+  },
+  {
+   "id": "m44",
+   "subject": "plantas",
+   "text": "Tiene un ficus y dos cactus en la oficina."
+  },
+  {
+   "id": "m45",
+   "subject": "alergia",
+   "text": "Es alérgica a la penicilina."
+  },
+  {
+   "id": "m46",
+   "subject": "ahorro",
+   "text": "Ahorra para un coche eléctrico, quiere comprarlo en 2028."
+  },
+  {
+   "id": "m47",
+   "subject": "café",
+   "text": "Compra el café en grano en una tostadora del barrio."
+  },
+  {
+   "id": "m48",
+   "subject": "pódcast",
+   "text": "Escucha pódcasts de historia mientras corre."
+  },
+  {
+   "id": "m49",
+   "subject": "vacuna",
+   "text": "Le toca la vacuna del tétanos el año que viene."
+  },
+  {
+   "id": "m50",
+   "subject": "cumpleaños",
+   "text": "Su cumpleaños es el 2 de noviembre y no le gustan las fiestas sorpresa."
+  }
+ ],
+ "queries": [
+  {
+   "lang": "en",
+   "text": "When is Mia's birthday?",
+   "doc": "m02"
+  },
+  {
+   "lang": "en",
+   "text": "When do I need a present for my daughter?",
+   "doc": "m02"
+  },
+  {
+   "lang": "en",
+   "text": "What time of day should I suggest for a call with her?",
+   "doc": "m01"
+  },
+  {
+   "lang": "en",
+   "text": "Can I order her the chocolate spread with nuts?",
+   "doc": "m03"
+  },
+  {
+   "lang": "en",
+   "text": "Which restaurant dishes are fine for her to eat?",
+   "doc": "m03"
+  },
+  {
+   "lang": "en",
+   "text": "When does the car need to go to the garage?",
+   "doc": "m04"
+  },
+  {
+   "lang": "en",
+   "text": "What does she do for a living?",
+   "doc": "m05"
+  },
+  {
+   "lang": "en",
+   "text": "How is her race preparation going, how often does she train?",
+   "doc": "m07"
+  },
+  {
+   "lang": "en",
+   "text": "Who should I contact about a broken heater in the apartment?",
+   "doc": "m08"
+  },
+  {
+   "lang": "en",
+   "text": "Who is her boss?",
+   "doc": "m09"
+  },
+  {
+   "lang": "en",
+   "text": "Which text editor does she use?",
+   "doc": "m10"
+  },
+  {
+   "lang": "en",
+   "text": "How does she take her coffee?",
+   "doc": "m11"
+  },
+  {
+   "lang": "en",
+   "text": "Is she away in summer?",
+   "doc": "m12"
+  },
+  {
+   "lang": "en",
+   "text": "Which physician should she book an appointment with?",
+   "doc": "m13"
+  },
+  {
+   "lang": "en",
+   "text": "Does the pet need any medicine?",
+   "doc": "m14"
+  },
+  {
+   "lang": "en",
+   "text": "When is her partner usually asleep during the day?",
+   "doc": "m15"
+  },
+  {
+   "lang": "en",
+   "text": "What does she do on Monday nights?",
+   "doc": "m16"
+  },
+  {
+   "lang": "en",
+   "text": "Should I recommend her an Android app?",
+   "doc": "m17"
+  },
+  {
+   "lang": "en",
+   "text": "Which author is she reading at the moment?",
+   "doc": "m18"
+  },
+  {
+   "lang": "de",
+   "text": "Wer kümmert sich um ihre Steuern?",
+   "doc": "m19"
+  },
+  {
+   "lang": "de",
+   "text": "An welchem Abend hat sie Training im Verein?",
+   "doc": "m20"
+  },
+  {
+   "lang": "de",
+   "text": "Bei welcher Bank ist ihr Konto?",
+   "doc": "m21"
+  },
+  {
+   "lang": "de",
+   "text": "Wann ruft sie normalerweise zu Hause an?",
+   "doc": "m22"
+  },
+  {
+   "lang": "de",
+   "text": "Wann muss das Auto zur Hauptuntersuchung?",
+   "doc": "m23"
+  },
+  {
+   "lang": "de",
+   "text": "Welche Fremdsprache lernt sie gerade?",
+   "doc": "m24"
+  },
+  {
+   "lang": "de",
+   "text": "Wie viel darf die neue Wohnung kosten?",
+   "doc": "m25"
+  },
+  {
+   "lang": "de",
+   "text": "Wie kommt sie morgens ins Büro?",
+   "doc": "m26"
+  },
+  {
+   "lang": "de",
+   "text": "Welches Instrument spielt sie?",
+   "doc": "m27"
+  },
+  {
+   "lang": "de",
+   "text": "Soll ich ihr einen Flug für die Reise buchen?",
+   "doc": "m28"
+  },
+  {
+   "lang": "de",
+   "text": "Was baut sie in ihrem Garten an?",
+   "doc": "m29"
+  },
+  {
+   "lang": "de",
+   "text": "Wo wohnt ihr Bruder?",
+   "doc": "m30"
+  },
+  {
+   "lang": "de",
+   "text": "Welches Medikament nimmt sie gegen ihre Pollenallergie?",
+   "doc": "m31"
+  },
+  {
+   "lang": "fr",
+   "text": "Quel type de cuisine aime-t-elle préparer ?",
+   "doc": "m32"
+  },
+  {
+   "lang": "fr",
+   "text": "Qui s'occupe du chat pendant ses voyages ?",
+   "doc": "m33"
+  },
+  {
+   "lang": "fr",
+   "text": "Comment va-t-elle au travail ?",
+   "doc": "m34"
+  },
+  {
+   "lang": "fr",
+   "text": "À quelle heure se lève-t-elle ?",
+   "doc": "m35"
+  },
+  {
+   "lang": "fr",
+   "text": "Quand faut-il renouveler l'assurance de la maison ?",
+   "doc": "m36"
+  },
+  {
+   "lang": "fr",
+   "text": "Avec qui parle-t-elle français ?",
+   "doc": "m37"
+  },
+  {
+   "lang": "fr",
+   "text": "Faut-il lui proposer un film doublé ?",
+   "doc": "m38"
+  },
+  {
+   "lang": "fr",
+   "text": "Quand a-t-elle son prochain contrôle chez le dentiste ?",
+   "doc": "m39"
+  },
+  {
+   "lang": "es",
+   "text": "¿Puedo ofrecerle vino un miércoles?",
+   "doc": "m40"
+  },
+  {
+   "lang": "es",
+   "text": "¿Dónde vive su mejor amiga?",
+   "doc": "m41"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué días trabaja desde casa?",
+   "doc": "m42"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué instrumento está aprendiendo?",
+   "doc": "m43"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué plantas tiene en el trabajo?",
+   "doc": "m44"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué antibiótico no puede tomar?",
+   "doc": "m45"
+  },
+  {
+   "lang": "es",
+   "text": "¿Para qué está ahorrando?",
+   "doc": "m46"
+  },
+  {
+   "lang": "es",
+   "text": "¿Dónde compra el café?",
+   "doc": "m47"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué escucha cuando sale a correr?",
+   "doc": "m48"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué vacuna le toca pronto?",
+   "doc": "m49"
+  },
+  {
+   "lang": "es",
+   "text": "¿Le organizo una fiesta sorpresa por su cumpleaños?",
+   "doc": "m50"
+  },
+  {
+   "lang": "de-en",
+   "text": "Wann hat ihre Tochter Geburtstag?",
+   "doc": "m02"
+  },
+  {
+   "lang": "de-en",
+   "text": "Was darf sie wegen ihrer Allergie nicht essen?",
+   "doc": "m03"
+  },
+  {
+   "lang": "de-en",
+   "text": "Wer ist ihre Hausärztin oder ihr Hausarzt?",
+   "doc": "m13"
+  },
+  {
+   "lang": "fr-en",
+   "text": "Comment s'appelle son chat ?",
+   "doc": "m14"
+  },
+  {
+   "lang": "es-en",
+   "text": "¿Cuándo son sus vacaciones en Oporto?",
+   "doc": "m12"
+  },
+  {
+   "lang": "fr-en",
+   "text": "Pour quelle course s'entraîne-t-elle ?",
+   "doc": "m07"
+  },
+  {
+   "lang": "es-en",
+   "text": "¿Qué editor de código usa?",
+   "doc": "m10"
+  },
+  {
+   "lang": "fr-en",
+   "text": "Qui est sa responsable au travail ?",
+   "doc": "m09"
+  },
+  {
+   "lang": "en-de",
+   "text": "When is the vehicle inspection due?",
+   "doc": "m23"
+  },
+  {
+   "lang": "en-de",
+   "text": "Which instrument does she play?",
+   "doc": "m27"
+  },
+  {
+   "lang": "en-de",
+   "text": "Where do her parents live?",
+   "doc": "m22"
+  },
+  {
+   "lang": "es-de",
+   "text": "¿Qué idioma está aprendiendo en la Volkshochschule?",
+   "doc": "m24"
+  },
+  {
+   "lang": "fr-de",
+   "text": "Quel train prend-elle pour aller au travail ?",
+   "doc": "m26"
+  },
+  {
+   "lang": "en-de",
+   "text": "What does her brother do for a living?",
+   "doc": "m30"
+  },
+  {
+   "lang": "en-fr",
+   "text": "Who looks after her cat when she travels?",
+   "doc": "m33"
+  },
+  {
+   "lang": "de-fr",
+   "text": "Bei welcher Versicherung ist ihr Haus versichert?",
+   "doc": "m36"
+  },
+  {
+   "lang": "es-fr",
+   "text": "¿Con quién habla francés?",
+   "doc": "m37"
+  },
+  {
+   "lang": "en-fr",
+   "text": "What time does she go to bed?",
+   "doc": "m35"
+  },
+  {
+   "lang": "en-es",
+   "text": "Is she allergic to any antibiotic?",
+   "doc": "m45"
+  },
+  {
+   "lang": "de-es",
+   "text": "Wo lebt ihre beste Freundin?",
+   "doc": "m41"
+  },
+  {
+   "lang": "fr-es",
+   "text": "Quand est son anniversaire ?",
+   "doc": "m50"
+  },
+  {
+   "lang": "en-es",
+   "text": "Which days does she work from home?",
+   "doc": "m42"
+  },
+  {
+   "lang": "en",
+   "text": "Is there a day of the week I shouldn't schedule her afternoon meetings?",
+   "doc": "m01"
+  },
+  {
+   "lang": "en",
+   "text": "What should I avoid putting in a cake for her?",
+   "doc": "m03"
+  },
+  {
+   "lang": "en",
+   "text": "Which neighbourhood does she rent in?",
+   "doc": "m08"
+  },
+  {
+   "lang": "en",
+   "text": "What does the cat need each night?",
+   "doc": "m14"
+  },
+  {
+   "lang": "en",
+   "text": "Does her partner work during the day?",
+   "doc": "m15"
+  },
+  {
+   "lang": "en",
+   "text": "Where can she go bouldering this week?",
+   "doc": "m16"
+  },
+  {
+   "lang": "en",
+   "text": "What should I write back in when she asks me something in German?",
+   "doc": "m06"
+  },
+  {
+   "lang": "de",
+   "text": "Bis wann muss die Steuererklärung fertig sein?",
+   "doc": "m19"
+  },
+  {
+   "lang": "de",
+   "text": "Welche Kreditkarte hat sie?",
+   "doc": "m21"
+  },
+  {
+   "lang": "de",
+   "text": "Hat sie einen Balkon in der neuen Wohnung als Wunsch?",
+   "doc": "m25"
+  },
+  {
+   "lang": "de",
+   "text": "Wie reist sie am liebsten?",
+   "doc": "m28"
+  },
+  {
+   "lang": "de",
+   "text": "Was hat sie im Frühling für Beschwerden?",
+   "doc": "m31"
+  },
+  {
+   "lang": "fr",
+   "text": "Quel jour cuisine-t-elle ?",
+   "doc": "m32"
+  },
+  {
+   "lang": "fr",
+   "text": "Prend-elle le vélo quand il pleut ?",
+   "doc": "m34"
+  },
+  {
+   "lang": "fr",
+   "text": "Tous les combien va-t-elle chez le dentiste ?",
+   "doc": "m39"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuántos hijos tiene Lucía?",
+   "doc": "m41"
+  },
+  {
+   "lang": "es",
+   "text": "¿Cuándo practica la guitarra?",
+   "doc": "m43"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué tipo de coche quiere comprar?",
+   "doc": "m46"
+  },
+  {
+   "lang": "es",
+   "text": "¿Qué tipo de pódcast le gusta?",
+   "doc": "m48"
+  },
+  {
+   "lang": "en",
+   "text": "When does the car's service come up?",
+   "doc": "m04"
+  },
+  {
+   "lang": "de",
+   "text": "Wie heißt der Steuerberater?",
+   "doc": "m19"
+  }
+ ]
+}

@@ -45,7 +45,7 @@ export function forgetHubSearch(): void {
 /**
  * The add-model dialog's content (#174): search Hugging Face, open a repo, pick a version.
  * Download hands the version to `onDownload` (the On this device list runs it and shows its
- * progress) and the dialog closes. Opened by a demios:// link, it starts on that model.
+ * progress) and the dialog closes. Opened by an almend:// link, it starts on that model.
  */
 export function AddFromHub({
   api,
@@ -59,7 +59,7 @@ export function AddFromHub({
   onDownload: (d: HubDownload) => void;
   /** Whether a version is downloading now (started earlier from this list). */
   isDownloading: (key: string) => boolean;
-  /** Opened by a demios:// link: go straight to its confirmation. */
+  /** Opened by an almend:// link: go straight to its confirmation. */
   link?: AddModelLink | null;
 }) {
   const [text, setTextState] = useState(lastQuery);
@@ -333,7 +333,7 @@ function RepoDetail({
           </span>
           {view.fit_unknown && (
             <InlineMessage tone="warning">
-              Demios couldn't read this model's details, so it can't tell whether it fits this computer.
+              Almend couldn't read this model's details, so it can't tell whether it fits this computer.
             </InlineMessage>
           )}
           {view.license.warning !== null && (
@@ -341,7 +341,7 @@ function RepoDetail({
           )}
           {view.gated && <HfToken api={api} onSaved={() => void load()} />}
           {view.variants.length === 0 ? (
-            <p className="dn-help">This repo has no GGUF files Demios can run.</p>
+            <p className="dn-help">This repo has no GGUF files Almend can run.</p>
           ) : (
             <ul className="hub-variants" aria-label="Versions">
               {[...view.variants]
@@ -376,7 +376,7 @@ function RepoDetail({
                         )}
                       </span>
                       {!v.verifiable && (
-                        <span className="dn-help">No published checksum, so Demios won't download it.</span>
+                        <span className="dn-help">No published checksum, so Almend won't download it.</span>
                       )}
                     </div>
                     <div className="row-actions local-actions">

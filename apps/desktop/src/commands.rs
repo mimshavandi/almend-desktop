@@ -103,7 +103,7 @@ pub async fn report_problem(
         tracing::warn!("could not open the browser: {e}");
         IpcError::new(
             "unavailable",
-            "Couldn't open your browser. Report at github.com/mimshavandi/demios-desktop/issues.",
+            "Couldn't open your browser. Report at github.com/mimshavandi/almend-desktop/issues.",
         )
     })
 }
@@ -188,8 +188,13 @@ pub async fn list_conversations(state: AppStateRef<'_>) -> IpcResult<Vec<Convers
 pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
+    incognito: Option<bool>,
 ) -> IpcResult<Conversation> {
-    blocking(&state, move |s| s.create_conversation_in(project_id)).await
+    let incognito = incognito.unwrap_or(false);
+    blocking(&state, move |s| {
+        s.create_conversation_with(project_id, incognito)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -203,11 +208,9 @@ pub async fn rename_conversation(
         return Err(IpcError::invalid("Title must be 1–200 characters."));
     }
     blocking(&state, move |s| {
-        Ok(store::rename_conversation(
-            &*s.db()?,
-            conversation_id,
-            &title,
-        )?)
+        store::rename_conversation(&*s.db()?, conversation_id, &title)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -315,7 +318,10 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
     blocking(&state, move |s| {
-        Ok(store::delete_conversation(&*s.db()?, conversation_id)?)
+        store::delete_conversation(&*s.db()?, conversation_id)?;
+        // Out of the chat search at once, not only when it's purged at the next start.
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -323,7 +329,9 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
 #[tauri::command]
 pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     blocking(&state, move |s| {
-        Ok(store::restore_conversation(&*s.db()?, conversation_id)?)
+        store::restore_conversation(&*s.db()?, conversation_id)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -334,6 +342,24 @@ pub async fn list_messages(
     conversation_id: Id,
 ) -> IpcResult<Vec<StoredMessage>> {
     blocking(&state, move |s| s.list_messages(conversation_id)).await
+}
+
+/// The chat's running summary, if its earlier messages were summarised for the model
+/// (ADR-0020 §3): where the marker goes and the summary word for word (design SummaryMarker).
+#[tauri::command]
+pub async fn get_chat_summary(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<chat::SummaryView>> {
+    blocking(&state, move |s| {
+        Ok(
+            dn_store::summary::get(&*s.db()?, conversation_id)?.map(|x| chat::SummaryView {
+                first_verbatim: x.first_verbatim,
+                text: x.text,
+            }),
+        )
+    })
+    .await
 }
 
 fn channel_sink(ch: Channel<ChatEvent>) -> impl chat::EventSink {
@@ -739,7 +765,7 @@ pub const LOCAL_REMOVE_UNDO: std::time::Duration = std::time::Duration::from_sec
 /// Removes a downloaded model with Undo (#176). At once: the model is no longer offered or
 /// loaded, and every task it was the model for is emptied (the task then asks for a choice
 /// instead of quietly using another model). When the undo window ends, its files are deleted
-/// (everything Demios wrote for it, nothing else). Refused, with a user message and nothing
+/// (everything Almend wrote for it, nothing else). Refused, with a user message and nothing
 /// changed, for Hugging Face cache models and a folder the user chose (the row's
 /// `remove_blocked` says why). Row updates arrive through `watch_local_models`.
 #[tauri::command]
@@ -1040,7 +1066,11 @@ pub async fn sign_in_mcp_server(
                 tracing::warn!("oauth begin for `{}`: {e}", cfg.id);
                 IpcError::new(
                     "sign_in",
-                    "The server didn't offer a way to sign in. Check its address, then try again.",
+                    e.person_message.unwrap_or_else(|| {
+                        "The server didn't offer a way to sign in. Check its address, then try \
+                         again."
+                            .into()
+                    }),
                 )
             })?;
         let url = pending.authorize_url().to_owned();
@@ -1048,20 +1078,28 @@ pub async fn sign_in_mcp_server(
             tracing::warn!("refusing to open a non-https sign-in URL for `{}`", cfg.id);
             return Err(IpcError::new(
                 "sign_in",
-                "The server's sign-in page isn't a secure (https) address, so Demios didn't open it.",
+                "The server's sign-in page isn't a secure (https) address, so Almend didn't open it.",
             ));
         }
         app.opener().open_url(url, None::<&str>).map_err(|e| {
             tracing::warn!("could not open the browser: {e}");
             IpcError::new("unavailable", "Couldn't open your browser.")
         })?;
+        let state = pending.state().ok_or_else(|| {
+            tracing::warn!("sign-in URL for `{}` has no state", cfg.id);
+            IpcError::new("sign_in", "Sign-in couldn't start safely. Try again.")
+        })?;
         let callback = redirect
-            .wait_timeout(SIGN_IN_TIMEOUT)
+            .wait_timeout(&state, SIGN_IN_TIMEOUT)
             .await
             .map_err(|_| IpcError::new("timeout", "Sign-in took too long. Try again."))?;
         pending.complete(&callback).await.map_err(|e| {
             tracing::warn!("oauth complete for `{}`: {e}", cfg.id);
-            IpcError::new("sign_in", "Sign-in didn't finish. Try again.")
+            IpcError::new(
+                "sign_in",
+                e.person_message
+                    .unwrap_or_else(|| "Sign-in didn't finish. Try again.".into()),
+            )
         })?;
         // The token is for the server as it was when sign-in started. If it was removed or
         // changed meanwhile, throw the token away instead of connecting.
@@ -1298,7 +1336,7 @@ pub async fn delete_hf_token(state: AppStateRef<'_>) -> IpcResult<bool> {
     .await
 }
 
-// ---- demios://models/add links (T-INF-12)
+// ---- almend://models/add links (T-INF-12)
 
 /// The add-model screen subscribes to links from the OS; returns one that arrived first.
 #[tauri::command]
@@ -1351,6 +1389,8 @@ mod tests {
             license: "mit".into(),
             notes: String::new(),
             tool_support: None,
+            template_sha256: None,
+            tokenizer_sha256: None,
         }
     }
 
@@ -1484,7 +1524,7 @@ fn remote_ref(model_ref: &str) -> IpcResult<dn_core::model::ModelRef> {
     }
 }
 
-/// What Demios knows about `model`'s size: from the provider or server, its table of
+/// What Almend knows about `model`'s size: from the provider or server, its table of
 /// published sizes, or the person. Blocking: may read a key and ask the provider.
 fn model_context_of(s: &AppState, model: &dn_core::model::ModelRef) -> IpcResult<ModelContext> {
     let backend = s

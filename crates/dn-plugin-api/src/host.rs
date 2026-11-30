@@ -21,7 +21,7 @@
 //! target tool's tier, the chats in scope, and holding a background job's calls for the user.
 
 use crate::data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse,
+    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse, JobUsage,
     KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
 };
 use crate::error::{ErrorKind, PluginError};
@@ -31,6 +31,26 @@ use crate::pattern::matches_any;
 use crate::{BoxFuture, Id, RiskTier, Untrusted};
 use std::collections::BTreeSet;
 use std::sync::{Arc, RwLock};
+
+/// The longest memory item an add-on may store, in characters.
+pub const MAX_MEMORY_TEXT: usize = 2_000;
+/// The most chats one memory item may name as its sources.
+pub const MAX_MEMORY_SOURCES: usize = 50;
+
+fn check_memory_text(text: &str) -> Result<(), PluginError> {
+    if text.trim().is_empty() {
+        return Err(PluginError::invalid("A memory item can't be empty"));
+    }
+    if text.chars().count() > MAX_MEMORY_TEXT {
+        return Err(PluginError::invalid(format!(
+            "A memory item can be at most {MAX_MEMORY_TEXT} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// The most days [`Usage::jobs`] covers: the host keeps job usage this long.
+pub const MAX_USAGE_DAYS: u32 = 30;
 
 /// The longest path in an add-on's file area, in bytes.
 pub const MAX_PATH_LEN: usize = 255;
@@ -391,10 +411,13 @@ pub trait HostBackend: Send + Sync {
         caller: &'a Caller,
     ) -> BoxFuture<'a, Result<Vec<MemoryItem>, PluginError>>;
 
-    /// Adds a memory item and returns its id.
+    /// Adds a memory item and returns its id. `chats` is what the add-on's `chats.read`
+    /// covers (`None` when the item names no chats). Must refuse a source chat outside it, one
+    /// that doesn't exist, and one already purged.
     fn memory_add<'a>(
         &'a self,
         caller: &'a Caller,
+        chats: Option<&'a ChatScope>,
         item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>>;
 
@@ -434,6 +457,37 @@ pub trait HostBackend: Send + Sync {
         slot: ModelSlot,
         prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<String, PluginError>>;
+
+    /// Whether the model the user chose for `slot` runs on this computer. The add-on learns
+    /// nothing else about the model. Backends that don't offer models to add-ons keep this
+    /// default, which says so.
+    fn model_is_local<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        let _ = slot;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{} can't use your models: this version doesn't offer them to add-ons yet",
+            caller.plugin_name
+        )))))
+    }
+
+    /// What the caller's add-on's jobs used over the last `days` local days, today included
+    /// (1 to [`MAX_USAGE_DAYS`]). The backend must take the add-on from `caller`, never
+    /// from anything else, so an add-on only ever sees its own usage. Backends that don't
+    /// run jobs keep this default, which says so.
+    fn job_usage<'a>(
+        &'a self,
+        caller: &'a Caller,
+        days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        let _ = days;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{}'s usage isn't available: this version doesn't run add-on jobs",
+            caller.plugin_name
+        )))))
+    }
 
     /// Calls a tool through the executor, so the approval gate always runs. The backend must
     /// use [`Caller::approval_scope`] for grants, refuse a tool above
@@ -715,7 +769,13 @@ impl Host {
         Knowledge(self)
     }
 
-    /// The user's chosen models.
+    /// What the add-on's own jobs used, per job and local day. Like its own data, it needs
+    /// no permission, and it never covers another add-on.
+    pub fn usage(&self) -> Usage<'_> {
+        Usage(self)
+    }
+
+    /// The user's chosen models (`models`).
     pub fn model(&self) -> Model<'_> {
         Model(self)
     }
@@ -797,21 +857,33 @@ impl Memory<'_> {
         Ok(v.into_iter().map(Untrusted::new).collect())
     }
 
-    /// Remembers something. `sources` are the chats it came from.
+    /// Remembers something. `sources` are the chats it came from: naming any needs
+    /// `chats.read`, and only chats it covers are accepted.
     pub async fn add(&self, item: NewMemory) -> Result<Id, PluginError> {
         let h = self.0;
         h.gate(Some(Permission::Memory), Op::WriteOwn)?;
-        if item.text.trim().is_empty() {
-            return Err(PluginError::invalid("A memory item can't be empty"));
+        check_memory_text(&item.text)?;
+        if item.sources.len() > MAX_MEMORY_SOURCES {
+            return Err(PluginError::invalid(format!(
+                "A memory item names at most {MAX_MEMORY_SOURCES} chats"
+            )));
         }
-        h.backend.memory_add(&h.caller, item).await
+        let chats = if item.sources.is_empty() {
+            None
+        } else {
+            h.gate(Some(Permission::ChatsRead), Op::ReadOwn)?;
+            Some(h.scope(|g| g.chats.clone())?)
+        };
+        h.backend.memory_add(&h.caller, chats.as_ref(), item).await
     }
 
     /// Changes what an item says.
     pub async fn update(&self, id: Id, text: impl Into<String>) -> Result<(), PluginError> {
         let h = self.0;
         h.gate(Some(Permission::Memory), Op::WriteOwn)?;
-        h.backend.memory_update(&h.caller, id, text.into()).await
+        let text = text.into();
+        check_memory_text(&text)?;
+        h.backend.memory_update(&h.caller, id, text).await
     }
 
     /// Forgets one item.
@@ -862,11 +934,38 @@ impl Model<'_> {
         prompt: ModelPrompt,
     ) -> Result<Untrusted<String>, PluginError> {
         let h = self.0;
-        h.gate(None, Op::Reach)?;
+        h.gate(Some(Permission::Models), Op::Reach)?;
         h.backend
             .run_model(&h.caller, slot, prompt)
             .await
             .map(Untrusted::new)
+    }
+
+    /// Whether the model the user chose for `slot` runs on this computer, so an add-on can
+    /// leave out what it shouldn't send off it. Nothing else about the model is shared.
+    pub async fn is_local(&self, slot: ModelSlot) -> Result<bool, PluginError> {
+        let h = self.0;
+        h.gate(Some(Permission::Models), Op::Reach)?;
+        h.backend.model_is_local(&h.caller, slot).await
+    }
+}
+
+/// See [`Host::usage`].
+pub struct Usage<'h>(&'h Host);
+
+impl Usage<'_> {
+    /// Tokens and runs of each of the add-on's jobs over the last `days` local days, today
+    /// included (1 to [`MAX_USAGE_DAYS`]), by job then day. A day a job neither ran nor
+    /// used tokens is left out.
+    pub async fn jobs(&self, days: u32) -> Result<Vec<JobUsage>, PluginError> {
+        let h = self.0;
+        if !(1..=MAX_USAGE_DAYS).contains(&days) {
+            return Err(PluginError::invalid(format!(
+                "days must be between 1 and {MAX_USAGE_DAYS}"
+            )));
+        }
+        h.gate(None, Op::ReadOwn)?;
+        h.backend.job_usage(&h.caller, days).await
     }
 }
 
@@ -992,7 +1091,7 @@ impl Secrets<'_> {
 }
 
 fn no_held_queue() -> PluginError {
-    PluginError::unavailable("Held calls aren't available in this version of Demios")
+    PluginError::unavailable("Held calls aren't available in this version of Almend")
 }
 
 /// See [`Host::held`].
@@ -1062,7 +1161,7 @@ impl Http<'_> {
             h.backend.hold_http(&h.caller, request).await?;
             return Err(PluginError::new(
                 ErrorKind::Held,
-                format!("The request to {host} waits for your answer in Demios before it is sent"),
+                format!("The request to {host} waits for your answer in Almend before it is sent"),
             ));
         }
         h.backend.http(&h.caller, request).await.map(Untrusted::new)

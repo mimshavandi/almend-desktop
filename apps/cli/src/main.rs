@@ -7,6 +7,7 @@ mod eval;
 mod node;
 mod quality;
 mod report;
+mod search_eval;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use dn_core::chat::{ChatMessage, ChatRequest, Role, StreamEvent};
@@ -30,7 +31,7 @@ use std::sync::Arc;
 #[command(
     name = "dn",
     version,
-    about = "Demios desktop: run, size, benchmark and download models"
+    about = "Almend desktop: run, size, benchmark and download models"
 )]
 struct Cli {
     #[command(subcommand)]
@@ -50,7 +51,10 @@ enum Cmd {
     BenchReport(report::ReportArgs),
     /// Retrieval quality (English and German), speed and memory of an embedding model.
     BenchEmbed(embed_eval::EmbedArgs),
-    /// Measure what Demios does with a model through its own pipeline: golden prompts,
+    /// Keyword (BM25) against hybrid search for past chats and memory with an embedding
+    /// model (#517).
+    BenchSearch(search_eval::SearchArgs),
+    /// Measure what Almend does with a model through its own pipeline: golden prompts,
     /// LongMemEval, speed. Writes one JSON report per run; sends nothing anywhere.
     Eval(eval::EvalArgs),
     /// The curated model catalogue.
@@ -58,7 +62,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModelsCmd,
     },
-    /// The Demios Node: the engine run as a service on your own machine.
+    /// The Almend Node: the engine run as a service on your own machine.
     Node {
         #[command(subcommand)]
         cmd: node::NodeCmd,
@@ -91,7 +95,7 @@ enum ModelsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show what a `demios://models/add?…` link points at and ask before downloading
+    /// Show what an `almend://models/add?…` link points at and ask before downloading
     /// (never downloads without an interactive "y").
     Open {
         link: String,
@@ -181,10 +185,10 @@ pub struct LoadArgs {
 
 impl LoadArgs {
     /// The model check for `path` and the draft model, if one is given ([`check_model`]).
-    pub fn check(&self, path: &std::path::Path) -> Result<Checked, String> {
-        let mut c = check_model(path, self.accept_model_warnings)?;
+    pub async fn check(&self, path: &std::path::Path) -> Result<Checked, String> {
+        let mut c = check_model(path, self.accept_model_warnings).await?;
         if let Some(d) = &self.draft {
-            c = c.and(check_model(d, self.accept_model_warnings)?);
+            c = c.and(check_model(d, self.accept_model_warnings).await?);
         }
         Ok(c)
     }
@@ -429,52 +433,78 @@ pub fn resolve_model(s: &str) -> Result<PathBuf, String> {
 
 /// The model check (#421) before a local model loads: every part, its chat template and,
 /// in the Hugging Face cache, its hash. Blocked findings always refuse the model; Warnings
-/// refuse it unless `accept_warnings`. Results are kept in the models folder, so a model is
-/// hashed once and again only when it changes.
-pub fn check_model(path: &std::path::Path, accept_warnings: bool) -> Result<Checked, String> {
-    let cache = dn_models::check::CheckCache::open(Some(
-        dn_models::download::default_models_dir().join(".model-checks.json"),
-    ));
-    let mut origin = dn_models::check::origin_of(path, dn_models::cache::hf_cache_dir().as_deref());
-    // A file in the Hugging Face cache is compared with the hash the Hub lists for it: one
-    // listing request, only when there's no stored result.
-    if let Some(hf) = origin.hf_cache.clone()
-        && cache.needs_hub(path, &origin)
-    {
-        match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
-            Ok(hub) => {
-                origin.hub_sha256 = tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current()
-                        .block_on(dn_models::check::hub_hashes(path, &hf, &hub))
-                });
+/// refuse it unless `accept_warnings`. A copy of a catalogue model whose template differs
+/// from the original loads with the original, read once from the Hub and kept in the models
+/// folder. A file in the Hugging Face cache is compared with the hash the Hub lists for it.
+/// Results are kept in the models folder too, so a model is hashed once and again only when
+/// it changes.
+pub async fn check_model(path: &std::path::Path, accept_warnings: bool) -> Result<Checked, String> {
+    let dir = dn_models::download::default_models_dir();
+    let cache = dn_models::check::CheckCache::open(Some(dir.join(".model-checks.json")));
+    let mut origin = dn_models::check::origin_of(
+        path,
+        dn_models::cache::hf_cache_dir().as_deref(),
+        Some(&dir),
+    );
+    origin.render = Some(dn_inference::llamacpp::render_probes);
+    match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
+        Ok(hub) => {
+            if let Err(e) = dn_models::check::ensure_original(path, &origin, &hub).await {
+                eprintln!("[dn] model check: {e}");
             }
-            Err(e) => eprintln!("[dn] model check: {e}"),
+            // One listing request, only when there's no stored result.
+            if let Some(hf) = origin.hf_cache.clone()
+                && cache.needs_hub(path, &origin)
+            {
+                origin.hub_sha256 = dn_models::check::hub_hashes(path, &hf, &hub).await;
+            }
         }
+        Err(e) => eprintln!("[dn] model check: {e}"),
     }
     check_model_with(path, accept_warnings, &cache, origin)
 }
 
-/// Models that passed the check. [`Checked::confirm`] right before loading makes sure the
-/// files are still the ones checked.
-pub struct Checked(
-    Vec<(
-        PathBuf,
-        dn_models::check::Origin,
-        dn_models::check::CheckKey,
-    )>,
-);
+/// One model that passed the check.
+struct CheckedModel {
+    path: PathBuf,
+    origin: dn_models::check::Origin,
+    key: dn_models::check::CheckKey,
+    /// The original template to load it with (its SHA-256), when its own differs.
+    template: Option<String>,
+}
+
+/// Models that passed the check (the model, and the draft model if there is one).
+/// [`Checked::confirm`] right before loading makes sure the files are still the ones
+/// checked, and gives the chat template to load the model with.
+pub struct Checked(Vec<CheckedModel>);
 
 impl Checked {
-    pub fn confirm(&self) -> Result<(), String> {
-        for (path, origin, key) in &self.0 {
-            if !dn_models::check::still_same(path, origin, key) {
+    /// `Ok(Some(template))`: load the model with this template (its original) instead of its
+    /// own; `Ok(None)`: with its own.
+    pub fn confirm(&self) -> Result<Option<String>, String> {
+        for m in &self.0 {
+            if !dn_models::check::still_same(&m.path, &m.origin, &m.key) {
                 return Err(format!(
                     "{} changed after it was checked, so it isn't loaded. Run the command again.",
-                    path.display()
+                    m.path.display()
                 ));
             }
         }
-        Ok(())
+        let Some(first) = self.0.first() else {
+            return Ok(None);
+        };
+        match (&first.template, first.origin.originals.as_deref()) {
+            (None, _) => Ok(None),
+            (Some(sha), Some(dir)) => dn_models::check::read_original(dir, sha)
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "{}: the original chat template it needs is missing. Run the command again.",
+                        first.path.display()
+                    )
+                }),
+            (Some(_), None) => Err("the original chat template has nowhere to be kept".into()),
+        }
     }
 
     fn and(mut self, other: Checked) -> Self {
@@ -483,14 +513,14 @@ impl Checked {
     }
 }
 
-/// [`check_model`] with a given result cache and Hugging Face cache (for tests).
+/// [`check_model`] with a given result cache and origin (for tests).
 fn check_model_with(
     path: &std::path::Path,
     accept_warnings: bool,
     cache: &dn_models::check::CheckCache,
     origin: dn_models::check::Origin,
 ) -> Result<Checked, String> {
-    use dn_models::check::{self, OnWarnings, State, Verdict};
+    use dn_models::check::{self, OnWarnings, Severity, State, Verdict};
     let on = if accept_warnings {
         OnWarnings::Accept
     } else {
@@ -503,12 +533,22 @@ fn check_model_with(
     match verdict {
         Verdict::Load(r, key) => {
             for f in &r.findings {
+                let what = if f.severity == Severity::Info {
+                    "note"
+                } else {
+                    "accepted warning"
+                };
                 eprintln!(
-                    "[dn] model check: accepted warning: {} ({}) [{}]",
+                    "[dn] model check: {what}: {} ({}) [{}]",
                     f.reason, f.detail, f.code
                 );
             }
-            Ok(Checked(vec![(path.to_path_buf(), origin, key)]))
+            Ok(Checked(vec![CheckedModel {
+                path: path.to_path_buf(),
+                origin,
+                key,
+                template: r.template,
+            }]))
         }
         Verdict::Refuse(r) => Err(format!(
             "{} was checked for known issues and isn't loaded:\n{}\n{}",
@@ -561,16 +601,16 @@ async fn run(a: RunArgs) -> Result<(), String> {
         chat(&m, r, messages, tools, &a)
     } else {
         let path = resolve_model(&a.model)?;
-        let checked = a.load.check(&path)?;
+        let checked = a.load.check(&path).await?;
         let spec = ModelSpec::gguf(&path);
         let backend = Arc::new(LlamaCppBackend::new());
-        let (opts, report) = a.load.auto_options(&path)?;
+        let (mut opts, report) = a.load.auto_options(&path)?;
         if let Some(r) = &report
             && r.status != FitStatus::Ready
         {
             eprintln!("[dn] fit: {} (see `dn fit`)", status_label(r.status));
         }
-        checked.confirm()?;
+        opts.chat_template = checked.confirm()?;
         let m = LoadedModel::load(backend.clone(), &spec, &opts)
             .await
             .map_err(|e| e.to_string())?;
@@ -685,6 +725,7 @@ fn chat<B: InferenceBackend>(
         },
         // A person reads this answer, like a chat reply.
         caller: "chat.reply".into(),
+        cache_prefix: None,
     })
 }
 
@@ -1344,6 +1385,7 @@ async fn main() -> ExitCode {
         Cmd::Bench(a) => bench::run(a).await,
         Cmd::BenchReport(a) => report::run(a),
         Cmd::BenchEmbed(a) => embed_eval::run(a).await,
+        Cmd::BenchSearch(a) => search_eval::run(a).await,
         Cmd::Eval(a) => eval::run(a).await,
         Cmd::Models { cmd } => models_cmd(cmd).await,
         Cmd::Node { cmd } => node::command(cmd).await,
@@ -1454,10 +1496,10 @@ mod tests {
         let m = dir.join("m.gguf");
         std::fs::write(&m, &good).unwrap();
         assert!(check_model_with(&m, false, &cache, Default::default()).is_ok());
-        // A Warning (a URL in the stored template): refused without the flag.
+        // A Warning (a clean template nothing can verify): refused without the flag.
         std::fs::write(
             dn_models::template::sidecar_path(&m),
-            "{{ 'see https://x' }}",
+            "{{ messages[1].content }}",
         )
         .unwrap();
         let Err(e) = check_model_with(&m, false, &cache, Default::default()) else {
@@ -1471,6 +1513,16 @@ mod tests {
         let b = dir.join("b.gguf");
         std::fs::write(&b, bad).unwrap();
         let Err(e) = check_model_with(&b, true, &cache, Default::default()) else {
+            panic!()
+        };
+        assert!(e.contains("can't be overridden"), "{e}");
+        // Unverified, with something the scan finds: Blocked too.
+        std::fs::write(
+            dn_models::template::sidecar_path(&m),
+            "{{ 'see https://x' }}",
+        )
+        .unwrap();
+        let Err(e) = check_model_with(&m, true, &cache, Default::default()) else {
             panic!()
         };
         assert!(e.contains("can't be overridden"), "{e}");

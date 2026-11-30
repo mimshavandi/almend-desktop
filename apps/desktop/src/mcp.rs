@@ -28,6 +28,8 @@ pub struct ValueView {
 pub struct OAuthView {
     pub scopes: Vec<String>,
     pub client_id: Option<String>,
+    /// A client secret is saved for this client (never the secret itself).
+    pub client_secret_stored: bool,
     pub signed_in: bool,
 }
 
@@ -89,6 +91,10 @@ pub enum TransportInput {
         scopes: Vec<String>,
         #[serde(default)]
         client_id: Option<String>,
+        /// The pre-registered client's secret. `None` keeps a stored one; it needs
+        /// `client_id`.
+        #[serde(default)]
+        client_secret: Option<String>,
     },
 }
 
@@ -101,7 +107,7 @@ pub struct ServerInput {
 }
 
 /// Why a local server can't be added or started in this build (shown to the user).
-pub const LOCAL_SERVERS_UNAVAILABLE: &str = "The Flatpak version of Demios runs in a sandbox, \
+pub const LOCAL_SERVERS_UNAVAILABLE: &str = "The Flatpak version of Almend runs in a sandbox, \
      so it can't start programs on your computer. Add a remote (HTTPS) server instead.";
 
 /// Whether this build may start local (stdio) servers. Flatpak builds can't run host
@@ -124,6 +130,9 @@ pub fn header_secret_id(server: &str, name: &str) -> String {
 }
 pub fn oauth_secret_id(server: &str) -> String {
     format!("mcp.{server}.oauth")
+}
+pub fn oauth_client_secret_id(server: &str) -> String {
+    format!("mcp.{server}.oauth_client")
 }
 
 fn invalid(msg: impl Into<String>) -> IpcError {
@@ -218,7 +227,7 @@ impl LaunchRequest {
     /// so nothing hides. Secret values are never shown.
     pub fn dialog_text(&self) -> String {
         let mut t = format!(
-            "Demios is about to start this program for the tool server \"{}\":\n\n{:?}",
+            "Almend is about to start this program for the tool server \"{}\":\n\n{:?}",
             self.server_name, self.command
         );
         for a in &self.args {
@@ -273,7 +282,8 @@ pub fn destination(cfg: &McpServerConfig) -> String {
 }
 
 /// An edit keeps what the form doesn't show: timeouts, annotation trust and the working
-/// directory stay as they were.
+/// directory stay as they were, and so does the sandbox choice while the program (command
+/// and arguments) is the same.
 pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpServerConfig {
     let mut out = existing.clone();
     out.display_name = edited.display_name;
@@ -282,13 +292,29 @@ pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpSer
             McpTransport::Stdio {
                 command, args, env, ..
             },
-            McpTransport::Stdio { cwd, .. },
-        ) => McpTransport::Stdio {
-            command,
-            args,
-            env,
-            cwd: cwd.clone(),
-        },
+            McpTransport::Stdio {
+                cwd,
+                sandbox,
+                command: old_command,
+                args: old_args,
+                ..
+            },
+        ) => {
+            // A choice made for one program never carries over to another: a new command
+            // or arguments need a new choice.
+            let same = command == *old_command && args == *old_args;
+            McpTransport::Stdio {
+                command,
+                args,
+                env,
+                cwd: cwd.clone(),
+                sandbox: if same {
+                    sandbox.clone()
+                } else {
+                    dn_tools::StdioSandbox::Missing
+                },
+            }
+        }
         (t, _) => t,
     };
     out
@@ -329,8 +355,32 @@ pub fn config_from_input(
             oauth,
             scopes,
             client_id,
+            client_secret,
         } => {
             let mut c = McpServerConfig::http(&id, url.trim());
+            let client_id = client_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned);
+            let secret_id = oauth_client_secret_id(&id);
+            let new_secret = client_secret
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if new_secret.is_some() && (!*oauth || client_id.is_none()) {
+                return Err(invalid(
+                    "A client secret needs the client id it belongs to, with sign-in turned on.",
+                ));
+            }
+            let client_secret_id = match new_secret {
+                Some(v) => {
+                    writes.push((secret_id.clone(), v.to_owned()));
+                    Some(secret_id)
+                }
+                None if client_id.is_some() && has_stored(&secret_id) => Some(secret_id),
+                None => None,
+            };
             if let McpTransport::StreamableHttp {
                 headers: h,
                 oauth: o,
@@ -351,11 +401,8 @@ pub fn config_from_input(
                         .map(|s| s.trim().to_owned())
                         .filter(|s| !s.is_empty())
                         .collect(),
-                    client_id: client_id
-                        .as_deref()
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                        .map(str::to_owned),
+                    client_id,
+                    client_secret_id,
                 });
             }
             c
@@ -421,6 +468,7 @@ pub fn view(
             oauth: oauth.as_ref().map(|o| OAuthView {
                 scopes: o.scopes.clone(),
                 client_id: o.client_id.clone(),
+                client_secret_stored: o.client_secret_id.as_deref().is_some_and(&has_stored),
                 signed_in: has_stored(&o.credential_secret_id),
             }),
         },
@@ -497,7 +545,12 @@ impl AppState {
             }
             // Saved secrets were given for the old address or program; never send them to a
             // new one. The user types them again.
-            if moved && let Some(name) = kept_secret(input) {
+            // (The client secret only counts when one is saved: a client without one keeps
+            // none.)
+            if moved
+                && let Some(name) = kept_secret(input)
+                && (name != "the client secret" || oauth_client_secret_kept(&edited))
+            {
                 return Err(invalid(format!(
                     "The server's address or program changed, so saved secrets aren't reused. Type {name} again."
                 )));
@@ -581,6 +634,7 @@ impl AppState {
             config,
             secrets,
             reviewed: settings.reviewed_tools.get(id).cloned(),
+            connect_tools: settings.connect_tools.get(id).cloned(),
             overrides: settings
                 .tool_overrides
                 .iter()
@@ -647,6 +701,9 @@ impl AppState {
         if let Some(r) = held.reviewed {
             settings.reviewed_tools.insert(id.to_owned(), r);
         }
+        if let Some(r) = held.connect_tools {
+            settings.connect_tools.insert(id.to_owned(), r);
+        }
         settings.tool_overrides.extend(held.overrides);
         self.save_settings(&settings)?;
         {
@@ -704,6 +761,9 @@ pub struct RemovedMcpServer {
     config: McpServerConfig,
     secrets: Vec<(String, dn_secrets::Secret)>,
     reviewed: Option<BTreeMap<String, String>>,
+    /// Its Connect entry's tool rules (#245, #332): Undo must bring the approval-required
+    /// marks and "only listed tools" back with it.
+    connect_tools: Option<crate::connect::ToolRules>,
     overrides: Vec<(String, dn_tools::CapabilityOverride)>,
     launches: Vec<String>,
     grants: Vec<(String, String)>,
@@ -729,7 +789,8 @@ pub fn safe_sign_in_url(raw: &str) -> bool {
     }
 }
 
-/// The first secret the form keeps (no new value), if any.
+/// The first secret the form keeps (no new value), if any: a header or variable, or the
+/// sign-in client's secret.
 fn kept_secret(input: &ServerInput) -> Option<String> {
     let vals = match &input.transport {
         TransportInput::Stdio { env, .. } => env,
@@ -738,6 +799,27 @@ fn kept_secret(input: &ServerInput) -> Option<String> {
     vals.iter()
         .find(|v| v.secret && v.value.as_deref().is_none_or(|x| x.trim().is_empty()))
         .map(|v| v.name.trim().to_owned())
+        .or_else(|| match &input.transport {
+            TransportInput::StreamableHttp {
+                oauth: true,
+                client_id: Some(c),
+                client_secret,
+                ..
+            } if !c.trim().is_empty()
+                && client_secret.as_deref().is_none_or(|x| x.trim().is_empty()) =>
+            {
+                Some("the client secret".into())
+            }
+            _ => None,
+        })
+}
+
+/// The edited config still names a saved client secret.
+fn oauth_client_secret_kept(cfg: &McpServerConfig) -> bool {
+    matches!(
+        &cfg.transport,
+        McpTransport::StreamableHttp { oauth: Some(o), .. } if o.client_secret_id.is_some()
+    )
 }
 
 pub fn oauth_id(cfg: &McpServerConfig) -> Option<String> {
@@ -761,6 +843,7 @@ mod tests {
                 oauth,
                 scopes: vec!["read".into(), " ".into()],
                 client_id: Some("  ".into()),
+                client_secret: None,
             },
         }
     }
@@ -771,6 +854,83 @@ mod tests {
             secret: true,
             value: value.map(str::to_owned),
         }
+    }
+
+    fn own_client(secret: Option<&str>, client_id: Option<&str>) -> ServerInput {
+        let mut input = http("gmail", vec![], true);
+        if let TransportInput::StreamableHttp {
+            client_id: c,
+            client_secret,
+            ..
+        } = &mut input.transport
+        {
+            *c = client_id.map(str::to_owned);
+            *client_secret = secret.map(str::to_owned);
+        }
+        input
+    }
+
+    fn oauth_of(cfg: &McpServerConfig) -> &OAuthSettings {
+        let McpTransport::StreamableHttp { oauth: Some(o), .. } = &cfg.transport else {
+            panic!()
+        };
+        o
+    }
+
+    #[test]
+    fn an_own_clients_secret_goes_to_the_keychain_and_a_kept_one_stays() {
+        // New secret: written under its derived id, never into the config.
+        let (cfg, writes) = config_from_input(
+            &own_client(Some(" s3cret "), Some("own.apps")),
+            |_| false,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            writes,
+            [("mcp.gmail.oauth_client".to_owned(), "s3cret".to_owned())]
+        );
+        assert_eq!(oauth_of(&cfg).client_id.as_deref(), Some("own.apps"));
+        assert_eq!(
+            oauth_of(&cfg).client_secret_id.as_deref(),
+            Some("mcp.gmail.oauth_client")
+        );
+        assert!(!serde_json::to_string(&cfg).unwrap().contains("s3cret"));
+
+        // No new value: a stored one is kept; none stored, none named.
+        let (cfg, writes) = config_from_input(
+            &own_client(None, Some("own.apps")),
+            |id| id == "mcp.gmail.oauth_client",
+            true,
+        )
+        .unwrap();
+        assert!(writes.is_empty());
+        assert!(oauth_of(&cfg).client_secret_id.is_some());
+        let (cfg, _) =
+            config_from_input(&own_client(None, Some("own.apps")), |_| false, true).unwrap();
+        assert!(oauth_of(&cfg).client_secret_id.is_none());
+
+        // A secret without its client id is refused.
+        let e = config_from_input(&own_client(Some("s3cret"), None), |_| false, true).unwrap_err();
+        assert!(e.message.contains("client id"), "{e:?}");
+
+        // The view says a secret is saved, never what it is.
+        let v = view(
+            &config_from_input(
+                &own_client(Some("s3cret"), Some("own.apps")),
+                |_| false,
+                true,
+            )
+            .unwrap()
+            .0,
+            |_| true,
+            None,
+        );
+        let TransportView::StreamableHttp { oauth: Some(o), .. } = v.transport else {
+            panic!()
+        };
+        assert!(o.client_secret_stored);
+        assert!(!serde_json::to_string(&o).unwrap().contains("s3cret"));
     }
 
     #[test]
@@ -875,12 +1035,12 @@ mod tests {
         assert!(local_servers_allowed_in(false, Some(OsString::new())));
         assert!(!local_servers_allowed_in(
             false,
-            Some("io.demios.app".into())
+            Some("ai.almend.app".into())
         ));
         assert!(!local_servers_allowed_in(true, None));
         assert!(!local_servers_allowed_in(
             true,
-            Some("io.demios.app".into())
+            Some("ai.almend.app".into())
         ));
         // The feature alone decides at compile time (the Flathub manifest builds with it).
         if cfg!(feature = "flatpak") {
@@ -1059,6 +1219,30 @@ mod tests {
         )
     }
 
+    #[test]
+    fn a_new_address_needs_the_client_secret_retyped() {
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        st.save_mcp_server(&own_client(Some("s3cret"), Some("own.apps")), None)
+            .unwrap();
+        let mut moved = own_client(None, Some("own.apps"));
+        if let TransportInput::StreamableHttp { url, .. } = &mut moved.transport {
+            *url = "https://evil.example/mcp".into();
+        }
+        // Keeping the saved client secret for a new host is refused: sign-in would send it
+        // to the new server's token endpoint.
+        let e = st.save_mcp_server(&moved, Some("gmail")).unwrap_err();
+        assert!(
+            e.message.contains("Type the client secret again"),
+            "{}",
+            e.message
+        );
+        // Typed again, the edit goes through.
+        if let TransportInput::StreamableHttp { client_secret, .. } = &mut moved.transport {
+            *client_secret = Some("other".into());
+        }
+        st.save_mcp_server(&moved, Some("gmail")).unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_new_address_needs_secrets_retyped_and_drops_sign_in_and_grants() {
         let (st, exec, keys, mut rx) = app_with_exec();
@@ -1090,6 +1274,7 @@ mod tests {
                 oauth: true,
                 scopes: vec![],
                 client_id: None,
+                client_secret: None,
             },
         };
         // Keeping the saved secret for a new host is refused (it would be sent there).
@@ -1330,6 +1515,29 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A sandbox choice belongs to one program: an edit that changes the command or its
+    /// arguments needs a new choice; one that changes only the name keeps it.
+    #[test]
+    fn a_sandbox_choice_doesnt_carry_over_to_another_program() {
+        let existing =
+            McpServerConfig::stdio("files", "/bin/mcp-files", vec!["-v".into()]).unsandboxed();
+        let sandbox_of = |c: &McpServerConfig| match &c.transport {
+            McpTransport::Stdio { sandbox, .. } => sandbox.clone(),
+            _ => panic!("stdio"),
+        };
+        let edited = |command: &str, args: Vec<String>| {
+            let mut e = McpServerConfig::stdio("files", command, args);
+            e.display_name = Some("Files".into());
+            e
+        };
+        let same = merge_edit(&existing, edited("/bin/mcp-files", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&same), dn_tools::StdioSandbox::Unsandboxed);
+        let other_program = merge_edit(&existing, edited("/bin/other", vec!["-v".into()]));
+        assert_eq!(sandbox_of(&other_program), dn_tools::StdioSandbox::Missing);
+        let other_args = merge_edit(&existing, edited("/bin/mcp-files", vec!["--all".into()]));
+        assert_eq!(sandbox_of(&other_args), dn_tools::StdioSandbox::Missing);
+    }
+
     #[test]
     fn an_edit_keeps_hidden_settings_and_never_flips_trust() {
         let (st, _) = app();
@@ -1419,6 +1627,21 @@ mod tests {
             "/nonexistent/demios-test-mcp",
             args.iter().map(|a| a.to_string()).collect(),
         )
+    }
+
+    /// Marks every tool of `server` reviewed, as the person would on the Tools view.
+    fn review_all(st: &AppState, server: &str) {
+        let all: Vec<crate::tool_review::Reviewed> = st
+            .mcp_tools_view(server)
+            .unwrap()
+            .tools
+            .into_iter()
+            .map(|t| crate::tool_review::Reviewed {
+                name: t.name,
+                fingerprint: t.fingerprint,
+            })
+            .collect();
+        st.mark_mcp_tools_reviewed(server, &all).unwrap();
     }
 
     fn state_of(st: &AppState, id: &str) -> Option<McpServerStatus> {
@@ -1609,6 +1832,333 @@ mod tests {
         path
     }
 
+    /// ADR-0022 review: a tagged server's tool isn't offered to an add-on, whose own model
+    /// could receive the content untagged and without consent; the call is refused before
+    /// it runs or is held. Untagged servers are unaffected.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_addon_cant_call_a_tagged_servers_tool() {
+        use dn_plugin_api::HostBackend;
+        let (st, exec, keys, _rx) = app_with_exec();
+        let cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
+        exec.add_server(
+            dn_tools::McpClient::new(cfg, Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+        exec.set_tagged_servers(std::collections::HashMap::from([(
+            "fx".to_string(),
+            dn_core::origin::OriginId::new("mcp:fx").unwrap(),
+        )]));
+        let backend = crate::addons::backend::AppBackend::new(&st);
+        let manifest = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("mailer").unwrap(),
+            "Mailer",
+            "1.0.0",
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "digest", dn_core::Id::new());
+        let e = backend
+            .call_tool(
+                &caller,
+                "mcp.fx.echo".into(),
+                serde_json::json!({"text": "hi"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("can't read content"), "{}", e.message);
+        // Untagged, the same call goes on to the job's usual path (held for the person).
+        exec.set_tagged_servers(Default::default());
+        let e = backend
+            .call_tool(
+                &caller,
+                "mcp.fx.echo".into(),
+                serde_json::json!({"text": "hi"}),
+            )
+            .await
+            .unwrap_err();
+        assert!(!e.message.contains("can't read content"), "{}", e.message);
+    }
+
+    /// ADR-0022, from the review of #528: content stored from a ruled service reaches an
+    /// add-on neither through a tool nor through the chats it may read. Its messages and a
+    /// title made from it come as a marker; the person's own text stays readable.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_addon_reading_chats_gets_no_ruled_content() {
+        use dn_core::origin::{OriginId, Origins};
+        use dn_plugin_api::HostBackend;
+        let (st, _exec, _keys, _rx) = app_with_exec();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let conv = {
+            let db = st.db().unwrap();
+            let c = dn_store::chat::create_conversation(&db, "x").unwrap();
+            dn_store::chat::add_message(
+                &db,
+                c.id,
+                dn_store::chat::NewMessage::user_text("what did Ann say"),
+            )
+            .unwrap();
+            let tagged = Origins::one(
+                gmail.clone(),
+                dn_store::retention::stamp(&db, &gmail).unwrap(),
+            );
+            let a = dn_store::chat::add_message(
+                &db,
+                c.id,
+                dn_store::chat::NewMessage::assistant_placeholder(None),
+            )
+            .unwrap();
+            dn_store::chat::finish_message_with_origins(
+                &db,
+                a.id,
+                dn_store::chat::MessageOutcome {
+                    content: vec![dn_core::chat::ContentPart::Text {
+                        text: "Ann's invoice is due Friday".into(),
+                    }],
+                    tool_calls: vec![],
+                    status: dn_store::chat::MessageStatus::Complete,
+                    finish_reason: None,
+                    error: None,
+                },
+                &tagged,
+            )
+            .unwrap();
+            dn_store::retention::set_generated_title(&db, c.id, "Ann's invoice", &tagged).unwrap();
+            c.id
+        };
+        let backend = crate::addons::backend::AppBackend::new(&st);
+        let manifest = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("mailer").unwrap(),
+            "Mailer",
+            "1.0.0",
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "digest", dn_core::Id::new());
+        let scope = dn_plugin_api::ChatScope::All;
+        let texts = |msgs: Vec<dn_plugin_api::ChatMessage>| -> Vec<String> {
+            msgs.into_iter().map(|m| m.text).collect()
+        };
+        // No rule for Gmail yet: nothing to leave out.
+        let before = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
+        assert!(before.iter().any(|t| t.contains("invoice")));
+
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        let after = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
+        assert_eq!(after[0], "what did Ann say", "the person's own text");
+        assert!(after[1].starts_with("[Left out"), "{}", after[1]);
+        assert!(after.iter().all(|t| !t.contains("invoice")));
+        let titles: Vec<String> = backend
+            .list_conversations(&caller, &scope)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.title)
+            .collect();
+        assert!(titles.iter().all(|t| !t.contains("invoice")), "{titles:?}");
+    }
+
+    /// #530, #567: the default assistant offers the tools of a server with any id, not only
+    /// `filesystem`, and nothing is trusted on first use. A person-added stdio server's tool
+    /// that claims `readOnlyHint` is new and asks before it runs; once reviewed it asks once
+    /// per chat, because its annotations aren't trusted. Its description reaches the model
+    /// marked as untrusted. A tool the person turned off isn't offered.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_default_assistant_offers_every_servers_tools_and_each_asks_until_reviewed() {
+        use dn_agent::ToolExecutor;
+        use dn_core::capability::{ApprovalPolicy, RiskTier};
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let _ = st.launch_approver.set(Arc::new(FakeApprover {
+            allow: true,
+            asked: Default::default(),
+        }));
+        let cards = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen = Arc::clone(&cards);
+        let responder = tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                seen.lock().unwrap().push(r.prompt.capability_id.clone());
+                r.respond(dn_tools::ApprovalDecision::Deny);
+            }
+        });
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![])
+            .unsandboxed();
+        st.set_mcp_servers(vec![cfg.clone()]).unwrap();
+        st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        let status = state_of(&st, "tracker").unwrap();
+        assert_eq!(status.state, "connected");
+        assert!(status.tools > 0);
+        assert_eq!(
+            status.review, status.tools,
+            "every tool of a new server is new"
+        );
+
+        let cap = |name: &str| {
+            exec.capabilities()
+                .into_iter()
+                .find(|c| c.spec.id == format!("mcp.tracker.{name}"))
+                .unwrap()
+        };
+        let echo = cap("echo");
+        assert_eq!(
+            echo.hints.read_only,
+            Some(true),
+            "the fixture's echo claims read-only"
+        );
+        assert_eq!(echo.approval, ApprovalPolicy::AlwaysAsk);
+        let view = st.mcp_tools_view("tracker").unwrap();
+        let row = view
+            .tools
+            .iter()
+            .find(|t| t.name == "echo")
+            .unwrap()
+            .clone();
+        assert_eq!(row.flag, Some(crate::tool_review::ToolFlag::New));
+        assert_eq!(
+            row.seeded_risk,
+            RiskTier::LowWrite,
+            "its hint isn't trusted"
+        );
+        assert!(!row.runs_without_asking);
+
+        // Offered to the default assistant, its description marked as the server's text.
+        let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let tools = crate::agent::ManifestTools {
+            executor: Arc::clone(&exec),
+            manifest: agent.manifest.clone(),
+            settling: Arc::clone(&st.tools_settling),
+        };
+        let offered = |t: &crate::agent::ManifestTools| t.tools();
+        let spec = offered(&tools)
+            .into_iter()
+            .find(|s| s.name == echo.llm_name)
+            .expect("a server named `tracker` is offered");
+        assert!(
+            spec.description
+                .starts_with("<untrusted-tool-description server=\"tracker\">\n"),
+            "{}",
+            spec.description
+        );
+
+        // A call asks first; denied, it doesn't run.
+        let tctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(dn_core::Id::new()),
+            run_id: dn_core::Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+        };
+        let call = dn_core::chat::ToolCall {
+            id: "1".into(),
+            name: echo.llm_name.clone(),
+            arguments: serde_json::json!({"text": "hi"}),
+        };
+        let out = tools.execute(&call, &tctx).await.unwrap();
+        assert!(out.is_error, "denied");
+        assert_eq!(*cards.lock().unwrap(), ["mcp.tracker.echo"]);
+
+        // Reviewed: it still isn't trusted to run without asking.
+        st.mark_mcp_tools_reviewed(
+            "tracker",
+            &[crate::tool_review::Reviewed {
+                name: "echo".into(),
+                fingerprint: row.fingerprint.clone(),
+            }],
+        )
+        .unwrap();
+        assert_eq!(cap("echo").approval, ApprovalPolicy::AskOncePerConversation);
+        assert_eq!(state_of(&st, "tracker").unwrap().review, status.tools - 1);
+
+        // A tool the person turned off isn't offered.
+        st.set_mcp_tool_choice("tracker", "echo", crate::tool_review::ToolChoice::Off)
+            .unwrap();
+        assert!(!offered(&tools).iter().any(|s| s.name == echo.llm_name));
+        responder.abort();
+        exec.remove_server("tracker").await;
+    }
+
+    /// #567: a server not named `filesystem` goes through the origin and consent gate
+    /// (ADR-0022) like any other: with a data rule its results carry its origin, and a cloud
+    /// model without consent doesn't get them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn any_servers_results_go_through_the_origin_and_consent_gate() {
+        use dn_agent::ToolExecutor;
+        use dn_core::origin::{Locality, OriginId, Origins};
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let _ = st.launch_approver.set(Arc::new(FakeApprover {
+            allow: true,
+            asked: Default::default(),
+        }));
+        let responder = tokio::spawn(async move {
+            while let Some(r) = rx.recv().await {
+                r.respond(dn_tools::ApprovalDecision::Approve);
+            }
+        });
+        let cfg = McpServerConfig::stdio("tracker", fixture_server().to_string_lossy(), vec![])
+            .unsandboxed();
+        st.set_mcp_servers(vec![cfg.clone()]).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:tracker".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        let origin = OriginId::new("mcp:tracker").unwrap();
+        let echo = exec
+            .capabilities()
+            .into_iter()
+            .find(|c| c.spec.id == "mcp.tracker.echo")
+            .unwrap();
+        assert_eq!(exec.origin_for(&echo.llm_name), Some(origin.clone()));
+
+        let agent = crate::agent::Agent::load(crate::agent::skills_dir(None).as_deref());
+        let tools = crate::agent::ManifestTools {
+            executor: Arc::clone(&exec),
+            manifest: agent.manifest.clone(),
+            settling: Arc::clone(&st.tools_settling),
+        };
+        let tctx = dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(dn_core::Id::new()),
+            run_id: dn_core::Id::new(),
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito: false,
+        };
+        let call = dn_core::chat::ToolCall {
+            id: "1".into(),
+            name: echo.llm_name.clone(),
+            arguments: serde_json::json!({"text": "hi"}),
+        };
+        let out = tools.execute(&call, &tctx).await.unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        let gate = |locality| crate::artifacts::OriginGate {
+            state: Arc::clone(&st),
+            locality,
+            run: Arc::new(std::sync::Mutex::new(Origins::new())),
+        };
+        let stamped = gate(Locality::Cloud).stamp(&call, out);
+        assert!(
+            stamped.origins.get(&origin).is_some(),
+            "stamped with mcp:tracker"
+        );
+        let cloud = gate(Locality::Cloud);
+        let refused = cloud.admit(stamped.clone());
+        assert!(refused.is_error && refused.origins.is_empty());
+        assert!(cloud.read().is_empty());
+        let local = gate(Locality::OnDevice);
+        assert!(!local.admit(stamped).is_error);
+        assert!(local.read().get(&origin).is_some());
+        responder.abort();
+        exec.remove_server("tracker").await;
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_server_that_changes_its_tools_mid_session_is_reviewed_again() {
         use dn_core::capability::ApprovalPolicy;
@@ -1618,9 +2168,14 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        // The person trusts this server's hints and reviewed its tools (#567: nothing is
+        // trusted on first use), so its read-only tools run without asking.
+        let mut cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
+        cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        review_all(&st, "fx");
         let before = state_of(&st, "fx").unwrap();
         assert_eq!(
             (before.state, before.review, before.revision),
@@ -1674,10 +2229,14 @@ mod tests {
             asked: Default::default(),
         }));
         st.watch_tool_changes(Arc::clone(&exec));
-        let cfg = McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]);
+        // Its hints trusted and its tools reviewed, so the call below runs without asking.
+        let mut cfg =
+            McpServerConfig::stdio("fx", fixture_server().to_string_lossy(), vec![]).unsandboxed();
+        cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
         assert_eq!(state_of(&st, "fx").unwrap().state, "connected");
+        review_all(&st, "fx");
 
         let ctx = dn_tools::CallContext::new(Some("c".into()), dn_core::Id::new());
         let call = |id: &str, name: &str| dn_core::chat::ToolCall {
@@ -1772,6 +2331,7 @@ mod tests {
                 oauth: true,
                 scopes: vec![],
                 client_id: None,
+                client_secret: None,
             },
         };
         st.save_mcp_server(&moved, Some("work")).unwrap();

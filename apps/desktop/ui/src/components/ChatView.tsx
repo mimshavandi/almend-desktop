@@ -1,5 +1,5 @@
-import { ArrowUp, Copy, Flag, RotateCcw, Square } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type RefObject } from "react";
+import { ArrowUp, Copy, Flag, FoldVertical, RotateCcw, Square } from "lucide-react";
+import { Fragment, useEffect, useId, useRef, useState, type KeyboardEvent, type RefObject } from "react";
 import {
   messageText,
   type ApprovalDecision,
@@ -16,6 +16,7 @@ import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
 import { chatModelsAvailable, describeModel } from "../models";
 import { mod } from "../platform";
 import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat";
+import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { Sources } from "./Sources";
 import { Markdown } from "./Markdown";
@@ -45,6 +46,10 @@ interface Props {
   contextSaved?: string[];
   /** Opens Settings › Models at the model's context size field. */
   onSetContextSize?: (modelRef: string) => void;
+  /** Failed answers that may be followed by a new chat (the chat is too long): message ids. */
+  newChatFor?: Id[];
+  /** Starts a new chat (the person's message stays in this one). */
+  onNewChat?: () => void;
   onConnect: () => void;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
   onKeychain: () => void;
@@ -104,7 +109,7 @@ export function ChatView(p: Props) {
   const connectRef = useRef<HTMLButtonElement>(null);
   // Chat models are there but none is chosen (#219): ask for a choice, never pick one.
   const choose = !p.ready && chatModelsAvailable(p.catalog) && (p.catalog?.settings.slots["chat"] ?? "") === "";
-  // The draft lives in App when it passes one, so switching to Settings (e.g. a demios://
+  // The draft lives in App when it passes one, so switching to Settings (e.g. an almend://
   // link) and back keeps it.
   const [localDraft, setLocalDraft] = useState("");
   const draft = p.draft ?? localDraft;
@@ -223,6 +228,7 @@ export function ChatView(p: Props) {
           )}
           {empty && (
             <div className="welcome">
+              <AlmendMark size="var(--dn-space-12)" className="welcome-mark" />
               <h1>What can I help with?</h1>
               <div className="welcome-model">
                 <ModelBadge info={p.ready ? describeModel(p.model, p.catalog) : null} />
@@ -247,8 +253,9 @@ export function ChatView(p: Props) {
             p.state.messages
               .filter((m) => m.role !== "tool" && m.role !== "system")
               .map((m) => (
+                <Fragment key={m.id}>
+                {p.state.summary?.first_verbatim === m.id && <SummaryMarker text={p.state.summary.text} />}
                 <Message
-                  key={m.id}
                   m={m}
                   catalog={p.catalog}
                   streaming={m.id === p.state.streamingId}
@@ -265,7 +272,10 @@ export function ChatView(p: Props) {
                   artifacts={p.artifactCards[m.id] ?? []}
                   skill={p.answerSkills?.[m.id]}
                   onOpenArtifact={p.onOpenArtifact}
+                  summarising={p.state.summarising === m.id}
+                  newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
                 />
+                </Fragment>
               ))}
           {p.approvals.map((a) => (
             <ApprovalCard
@@ -305,7 +315,7 @@ export function ChatView(p: Props) {
           ref={p.composerRef}
           value={draft}
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}
-          placeholder={p.ready ? "Message Demios" : choose ? "Choose a model for Chat to start chatting" : "Connect a model to start chatting"}
+          placeholder={p.ready ? "Message Almend" : choose ? "Choose a model for Chat to start chatting" : "Connect a model to start chatting"}
           disabled={!p.ready}
           aria-describedby="composer-hint composer-disclosure"
           onChange={(e) => setDraft(e.target.value)}
@@ -443,6 +453,8 @@ function Message({
   isLast,
   canRetry,
   onRetry,
+  summarising,
+  newChat,
   needsSize,
   sizeSaved,
   onSetContextSize,
@@ -462,6 +474,10 @@ function Message({
   isLast: boolean;
   canRetry: boolean;
   onRetry: () => void;
+  /** The earlier messages are being summarised before this answer. */
+  summarising: boolean;
+  /** Offered with the error when the chat is too long: start a new chat. */
+  newChat: (() => void) | undefined;
   /** This failed answer's model has no known context size (design ContextSize). */
   needsSize?: string | undefined;
   sizeSaved: string[];
@@ -510,7 +526,7 @@ function Message({
       data-status={m.status}
     >
       {text === "" && streaming && calls.length === 0 ? (
-        <span className="thinking">Thinking…</span>
+        <span className="thinking">{summarising ? "Summarising earlier messages…" : "Thinking…"}</span>
       ) : (
         text !== "" && (
           <div className="msg-body">
@@ -567,10 +583,19 @@ function Message({
         <InlineMessage
           tone="error"
           action={
-            retry ? (
-              <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
-                Retry
-              </Button>
+            retry || newChat !== undefined ? (
+              <>
+                {retry && (
+                  <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
+                    Retry
+                  </Button>
+                )}
+                {newChat !== undefined && (
+                  <Button size="sm" variant="ghost" onClick={newChat}>
+                    Start a new chat
+                  </Button>
+                )}
+              </>
             ) : undefined
           }
         >
@@ -664,5 +689,43 @@ export function ContextSizeWarning({
     >
       {message}
     </InlineMessage>
+  );
+}
+
+/** Where the earlier messages were summarised for the model (ADR-0020 §3, design
+ * SummaryMarker). Every message stays; the summary is shown word for word on request. */
+function SummaryMarker({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const label = "Earlier messages summarised for the model";
+  return (
+    <div className="summary-marker" data-testid="summary-marker">
+      <div className="summary-divider" role="separator" aria-label={label}>
+        <span className="summary-rule" aria-hidden="true" />
+        <span className="summary-label">
+          <FoldVertical {...ICON} aria-hidden="true" />
+          {label}
+        </span>
+        <Button
+          size="sm"
+          variant="ghost"
+          aria-expanded={open}
+          aria-controls={id}
+          onClick={() => setOpen((o) => !o)}
+        >
+          Show summary
+        </Button>
+        <span className="summary-rule" aria-hidden="true" />
+      </div>
+      {open && (
+        <div id={id} className="summary-text">
+          <p className="dn-help">
+            The messages above are kept in full. The model reads this summary instead, so it may
+            miss details from them. Mention a detail again if it matters.
+          </p>
+          <div className="summary-body">{text}</div>
+        </div>
+      )}
+    </div>
   );
 }

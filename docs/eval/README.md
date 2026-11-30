@@ -267,6 +267,66 @@ answer is scored), with 1,024 answer tokens unless `--answer-tokens` says otherw
 `empty_answers` counts answers that ran out of tokens before saying anything. It loads the model with a
 context just above the longest length, so long lengths need memory and time.
 
+## Cache: how much of each turn Anthropic reads from its cache
+
+```bash
+ANTHROPIC_API_KEY=… dn eval cache <anthropic model id> [--turns 4] [--api-key-env NAME] [--out report.json]
+```
+
+Runs a synthetic chat through the app's own path: the chat policy, and the context
+assembler, whose stable prefix becomes the cache breakpoints (#511). The chat has a long
+stable system prompt and project knowledge (several thousand tokens), then `--turns` short
+questions, each answer kept for the next turn.
+
+Per turn, the report gives:
+- the input tokens;
+- the tokens read from the cache and written to it;
+- the share read from the cache;
+- the input cost relative to no caching, with Anthropic's multipliers: reads cost 0.1 and
+  writes 1.25 of the input price.
+
+`hit_after_first` is the share read from the cache on every turn after the first.
+
+It sends the chat to Anthropic with your key, and only when you run it.
+## Compaction: whether a long chat keeps working once it's summarised
+
+```bash
+dn eval compaction <model> [--small-ctx 8192] [--full-ctx 16384] [--cases 10] [--seed 1] [--out report.json]
+```
+
+Measures what a long chat keeps after its earlier messages become a running summary
+(ADR-0020 §3, #510). The chats are synthetic and generated in the runner, the same for a
+seed. A person gives six facts early in the chat (a flight number, a name, a budget, a
+street, a code, a weekday), among longer filler exchanges, until the chat is about 1.6 times
+what the model reads at `--small-ctx`. Through the app's own path (the chat policy, the
+context assembler and a compactor):
+
+- **compacted:** the chat is read at `--small-ctx`, so its oldest part is summarised once,
+  on the first question. Each fact is then asked for, with the summary and the recent turns;
+- **whole:** the same questions over the whole chat at `--full-ctx`, where it fits. This is
+  the upper bound.
+
+A fact counts when its value appears, ignoring case and spacing:
+
+| Score | The value appears in |
+|---|---|
+| `retained` | the summary |
+| `recall_compacted` | the answer, from the summary |
+| `recall_whole` | the answer, from the whole chat |
+
+The model is loaded once, at `--full-ctx`.
+
+Measured on 2026-11-29 (10 chats, 60 facts, `--small-ctx 8192`, Q4_K_M except the 3B at Q8_0):
+
+| Model | retained | recall, compacted | recall, whole |
+|---|---|---|---|
+| Qwen3 8B | 1.00 | 0.92 | 0.83 |
+| Llama 3.1 8B | 0.98 | 0.98 | 1.00 |
+| Llama 3.2 3B | 0.78 | 0.67 | 0.97 |
+
+The 8B models keep the facts through a summary. The 3B model loses about a fifth of them in
+the summary and a third in its answers.
+
 ## Speed
 
 ```bash
@@ -295,6 +355,51 @@ dn eval speed <model> --draft <smaller model of the same family>
 ```
 
 With `--draft`, each run's result also counts the drafted and accepted tokens.
+
+## Keyword or hybrid search for past chats and memory
+
+```bash
+dn bench-search <embedding model>
+```
+
+Embeddings are derived data that ADR-0022 makes us tag and purge, so past-chat search and
+memory recall use them only if they clearly beat keyword search (BM25) alone (#517). The
+command runs two sets through the real code, and each question has one right document:
+
+- **passages** ([search_passages_set.json](../../apps/cli/src/search_passages_set.json)): 40
+  chat-like excerpts in English, German, French and Spanish, like the chunks `search_chats`
+  searches, through the knowledge index;
+- **memory** ([search_memory_set.json](../../apps/cli/src/search_memory_set.json)): 50 short
+  facts in the same four languages, through the knowledge index and through the memory store's
+  own keyword search.
+
+Each set has about 100 questions. Some use the text's words and some paraphrase them; most
+are in the text's language and about a fifth in another one. The report gives recall@1,
+recall@3, MRR and "not found" per mode and language pair, and the questions each mode missed
+(`dn.bench-search.v1`).
+
+Result on 2026-11-29, nomic-embed-text-v2-moe Q8_0, Apple M3 Ultra:
+
+| Set | Mode | R@1 | R@3 | MRR | Not found |
+| --- | --- | --- | --- | --- | --- |
+| memory (94) | keyword (memory store; the index scores the same) | 0.48 | 0.59 | 0.54 | 34 |
+| memory (94) | hybrid | 0.61 | 0.72 | 0.70 | 0 |
+| passages (92) | keyword (the chat-search path) | 0.66 | 0.75 | 0.71 | 17 |
+| passages (92) | hybrid | 0.76 | 0.82 | 0.81 | 0 |
+
+By language (MRR):
+
+| Set | Mode | Same language | Another language |
+| --- | --- | --- | --- |
+| memory | keyword | 0.68 (72) | 0.05 (22) |
+| memory | hybrid | 0.82 (72) | 0.30 (22) |
+| passages | keyword | 0.88 (74) | 0.04 (18) |
+| passages | hybrid | 0.95 (74) | 0.20 (18) |
+
+Hybrid wins on both sets, in the same language too. Keyword search finds nothing for a third
+of the memory questions, mostly paraphrases and other languages. Questions in another
+language stay weak in both modes, so the model's cross-language matching is the next thing to
+measure. (An earlier, smaller run, 30 and 36 questions in two languages, pointed the same way.)
 
 ## Not yet
 

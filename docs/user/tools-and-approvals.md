@@ -70,7 +70,7 @@ The confirmation names the tool and what it could do. **Keep asking** leaves you
 
 ### New or changed tools
 
-Demios remembers each server's tools as they were when it first connected. If a server later adds a tool, or changes one's description, inputs or risk hints, the tool is marked **New** or **Changed**, the row shows how many tools are **to review**, and those tools ask before every use, whatever your choice. Read what changed, then select **Mark reviewed** (or **Mark all reviewed**).
+Demios remembers each tool as it was when you marked it reviewed. When you add a server, all its tools are marked **New**. If a server later adds a tool, or changes one's description, inputs or risk hints, the tool is marked **New** or **Changed**, the row shows how many tools are **to review**, and those tools ask before every use, whatever your choice. Read what changed, including the text under **Inputs**, then select **Mark reviewed** (or **Mark all reviewed**). A reviewed tool's inputs are folded under **Inputs (n)**; select it to read them.
 
 ## The approval card
 

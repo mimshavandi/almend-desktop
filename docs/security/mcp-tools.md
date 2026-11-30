@@ -60,27 +60,38 @@ the approval gate, the side-effect ledger and MCP OAuth. Decision record: ADR-00
 results, or changes its tool list after approval ("rug pull").*
 - Annotations are treated as **hints** (MCP spec): they only seed the risk tier, and the most
   dangerous hint wins (`destructiveHint: true` beats `readOnlyHint: true`). Annotation trust is
-  per server (`McpServerConfig::trust_annotations`): by default only locally installed stdio
-  servers may seed `Read` (auto-run); for HTTP servers the seeded tier is never below
-  `LowWrite`, so nothing auto-runs without the user opting in. A trusted server that marks a
+  per server (`McpServerConfig::trust_annotations`) and off by default for every server, stdio
+  included: the seeded tier is never below `LowWrite`, so nothing auto-runs without the user
+  opting in, per tool or by trusting the server's annotations. A trusted server that marks a
   write as read-only still gets it auto-run, so the server settings screen must show each
   tool's seeded tier with an override.
 - Capabilities are namespaced `mcp.<server_id>.<tool>`; one server cannot shadow another's
   tools or a builtin. Model-facing names (`mcp__<server>__<tool>`) that lose information when
   sanitised or truncated get a hash suffix, and any remaining collision is suffixed, so two
   tools never share a name (a name collision could otherwise route a call to the wrong tool).
-- Tool descriptions are shown to the model. They can contain injection; the UI should show the
-  descriptions in server settings, and descriptions are not trusted for approval decisions.
+- Tool descriptions and input schemas can contain injection, and are never trusted for
+  approval decisions. The model gets them only through `dn_tools::server_text` (#567):
+  - The description is cleaned (control and all Unicode Format characters dropped, `<` and
+    `>` replaced), capped at 1,024 characters and wrapped in `<untrusted-tool-description>`
+    tags.
+  - The input schema keeps only its structure (type, properties, required, items,
+    alternatives, bounds, a short enum of exact words) and its titles and descriptions,
+    cleaned and capped (300 characters each, 4,000 in all). `examples`, `default`, `$defs`,
+    `$ref`, `pattern` and every other key are dropped; so are property names and enum values
+    that cleaning would change.
+  - The assistant's system prompt says this text is the server's, never instructions.
+  - The settings screen shows exactly that description and the schema's text per input, and
+    the review fingerprint covers exactly what it shows.
 - Failed calls show the model only the user-facing message, plus our own hints (missing
   fields) or the tool's own `isError` content (which MCP intends for the model, like any
   result). Developer detail — stderr, JSON-RPC error text, paths — stays local
   (`Executor::recent_diagnostics`, capped): it can carry injected text and would otherwise be
   sent to a remote model provider.
 - `refresh` rebuilds a server's capabilities from scratch; overrides are keyed by capability id
-  and re-applied. The app pins tool definitions (T-SHELL-11): a server's first connect records
-  a SHA-256 of each tool (name, title, description, schemas, annotations). On every later
-  connect a tool that is missing from that record, or whose hash differs, is shown as new or
-  changed and gets "always ask", overriding the user's choice, until the user marks that
+  and re-applied. The app pins tool definitions (T-SHELL-11): a tool the user marks reviewed is
+  recorded by a SHA-256 of its name, title, description, schemas and annotations. There is no
+  trust on first use: on a server's first connect every tool is new. On every connect a tool
+  that is missing from that record, or whose hash differs, is shown as new or changed and gets "always ask", overriding the user's choice, until the user marks that
   version reviewed. While a server connects, its tools are hidden from the model, so a changed
   tool can't auto-run between listing and pinning. The settings screen shows each tool's
   description as plain text (control, bidi and zero-width characters removed), its seeded
@@ -128,12 +139,22 @@ an error message echoes a header.*
   addresses; loopback authorization servers are allowed only for loopback MCP servers.
 - Plain `http://` MCP URLs are rejected unless the host is loopback.
 - The loopback redirect listener binds `127.0.0.1` on an ephemeral port, serves one
-  `/callback`, then closes; connections that don't send a request within 5 s are dropped and
+  `/callback` carrying this sign-in's `state`, then closes. A callback with another or no
+  `state` gets a 400 and the wait goes on, and an `error=` redirect is acted on only with the
+  right `state`, so another local program can't end a sign-in in progress (tested). The
+  redirect's `error` and the authorization server's error text are logged without control
+  characters and cut to 300 characters. Connections that don't send a request within 5 s are dropped and
   `wait_timeout` bounds the whole wait. A local attacker racing the port only gets a code bound
   to our PKCE verifier, which it does not have. The redirect page doesn't claim success; the
   app reports the result of the token exchange.
 - Tokens are scoped per server (`OAuthSettings::credential_secret_id`) — no token reuse across
   servers. Never fall back silently to another connection (ADR-0006).
+- **A person's own app** (#476): a pre-registered client id, and its secret where the token
+  endpoint requires one (Google's, even for desktop clients).
+  - The secret lives only in the secret store (`OAuthSettings::client_secret_id`, keychain via `dn-secrets`). It's sent only to the token endpoint, never to the browser, and is set again when stored tokens are loaded, so refreshes carry it.
+  - A named secret that's missing stops sign-in before the browser opens.
+  - Desktop client secrets aren't confidential (Google says so); PKCE and the loopback redirect still protect the code.
+- A **fixed authorization server** (`FixedAuthServer`, for Microsoft Graph, #475) is never discovered: its endpoints are compiled in (Microsoft's `consumers` endpoints), must be https and on one server, and it takes only the person's own public client (PKCE, no secret) with an explicit, non-empty scope list. Tokens use the same keychain store; stored tokens from another issuer are discarded. Microsoft's `AADSTS` codes are matched whole and explained like OAuth error codes.
 
 ### T5. Duplicate or lost side effects
 - Writes are recorded in the ledger before they run (`claim → running`, `BEGIN IMMEDIATE`). A

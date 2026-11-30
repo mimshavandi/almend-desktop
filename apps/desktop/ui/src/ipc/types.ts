@@ -163,6 +163,12 @@ export type ChatEvent =
       stop?: "completed" | "length" | "step_limit" | "cancelled";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
+  /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
+  | { type: "summarising"; message_id: Id }
+  /** They were: the model now reads `summary` instead of the messages before `first_verbatim`. */
+  | { type: "summarised"; message_id: Id; first_verbatim: Id; summary: string }
+  /** The whole chat fits the model again: the summary isn't used any more. */
+  | { type: "summary_cleared"; message_id: Id }
   /** An artifact was created or got a new version in this turn. */
   | {
       type: "artifact_changed";
@@ -172,6 +178,13 @@ export type ChatEvent =
       title: string;
       version: number;
     };
+
+/** A chat's running summary (design SummaryMarker): the marker goes before `first_verbatim`. */
+export interface ChatSummary {
+  first_verbatim: Id;
+  /** What the model reads instead of the messages above the marker, word for word. */
+  text: string;
+}
 
 export interface TurnStarted {
   user_message: StoredMessage | null;
@@ -250,7 +263,7 @@ export interface Settings {
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
-  /** Check for updates once when Demios starts (#95). Off by default. */
+  /** Check for updates once when Almend starts (#95). Off by default. */
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
@@ -421,7 +434,7 @@ export interface HubRepoView {
   license: HubLicense;
   card_url: string;
   variants: HubVariant[];
-  /** The variant a demios:// link chose, if it chose exactly one. */
+  /** The variant an almend:// link chose, if it chose exactly one. */
   selected: string | null;
   /** The fit couldn't be worked out (header unreadable). */
   fit_unknown: boolean;
@@ -429,7 +442,7 @@ export interface HubRepoView {
   traits: ModelTraits | null;
 }
 
-/** A demios://models/add link, validated by the backend (T-INF-12). */
+/** An almend://models/add link, validated by the backend (T-INF-12). */
 export interface AddModelLink {
   repo: string;
   file: string | null;
@@ -549,7 +562,13 @@ export type McpTransportView =
       type: "streamable_http";
       url: string;
       headers: McpValueView[];
-      oauth: { scopes: string[]; client_id: string | null; signed_in: boolean } | null;
+      oauth: {
+        scopes: string[];
+        client_id: string | null;
+        /** A client secret is saved for this client (never the secret itself). */
+        client_secret_stored: boolean;
+        signed_in: boolean;
+      } | null;
     };
 
 export interface McpServerView {
@@ -604,6 +623,8 @@ export type McpTransportInput =
       oauth: boolean;
       scopes: string[];
       client_id: string | null;
+      /** The pre-registered client's secret; omitted or null keeps a stored one. */
+      client_secret?: string | null;
     };
 
 export interface McpServerInput {
@@ -728,17 +749,35 @@ export interface McpToolView {
   id: string;
   name: string;
   title: string | null;
-  /** From the server: plain text, never rendered as Markdown or HTML. */
+  /** From the server: plain text, never rendered as Markdown or HTML. Exactly what the model reads. */
   description: string;
+  /** Its inputs and the text about them the model reads (#567), from the cleaned schema. */
+  inputs: McpInputView[];
   seeded_risk: RiskTier;
   /** In force now, after the user's choice and any review flag. */
   approval: ApprovalPolicy;
   runs_without_asking: boolean;
   disabled: boolean;
   choice: ToolChoice;
+  /** It sends, answers or pays: it always asks and every call is recorded. Only "Ask every
+   * time" and "Off" can be chosen. */
+  approval_required: boolean;
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;
+}
+
+/** One input of a tool as the model sees it (tool_review.rs `InputView`). */
+export interface McpInputView {
+  /** `path`, `options.mode`, `files[]`; empty for text about all the inputs. */
+  name: string;
+  /** JSON type(s), `/`-separated; empty when the schema doesn't say. */
+  kind: string;
+  required: boolean;
+  /** Its title and description, cleaned. Plain text. */
+  text: string[];
+  /** The values it may take, if listed. */
+  values: string[];
 }
 
 export interface McpServerToolsView {
@@ -825,7 +864,8 @@ export type AddonPermission =
   | "tools.call"
   | "notify"
   | "network"
-  | "jobs";
+  | "jobs"
+  | "models";
 
 /** A row of Settings › Add-ons. */
 export interface AddonSummary {
@@ -840,6 +880,8 @@ export interface AddonSummary {
   /** Held calls and "Run it now?" questions. */
   waiting: number;
   has_jobs: boolean;
+  /** Set when "Local models only" refused its last model run: the warning on its page and row. */
+  cloud_refused: string | null;
 }
 
 export interface AddonPermissionView {
@@ -908,6 +950,8 @@ export interface AddonDetail {
   knowledge_projects: Id[];
   jobs: AddonJob[];
   held: HeldCall[];
+  /** "Local models only" for its use of the person's models. */
+  models_local_only: boolean;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */

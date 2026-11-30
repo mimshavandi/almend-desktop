@@ -46,12 +46,12 @@ impl dn_plugin_api::JobHandler for Job {
         &'a self,
         host: &'a Host,
         _ctx: &'a dn_plugin_api::JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         Box::pin(async move {
             host.tools()
                 .call("plugin.notes.save", serde_json::json!({"x": 1}))
                 .await?;
-            Ok(())
+            Ok(dn_plugin_api::JobOutcome::Done)
         })
     }
 }
@@ -175,6 +175,151 @@ async fn run_tool(st: &AppState, name: &str) -> Result<dn_tools::ToolOutcome, dn
     .await
 }
 
+/// "Local models only" goes off only with a one-time consent from the confirm dialog, for
+/// that add-on; a bare `false`, a reused or another add-on's consent is refused.
+#[test]
+fn local_models_only_goes_off_only_with_a_one_time_consent() {
+    with_state(async |st| {
+        let both: Vec<Arc<dyn dn_plugin_api::Plugin>> = ["notes", "other"]
+            .into_iter()
+            .map(|id| {
+                Arc::new(TestAddon::new(
+                    id,
+                    vec![PermissionRequest::ChatsRead],
+                    Does::ListChats,
+                )) as Arc<dyn dn_plugin_api::Plugin>
+            })
+            .collect();
+        Addons::install(&st, both);
+        let id = PluginId::new("notes").unwrap();
+        let local = |st: &AppState| store::models_local_only(&st.db().unwrap(), &id).unwrap();
+        let e = st
+            .addons
+            .set_models_local_only(&st, "notes", false, None)
+            .unwrap_err();
+        assert!(e.contains("needs your consent"), "{e}");
+        let e = st
+            .addons
+            .set_models_local_only(&st, "notes", false, Some("made-up"))
+            .unwrap_err();
+        assert!(e.contains("needs your consent"), "{e}");
+        assert!(local(&st));
+        // Another add-on's consent doesn't work for this one.
+        let theirs = st.addons.begin_cloud_consent("other").unwrap();
+        assert!(
+            st.addons
+                .set_models_local_only(&st, "notes", false, Some(&theirs))
+                .is_err()
+        );
+        let token = st.addons.begin_cloud_consent("notes").unwrap();
+        assert_eq!(token.len(), 32);
+        st.addons
+            .set_models_local_only(&st, "notes", false, Some(&token))
+            .unwrap();
+        assert!(!local(&st));
+        // Once only.
+        st.addons
+            .set_models_local_only(&st, "notes", true, None)
+            .unwrap();
+        assert!(
+            st.addons
+                .set_models_local_only(&st, "notes", false, Some(&token))
+                .is_err()
+        );
+        assert!(local(&st), "on again needs no consent");
+        assert!(st.addons.begin_cloud_consent("missing").is_err());
+    });
+}
+
+/// `Host::memory()` on desktop: each add-on its own items in the app's memory store, tagged
+/// with its origin, and another add-on's are out of reach.
+#[test]
+fn an_addons_memory_is_its_own() {
+    with_state(async |st| {
+        use dn_plugin_api::{HostBackend, NewMemory};
+        let backend = backend::AppBackend::new(&st);
+        let m = |id: &str| PluginManifest::new(PluginId::new(id).unwrap(), id, "1.0.0");
+        let (mailer, other) = (m("mailer"), m("other"));
+        let caller = |m: &PluginManifest| {
+            dn_plugin_api::Caller::for_tool(
+                m,
+                "plugin.x.y",
+                dn_plugin_api::RiskTier::LowWrite,
+                Id::new(),
+                vec![],
+            )
+        };
+        let (mc, oc) = (caller(&mailer), caller(&other));
+        let chat = dn_store::chat::create_conversation(&st.db().unwrap(), "Trip")
+            .unwrap()
+            .id;
+        let all = dn_plugin_api::ChatScope::All;
+        // Naming chats needs the chats.read scope, and only chats in it that exist.
+        let e = backend
+            .memory_add(&mc, None, NewMemory::new("x", vec![chat]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        let e = backend
+            .memory_add(&mc, Some(&all), NewMemory::new("x", vec![Id::new()]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "a chat that doesn't exist");
+        let secret = dn_store::chat::create_conversation_with(&st.db().unwrap(), "", None, true)
+            .unwrap()
+            .id;
+        let e = backend
+            .memory_add(&mc, Some(&all), NewMemory::new("x", vec![secret]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "an incognito chat");
+        let id = backend
+            .memory_add(
+                &mc,
+                Some(&all),
+                NewMemory::new("Digest on Mondays", vec![chat]),
+            )
+            .await
+            .unwrap();
+        let listed = backend.memory_list(&mc).await.unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(
+            (listed[0].id, listed[0].text.as_str()),
+            (id, "Digest on Mondays")
+        );
+        assert_eq!(listed[0].sources, [chat]);
+        assert!(backend.memory_list(&oc).await.unwrap().is_empty());
+        let e = backend
+            .memory_update(&oc, id, "x".into())
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed);
+        assert_eq!(
+            backend.memory_delete(&oc, id).await.unwrap_err().kind,
+            ErrorKind::NotAllowed
+        );
+        backend.memory_clear(&oc).await.unwrap();
+        assert_eq!(
+            backend.memory_list(&mc).await.unwrap().len(),
+            1,
+            "another add-on's clear"
+        );
+        backend
+            .memory_update(&mc, id, "Digest on Tuesdays".into())
+            .await
+            .unwrap();
+        assert_eq!(
+            backend.memory_list(&mc).await.unwrap()[0].text,
+            "Digest on Tuesdays"
+        );
+        // Tagged with the add-on's origin.
+        let present = dn_memory::origins_present(&st.db().unwrap()).unwrap();
+        assert!(present.iter().any(|(o, _)| o.as_str() == "plugin:mailer"));
+        backend.memory_delete(&mc, id).await.unwrap();
+        assert!(backend.memory_list(&mc).await.unwrap().is_empty());
+    });
+}
+
 #[test]
 fn the_regular_build_has_no_add_ons() {
     with_state(async |st| {
@@ -285,7 +430,7 @@ fn overlapping_ids_incompatible_versions_and_failing_registers_are_not_loaded() 
             summary_of(&st, "old")
                 .reason
                 .unwrap()
-                .contains("update Demios")
+                .contains("update Almend")
         );
         assert_eq!(summary_of(&st, "good").state, "running");
         let exec = st.executor.clone().unwrap();
@@ -311,7 +456,7 @@ fn turning_an_add_on_off_takes_its_tools_away_and_a_panic_stops_it_until_restart
         assert!(e.to_string().contains("panicked"), "{e}");
         let s = summary_of(&st, "wild");
         assert_eq!(s.state, "not_running");
-        assert!(s.reason.unwrap().contains("until Demios restarts"));
+        assert!(s.reason.unwrap().contains("until Almend restarts"));
         assert!(exec.resolve("plugin.wild.look").is_none());
     });
 }
@@ -728,6 +873,50 @@ mod time_zone {
             st.addons.jobs.start_with(&st, source).unwrap();
             st.addons.jobs.start(&st).unwrap();
         });
+    }
+
+    /// `Host::usage().jobs`: an add-on reads its own jobs' tokens and runs by local day,
+    /// and never another add-on's.
+    #[test]
+    fn an_addon_reads_only_its_own_job_usage() {
+        with_state(async |st| {
+            use dn_plugin_api::HostBackend;
+            let backend = backend::AppBackend::new(&st);
+            let mine = PluginManifest::new(PluginId::new("mailer").unwrap(), "Mailer", "1.0.0");
+            let theirs = PluginManifest::new(PluginId::new("other").unwrap(), "Other", "1.0.0");
+            let caller = dn_plugin_api::Caller::for_job(&mine, "digest", Id::new());
+            let e = backend.job_usage(&caller, 7).await.unwrap_err();
+            assert!(e.message.contains("aren't running"), "{}", e.message);
+            let (source, _) = switchable("Europe/Berlin");
+            st.addons.jobs.start_with(&st, source).unwrap();
+            let today = st.addons.jobs.local_day_now().unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            {
+                let db = st.db().unwrap();
+                for (m, tokens) in [(&mine, 300), (&theirs, 999)] {
+                    let key = dn_jobs::JobKey::new(m.id.clone(), "digest");
+                    dn_jobs::store::set_enabled(&db, &key, true, 1).unwrap();
+                    let run = dn_jobs::store::start_run(&db, &key, now, false, 1, now).unwrap();
+                    dn_jobs::budget::record_usage(&db, run, today, tokens).unwrap();
+                }
+            }
+            let u = backend.job_usage(&caller, 7).await.unwrap();
+            assert_eq!(u, [dn_plugin_api::JobUsage::new("digest", today, 300, 1)]);
+        });
+    }
+
+    /// A run's `JobContext` names the zone the job clock follows, and follows a change.
+    #[test]
+    fn the_job_clock_names_its_time_zone() {
+        let (source, current) = switchable("Europe/Berlin");
+        let c = AppClock::new(source).unwrap();
+        assert_eq!(c.time_zone().as_deref(), Some("Europe/Berlin"));
+        *current.lock().unwrap() = Some("Asia/Tokyo");
+        let _ = c.now();
+        assert_eq!(c.time_zone().as_deref(), Some("Asia/Tokyo"));
     }
 
     #[test]

@@ -150,10 +150,10 @@ pub struct Settings {
     /// The user dismissed the first-run AI notice (T-STORE-09). "Delete all local data"
     /// clears it, so the notice shows again.
     pub ai_notice_seen: bool,
-    /// Check for updates once when Demios starts (#95). Off by default; only self-updating
+    /// Check for updates once when Almend starts (#95). Off by default; only self-updating
     /// direct downloads ever act on it.
     pub check_updates_at_launch: bool,
-    /// The one-time "Check for updates when Demios starts?" question was answered (either
+    /// The one-time "Check for updates when Almend starts?" question was answered (either
     /// way), so it isn't asked again.
     pub launch_check_offered: bool,
     /// MCP servers the tool runtime connects to at startup (secret *ids* only).
@@ -163,10 +163,21 @@ pub struct Settings {
     /// (`mcp.<server>.<tool>`); applied after every connect (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub tool_overrides: BTreeMap<String, dn_tools::CapabilityOverride>,
-    /// server id → tool name → fingerprint of the tool as last reviewed (the first connect
-    /// counts). Tools that are new or differ always ask until reviewed (T-SHELL-11).
+    /// server id → tool name → fingerprint of the tool as last reviewed (nothing is
+    /// recorded on first connect, #567). Tools that are new or differ always ask until reviewed (T-SHELL-11).
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub reviewed_tools: BTreeMap<String, BTreeMap<String, String>>,
+    /// Per server added through Connect, what its catalogue entry says about its tools
+    /// (risk levels, approval-required marks, only listed tools). #245, #332.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub connect_tools: BTreeMap<String, crate::connect::ToolRules>,
+    /// Retention rule per origin (ADR-0022): `mcp:<server_id>` or `plugin:<id>` → a
+    /// `dn_core::origin::rule_named` name. Set by Connect from the entry's `data_rules`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub data_rules: BTreeMap<String, String>,
+    /// Origins whose content the person allowed to go to a cloud chat model (ADR-0022 §4).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub cloud_consent: std::collections::BTreeSet<String>,
     /// OpenAI-compatible servers (T-PRV-05); their keys are in the keychain
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -266,6 +277,11 @@ impl Settings {
         self.reviewed_tools = stored.reviewed_tools;
         self.remote_servers = stored.remote_servers;
         self.context_sizes = stored.context_sizes;
+        // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
+        // own commands; a settings save from the screen never changes them.
+        self.connect_tools = stored.connect_tools;
+        self.data_rules = stored.data_rules;
+        self.cloud_consent = stored.cloud_consent;
     }
 
     pub fn slot(&self, slot_id: &str) -> Option<ModelRef> {
