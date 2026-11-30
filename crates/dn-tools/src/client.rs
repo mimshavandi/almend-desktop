@@ -128,6 +128,9 @@ use crate::config::StdioSandbox;
 
 /// The largest file a sandboxed server can write (`RLIMIT_FSIZE`).
 const SANDBOX_FILE_CAP: u64 = 100 * 1024 * 1024;
+/// How long a sandboxed server's launcher gets to hand over its network (Linux).
+#[cfg(target_os = "linux")]
+const HANDOFF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Owns a stdio server's process. The child leads its own process group (Unix) or job object
 /// (Windows), so terminating it also stops grandchildren (e.g. the node process an `npx`
@@ -466,6 +469,7 @@ impl McpClient {
         (
             tokio::process::Command,
             Option<dn_sandbox::egress::EgressProxy>,
+            Option<dn_sandbox::NetHandoff>,
         ),
         ToolError,
     > {
@@ -514,10 +518,31 @@ impl McpClient {
             proxy_port: proxy.as_ref().map(|p| p.addr().port()),
             file_size_cap: SANDBOX_FILE_CAP,
         };
-        let cmd = sandbox
+        let sc = sandbox
             .service_command(&spec)
             .map_err(|e| unavailable(format!("can't run sandboxed: {e}")))?;
-        Ok((tokio::process::Command::from(cmd), proxy))
+        Ok((tokio::process::Command::from(sc.command), proxy, sc.handoff))
+    }
+
+    /// Takes the listener a sandboxed server's launcher hands over (Linux) and serves it
+    /// with this server's egress proxy. Fails closed: no listener, no network.
+    #[cfg(target_os = "linux")]
+    async fn attach_network(
+        &self,
+        handoff: dn_sandbox::NetHandoff,
+        pid: Option<u32>,
+        proxy: Option<&dn_sandbox::egress::EgressProxy>,
+    ) -> Result<(), String> {
+        let (Some(pid), Some(proxy)) = (pid, proxy) else {
+            return Err("its network couldn't be set up".into());
+        };
+        let listener = tokio::task::spawn_blocking(move || handoff.receive(pid, HANDOFF_TIMEOUT))
+            .await
+            .map_err(|e| format!("its network couldn't be set up: {e}"))?
+            .map_err(|e| e.to_string())?;
+        proxy
+            .attach(listener)
+            .map_err(|e| format!("its network couldn't be set up: {e}"))
     }
 
     async fn open(&self) -> Result<Conn, ToolError> {
@@ -532,10 +557,9 @@ impl McpClient {
                 let prefix = format!("mcp.{}", self.config.id);
                 let resolved = resolve_values(&prefix, env, self.secrets.as_ref())?;
                 self.remember_secrets(env, &resolved);
-                let (mut cmd, proxy) = match sandbox {
+                let (mut cmd, proxy, handoff) = match sandbox {
                     StdioSandbox::Sandboxed(s) => {
-                        let (cmd, proxy) = self.sandboxed(command, args, cwd, s, resolved).await?;
-                        (cmd, proxy)
+                        self.sandboxed(command, args, cwd, s, resolved).await?
                     }
                     StdioSandbox::Missing => {
                         return Err(self.err(
@@ -559,7 +583,7 @@ impl McpClient {
                         if let Some(cwd) = cwd {
                             cmd.current_dir(cwd);
                         }
-                        (cmd, None)
+                        (cmd, None, None)
                     }
                 };
                 cmd.stdin(std::process::Stdio::piped())
@@ -584,6 +608,7 @@ impl McpClient {
                 let stdin = child.stdin().take();
                 let stdout = child.stdout().take();
                 let stderr = child.stderr().take();
+                let pid = child.id();
                 let mut guard = ChildGuard { child: Some(child) };
                 let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
                     guard.terminate().await;
@@ -602,6 +627,20 @@ impl McpClient {
                             }
                         }
                     });
+                }
+                // Linux, a server with a network: its launcher hands over the listener it
+                // bound in the server's own namespace, and this server's proxy serves it. The
+                // child is held (not reaped) until then, so the pid `receive` checks the
+                // sender against can't be reused.
+                #[cfg(not(target_os = "linux"))]
+                let _ = (handoff, pid);
+                #[cfg(target_os = "linux")]
+                if let Some(handoff) = handoff
+                    && let Err(e) = self.attach_network(handoff, pid, proxy.as_ref()).await
+                {
+                    guard.terminate().await;
+                    let tail = self.diagnostic_tail();
+                    return Err(self.err(ToolErrorKind::Connection, format!("{e}; stderr: {tail}")));
                 }
                 match self.notifications().serve((stdout, stdin)).await {
                     Ok(service) => Ok(Conn {

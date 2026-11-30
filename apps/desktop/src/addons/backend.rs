@@ -206,9 +206,28 @@ impl HostBackend for AppBackend {
     fn memory_add<'a>(
         &'a self,
         caller: &'a Caller,
+        chats: Option<&'a ChatScope>,
         item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>> {
         ready(self.memory(caller, |db, addon| {
+            // Only chats the add-on may read, and that still exist, can be sources.
+            if !item.sources.is_empty() {
+                let Some(scope) = chats else {
+                    return Err(PluginError::new(
+                        ErrorKind::PermissionDenied,
+                        format!("{} can't name chats without `chats.read`", caller.plugin_name),
+                    ));
+                };
+                for c in &item.sources {
+                    let ok = matches!(dn_store::chat::get_conversation(db, *c), Ok(conv) if in_scope(&conv, scope));
+                    if !ok {
+                        return Err(PluginError::new(
+                            ErrorKind::NotAllowed,
+                            format!("Chat {c} isn't one {} may read", caller.plugin_name),
+                        ));
+                    }
+                }
+            }
             // Tagged with the add-on's own origin (ADR-0022): revoking or removing the
             // add-on removes what it remembered.
             let origin = dn_core::origin::OriginId::plugin(addon)

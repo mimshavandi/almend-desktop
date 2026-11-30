@@ -1655,6 +1655,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         let mut origin = check::origin_of(path, self.hf_cache.as_deref(), Some(&self.dir));
         // The models this app knows are its originals (the built-in catalogue in the app).
         origin.catalog = Some(self.catalog.clone());
+        origin.render = Some(dn_inference::llamacpp::render_probes);
         // A copy of a catalogue model with another template needs the original: read once
         // from the Hub. If that fails, the check says the original couldn't be read.
         if self.fetch_originals {
@@ -1669,7 +1670,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         let (checks, p, o) = (Arc::clone(&self.checks), path.to_path_buf(), origin.clone());
         let verdict = tauri::async_runtime::spawn_blocking(move || {
-            check::gate(&p, &o, &checks, OnWarnings::Refuse, |_| {})
+            check::gate(&p, &o, &checks, OnWarnings::Refuse, &[], |_| {})
         })
         .await
         .map_err(|e| CoreError::ModelUnavailable {
