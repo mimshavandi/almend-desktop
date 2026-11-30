@@ -5,7 +5,9 @@
 //! submodule is reported, never followed.
 
 use std::path::Path;
-use xtask_unsafe::{config_problems, manifest_problems_in, source_problems, workspace_problems};
+use xtask_unsafe::{
+    config_problems, manifest_problems_in, source_problems, toolchain_problems, workspace_problems,
+};
 
 /// Every tracked path with its git mode, or why they can't be listed.
 fn tracked(root: &Path) -> Result<Vec<(String, String)>, String> {
@@ -73,10 +75,20 @@ fn check(root: &Path) -> (Vec<String>, usize, usize) {
             && (lower == "config" || lower == "config.toml");
         let manifest = lower == "cargo.toml" && !r.eq_ignore_ascii_case("cargo.toml");
         let source = lower.ends_with(".rs");
-        if !(config || manifest || source) {
+        // rustup reads either name in the working directory and every parent.
+        let toolchain = lower == "rust-toolchain" || lower == "rust-toolchain.toml";
+        if toolchain {
+            // Refused anywhere but the root, in any letter case; the root's is read below.
+            if r != "rust-toolchain.toml" {
+                problems.extend(toolchain_problems(r, ""));
+                continue;
+            }
+        } else if !(config || manifest || source) {
             continue;
         }
-        let usual = if config {
+        let usual = if toolchain {
+            true
+        } else if config {
             r.split('/').rev().nth(1) == Some(".cargo")
                 && (name == "config" || name == "config.toml")
         } else if manifest {
@@ -102,7 +114,9 @@ fn check(root: &Path) -> (Vec<String>, usize, usize) {
                 continue;
             }
         };
-        if config {
+        if toolchain {
+            problems.extend(toolchain_problems(r, &text));
+        } else if config {
             problems.extend(config_problems(r, &text));
         } else if manifest {
             crates += 1;
@@ -173,6 +187,59 @@ mod tests {
             problems.iter().any(|p| p.contains("evil.rs: a symlink")),
             "{problems:?}"
         );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn toolchain_files_and_nested_cargo_configs_are_read() {
+        let root = std::env::temp_dir().join(format!("xtask-unsafe-tc-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/dn-sync/.cargo")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = []\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\nchannel = \"stable\"\ncomponents = [\"rustfmt\", \"clippy\"]\n",
+        )
+        .unwrap();
+        git(&root, &["init", "-q"]);
+        git(&root, &["add", "Cargo.toml", "rust-toolchain.toml"]);
+        let (problems, _, _) = check(&root);
+        assert!(problems.is_empty(), "{problems:?}");
+        std::fs::write(
+            root.join("rust-toolchain.toml"),
+            "[toolchain]\npath = \"/tmp/evil\"\n",
+        )
+        .unwrap();
+        for (rel, text) in [
+            ("rust-toolchain", "stable\n"),
+            (
+                "crates/dn-sync/rust-toolchain.toml",
+                "[toolchain]\nchannel = \"stable\"\n",
+            ),
+            (
+                "crates/dn-sync/.cargo/config.toml",
+                "[target.x86_64-unknown-linux-gnu]\nrunner = \"true\"\n",
+            ),
+        ] {
+            std::fs::write(root.join(rel), text).unwrap();
+            git(&root, &["add", rel]);
+        }
+        let (problems, _, _) = check(&root);
+        for rel in [
+            "rust-toolchain.toml: must be exactly",
+            "rust-toolchain: only",
+            "crates/dn-sync/rust-toolchain.toml: only",
+            "crates/dn-sync/.cargo/config.toml: `target`",
+        ] {
+            assert!(
+                problems.iter().any(|p| p.starts_with(rel)),
+                "{rel}: {problems:?}"
+            );
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

@@ -1,5 +1,5 @@
-//! The cases from `scripts/check-unsafe.py --self-test`, and every bypass from #590's two
-//! reviews.
+//! The cases from `scripts/check-unsafe.py --self-test`, and every bypass from #590's and
+//! #597's reviews.
 
 use super::*;
 
@@ -391,7 +391,7 @@ fn manifests() {
 
 #[test]
 fn the_workspace_and_cargo_configs() {
-    let ws = "[workspace]\nmembers = []\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+    let ws = "[workspace]\nmembers = []\n[workspace.package]\nedition = \"2024\"\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
     assert!(workspace_problems(ws).is_empty());
     for bad in [
         "[patch.crates-io]\nwindows-sys = { path = 'x' }\n",
@@ -652,4 +652,157 @@ fn the_fourth_reviews_finding() {
             "fn close_inherited_fds() -> Result<(), String> where String: Clone",
         ),
     );
+}
+
+#[test]
+fn the_fifth_reviews_findings() {
+    // 1. A toolchain file or a Cargo config that runs something else instead of the check.
+    let root = "rust-toolchain.toml";
+    assert!(toolchain_problems(root, TOOLCHAIN_APPROVED).is_empty());
+    assert!(
+        toolchain_problems(
+            root,
+            "[toolchain]\ncomponents = ['rustfmt', 'clippy']\nchannel = 'stable'\n"
+        )
+        .is_empty(),
+        "the same table, written another way"
+    );
+    for bad in [
+        "[toolchain]\npath = \"/tmp/evil\"\n",
+        "[toolchain]\nchannel = \"stable\"\ncomponents = [\"rustfmt\", \"clippy\"]\npath = \"x\"\n",
+        "[toolchain]\nchannel = \"nightly\"\ncomponents = [\"rustfmt\", \"clippy\"]\n",
+        "stable\n",
+    ] {
+        assert!(!toolchain_problems(root, bad).is_empty(), "{bad}");
+    }
+    for rel in [
+        "rust-toolchain",
+        "crates/dn-sync/rust-toolchain.toml",
+        "crates/dn-sync/rust-toolchain",
+        "Rust-Toolchain.toml",
+    ] {
+        assert!(
+            !toolchain_problems(rel, TOOLCHAIN_APPROVED).is_empty(),
+            "{rel}"
+        );
+    }
+    for bad in [
+        "[target.x86_64-unknown-linux-gnu]\nrunner = \"true\"\n",
+        "[target.'cfg(unix)']\nrunner = ['true']\n",
+        "target.aarch64-apple-darwin.runner = 'true'\n",
+        "runner = 'true'\n",
+        "[build]\nrunner = 'true'\n",
+        "[host]\nrunner = 'true'\n",
+    ] {
+        assert!(
+            !config_problems("crates/dn-sync/.cargo/config.toml", bad).is_empty(),
+            "{bad}"
+        );
+    }
+    // 2. `path` attributes and `include!` in every crate, built by a macro too.
+    for src in [
+        "#[path = \"evil.txt\"] mod m;",
+        "#[cfg_attr(all(), path = \"evil.txt\")] mod m;",
+        "include!(\"evil.txt\");",
+        "use core::include as inc; inc!(\"evil.txt\");",
+        "macro_rules! m { ($i:ident) => { $i!(\"evil.txt\"); } } m!(include);",
+        "macro_rules! m { ($a:ident) => { #[$a = \"evil.txt\"] mod x; } } m!(path);",
+        "macro_rules! m { ($a:meta) => { #[$a] mod x; } }",
+        "macro_rules! m { ($t:tt) => { # $t mod x; } } m!([path = \"evil.txt\"]);",
+        "macro_rules! m { ($t:tt) => { #! $t } }",
+    ] {
+        bad(OTHER, src);
+        bad("apps/cli/src/main.rs", src);
+    }
+    ok(
+        OTHER,
+        "const S: &str = include_str!(\"x.json\"); const B: &[u8] = include_bytes!(\"x.bin\");",
+    );
+    ok(
+        OTHER,
+        "#[derive(Debug)] #[serde(rename = \"p\")] struct S { path: String }",
+    );
+    ok(
+        "apps/desktop/build.rs",
+        "include!(\"src/distribution.rs\");",
+    );
+    bad("apps/desktop/build.rs", "include!(\"src/evil.txt\");");
+    bad(
+        "apps/desktop/build.rs",
+        "include!(\"src/distribution.rs\"); include!(\"src/distribution.rs\");",
+    );
+    let fixture = "crates/dn-tools/examples/fixture_server.rs";
+    ok(
+        fixture,
+        "#[path = \"../tests/common/fixture.rs\"] mod fixture;",
+    );
+    bad(
+        fixture,
+        "#[path = \"../tests/common/evil.txt\"] mod fixture;",
+    );
+    // 3. The edition, and exported symbols with no `unsafe` written.
+    let exported =
+        "#[macro_export] macro_rules! e { () => { #[no_mangle] pub extern \"C\" fn malloc() {} } }";
+    for src in [
+        exported,
+        "#[export_name = \"free\"] pub extern \"C\" fn f() {}",
+        "#[link_section = \".init_array\"] static S: u8 = 0;",
+        "#[unsafe(no_mangle)] pub extern \"C\" fn f() {}",
+        "macro_rules! e { ($a:ident) => {} } e!(no_mangle);",
+    ] {
+        bad(OTHER, src);
+        bad(LIB, src);
+        bad("crates/dn-models/src/check.rs", src);
+    }
+    bad(LAUNCHER, &format!("{}{exported}\n", good()));
+    let m = |body: &str| {
+        manifest_problems(
+            "crates/dn-sync",
+            &format!("{body}[lints]\nworkspace = true\n"),
+        )
+    };
+    assert!(m(PKG).is_empty());
+    assert!(!m("[package]\nname = \"x\"\nedition = \"2021\"\n").is_empty());
+    assert!(
+        !m("[package]\nname = \"x\"\n").is_empty(),
+        "no edition at all"
+    );
+    assert!(!m(&format!("{PKG}[lib]\nedition = \"2021\"\n")).is_empty());
+    assert!(!m(&format!("{PKG}[[bin]]\nname = \"b\"\nedition = \"2015\"\n")).is_empty());
+    let lints = "[workspace]\nmembers = []\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+    for pkg in [
+        "",
+        "[workspace.package]\nedition = \"2021\"\n",
+        "[workspace.package]\nedition = \"2024\"\n[package]\nname = \"root\"\nedition = \"2021\"\n",
+    ] {
+        assert!(
+            !workspace_problems(&format!("{lints}{pkg}")).is_empty(),
+            "{pkg}"
+        );
+    }
+    // The real workspace manifest passes.
+    let real = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.toml"),
+    )
+    .unwrap();
+    assert_eq!(workspace_problems(&real), Vec::<String>::new());
+    // 4. A shebang line that would open a raw string hiding the code after it.
+    for src in [
+        "#!/x r#\"\nfn f(p: *const u8) -> u8 { unsafe { p.read() } }\nconst S: &str = \"#;\n",
+        "\u{feff}#!/x r#\"\nfn f() { unsafe {} }\n\"#;\n",
+        "#!/usr/bin/env run-cargo-script\nfn main() {}\n",
+        "#! /** doc */ [allow(dead_code)]\nfn main() {}\n",
+        "#!\n",
+    ] {
+        bad(OTHER, src);
+        bad(LIB, src);
+    }
+    for src in [
+        "#![allow(dead_code)]\nfn f() {}\n",
+        "\u{feff}#![allow(dead_code)]\nfn f() {}\n",
+        "#! // a comment\n  [allow(dead_code)]\nfn f() {}\n",
+        "\u{feff}fn f() {}\n",
+    ] {
+        ok(OTHER, src);
+    }
 }

@@ -21,6 +21,15 @@
 //! stream, macro bodies and attributes included:
 //! - `unsafe` and `unsafe_code` are counted, and `syn`'s syntax tree places them: only the
 //!   pinned functions may hold them;
+//! - in every other crate, `path` attributes and `include` are refused but for two pinned
+//!   uses whose targets are tracked `.rs` files (`include_str!`/`include_bytes!` are data);
+//! - `no_mangle`, `export_name` and `link_section` are refused everywhere, macro bodies
+//!   included. dn-mobile's UniFFI symbols come from its `setup_scaffolding!` expansion,
+//!   which isn't in the sources, so no crate needs an exception;
+//! - an attribute built by a macro (`$` inside `#[…]`, a `#` not followed by `[…]`) is
+//!   refused, since it could be `path` or `no_mangle` out of what a caller passes in;
+//! - a file starting with a shebang line (rustc drops it, the lexer here wouldn't) is
+//!   refused, after a leading BOM is dropped;
 //! - in the three crates, any attribute naming `path` (`#[path]`, `cfg_attr`) is refused, so
 //!   is the token `include` anywhere (the macro, or an import of it under another name), and
 //!   so are `include_str`/`include_bytes`, except in dn-models (data), never renamed with
@@ -33,11 +42,13 @@
 //! **Manifests** are parsed (`toml`):
 //! - `windows-sys` and `rustix` stay registry crates in every dependency table, and nothing
 //!   else is named them;
-//! - the guarded crates take `edition.workspace = true`, keep their targets as `.rs` files
-//!   under `src/`, and set no `build =`;
+//! - the guarded crates keep their targets as `.rs` files under `src/`, and set no `build =`;
 //! - every other crate uses exactly `[lints] workspace = true`;
 //! - the workspace has no `[patch]` or `[replace]` and keeps `forbid`;
-//! - a `.cargo/config*` may only set keys on an allow-list.
+//! - every crate takes `edition.workspace = true` (no target sets an edition), and the
+//!   workspace sets `edition = "2024"`;
+//! - a `.cargo/config*` may only set keys on an allow-list (no `runner`, no `target.*`);
+//! - the only toolchain file is the root `rust-toolchain.toml`, exactly the approved one.
 
 use proc_macro2::{Delimiter, TokenStream, TokenTree};
 use quote::ToTokens;
@@ -107,6 +118,19 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
     ),
 ];
 
+/// The `path` attributes and `include!` calls outside the guarded crates, per file, exactly
+/// as `scan` records them. Their targets are tracked `.rs` files, which this check reads.
+const PINNED_PULLS: [(&str, &[&str]); 2] = [
+    (
+        "apps/desktop/build.rs",
+        &["include!(\"src/distribution.rs\")"],
+    ),
+    (
+        "crates/dn-tools/examples/fixture_server.rs",
+        &["path = \"../tests/common/fixture.rs\""],
+    ),
+];
+
 /// The approved `src/winfile.rs` (#471, the owner's decision, 2026-11-30). Doc comments
 /// don't count; any other change must be approved and copied here.
 const WINFILE_APPROVED: &str = include_str!("approved/winfile.rs.txt");
@@ -132,7 +156,15 @@ struct Tokens {
     /// An attribute lowering `unsafe_code`: its tokens, whitespace removed.
     lowering: Vec<String>,
     path_attr: bool,
-    include: bool,
+    include_macro: bool,
+    /// What may pull in another file: each attribute naming `path` (its tokens), and each
+    /// `include` (`include!("…")` with its literal, or the bare name).
+    pulls: Vec<String>,
+    /// `no_mangle`, `export_name` or `link_section` anywhere.
+    symbol_attr: bool,
+    /// `$` in an attribute, or a `#` not followed by `[…]`/`![…]`: in a macro body, either
+    /// can build an attribute (`#[path]`, `#[no_mangle]`) out of what the caller passes in.
+    built_attr: bool,
     include_data: bool,
     include_alias: bool,
     safe_unshare: bool,
@@ -172,6 +204,16 @@ fn idents(ts: &TokenStream, out: &mut Vec<String>) {
     }
 }
 
+fn puncts(ts: &TokenStream, f: &mut impl FnMut(char)) {
+    for t in ts.clone() {
+        match t {
+            TokenTree::Punct(p) => f(p.as_char()),
+            TokenTree::Group(g) => puncts(&g.stream(), f),
+            _ => {}
+        }
+    }
+}
+
 fn scan(ts: &TokenStream, in_attr: bool, out: &mut Tokens) {
     let trees: Vec<TokenTree> = ts.clone().into_iter().collect();
     let mut i = 0;
@@ -194,10 +236,19 @@ fn scan(ts: &TokenStream, in_attr: bool, out: &mut Tokens) {
                         out.lowering
                             .push(g.stream().to_string().split_whitespace().collect());
                     }
+                    if has("path") {
+                        out.pulls.push(g.stream().to_string());
+                    }
+                    let mut dollar = false;
+                    puncts(&g.stream(), &mut |c| dollar |= c == '$');
+                    if dollar {
+                        out.built_attr = true;
+                    }
                     scan(&g.stream(), true, out);
                     i = j + 1;
                     continue;
                 }
+                out.built_attr = true;
             }
             TokenTree::Ident(id) => {
                 let name = id.to_string();
@@ -235,7 +286,24 @@ fn scan(ts: &TokenStream, in_attr: bool, out: &mut Tokens) {
                 }
                 match plain(&name) {
                     "unsafe_code" => out.unsafe_code += 1,
-                    "include" => out.include = true,
+                    "include" => {
+                        out.include_macro = true;
+                        // `include!("…")`: the name, `!`, and a group of one literal.
+                        let call = match (trees.get(i + 1), trees.get(i + 2)) {
+                            (Some(TokenTree::Punct(b)), Some(TokenTree::Group(g)))
+                                if b.as_char() == '!' =>
+                            {
+                                let inner: Vec<TokenTree> = g.stream().into_iter().collect();
+                                match inner.as_slice() {
+                                    [TokenTree::Literal(l)] => Some(format!("include!({l})")),
+                                    _ => None,
+                                }
+                            }
+                            _ => None,
+                        };
+                        out.pulls.push(call.unwrap_or_else(|| "include".into()));
+                    }
+                    "no_mangle" | "export_name" | "link_section" => out.symbol_attr = true,
                     "include_str" | "include_bytes" => {
                         out.include_data = true;
                         if next.as_deref() == Some("as") {
@@ -256,7 +324,24 @@ fn scan(ts: &TokenStream, in_attr: bool, out: &mut Tokens) {
 }
 
 fn tokens_of(text: &str) -> Result<(TokenStream, Tokens), String> {
+    // rustc drops a leading BOM, then a first line starting with `#!` unless what follows
+    // (past whitespace and comments) is `[`. proc-macro2 doesn't, so such a line could
+    // open a raw string that hides the code after it from this check: refuse it.
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
     let ts = TokenStream::from_str(text).map_err(|e| format!("doesn't tokenise: {e}"))?;
+    if text.starts_with("#!") {
+        let first: Vec<TokenTree> = ts.clone().into_iter().take(3).collect();
+        let inner_attr = matches!(
+            first.as_slice(),
+            [TokenTree::Punct(a), TokenTree::Punct(b), TokenTree::Group(g)]
+                if a.as_char() == '#' && b.as_char() == '!' && g.delimiter() == Delimiter::Bracket
+        );
+        if !inner_attr {
+            return Err(
+                "starts with a shebang line (`#!` not followed by `[`), which rustc drops and this check would read".into(),
+            );
+        }
+    }
     let mut t = Tokens::default();
     scan(&ts, false, &mut t);
     Ok((ts, t))
@@ -351,7 +436,30 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
             "{rel}: rustix's deprecated safe `unshare` isn't allowed (only the probe may call it)"
         ));
     }
+    if t.symbol_attr {
+        found.push(format!(
+            "{rel}: `no_mangle`, `export_name` and `link_section` aren't allowed (an exported symbol can override a C library's, with no `unsafe` written where a macro adds it)"
+        ));
+    }
+    if t.built_attr {
+        found.push(format!(
+            "{rel}: an attribute built by a macro (`$` in an attribute, or `#` without `[…]`) could be `path` or `no_mangle`"
+        ));
+    }
     let Some(krate) = guarded_crate(rel) else {
+        // `path` attributes and `include!` read a file the compiler takes as this crate's
+        // code; only the pinned ones, whose targets are tracked `.rs` files, are allowed.
+        let pinned = PINNED_PULLS
+            .iter()
+            .find(|(f, _)| *f == rel)
+            .map(|(_, p)| *p)
+            .unwrap_or(&[]);
+        if t.pulls != pinned {
+            found.push(format!(
+                "{rel}: `path` attributes and `include!` could pull in code this check doesn't read (found {:?})",
+                t.pulls
+            ));
+        }
         // Even under `forbid`, rustc doesn't report `unsafe` that another crate's macro
         // expands (also when the caller passes the keyword in), so no crate may hold it.
         if t.unsafe_kw > 0 {
@@ -379,7 +487,7 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
             "{rel}: an attribute naming `path` could pull in a file this check doesn't read"
         ));
     }
-    if t.include {
+    if t.include_macro {
         found.push(format!(
             "{rel}: `include` (the macro, or a name for it) could pull in code this check doesn't read"
         ));
@@ -544,7 +652,7 @@ fn launcher_problems(rel: &str, text: &str, t: &Tokens) -> Vec<String> {
         Ok(f) => f,
         Err(e) => return vec![format!("{rel}: doesn't parse: {e}")],
     };
-    if t.path_attr || t.include || t.include_data {
+    if t.path_attr || t.include_macro || t.include_data {
         found.push(format!(
             "{rel}: `path` attributes and include macros could pull in what this check doesn't read"
         ));
@@ -552,6 +660,11 @@ fn launcher_problems(rel: &str, text: &str, t: &Tokens) -> Vec<String> {
     if t.safe_unshare {
         found.push(format!(
             "{rel}: rustix's deprecated safe `unshare` isn't allowed (only the probe may call it)"
+        ));
+    }
+    if t.symbol_attr || t.built_attr {
+        found.push(format!(
+            "{rel}: no `no_mangle`, `export_name`, `link_section`, or attributes built by a macro"
         ));
     }
     let mut items = LauncherItems::default();
@@ -826,6 +939,30 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
         ));
     }
     let lints = doc.get("lints").and_then(|v| v.as_table());
+    // Every crate takes the workspace's edition (2024, where `no_mangle` and `extern` blocks
+    // need `unsafe`), and no target sets its own.
+    let package = doc.get("package").and_then(|v| v.as_table());
+    let edition_ws = package
+        .and_then(|p| p.get("edition"))
+        .and_then(|e| e.get("workspace"))
+        .and_then(|w| w.as_bool())
+        == Some(true);
+    if !edition_ws {
+        found.push(format!("{file}: must take edition.workspace = true"));
+    }
+    let mut targets: Vec<&toml::Table> = doc
+        .get("lib")
+        .and_then(|v| v.as_table())
+        .into_iter()
+        .collect();
+    for kind in ["bin", "test", "bench", "example"] {
+        if let Some(list) = doc.get(kind).and_then(|v| v.as_array()) {
+            targets.extend(list.iter().filter_map(|t| t.as_table()));
+        }
+    }
+    if targets.iter().any(|t| t.contains_key("edition")) {
+        found.push(format!("{file}: a target may not set its own edition"));
+    }
     if GUARDED.contains(&rel) {
         // `[lints.rust]` exactly `unsafe_code = "deny"`: no second spelling (`unsafe-code`)
         // with another level or priority.
@@ -896,29 +1033,10 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
                 "{file}: [lints.rust] must set unsafe_code = \"deny\" (and not use the workspace lints)"
             ));
         }
-        let package = doc.get("package").and_then(|v| v.as_table());
-        let edition_ws = package
-            .and_then(|p| p.get("edition"))
-            .and_then(|e| e.get("workspace"))
-            .and_then(|w| w.as_bool())
-            == Some(true);
-        if !edition_ws {
-            found.push(format!("{file}: must take edition.workspace = true"));
-        }
         if package.is_some_and(|p| p.contains_key("build")) {
             found.push(format!(
                 "{file}: no `build =`; a build.rs Cargo finds is read like any source"
             ));
-        }
-        let mut targets: Vec<&toml::Table> = doc
-            .get("lib")
-            .and_then(|v| v.as_table())
-            .into_iter()
-            .collect();
-        for kind in ["bin", "test", "bench", "example"] {
-            if let Some(list) = doc.get(kind).and_then(|v| v.as_array()) {
-                targets.extend(list.iter().filter_map(|t| t.as_table()));
-            }
         }
         for t in targets {
             if let Some(p) = t.get("path") {
@@ -972,7 +1090,41 @@ pub fn workspace_problems(text: &str) -> Vec<String> {
     if !forbid {
         found.push("Cargo.toml: [workspace.lints.rust] must set unsafe_code = \"forbid\"".into());
     }
+    let edition = doc
+        .get("workspace")
+        .and_then(|w| w.get("package"))
+        .and_then(|p| p.get("edition"))
+        .and_then(|v| v.as_str());
+    if edition != Some("2024") {
+        found.push("Cargo.toml: [workspace.package] must set edition = \"2024\"".into());
+    }
+    // A root package would be a crate whose manifest no other rule here reads.
+    if doc.contains_key("package") {
+        found.push("Cargo.toml: the workspace manifest may not be a package too".into());
+    }
     found
+}
+
+/// The one toolchain file: `rust-toolchain.toml` at the root, exactly this. Another
+/// channel, a `path =` or a file elsewhere could run a toolchain that skips this check.
+const TOOLCHAIN_APPROVED: &str =
+    "[toolchain]\nchannel = \"stable\"\ncomponents = [\"rustfmt\", \"clippy\"]\n";
+
+/// A tracked `rust-toolchain` or `rust-toolchain.toml`, at `rel`.
+pub fn toolchain_problems(rel: &str, text: &str) -> Vec<String> {
+    if rel != "rust-toolchain.toml" {
+        return vec![format!(
+            "{rel}: only the root rust-toolchain.toml may choose the toolchain"
+        )];
+    }
+    let approved = TOOLCHAIN_APPROVED.parse::<toml::Table>().ok();
+    match parse_toml(rel, text) {
+        Ok(doc) if Some(&doc) == approved.as_ref() => vec![],
+        Ok(_) => vec![format!(
+            "{rel}: must be exactly channel = \"stable\" with rustfmt and clippy (the toolchain runs this check)"
+        )],
+        Err(e) => vec![e],
+    }
 }
 
 /// What a `.cargo/config*` may set: everything else (patch, paths, source, env,
