@@ -1332,6 +1332,7 @@ dependencies = [
  "dn-plugin-api",
  "dn-providers",
  "dn-runtime",
+ "dn-sandbox",
  "dn-secrets",
  "dn-store",
  "dn-sync",

@@ -429,6 +429,17 @@ impl McpClient {
             .map(|p| (p.addr(), p.refused()))
     }
 
+    /// The connections a sandboxed server's egress proxy refused, oldest first (for the
+    /// row's details). Empty when the server isn't connected or doesn't run in the sandbox.
+    pub async fn egress_refusals(&self) -> Vec<dn_sandbox::egress::Refusal> {
+        let guard = self.service.lock().await;
+        guard
+            .as_ref()
+            .and_then(|c| c._proxy.as_ref())
+            .map(|p| p.refusals())
+            .unwrap_or_default()
+    }
+
     /// Drop the current connection (kills a stdio child) and connect again.
     pub async fn restart(&self) -> Result<(), ToolError> {
         self.shutdown().await;

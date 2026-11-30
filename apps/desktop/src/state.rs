@@ -221,6 +221,13 @@ pub struct AppState {
     mcp_epoch: AtomicU64,
     /// Whether this build may start local (stdio) MCP servers (not in Flatpak).
     pub local_servers: bool,
+    /// The folder the app keeps its data in (next to the database): the sandboxed servers'
+    /// own folders live under it. `None` for an in-memory state.
+    data_dir: Option<std::path::PathBuf>,
+    /// The sandbox launcher to use; the one next to this program unless a test sets another.
+    sandbox_launcher: Option<std::path::PathBuf>,
+    /// The sandbox for local tool servers (ADR-0021 Amendment A), checked on first use.
+    sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
     pub hub_pulls: Arc<crate::hub::HubPulls>,
     /// Settings › Node: a join waiting for the person to confirm on the Node.
@@ -365,6 +372,9 @@ impl AppState {
             next_token: AtomicU64::new(1),
             mcp_epoch: AtomicU64::new(0),
             local_servers: crate::mcp::local_servers_allowed(),
+            data_dir: None,
+            sandbox_launcher: crate::sandbox::launcher_path(),
+            sandbox: std::sync::OnceLock::new(),
             hub_pulls: Default::default(),
             node: Default::default(),
             add_links: Default::default(),
@@ -485,6 +495,7 @@ impl AppState {
         state.tools_settling = settling;
         state.project_files = project_files;
         state.chat_files = chat_files;
+        state.data_dir = path.parent().map(std::path::Path::to_path_buf);
         state.jobs_db = Some(Arc::new(Mutex::new(dn_store::open_connection(path)?)));
         if let Some(a) = launch_approver {
             let _ = state.launch_approver.set(a);
@@ -494,6 +505,19 @@ impl AppState {
         state.watch_tool_changes(Arc::clone(&executor));
         state.connect_mcp_servers(executor);
         Ok(state)
+    }
+
+    /// The sandbox for local tool servers, or why there isn't one (checked once, on first
+    /// use: a sandboxed server starting, or the servers screen).
+    pub fn sandbox(&self) -> &crate::sandbox::Setup {
+        self.sandbox.get_or_init(|| {
+            crate::sandbox::open(self.sandbox_launcher.as_deref(), self.data_dir.as_deref())
+        })
+    }
+
+    /// What a sandboxed server may never be given to read (home, the data folder, the disk).
+    pub fn sandbox_limits(&self) -> crate::sandbox::Limits {
+        crate::sandbox::Limits::new(self.data_dir.as_deref())
     }
 
     /// Adds the MCP servers saved in settings (in the background: connecting can be slow).
@@ -1260,31 +1284,101 @@ impl AppState {
             _ => return true,
         }
         executor.remove_server(&id).await;
-        if let Some(req) = crate::mcp::LaunchRequest::of(&cfg) {
-            if !self.local_servers {
+        // A sandboxed server's folders are checked again here against what is stored, and
+        // used (and approved) as resolved paths.
+        let mut cfg = cfg;
+        if let dn_tools::McpTransport::Stdio {
+            command,
+            cwd,
+            sandbox: dn_tools::StdioSandbox::Sandboxed(s),
+            ..
+        } = &mut cfg.transport
+        {
+            match self
+                .sandbox_limits()
+                .check(command, cwd.as_deref().map(std::path::Path::new), s)
+            {
+                Ok(checked) => *s = checked,
+                Err(why) => {
+                    self.set_mcp_status(status(
+                        "failed",
+                        Some(format!("{name} can't start. {why}")),
+                        0,
+                    ));
+                    return true;
+                }
+            }
+        }
+        let stdio_sandbox = match &cfg.transport {
+            dn_tools::McpTransport::Stdio { sandbox, .. } => Some(sandbox.clone()),
+            dn_tools::McpTransport::StreamableHttp { .. } => None,
+        };
+        if stdio_sandbox.is_some() && !self.local_servers {
+            self.set_mcp_status(status(
+                "failed",
+                Some(crate::mcp::LOCAL_SERVERS_UNAVAILABLE.into()),
+                0,
+            ));
+            return true;
+        }
+        // How it runs (ADR-0021 Amendment A). With no choice, or no sandbox for a sandboxed
+        // server, it doesn't start and says why. Nothing falls back to running it without.
+        let sandbox_for_client = match &stdio_sandbox {
+            Some(dn_tools::StdioSandbox::Missing) => {
                 self.set_mcp_status(status(
                     "failed",
-                    Some(crate::mcp::LOCAL_SERVERS_UNAVAILABLE.into()),
+                    Some(format!(
+                        "Choose how {name} runs before it can start: in the sandbox, or with your full access."
+                    )),
                     0,
                 ));
                 return true;
             }
-            if !self.approve_launch(&id, req).await {
-                self.set_mcp_status(status(
-                    "failed",
-                    Some(
-                        "Not started: you didn't allow it to run. Use Reconnect to be asked again."
-                            .into(),
-                    ),
-                    0,
-                ));
-                return true;
+            Some(dn_tools::StdioSandbox::Sandboxed(_)) => {
+                let setup = self.sandbox();
+                match (&setup.sandbox, &setup.state_root) {
+                    (Some(sb), Some(root)) => Some((Arc::clone(sb), root.clone())),
+                    _ => {
+                        let why = setup
+                            .problem
+                            .as_deref()
+                            .unwrap_or("The sandbox isn't available.");
+                        self.set_mcp_status(status(
+                            "failed",
+                            Some(format!(
+                                "{name} can't start. {why} You can choose Run without sandbox in Edit, if you trust it."
+                            )),
+                            0,
+                        ));
+                        return true;
+                    }
+                }
             }
+            Some(dn_tools::StdioSandbox::Unsandboxed) | None => None,
+        };
+        if let Some(req) = crate::mcp::LaunchRequest::of(&cfg)
+            && !self.approve_launch(&id, req).await
+        {
+            self.set_mcp_status(status(
+                "failed",
+                Some(
+                    "Not started: you didn't allow it to run. Use Reconnect to be asked again."
+                        .into(),
+                ),
+                0,
+            ));
+            return true;
         }
         self.set_mcp_status(status("connecting", None, 0));
         let secrets = self.mcp_secret_store();
         let client = match dn_tools::McpClient::new(cfg, Arc::clone(&secrets)) {
-            Ok(c) => c.with_auth(Arc::new(dn_tools::OAuthManager::new(secrets))),
+            Ok(c) => {
+                let c = c.with_auth(Arc::new(dn_tools::OAuthManager::new(secrets)));
+                match sandbox_for_client {
+                    Some((sandbox, root)) => c.with_sandbox(sandbox, root),
+                    None => c,
+                }
+            }
             Err(e) => {
                 tracing::warn!("MCP server `{id}` is misconfigured: {e}");
                 self.set_mcp_status(status(
