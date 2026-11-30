@@ -504,3 +504,100 @@ fn the_adversarial_reviews_findings() {
         ),
     );
 }
+
+#[test]
+fn the_second_reviews_findings() {
+    // 1. The keyword passed into another crate's macro: no crate may hold `unsafe`.
+    bad(
+        "crates/dn-core/src/raw.rs",
+        "pub fn read(p: *const u8) -> u8 { helper::kw2!(unsafe; p.read()) }",
+    );
+    bad("crates/helper/src/lib.rs", "pub fn f() { unsafe {} }");
+    // 2. An allowed key that names another crate, directly or through the workspace.
+    let ws: toml::Table =
+        "[workspace.dependencies]\nthiserror = { path = \"../pm\", package = \"pm\" }\n"
+            .parse()
+            .unwrap();
+    let m = |body: &str, ws: Option<&toml::Table>| {
+        manifest_problems_in(MOBILE, &format!("{PKG}{body}{DENY}"), ws)
+    };
+    assert!(
+        !m(
+            "[dependencies]\nthiserror = { path = \"../pm\", package = \"pm\" }\n",
+            None
+        )
+        .is_empty()
+    );
+    assert!(
+        !m(
+            "[dependencies]\nthiserror = { git = \"https://x\" }\n",
+            None
+        )
+        .is_empty()
+    );
+    assert!(!m("[dependencies]\nthiserror.workspace = true\n", Some(&ws)).is_empty());
+    assert!(
+        !m(
+            "[dependencies]\ndn-sync = { path = \"../dn-store\" }\n",
+            None
+        )
+        .is_empty(),
+        "another crate's path"
+    );
+    assert!(
+        m(
+            "[dependencies]\ndn-sync = { path = \"../dn-sync\" }\n",
+            None
+        )
+        .is_empty(),
+        "its own path"
+    );
+    let ok_ws: toml::Table =
+        "[workspace.dependencies]\nthiserror = \"2\"\ndn-sync = { path = \"crates/dn-sync\" }\n"
+            .parse()
+            .unwrap();
+    assert!(
+        m(
+            "[dependencies]\nthiserror.workspace = true\ndn-sync.workspace = true\n",
+            Some(&ok_ws)
+        )
+        .is_empty()
+    );
+    // 3. A proc-macro crate through crate-type.
+    let pm = format!("{PKG}[lib]\ncrate-type = [\"proc-macro\"]\n[lints]\nworkspace = true\n");
+    assert!(!manifest_problems("crates/helper", &pm).is_empty());
+    // 4. A macro-made `mod rustix` in the launcher, and other macros or modules.
+    let good = good();
+    bad(
+        LAUNCHER,
+        &format!("#[macro_use] mod x;\nm!(rustix);\n{good}"),
+    );
+    bad(LAUNCHER, &format!("{good}mod helpers;\n"));
+    bad(LAUNCHER, &format!("{good}fn g() {{ other::mac!(); }}\n"));
+    ok(
+        LAUNCHER,
+        &format!("{good}fn g() {{ let _ = format!(\"x\"); eprintln!(\"y\"); }}\n"),
+    );
+    // 5. Path dependencies only to crates under crates/ or apps/.
+    let p = |path: &str| {
+        manifest_problems(
+            "crates/dn-sync",
+            &format!(
+                "{PKG}[dependencies]\nx = {{ path = \"{path}\" }}\n[lints]\nworkspace = true\n"
+            ),
+        )
+    };
+    assert!(p("../dn-core").is_empty());
+    assert!(p("../../apps/cli").is_empty());
+    for bad in [
+        "../../target-evil/x",
+        "../../tools/evil",
+        "../../apps/desktop/node_modules/x",
+        "/abs/x",
+        "../../../outside",
+        "../dn-core/target/x",
+    ] {
+        assert!(!p(bad).is_empty(), "{bad}");
+    }
+    assert!(!workspace_problems("[workspace.dependencies]\nx = { path = \"target-evil\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());
+}

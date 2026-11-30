@@ -340,6 +340,13 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
         ));
     }
     let Some(krate) = guarded_crate(rel) else {
+        // Even under `forbid`, rustc doesn't report `unsafe` that another crate's macro
+        // expands (also when the caller passes the keyword in), so no crate may hold it.
+        if t.unsafe_kw > 0 {
+            found.push(format!(
+                "{rel}: `unsafe` outside the pinned functions (none is allowed in this crate)"
+            ));
+        }
         return found;
     };
     if t.unsafe_kw > 0 {
@@ -420,6 +427,51 @@ impl<'a> syn::visit::Visit<'a> for UnsafeBlocks {
     }
 }
 
+/// The macros the launcher may call: std's, and rustix's `cmsg_space!`.
+const LAUNCHER_MACROS: [&str; 14] = [
+    "cfg",
+    "eprintln",
+    "format",
+    "println",
+    "rustix::cmsg_space",
+    "vec",
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "panic",
+    "unreachable",
+    "write",
+    "writeln",
+];
+
+#[derive(Default)]
+struct LauncherItems {
+    mods: usize,
+    macro_use: bool,
+    macros: Vec<String>,
+}
+impl<'a> syn::visit::Visit<'a> for LauncherItems {
+    fn visit_item_mod(&mut self, m: &'a syn::ItemMod) {
+        self.mods += 1;
+        syn::visit::visit_item_mod(self, m);
+    }
+    fn visit_attribute(&mut self, a: &'a syn::Attribute) {
+        if a.path().is_ident("macro_use") {
+            self.macro_use = true;
+        }
+    }
+    fn visit_macro(&mut self, m: &'a syn::Macro) {
+        let path: String = m
+            .path
+            .to_token_stream()
+            .to_string()
+            .split_whitespace()
+            .collect();
+        self.macros.push(path);
+    }
+}
+
 struct Uses {
     bad: bool,
 }
@@ -481,6 +533,21 @@ fn launcher_problems(rel: &str, text: &str, t: &Tokens) -> Vec<String> {
         found.push(format!(
             "{rel}: rustix's deprecated safe `unshare` isn't allowed (only the probe may call it)"
         ));
+    }
+    let mut items = LauncherItems::default();
+    syn::visit::Visit::visit_file(&mut items, &file);
+    if items.mods > 0 || items.macro_use {
+        found.push(format!(
+            "{rel}: the launcher may not declare modules or use #[macro_use] (a macro-made `mod rustix` would stand in for the crate)"
+        ));
+    }
+    for m in &items.macros {
+        if !LAUNCHER_MACROS.contains(&m.as_str()) {
+            found.push(format!(
+                "{rel}: the launcher may only call these macros: {} (found {m}!)",
+                LAUNCHER_MACROS.join(", ")
+            ));
+        }
     }
     let mut uses = Uses { bad: false };
     syn::visit::Visit::visit_file(&mut uses, &file);
@@ -651,19 +718,79 @@ fn parse_toml(rel: &str, text: &str) -> Result<toml::Table, String> {
         .map_err(|e| format!("{rel}: doesn't parse: {e}"))
 }
 
-/// One crate's manifest (`rel`: the crate's directory).
+/// `path`, relative to the directory `base` (from the repository root), as a normalised
+/// repository path; `None` if it leaves the repository or is absolute.
+fn resolve(base: &str, path: &str) -> Option<String> {
+    if path.starts_with('/') || path.contains(':') || path.contains('\\') {
+        return None;
+    }
+    let mut parts: Vec<&str> = base.split('/').filter(|p| !p.is_empty()).collect();
+    for c in path.split('/') {
+        match c {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            c => parts.push(c),
+        }
+    }
+    Some(parts.join("/"))
+}
+
+/// Where a path dependency may point: a folder under `crates/` or `apps/` (both read in
+/// full), never into a build folder or an npm project's `node_modules`.
+fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
+    let mut found = vec![];
+    for (where_, table) in dependency_tables(doc) {
+        for (name, spec) in table {
+            let Some(path) = spec.get("path").and_then(|v| v.as_str()) else {
+                continue;
+            };
+            let base = if where_ == "workspace.dependencies" {
+                ""
+            } else {
+                base
+            };
+            let ok = resolve(base, path).is_some_and(|t| {
+                (t.starts_with("crates/") || t.starts_with("apps/"))
+                    && !t
+                        .split('/')
+                        .any(|c| c == "node_modules" || c == "target" || c.starts_with("target-"))
+            });
+            if !ok {
+                found.push(format!(
+                    "{file}: [{where_}] {name}: path {path:?} must be a crate under crates/ or apps/"
+                ));
+            }
+        }
+    }
+    found
+}
+
+/// One crate's manifest (`rel`: the crate's directory), without the workspace's.
 pub fn manifest_problems(rel: &str, text: &str) -> Vec<String> {
+    manifest_problems_in(rel, text, None)
+}
+
+/// One crate's manifest, with the workspace manifest to follow `workspace = true`.
+pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Table>) -> Vec<String> {
     let file = format!("{rel}/Cargo.toml");
     let doc = match parse_toml(&file, text) {
         Ok(d) => d,
         Err(e) => return vec![e],
     };
     let mut found = dependency_problems(&file, &doc);
-    let proc_macro = doc
-        .get("lib")
+    found.extend(path_dep_problems(&file, rel, &doc));
+    let lib = doc.get("lib");
+    let proc_macro = lib
         .and_then(|l| l.get("proc-macro").or_else(|| l.get("proc_macro")))
-        .and_then(|v| v.as_bool());
-    if proc_macro == Some(true) {
+        .and_then(|v| v.as_bool())
+        == Some(true)
+        || lib
+            .and_then(|l| l.get("crate-type").or_else(|| l.get("crate_type")))
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| a.iter().any(|t| t.as_str() == Some("proc-macro")));
+    if proc_macro {
         found.push(format!(
             "{file}: a proc-macro crate could expand to `unsafe` the lint never reports"
         ));
@@ -685,11 +812,52 @@ pub fn manifest_problems(rel: &str, text: &str) -> Vec<String> {
             .map(|(_, d)| *d)
             .unwrap_or(&[]);
         for (where_, table) in dependency_tables(&doc) {
-            for name in table.keys() {
+            for (name, spec) in table {
                 if !allowed.contains(&crate_name(name).as_str()) {
                     found.push(format!(
                         "{file}: [{where_}] {name}: a new dependency of this crate needs the lead's OK and an entry in crates/xtask-unsafe (its macros can bring in `unsafe`)"
                     ));
+                    continue;
+                }
+                // The key is allowed; so must be the crate it names. Follow
+                // `workspace = true` into the workspace's table.
+                let inherited = spec.get("workspace").and_then(|w| w.as_bool()) == Some(true);
+                let resolved = if inherited {
+                    workspace
+                        .and_then(|w| w.get("workspace"))
+                        .and_then(|w| w.get("dependencies"))
+                        .and_then(|d| d.get(name))
+                } else {
+                    Some(spec)
+                };
+                let Some(resolved) = resolved else {
+                    found.push(format!(
+                        "{file}: [{where_}] {name}: `workspace = true` but the workspace doesn't list it"
+                    ));
+                    continue;
+                };
+                if let Some(t) = resolved.as_table() {
+                    if let Some(pkg) = t.get("package").and_then(|v| v.as_str())
+                        && crate_name(pkg) != crate_name(name)
+                    {
+                        found.push(format!(
+                            "{file}: [{where_}] {name} names another package ({pkg})"
+                        ));
+                    }
+                    if t.contains_key("git") || t.contains_key("registry") {
+                        found.push(format!(
+                            "{file}: [{where_}] {name} must come from crates.io or the workspace"
+                        ));
+                    }
+                    if let Some(path) = t.get("path").and_then(|v| v.as_str()) {
+                        let base = if inherited { "" } else { rel };
+                        let target = resolve(base, path);
+                        if target.as_deref() != Some(&format!("crates/{name}")) {
+                            found.push(format!(
+                                "{file}: [{where_}] {name}: a path dependency of this crate must be crates/{name}"
+                            ));
+                        }
+                    }
                 }
             }
         }
@@ -763,6 +931,7 @@ pub fn workspace_problems(text: &str) -> Vec<String> {
         })
         .collect();
     found.extend(dependency_problems("Cargo.toml", &doc));
+    found.extend(path_dep_problems("Cargo.toml", "", &doc));
     let forbid = doc
         .get("workspace")
         .and_then(|w| w.get("lints"))
