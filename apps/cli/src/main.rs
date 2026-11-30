@@ -796,6 +796,7 @@ fn chat<B: InferenceBackend>(
         // A person reads this answer, like a chat reply.
         caller: "chat.reply".into(),
         cache_prefix: None,
+        adapter: None,
     })
 }
 
@@ -1599,11 +1600,9 @@ mod tests {
         };
         assert!(check(&m, &exact).is_ok());
         assert!(check(&m, &none).is_ok());
-        // Another template on the same file is refused again. It's a different length on
-        // purpose: on Windows `FileId` has no inode or change time, so a same-size rewrite
-        // within one modification-time tick looks unchanged and reuses the stored result
-        // (#471). That's the file identity's gap, not this rule's.
-        let t2 = "{{ messages[0].content }}{{ ' ' }}";
+        // Another template on the same file is refused again, also when it's the same size
+        // (a same-size rewrite is seen on every platform since #471).
+        let t2 = "{{ messages[0].content }}";
         std::fs::write(dn_models::template::sidecar_path(&m), t2).unwrap();
         let Err(e) = check(&m, &none) else { panic!() };
         assert!(e.contains(&hex256(t2.as_bytes())), "{e}");
