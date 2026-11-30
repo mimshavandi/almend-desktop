@@ -34,6 +34,7 @@ fn request(model: &str, caller: &str) -> ChatRequest {
         reasoning: Reasoning::Auto,
         caller: caller.into(),
         cache_prefix: None,
+        adapter: None,
     }
 }
 
@@ -123,6 +124,30 @@ fn text_deltas(evs: &[StreamEvent]) -> usize {
     evs.iter()
         .filter(|e| matches!(e, StreamEvent::TextDelta { .. }))
         .count()
+}
+
+// ---------- Adapters ----------
+
+/// A LoRA adapter can't be applied by a provider: the request is refused before anything is
+/// sent, never answered without it (#589).
+#[tokio::test]
+async fn every_provider_refuses_an_adapter() {
+    for (kind, model) in [
+        (ProviderKind::OpenAi, "byok:p:gpt-4o-mini"),
+        (ProviderKind::Anthropic, "byok:p:claude"),
+        (ProviderKind::Gemini, "byok:p:gemini"),
+    ] {
+        let srv = serve(vec![]).await;
+        let p = build(cfg("p", kind, &srv.base)).unwrap();
+        let mut req = request(model, "chat.reply");
+        req.adapter = Some(dn_core::chat::AdapterRef {
+            id: "cve".into(),
+            scale: 1.0,
+        });
+        let err = collect(&*p, req).await.unwrap_err();
+        assert!(err.to_string().contains("adapter"), "{kind:?}: {err}");
+        assert!(srv.requests().is_empty(), "{kind:?}: nothing is sent");
+    }
 }
 
 // ---------- OpenAI ----------

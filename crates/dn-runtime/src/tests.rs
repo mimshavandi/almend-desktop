@@ -58,6 +58,7 @@ fn template() -> ChatRequest {
         reasoning: Default::default(),
         caller: "chat.reply".into(),
         cache_prefix: None,
+        adapter: None,
     }
 }
 

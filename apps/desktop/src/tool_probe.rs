@@ -34,6 +34,7 @@ pub fn request(model: ModelRef) -> ChatRequest {
         reasoning: Reasoning::Off,
         caller: "tool_probe".into(),
         cache_prefix: None,
+        adapter: None,
     }
 }
 

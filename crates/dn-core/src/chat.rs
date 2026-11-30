@@ -106,6 +106,31 @@ pub struct ChatRequest {
     /// `None`: nothing is known to be stable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache_prefix: Option<u32>,
+    /// The LoRA adapter to answer with, and its strength (#589). It must be one the loaded
+    /// model was loaded with, and so trained on that model's pinned base: `dn-inference`
+    /// refuses any other, and every backend that can't apply adapters refuses the request.
+    /// `None`: the model as it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<AdapterRef>,
+}
+
+/// An adapter on a [`ChatRequest`] (#589).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct AdapterRef {
+    /// The adapter's id in the adapter catalogue.
+    pub id: String,
+    /// Its strength, 0 to [`AdapterRef::MAX_SCALE`] (1.0 is as trained).
+    pub scale: f32,
+}
+
+impl AdapterRef {
+    pub const MAX_SCALE: f32 = 1.5;
+
+    /// Whether the strength is a number in 0 to [`AdapterRef::MAX_SCALE`].
+    pub fn scale_ok(&self) -> bool {
+        (0.0..=Self::MAX_SCALE).contains(&self.scale)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -232,5 +257,32 @@ pub trait ChatModel: Send + Sync {
     /// runtime estimates and says so (ADR-0020 §2.1).
     fn count_tokens(&self, _req: &ChatRequest) -> Option<Result<u32, crate::CoreError>> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_request_without_an_adapter_reads_and_writes_as_before() {
+        let old = r#"{"model":"local:m","messages":[],"reasoning":"auto","caller":"t"}"#;
+        let req: ChatRequest = serde_json::from_str(old).unwrap();
+        assert_eq!(req.adapter, None);
+        assert!(!serde_json::to_string(&req).unwrap().contains("adapter"));
+    }
+
+    #[test]
+    fn an_adapter_strength_is_a_number_in_range() {
+        let a = |scale| AdapterRef {
+            id: "a".into(),
+            scale,
+        };
+        for ok in [0.0, 1.0, AdapterRef::MAX_SCALE] {
+            assert!(a(ok).scale_ok(), "{ok}");
+        }
+        for bad in [-0.1, 1.51, f32::NAN, f32::INFINITY] {
+            assert!(!a(bad).scale_ok(), "{bad}");
+        }
     }
 }
