@@ -3212,14 +3212,14 @@ mod tests {
             assert_eq!(r.state, State::Checked);
             assert!(!CheckKey::of(&link, &o).unwrap().hub_listed);
             let c = CheckCache::open(None);
-            let _ = gate(&link, &o, &c, OnWarnings::Refuse, |_| {});
+            let _ = gate(&link, &o, &c, OnWarnings::Refuse, &[], |_| {});
             assert!(!c.has(&link, &o));
             assert!(c.needs_hub(&link, &o));
         }
         // An unverified result isn't stored: it can change once the listing can be read.
         let cache = CheckCache::open(None);
         let o = origin(None, &copy);
-        let _ = gate(&copy, &o, &cache, OnWarnings::Accept, |_| {});
+        let _ = gate(&copy, &o, &cache, OnWarnings::Accept, &[], |_| {});
         assert!(!cache.has(&copy, &o));
         // A file the listing Blocked stays Blocked on the next load, when no listing is
         // fetched (needs_hub says none is needed).
@@ -3234,6 +3234,7 @@ mod tests {
                 &origin(Some(&other), &evil),
                 &cache,
                 OnWarnings::Accept,
+                &[],
                 |_| {},
             );
             assert!(matches!(first, Verdict::Refuse(_)), "{first:?}");
@@ -3243,6 +3244,7 @@ mod tests {
                 &origin(None, &evil),
                 &cache,
                 OnWarnings::Accept,
+                &[],
                 |_| {},
             );
             assert!(
@@ -3255,6 +3257,7 @@ mod tests {
                 &origin(Some(&sha), &copy),
                 &cache,
                 OnWarnings::Refuse,
+                &[],
                 |_| {},
             );
             let v = gate(
@@ -3262,6 +3265,7 @@ mod tests {
                 &origin(None, &copy),
                 &cache,
                 OnWarnings::Refuse,
+                &[],
                 |_| {},
             );
             assert!(
@@ -3279,6 +3283,7 @@ mod tests {
                 &origin(None, &link),
                 &cache,
                 OnWarnings::Accept,
+                &[],
                 |_| {},
             );
             assert!(cache.has(&link, &origin(None, &link)));
@@ -3288,6 +3293,7 @@ mod tests {
                 &origin(Some(&sha), &link),
                 &cache,
                 OnWarnings::Accept,
+                &[],
                 |_| {},
             );
             assert!(!cache.needs_hub(&link, &origin(None, &link)));
