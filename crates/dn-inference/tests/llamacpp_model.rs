@@ -46,6 +46,7 @@ fn req(prompt: &str, tools: Vec<ToolSpec>) -> ChatRequest {
         reasoning: Default::default(),
         caller: "test".into(),
         cache_prefix: None,
+        adapter: None,
     }
 }
 

@@ -796,6 +796,7 @@ fn chat<B: InferenceBackend>(
         // A person reads this answer, like a chat reply.
         caller: "chat.reply".into(),
         cache_prefix: None,
+        adapter: None,
     })
 }
 
