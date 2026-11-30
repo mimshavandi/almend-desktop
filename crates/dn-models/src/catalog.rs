@@ -31,6 +31,11 @@ pub struct CatalogEntry {
     /// [`Catalog::recommended_for`] picks it for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<Recommendation>,
+    /// The context and KV cache to load this model with on a machine where they fit
+    /// ([`crate::fit::pinned`]), instead of llama.cpp's default (#586). `None`: the fit
+    /// estimator decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<LoadPin>,
     /// SHA-256 of the chat template in the pinned file, the original the model check
     /// compares other copies of this model with (#421). Only the hash is kept here; the
     /// template itself is the model publisher's, read from the file when it's needed.
@@ -54,6 +59,13 @@ pub struct EffectiveContext {
     /// When it was measured (YYYY-MM-DD).
     pub measured: String,
     pub source: String,
+}
+
+/// Load settings a catalogue entry pins (`{"n_ctx": 32768, "kv": "q8_0"}`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LoadPin {
+    pub n_ctx: u32,
+    pub kv: crate::fit::KvType,
 }
 
 /// For which machines a catalogue model is recommended.
@@ -355,9 +367,21 @@ mod tests {
         assert_eq!(ids(gb(8)), eight);
         assert_eq!(ids(gb(8) - gb(1) / 4), eight);
         assert_eq!(ids(gb(12)), eight);
-        // 16 GB and more: the 16 GB pick only, never two chat picks.
+        // 16 GB up to 31 GB: the 16 GB pick only, never two chat picks.
         assert_eq!(ids(gb(16)), ["qwen3-8b-q4_k_m", search]);
-        assert_eq!(ids(gb(64)), ["qwen3-8b-q4_k_m", search]);
+        assert_eq!(ids(gb(24)), ["qwen3-8b-q4_k_m", search]);
+        // 32 GB and more: the 32 GB pick (#586), pinned at 32k with a q8_0 KV cache.
+        let big = ["qwen3-30b-a3b-iq4_xs", search];
+        assert_eq!(ids(gb(32)), big);
+        assert_eq!(ids(gb(32) - gb(1) / 4), big);
+        assert_eq!(ids(gb(64)), big);
+        assert_eq!(
+            c.get("qwen3-30b-a3b-iq4_xs").unwrap().load,
+            Some(LoadPin {
+                n_ctx: 32768,
+                kv: crate::fit::KvType::Q8_0
+            })
+        );
         // Each memory pick is the model its notes call the default for that size.
         for m in &c.models {
             if let Some(Recommendation::ForMemory { memory_gb }) = m.recommended {

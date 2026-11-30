@@ -464,6 +464,7 @@ fn external_entry(
         tool_support: None,
         template_sha256: None,
         tokenizer_sha256: None,
+        load: None,
     }
 }
 
@@ -543,9 +544,18 @@ pub fn detect_compute() -> (Machine, dn_models::compute::Compute) {
 /// dense model's layers on the CPU); then its recommended context, KV type and placement,
 /// which were estimated together (T-INF-20).
 ///
+/// A catalogue entry's pinned context and KV cache (`pin`, #586) come first, wherever they
+/// fit this machine; then the context and KV type are always set, never llama.cpp's
+/// default. Where the pin doesn't fit, the estimator decides as for any model, and a warning
+/// is logged.
+///
 /// Prompt reuse is on, with the smaller of 2 GiB and a tenth of the RAM for other chats'
 /// prompts (ADR-0020 §6, #345).
-pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
+pub fn load_options(
+    path: &Path,
+    machine: &Machine,
+    pin: Option<dn_models::LoadPin>,
+) -> LoadOptions {
     let prompt_cache = dn_inference::PromptCache::for_ram(machine.total_ram);
     let Ok(g) = Gguf::open(path) else {
         return LoadOptions {
@@ -554,9 +564,32 @@ pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
         };
     };
     let fp = ModelFootprint::from_gguf(&g);
+    if let Some(e) = dn_models::fit::pinned(&fp, machine, pin) {
+        return LoadOptions {
+            prompt_cache,
+            n_ctx: Some(e.n_ctx),
+            kv_cache: kv_quant(e.kv),
+            ..options_for(&e, fp.n_layer)
+        };
+    }
+    if let Some(p) = pin {
+        tracing::warn!(
+            "{}: its pinned {} tokens ({:?} KV) don't fit this machine; the fit estimate decides",
+            path.display(),
+            p.n_ctx,
+            p.kv
+        );
+    }
     LoadOptions {
         prompt_cache,
         ..options_for(&dn_models::fit(&fp, machine).recommended, fp.n_layer)
+    }
+}
+
+fn kv_quant(kv: dn_models::fit::KvType) -> KvCacheQuant {
+    match kv {
+        dn_models::fit::KvType::F16 => KvCacheQuant::F16,
+        dn_models::fit::KvType::Q8_0 => KvCacheQuant::Q8_0,
     }
 }
 
@@ -572,10 +605,7 @@ fn options_for(rec: &dn_models::fit::Estimate, n_layer: u32) -> LoadOptions {
             k if k >= n_layer => MoeOffload::All,
             k => MoeOffload::FirstLayers(k),
         },
-        kv_cache: match rec.kv {
-            dn_models::fit::KvType::F16 => KvCacheQuant::F16,
-            dn_models::fit::KvType::Q8_0 => KvCacheQuant::Q8_0,
-        },
+        kv_cache: kv_quant(rec.kv),
         ..LoadOptions::default()
     }
 }
@@ -1866,8 +1896,8 @@ impl<B: InferenceBackend> LocalModels<B> {
         let path = self.path(&e);
         let checked = self.check_before_load(&e.name, &path).await?;
         let mut opts = {
-            let (path, machine) = (path.clone(), self.machine());
-            tauri::async_runtime::spawn_blocking(move || load_options(&path, &machine))
+            let (path, machine, pin) = (path.clone(), self.machine(), e.load);
+            tauri::async_runtime::spawn_blocking(move || load_options(&path, &machine, pin))
                 .await
                 .unwrap_or_default()
         };
@@ -1996,6 +2026,7 @@ mod tests {
             // The fixtures' template is these test models' original.
             template_sha256: Some(dn_models::check::template_sha256(TINY_TEMPLATE)),
             tokenizer_sha256: None,
+            load: None,
         }
     }
 
@@ -2145,10 +2176,40 @@ mod tests {
     }
 
     #[test]
+    fn a_catalogue_pin_sets_the_context_and_kv_cache_where_it_fits() {
+        let gib = dn_models::fit::GIB;
+        let dir = std::env::temp_dir().join(format!("dn-local-pin-{}", dn_core::Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.gguf");
+        std::fs::write(&path, tiny_gguf()).unwrap();
+        let pin = dn_models::LoadPin {
+            n_ctx: 32768,
+            kv: dn_models::fit::KvType::Q8_0,
+        };
+        // It fits: exactly the pinned context and KV type, not llama.cpp's default.
+        let o = load_options(&path, &Machine::unified(32 * gib), Some(pin));
+        assert_eq!((o.n_ctx, o.kv_cache), (Some(32768), KvCacheQuant::Q8_0));
+        // It doesn't fit (a machine with almost no memory): the estimator decides, as
+        // without a pin.
+        let tiny = Machine::unified(1 << 20);
+        let (with, without) = (
+            load_options(&path, &tiny, Some(pin)),
+            load_options(&path, &tiny, None),
+        );
+        assert_eq!(with.n_ctx, without.n_ctx);
+        assert_eq!(with.kv_cache, without.kv_cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn unreadable_gguf_loads_with_defaults() {
         let gib = dn_models::fit::GIB;
         assert_eq!(
-            load_options(Path::new("/nonexistent.gguf"), &Machine::unified(16 * gib)),
+            load_options(
+                Path::new("/nonexistent.gguf"),
+                &Machine::unified(16 * gib),
+                None
+            ),
             LoadOptions {
                 prompt_cache: dn_inference::PromptCache::for_ram(16 * gib),
                 ..LoadOptions::default()

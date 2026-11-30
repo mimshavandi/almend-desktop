@@ -434,6 +434,19 @@ fn experts_off(m: &ModelFootprint, need: u64, g_fill: u64) -> (u64, u64, Placeme
     )
 }
 
+/// The estimate at a catalogue entry's pinned load settings (#586), when they fit this
+/// machine (`Ready` or `Caution`). `None` without a pin, or when it doesn't fit: then
+/// [`fit`] decides, as for any other model.
+pub fn pinned(
+    m: &ModelFootprint,
+    mach: &Machine,
+    pin: Option<crate::catalog::LoadPin>,
+) -> Option<Estimate> {
+    let pin = pin?;
+    let e = estimate(m, mach, pin.n_ctx, pin.kv);
+    matches!(e.status, FitStatus::Ready | FitStatus::Caution).then_some(e)
+}
+
 /// Estimate one configuration.
 pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> Estimate {
     let w = m.weight_bytes;
@@ -662,6 +675,32 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
         }
+    }
+
+    /// Qwen3-30B-A3B IQ4_XS: 16.5 GB, the 32 GB default (#586).
+    fn qwen30b_iq4xs() -> ModelFootprint {
+        ModelFootprint {
+            weight_bytes: 16_458_000_000,
+            expert_bytes: 15_500_000_000,
+            quant: Some("IQ4_XS".into()),
+            ..qwen30b_moe()
+        }
+    }
+
+    #[test]
+    fn a_pinned_context_is_used_only_where_it_fits() {
+        let pin = crate::catalog::LoadPin {
+            n_ctx: 32768,
+            kv: KvType::Q8_0,
+        };
+        let m = qwen30b_iq4xs();
+        // 32 GB of unified memory: the pin fits, at exactly its settings.
+        let e = pinned(&m, &Machine::unified(32 * GIB), Some(pin)).unwrap();
+        assert_eq!((e.n_ctx, e.kv), (32768, KvType::Q8_0));
+        assert!(matches!(e.status, FitStatus::Ready | FitStatus::Caution));
+        // 16 GB: it doesn't, so the estimator decides as for any model.
+        assert!(pinned(&m, &Machine::unified(16 * GIB), Some(pin)).is_none());
+        assert!(pinned(&m, &Machine::unified(32 * GIB), None).is_none());
     }
 
     #[test]
