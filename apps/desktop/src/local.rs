@@ -1678,7 +1678,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         let (checks, p, o) = (Arc::clone(&self.checks), path.to_path_buf(), origin.clone());
         let verdict = tauri::async_runtime::spawn_blocking(move || {
-            check::gate(&p, &o, &checks, OnWarnings::Refuse, |_| {})
+            check::gate(&p, &o, &checks, OnWarnings::Refuse, &[], |_| {})
         })
         .await
         .map_err(|e| CoreError::ModelUnavailable {
