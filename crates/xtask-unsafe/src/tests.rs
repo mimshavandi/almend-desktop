@@ -601,3 +601,35 @@ fn the_second_reviews_findings() {
     }
     assert!(!workspace_problems("[workspace.dependencies]\nx = { path = \"target-evil\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());
 }
+
+#[test]
+fn the_third_reviews_findings() {
+    let good = good();
+    // 1. A rename, a glob or an import named like an allowed macro, in the launcher.
+    for extra in [
+        "use ::dn_sandbox::m as debug_assert;",
+        "use ::dn_sandbox::debug_assert;",
+        "use std::fmt::Write as W;",
+        "use std::io::*;",
+        "use ::dn_sandbox::{m as format};",
+    ] {
+        bad(LAUNCHER, &format!("{extra}\n{good}"));
+    }
+    ok(LAUNCHER, &format!("use std::io::Write as _;\n{good}"));
+    // A macro-made module in dn-sandbox.
+    bad(
+        "crates/dn-sandbox/src/lib.rs",
+        "#[macro_export] macro_rules! m { ($n:ident) => { mod $n { pub mod io {} } } }",
+    );
+    // 3. Git and other-registry dependencies anywhere.
+    let dep = |d: &str| {
+        manifest_problems(
+            "crates/dn-core",
+            &format!("{PKG}[dependencies]\n{d}\n[lints]\nworkspace = true\n"),
+        )
+    };
+    assert!(!dep("evil = { git = \"https://x/demios-desktop\", branch = \"evil\" }").is_empty());
+    assert!(!dep("evil = { version = \"1\", registry = \"other\" }").is_empty());
+    assert!(dep("serde = \"1\"").is_empty());
+    assert!(!workspace_problems("[workspace.dependencies]\nevil = { git = \"https://x\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());
+}

@@ -65,11 +65,29 @@ fn check(root: &Path) -> (Vec<String>, usize, usize) {
             _ => {}
         }
         let name = r.rsplit('/').next().unwrap_or(r);
-        let config = r.split('/').rev().nth(1) == Some(".cargo")
-            && (name == "config" || name == "config.toml");
-        let manifest = name == "Cargo.toml" && r != "Cargo.toml";
-        if !(config || manifest || name.ends_with(".rs")) {
+        // Case-insensitive file systems (macOS, Windows) compile `evil.RS` and read
+        // `CARGO.TOML`: match names without case, and refuse any spelling but the usual.
+        let lower = name.to_ascii_lowercase();
+        let parent_lower = r.split('/').rev().nth(1).map(|d| d.to_ascii_lowercase());
+        let config = parent_lower.as_deref() == Some(".cargo")
+            && (lower == "config" || lower == "config.toml");
+        let manifest = lower == "cargo.toml" && !r.eq_ignore_ascii_case("cargo.toml");
+        let source = lower.ends_with(".rs");
+        if !(config || manifest || source) {
             continue;
+        }
+        let usual = if config {
+            r.split('/').rev().nth(1) == Some(".cargo")
+                && (name == "config" || name == "config.toml")
+        } else if manifest {
+            name == "Cargo.toml"
+        } else {
+            name.ends_with(".rs")
+        };
+        if !usual {
+            problems.push(format!(
+                "{r}: spelled with other letter case; case-insensitive file systems would build it"
+            ));
         }
         let path = root.join(r);
         // Not a symlink on disk either (the checkout can differ from git's mode).
@@ -153,6 +171,40 @@ mod tests {
         assert_eq!(files, 2);
         assert!(
             problems.iter().any(|p| p.contains("evil.rs: a symlink")),
+            "{problems:?}"
+        );
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn names_in_another_letter_case_are_read_and_refused() {
+        let root = std::env::temp_dir().join(format!("xtask-unsafe-case-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("crates/dn-mobile/src")).unwrap();
+        std::fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = []\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("crates/dn-mobile/src/evil.RS"),
+            "#[allow(unsafe_code)] pub fn f(p: *const u8) -> u8 { unsafe { p.read() } }",
+        )
+        .unwrap();
+        git(&root, &["init", "-q"]);
+        git(
+            &root,
+            &["add", "-f", "Cargo.toml", "crates/dn-mobile/src/evil.RS"],
+        );
+        let (problems, _, _) = check(&root);
+        assert!(
+            problems.iter().any(|p| p.contains("evil.RS: spelled")),
+            "{problems:?}"
+        );
+        assert!(
+            problems
+                .iter()
+                .any(|p| p.contains("evil.RS") && p.contains("unsafe")),
             "{problems:?}"
         );
         std::fs::remove_dir_all(&root).unwrap();

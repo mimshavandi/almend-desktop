@@ -138,9 +138,13 @@ struct Tokens {
     safe_unshare: bool,
     unshare_flags: usize,
     macro_rules: bool,
+    /// The token `mod` anywhere.
+    declares_mod: bool,
     /// `unsafe` inside a `macro_rules!` body: rustc doesn't lint it where another crate
     /// expands it, so it's refused everywhere.
     unsafe_in_macro: bool,
+    /// `mod` inside a `macro_rules!` body: a macro-made module can stand in for a crate.
+    mod_in_macro: bool,
     extern_crate: bool,
     mod_rustix: bool,
     as_shadow: bool,
@@ -208,10 +212,18 @@ fn scan(ts: &TokenStream, in_attr: bool, out: &mut Tokens) {
                             if inner.unsafe_kw > 0 {
                                 out.unsafe_in_macro = true;
                             }
+                            if inner.declares_mod {
+                                out.mod_in_macro = true;
+                            }
                         }
                     }
                     "extern" if next.as_deref() == Some("crate") => out.extern_crate = true,
-                    "mod" if next.as_deref().map(plain) == Some("rustix") => out.mod_rustix = true,
+                    "mod" => {
+                        out.declares_mod = true;
+                        if next.as_deref().map(plain) == Some("rustix") {
+                            out.mod_rustix = true;
+                        }
+                    }
                     "as" if matches!(
                         next.as_deref().map(plain),
                         Some("rustix" | "UnshareFlags")
@@ -382,6 +394,11 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
             "{rel}: include_str!/include_bytes! aren't allowed in {krate}"
         ));
     }
+    if t.mod_in_macro {
+        found.push(format!(
+            "{rel}: a macro_rules! body may not declare a module (it could stand in for a crate)"
+        ));
+    }
     if t.extern_crate {
         found.push(format!(
             "{rel}: `extern crate` could rename a dependency the pinned code uses"
@@ -494,15 +511,18 @@ fn shadowing_use(tree: &syn::UseTree, first: bool, under_dn_sandbox: bool) -> bo
         }
         Name(n) => {
             let name = n.ident.to_string();
-            plain(&name) == "UnshareFlags" || (plain(&name) == "rustix" && !first)
+            plain(&name) == "UnshareFlags"
+                || (plain(&name) == "rustix" && !first)
+                // An import named like a macro the launcher may call would stand in for it.
+                || LAUNCHER_MACROS.iter().any(|m| m.rsplit("::").next() == Some(plain(&name)))
         }
-        Rename(r) => {
-            let (from, to) = (r.ident.to_string(), r.rename.to_string());
-            ["rustix", "UnshareFlags"].contains(&plain(&to))
-                || plain(&from) == "UnshareFlags"
-                || (plain(&from) == "rustix" && !first)
+        // No renames at all (but `as _`): a rename can give an allowed name to anything.
+        Rename(r) => r.rename != "_",
+        // No globs: they can bring in a macro named like an allowed one.
+        Glob(_) => {
+            let _ = under_dn_sandbox;
+            true
         }
-        Glob(_) => under_dn_sandbox,
         Group(g) => g
             .items
             .iter()
@@ -743,6 +763,12 @@ fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
     let mut found = vec![];
     for (where_, table) in dependency_tables(doc) {
         for (name, spec) in table {
+            // A git or other-registry dependency is code no check here reads.
+            if spec.get("git").is_some() || spec.get("registry").is_some() {
+                found.push(format!(
+                    "{file}: [{where_}] {name}: git and other-registry dependencies aren't allowed (no check reads them)"
+                ));
+            }
             let Some(path) = spec.get("path").and_then(|v| v.as_str()) else {
                 continue;
             };
