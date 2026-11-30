@@ -1,0 +1,18 @@
+[package]
+name = "xtask-unsafe"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish = false
+repository.workspace = true
+rust-version.workspace = true
+description = "CI check: which crates and functions may contain `unsafe` (ADR-0009, ADR-0019, ADR-0021, #471), on the real syntax tree (#591)."
+
+[dependencies]
+proc-macro2 = "1.0.107"
+quote = "1.0.47"
+syn = { version = "2.0.119", features = ["full", "visit", "extra-traits"] }
+toml = "1.2.2"
+
+[lints]
+workspace = true

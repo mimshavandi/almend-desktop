@@ -1,0 +1,506 @@
+//! The cases from `scripts/check-unsafe.py --self-test`, and every bypass from #590's two
+//! reviews.
+
+use super::*;
+
+const LIB: &str = "crates/dn-mobile/src/lib.rs";
+const OTHER: &str = "crates/dn-sync/src/lib.rs";
+
+fn bad(rel: &str, src: &str) {
+    assert!(
+        !source_problems(rel, src).is_empty(),
+        "missed in {rel}: {src:?}"
+    );
+}
+fn ok(rel: &str, src: &str) {
+    let p = source_problems(rel, src);
+    assert!(p.is_empty(), "false alarm in {rel}: {src:?}: {p:?}");
+}
+
+#[test]
+fn lowering_the_lint_in_every_spelling() {
+    for src in [
+        "#[allow(dead_code, unsafe_code)] fn f() {}",
+        "#[expect(unsafe_code)] fn f() {}",
+        "#![cfg_attr(test, allow(unsafe_code))]",
+        "#[allow(\n    unsafe_code\n)] fn f() {}",
+        "#[allow(dead_code /*)*/, unsafe_code)] fn f() {}",
+        "#[cfg_attr(\n  all(),\n  allow(unsafe_code)\n)] fn f() {}",
+        "# [ allow ( unsafe_code ) ] fn f() {}",
+        "#[warn(r#unsafe_code)] fn f() {}",
+    ] {
+        bad(OTHER, src);
+        bad(LIB, src);
+    }
+    ok(OTHER, "#![forbid(unsafe_code)]");
+}
+
+#[test]
+fn unsafe_in_a_guarded_crate_and_what_doesnt_count() {
+    for src in [
+        "fn f() { let _ = \"//\"; unsafe { } }",
+        "/* x */ unsafe fn g() {}",
+        "fn f() { let s = r#\"x\"#; unsafe {} }",
+        "fn f() { let c = '\"'; unsafe {} }",
+        "fn f<'a>() { unsafe {} }",
+        "unsafe impl Send for X {}",
+        "unsafe trait T {}",
+        "unsafe extern \"C\" { fn g(); }",
+        "#[unsafe(no_mangle)] fn f() {}",
+        "macro_rules! m { () => { unsafe { } } }",
+        "fn f() { m! { unsafe { } } }",
+        // The char-literal escapes from the second review.
+        "const Q: [char; 2] = ['\\'', '\"']; #[allow(unsafe_code)] fn f() { unsafe { } }",
+        "const C: char = '\\\\'; fn f() { unsafe {} }",
+        "const U: char = '\\u{1F600}'; fn f() { unsafe {} }",
+        "const B: u8 = b'\\''; fn f() { unsafe {} }",
+    ] {
+        bad(LIB, src);
+    }
+    for src in [
+        "//! No `unsafe` is written here.",
+        "/* unsafe */ fn f() {}",
+        "const S: &str = \"unsafe\";",
+        "/* /* nested unsafe */ */ fn f() {}",
+        "const C: char = 'u';",
+        "const R: &str = r#\"unsafe \"x\"\"#;",
+        "fn r#unsafe_ish() {}",
+    ] {
+        ok(LIB, src);
+    }
+    ok(OTHER, "// the word unsafe in a comment");
+}
+
+#[test]
+fn files_pulled_in_from_elsewhere() {
+    for krate in GUARDED {
+        let f = format!("{krate}/src/lib.rs");
+        for src in [
+            "#[path = \"x.rs\"] mod x;",
+            "#[cfg_attr(all(), path = \"x.txt\")] mod m;",
+            "#[cfg_attr(\n windows,\n path = \"x.txt\")] mod m;",
+            "#[\npath = \"x.txt\"] mod m;",
+            "#![path = \"x\"]",
+            "include!(\"x.rs\");",
+            "include\n!(\"x.rs\");",
+            "include /* */ ! (\"y\");",
+            "use core::include as inc; inc!(\"evil.txt\");",
+            "use std::{include as i};",
+            "use std::{\n  include\n};",
+            "use core::include_str as s;",
+            "use std::{include_bytes as b};",
+        ] {
+            bad(&f, src);
+        }
+    }
+    ok(
+        "crates/dn-models/src/catalog.rs",
+        "fn f() { let _ = serde_json::from_str::<()>(include_str!(\"../catalog.json\")); }",
+    );
+    bad(
+        "crates/dn-sandbox/src/lib.rs",
+        "const S: &str = include_str!(\"x.rs\");",
+    );
+    bad(
+        "crates/dn-models/src/check.rs",
+        "fn f() { let x = unsafe { g() }; }",
+    );
+    bad(
+        "crates/dn-sandbox/src/lib.rs",
+        "pub mod rustix { pub mod thread {} }",
+    );
+    // Reading a file at run time is fine (W-artifacts' AppArmor profile test).
+    ok(
+        "crates/dn-sandbox/tests/apparmor_profile.rs",
+        "#[test] fn t() { let p = std::path::PathBuf::from(env!(\"CARGO_MANIFEST_DIR\")); let _ = std::fs::read_to_string(p); }",
+    );
+}
+
+#[test]
+fn a_file_that_doesnt_parse_is_a_problem() {
+    bad(OTHER, "fn f( {");
+    bad(LIB, "\"unterminated");
+}
+
+const CLOSE: &str = "#[cfg(unix)]
+#[allow(unsafe_code)]
+fn close_inherited_fds() -> Result<(), String> {
+    for n in open_fds()? {
+        // SAFETY: ...
+        unsafe { rustix::io::close(n) };
+    }
+    Ok(())
+}
+";
+const APPROVED: &str = "    unsafe {
+        ::rustix::thread::unshare_unsafe(
+            ::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNET,
+        )
+    }
+";
+
+fn unshare_fn() -> String {
+    format!(
+        "#[cfg(target_os = \"linux\")]\n#[allow(unsafe_code)]\nfn unshare_user_and_net() -> ::rustix::io::Result<()> {{\n    // SAFETY: ...\n{APPROVED}}}\n"
+    )
+}
+fn good() -> String {
+    format!("fn main() {{}}\n{CLOSE}{}", unshare_fn())
+}
+
+#[test]
+fn the_launcher_holds_its_two_pinned_functions_only() {
+    let good = good();
+    ok(LAUNCHER, &good);
+    ok(
+        LAUNCHER,
+        &good.replace("// SAFETY: ...", "/* SAFETY: a block comment */"),
+    );
+    ok(LAUNCHER, &good.replace("NEWNET,\n", "NEWNET\n"));
+    let cases = [
+        ("missing unshare", format!("fn main() {{}}\n{CLOSE}")),
+        ("a third block", good.clone() + "fn x() { unsafe { } }\n"),
+        (
+            "second block in close",
+            good.replace("Ok(())\n}", "unsafe { }\n    Ok(())\n}"),
+        ),
+        (
+            "allow on another fn",
+            good.replace("fn close_inherited_fds", "fn other"),
+        ),
+        (
+            "allow on another fn (unshare)",
+            good.replace("fn unshare_user_and_net", "fn other"),
+        ),
+        (
+            "a third allow",
+            good.clone() + "#[allow(unsafe_code)]\nfn y() {}\n",
+        ),
+        (
+            "a multi-line third allow",
+            good.clone() + "#[allow(\n unsafe_code\n)]\nfn y() {}\n",
+        ),
+        (
+            "the same fn twice",
+            good.replace("fn unshare_user_and_net", "fn close_inherited_fds"),
+        ),
+        (
+            "an inner allow",
+            good.replacen("#[allow(unsafe_code)]", "#![allow(unsafe_code)]", 1),
+        ),
+        (
+            "unsafe fn",
+            good.replace(
+                "unsafe { rustix::io",
+                "unsafe fn z() {} unsafe { rustix::io",
+            ),
+        ),
+        (
+            "an unsafe fn itself",
+            good.replace("fn close_inherited_fds", "unsafe fn close_inherited_fds"),
+        ),
+        (
+            "unprefixed call",
+            good.replace(
+                "::rustix::thread::unshare_unsafe(",
+                "rustix::thread::unshare_unsafe(",
+            ),
+        ),
+        (
+            "unprefixed return type",
+            good.replace("-> ::rustix::io::Result", "-> rustix::io::Result"),
+        ),
+        (
+            "another call",
+            good.replace("rustix::thread::unshare_unsafe(", "rustix::io::close("),
+        ),
+        (
+            "more in the body",
+            good.replace(
+                "    // SAFETY: ...\n    unsafe {",
+                "    // SAFETY: ...\n    let _ = 1;\n    unsafe {",
+            ),
+        ),
+        (
+            "a path attr",
+            good.clone() + "#[cfg_attr(\n all(),\n path = \"x.txt\")]\nmod m;\n",
+        ),
+        ("include", good.clone() + "include\n!(\"x.rs\");\n"),
+        (
+            "an unsafe block in a macro",
+            good.clone() + "macro_rules! m { () => { unsafe {} } }\n",
+        ),
+    ];
+    for (name, src) in cases {
+        assert!(
+            !source_problems(LAUNCHER, &src).is_empty(),
+            "launcher: {name}"
+        );
+    }
+    let flags = "::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNET";
+    for other in [
+        format!("{flags} | ::rustix::thread::UnshareFlags::FILES"),
+        "::rustix::thread::UnshareFlags::FILES".into(),
+        "::rustix::thread::UnshareFlags::NEWUSER | ::rustix::thread::UnshareFlags::NEWNS".into(),
+        "UnshareFlags::NEWUSER | UnshareFlags::NEWNET".into(),
+        "rustix::thread::UnshareFlags::NEWUSER | rustix::thread::UnshareFlags::NEWNET".into(),
+        "flags".into(),
+        "::rustix::thread::UnshareFlags::all()".into(),
+    ] {
+        bad(LAUNCHER, &good.replace(flags, &other));
+    }
+    let safe = "fn f() { let _ = rustix::thread::unshare(rustix::thread::UnshareFlags::FILES); }";
+    bad(LAUNCHER, &(good.clone() + safe + "\n"));
+    bad("crates/dn-sandbox/src/linux.rs", safe);
+    bad(
+        "apps/desktop/src/x.rs",
+        "use rustix::thread::{\n  unshare,\n  UnshareFlags };",
+    );
+    ok(
+        PROBE,
+        "fn f() { let ns = rustix::thread::unshare(rustix::thread::UnshareFlags::NEWUSER); }",
+    );
+    for shadow in [
+        "use dn_sandbox::rustix;",
+        "use dn_sandbox::{rustix, spec};",
+        "use dn_sandbox::*;",
+        "use ::dn_sandbox::linux::*;",
+        "use dn_sandbox::stuff as rustix;",
+        "mod r#rustix {}",
+        "use other_crate as rustix;",
+        "extern crate rustix as rustix;",
+        "type UnshareFlags = Fake;",
+        "struct UnshareFlags;",
+        "use rustix::thread::UnshareFlags;",
+        "use rustix::thread::UnshareFlags as U;",
+        "macro_rules! m { () => {} }",
+        "use dn_sandbox::{\n  rustix,\n};",
+        "use rustix::thread::{\n UnshareFlags };",
+    ] {
+        bad(LAUNCHER, &(good.clone() + shadow + "\n"));
+    }
+    bad(
+        "crates/dn-sandbox/src/linux.rs",
+        &format!("fn f() {{\n{APPROVED}}}"),
+    );
+}
+
+#[test]
+fn winfile_is_exactly_the_approved_file() {
+    let win = WINFILE_APPROVED;
+    ok(WINFILE, win);
+    ok(
+        WINFILE,
+        &win.replace(
+            "    let handle",
+            "    // a comment\n    /* another */ let handle",
+        ),
+    );
+    ok(
+        WINFILE,
+        &win.replace("FileIdInfo,\n", "FileIdInfo,\n            "),
+    );
+    for (from, to) in [
+        ("size_of::<FILE_ID_INFO>() as u32", "64"),
+        ("FileBasicInfo,", "FileNameInfo,"),
+        ("(&raw mut basic).cast()", "core::ptr::null_mut()"),
+        (
+            "    if !ok {",
+            "    unsafe { core::ptr::null_mut::<u8>().write(0) };\n    if !ok {",
+        ),
+        (
+            "#[allow(unsafe_code)]\n",
+            "#[allow(unsafe_code)]\n#[inline]\n",
+        ),
+        (
+            "use std::os::windows::io::AsRawHandle;",
+            "use std::os::windows::io::AsRawHandle;\nmod m {}",
+        ),
+        (
+            "GetFileInformationByHandleEx,\n};",
+            "GetFileInformationByHandleEx, SetFileInformationByHandle,\n};",
+        ),
+    ] {
+        assert!(win.contains(from), "test change not found: {from:?}");
+        bad(WINFILE, &win.replace(from, to));
+    }
+    bad(WINFILE, &format!("{win}\nfn extra() {{}}\n"));
+    // The file in the repository is the approved one.
+    let real = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dn-models/src/winfile.rs"),
+    )
+    .unwrap();
+    ok(WINFILE, &real);
+}
+
+const DENY: &str = "\n[lints.rust]\nunsafe_code = \"deny\"\n";
+const PKG: &str = "[package]\nname = \"x\"\nedition.workspace = true\n";
+
+#[test]
+fn manifests() {
+    let m = |rel: &str, body: &str| manifest_problems(rel, &format!("{PKG}{body}{DENY}"));
+    assert!(m(MODELS, "[target.'cfg(windows)'.dependencies]\nwindows-sys = { version = \"0.61\", features = [\"Win32_Storage_FileSystem\"] }\n").is_empty());
+    for dep in [
+        "windows-sys = { package = \"evil\", version = \"0.61\" }",
+        "windows-sys = { path = \"../evil\", version = \"0.61\" }",
+        "windows-sys = { git = \"https://x\", version = \"0.61\" }",
+        "\"windows-sys\" = { path = \"x\" }",
+        "evil = { package = \"windows-sys\", version = \"0.61\" }",
+        "rustix = { path = \"x\" }",
+        "rx = { package = \"rustix\", version = \"1.1\" }",
+    ] {
+        assert!(
+            !m(MODELS, &format!("[dependencies]\n{dep}\n")).is_empty(),
+            "{dep}"
+        );
+    }
+    for body in [
+        "[target.'cfg(windows)'.dependencies.windows-sys]\nversion = \"0.61\"\npath = \"x\"\n",
+        "[target.\"cfg(windows)\".dependencies]\n\"windows-sys\".path = \"x\"\n",
+        "[dependencies]\nwindows-sys.git = \"https://x\"\n",
+        "[build-dependencies]\nrustix = { git = \"x\" }\n",
+        "[dev-dependencies]\nx = { package = \"rustix\" }\n",
+    ] {
+        assert!(!m(MODELS, body).is_empty(), "{body}");
+    }
+    assert!(
+        !manifest_problems(
+            MODELS,
+            &format!("[package]\nname = \"x\"\nedition = \"2015\"\n{DENY}")
+        )
+        .is_empty()
+    );
+    assert!(!m(MODELS, "build = \"build.txt\"\n").is_empty());
+    assert!(!m(MODELS, "[lib]\npath = \"lib.txt\"\n").is_empty());
+    assert!(!m(MOBILE, "[[bin]]\nname = \"b\"\npath = \"../x.rs\"\n").is_empty());
+    assert!(m(MOBILE, "[[bin]]\nname = \"b\"\npath = \"src/bin/b.rs\"\n").is_empty());
+    assert!(!manifest_problems(MODELS, &format!("{PKG}[lints]\nworkspace = true\n")).is_empty());
+    assert!(!manifest_problems("crates/dn-sync", &format!("{PKG}{DENY}")).is_empty());
+    assert!(
+        manifest_problems(
+            "crates/dn-sync",
+            &format!("{PKG}[lints]\nworkspace = true\n")
+        )
+        .is_empty()
+    );
+    assert!(
+        !manifest_problems("crates/dn-sync", "[package\n").is_empty(),
+        "unparsable"
+    );
+}
+
+#[test]
+fn the_workspace_and_cargo_configs() {
+    let ws = "[workspace]\nmembers = []\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n";
+    assert!(workspace_problems(ws).is_empty());
+    for bad in [
+        "[patch.crates-io]\nwindows-sys = { path = 'x' }\n",
+        "[ \"patch\" . crates-io ]\nrustix = { path = \"x\" }\n",
+        "[replace]\n\"rustix:1.1.0\" = { path = 'x' }\n",
+        "[workspace.dependencies]\nrustix = { git = 'x' }\n",
+    ] {
+        assert!(
+            !workspace_problems(&format!("{bad}{ws}")).is_empty(),
+            "{bad}"
+        );
+    }
+    assert!(
+        !workspace_problems(&format!("patch.crates-io.windows-sys.path = \"x\"\n{ws}")).is_empty()
+    );
+    assert!(!workspace_problems("[workspace.lints.rust]\nunsafe_code = \"deny\"\n").is_empty());
+    for bad in [
+        "[patch.crates-io]\nrustix = { path = 'x' }\n",
+        "[source.crates-io]\nreplace-with = 'v'\n[source.v]\ndirectory = 'x'\n",
+        "[build]\nrustflags = ['--cap-lints', 'warn']\n",
+        "[target.x86_64-pc-windows-msvc]\nrustflags = ['-A', 'unsafe-code']\n",
+        "[build]\nrustc-wrapper = 'x'\n",
+        "paths = ['../evil-rustix']\n",
+        "[build]\nrustc-workspace-wrapper = 'x'\n",
+        "[env]\nRUSTFLAGS = '-A unsafe_code'\n",
+        "[registries.evil]\nindex = 'x'\n",
+        "[profile.dev]\nopt-level = 1\n",
+        "build = 'x'\n",
+    ] {
+        assert!(
+            !config_problems(".cargo/config.toml", bad).is_empty(),
+            "{bad}"
+        );
+    }
+    assert!(
+        config_problems(
+            ".cargo/config.toml",
+            "[alias]\nt = 'test'\n[build]\njobs = 4\n[net]\nretry = 3\n"
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn the_adversarial_reviews_findings() {
+    // 1. `unsafe` in a macro another crate can expand, in any crate.
+    bad(
+        OTHER,
+        "#[macro_export] macro_rules! raw { ($e:expr) => { unsafe { $e } } }",
+    );
+    ok(OTHER, "macro_rules! fine { ($e:expr) => { $e } }");
+    let pm = format!("{PKG}[lib]\nproc-macro = true\n[lints]\nworkspace = true\n");
+    assert!(
+        !manifest_problems("crates/helper", &pm).is_empty(),
+        "a proc-macro crate"
+    );
+    // 4. A second spelling of the lint in a guarded manifest.
+    let dashed = format!(
+        "{PKG}[lints.rust]\nunsafe_code = \"deny\"\nunsafe-code = {{ level = \"allow\", priority = 1 }}\n"
+    );
+    assert!(
+        !manifest_problems(MODELS, &dashed).is_empty(),
+        "unsafe-code twice"
+    );
+    assert!(
+        !manifest_problems(
+            MODELS,
+            &format!("{PKG}[lints.rust]\nunsafe-code = \"deny\"\nmissing_docs = \"warn\"\n")
+        )
+        .is_empty(),
+        "another rust lint"
+    );
+    // 6. Only cfg, docs and the allow on a pinned function.
+    let good = good();
+    bad(
+        LAUNCHER,
+        &good.replace(
+            "#[allow(unsafe_code)]\nfn unshare_user_and_net",
+            "#[allow(unsafe_code)]\n#[dn_sandbox_macros::swap]\nfn unshare_user_and_net",
+        ),
+    );
+    bad(
+        LAUNCHER,
+        &good.replace(
+            "#[allow(unsafe_code)]\nfn close_inherited_fds",
+            "#[allow(unsafe_code)]\n#[inline(never)]\nfn close_inherited_fds",
+        ),
+    );
+    // 7. windows-sys renamed through `extern crate` or a `_` spelling.
+    bad(
+        "crates/dn-models/src/lib.rs",
+        "extern crate evil_ws as windows_sys;",
+    );
+    let m = |body: &str| manifest_problems(MODELS, &format!("{PKG}{body}{DENY}"));
+    assert!(!m("[target.'cfg(windows)'.dependencies.windows_sys]\npath = \"x\"\npackage = \"evil-ws\"\n").is_empty());
+    assert!(!m("[dependencies]\nwindows_sys = { path = \"x\" }\n").is_empty());
+    assert!(!m("[dependencies]\nws = { package = \"windows_sys\" }\n").is_empty());
+    // A new dependency of a guarded crate needs an entry here.
+    assert!(!m("[dependencies]\npin-project-lite = \"0.2\"\n").is_empty());
+    assert!(
+        m("[dependencies]\nserde_json = \"1\"\n").is_empty(),
+        "_ and - are the same name"
+    );
+    // 8. close_inherited_fds's block is exactly the close call.
+    bad(
+        LAUNCHER,
+        &good.replace(
+            "unsafe { rustix::io::close(n) }",
+            "unsafe { rustix::io::close(n); core::ptr::null::<u8>().read_volatile() }",
+        ),
+    );
+}
