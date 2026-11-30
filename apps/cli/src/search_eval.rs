@@ -38,9 +38,8 @@ pub struct SearchArgs {
     /// Report path (default: search-<model>.json).
     #[arg(long, short)]
     out: Option<PathBuf>,
-    /// Load a model whose check found Warnings. Blocked models are never loaded.
-    #[arg(long)]
-    accept_model_warnings: bool,
+    #[command(flatten)]
+    accept: crate::Accept,
 }
 
 #[derive(Deserialize)]
@@ -159,7 +158,7 @@ pub async fn run(a: SearchArgs) -> Result<(), String> {
     let passages = parse(PASSAGES, "search_passages_set.json")?;
     let memory = parse(MEMORY, "search_memory_set.json")?;
     let path = resolve_model(&a.model)?;
-    let checked = crate::check_model(&path, a.accept_model_warnings).await?;
+    let checked = crate::check_model(&path, &a.accept).await?;
     let file = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
