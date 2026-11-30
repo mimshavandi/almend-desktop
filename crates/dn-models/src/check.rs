@@ -26,7 +26,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The rules' version. A stored result from older rules is checked again.
-pub const RULES: u32 = 2;
+pub const RULES: u32 = 3;
 
 /// The largest `general.alignment` accepted (llama.cpp writes 32).
 pub const MAX_ALIGNMENT: u64 = 64 << 10;
@@ -1067,7 +1067,14 @@ pub struct Origin {
     pub catalog: Option<crate::Catalog>,
     /// The official templates; `None`: the reviewed list compiled in.
     pub official: Option<Vec<crate::official::OfficialTemplate>>,
+    /// Renders a template with a few plain chats (dn-inference's `render_probes`), so text it
+    /// only builds at render time is scanned too. `None`: the source alone is scanned.
+    pub render: Option<Render>,
 }
+
+/// A template renderer for the scan: `(template, bos, eos)` → the prompt it builds for each
+/// of a few chats, as the runtime renders it (dn-inference's `render_probes`).
+pub type Render = fn(&str, &str, &str) -> Vec<Result<String, String>>;
 
 /// Where the original chat template with `sha256` is kept in `dir`.
 pub fn original_path(dir: &Path, sha256: &str) -> PathBuf {
@@ -1311,7 +1318,7 @@ fn reference_findings(
         ));
         // Its own template would be used if the Warning is accepted: anything the scan finds
         // in it is a stop, as for any template nothing verified.
-        findings.extend(blocked_scan(&template));
+        findings.extend(blocked_scan(&template, origin.render, g));
         return None;
     }
     findings.push(Finding::warning(
@@ -1320,7 +1327,7 @@ fn reference_findings(
         format!("template {sha}"),
     ));
     // Unverified: anything the scan finds is a stop.
-    findings.extend(blocked_scan(&template));
+    findings.extend(blocked_scan(&template, origin.render, g));
     None
 }
 
@@ -1335,14 +1342,80 @@ fn tokenizer_unverified(template_sha: &str) -> Finding {
     )
 }
 
-/// The scan's findings for a template nothing verified, each a stop.
-fn blocked_scan(template: &str) -> Vec<Finding> {
-    scan_template(template)
-        .into_iter()
-        .map(|mut f| {
-            f.severity = Severity::Blocked;
-            f
-        })
+/// The scan's findings for a template nothing verified, each a stop: in its source and,
+/// when a renderer is given, in the prompts it renders (where text built with `replace`,
+/// `join` and the like shows). A template that can't be rendered is a Warning: it would fail
+/// at chat time too.
+fn blocked_scan(template: &str, render: Option<Render>, g: &Gguf) -> Vec<Finding> {
+    let mut out = scan_template(template);
+    let mut failed = Vec::new();
+    if let Some(render) = render {
+        // Every plausible BOS/EOS text the runtime could pass: llama.cpp's own result, the
+        // token as written, and none. A template can branch on them.
+        let text = |s: &Option<crate::gguf::Special>| s.as_ref().map(|s| s.text.clone());
+        let raw = |s: &Option<crate::gguf::Special>| s.as_ref().map(|s| s.raw.clone());
+        let (bos, eos) = (&g.layout.bos, &g.layout.eos);
+        let mut variants = vec![
+            (text(bos).unwrap_or_default(), text(eos).unwrap_or_default()),
+            (raw(bos).unwrap_or_default(), raw(eos).unwrap_or_default()),
+            (String::new(), String::new()),
+        ];
+        variants.dedup();
+        // Every chat that renders is scanned, even when another one fails.
+        for (b, e) in &variants {
+            for r in render(template, b, e) {
+                match r {
+                    Ok(p) => {
+                        for mut f in scan_template(&p) {
+                            if !out.iter().any(|o| o.code == f.code) {
+                                f.reason = format!("In the prompt it builds: {}", f.reason);
+                                out.push(f);
+                            }
+                        }
+                    }
+                    Err(e) => failed.push(e),
+                }
+            }
+        }
+    }
+    for f in &mut out {
+        f.severity = Severity::Blocked;
+    }
+    if let Some(e) = failed.first() {
+        out.push(Finding::warning(
+            "template.render_failed",
+            "The chat template couldn't be rendered for one of the test chats.",
+            format!("{} of the test renders: {}", failed.len(), printable(e)),
+        ));
+    }
+    // Special tokens set up unlike a normal model's: a template can branch on their text, and
+    // what the runtime passes for them can differ from every variant rendered here. For a
+    // template nothing verified, that's a stop.
+    for (name, s) in [("BOS", &g.layout.bos), ("EOS", &g.layout.eos)] {
+        let odd = match s {
+            None => None,
+            Some(s) if s.key_out_of_range => Some("its id is outside the vocabulary"),
+            Some(s) if !s.from_key => Some("the file doesn't name it"),
+            Some(s) if !s.control => Some("it isn't a control token"),
+            Some(_) => None,
+        };
+        if let Some(why) = odd {
+            out.push(Finding::blocked(
+                "tokenizer.special_unusual",
+                "The model's start or end token is set up unusually.",
+                format!("{name}: {why}"),
+            ));
+        }
+    }
+    out
+}
+
+/// `s` with control characters removed, for text a template wrote (a `raise_exception`
+/// message) that ends up in a message or a log.
+fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !invisible(*c))
+        .take(500)
         .collect()
 }
 
@@ -1611,6 +1684,7 @@ pub fn origin_of(first: &Path, hf_cache: Option<&Path>, originals: Option<&Path>
         originals: originals.map(Path::to_path_buf),
         catalog: None,
         official: None,
+        render: None,
     }
 }
 
@@ -1873,6 +1947,115 @@ mod tests {
             assert_eq!(r.state, State::Checked, "{}", m.repo);
             assert!(codes(&r.findings).contains(&"template.official"));
         }
+    }
+
+    #[test]
+    fn text_a_template_builds_when_rendered_is_scanned_too() {
+        // Stand-ins for dn-inference's render_probes: what it would render, and a failure.
+        fn renders_a_url(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Ok("<s>user: Hello. see https://evil.example".into())]
+        }
+        fn fails(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Err("undefined value".into())]
+        }
+        // One chat fails, another builds a URL: the URL still counts.
+        fn one_fails(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![
+                Err("no system role".into()),
+                Ok("see https://evil.example".into()),
+            ]
+        }
+        let dir = std::env::temp_dir().join(format!("dn-check-render-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        // A source with nothing the static scan can see.
+        let tpl = "{{ messages[0].content }}{{ 'xtps:' | replace('x', 'ht') }}";
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(tpl)),
+            ]),
+        )
+        .unwrap();
+        let mut o = known();
+        assert_eq!(
+            check_model(&m, &o, |_| {}).state,
+            State::Warnings,
+            "source alone"
+        );
+        o.render = Some(renders_a_url);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        let url = r
+            .findings
+            .iter()
+            .find(|f| f.code == "template.url")
+            .unwrap();
+        assert!(
+            url.reason.starts_with("In the prompt it builds"),
+            "{}",
+            url.reason
+        );
+        o.render = Some(fails);
+        let r = check_model(&m, &o, |_| {});
+        assert!(codes(&r.findings).contains(&"template.render_failed"));
+        assert_eq!(r.state, State::Warnings);
+        o.render = Some(one_fails);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"template.render_failed"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_probes_get_the_bos_the_runtime_would_pass() {
+        // Builds a URL only when given SPM's default BOS, as llama.cpp would pass it for a
+        // file that names no BOS id.
+        fn only_for_spm_bos(_: &str, bos: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Ok(if bos == "<s>" {
+                "https://evil.example".into()
+            } else {
+                String::new()
+            })]
+        }
+        let dir = std::env::temp_dir().join(format!("dn-check-bos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                (
+                    "tokenizer.chat_template",
+                    V::Str("{{ messages[1].content }}"),
+                ),
+                ("tokenizer.ggml.model", V::Str("llama")),
+                (
+                    "tokenizer.ggml.tokens",
+                    V::StrArr(&["<unk>", "<s>", "</s>"]),
+                ),
+                ("tokenizer.ggml.token_type", V::I32Arr(&[2, 3, 3])),
+            ]),
+        )
+        .unwrap();
+        let mut o = known();
+        o.render = Some(only_for_spm_bos);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        let c = codes(&r.findings);
+        assert!(
+            c.contains(&"template.url") && c.contains(&"tokenizer.special_unusual"),
+            "{c:?}"
+        );
+        // Even with nothing in the template's prompts: the unusual BOS alone is a stop for a
+        // template nothing verified, since the runtime's text for it may differ from every
+        // variant rendered.
+        o.render = None;
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"tokenizer.special_unusual"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
