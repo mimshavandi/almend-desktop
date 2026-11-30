@@ -545,6 +545,19 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .mcp-textarea { padding: var(--dn-space-2) var(--dn-space-3); border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-md); background: var(--dn-color-surface); color: var(--dn-color-text); font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); resize: vertical; }
 .mcp-form-actions { display: flex; justify-content: flex-end; gap: var(--dn-space-2); }
 /* Tools of one server (T-SHELL-11) */
+.mcp-how { display: grid; gap: var(--dn-space-2); margin: 0; padding: 0; border: 0; min-width: 0; }
+.mcp-how legend { font-weight: var(--dn-weight-medium); margin-bottom: var(--dn-space-1); }
+.mcp-how > label { display: flex; align-items: center; gap: var(--dn-space-2); }
+.mcp-how-body { display: grid; gap: var(--dn-space-3); padding-left: var(--dn-space-6); }
+.mcp-warn-note { font-size: var(--dn-text-sm); color: var(--dn-color-warning-text, var(--dn-color-text-muted)); }
+.mcp-mono { font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); overflow-wrap: anywhere; }
+.mcp-folder, .mcp-chip { display: flex; align-items: center; justify-content: space-between; gap: var(--dn-space-2); }
+.mcp-blocked-chips { display: grid; gap: var(--dn-space-1); }
+.mcp-blocked { border: 0; padding: 0; background: none; cursor: pointer; }
+.mcp-disclosure summary { cursor: pointer; font-size: var(--dn-text-sm); }
+.mcp-details { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--dn-space-1) var(--dn-space-4); margin: 0; padding: var(--dn-space-3) 0 var(--dn-space-4) var(--dn-space-4); border-bottom: 1px solid var(--dn-color-border); font-size: var(--dn-text-sm); }
+.mcp-details dt { color: var(--dn-color-text-muted); }
+.mcp-details dd { margin: 0; }
 .mcp-tools-chevron { transition: transform var(--dn-motion-fast) var(--dn-motion-ease); }
 [aria-expanded="true"] > .mcp-tools-chevron { transform: rotate(90deg); }
 .mcp-tools { display: grid; gap: var(--dn-space-3); padding: var(--dn-space-3) 0 var(--dn-space-4) var(--dn-space-4); border-bottom: 1px solid var(--dn-color-border); }
@@ -685,6 +698,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .card-danger .row { border-top: 0; padding-top: 0; }
 @container (max-width: 560px) {
   .mcp-value-row { grid-template-columns: minmax(0, 1fr); }
+  .mcp-details { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- Dialog (#174): large work dialogs; full screen on narrow windows ---------- */

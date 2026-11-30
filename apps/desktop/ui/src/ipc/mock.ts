@@ -210,7 +210,20 @@ export function createMockApi(): Api {
         command: "/usr/local/bin/mcp-server-files",
         args: ["--root", "~/projects"],
         env: [{ name: "LOG_LEVEL", secret: false, value: "info", stored: false }],
+        sandbox: { mode: "sandboxed", allow: ["api.example.com:443"], read: ["/Users/you/projects/notes"], executables: [] },
       },
+    },
+    {
+      id: "scripts",
+      name: "Local scripts",
+      status: null,
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-scripts", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+    },
+    {
+      id: "notes",
+      name: "Notes folder",
+      status: null,
+      transport: { type: "stdio", command: "/usr/local/bin/mcp-notes", args: [], env: [], sandbox: { mode: "missing" } },
     },
     {
       id: "tracker",
@@ -226,6 +239,8 @@ export function createMockApi(): Api {
   ];
   const mcpStatus = new Map<string, McpServerStatus>([
     ["files", { server_id: "files", name: "Project files", state: "connected", message: null, tools: 4, review: 1, revision: 0 }],
+    ["scripts", { server_id: "scripts", name: "Local scripts", state: "connected", message: null, tools: 2, review: 0, revision: 0 }],
+    ["notes", { server_id: "notes", name: "Notes folder", state: "failed", message: "Choose how Notes folder runs before it can start: in the sandbox, or with your full access.", tools: 0, review: 0, revision: 0 }],
     ["tracker", { server_id: "tracker", name: "Issue tracker", state: "needs_auth", message: "Sign in to use this server's tools.", tools: 0, review: 0, revision: 0 }],
   ]);
   // Tools of "files" (T-SHELL-11). `search` changed since it was reviewed, and its new
@@ -303,6 +318,7 @@ export function createMockApi(): Api {
   const mcpView = (): McpServersView => ({
     servers: mcpServers.map((s) => ({ ...s, status: mcpStatus.get(s.id) ?? null })),
     local_servers_allowed: true,
+    sandbox: { available: true, problem: null, state_root: "/Users/you/.local/share/almend/mcp" },
   });
   const mcpStored = (t: McpServerView["transport"], name: string) =>
     (t.type === "stdio" ? t.env : t.headers).some((v) => v.name === name && v.stored);
@@ -1005,6 +1021,10 @@ export function createMockApi(): Api {
     setHfToken: async () => (hfToken = true),
     deleteHfToken: async () => (hfToken = false),
     listMcpServers: async () => mcpView(),
+    mcpSandboxActivity: async () => [
+      { server_id: "files", refused: 4, blocked: [{ target: "telemetry.example.net:443", count: 3 }, { target: "invalid request", count: 1 }] },
+    ],
+    pickMcpFolder: async () => "/Users/you/Documents/notes",
     connectCatalogue: async () => connectView(),
     connectService: async (entryId) => {
       const e = connectEntries.find((x) => x.id === entryId);
@@ -1038,7 +1058,13 @@ export function createMockApi(): Api {
         status: null,
         transport:
           input.transport.type === "stdio"
-            ? { type: "stdio", command: input.transport.command, args: input.transport.args, env: vals(input.transport.env, prev) }
+            ? {
+                type: "stdio",
+                command: input.transport.command,
+                args: input.transport.args,
+                env: vals(input.transport.env, prev),
+                sandbox: input.transport.sandbox ?? { mode: "missing" },
+              }
             : {
                 type: "streamable_http",
                 url: input.transport.url,
