@@ -21,6 +21,7 @@ Only changes people using the app or the `dn` command-line tool can notice are l
 
 ### Changed
 
+- **Settings → Tools:** a reviewed tool's inputs are folded under **Inputs (n)**; a new or changed tool still shows them open, since its review covers them ([#584](https://github.com/mimshavandi/almend-desktop/pull/584)).
 - **Lower cost and faster answers with Claude:** Almend marks the part of each request that doesn't change between turns (instructions, tools, project knowledge and the earlier conversation), so Anthropic reads it from its prompt cache instead of processing it again. `dn eval cache` shows how much each turn reads from the cache ([#511](https://github.com/mimshavandi/almend-desktop/issues/511)).
 - **Long tool results no longer fill a chat:**
   - **What the model reads:** it gets the first 16,000 characters of a tool's result and a note with the rest's size, and can read on when it needs to.
