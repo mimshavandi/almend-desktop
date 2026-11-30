@@ -875,3 +875,23 @@ fn the_sixth_reviews_findings() {
         }
     }
 }
+
+#[test]
+fn rusqlite_in_dn_models_only_as_a_plain_normal_dependency() {
+    let m = |body: &str| manifest_problems(MODELS, &format!("{PKG}{body}{DENY}"));
+    let narrowed = |body: &str| m(body).iter().any(|p| p.contains("allowed here only"));
+    assert!(!narrowed(
+        "[dependencies]\nrusqlite = { workspace = true }\n"
+    ));
+    assert!(!narrowed("[dependencies]\nrusqlite.workspace = true\n"));
+    for body in [
+        "[dev-dependencies]\nrusqlite = { workspace = true }\n",
+        "[build-dependencies]\nrusqlite = { workspace = true }\n",
+        "[target.'cfg(unix)'.dependencies]\nrusqlite = { workspace = true }\n",
+        "[dependencies]\nrusqlite = { workspace = true, features = [\"load_extension\"] }\n",
+        "[dependencies]\nrusqlite = \"0.43\"\n",
+        "[dependencies]\nrusqlite = { version = \"0.43\" }\n",
+    ] {
+        assert!(narrowed(body), "{body}");
+    }
+}
