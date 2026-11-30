@@ -66,10 +66,10 @@ impl Sandbox {
         let state = real(&spec.state_dir)?;
         let tmp = state.join("tmp");
         make_private_dir_all(&tmp).map_err(io("the server's temporary folder"))?;
-        let program = real(&spec.runtime.program)?;
+        let program = crate::program_file(&spec.runtime.program, "The server's program")?;
         let mut exes = vec![program.clone()];
         for e in &spec.runtime.executables {
-            exes.push(real(e)?);
+            exes.push(crate::program_file(e, "A program the server starts")?);
         }
         let mut reads = Vec::new();
         for d in &spec.runtime.read_dirs {
