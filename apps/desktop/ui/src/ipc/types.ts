@@ -556,8 +556,41 @@ export interface McpValueView {
   stored: boolean;
 }
 
+/** How a local server runs (ADR-0021 Amendment A). `missing`: no choice yet, it doesn't start. */
+export type McpSandboxView =
+  | { mode: "missing" }
+  | { mode: "unsandboxed" }
+  | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
+
+/** The choice from the form. */
+export type McpSandboxInput =
+  | { mode: "unsandboxed" }
+  | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
+
+/** Whether the sandbox can be used on this computer. */
+export interface McpSandboxStatus {
+  available: boolean;
+  /** Why not, in words for the person. */
+  problem: string | null;
+  /** A sandboxed server's own folder is `<this>/<server id>`, the only place it writes. */
+  state_root: string | null;
+}
+
+/** One connection a sandboxed server's proxy refused, newest first. */
+export interface McpBlocked {
+  /** `host:port`, or "invalid request". */
+  target: string;
+  count: number;
+}
+
+export interface McpSandboxActivity {
+  server_id: string;
+  refused: number;
+  blocked: McpBlocked[];
+}
+
 export type McpTransportView =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueView[] }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueView[]; sandbox: McpSandboxView }
   | {
       type: "streamable_http";
       url: string;
@@ -605,6 +638,7 @@ export interface McpServersView {
   servers: McpServerView[];
   /** False in builds that can't start local programs (Flatpak): HTTP servers only. */
   local_servers_allowed: boolean;
+  sandbox: McpSandboxStatus;
 }
 
 /** A value from the form. For a secret, `value: null` keeps the stored one. */
@@ -615,7 +649,7 @@ export interface McpValueInput {
 }
 
 export type McpTransportInput =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[] }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput }
   | {
       type: "streamable_http";
       url: string;
