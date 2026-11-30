@@ -593,6 +593,10 @@ fn launcher_problems(rel: &str, text: &str, t: &Tokens) -> Vec<String> {
             found.push(format!("{rel}: exactly one `fn {name}` is required"));
             continue;
         };
+        // No generics: a type parameter named `rustix` would take precedence over the crate.
+        if !f.sig.generics.params.is_empty() || f.sig.generics.where_clause.is_some() {
+            found.push(format!("{rel}: {name} may not be generic"));
+        }
         let allows = f.attrs.iter().filter(|a| is_plain_allow(a)).count();
         // Nothing else: an attribute macro could replace the function.
         let others = f

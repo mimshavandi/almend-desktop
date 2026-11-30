@@ -633,3 +633,23 @@ fn the_third_reviews_findings() {
     assert!(dep("serde = \"1\"").is_empty());
     assert!(!workspace_problems("[workspace.dependencies]\nevil = { git = \"https://x\" }\n[workspace.lints.rust]\nunsafe_code = \"forbid\"\n").is_empty());
 }
+
+#[test]
+fn the_fourth_reviews_finding() {
+    // A type parameter named `rustix` takes precedence over the crate.
+    let good = good();
+    bad(
+        LAUNCHER,
+        &good.replace(
+            "fn close_inherited_fds()",
+            "fn close_inherited_fds<rustix: Tr>()",
+        ),
+    );
+    bad(
+        LAUNCHER,
+        &good.replace(
+            "fn close_inherited_fds() -> Result<(), String>",
+            "fn close_inherited_fds() -> Result<(), String> where String: Clone",
+        ),
+    );
+}
