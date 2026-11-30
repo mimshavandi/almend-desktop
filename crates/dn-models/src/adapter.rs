@@ -75,7 +75,14 @@ pub fn peft_config(json: &str) -> Result<LoraConfig> {
     let v: serde_json::Value = serde_json::from_str(json)
         .map_err(|e| AdapterError::Refused(format!("adapter_config.json isn't valid: {e}")))?;
     let str_of = |k: &str| v.get(k).and_then(|x| x.as_str());
-    let truthy = |k: &str| v.get(k).is_some_and(|x| x.as_bool() == Some(true));
+    // Off only when missing, null or `false`: PEFT treats `1` or `"true"` as on, so anything
+    // else counts as on.
+    let truthy = |k: &str| {
+        !matches!(
+            v.get(k),
+            None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false))
+        )
+    };
     let non_empty = |k: &str| match v.get(k) {
         None | Some(serde_json::Value::Null) => false,
         Some(serde_json::Value::Object(m)) => !m.is_empty(),

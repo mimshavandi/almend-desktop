@@ -190,6 +190,17 @@ fn only_plain_lora_configs_are_read() {
         let e = peft_config(&json).unwrap_err().to_string();
         assert!(e.contains(why), "{k}: {e}");
     }
+    // Anything but missing, null or false counts as on.
+    for flag in ["use_dora", "use_rslora", "fan_in_fan_out"] {
+        for on in ["1", "\"true\"", "\"false\"", "0", "{}", "[]"] {
+            let json = CONFIG.trim_end_matches('}').to_string() + &format!(",\"{flag}\":{on}}}");
+            assert!(peft_config(&json).is_err(), "{flag}: {on}");
+        }
+        for off in ["null", "false"] {
+            let json = CONFIG.trim_end_matches('}').to_string() + &format!(",\"{flag}\":{off}}}");
+            assert!(peft_config(&json).is_ok(), "{flag}: {off}");
+        }
+    }
     let no_base = CONFIG.replace("\"org/Base-8\"", "\"\"");
     assert!(
         peft_config(&no_base)
