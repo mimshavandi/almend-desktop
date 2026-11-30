@@ -209,7 +209,7 @@
       "license": "apache-2.0",
       "recommended": {"memory_gb": 32},
       "load": {"n_ctx": 32768, "kv": "q8_0", "prompt_cache_mib": 1024},
-      "notes": "Default for 32 GB machines (#586): MoE, 3B active, loaded at 32k tokens with a q8_0 KV cache. Measured at 32k: tools 0.97 and compaction recall 1.00/0.98, like Q4_K_M, in 17.1 GiB.",
+      "notes": "Default for 32 GB machines (#586): MoE, 3B active, loaded at 32k tokens with a q8_0 KV cache. Measured at 32k: tools 0.97 and compaction recall 1.00/0.98, like Q4_K_M; peak 19.97 GiB with 30k-token prompts at this pin (prompt cache capped at 1 GiB).",
       "tool_support": "supported",
       "template_sha256": "5595e8741bb5500f9d395e05a0aefe6ca1e8d54c5dd8b98bcf7760d895fdc6e6",
       "tokenizer_sha256": "392c0446a85ebed5f8b96cf0a9849ebe6993ebef5a23b139d259e3f2fc07bd85"

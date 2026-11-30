@@ -61,8 +61,10 @@ pub struct EffectiveContext {
     pub source: String,
 }
 
-/// Load settings a catalogue entry pins (`{"n_ctx": 32768, "kv": "q8_0"}`).
+/// Load settings a catalogue entry pins (`{"n_ctx": 32768, "kv": "q8_0"}`). A key it
+/// doesn't know fails the catalogue, so a misspelt one can't silently drop a setting.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LoadPin {
     pub n_ctx: u32,
     pub kv: crate::fit::KvType,
@@ -353,6 +355,57 @@ mod tests {
     /// The recommended models (#219): the search model on every machine, and the chat
     /// default the notes already name for 8 GB and 16 GB machines. The chip comes from this
     /// data, not from the UI.
+    #[test]
+    fn a_misspelt_load_pin_key_fails_instead_of_dropping_the_setting() {
+        let ok: LoadPin =
+            serde_json::from_str(r#"{"n_ctx": 32768, "kv": "q8_0", "prompt_cache_mib": 1024}"#)
+                .unwrap();
+        assert_eq!(ok.prompt_cache_mib, Some(1024));
+        assert!(
+            serde_json::from_str::<LoadPin>(
+                r#"{"n_ctx": 32768, "kv": "q8_0", "prompt_cache_mb": 1024}"#
+            )
+            .is_err()
+        );
+    }
+
+    /// Every pinned context is no longer than its file was trained for. Reads the pinned
+    /// files from the Hugging Face cache (`HF_HUB_CACHE`, else `~/.cache/huggingface/hub`),
+    /// so it's ignored where they aren't downloaded:
+    ///
+    /// ```sh
+    /// cargo test -p dn-models -- --ignored pinned_contexts_are_within_the_trained_context
+    /// ```
+    #[test]
+    #[ignore = "needs the pinned files in the Hugging Face cache"]
+    fn pinned_contexts_are_within_the_trained_context() {
+        let hub = std::env::var_os("HF_HUB_CACHE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+                    .join(".cache/huggingface/hub")
+            });
+        let c = Catalog::builtin();
+        let pinned: Vec<&CatalogEntry> = c.models.iter().filter(|m| m.load.is_some()).collect();
+        assert!(!pinned.is_empty());
+        for m in pinned {
+            let path = hub
+                .join(format!("models--{}", m.repo.replace('/', "--")))
+                .join("snapshots")
+                .join(&m.revision)
+                .join(&m.file);
+            let g = crate::Gguf::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let trained = crate::fit::ModelFootprint::from_gguf(&g).n_ctx_train;
+            let pin = m.load.unwrap();
+            assert!(
+                pin.n_ctx <= trained,
+                "{}: pinned {} > trained {trained}",
+                m.id,
+                pin.n_ctx
+            );
+        }
+    }
+
     #[test]
     fn the_recommended_models_follow_the_machine_memory() {
         let c = Catalog::builtin();

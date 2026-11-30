@@ -435,14 +435,15 @@ fn experts_off(m: &ModelFootprint, need: u64, g_fill: u64) -> (u64, u64, Placeme
 }
 
 /// The estimate at a catalogue entry's pinned load settings (#586), when they fit this
-/// machine (`Ready` or `Caution`). `None` without a pin, or when it doesn't fit: then
-/// [`fit`] decides, as for any other model.
+/// machine (`Ready` or `Caution`) and the context is no longer than the model was trained
+/// for. `None` without a pin, or when it doesn't apply: then [`fit`] decides, as for any
+/// other model.
 pub fn pinned(
     m: &ModelFootprint,
     mach: &Machine,
     pin: Option<crate::catalog::LoadPin>,
 ) -> Option<Estimate> {
-    let pin = pin?;
+    let pin = pin.filter(|p| p.n_ctx <= m.n_ctx_train)?;
     let e = estimate(m, mach, pin.n_ctx, pin.kv);
     matches!(e.status, FitStatus::Ready | FitStatus::Caution).then_some(e)
 }
@@ -702,6 +703,12 @@ mod tests {
         // 16 GB: it doesn't, so the estimator decides as for any model.
         assert!(pinned(&m, &Machine::unified(16 * GIB), Some(pin)).is_none());
         assert!(pinned(&m, &Machine::unified(32 * GIB), None).is_none());
+        // Never longer than the model was trained for.
+        let long = crate::catalog::LoadPin {
+            n_ctx: m.n_ctx_train + 1,
+            ..pin
+        };
+        assert!(pinned(&m, &Machine::unified(256 * GIB), Some(long)).is_none());
     }
 
     #[test]
