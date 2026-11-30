@@ -164,6 +164,9 @@ struct Tokens {
     pulls: Vec<String>,
     /// `no_mangle`, `export_name` or `link_section` anywhere.
     symbol_attr: bool,
+    /// `asm`, `global_asm` or `naked_asm` anywhere: inline assembly with no `unsafe`
+    /// written where another crate's macro expands it (`global_asm!` can define `free`).
+    assembly: bool,
     /// `$` in an attribute, or a `#` not followed by `[…]`/`![…]`: in a macro body, either
     /// can build an attribute (`#[path]`, `#[no_mangle]`) out of what the caller passes in.
     built_attr: bool,
@@ -306,6 +309,7 @@ fn scan(ts: &TokenStream, in_attr: bool, out: &mut Tokens) {
                         out.pulls.push(call.unwrap_or_else(|| "include".into()));
                     }
                     "no_mangle" | "export_name" | "link_section" => out.symbol_attr = true,
+                    "asm" | "global_asm" | "naked_asm" => out.assembly = true,
                     "include_str" | "include_bytes" => {
                         out.include_data = true;
                         if next.as_deref() == Some("as") {
@@ -441,6 +445,11 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
     if t.symbol_attr {
         found.push(format!(
             "{rel}: `no_mangle`, `export_name` and `link_section` aren't allowed (an exported symbol can override a C library's, with no `unsafe` written where a macro adds it)"
+        ));
+    }
+    if t.assembly {
+        found.push(format!(
+            "{rel}: `asm`, `global_asm` and `naked_asm` aren't allowed (assembly can define or override a symbol, with no `unsafe` written where a macro adds it)"
         ));
     }
     if t.built_attr {
@@ -664,9 +673,9 @@ fn launcher_problems(rel: &str, text: &str, t: &Tokens) -> Vec<String> {
             "{rel}: rustix's deprecated safe `unshare` isn't allowed (only the probe may call it)"
         ));
     }
-    if t.symbol_attr || t.built_attr {
+    if t.symbol_attr || t.built_attr || t.assembly {
         found.push(format!(
-            "{rel}: no `no_mangle`, `export_name`, `link_section`, or attributes built by a macro"
+            "{rel}: no `no_mangle`, `export_name`, `link_section`, assembly macros, or attributes built by a macro"
         ));
     }
     let mut items = LauncherItems::default();
@@ -876,6 +885,15 @@ fn resolve(base: &str, path: &str) -> Option<String> {
     Some(parts.join("/"))
 }
 
+/// A target `path`: relative, a `.rs` file, with no `..`, absolute or Windows-style part.
+fn target_path_ok(p: &str) -> bool {
+    p.ends_with(".rs")
+        && !p.starts_with('/')
+        && !p.contains(':')
+        && !p.contains('\\')
+        && !p.split('/').any(|c| c == "..")
+}
+
 /// Where a path dependency may point: a folder under `crates/` or `apps/` (both read in
 /// full), never into a build folder or an npm project's `node_modules`.
 fn path_dep_problems(file: &str, base: &str, doc: &toml::Table) -> Vec<String> {
@@ -964,6 +982,22 @@ pub fn manifest_problems_in(rel: &str, text: &str, workspace: Option<&toml::Tabl
     }
     if targets.iter().any(|t| t.contains_key("edition")) {
         found.push(format!("{file}: a target may not set its own edition"));
+    }
+    // In every crate: a target's `path` and `build =` name a file the compiler builds; it
+    // must be a `.rs` file inside the crate, which this check reads like any source.
+    for t in &targets {
+        if let Some(p) = t.get("path")
+            && !p.as_str().is_some_and(target_path_ok)
+        {
+            found.push(format!(
+                "{file}: target path {p} must be a relative .rs path inside the crate (no `..`)"
+            ));
+        }
+    }
+    if let Some(b) = package.and_then(|p| p.get("build"))
+        && !(b.as_str() == Some("build.rs") || b.as_bool() == Some(false))
+    {
+        found.push(format!("{file}: build = {b} must be \"build.rs\" or false"));
     }
     if GUARDED.contains(&rel) {
         // `[lints.rust]` exactly `unsafe_code = "deny"`: no second spelling (`unsafe-code`)

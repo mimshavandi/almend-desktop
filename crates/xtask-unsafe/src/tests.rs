@@ -806,3 +806,72 @@ fn the_fifth_reviews_findings() {
         ok(OTHER, src);
     }
 }
+
+#[test]
+fn the_sixth_reviews_findings() {
+    // 1. Target paths and `build =` in every crate, not only the guarded ones.
+    let m = |body: &str| {
+        manifest_problems(
+            "crates/dn-sync",
+            &format!("{PKG}{body}[lints]\nworkspace = true\n"),
+        )
+    };
+    for body in [
+        "[lib]\npath = \"src/lib.txt\"\n",
+        "[lib]\npath = \"../dn-other/src/lib.rs\"\n",
+        "[lib]\npath = \"src/../../evil.rs\"\n",
+        "[lib]\npath = \"/tmp/evil.rs\"\n",
+        "[lib]\npath = \"C:/evil.rs\"\n",
+        "[lib]\npath = \"src\\\\evil.rs\"\n",
+        "[[bin]]\nname = \"b\"\npath = \"src/b.txt\"\n",
+        "[[example]]\nname = \"e\"\npath = \"../e.rs\"\n",
+        "[[test]]\nname = \"t\"\npath = \"/t.rs\"\n",
+        "[[bench]]\nname = \"b\"\npath = \"benches/b.txt\"\n",
+        "[lib]\npath = 1\n",
+    ] {
+        assert!(!m(body).is_empty(), "{body}");
+    }
+    for body in [
+        "[lib]\npath = \"src/lib.rs\"\n",
+        "[[example]]\nname = \"e\"\npath = \"examples/e.rs\"\n",
+        "[[test]]\nname = \"t\"\npath = \"tests/t.rs\"\n",
+    ] {
+        assert_eq!(m(body), Vec::<String>::new(), "{body}");
+    }
+    let b = |build: &str| {
+        manifest_problems(
+            "crates/dn-sync",
+            &format!("{PKG}build = {build}\n[lints]\nworkspace = true\n"),
+        )
+    };
+    for bad_build in [
+        "\"b.txt\"",
+        "\"src/build.rs\"",
+        "\"../build.rs\"",
+        "true",
+        "[\"build.rs\"]",
+    ] {
+        assert!(!b(bad_build).is_empty(), "{bad_build}");
+    }
+    for good_build in ["\"build.rs\"", "false"] {
+        assert_eq!(b(good_build), Vec::<String>::new(), "{good_build}");
+    }
+    // 2. Assembly macros, written directly or by another crate's macro.
+    for name in ["asm", "global_asm", "naked_asm"] {
+        for src in [
+            format!("::core::arch::{name}!(\".globl _free\", \"_free:\", \"ret\");"),
+            format!("use core::arch::{name};"),
+            format!(
+                "#[macro_export] macro_rules! e {{ () => {{ ::core::arch::{name}!(\".globl _free\", \"_free:\", \"ret\"); }} }}"
+            ),
+            format!(
+                "macro_rules! e {{ ($i:ident) => {{ ::core::arch::$i!(\"ret\"); }} }} e!({name});"
+            ),
+        ] {
+            bad(OTHER, &src);
+            bad(LIB, &src);
+            bad("crates/dn-models/src/check.rs", &src);
+            bad(LAUNCHER, &format!("{}{src}\n", good()));
+        }
+    }
+}
