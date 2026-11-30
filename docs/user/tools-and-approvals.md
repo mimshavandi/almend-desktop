@@ -89,3 +89,14 @@ If the app quit or crashed while a tool that changes something was running, the 
 ## Where tool data goes
 
 A tool server receives what its tools are asked to do, which can include text from your chat. See [Privacy and your data](privacy.md).
+
+## Folders a tool server can't be given
+
+A tool server you add to run in the sandbox reads only the folders you list and the folder its program is in. Almend refuses, with the reason shown, to give it:
+
+- the whole disk, your home folder or a folder holding it, and Almend's own data folder (or anything inside or above it);
+- a folder inside, or equal to, a place that usually holds credentials, keys, cookies or history: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials`, `~/.password-store`, `~/Library/Keychains`, `~/Library/Cookies`, `~/.local/share/keyrings`, your shell history files (including `~/.zsh_sessions`), and the profile folders of Firefox, Chrome, Chromium, Edge, Brave, Arc, Vivaldi and Safari, also their Snap and Flatpak (`~/snap`, `~/.var/app`) copies;
+- as another program it may start: anything that isn't a regular file that can run, or that is inside one of those places.
+
+A folder that holds one of these places (say `~/.config`) is allowed, and the prompt that asks before the server starts says that it holds them. The list is a safety net for a mistaken choice, not a guarantee: it is fixed, and a secret kept anywhere else isn't covered. Choose the smallest folder the server needs. The list lives in one place in the app, `SENSITIVE` in `apps/desktop/src/sandbox.rs`.
+

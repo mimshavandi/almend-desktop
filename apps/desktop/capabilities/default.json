@@ -12,6 +12,8 @@
     "allow-report-problem",
     "allow-open-link",
     "allow-list-mcp-servers",
+    "allow-mcp-sandbox-activity",
+    "allow-pick-mcp-folder",
     "allow-save-mcp-server",
     "allow-remove-mcp-server",
     "allow-connect-catalogue",

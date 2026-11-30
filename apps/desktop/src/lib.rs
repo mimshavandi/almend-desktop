@@ -32,6 +32,7 @@ pub mod origins;
 pub mod projects;
 pub mod remote;
 pub mod runs;
+pub mod sandbox;
 pub mod secrets;
 pub mod settings;
 pub mod skills;
@@ -279,6 +280,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::report_problem,
             commands::open_link,
             commands::list_mcp_servers,
+            commands::mcp_sandbox_activity,
+            commands::pick_mcp_folder,
             commands::save_mcp_server,
             commands::remove_mcp_server,
             commands::connect_catalogue,
