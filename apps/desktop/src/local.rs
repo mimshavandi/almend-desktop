@@ -543,7 +543,7 @@ pub fn detect_compute() -> (Machine, dn_models::compute::Compute) {
 /// dense model's layers on the CPU); then its recommended context, KV type and placement,
 /// which were estimated together (T-INF-20).
 ///
-/// Prompt reuse is on, with the smaller of 2 GiB and a tenth of the RAM for other chats'
+/// Prompt reuse is on, with the smaller of 2 GiB and a twentieth of the RAM for other chats'
 /// prompts (ADR-0020 §6, #345).
 pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
     let prompt_cache = dn_inference::PromptCache::for_ram(machine.total_ram);
@@ -613,6 +613,7 @@ fn estimated_footprint(e: &CatalogEntry) -> ModelFootprint {
         swa_kv_elems_per_token: 0,
         sliding_window: 0,
         quant: Some(e.quant.clone()),
+        embedding: dn_models::kind::of_catalog(e).kind == dn_models::kind::ModelKind::Embedding,
     }
 }
 
@@ -2108,6 +2109,7 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
             quant: Some("Q4_K_M".into()),
+            embedding: false,
         }
     }
 

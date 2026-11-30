@@ -205,11 +205,13 @@ impl PromptCache {
     pub const MAX_DEFAULT_RAM_BYTES: u64 = 2 << 30;
 
     /// The default on a machine with `total_ram` bytes: on, with the smaller of 2 GiB and a
-    /// tenth of the RAM for other chats (about 800 MB on an 8 GB laptop).
+    /// twentieth of the RAM for other chats (about 800 MB on a 16 GB laptop). The model
+    /// estimate counts this RAM, so a twentieth leaves room for the default model's context
+    /// (#607).
     pub fn for_ram(total_ram: u64) -> Self {
         Self {
             enabled: true,
-            ram_bytes: Self::MAX_DEFAULT_RAM_BYTES.min(total_ram / 10),
+            ram_bytes: Self::MAX_DEFAULT_RAM_BYTES.min(total_ram / 20),
         }
     }
 

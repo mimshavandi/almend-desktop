@@ -2063,6 +2063,7 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
             quant: Some("Q4_K_M".into()),
+            embedding: false,
         };
         let other = GgufVariant {
             name: "m-Q8_0".into(),

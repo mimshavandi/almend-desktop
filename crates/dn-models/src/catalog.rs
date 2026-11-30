@@ -247,6 +247,7 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
             quant: Some(m.quant.clone()),
+            embedding: false,
         };
         let r = crate::fit(&fp, &crate::Machine::unified(8 * crate::fit::GIB));
         assert_eq!(r.status, dn_core::model::FitStatus::Ready);
