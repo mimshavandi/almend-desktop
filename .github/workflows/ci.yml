@@ -99,14 +99,20 @@ jobs:
       - run: cargo test -p demios-desktop --features flatpak
       # Connect (ADR-0018): debug builds that trust the test key read the signed catalogue.
       - run: cargo test -p demios-desktop --features connect-test-key
-  # ADR-0009 / ADR-0019 §2: `unsafe` only in UniFFI's generated code in dn-mobile; every other
-  # crate keeps the workspace's forbid(unsafe_code).
+  # ADR-0009, ADR-0019 §2, ADR-0021, #471: `unsafe` only where it's pinned (dn-mobile's
+  # generated code, the sandbox launcher's two calls, dn-models' Windows file identity);
+  # every other crate keeps the workspace's forbid(unsafe_code). Checked on the syntax tree
+  # by crates/xtask-unsafe (#591).
   unsafe-code:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: python3 scripts/check-unsafe.py --self-test
-      - run: python3 scripts/check-unsafe.py
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test -p xtask-unsafe --locked
+      - run: cargo run -p xtask-unsafe --locked
   # The iPhone app's Rust core as an XCFramework, device and Simulator (ADR-0019 §2). Its
   # tests run on the host in the main Rust job.
   ios-core:
