@@ -26,7 +26,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The rules' version. A stored result from older rules is checked again.
-pub const RULES: u32 = 5;
+pub const RULES: u32 = 6;
 
 /// The largest `general.alignment` accepted (llama.cpp writes 32).
 pub const MAX_ALIGNMENT: u64 = 64 << 10;
@@ -899,6 +899,15 @@ fn against_hub(r: &Rehash, listed: Option<&Listed>, part: &Path) -> Vec<Finding>
             ));
             return out;
         }
+        Some(Listed::NotSnapshot) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::blocked(
+                "rehash.not_snapshot",
+                "The file isn't in a Hugging Face cache snapshot, so it can't be compared with Hugging Face's list.",
+                part.display().to_string(),
+            ));
+            return out;
+        }
         Some(Listed::Unavailable(e)) => {
             let mut out = Vec::from_iter(r.finding());
             out.push(Finding::new(
@@ -983,6 +992,8 @@ pub fn rehash_hf_blob(
     progress: impl FnMut(u64),
 ) -> std::io::Result<Rehash> {
     let target = std::fs::canonicalize(path)?;
+    // Taken before the cache is resolved: the path is written against the cache as given.
+    let rel = cache_rel(path, cache);
     let cache = std::fs::canonicalize(cache)?;
     let in_blobs = target.parent().is_some_and(|d| {
         d.file_name().is_some_and(|n| n == "blobs")
@@ -993,8 +1004,17 @@ pub fn rehash_hf_blob(
                         .is_some_and(|n| n.starts_with("models--"))
             })
     });
+    // A file under a repo of the cache links only into that repo's own blobs.
+    let same_repo = match rel.as_deref() {
+        Some([repo, ..]) => target
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == repo.as_str()),
+        _ => true,
+    };
     let linked = std::fs::symlink_metadata(path)?.file_type().is_symlink();
-    if linked && !in_blobs {
+    if linked && !(in_blobs && same_repo) {
         return Ok(Rehash::Outside { target });
     }
     let expected = target
@@ -1074,7 +1094,9 @@ fn hf_cache_of_blob(path: &Path) -> Option<PathBuf> {
 }
 
 /// What identifies a file's content for the stored result: a changed file has a different
-/// size, modification time or (on Unix) inode, and is checked again.
+/// size, modification time or, on Unix, inode or change time, and is checked again. The
+/// change time can't be set back by a program, so an in-place write that restores the
+/// modification time is still seen (#471; Windows has no change time in std, see there).
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileId {
     pub path: PathBuf,
@@ -1082,6 +1104,8 @@ pub struct FileId {
     pub modified_ns: u128,
     pub dev: u64,
     pub ino: u64,
+    #[serde(default)]
+    pub changed_ns: i128,
 }
 
 impl FileId {
@@ -1093,18 +1117,23 @@ impl FileId {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         #[cfg(unix)]
-        let (dev, ino) = {
+        let (dev, ino, changed_ns) = {
             use std::os::unix::fs::MetadataExt;
-            (m.dev(), m.ino())
+            (
+                m.dev(),
+                m.ino(),
+                i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec()),
+            )
         };
         #[cfg(not(unix))]
-        let (dev, ino) = (0, 0);
+        let (dev, ino, changed_ns) = (0, 0, 0);
         Ok(Self {
             path: path.to_path_buf(),
             size: m.len(),
             modified_ns,
             dev,
             ino,
+            changed_ns,
         })
     }
 }
@@ -1475,32 +1504,40 @@ fn printable(s: &str) -> String {
         .collect()
 }
 
-/// `(org/name, revision, path in the snapshot)` for a file in the Hugging Face cache
-/// `cache`: the path below the cache must be exactly `models--org--name/snapshots/<40 hex>/
-/// <path>`. Parsed relative to the cache (canonical forms of both, through the file's folder
-/// so a snapshot link isn't followed to its blob), so a folder named `models--…` nested
-/// inside another snapshot can't pass as its own repo.
-fn hf_snapshot_of(file: &Path, cache: &Path) -> Option<(String, String, String)> {
-    let canon = |p: &Path| std::fs::canonicalize(p).ok();
-    let dir = canon(file.parent()?)?;
-    let rel = dir
-        .strip_prefix(canon(cache)?)
-        .ok()?
-        .join(file.file_name()?);
-    let comps: Vec<&str> = rel
+/// `file`'s path below the Hugging Face cache `cache`, taken from the path as written (the
+/// cache as configured or its canonical form), each component plain UTF-8. `None` if it
+/// isn't below the cache, or if the folder it's in resolves anywhere else: a directory
+/// symlink below the cache would otherwise lend the file another repo's identity.
+fn cache_rel(file: &Path, cache: &Path) -> Option<Vec<String>> {
+    let canon_cache = std::fs::canonicalize(cache).ok()?;
+    let abs = std::path::absolute(file).ok()?;
+    let given = std::path::absolute(cache).ok()?;
+    let rel = abs
+        .strip_prefix(&given)
+        .or_else(|_| abs.strip_prefix(&canon_cache))
+        .ok()?;
+    let comps: Vec<String> = rel
         .components()
         .map(|c| match c {
-            std::path::Component::Normal(s) => s.to_str(),
+            std::path::Component::Normal(s) => s.to_str().map(str::to_string),
             _ => None,
         })
         .collect::<Option<_>>()?;
+    let parent = rel.parent()?;
+    (std::fs::canonicalize(abs.parent()?).ok()? == canon_cache.join(parent)).then_some(comps)
+}
+
+/// `(org/name, revision, path in the snapshot)` for a file in the Hugging Face cache
+/// `cache`: the path below the cache must be exactly `models--org--name/snapshots/<40 hex>/
+/// <path>` as written ([`cache_rel`]), with no `models--…` folder nested inside, so neither
+/// a nested folder nor a directory symlink can pass as another repo.
+fn hf_snapshot_of(file: &Path, cache: &Path) -> Option<(String, String, String)> {
+    let comps = cache_rel(file, cache)?;
     let [repo, snapshots, rev, rest @ ..] = comps.as_slice() else {
         return None;
     };
     let (org, name) = repo.strip_prefix("models--")?.split_once("--")?;
-    if *snapshots != "snapshots"
-        || rest.is_empty()
-        || rest.iter().any(|c| c.starts_with("models--"))
+    if snapshots != "snapshots" || rest.is_empty() || rest.iter().any(|c| c.starts_with("models--"))
     {
         return None;
     }
@@ -1521,11 +1558,15 @@ pub enum Listed {
     /// The listing couldn't be read (offline, a gated repo, an error), or lists the file
     /// without a SHA-256: nothing to compare with this time.
     Unavailable(String),
+    /// The file is in the cache but not at a snapshot path the Hub's listing can name (a
+    /// blob given directly, a nested or linked folder): it can't be compared, so it's
+    /// Blocked.
+    NotSnapshot,
 }
 
 /// What the Hub lists for each part of the model at `first`, when it's in a Hugging Face
-/// cache snapshot: one listing request per revision, no file download. A part that isn't in
-/// a snapshot isn't in the result.
+/// cache snapshot: one listing request per revision, no file download. Every part gets an
+/// answer; one that isn't at a snapshot path is [`Listed::NotSnapshot`].
 pub async fn hub_hashes(
     first: &Path,
     cache: &Path,
@@ -1540,6 +1581,7 @@ pub async fn hub_hashes(
     > = std::collections::HashMap::new();
     for p in parts {
         let Some((repo, rev, path)) = hf_snapshot_of(&p, cache) else {
+            out.insert(p, Listed::NotSnapshot);
             continue;
         };
         let key = (repo, rev);
@@ -1591,7 +1633,13 @@ pub fn check_model(first: &Path, origin: &Origin, mut progress: impl FnMut(u64))
         let cache = hf_cache_of_blob(p).or_else(|| origin.hf_cache.clone());
         if let Some(cache) = cache {
             match rehash_hf_blob(p, &cache, |n| progress(done + n)) {
-                Ok(r) => findings.extend(against_hub(&r, origin.hub_sha256.get(p), p)),
+                Ok(r) => {
+                    // Once the Hub was asked, a part it gave no answer for isn't verified.
+                    let listed = origin.hub_sha256.get(p).or_else(|| {
+                        (!origin.hub_sha256.is_empty()).then_some(&Listed::NotSnapshot)
+                    });
+                    findings.extend(against_hub(&r, listed, p))
+                }
                 Err(e) => findings.push(unreadable(p, e)),
             }
         }
@@ -2753,8 +2801,93 @@ mod tests {
         std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
         std::fs::write(&blob, b"x").unwrap();
         assert_eq!(hf_snapshot_of(&blob, &cache), None);
+        // A symlinked snapshot or repo folder doesn't lend its name: the folder the file is
+        // in must resolve to the path written.
+        #[cfg(unix)]
+        {
+            let evil = cache.join("models--evil--x").join("snapshots").join(&rev);
+            std::fs::create_dir_all(&evil).unwrap();
+            std::fs::write(evil.join("e.gguf"), b"x").unwrap();
+            let good_rev = "c".repeat(40);
+            let good = cache
+                .join("models--org--m")
+                .join("snapshots")
+                .join(&good_rev);
+            std::os::unix::fs::symlink(&evil, &good).unwrap();
+            assert_eq!(hf_snapshot_of(&good.join("e.gguf"), &cache), None);
+            std::os::unix::fs::symlink(
+                cache.join("models--evil--x"),
+                cache.join("models--good--y"),
+            )
+            .unwrap();
+            let via = cache
+                .join("models--good--y")
+                .join("snapshots")
+                .join(&rev)
+                .join("e.gguf");
+            assert_eq!(hf_snapshot_of(&via, &cache), None);
+        }
         std::fs::remove_dir_all(&cache).unwrap();
         std::fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_snapshot_file_links_only_into_its_own_repos_blobs() {
+        let cache = std::env::temp_dir().join(format!("dn-check-xrepo-{}", std::process::id()));
+        let bytes = b"same content".to_vec();
+        let sha = sha256_file_bytes(&bytes);
+        let other = cache.join("models--evil--x").join("blobs");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(&sha), &bytes).unwrap();
+        let snap = cache
+            .join("models--org--m")
+            .join("snapshots")
+            .join("a".repeat(40));
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::create_dir_all(cache.join("models--org--m").join("blobs")).unwrap();
+        let f = snap.join("m.gguf");
+        std::os::unix::fs::symlink(other.join(&sha), &f).unwrap();
+        assert!(matches!(
+            rehash_hf_blob(&f, &cache, |_| {}).unwrap(),
+            Rehash::Outside { .. }
+        ));
+        // Its own repo's blob is fine.
+        let own = cache.join("models--org--m").join("blobs").join(&sha);
+        std::fs::write(&own, &bytes).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        std::os::unix::fs::symlink(&own, &f).unwrap();
+        assert!(matches!(
+            rehash_hf_blob(&f, &cache, |_| {}).unwrap(),
+            Rehash::Matches { .. }
+        ));
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_in_place_write_that_restores_the_mtime_is_seen() {
+        let dir = std::env::temp_dir().join(format!("dn-check-ctime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("m.gguf");
+        std::fs::write(&f, b"aaaa").unwrap();
+        let before = FileId::of(&f).unwrap();
+        let mtime = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&f, b"bbbb").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let after = FileId::of(&f).unwrap();
+        assert_eq!(
+            (after.size, after.modified_ns, after.ino),
+            (before.size, before.modified_ns, before.ino)
+        );
+        assert_ne!(after, before, "the change time differs");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2806,6 +2939,15 @@ mod tests {
             // revision the Hub doesn't know): Blocked, though the blob matches its name.
             let r = check_model(&link, &with(Listed::Missing, &link), |_| {});
             assert_eq!(codes(&r.findings), ["rehash.hub_unlisted"]);
+            assert_eq!(r.state, State::Blocked);
+            // Not at a snapshot path (a blob given directly): Blocked once the Hub was asked.
+            let blob = repo.join("blobs").join(&sha);
+            let r = check_model(&blob, &with(Listed::NotSnapshot, &blob), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.not_snapshot"]);
+            assert_eq!(r.state, State::Blocked);
+            // A part the listing gave no answer for, while it answered for another: Blocked.
+            let r = check_model(&link, &with(Listed::Sha256(sha.clone()), &copy), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.not_snapshot"]);
             assert_eq!(r.state, State::Blocked);
             // A listing that couldn't be read: a note, not stored, and not "compared".
             let o = with(Listed::Unavailable("offline".into()), &link);
