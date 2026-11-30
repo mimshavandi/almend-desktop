@@ -161,6 +161,29 @@ pub struct Limits {
     data_dir: Option<PathBuf>,
 }
 
+/// A path as it is compared: without the `\\?\` prefix `canonicalize` adds on Windows, and
+/// lower-cased there (its file systems ignore case). Elsewhere it is the path itself.
+fn key(p: &Path) -> PathBuf {
+    if !cfg!(windows) {
+        return p.to_path_buf();
+    }
+    let t = p.to_string_lossy();
+    let t = t
+        .strip_prefix(r"\\?\UNC\")
+        .map(|r| format!(r"\\{r}"))
+        .unwrap_or_else(|| t.strip_prefix(r"\\?\").unwrap_or(&t).to_owned());
+    PathBuf::from(t.to_lowercase())
+}
+
+/// Whether `p` is `base` or inside it.
+fn under(p: &Path, base: &Path) -> bool {
+    key(p).starts_with(key(base))
+}
+
+fn same(a: &Path, b: &Path) -> bool {
+    key(a) == key(b)
+}
+
 /// An absolute path without `..`, resolved when it exists (symlinks, `/var` vs `/private/var`).
 /// One that doesn't exist yet is kept as written: a folder may be missing for now.
 fn normal(raw: &str) -> Result<PathBuf, String> {
@@ -219,14 +242,14 @@ impl Limits {
                 "{what} can't be checked: your home folder isn't known on this computer."
             ));
         };
-        if home.starts_with(p) {
+        if under(home, p) {
             return Err(format!(
                 "{what} can't be your home folder or a folder holding it ({}). Choose a folder inside it.",
                 p.display()
             ));
         }
         if let Some(d) = &self.data_dir
-            && (p.starts_with(d) || d.starts_with(p))
+            && (under(p, d) || under(d, p))
         {
             return Err(format!(
                 "{what} ({}) is, or holds, Almend's own data folder.",
@@ -236,7 +259,7 @@ impl Limits {
         for (rel, what_is) in SENSITIVE {
             let entry = home.join(rel);
             let real = entry.canonicalize().unwrap_or_else(|_| entry.clone());
-            if p.starts_with(&entry) || p.starts_with(&real) {
+            if under(p, &entry) || under(p, &real) {
                 return Err(format!(
                     "{what} ({}) is, or is inside, a place that holds {what_is} ({}).",
                     p.display(),
@@ -258,7 +281,7 @@ impl Limits {
             .filter(|(rel, _)| {
                 let entry = home.join(rel);
                 let real = entry.canonicalize().unwrap_or_else(|_| entry.clone());
-                (entry.starts_with(p) && entry != p) || (real.starts_with(p) && real != p)
+                (under(&entry, p) && !same(&entry, p)) || (under(&real, p) && !same(&real, p))
             })
             .map(|(rel, what_is)| format!("{what_is} (~/{rel})"))
             .collect()
@@ -299,7 +322,7 @@ impl Limits {
             }
         }
         if let Some(d) = &self.data_dir
-            && p.starts_with(d)
+            && under(&p, d)
         {
             return Err(format!("{raw} is inside Almend's own data folder."));
         }
@@ -307,7 +330,7 @@ impl Limits {
             for (rel, what_is) in SENSITIVE {
                 let entry = home.join(rel);
                 let real = entry.canonicalize().unwrap_or_else(|_| entry.clone());
-                if p.starts_with(&entry) || p.starts_with(&real) {
+                if under(&p, &entry) || under(&p, &real) {
                     return Err(format!(
                         "{raw} is inside a place that holds {what_is} (~/{rel})."
                     ));
@@ -591,6 +614,13 @@ mod tests {
             assert!(l.read_folder(bad).is_err(), "{bad}");
         }
         assert!(l.read_folder(r"C:\Users\me\Notes").is_ok());
+        // What `canonicalize` returns (a `\\?\` prefix) and another case are the same place.
+        assert!(same(
+            Path::new(r"\\?\C:\Users\Me"),
+            Path::new(r"c:\users\me")
+        ));
+        assert!(l.read_folder(r"\\?\C:\Users").is_err());
+        assert!(l.read_folder(r"c:\USERS\me\.SSH").is_err());
         assert!(l.package_dir(r"C:\Users\me\tool.exe", None).is_err());
         assert!(l.package_dir(r"C:\tools\mcp\tool.exe", None).is_ok());
     }
