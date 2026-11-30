@@ -166,8 +166,28 @@ OWN_RUSTIX = re.compile(r"\bmod\s(?:r#)?rustix\b")
 SAFE_UNSHARE = re.compile(r"\bunshare\b(?!_)")
 
 
+SHEBANG = re.compile(r"#!(?!\s*\[)")
+
+
+def source_text(rel, text):
+    """The text rustc compiles: a leading byte-order mark dropped, and a first line starting
+    with `#!` that isn't an inner attribute (a shebang) dropped too. A shebang in a guarded
+    crate is refused instead (fail closed): rustc's rule for what follows `#!` is subtler
+    than this check."""
+    text = text.lstrip("\ufeff")
+    if SHEBANG.match(text):
+        if any(rel.startswith(g + "/") for g in GUARDED):
+            return None
+        nl = text.find("\n")
+        text = "" if nl < 0 else text[nl:]
+    return text
+
+
 def problems_in(rel, text):
     """The problems in one source file."""
+    text = source_text(rel, text)
+    if text is None:
+        return [f"{rel}: a first line starting with `#!` (a shebang) isn't allowed in this crate"]
     if rel == LAUNCHER:
         return launcher_problems(rel, text)
     if rel == WINFILE:
@@ -416,6 +436,17 @@ def self_test():
     for bad in ['fn f() { let _ = "//"; unsafe { } }', "/* x */ unsafe fn g() {}", "fn f() { let s = r#\"x\"#; unsafe {} }",
                 "fn f() { let c = '\"'; unsafe {} }", "fn f<'a>() { unsafe {} }"]:
         assert problems_in(lib, bad), f"missed unsafe: {bad!r}"
+    # A shebang line: rustc drops it, so it mustn't open a fake string (third review).
+    shebang = '#!/x"\n#[allow(unsafe_code)] fn g() { unsafe { } }\n'
+    for crate in GUARDED:
+        assert problems_in(crate + "/src/main.rs", shebang), f"shebang in {crate}"
+    assert problems_in(LAUNCHER, shebang), "shebang in the launcher"
+    assert problems_in(WINFILE, shebang), "shebang in winfile"
+    assert problems_in(lib, "\ufeff" + shebang), "BOM then shebang"
+    assert problems_in("crates/dn-sync/src/main.rs", '#!/x"\n#[allow(unsafe_code)] fn g() {}\n'), "lowering after a shebang elsewhere"
+    assert not problems_in(lib, "#![doc = \"x\"]\nfn f() {}"), "an inner attribute isn't a shebang"
+    assert not problems_in(lib, "#! [doc = \"x\"]\nfn f() {}"), "an inner attribute with a space"
+    assert not problems_in("crates/dn-sync/src/main.rs", "#!/usr/bin/env run-cargo-script\nfn main() {}\n"), "a shebang elsewhere is dropped"
     # A char literal holding an escaped quote mustn't open a fake string.
     for bad in ["const Q: [char; 2] = ['\\'', '\"']; #[allow(unsafe_code)] fn f() { unsafe { } }",
                 "const C: char = '\\\\'; fn f() { unsafe {} }",
