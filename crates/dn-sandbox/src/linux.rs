@@ -120,9 +120,25 @@ fn err(what: &str) -> impl Fn(landlock::RulesetError) -> String + '_ {
     move |e| format!("Landlock: {what}: {e}")
 }
 
+/// Every path given the execute right must be a regular file: Landlock's execute right on a
+/// folder is execute and read for everything beneath it. The library checks this too
+/// ([`crate::program_file`]); the launcher checks again, since it's the one granting.
+fn execs_are_files(execs: &[PathBuf]) -> Result<(), String> {
+    for p in execs {
+        if !std::fs::metadata(p).is_ok_and(|m| m.is_file()) {
+            return Err(format!(
+                "{} isn't a program file: only a file can be run in the sandbox",
+                p.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Files: deny by default; the reads, writes, executables and devices in `spec`. A hard
 /// requirement: anything below ABI 3 fails, and so does a ruleset that isn't enforced.
 pub fn landlock(spec: &LaunchSpec) -> Result<(), String> {
+    execs_are_files(&spec.execs)?;
     let read = AccessFs::ReadFile | AccessFs::ReadDir;
     let exec = AccessFs::Execute | AccessFs::ReadFile;
     let write = read
@@ -613,6 +629,20 @@ mod filter_tests {
             errno(sock(true, (1 << 32) | AF_UNIX, SOCK_STREAM)),
             Some(EPERM)
         );
+    }
+}
+
+#[cfg(test)]
+mod exec_tests {
+    use super::execs_are_files;
+    use std::path::PathBuf;
+
+    #[test]
+    fn a_folder_never_gets_the_execute_right() {
+        assert!(execs_are_files(&[PathBuf::from("/bin/sh")]).is_ok());
+        let e = execs_are_files(&[PathBuf::from("/bin/sh"), PathBuf::from("/usr")]).unwrap_err();
+        assert!(e.contains("/usr isn't a program file"), "{e}");
+        assert!(execs_are_files(&[PathBuf::from("/nonexistent/x")]).is_err());
     }
 }
 
