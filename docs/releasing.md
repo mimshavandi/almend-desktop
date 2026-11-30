@@ -88,6 +88,7 @@ Local tool servers and skill scripts run through `dn-sandbox-launch` (ADR-0021, 
 
 - **macOS:** `Contents/MacOS/dn-sandbox-launch`, signed with the app's identity and hardened runtime and notarized with it. A launcher left unsigned would fail notarization, so check it with `codesign --verify --strict` after a build.
 - **Linux:** `/usr/bin/dn-sandbox-launch` in the `.deb` and `.rpm`, `usr/bin/` in the AppImage.
+- **Linux `.deb`:** the same overlay adds the launcher's AppArmor profile, inactive, at `/usr/share/almend/apparmor/usr.bin.dn-sandbox-launch`, and the `postinst`/`postrm` from `packaging/linux/deb/`. The package never loads the profile: only the app's consent flow does, after the person agrees (ADR-0021 Amendment B). On upgrade `postinst` refreshes a profile the person already agreed to. After a build, check the package with `dpkg-deb -c` (the profile is listed) and `dpkg-deb -e` (the scripts are there and executable).
 - **Windows:** no launcher yet. A local tool server there says the sandbox isn't available; it never runs without one unless the person chose "Run without sandbox".
 
 Development builds don't list the launcher in `tauri.conf.json`, so they, `cargo test` and clippy never need the staged file. Run `cargo build -p dn-sandbox` to put a launcher next to a debug app. Every workflow that builds a release must run the same stage step before it builds.
