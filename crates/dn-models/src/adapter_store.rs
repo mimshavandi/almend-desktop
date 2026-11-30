@@ -24,7 +24,9 @@
 //!   - the stored file is unchanged (re-hashed), and its structure is sound;
 //!   - it still matches the model.
 //!
-//!   It returns [`Checked`], which nothing else can make.
+//!   It opens the file once and runs these on that handle. It returns [`Checked`], which
+//!   nothing else can make and which pins the file, not only its path: the loader calls
+//!   [`Checked::still_same`] right before llama.cpp opens it.
 
 use crate::adapter::{self, AdapterError, Result, match_base, peft_config, pin};
 use crate::catalog::CatalogEntry;
@@ -353,7 +355,11 @@ fn gguf_err(e: crate::gguf::GgufError) -> AdapterError {
 
 /// Refuses a file the model check's structure checks block, with their reasons.
 fn refuse_blocked(path: &Path) -> Result<()> {
-    let blocked: Vec<String> = check::structure(path)?
+    refuse_findings(check::structure(path)?)
+}
+
+fn refuse_findings(findings: Vec<check::Finding>) -> Result<()> {
+    let blocked: Vec<String> = findings
         .into_iter()
         .filter(|f| f.severity == Severity::Blocked)
         .map(|f| f.reason)
@@ -451,15 +457,127 @@ pub fn remove(conn: &Connection, store: &Store, id: &str) -> Result<()> {
 
 // ---------- attaching ----------
 
+/// What identifies the stored file that was checked: its size and modification time and, on
+/// Unix, its device, inode and change time (which a program can't set back, so a write in
+/// place is seen too). Windows has no file id or change time in std, so there it's only
+/// size and modification time.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Identity {
+    size: u64,
+    modified_ns: u128,
+    dev: u64,
+    ino: u64,
+    changed_ns: i128,
+}
+
+impl Identity {
+    fn of(m: &std::fs::Metadata) -> std::io::Result<Identity> {
+        let modified_ns = m
+            .modified()?
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        #[cfg(unix)]
+        let (dev, ino, changed_ns) = {
+            use std::os::unix::fs::MetadataExt;
+            (
+                m.dev(),
+                m.ino(),
+                i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec()),
+            )
+        };
+        #[cfg(not(unix))]
+        let (dev, ino, changed_ns) = (0, 0, 0);
+        Ok(Identity {
+            size: m.len(),
+            modified_ns,
+            dev,
+            ino,
+            changed_ns,
+        })
+    }
+}
+
+fn replaced() -> AdapterError {
+    AdapterError::Refused("the adapter's file was moved or replaced".into())
+}
+
+/// Opens the stored file at `path` once, not through a symlink, and only if it's a regular
+/// file. On Unix the path's own metadata (not followed) is read first and must name the
+/// same device and inode as the opened handle, so a symlink put there in between is seen.
+/// On Windows the file is opened with `FILE_FLAG_OPEN_REPARSE_POINT`, so a link is opened
+/// as itself and isn't a regular file.
+fn open_stored(path: &Path) -> Result<(std::fs::File, Identity)> {
+    let before = std::fs::symlink_metadata(path).map_err(|_| replaced())?;
+    if !before.file_type().is_file() {
+        return Err(replaced());
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(path).map_err(|_| replaced())?;
+    let m = file.metadata()?;
+    let id = Identity::of(&m)?;
+    if !m.file_type().is_file() || id != Identity::of(&before)? {
+        return Err(replaced());
+    }
+    Ok((file, id))
+}
+
+/// The sha256 of an open file, read from its start.
+fn sha256_of(file: &mut std::fs::File) -> std::io::Result<String> {
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Refuses the open file unless its bytes hash to `sha256`.
+fn hashes_to(file: &mut std::fs::File, sha256: &str) -> Result<()> {
+    if sha256_of(file)? != sha256 {
+        return Err(AdapterError::Refused(
+            "the adapter's file changed since it was checked; add it again".into(),
+        ));
+    }
+    Ok(())
+}
+
+/// Refuses the open file if it was written to since it was opened: its identity, read again
+/// from the handle, isn't `id`.
+fn not_written(file: &std::fs::File, id: &Identity) -> Result<()> {
+    if Identity::of(&file.metadata()?)? != *id {
+        return Err(replaced());
+    }
+    Ok(())
+}
+
 /// An adapter that passed every check for one model, just now. Only [`attachable`] makes
 /// one; the app builds the model's `LoadOptions.adapters` from these and nothing else.
 /// It names the model it was checked for (its file's sha256): the loader must load it only
 /// with that model.
+///
+/// It pins the file that was checked, not only its path: the loader must call
+/// [`Checked::still_same`] right before llama.cpp opens [`Checked::path`], and not load the
+/// adapter if that fails.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Checked {
     id: String,
     path: PathBuf,
     base_sha256: String,
+    file_sha256: String,
+    identity: Identity,
 }
 
 impl Checked {
@@ -475,6 +593,20 @@ impl Checked {
     pub fn base_sha256(&self) -> &str {
         &self.base_sha256
     }
+
+    /// Whether the file at [`Checked::path`] is still the one that was checked: opened again
+    /// with the same rules (no symlink, a regular file), the same file (device, inode,
+    /// size, modification and change time) and the same bytes (re-hashed against the
+    /// catalogue). The loader calls it right before llama.cpp opens the path. What's left is
+    /// the moment between this call and llama.cpp's own open.
+    pub fn still_same(&self) -> Result<()> {
+        let (mut file, id) = open_stored(&self.path)?;
+        if id != self.identity {
+            return Err(replaced());
+        }
+        hashes_to(&mut file, &self.file_sha256)?;
+        not_written(&file, &id)
+    }
 }
 
 /// Checks adapter `id` for `target`, before llama.cpp opens it:
@@ -482,6 +614,8 @@ impl Checked {
 ///    upstream;
 /// 2. the stored file is inside the store, unchanged, and passes the structure checks;
 /// 3. it still matches the model, tensor by tensor.
+///
+/// The file is opened once, and 2 and 3 read that one handle.
 pub fn attachable(
     conn: &Connection,
     store: &Store,
@@ -498,21 +632,20 @@ pub fn attachable(
     }
     pin(Some(&a.base_repo), &target.upstream.repo)?;
     let path = store.checked_path(id)?;
-    if check::sha256_file(&path, |_| {})? != a.file_sha256 {
-        return Err(AdapterError::Refused(
-            "the adapter's file changed since it was checked; add it again".into(),
-        ));
-    }
-    refuse_blocked(&path)?;
-    match_base(
-        &Gguf::open(&path).map_err(gguf_err)?,
-        target.gguf,
-        &target.upstream.repo,
-    )?;
+    let (mut file, identity) = open_stored(&path)?;
+    hashes_to(&mut file, &a.file_sha256)?;
+    let mut reader = std::io::BufReader::with_capacity(1 << 16, &mut file);
+    refuse_findings(check::structure_of(&mut reader, identity.size)?)?;
+    let gguf = Gguf::read(&mut reader, identity.size).map_err(gguf_err)?;
+    drop(reader);
+    not_written(&file, &identity)?;
+    match_base(&gguf, target.gguf, &target.upstream.repo)?;
     Ok(Checked {
         id: id.to_string(),
         path,
         base_sha256: a.base_sha256,
+        file_sha256: a.file_sha256,
+        identity,
     })
 }
 

@@ -256,6 +256,28 @@ async fn an_adapter_is_added_checked_attached_and_removed() {
     assert_eq!(c.id(), a.id);
     assert_eq!(c.path(), store.checked_path(&a.id).unwrap());
     assert_eq!(c.base_sha256(), BASE_SHA256, "it names the model it's for");
+    c.still_same().unwrap();
+    // Another file renamed over the checked one, even with the same bytes: refused.
+    let path = store.checked_path(&a.id).unwrap();
+    let copy = path.with_file_name("copy.gguf");
+    std::fs::copy(&path, &copy).unwrap();
+    std::fs::rename(&copy, &path).unwrap();
+    let e = c.still_same().unwrap_err().to_string();
+    assert!(e.contains("moved or replaced"), "{e}");
+    let c = attachable(&conn, &store, &a.id, &target).unwrap();
+    c.still_same().unwrap();
+    #[cfg(unix)]
+    {
+        // A symlink in place of the file, to the same bytes: refused, by both.
+        let kept = path.with_file_name("kept.gguf");
+        std::fs::rename(&path, &kept).unwrap();
+        std::os::unix::fs::symlink(&kept, &path).unwrap();
+        assert!(c.still_same().is_err());
+        assert!(attachable(&conn, &store, &a.id, &target).is_err());
+        assert!(open_stored(&path).is_err());
+        std::fs::remove_file(&path).unwrap();
+        std::fs::rename(&kept, &path).unwrap();
+    }
     // Adding it again is refused, and leaves the stored one alone.
     let e = add(&conn, &hub, &store, "o/lora", None, &target, &mut |_, _| {})
         .await
