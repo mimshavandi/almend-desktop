@@ -19,3 +19,6 @@
 
 # Private keys never go in the repository (the Connect catalogue key stays on the owner's hardware).
 *.pem
+
+# The sandbox launcher staged for a release build (scripts/package/stage-sandbox-launcher.mjs)
+/apps/desktop/binaries/
