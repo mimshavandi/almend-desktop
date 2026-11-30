@@ -20,6 +20,8 @@ pub mod official;
 pub mod template;
 #[cfg(test)]
 mod testserver;
+#[cfg(windows)]
+mod winfile;
 
 pub use catalog::{Catalog, CatalogEntry, EffectiveContext, Recommendation};
 pub use fit::{FitReport, Machine, MemoryKind, ModelFootprint, fit};
