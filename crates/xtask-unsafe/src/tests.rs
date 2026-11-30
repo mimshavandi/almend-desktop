@@ -895,3 +895,17 @@ fn rusqlite_in_dn_models_only_as_a_plain_normal_dependency() {
         assert!(narrowed(body), "{body}");
     }
 }
+
+#[test]
+fn a_crlf_checkout_of_the_pinned_file_still_passes() {
+    // .gitattributes keeps the pinned files LF everywhere; the check compares tokens, so a
+    // CRLF copy (a checkout without those attributes) isn't refused either.
+    let real = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../dn-models/src/winfile.rs"),
+    )
+    .unwrap();
+    assert_eq!(
+        source_problems(WINFILE, &real.replace('\n', "\r\n")),
+        Vec::<String>::new()
+    );
+}
