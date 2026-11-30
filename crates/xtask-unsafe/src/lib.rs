@@ -107,6 +107,8 @@ const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
             "dn-core",
             "dn-secrets",
             "reqwest",
+            // The adapter catalogue (#589); approved by the lead, 2026-11-30.
+            "rusqlite",
             "serde",
             "serde-json",
             "sha2",
