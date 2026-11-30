@@ -905,6 +905,47 @@ pub async fn list_mcp_servers(state: AppStateRef<'_>) -> IpcResult<crate::mcp::S
     blocking(&state, |s| s.mcp_servers_view()).await
 }
 
+/// What each connected sandboxed server tried to reach and was refused (for its row's details).
+#[tauri::command]
+pub async fn mcp_sandbox_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<crate::mcp::SandboxActivity>> {
+    Ok(state.inner().mcp_sandbox_activity().await)
+}
+
+/// Opens the system folder picker for a sandboxed server's "Folders it may read". The path
+/// is the person's pick, but it is not a trust boundary: the page can send any string to
+/// `save_mcp_server`, which checks and resolves every folder itself (and the app checks again
+/// when the server starts). `None` when the person closes the picker.
+#[tauri::command]
+pub async fn pick_mcp_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+) -> IpcResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a folder the tool server may read")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The folder picker closed unexpectedly. Try again.",
+        )
+    })?;
+    match picked {
+        None => Ok(None),
+        Some(p) => p
+            .into_path()
+            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map_err(|_| IpcError::invalid("That isn't a folder on this computer.")),
+    }
+}
+
 /// Adds a server (`editing: null`) or saves changes to one, then (re)connects it.
 #[tauri::command]
 pub async fn save_mcp_server(
