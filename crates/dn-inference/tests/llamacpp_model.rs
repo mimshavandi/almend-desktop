@@ -154,6 +154,17 @@ async fn says_which_texts_an_embedding_cuts_short() {
     assert_eq!(cut, [false, true, true]);
     let v = m.embed(&input).await.unwrap();
     assert_eq!(v[1], v[2]);
+    // The tokens read, capped at what one embedding reads: emoji take more than one token
+    // each, far more than four characters a token.
+    let emoji = "\u{1F600}\u{1F680}\u{1F9E0}".repeat(40);
+    let lengths = m
+        .backend()
+        .embed_lengths(m.handle(), &[emoji.clone(), long.clone()])
+        .unwrap();
+    assert!(lengths[0].0 > emoji.chars().count() / 4, "{lengths:?}");
+    assert!(lengths[1].1, "the long text is cut short");
+    let cut = m.backend().embed_truncates(m.handle(), &[long]).unwrap();
+    assert_eq!(cut, [lengths[1].1]);
 }
 
 /// Runs `r` to the end: (text, usage).

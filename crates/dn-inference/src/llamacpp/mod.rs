@@ -292,13 +292,24 @@ impl LlamaCppBackend {
     /// takes more tokens than one embedding reads (the context or the batch, whichever is
     /// smaller). Tokenizes only; nothing is decoded.
     pub fn embed_truncates(&self, h: &ModelHandle, input: &[String]) -> Result<Vec<bool>> {
+        Ok(self
+            .embed_lengths(h, input)?
+            .into_iter()
+            .map(|(_, cut)| cut)
+            .collect())
+    }
+
+    /// Per text of `input`: how many tokens [`InferenceBackend::embed`] reads from it (at most
+    /// what one embedding reads), and whether that cuts it short. Tokenizes only.
+    pub fn embed_lengths(&self, h: &ModelHandle, input: &[String]) -> Result<Vec<(usize, bool)>> {
         let l = self.get(h)?;
         let vocab = l.model.vocab();
         Ok(input
             .iter()
             .map(|t| {
                 let n = vocab.tokenize(t.as_bytes(), true, false).len();
-                embed_len(&l, n) < n
+                let read = embed_len(&l, n);
+                (read, read < n)
             })
             .collect())
     }

@@ -325,10 +325,11 @@ impl LocalEmbedder {
 
     /// Per text, whether [`Self::embed_now`] reads only its start (it takes more of the
     /// model's tokens, prefix included, than one embedding reads).
-    pub fn truncated(&self, texts: &[String], kind: EmbedKind) -> Result<Vec<bool>, String> {
+    /// Per text: the tokens the model reads from it, and whether that cuts it short.
+    pub fn lengths(&self, texts: &[String], kind: EmbedKind) -> Result<Vec<(usize, bool)>, String> {
         self.model
             .backend()
-            .embed_truncates(self.model.handle(), &self.input(texts, kind))
+            .embed_lengths(self.model.handle(), &self.input(texts, kind))
             .map_err(err)
     }
 }

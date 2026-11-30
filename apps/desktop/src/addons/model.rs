@@ -200,10 +200,12 @@ async fn embed_with(
                  its model runs could send the vectors to a model off this computer"
             )));
         }
-        // The cost is known before the call (four characters a token), so it's reserved up
-        // front: concurrent embeds can't overshoot, and a call that fails later still counts.
+        // The cost is reserved before the call, so concurrent embeds can't overshoot and a call
+        // that fails later still counts: first four characters a token, then (once the model is
+        // loaded) whatever the real token count adds, before anything is embedded.
         let chars: u64 = texts.iter().map(|t| t.chars().count() as u64).sum();
-        reserve_budget(&app, &caller, job.as_ref(), chars.div_ceil(4))?;
+        let estimate = chars.div_ceil(4);
+        reserve_budget(&app, &caller, job.as_ref(), estimate)?;
         // Only the in-process local model: a slot set to anything else is `None` here.
         let emb = crate::knowledge::embedder(&app)
             .map_err(|e| {
@@ -219,6 +221,18 @@ async fn embed_with(
                      one in Settings › Models"
                 ))
             })?;
+        let lengths = emb
+            .lengths(&texts, dn_knowledge::EmbedKind::Document)
+            .map_err(|e| {
+                tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
+                PluginError::unavailable(format!(
+                    "{name} can't embed text right now: your Project search model failed"
+                ))
+            })?;
+        // The tokens the model will read, capped at what one embedding reads: text the add-on
+        // chose can take several tokens a character.
+        let tokens: u64 = lengths.iter().map(|&(n, _)| n as u64).sum();
+        reserve_budget(&app, &caller, job.as_ref(), tokens.saturating_sub(estimate))?;
         let vectors = emb
             .embed_now(&texts, dn_knowledge::EmbedKind::Document)
             .map_err(|e| {
@@ -227,14 +241,7 @@ async fn embed_with(
                     "{name} can't embed text right now: your Project search model failed"
                 ))
             })?;
-        let truncated = emb
-            .truncated(&texts, dn_knowledge::EmbedKind::Document)
-            .map_err(|e| {
-                tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
-                PluginError::unavailable(format!(
-                    "{name} can't embed text right now: your Project search model failed"
-                ))
-            })?;
+        let truncated: Vec<bool> = lengths.iter().map(|&(_, cut)| cut).collect();
         if vectors.len() != texts.len() || truncated.len() != texts.len() {
             return Err(PluginError::failed(format!(
                 "the Project search model returned {} vectors for {} texts",
