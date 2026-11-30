@@ -288,11 +288,13 @@ pub async fn add(
         )));
     }
     let dir = store.dir(&id)?;
-    // A directory without a catalogue row is what an earlier, interrupted add left.
+    // A directory without a catalogue row is what an earlier, interrupted add left (a
+    // `.partial` or a download included).
     if std::fs::symlink_metadata(&dir).is_ok() {
         remove(conn, store, &id)?;
     }
-    let staging = store.root.join(".staging").join(&id);
+    // Staged inside the adapter's own directory, so it can't be reached through a link.
+    let staging = dir.join(".download");
     let weights = match &source {
         Source::Peft { weights, .. } => weights,
         Source::Gguf(f) => f,
@@ -451,10 +453,13 @@ pub fn remove(conn: &Connection, store: &Store, id: &str) -> Result<()> {
 
 /// An adapter that passed every check for one model, just now. Only [`attachable`] makes
 /// one; the app builds the model's `LoadOptions.adapters` from these and nothing else.
+/// It names the model it was checked for (its file's sha256): the loader must load it only
+/// with that model.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Checked {
     id: String,
     path: PathBuf,
+    base_sha256: String,
 }
 
 impl Checked {
@@ -464,6 +469,11 @@ impl Checked {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// The sha256 of the model file this adapter was checked for.
+    pub fn base_sha256(&self) -> &str {
+        &self.base_sha256
     }
 }
 
@@ -502,6 +512,7 @@ pub fn attachable(
     Ok(Checked {
         id: id.to_string(),
         path,
+        base_sha256: a.base_sha256,
     })
 }
 

@@ -248,13 +248,14 @@ async fn an_adapter_is_added_checked_attached_and_removed() {
     assert_eq!(a.source_sha256, sha256(&peft(8)));
     assert_eq!(list(&conn).unwrap(), vec![a.clone()]);
     assert!(
-        !d.join("adapters/.staging").join(&a.id).exists(),
+        !d.join("adapters").join(&a.id).join(".download").exists(),
         "nothing staged is left"
     );
 
     let c = attachable(&conn, &store, &a.id, &target).unwrap();
     assert_eq!(c.id(), a.id);
     assert_eq!(c.path(), store.checked_path(&a.id).unwrap());
+    assert_eq!(c.base_sha256(), BASE_SHA256, "it names the model it's for");
     // Adding it again is refused, and leaves the stored one alone.
     let e = add(&conn, &hub, &store, "o/lora", None, &target, &mut |_, _| {})
         .await
@@ -397,8 +398,36 @@ async fn an_adapter_for_another_model_is_refused_before_its_weights_are_download
     let left: Vec<_> = std::fs::read_dir(d.join("adapters"))
         .unwrap()
         .flatten()
-        .filter(|e| e.file_name() != ".staging")
         .collect();
     assert!(left.is_empty(), "{left:?}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[tokio::test]
+async fn what_an_interrupted_add_left_is_cleared_by_the_next_one() {
+    let d = dir("store-stale");
+    let store = Store::open(&d).unwrap();
+    let conn = db();
+    let (_s, hub) = hub(&peft_repo(CONFIG)).await;
+    let llama = base("llama");
+    let up = curated();
+    let target = Target {
+        gguf: &llama,
+        upstream: &up,
+        sha256: BASE_SHA256,
+    };
+    // A crash during conversion left a `.partial` and a download, and no catalogue row.
+    let id = adapter_id("o/lora", SHA);
+    let left = d.join("adapters").join(&id);
+    std::fs::create_dir_all(left.join(".download")).unwrap();
+    std::fs::write(left.join("adapter.gguf.partial"), b"half").unwrap();
+    std::fs::write(left.join(".download/weights.part"), b"half").unwrap();
+    let a = add(&conn, &hub, &store, "o/lora", None, &target, &mut |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(a.id, id);
+    assert!(!left.join("adapter.gguf.partial").exists());
+    assert!(!left.join(".download").exists());
+    assert!(attachable(&conn, &store, &id, &target).is_ok());
     let _ = std::fs::remove_dir_all(&d);
 }
