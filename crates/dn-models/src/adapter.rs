@@ -43,6 +43,10 @@ pub enum AdapterError {
     Refused(String),
     #[error(transparent)]
     Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Hub(#[from] crate::hub::HubError),
+    #[error("adapter catalogue: {0}")]
+    Db(#[from] rusqlite::Error),
 }
 
 pub type Result<T> = std::result::Result<T, AdapterError>;
@@ -443,7 +447,7 @@ pub fn gguf_base(adapter: &Gguf) -> Option<&str> {
 
 /// Refuses an adapter trained on another repo than `base_repo`, the one the local model was
 /// made from (Hub repo ids compare without case).
-fn pin(adapter_base: Option<&str>, base_repo: &str) -> Result<()> {
+pub(crate) fn pin(adapter_base: Option<&str>, base_repo: &str) -> Result<()> {
     match adapter_base {
         None => refuse("the adapter doesn't say which model it was trained on"),
         Some(a) if a.eq_ignore_ascii_case(base_repo) => Ok(()),
@@ -753,4 +757,4 @@ pub fn convert_peft(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

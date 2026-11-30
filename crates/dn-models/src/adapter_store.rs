@@ -1,0 +1,509 @@
+//! The adapter catalogue and store (#589): adapters added from the Hub, pinned, checked and
+//! kept as GGUF files, and the one way to get an adapter a model may load ([`attachable`]).
+//!
+//! - **The catalogue** is the `adapter_catalogue` table ([`crate::migrations`]), on the
+//!   connection the app passes in. Each row records:
+//!   - the adapter's repo and the commit it's pinned to;
+//!   - the base repo it was matched to, and whether that repo was curated or only claimed;
+//!   - the sha256 of the base model's file it was checked against;
+//!   - the source file's and the stored file's sha256;
+//!   - the licence.
+//! - **The store** is `<models dir>/adapters/<id>/adapter.gguf`. A path is used only when
+//!   neither the directory nor the file is a symlink and it resolves inside the store.
+//! - **Adding** ([`add`]) refuses before downloading what can't be attached:
+//!   - pickle formats;
+//!   - a config that isn't plain LoRA;
+//!   - an adapter trained on another model;
+//!   - for a GGUF adapter, tensors that don't fit (read from its header).
+//!
+//!   Then it downloads the weights, verified against the Hub's sha256 at the pinned commit,
+//!   converts or matches them against the local model, and runs the model check's structure
+//!   checks. Any failure removes what was written.
+//! - **Attaching** ([`attachable`]) checks again, every time, before llama.cpp opens the file:
+//!   - the base model's file is the one the adapter was checked against;
+//!   - the stored file is unchanged (re-hashed), and its structure is sound;
+//!   - it still matches the model.
+//!
+//!   It returns [`Checked`], which nothing else can make.
+
+use crate::adapter::{self, AdapterError, Result, match_base, peft_config, pin};
+use crate::catalog::CatalogEntry;
+use crate::check::{self, Severity};
+use crate::gguf::Gguf;
+use crate::hub::{HubClient, LicenseInfo, RepoFile, SourceManifest};
+use rusqlite::{Connection, OptionalExtension, params};
+use sha2::{Digest, Sha256};
+use std::path::{Path, PathBuf};
+
+pub(crate) const MIGRATION: &str = "
+-- Adapters added from the Hub (#589), one per repo and pinned commit.
+CREATE TABLE adapter_catalogue (
+    id               TEXT    PRIMARY KEY,
+    repo             TEXT    NOT NULL,
+    revision         TEXT    NOT NULL,
+    base_repo        TEXT    NOT NULL,
+    base_curated     INTEGER NOT NULL CHECK (base_curated IN (0, 1)),
+    base_sha256      TEXT    NOT NULL,
+    format           TEXT    NOT NULL CHECK (format IN ('peft', 'gguf')),
+    source_file      TEXT    NOT NULL,
+    source_sha256    TEXT    NOT NULL,
+    file_sha256      TEXT    NOT NULL,
+    licence          TEXT    NOT NULL,
+    added_at         INTEGER NOT NULL,
+    UNIQUE (repo, revision)
+) WITHOUT ROWID;
+";
+
+/// The largest `adapter_config.json` read: 1 MiB.
+pub const MAX_CONFIG: u64 = 1 << 20;
+
+/// File endings of pickle formats, which can run code when loaded. Never downloaded.
+const PICKLE: [&str; 6] = [".bin", ".pt", ".pth", ".pkl", ".pickle", ".ckpt"];
+
+// ---------- the local model ----------
+
+/// The repo a local model was made from, and whether we curated it or only its page says so.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Upstream {
+    pub repo: String,
+    /// From the catalogue (ours). Otherwise the model's page claims it, and the app labels it
+    /// as "the model's page says it's based on …".
+    pub curated: bool,
+}
+
+/// The upstream of a local model:
+/// - a catalogue entry's curated `upstream` comes first, and a page that names another repo
+///   is refused;
+/// - otherwise the page's claim, read at the downloaded revision.
+///
+/// With neither, the model can't take adapters.
+pub fn upstream(
+    entry: Option<&CatalogEntry>,
+    manifest: Option<&SourceManifest>,
+) -> Result<Upstream> {
+    let claimed = manifest.and_then(|m| m.claimed_upstream.as_deref());
+    match (entry.and_then(|e| e.upstream.as_deref()), claimed) {
+        (Some(ours), Some(page)) if !ours.eq_ignore_ascii_case(page) => Err(AdapterError::Refused(
+            format!("this model's page says it's based on {page}, but it's {ours}"),
+        )),
+        (Some(ours), _) => Ok(Upstream {
+            repo: ours.to_string(),
+            curated: true,
+        }),
+        (None, Some(page)) => Ok(Upstream {
+            repo: page.to_string(),
+            curated: false,
+        }),
+        (None, None) => Err(AdapterError::Refused(
+            "Almend doesn't know which model this one was made from, so it can't take adapters"
+                .into(),
+        )),
+    }
+}
+
+/// The local model an adapter is for: its GGUF header, its upstream, and its file's sha256
+/// (from the model check).
+pub struct Target<'a> {
+    pub gguf: &'a Gguf,
+    pub upstream: &'a Upstream,
+    pub sha256: &'a str,
+}
+
+// ---------- the store ----------
+
+/// Where adapters are kept: `<models dir>/adapters`, resolved.
+pub struct Store {
+    root: PathBuf,
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+impl Store {
+    /// Opens the store under `models_dir`, creating it. The store directory itself may not
+    /// be a symlink.
+    pub fn open(models_dir: &Path) -> Result<Store> {
+        let root = models_dir.join("adapters");
+        std::fs::create_dir_all(&root)?;
+        if std::fs::symlink_metadata(&root)?.file_type().is_symlink() {
+            return Err(AdapterError::Refused(format!(
+                "{} is a symlink, so it can't hold adapters",
+                root.display()
+            )));
+        }
+        Ok(Store {
+            root: root.canonicalize()?,
+        })
+    }
+
+    fn dir(&self, id: &str) -> Result<PathBuf> {
+        if !valid_id(id) {
+            return Err(AdapterError::Refused(format!("{id:?} isn't an adapter id")));
+        }
+        Ok(self.root.join(id))
+    }
+
+    /// The stored file of adapter `id`, once it's known to be a regular file inside the
+    /// store, reached through no symlink.
+    pub fn checked_path(&self, id: &str) -> Result<PathBuf> {
+        let dir = self.dir(id)?;
+        let file = dir.join("adapter.gguf");
+        let moved = || AdapterError::Refused("the adapter's file was moved or replaced".into());
+        let d = std::fs::symlink_metadata(&dir).map_err(|_| moved())?;
+        let f = std::fs::symlink_metadata(&file).map_err(|_| moved())?;
+        if !d.file_type().is_dir() || !f.file_type().is_file() {
+            return Err(moved());
+        }
+        if file.canonicalize()? != file {
+            return Err(moved());
+        }
+        Ok(file)
+    }
+}
+
+// ---------- adding ----------
+
+/// What to download from an adapter repo.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Source {
+    /// A PEFT adapter: `adapter_config.json` and `adapter_model.safetensors`.
+    Peft { config: RepoFile, weights: RepoFile },
+    /// A GGUF LoRA adapter, the repo's only `.gguf`.
+    Gguf(RepoFile),
+}
+
+/// Picks the adapter files of a repo listing. A repo with only pickle formats, several GGUF
+/// files, or weights without a sha256 is refused.
+pub fn pick(files: &[RepoFile]) -> Result<Source> {
+    let at_top = |name: &str| files.iter().find(|f| f.path == name);
+    let ggufs: Vec<&RepoFile> = files
+        .iter()
+        .filter(|f| f.path.to_ascii_lowercase().ends_with(".gguf"))
+        .collect();
+    let source = match (
+        at_top("adapter_config.json"),
+        at_top("adapter_model.safetensors"),
+    ) {
+        (Some(c), Some(w)) => Source::Peft {
+            config: c.clone(),
+            weights: w.clone(),
+        },
+        _ if ggufs.len() == 1 => Source::Gguf(ggufs[0].clone()),
+        _ if ggufs.len() > 1 => {
+            return Err(AdapterError::Refused(
+                "the repo has several GGUF files, so it's not clear which is the adapter".into(),
+            ));
+        }
+        _ if files.iter().any(|f| {
+            let p = f.path.to_ascii_lowercase();
+            PICKLE.iter().any(|e| p.ends_with(e))
+        }) =>
+        {
+            return Err(AdapterError::Refused(
+                "the adapter is only in pickle formats (.bin, .pt), which can run code, so it can't be attached"
+                    .into(),
+            ));
+        }
+        _ => {
+            return Err(AdapterError::Refused(
+                "the repo has no adapter in safetensors or GGUF".into(),
+            ));
+        }
+    };
+    let weights = match &source {
+        Source::Peft { weights, .. } => weights,
+        Source::Gguf(f) => f,
+    };
+    if weights.sha256.is_none() {
+        return Err(AdapterError::Refused(format!(
+            "{} has no checksum on the Hub, so it can't be verified",
+            weights.path
+        )));
+    }
+    Ok(source)
+}
+
+/// One adapter in the catalogue.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Adapter {
+    pub id: String,
+    pub repo: String,
+    pub revision: String,
+    pub base_repo: String,
+    pub base_curated: bool,
+    pub base_sha256: String,
+    pub format: String,
+    pub source_file: String,
+    pub source_sha256: String,
+    pub file_sha256: String,
+    pub licence: LicenseInfo,
+    pub added_at: i64,
+}
+
+fn adapter_id(repo: &str, revision: &str) -> String {
+    let h = Sha256::digest(format!("{repo}@{revision}").as_bytes());
+    h.iter().take(16).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Adds the adapter at `repo` (pinned to `revision`, default `main`) for `target`, the local
+/// model it's for. Nothing is kept unless every check passes.
+pub async fn add(
+    conn: &Connection,
+    hub: &HubClient,
+    store: &Store,
+    repo: &str,
+    revision: Option<&str>,
+    target: &Target<'_>,
+    progress: &mut (dyn FnMut(u64, u64) + Send),
+) -> Result<Adapter> {
+    let info = hub.repo(repo, revision).await?;
+    let source = pick(&hub.files(&info.id, &info.sha).await?)?;
+    let base = &target.upstream.repo;
+    // Before downloading: what the adapter says it's for, and (for GGUF) its tensors.
+    let cfg = match &source {
+        Source::Peft { config, .. } => {
+            let bytes = hub.small_file(&info, config, MAX_CONFIG).await?;
+            let text = String::from_utf8(bytes)
+                .map_err(|_| AdapterError::Refused("adapter_config.json isn't text".into()))?;
+            let cfg = peft_config(&text)?;
+            pin(Some(&cfg.base), base)?;
+            Some(cfg)
+        }
+        Source::Gguf(f) => {
+            let header = hub.gguf_header(&info.id, &info.sha, f).await?;
+            match_base(&header, target.gguf, base)?;
+            None
+        }
+    };
+    let id = adapter_id(&info.id, &info.sha);
+    if get(conn, &id)?.is_some() {
+        return Err(AdapterError::Refused(format!(
+            "{}@{} is already added",
+            info.id,
+            &info.sha[..12]
+        )));
+    }
+    let dir = store.dir(&id)?;
+    // A directory without a catalogue row is what an earlier, interrupted add left.
+    if std::fs::symlink_metadata(&dir).is_ok() {
+        remove(conn, store, &id)?;
+    }
+    let staging = store.root.join(".staging").join(&id);
+    let weights = match &source {
+        Source::Peft { weights, .. } => weights,
+        Source::Gguf(f) => f,
+    };
+    let result = async {
+        std::fs::create_dir_all(&dir)?;
+        let out = dir.join("adapter.gguf");
+        let downloaded = hub
+            .download_file(&info, weights, &staging.join("weights"), progress)
+            .await?;
+        match &cfg {
+            Some(cfg) => adapter::convert_peft(cfg, &downloaded, target.gguf, base, &out)?,
+            None => {
+                match_base(
+                    &Gguf::open(&downloaded).map_err(gguf_err)?,
+                    target.gguf,
+                    base,
+                )?;
+                std::fs::rename(&downloaded, &out)?;
+            }
+        }
+        refuse_blocked(&out)?;
+        let row = Adapter {
+            id: id.clone(),
+            repo: info.id.clone(),
+            revision: info.sha.clone(),
+            base_repo: base.clone(),
+            base_curated: target.upstream.curated,
+            base_sha256: target.sha256.to_string(),
+            format: if cfg.is_some() { "peft" } else { "gguf" }.into(),
+            source_file: weights.path.clone(),
+            source_sha256: weights.sha256.clone().unwrap_or_default(),
+            file_sha256: check::sha256_file(&out, |_| {})?,
+            licence: info.license.clone(),
+            added_at: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64),
+        };
+        insert(conn, &row)?;
+        Ok(row)
+    }
+    .await;
+    let _ = std::fs::remove_dir_all(&staging);
+    if result.is_err() {
+        // Only what this call made: a directory that's in the catalogue isn't touched.
+        if get(conn, &id).ok().flatten().is_none() {
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+    result
+}
+
+fn gguf_err(e: crate::gguf::GgufError) -> AdapterError {
+    AdapterError::Refused(format!("the adapter file isn't a sound GGUF: {e}"))
+}
+
+/// Refuses a file the model check's structure checks block, with their reasons.
+fn refuse_blocked(path: &Path) -> Result<()> {
+    let blocked: Vec<String> = check::structure(path)?
+        .into_iter()
+        .filter(|f| f.severity == Severity::Blocked)
+        .map(|f| f.reason)
+        .collect();
+    if blocked.is_empty() {
+        Ok(())
+    } else {
+        Err(AdapterError::Refused(format!(
+            "the adapter file didn't pass the model check: {}",
+            blocked.join("; ")
+        )))
+    }
+}
+
+fn insert(conn: &Connection, a: &Adapter) -> Result<()> {
+    let licence = serde_json::to_string(&a.licence)
+        .map_err(|e| AdapterError::Refused(format!("licence: {e}")))?;
+    conn.execute(
+        "INSERT INTO adapter_catalogue (id, repo, revision, base_repo, base_curated,
+             base_sha256, format, source_file, source_sha256, file_sha256, licence, added_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            a.id,
+            a.repo,
+            a.revision,
+            a.base_repo,
+            a.base_curated,
+            a.base_sha256,
+            a.format,
+            a.source_file,
+            a.source_sha256,
+            a.file_sha256,
+            licence,
+            a.added_at
+        ],
+    )?;
+    Ok(())
+}
+
+fn row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Adapter> {
+    let licence: String = r.get(10)?;
+    Ok(Adapter {
+        id: r.get(0)?,
+        repo: r.get(1)?,
+        revision: r.get(2)?,
+        base_repo: r.get(3)?,
+        base_curated: r.get(4)?,
+        base_sha256: r.get(5)?,
+        format: r.get(6)?,
+        source_file: r.get(7)?,
+        source_sha256: r.get(8)?,
+        file_sha256: r.get(9)?,
+        licence: serde_json::from_str(&licence).map_err(|e| {
+            rusqlite::Error::FromSqlConversionFailure(10, rusqlite::types::Type::Text, Box::new(e))
+        })?,
+        added_at: r.get(11)?,
+    })
+}
+
+const COLUMNS: &str = "id, repo, revision, base_repo, base_curated, base_sha256, format,
+    source_file, source_sha256, file_sha256, licence, added_at";
+
+/// One adapter, or `None`.
+pub fn get(conn: &Connection, id: &str) -> Result<Option<Adapter>> {
+    Ok(conn
+        .query_row(
+            &format!("SELECT {COLUMNS} FROM adapter_catalogue WHERE id = ?1"),
+            [id],
+            row,
+        )
+        .optional()?)
+}
+
+/// Every adapter, newest first.
+pub fn list(conn: &Connection) -> Result<Vec<Adapter>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {COLUMNS} FROM adapter_catalogue ORDER BY added_at DESC, id"
+    ))?;
+    let rows = stmt.query_map([], row)?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Removes adapter `id`: its files, then its row.
+pub fn remove(conn: &Connection, store: &Store, id: &str) -> Result<()> {
+    let dir = store.dir(id)?;
+    match std::fs::symlink_metadata(&dir) {
+        Ok(m) if m.file_type().is_symlink() => std::fs::remove_file(&dir)?,
+        Ok(_) => std::fs::remove_dir_all(&dir)?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(e.into()),
+    }
+    conn.execute("DELETE FROM adapter_catalogue WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+// ---------- attaching ----------
+
+/// An adapter that passed every check for one model, just now. Only [`attachable`] makes
+/// one; the app builds the model's `LoadOptions.adapters` from these and nothing else.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Checked {
+    id: String,
+    path: PathBuf,
+}
+
+impl Checked {
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+}
+
+/// Checks adapter `id` for `target`, before llama.cpp opens it:
+/// 1. the model is the one it was checked against (its file's sha256) and of the same
+///    upstream;
+/// 2. the stored file is inside the store, unchanged, and passes the structure checks;
+/// 3. it still matches the model, tensor by tensor.
+pub fn attachable(
+    conn: &Connection,
+    store: &Store,
+    id: &str,
+    target: &Target<'_>,
+) -> Result<Checked> {
+    let Some(a) = get(conn, id)? else {
+        return Err(AdapterError::Refused(format!("there's no adapter {id}")));
+    };
+    if a.base_sha256 != target.sha256 {
+        return Err(AdapterError::Refused(
+            "the model changed since this adapter was added for it; add the adapter again".into(),
+        ));
+    }
+    pin(Some(&a.base_repo), &target.upstream.repo)?;
+    let path = store.checked_path(id)?;
+    if check::sha256_file(&path, |_| {})? != a.file_sha256 {
+        return Err(AdapterError::Refused(
+            "the adapter's file changed since it was checked; add it again".into(),
+        ));
+    }
+    refuse_blocked(&path)?;
+    match_base(
+        &Gguf::open(&path).map_err(gguf_err)?,
+        target.gguf,
+        &target.upstream.repo,
+    )?;
+    Ok(Checked {
+        id: id.to_string(),
+        path,
+    })
+}
+
+#[cfg(test)]
+mod tests;
