@@ -43,4 +43,4 @@ Debug builds take launch arguments for trying the screens without a Node; releas
 - Installing: from Xcode with a free Apple ID until the Apple membership (#301). Push notifications come after the membership (#302).
 
 ## Unsafe code
-`dn-mobile` is the one crate besides `dn-inference` outside the workspace's `forbid(unsafe_code)`, because UniFFI's generated scaffolding uses `unsafe` (ADR-0009, ADR-0019 §2). It sets `unsafe_code = "deny"`, so hand-written `unsafe` doesn't compile. `scripts/check-unsafe.py` also fails CI on `unsafe` or `allow(unsafe_code)` in its sources.
+`dn-mobile` is the one crate besides `dn-inference` outside the workspace's `forbid(unsafe_code)`, because UniFFI's generated scaffolding uses `unsafe` (ADR-0009, ADR-0019 §2). It sets `unsafe_code = "deny"`, so hand-written `unsafe` doesn't compile. `crates/xtask-unsafe` also fails CI on `unsafe` or `allow(unsafe_code)` in its sources.
