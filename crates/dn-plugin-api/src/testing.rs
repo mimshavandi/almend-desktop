@@ -1638,6 +1638,28 @@ mod tests {
     }
 
     #[test]
+    fn embed_is_refused_to_an_add_on_that_can_call_other_tools() {
+        let tools = PermissionRequest::ToolsCall {
+            tools: vec!["mcp.*".into()],
+        };
+        let (h, b) = embed_host(vec![PermissionRequest::Models, tools.clone()]);
+        let e = block_on(h.model().embed(&[quoted("x")])).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e}");
+        assert!(e.message.contains("other tools"), "{e}");
+        // Asked for but not granted: refused too.
+        let m = manifest(vec![PermissionRequest::Models, tools]);
+        let grants =
+            GrantsHandle::new(Grants::new(&m, Consent::new([Permission::Models])).unwrap());
+        let caller = Caller::for_tool(&m, "plugin.notes.find", RiskTier::Read, Id::new(), vec![]);
+        let h2 = Host::new(b.clone(), grants, caller);
+        assert_eq!(
+            block_on(h2.model().embed(&[quoted("x")])).unwrap_err().kind,
+            ErrorKind::NotAllowed
+        );
+        assert_eq!(embedded(&b), 0);
+    }
+
+    #[test]
     fn embed_takes_1_to_64_texts_of_at_most_8192_characters() {
         use crate::host::{MAX_EMBED_CHARS, MAX_EMBED_INPUTS};
         assert_eq!((MAX_EMBED_INPUTS, MAX_EMBED_CHARS), (64, 8192));

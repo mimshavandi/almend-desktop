@@ -978,9 +978,9 @@ impl Model<'_> {
     ///
     /// The vectors come only from a local model, run inside the host process on this
     /// computer; nothing is sent anywhere. They are as sensitive as their input, since the
-    /// text can largely be rebuilt from them, so an add-on that asks for or holds `network`
-    /// can't get them. Taking [`Quoted`] marks the input as untrusted; that alone isn't a
-    /// control.
+    /// text can largely be rebuilt from them, so an add-on that asks for or holds `network`,
+    /// or `tools.call` (another add-on's or a server's tool could send them on), can't get
+    /// them. Taking [`Quoted`] marks the input as untrusted; that alone isn't a control.
     pub async fn embed(&self, texts: &[Quoted]) -> Result<Embedding, PluginError> {
         let h = self.0;
         h.gate(Some(Permission::Models), Op::Reach)?;
@@ -989,6 +989,13 @@ impl Model<'_> {
             return Err(PluginError::not_allowed(format!(
                 "{name} can't embed text: it can reach the network, and text can largely be \
                  rebuilt from its vectors"
+            )));
+        }
+        // Tools that aren't its own can reach the network for it, so they count too.
+        if h.scope(|g| g.allows(Permission::ToolsCall) || !g.tools.is_empty())? {
+            return Err(PluginError::not_allowed(format!(
+                "{name} can't embed text: it can call other tools, which could send its vectors \
+                 on, and text can largely be rebuilt from them"
             )));
         }
         if texts.is_empty() || texts.len() > MAX_EMBED_INPUTS {
