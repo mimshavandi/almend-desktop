@@ -115,10 +115,16 @@ def normalise(text):
             out.append('""')
             continue
         if c == "'":
-            # A char literal ('x', '\n', '\u{..}') or a lifetime ('a).
+            # A char literal ('x', '\n', '\'', '\x41', '\u{..}') or a lifetime ('a).
             if nxt == "\\":
-                j = text.find("'", i + 2)
-                i = n if j < 0 else j + 1
+                # Skip the backslash and the escaped character, a `\u{..}` to its `}`, then
+                # read to the closing quote.
+                j = i + 3
+                if text[i + 2:i + 4] == "u{":
+                    k = text.find("}", i + 4)
+                    j = n if k < 0 else k + 1
+                k = text.find("'", j)
+                i = n if k < 0 else k + 1
                 out.append("''")
                 continue
             if i + 2 < n and text[i + 2] == "'":
@@ -149,7 +155,10 @@ def lowers(content):
 
 
 UNSAFE = re.compile(r"\bunsafe\b")
-INCLUDE_CODE = re.compile(r"\binclude\s?!")
+# `include` as a token at all (also `use core::include as inc;`), and aliases of the
+# data macros.
+INCLUDE_CODE = re.compile(r"\binclude\b")
+INCLUDE_ALIAS = re.compile(r"\binclude_(str|bytes)\b\s?as\b")
 INCLUDE_DATA = re.compile(r"\binclude_(str|bytes)\s?!")
 OWN_RUSTIX = re.compile(r"\bmod\s(?:r#)?rustix\b")
 # rustix's deprecated safe `unshare`: the word on its own (not `unshare_unsafe`), as a call,
@@ -181,7 +190,9 @@ def problems_in(rel, text):
     if any(re.search(r"\bpath\b", a) for _, _, a in attrs):
         found.append(f"{rel}: an attribute naming `path` could pull in a file this check doesn't read")
     if INCLUDE_CODE.search(norm):
-        found.append(f"{rel}: include! could pull in code this check doesn't read")
+        found.append(f"{rel}: `include` (the macro, or a name for it) could pull in code this check doesn't read")
+    if INCLUDE_ALIAS.search(norm):
+        found.append(f"{rel}: include_str!/include_bytes! may not be renamed")
     if crate != MODELS and INCLUDE_DATA.search(norm):
         found.append(f"{rel}: include_str!/include_bytes! aren't allowed in {crate}")
     if crate == SANDBOX and OWN_RUSTIX.search(norm):
@@ -228,7 +239,7 @@ def launcher_problems(rel, text):
     attrs = attributes(norm)
     if any(re.search(r"\bpath\b", a) for _, _, a in attrs):
         found.append(f"{rel}: an attribute naming `path` could pull in a file this check doesn't read")
-    if INCLUDE_CODE.search(norm) or INCLUDE_DATA.search(norm):
+    if INCLUDE_CODE.search(norm) or INCLUDE_DATA.search(norm) or INCLUDE_ALIAS.search(norm):
         found.append(f"{rel}: include!, include_str! or include_bytes! could pull in what this check doesn't read")
     if SHADOWING.search(norm):
         found.append(f"{rel}: nothing in the launcher may define or alias UnshareFlags or rustix")
@@ -355,25 +366,30 @@ def workspace_problems(text):
     return found
 
 
-CONFIG_KEYS = ("patch", "source", "rustflags", "rustc-wrapper", "rustc", "rustdocflags")
+# What a `.cargo/config*` may set: an allow-list, so anything else (patch, paths, source,
+# rustflags, any rustc or rustdoc wrapper, env, registries, target settings) is refused.
+CONFIG_ALLOWED = {"alias": None, "term": None, "net": None, "http": None, "cargo-new": None,
+                  "future-incompat-report": None, "build": {"jobs", "target-dir", "incremental"}}
 
 
 def config_problems(rel, text):
-    """A `.cargo/config*`: nothing that replaces crates or changes how rustc is run."""
+    """A `.cargo/config*`: only keys known not to replace crates or change how rustc runs."""
     try:
         doc = tomllib.loads(text)
     except tomllib.TOMLDecodeError as e:
         return [f"{rel}: doesn't parse: {e}"]
     found = []
-
-    def walk(node, path):
-        if isinstance(node, dict):
-            for k, v in node.items():
-                if k in CONFIG_KEYS:
-                    found.append(f"{rel}: `{'.'.join(path + [k])}` isn't allowed")
-                walk(v, path + [k])
-
-    walk(doc, [])
+    for key, value in doc.items():
+        if key not in CONFIG_ALLOWED:
+            found.append(f"{rel}: `{key}` isn't allowed in a Cargo config")
+            continue
+        sub = CONFIG_ALLOWED[key]
+        if sub is not None:
+            for k in (value if isinstance(value, dict) else {}):
+                if k not in sub:
+                    found.append(f"{rel}: `{key}.{k}` isn't allowed in a Cargo config")
+            if not isinstance(value, dict):
+                found.append(f"{rel}: `{key}` must be a table")
     return found
 
 
@@ -400,6 +416,13 @@ def self_test():
     for bad in ['fn f() { let _ = "//"; unsafe { } }', "/* x */ unsafe fn g() {}", "fn f() { let s = r#\"x\"#; unsafe {} }",
                 "fn f() { let c = '\"'; unsafe {} }", "fn f<'a>() { unsafe {} }"]:
         assert problems_in(lib, bad), f"missed unsafe: {bad!r}"
+    # A char literal holding an escaped quote mustn't open a fake string.
+    for bad in ["const Q: [char; 2] = ['\\'', '\"']; #[allow(unsafe_code)] fn f() { unsafe { } }",
+                "const C: char = '\\\\'; fn f() { unsafe {} }",
+                "const U: char = '\\u{1F600}'; fn f() { unsafe {} }",
+                "const X: char = '\\x41'; const S: &str = \"\"; fn f() { unsafe {} }",
+                "const B: u8 = b'\\''; fn f() { unsafe {} }"]:
+        assert problems_in(lib, bad), f"char escape hides unsafe: {bad!r}"
     for ok in ["//! No `unsafe` is written here.", '/* unsafe */ fn f() {}', 'const S: &str = "unsafe";',
                "/* /* nested unsafe */ */ fn f() {}", "const C: char = 'u';", "const R: &str = r#\"unsafe \"x\"\"#;"]:
         assert not problems_in(lib, ok), f"false alarm: {ok!r}: {problems_in(lib, ok)}"
@@ -410,6 +433,11 @@ def self_test():
         for bad in ['#[path = "x.rs"] mod x;', '#[cfg_attr(all(), path = "x.txt")] mod m;', '#[cfg_attr(\n windows,\n path = "x.txt")] mod m;',
                     '#[\npath = "x.txt"] mod m;', '#![path = "x"]', 'include!("x.rs");', 'include\n!("x.rs");', "include /* */ ! (\"y\");"]:
             assert problems_in(f, bad), f"pulled-in file in {crate}: {bad!r}"
+    for crate in GUARDED:
+        f = crate + "/src/lib.rs"
+        for bad in ["use core::include as inc; inc!(\"evil.txt\");", "use std::{include as i};", "use std::{\n  include\n};",
+                    "use core::include_str as s;", "use std::{include_bytes as b};"]:
+            assert problems_in(f, bad), f"include alias in {crate}: {bad!r}"
     assert not problems_in(MODELS + "/src/catalog.rs", 'serde_json::from_str(include_str!("../catalog.json"))'), "include_str! data in dn-models"
     assert problems_in(SANDBOX + "/src/lib.rs", 'const S: &str = include_str!("x.rs");'), "include_str! in dn-sandbox"
     assert problems_in(MODELS + "/src/check.rs", "    let x = unsafe { f() };"), "unsafe elsewhere in dn-models"
@@ -527,9 +555,11 @@ def self_test():
     assert workspace_problems('[workspace.lints.rust]\nunsafe_code = "deny"\n'), "the workspace lowering forbid"
     for bad in ["[patch.crates-io]\nrustix = { path = 'x' }\n", "[source.crates-io]\nreplace-with = 'v'\n[source.v]\ndirectory = 'x'\n",
                 "[build]\nrustflags = ['--cap-lints', 'warn']\n", "[target.x86_64-pc-windows-msvc]\nrustflags = ['-A', 'unsafe-code']\n",
-                "[build]\nrustc-wrapper = 'x'\n"]:
+                "[build]\nrustc-wrapper = 'x'\n", "paths = ['../evil-rustix']\n", "[build]\nrustc-workspace-wrapper = 'x'\n",
+                "[env]\nRUSTFLAGS = '-A unsafe_code'\n", "[registries.evil]\nindex = 'x'\n", "[profile.dev]\nopt-level = 1\n",
+                "build = 'x'\n"]:
         assert config_problems(".cargo/config.toml", bad), f"config: {bad!r}"
-    assert not config_problems(".cargo/config.toml", "[alias]\nt = 'test'\n")
+    assert not config_problems(".cargo/config.toml", "[alias]\nt = 'test'\n[build]\njobs = 4\n[net]\nretry = 3\n")
     print("check-unsafe self-test: ok")
 
 
