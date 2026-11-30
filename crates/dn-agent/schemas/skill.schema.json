@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mimshavandi/demios-desktop/crates/dn-agent/schemas/skill.schema.json",
+  "$id": "https://github.com/mimshavandi/almend-desktop/crates/dn-agent/schemas/skill.schema.json",
   "title": "skill.yaml",
   "description": "A skill the model can call as a tool (ADR-0005). `prompt` and `tool_chain` skills need no code; `builtin` skills are Rust handlers registered by id.",
   "type": "object",

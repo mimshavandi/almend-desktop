@@ -8,7 +8,7 @@ edition = "2024"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
 # Never published to crates.io; licence tools treat these as our own code (ADR-0017).
 publish = false
-repository = "https://github.com/mimshavandi/demios-desktop"
+repository = "https://github.com/mimshavandi/almend-desktop"
 rust-version = "1.89"
 
 [workspace.dependencies]
