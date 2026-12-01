@@ -12,8 +12,8 @@
 #
 # What it doesn't do: take the right away from what the launcher starts. A program the
 # launcher execs inherits this profile, so it could create user namespaces too. The
-# launcher's seccomp filter is what denies a server new namespaces (clone/unshare with
-# CLONE_NEW*, setns, and clone3), before the server starts.
+# launcher's seccomp filter is what denies a server new namespaces (every call that makes or
+# enters one: clone with CLONE_NEW*, setns, clone3), before the server starts.
 #
 # The package ships this file inactive, under /usr/share/almend/apparmor/. It's copied to
 # /etc/apparmor.d/ and loaded only after the person agrees in the app, and only where

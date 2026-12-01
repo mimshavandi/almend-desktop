@@ -223,7 +223,7 @@ export interface ApprovalPrompt {
 export interface McpServerStatus {
   server_id: string;
   name: string;
-  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed";
+  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed" | "needs_sandbox_permission";
   message: string | null;
   tools: number;
   /** Tools that are new or changed since they were reviewed; they always ask meanwhile. */
@@ -742,6 +742,17 @@ export interface LocalDataSummary {
   /** Keychain entries in the user's words; `problem` says why the list may be incomplete. */
   keychain: { entries: string[]; problem: string | null };
 }
+
+/**
+ * Settings › Tools › Sandbox on this computer (Linux): the person's permission for the
+ * sandbox to give tool servers their own network (`sandbox_permission.rs`).
+ */
+export type SandboxPermission =
+  | { state: "not_needed" }
+  | { state: "no_package" }
+  | { state: "not_allowed" }
+  | { state: "allowed"; since_ms: number }
+  | { state: "needs_review" };
 
 export interface IpcError {
   code: string;

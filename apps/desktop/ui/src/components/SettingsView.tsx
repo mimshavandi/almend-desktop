@@ -33,6 +33,7 @@ import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
+import { SandboxPermissionCard } from "./SandboxPermission";
 import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
@@ -330,6 +331,7 @@ export function SettingsView({
             <>
               <ConnectCard api={api} live={servers} version={toolsVersion} onChanged={toolsChanged} />
               <McpServersCard api={api} live={servers} version={toolsVersion} onChanged={toolsChanged} />
+              <SandboxPermissionCard api={api} onChanged={toolsChanged} />
             </>
           )}
 

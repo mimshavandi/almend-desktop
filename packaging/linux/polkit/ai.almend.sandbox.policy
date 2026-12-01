@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE policyconfig PUBLIC
+ "-//freedesktop//DTD PolicyKit Policy Configuration 1.0//EN"
+ "http://www.freedesktop.org/standards/PolicyKit/1/policyconfig.dtd">
+<!--
+  Almend's two root helpers for the sandbox launcher's AppArmor profile (ADR-0021 Amendment
+  B, Option 1 with consent). Each needs an administrator's password every time (auth_admin,
+  not auth_admin_keep), and each runs only its fixed helper, with no arguments.
+-->
+<policyconfig>
+  <vendor>Almend</vendor>
+  <vendor_url>https://almend.ai</vendor_url>
+
+  <action id="ai.almend.sandbox.allow">
+    <description>Let Almend's sandbox give tool servers their own network</description>
+    <message>Almend wants to add a rule that lets its sandbox program create a private network for each tool server.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/almend/almend-sandbox-allow</annotate>
+  </action>
+
+  <action id="ai.almend.sandbox.remove">
+    <description>Remove the rule for Almend's sandbox</description>
+    <message>Almend wants to remove the rule that lets its sandbox program create a private network for each tool server.</message>
+    <defaults>
+      <allow_any>auth_admin</allow_any>
+      <allow_inactive>auth_admin</allow_inactive>
+      <allow_active>auth_admin</allow_active>
+    </defaults>
+    <annotate key="org.freedesktop.policykit.exec.path">/usr/libexec/almend/almend-sandbox-remove</annotate>
+  </action>
+</policyconfig>

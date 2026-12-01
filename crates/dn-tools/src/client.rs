@@ -76,6 +76,9 @@ pub enum ConnectionStatus {
     Connected,
     /// Remote server wants OAuth (or the stored token was rejected).
     NeedsAuth,
+    /// A sandboxed server needs the internet, and the sandbox needs the person's permission
+    /// for its network on this system ([`ToolErrorKind::NeedsSandboxPermission`]).
+    NeedsSandboxPermission,
     Failed {
         developer_message: String,
     },
@@ -140,6 +143,15 @@ struct ChildGuard {
 }
 
 impl ChildGuard {
+    /// The child's exit code, if it has already exited.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn exit_code(&mut self) -> Option<i32> {
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
+            .and_then(|s| s.code())
+    }
+
     /// Ask the group to exit (SIGTERM on Unix), then kill whatever is left.
     async fn terminate(&mut self) {
         let Some(mut child) = self.child.take() else {
@@ -323,6 +335,25 @@ impl McpClient {
     }
 
     /// Short, secret-scrubbed stderr excerpt for developer messages.
+    /// Whether the launcher refused because user namespaces are restricted: a stderr line
+    /// that starts with its refusal prefix and names that reason. stderr is read on its own
+    /// task, so this waits a moment for the line to arrive.
+    #[cfg(target_os = "linux")]
+    async fn launcher_refused_userns(&self) -> bool {
+        use dn_sandbox::spec::{REFUSED_PREFIX, REFUSED_USERNS};
+        for _ in 0..20 {
+            let found = self.stderr_tail().iter().any(|l| {
+                l.strip_prefix(REFUSED_PREFIX)
+                    .is_some_and(|rest| rest.starts_with(REFUSED_USERNS))
+            });
+            if found {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
     fn diagnostic_tail(&self) -> String {
         let secrets = self
             .secret_values
@@ -394,12 +425,14 @@ impl McpClient {
                 Ok(())
             }
             Ok(Err(e)) => {
-                self.set_status(if e.kind == ToolErrorKind::AuthRequired {
-                    ConnectionStatus::NeedsAuth
-                } else {
-                    ConnectionStatus::Failed {
-                        developer_message: e.developer_message.clone(),
+                self.set_status(match e.kind {
+                    ToolErrorKind::AuthRequired => ConnectionStatus::NeedsAuth,
+                    ToolErrorKind::NeedsSandboxPermission => {
+                        ConnectionStatus::NeedsSandboxPermission
                     }
+                    _ => ConnectionStatus::Failed {
+                        developer_message: e.developer_message.clone(),
+                    },
                 });
                 Err(e)
             }
@@ -638,9 +671,20 @@ impl McpClient {
                 if let Some(handoff) = handoff
                     && let Err(e) = self.attach_network(handoff, pid, proxy.as_ref()).await
                 {
+                    // The launcher's refusal when this system restricts user namespaces: the
+                    // person's permission is needed, not a repair. Only the launcher's own
+                    // refusal counts (its exit code and its prefixed line), never text a
+                    // server could print.
+                    let refused = guard.exit_code() == Some(dn_sandbox::spec::REFUSED_EXIT);
+                    let userns = refused && self.launcher_refused_userns().await;
                     guard.terminate().await;
                     let tail = self.diagnostic_tail();
-                    return Err(self.err(ToolErrorKind::Connection, format!("{e}; stderr: {tail}")));
+                    let kind = if userns {
+                        ToolErrorKind::NeedsSandboxPermission
+                    } else {
+                        ToolErrorKind::Connection
+                    };
+                    return Err(self.err(kind, format!("{e}; stderr: {tail}")));
                 }
                 match self.notifications().serve((stdout, stdin)).await {
                     Ok(service) => Ok(Conn {

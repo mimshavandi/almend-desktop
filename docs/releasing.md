@@ -35,6 +35,19 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
      ```
 
    With `DN_SANDBOX_REQUIRE_NETWORK` set, a test that would only check the refusal fails instead. All must pass: the allowed host is reached through the proxy, and every probe the server must not do is refused.
+
+   **The sandbox permission, in a desktop session** (ADR-0021 Amendment B). This needs a person: the password goes into the system's own prompt, so neither CI nor an assistant can do this step. Use an Ubuntu 24.04 **desktop** session, for example the UTM VM with a display and GNOME, logged in as an administrator, with the release's `.deb` installed. Then:
+   - In **Settings → Tools**, **Sandbox on this computer** says "Tool servers that need the internet can't run here until you allow it."
+   - Select **Allow…**. The dialog shows "What changes" and "What to know". Select **Allow (needs your password)**. GNOME's password prompt names the action, with the message "Almend wants to add a rule that lets its sandbox program create a private network for each tool server." Enter the password.
+     - The row shows **Allowed** with today's date.
+     - `aa-status` lists `dn-sandbox-launch`.
+     - A sandboxed tool server with allowed hosts connects.
+   - Select **Remove permission** and enter the password.
+     - The row shows **Not allowed**.
+     - `dn-sandbox-launch` is gone from `aa-status`.
+     - That server stops, and its row shows **Needs permission**.
+   - Select **Allow…** again and cancel the password prompt. The dialog says "Password cancelled. Nothing was changed."
+   - Without `pkexec` installed (`sudo apt remove pkexec`, then reinstall it), **Allow** says "your system has no way to ask for your password here".
 7. **Sign the Connect catalogue (owner).** If `apps/desktop/connect/catalogue.json` changed since it was last signed, sign it on your own computer with your catalogue key, in the release pull request:
 
    ```sh

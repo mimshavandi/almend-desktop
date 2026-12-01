@@ -589,6 +589,9 @@ function statusText(st: McpServerStatus | null): string {
       return st.message ?? "Sign in to use this server's tools.";
     case "failed":
       return st.message ?? "Couldn't connect.";
+    // ADR-0021 Amendment B: its badge and Review permission come with the row (SandboxPermission).
+    case "needs_sandbox_permission":
+      return st.message ?? "It needs the internet, and the sandbox needs your permission first.";
   }
 }
 
