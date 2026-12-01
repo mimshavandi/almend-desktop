@@ -2476,5 +2476,4 @@ pub(crate) fn seed_sentinel(
 }
 
 #[cfg(test)]
-#[path = "map_tests.rs"]
 mod tests;
