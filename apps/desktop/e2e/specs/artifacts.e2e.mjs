@@ -316,11 +316,14 @@ describe("artifacts", () => {
     await finalAnswer(1, DONE);
     await setPane(true);
     const issues = await byTestId("artifact-issues");
-    await browser.waitUntil(async () => (await browser.execute((e) => e.textContent ?? "", issues)).includes("dn-libs "), {
-      timeout: 60_000,
-      timeoutMsg: "the chart artifact never reported",
-    });
-    const text = await browser.execute((e) => e.textContent ?? "", issues);
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-libs "), { timeout: 60_000 })
+      .catch(async () => {
+        // What the artifact said instead (a library that didn't load, a refused import).
+        throw new Error(`the chart artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
     const json = text.slice(text.indexOf("dn-libs ") + "dn-libs ".length);
     const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
     console.log("chart artifact:", JSON.stringify(r));
