@@ -1,4 +1,5 @@
 import { FilePlus, FileText, MessageSquarePlus, Trash2 } from "lucide-react";
+import { DataDefinitions } from "./DataDefinitions";
 import { BetterSearchOffer } from "./BetterSearch";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
@@ -229,6 +230,8 @@ export function ProjectView({
         </form>
 
         <ProjectFiles api={api} projectId={project.id} onChanged={onFilesChanged} />
+
+        <DataDefinitions api={api} projectId={project.id} />
 
         <section className="card" aria-labelledby={`${instructionsId}-chats`}>
           <h2 id={`${instructionsId}-chats`}>Chats</h2>

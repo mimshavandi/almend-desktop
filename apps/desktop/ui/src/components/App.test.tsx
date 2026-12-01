@@ -336,6 +336,19 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listDefinitions: async () => ({ definitions: [], files: [] }),
+    saveDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setDefinitionStatus: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     addProjectFiles: async (pid) => {
       const added = project.pick.map((x) => ({
         id: id(),
