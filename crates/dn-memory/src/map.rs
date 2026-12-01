@@ -603,6 +603,8 @@ pub struct DeletedEntity {
 /// whose origin was removed since, or (links) whose other end is gone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Restored {
+    /// Removal records not put back, because their origin was removed since.
+    pub left_out_removals: usize,
     /// Entities whose own origin was removed, or that the mail made and nothing of is left.
     pub left_out_entities: Vec<String>,
     pub left_out_aliases: Vec<String>,
@@ -2045,29 +2047,83 @@ pub(crate) fn restore_set(
 
 /// Part of "Delete all memories": every entity outside add-on scopes, with its aliases,
 /// links, waiting links and merge proposals. Returns copies for Undo.
-pub(crate) fn delete_all(conn: &Connection) -> Result<Vec<DeletedEntity>> {
+pub(crate) fn delete_all(conn: &Connection) -> Result<(Vec<DeletedEntity>, Vec<RemovalRecord>)> {
     let ids: Vec<String> = conn
         .prepare(
             "SELECT id FROM memory_entities WHERE scope NOT LIKE 'addon:%' ORDER BY created_at, id",
         )?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    // Copies first, so each holds its links before any other delete takes them.
+    // Copies first, so each holds its links before any other delete takes them, and the
+    // removal records that go with them, so an Undo puts back what the person removed.
     let copies = ids
         .iter()
         .map(|id| snapshot(conn, id))
         .collect::<Result<Vec<_>>>()?;
+    let mut removed = Vec::new();
+    {
+        let mut st = conn.prepare("SELECT what, origins FROM memory_map_removed ORDER BY what")?;
+        let rows: Vec<(String, Option<String>)> = st
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (what, origins) in rows {
+            let goes = if what.starts_with("alias|") {
+                !what.starts_with("alias|addon:")
+            } else {
+                ids.iter().any(|id| what.contains(id.as_str()))
+            };
+            if goes {
+                removed.push(RemovalRecord {
+                    what,
+                    origins: origins_from(origins)?,
+                });
+            }
+        }
+    }
     for d in &copies {
         if get_entity(conn, &d.detail.entity.id)?.is_some() {
             let now = snapshot(conn, &d.detail.entity.id)?;
             drop_entity(conn, &now)?;
         }
     }
-    conn.execute(
-        "DELETE FROM memory_map_removed WHERE what NOT LIKE 'alias|addon:%'",
-        [],
-    )?;
-    Ok(copies)
+    for r in &removed {
+        conn.execute("DELETE FROM memory_map_removed WHERE what = ?1", [&r.what])?;
+    }
+    Ok((copies, removed))
+}
+
+/// A record of something the person removed from what the mail made, kept by "Delete all
+/// memories" for its Undo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalRecord {
+    pub what: String,
+    #[serde(default)]
+    pub origins: Origins,
+}
+
+/// Puts back removal records after an Undo, except those holding content of an origin
+/// removed since. Returns how many were left out.
+pub(crate) fn restore_removals(
+    conn: &Connection,
+    records: &[RemovalRecord],
+    still_allowed: &dyn Fn(&Origins) -> bool,
+) -> Result<usize> {
+    let mut left_out = 0;
+    for r in records {
+        let ok = r.origins.is_empty()
+            || (still_allowed(&r.origins)
+                && match writable(conn, &r.origins) {
+                    Ok(()) => true,
+                    Err(MemoryError::OriginRemoved) => false,
+                    Err(e) => return Err(e),
+                });
+        if ok {
+            mark_removed(conn, &r.what, &r.origins)?;
+        } else {
+            left_out += 1;
+        }
+    }
+    Ok(left_out)
 }
 
 /// The person merges `from` into `into`: its aliases, links and memories move, and `from`
