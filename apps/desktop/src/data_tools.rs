@@ -204,9 +204,24 @@ fn run(
         tracing::warn!("data tool: a file's copy can't be read: {e}");
         format!("The copy of \"{}\" can't be read.", shown(&file.name))
     })?;
+    // The project's definitions apply to its own files, not to a file attached to the chat.
+    let definitions = match project_id.filter(|_| !file.attached) {
+        Some(p) => {
+            let db = state.db().map_err(|e| e.to_string())?;
+            dn_data::definitions::store::list(&db, p).map_err(|e| {
+                tracing::warn!("data tool: the project's definitions can't be read: {e}");
+                "The project's definitions can't be read.".to_string()
+            })?
+        }
+        None => Vec::new(),
+    };
     let result = match request {
-        Request::Profile(a) => dn_data::tool::run(&file.name, &bytes, a.sheet.as_deref()),
-        Request::Aggregate(a) => dn_data::tool::run_aggregate(&file.name, &bytes, a),
+        Request::Profile(a) => {
+            dn_data::tool::run_with(&file.name, &bytes, a.sheet.as_deref(), &definitions)
+        }
+        Request::Aggregate(a) => {
+            dn_data::tool::run_aggregate_with(&file.name, &bytes, a, &definitions)
+        }
     };
     // Plain text: dn-runtime quotes every tool result as untrusted when it builds the prompt
     // (ADR-0020 §2.4), so it isn't wrapped twice.
@@ -294,6 +309,76 @@ mod tests {
                 .await;
             assert!(out.is_error);
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The project's definitions reach both tools for its own files: the fact sheet lists
+    /// them and `metric` computes one exactly. Saving is the person's (here, the test's) act
+    /// through the store; neither tool writes a definition.
+    #[test]
+    fn a_projects_definitions_reach_its_data_tools() {
+        use dn_data::aggregate::{Filter, FilterOp, Op};
+        use dn_data::definitions::{Body, MetricQuery, SetBy, Source, Status, Target, store};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (st, project, dir) = state_with(&[(
+            "orders.csv",
+            b"amount,status\n10.50,paid\n4.00,refund\n20.00,paid\n",
+        )]);
+        {
+            let mut db = st.db().unwrap();
+            let body = Body {
+                name: "Revenue".into(),
+                synonyms: vec![],
+                description: None,
+                target: Target::Metric {
+                    file: "orders.csv".into(),
+                    query: MetricQuery {
+                        op: Op::Sum,
+                        measure: Some("amount".into()),
+                        filters: vec![Filter {
+                            column: "status".into(),
+                            op: FilterOp::IsNot,
+                            value: "refund".into(),
+                        }],
+                    },
+                },
+                status: Status::Confirmed,
+                set_by: SetBy::Person,
+                set_at_ms: 0,
+                source: Source::Added,
+            };
+            store::add(&mut db, project, &body, dn_store::now_ms()).unwrap();
+        }
+        let tools = DataTools {
+            state: Arc::clone(&st),
+            project_id: Some(project),
+            conversation_id: None,
+        };
+        let text = |out: &ToolOutput| match &out.content[0] {
+            dn_core::chat::ContentPart::Text { text } => text.clone(),
+            _ => panic!(),
+        };
+        rt.block_on(async {
+            let out = tools
+                .execute(&call(serde_json::json!({"file": "orders.csv"})))
+                .await;
+            let t = text(&out);
+            assert!(
+                t.contains("D1 \"Revenue\" (metric, confirmed): Sum of amount in orders.csv, where status is not refund"),
+                "{t}"
+            );
+            let out = tools
+                .execute(&ToolCall {
+                    id: "a".into(),
+                    name: dn_data::tool::AGGREGATE_TOOL_NAME.into(),
+                    arguments: serde_json::json!({"file": "orders.csv", "metric": "revenue"}),
+                })
+                .await;
+            assert!(!out.is_error, "{:?}", out.content);
+            assert!(text(&out).contains(": 30.50"), "{}", text(&out));
+        });
+        // Nothing outside the person's own action wrote a definition.
+        assert_eq!(store::list(&st.db().unwrap(), project).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
