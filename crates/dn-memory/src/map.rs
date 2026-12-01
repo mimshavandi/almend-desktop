@@ -115,12 +115,15 @@ str_enum!(AliasKind {
     Domain = "domain",
 });
 
+// How one entity relates to another, to a thread, or to the person. The commitment links are
+// read from the entity's side: `OwesUser` ("Dana owes you the form"), `OwedByUser` ("you owe
+// Dana the draft"). The stored values stay `owes` and `owed`.
 str_enum!(LinkKind {
     WorksAt = "works_at",
     MemberOf = "member_of",
     About = "about",
-    Owes = "owes",
-    Owed = "owed",
+    OwesUser = "owes",
+    OwedByUser = "owed",
 });
 
 /// Who made a row from mail headers (as `created_by`).
@@ -338,14 +341,15 @@ pub struct Link {
     pub id: String,
     pub scope: Scope,
     pub kind: LinkKind,
-    /// The person (works at, member of, owes, owed), organisation (member of, owes, owed) or
-    /// project (about).
+    /// The person (works at, member of, a commitment), organisation (member of, a commitment)
+    /// or project (about). For a commitment, the side that owes or is owed: [`LinkKind::OwesUser`]
+    /// means this entity owes the person, [`LinkKind::OwedByUser`] that the person owes it.
     pub entity_id: String,
     /// The organisation (works at) or project (member of).
     pub other_id: Option<String>,
     /// What a project is about: a thread, chat or file, as the caller names it.
     pub target: Option<String>,
-    /// The commitment's memory item (owes, owed).
+    /// The commitment's memory item (`OwesUser`, `OwedByUser`).
     pub item_id: Option<String>,
     pub due_at: Option<i64>,
     pub status: Status,
@@ -1529,6 +1533,11 @@ pub fn add_alias(
 
 fn add_alias_inner(conn: &Connection, e: &Entity, kind: AliasKind, value: &str) -> Result<Alias> {
     let value = alias_value(kind, value)?;
+    if kind == AliasKind::Domain && e.kind != EntityKind::Organisation {
+        return Err(MemoryError::Invalid(
+            "only an organisation can have a domain".into(),
+        ));
+    }
     if kind == AliasKind::Domain && is_shared_mail_domain(&value) {
         return Err(MemoryError::Invalid(format!(
             "{value} is a shared mail provider's domain, so it can't name one organisation"
@@ -1543,6 +1552,19 @@ fn add_alias_inner(conn: &Connection, e: &Entity, kind: AliasKind, value: &str) 
         .find(|a| a.kind == kind && a.value == value)
     {
         return Ok(a);
+    }
+    // An address or a domain names one entity. Names may repeat (two people called Dana):
+    // a lookup by name says it's ambiguous instead.
+    if kind != AliasKind::Name
+        && let Some(other) = matching_alias(conn, &e.scope, kind, &value)?
+            .into_iter()
+            .find(|o| o.id != e.id)
+    {
+        return Err(MemoryError::AliasTaken {
+            value,
+            entity_id: other.id,
+            name: other.name,
+        });
     }
     let mut a = new_alias(&e.id, kind, value, USER);
     a.sources = vec![settings_source(&e.id)];
@@ -1615,7 +1637,7 @@ fn check_shape(conn: &Connection, l: &NewLink) -> Result<Scope> {
                 && other.is_none()
                 && l.target.as_deref().is_some_and(|t| !t.trim().is_empty())
         }
-        LinkKind::Owes | LinkKind::Owed => {
+        LinkKind::OwesUser | LinkKind::OwedByUser => {
             matches!(e.kind, K::Person | K::Organisation) && other.is_none() && l.target.is_none()
         }
     };
@@ -1922,15 +1944,24 @@ fn live_sources(conn: &Connection, sources: &[Source]) -> Result<Option<Vec<Sour
 }
 
 /// Undo a delete. Aliases and links whose sources were forgotten since, or whose origin was
-/// removed (`still_allowed`), don't come back; the entity itself is refused when its own
-/// origin was removed, or when the mail made it and nothing of it is left.
+/// removed (`still_allowed`), don't come back. The entity itself is refused while memory is
+/// off, when its scope is gone (`scope_exists`: the app knows which projects and add-ons
+/// still exist), when its own origin was removed, or when the mail made it and nothing of
+/// it is left.
 pub fn restore_entity(
     conn: &Connection,
     d: &DeletedEntity,
     still_allowed: impl Fn(&Origins) -> bool,
+    scope_exists: impl Fn(&Scope) -> bool,
 ) -> Result<Restored> {
     atomic(conn, || {
-        restore_set(conn, std::slice::from_ref(d), &still_allowed, true)
+        restore_set(
+            conn,
+            std::slice::from_ref(d),
+            &still_allowed,
+            &scope_exists,
+            true,
+        )
     })
 }
 
@@ -1941,8 +1972,12 @@ pub(crate) fn restore_set(
     conn: &Connection,
     ds: &[DeletedEntity],
     still_allowed: &dyn Fn(&Origins) -> bool,
+    scope_exists: &dyn Fn(&Scope) -> bool,
     strict: bool,
 ) -> Result<Restored> {
+    if !enabled(conn)? {
+        return Err(MemoryError::Off);
+    }
     let allowed = |o: &Origins| -> Result<bool> {
         if o.is_empty() {
             return Ok(true);
@@ -1957,6 +1992,14 @@ pub(crate) fn restore_set(
     let mut out = Restored::default();
     let mut back = Vec::new();
     for d in ds {
+        if !scope_exists(&d.detail.entity.scope) {
+            // Its project (or add-on) was deleted since: it has nowhere to come back to.
+            if strict {
+                return Err(MemoryError::ScopeGone(d.detail.entity.scope.to_string()));
+            }
+            out.left_out_entities.push(d.detail.entity.id.clone());
+            continue;
+        }
         if !allowed(&d.detail.entity.origins)? {
             if strict {
                 return Err(MemoryError::OriginRemoved);
@@ -2200,6 +2243,7 @@ pub fn unmerge(
     conn: &Connection,
     m: &Merged,
     still_allowed: impl Fn(&Origins) -> bool,
+    scope_exists: impl Fn(&Scope) -> bool,
 ) -> Result<Restored> {
     atomic(conn, || {
         must_entity(conn, &m.into)?;
@@ -2215,7 +2259,7 @@ pub fn unmerge(
                 params![it, m.into],
             )?;
         }
-        restore_entity(conn, &m.from, still_allowed)
+        restore_entity(conn, &m.from, still_allowed, scope_exists)
     })
 }
 

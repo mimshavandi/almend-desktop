@@ -28,7 +28,10 @@ impl From<mem::MemoryError> for IpcError {
         match e {
             E::Off => IpcError::new("memory_off", "Memory is off. Turn it on to add memories."),
             E::NotFound(_) => IpcError::new("not_found", "That memory doesn't exist any more."),
-            E::SourcesGone | E::OriginRemoved => IpcError::new("expired", e.to_string()),
+            E::SourcesGone | E::OriginRemoved | E::ScopeGone(_) => {
+                IpcError::new("expired", e.to_string())
+            }
+            E::AliasTaken { .. } => IpcError::new("alias_taken", e.to_string()),
             E::Invalid(m) => IpcError::invalid(m),
             E::Sqlite(e) => {
                 tracing::warn!("memory: {e}");
@@ -415,6 +418,16 @@ fn take(undo: Id) -> IpcResult<Held> {
 }
 
 /// Whether content with these origins may come back: none is revoked or past its rule.
+/// Whether a memory scope still exists: the account always, a project until it's deleted.
+/// An add-on's own entities never go through Delete all.
+fn scope_exists(db: &rusqlite::Connection, s: &mem::Scope) -> bool {
+    match s {
+        mem::Scope::Account | mem::Scope::Addon(_) => true,
+        mem::Scope::Project(p) => dn_store::project::list_projects(db)
+            .is_ok_and(|ps| ps.iter().any(|x| x.project.id.to_string() == *p)),
+    }
+}
+
 fn allowed<'a>(
     conn: &'a rusqlite::Connection,
     settings: &'a crate::settings::Settings,
@@ -461,12 +474,13 @@ pub fn restore_all(state: &AppState, undo: Id) -> IpcResult<RestoredAll> {
     };
     let settings = state.settings()?;
     let db = state.db()?;
-    let r = mem::restore_all(&db, &all, allowed(&db, &settings))?;
+    let r = mem::restore_all(&db, &all, allowed(&db, &settings), |s| scope_exists(&db, s))?;
     Ok(RestoredAll {
         left_out: r.left_out_items.len()
             + r.map.left_out_entities.len()
             + r.map.left_out_aliases.len()
-            + r.map.left_out_links.len(),
+            + r.map.left_out_links.len()
+            + r.map.left_out_removals,
     })
 }
 
