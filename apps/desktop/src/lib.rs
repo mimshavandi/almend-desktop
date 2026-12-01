@@ -72,8 +72,8 @@ pub fn allowed_navigation(url: &tauri::Url) -> bool {
         // The artifact frame shell (T-ART-06): WebKitGTK and WebView2 also ask about sub-frame
         // navigations. Only the shell's own document; should the main window ever land there,
         // the shell removes the IPC globals and refuses to run (it renders only for a parent).
-        "artifact" => host == "localhost" && artifacts::is_navigable_path(url.path()),
-        "http" if host == "artifact.localhost" => artifacts::is_navigable_path(url.path()),
+        "artifact" => host == "localhost" && artifacts::is_frame_path(url.path()),
+        "http" if host == "artifact.localhost" => artifacts::is_frame_path(url.path()),
         "http" if cfg!(debug_assertions) => {
             (host == "localhost" || host == "127.0.0.1") && url.port() == Some(1420)
         }
@@ -505,9 +505,79 @@ mod tests {
 
 #[cfg(test)]
 mod capability_tests {
-    /// The capability is granted to the main webview by its label, not to the `main` window:
-    /// a child webview added to that window later (such as an artifact webview, #75) must not
-    /// inherit the app's commands.
+    /// Tauri's own `freezePrototype` is off in every config (it reached Windows artifact
+    /// frames too), and every webview that any capability names gets the app's copy of the
+    /// script instead (`window_state::FROZEN_WEBVIEWS`). A future webview with a capability
+    /// (an installed app's window, say) fails here until it gets the freeze too.
+    #[test]
+    fn every_webview_with_a_capability_has_its_prototype_frozen() {
+        for (name, text) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            (
+                "tauri.macos.conf.json",
+                include_str!("../tauri.macos.conf.json"),
+            ),
+            (
+                "tauri.windows.conf.json",
+                include_str!("../tauri.windows.conf.json"),
+            ),
+            (
+                "tauri.sandbox.conf.json",
+                include_str!("../tauri.sandbox.conf.json"),
+            ),
+            (
+                "tauri.updater.conf.json",
+                include_str!("../tauri.updater.conf.json"),
+            ),
+            (
+                "tauri.vulkan-linux.conf.json",
+                include_str!("../tauri.vulkan-linux.conf.json"),
+            ),
+            (
+                "tauri.vulkan-windows.conf.json",
+                include_str!("../tauri.vulkan-windows.conf.json"),
+            ),
+        ] {
+            let conf: serde_json::Value = serde_json::from_str(text).unwrap();
+            let freeze = &conf["app"]["security"]["freezePrototype"];
+            if name == "tauri.conf.json" {
+                assert_eq!(freeze, false, "{name}");
+            } else {
+                assert!(
+                    freeze.is_null() || freeze == false,
+                    "{name} turns Tauri's freeze back on"
+                );
+            }
+        }
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let cap: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let webviews = cap["webviews"].as_array();
+            assert!(
+                webviews.is_some(),
+                "{}: a capability names its webviews",
+                path.display()
+            );
+            for w in webviews.unwrap() {
+                let w = w.as_str().unwrap();
+                assert!(
+                    crate::window_state::FROZEN_WEBVIEWS.contains(&w),
+                    "{}: webview {w:?} has a capability but no frozen prototype",
+                    path.display()
+                );
+            }
+        }
+        assert!(
+            crate::window_state::FREEZE_PROTOTYPE_SCRIPT
+                .contains("Object.freeze(Object.prototype)")
+        );
+    }
+
     #[test]
     fn capability_is_scoped_to_the_main_webview_only() {
         let cap: serde_json::Value =

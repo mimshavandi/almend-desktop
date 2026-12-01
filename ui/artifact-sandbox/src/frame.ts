@@ -53,11 +53,15 @@ export interface FrameLike {
 export async function prepareDocument(
   type: ArtifactType,
   content: string,
-  opts: { allowNetwork?: boolean } = {},
+  opts: { allowNetwork?: boolean; libSources?: string } = {},
 ): Promise<{ html: string; nonce: string }> {
   const runtimes = await runtimesFor(rendererFor(type));
   const nonce = randomNonce();
-  return { html: buildDocument(type, content, runtimes, { nonce, allowNetwork: opts.allowNetwork === true }), nonce };
+  const doc = { nonce, allowNetwork: opts.allowNetwork === true };
+  return {
+    html: buildDocument(type, content, runtimes, opts.libSources ? { ...doc, libSources: opts.libSources } : doc),
+    nonce,
+  };
 }
 
 export class ArtifactFrame implements FrameLike {
@@ -85,7 +89,8 @@ export class ArtifactFrame implements FrameLike {
   async render(type: ArtifactType, content: string, opts: { allowNetwork?: boolean; title?: string } = {}): Promise<void> {
     const seq = ++this.renderSeq;
     const allowNetwork = opts.allowNetwork === true;
-    const { html, nonce } = await prepareDocument(type, content, { allowNetwork });
+    const libSources = new URL("/lib/", new URL(this.opts.frameUrl, location.href)).href;
+    const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources });
     if (seq !== this.renderSeq) return; // superseded while loading
 
     const url = new URL(this.opts.frameUrl, location.href);

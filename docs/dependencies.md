@@ -123,17 +123,18 @@ Exact versions pinned in `package.json` and `package-lock.json`. Runtime librari
 | sucrase 3.35.1 | bundled | in-frame JSX/TS transpiler for React artifacts; chosen over esbuild-wasm (pure JS, no wasm CSP, small) | MIT | T-ART-04 |
 | marked 18.3.0 | bundled | Markdown artifacts | MIT | T-ART-02 |
 | mermaid 12.3.0 | bundled, lazy chunk (≈3.7 MB) | Mermaid artifacts. **Heavy**: loaded only when a diagram is shown. Its optional `elkjs` dependency (EPL-2.0 OR GPL-3.0) is stubbed out of the bundle; other transitive deps are MIT/ISC/BSD-3-Clause/Apache-2.0, plus dompurify (MPL-2.0 OR Apache-2.0, used under Apache-2.0) and robust-predicates (Unlicense) | MIT | T-ART-02 |
-| **Approved, not yet added** (owner, 2026-11-30, [ADR-0024](adr/0024-artifacts-target-architecture.md) §3): the artifact library set, pinned when rollout step 1 adds them. The set's budget is 5–10 MB on disk; each is lazy-loaded from `artifact://localhost/lib/` only when an artifact imports it | | | | |
-| @tailwindcss/browser 4.x | bundled, lazy (≈0.3 MB) | Tailwind classes in React artifacts, CSS generated in the frame | MIT | ADR-0024 |
-| recharts 3.x | bundled, lazy (≈0.5 MB with its d3 parts) | charts | MIT | ADR-0024 |
-| lucide-react 0.x | bundled, lazy (≈0.8 MB) | icons | ISC | ADR-0024 |
-| d3 7.x | bundled, lazy (≈0.3 MB) | visualisations | ISC | ADR-0024 |
-| three 0.17x | bundled, lazy (≈0.7 MB) | 3D (WebGL in the frame) | MIT | ADR-0024 |
-| papaparse 5.x | bundled, lazy (≈0.02 MB) | CSV | MIT | ADR-0024 |
-| SheetJS (`xlsx`) Community Edition 0.20.x | bundled, lazy (≈0.9 MB) | spreadsheets. **From the `cdn.sheetjs.com` tarball with its checksum, never npm's `xlsx` 0.18.5** (unmaintained there, with known advisories). SheetJS Pro isn't used | Apache-2.0 | ADR-0024 |
-| mathjs 13.x | bundled, lazy (≈0.7 MB) | maths; its dependencies are MIT | Apache-2.0 | ADR-0024 |
-| date-fns 4.x | bundled, lazy (≈0.3 MB) | dates | MIT | ADR-0024 |
-| @almend/ui (ours) | bundled, lazy (≈0.1 MB) | a small UI kit from the Design System's tokens | Apache-2.0 | ADR-0024 |
+| **The artifact library set** (owner, 2026-11-30, [ADR-0024](adr/0024-artifacts-target-architecture.md) §3). Each is built into one ES module file by `scripts/libs.mjs`, served from `artifact://localhost/lib/` and loaded only when an artifact imports it. The built files are pinned by SHA-256 in `lib.lock.json`. React and react-dom (above) are shared through the import map. The set is ≈ 4.3 MB, within the 5–10 MB budget | | | | |
+| @tailwindcss/browser 4.3.5 | bundled, lazy (280 KB) | Tailwind classes in React artifacts (`import "tailwindcss"`); CSS generated in the frame | MIT | ADR-0024 step 1 |
+| recharts 3.11.3 | bundled, lazy (669 KB, with its d3 parts and redux) | charts; its dependencies are MIT, ISC and BSD-3-Clause (victory-vendor's d3 parts) | MIT | ADR-0024 step 1 |
+| lucide-react 1.85.0 | bundled, lazy (874 KB, every icon) | icons (the owner moved the approved 0.x line to 1.x, 2026-12-01) | ISC | ADR-0024 step 1 |
+| d3 7.9.2 | bundled, lazy (276 KB) | visualisations; its parts are ISC, d3-ease BSD-3-Clause | ISC | ADR-0024 step 1 |
+| three 0.187.0 | bundled, lazy (731 KB) | 3D (WebGL in the frame), the main entry only (the owner moved the approved 0.17x line to 0.187, 2026-12-01) | MIT | ADR-0024 step 1 |
+| papaparse 5.7.1 | bundled, lazy (19 KB) | CSV | MIT | ADR-0024 step 1 |
+| SheetJS (`xlsx`) Community Edition 0.20.3 | bundled, lazy (490 KB) | spreadsheets. **From the `cdn.sheetjs.com` tarball (the lock file keeps its integrity hash), never npm's `xlsx` 0.18.5** (unmaintained there, with known advisories). SheetJS Pro isn't used | Apache-2.0 | ADR-0024 step 1 |
+| mathjs 15.3.0 | bundled, lazy (736 KB) | maths; its dependencies are MIT. **15.x, not the approved 13.x:** every 13.x release has a high-severity advisory (GHSA-jvff-x2qm-6286); the owner approved 15.3.0 (2026-12-01) | Apache-2.0 | ADR-0024 step 1 |
+| date-fns 4.4.0 | bundled, lazy (70 KB) | dates | MIT | ADR-0024 step 1 |
+| **Approved, not yet added** (ADR-0024 §3) | | | | |
+| @almend/ui (ours) | bundled, lazy (≈0.1 MB) | a small UI kit from the Design System's tokens; needs a Design System proposal first | Apache-2.0 | ADR-0024 |
 | esbuild 0.28.2 | dev | bundles runtimes and the host library | MIT | T-ART-02 |
 | typescript 5.9.3 | dev | strict type-check | Apache-2.0 | T-ART-02 |
 | @playwright/test 1.57.0 | dev | UI flow and sandbox escape tests in Chromium + WebKit | Apache-2.0 | T-ART-05 |

@@ -15,18 +15,41 @@ pub const TOOL_REWRITE: &str = "artifact_rewrite";
 /// Type names the tools accept (`type` field).
 pub const TYPE_NAMES: [&str; 6] = ["html", "react", "svg", "mermaid", "markdown", "code"];
 
+/// The libraries a React artifact may import (ADR-0024 §3): the bare names of the sandbox's
+/// library set, `LIBS` in ui/artifact-sandbox/scripts/libs.mjs. Change both together.
+pub const ARTIFACT_LIBRARIES: [&str; 13] = [
+    "react",
+    "react/jsx-runtime",
+    "react-dom",
+    "react-dom/client",
+    "recharts",
+    "lucide-react",
+    "d3",
+    "three",
+    "papaparse",
+    "xlsx",
+    "mathjs",
+    "date-fns",
+    "tailwindcss",
+];
+
+const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained document shown \
+    next to the chat (web page, React component, SVG, Mermaid diagram, Markdown document or code \
+    file). Use it for substantial content the user may reuse or iterate on, not for short \
+    answers. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
+    file that `export default`s a component. Use `html` only for a simple, mostly static page. \
+    Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
+    A React artifact may import only these libraries, which are bundled offline: react, \
+    react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
+    (SheetJS spreadsheets), mathjs and date-fns. For Tailwind CSS classes, add `import \"tailwindcss\";`. \
+    Any other import fails. Returns the artifact id.";
+
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: TOOL_CREATE.into(),
-            description: "Create an artifact: a self-contained document shown next to the chat \
-                (web page, React component, SVG, Mermaid diagram, Markdown document or code file). \
-                Use it for substantial content the user may reuse or iterate on, not for short \
-                answers. HTML and React run in a sandbox without network access, so inline all \
-                CSS and JS; React artifacts are one JSX file that `export default`s a component \
-                and may import only `react` and `react-dom`. Returns the artifact id."
-                .into(),
+            description: ARTIFACT_CREATE_DESCRIPTION.into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {

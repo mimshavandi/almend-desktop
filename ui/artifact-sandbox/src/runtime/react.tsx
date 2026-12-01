@@ -1,59 +1,59 @@
-// React artifacts: one JSX/TSX file, transpiled here with sucrase and rendered with the vendored
-// React. Imports resolve only to the allow-listed modules below; there is no network.
-import * as React from "react";
-import * as ReactDOM from "react-dom";
-import * as ReactDOMClient from "react-dom/client";
-import * as JsxRuntime from "react/jsx-runtime";
+// React artifacts: one JSX/TSX file, transpiled here with sucrase. React and every library the
+// artifact imports come from the library set (ADR-0024 §3): ES modules on the artifact origin's
+// `/lib/`, found through the document's import map and loaded only when imported. Any other
+// import is refused; there is no network.
+import type * as ReactNS from "react";
+import type * as ReactDOMClientNS from "react-dom/client";
 import { transform } from "sucrase";
 import { readSource, reportIssue, showError } from "./source";
 
-const MODULES: Record<string, unknown> = {
-  react: React,
-  "react-dom": ReactDOM,
-  "react-dom/client": ReactDOMClient,
-  "react/jsx-runtime": JsxRuntime,
-};
+const LIBS: readonly string[] = __DN_LIBS__;
+/** What every React artifact needs, whatever it imports. */
+const BASE = ["react", "react-dom/client", "react/jsx-runtime"];
 
-function requireModule(name: string): unknown {
-  const m = MODULES[name];
-  if (m === undefined) {
-    throw new Error(
-      `Cannot import "${name}": React artifacts can import only ${Object.keys(MODULES).join(", ")} (no network).`,
-    );
+/**
+ * A module as the transpiled code's `require` returns it: its exports, flagged as an ES module
+ * so `import X from "…"` gets the real default export (sucrase's interop reads `__esModule`).
+ */
+type Loaded = Record<string, unknown>;
+
+async function load(name: string): Promise<Loaded> {
+  // A bare name: the import map resolves it to its `/lib/` file.
+  const ns = (await import(name)) as Record<string, unknown>;
+  return Object.assign({ __esModule: true }, ns);
+}
+
+function unavailable(name: string): Error {
+  return new Error(`"${name}" isn't available in artifacts. Use: ${LIBS.join(", ")}.`);
+}
+
+/**
+ * The library names the code asks for, from sucrase's output (every import becomes
+ * `require('name')`). Only names in the set are loaded; any other `require` fails when it runs.
+ */
+function wanted(code: string): string[] {
+  const names = new Set(BASE);
+  for (const m of code.matchAll(/\brequire\((['"])([^'"\\]+)\1\)/g)) {
+    const name = m[2];
+    if (name !== undefined && LIBS.includes(name)) names.add(name);
   }
-  return m;
+  return [...names];
 }
 
 interface ModuleRecord {
   exports: Record<string, unknown>;
 }
 
-class Boundary extends React.Component<{ children: React.ReactNode }, { error: Error | null }> {
-  override state = { error: null as Error | null };
-  static getDerivedStateFromError(error: Error): { error: Error } {
-    return { error };
-  }
-  override componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    reportIssue({ kind: "render", message: `${error.name}: ${error.message}`, detail: info.componentStack ?? "" });
-  }
-  override render(): React.ReactNode {
-    if (this.state.error) {
-      return React.createElement("pre", { className: "dn-error" }, `Component crashed\n\n${this.state.error.message}`);
-    }
-    return this.props.children;
-  }
-}
-
-function pickComponent(mod: ModuleRecord): React.ComponentType | null {
+function pickComponent(mod: ModuleRecord): ReactNS.ComponentType | null {
   const ex = mod.exports;
   const candidates = [ex["default"], ...Object.values(ex)];
   for (const c of candidates) {
-    if (typeof c === "function") return c as React.ComponentType;
+    if (typeof c === "function") return c as ReactNS.ComponentType;
   }
   return null;
 }
 
-function run(): void {
+async function run(): Promise<void> {
   let code: string;
   try {
     code = transform(readSource(), {
@@ -66,6 +66,22 @@ function run(): void {
     showError("React artifact has a syntax error", e);
     return;
   }
+
+  const modules = new Map<string, Loaded>();
+  try {
+    await Promise.all(wanted(code).map(async (n) => modules.set(n, await load(n))));
+  } catch (e) {
+    showError("A library didn't load", e);
+    return;
+  }
+  const requireModule = (name: string): unknown => {
+    const m = modules.get(name);
+    if (m === undefined) throw unavailable(name);
+    return m;
+  };
+  const React = modules.get("react") as unknown as typeof ReactNS;
+  const ReactDOMClient = modules.get("react-dom/client") as unknown as typeof ReactDOMClientNS;
+
   const mod: ModuleRecord = { exports: {} };
   const w = window as unknown as { __dnModule: ModuleRecord; __dnRequire: typeof requireModule };
   w.__dnModule = mod;
@@ -89,11 +105,26 @@ function run(): void {
     showError("React artifact has no component", new Error("export a component with `export default function App() { … }`"));
     return;
   }
+
+  class Boundary extends React.Component<{ children: ReactNS.ReactNode }, { error: Error | null }> {
+    override state = { error: null as Error | null };
+    static getDerivedStateFromError(error: Error): { error: Error } {
+      return { error };
+    }
+    override componentDidCatch(error: Error, info: ReactNS.ErrorInfo): void {
+      reportIssue({ kind: "render", message: `${error.name}: ${error.message}`, detail: info.componentStack ?? "" });
+    }
+    override render(): ReactNS.ReactNode {
+      if (this.state.error) {
+        return React.createElement("pre", { className: "dn-error" }, `Component crashed\n\n${this.state.error.message}`);
+      }
+      return this.props.children;
+    }
+  }
+
   const root = document.getElementById("root");
   if (!root) return;
-  ReactDOMClient.createRoot(root).render(
-    React.createElement(Boundary, null, React.createElement(Component)),
-  );
+  ReactDOMClient.createRoot(root).render(React.createElement(Boundary, null, React.createElement(Component)));
 }
 
-run();
+void run();
