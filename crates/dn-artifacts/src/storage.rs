@@ -137,8 +137,11 @@ impl<'c> ArtifactData<'c> {
             .optional()?)
     }
 
-    /// Store `value` under `key`, tagged with the writing version's `origins`. Refused (and
-    /// nothing changes) when the artifact's storage would go over [`MAX_STORAGE_BYTES`].
+    /// Store `value` under `key`, tagged with the writing version's `origins` **and every origin
+    /// already anywhere in this artifact's storage**: code can read a tagged value and write it
+    /// back under any key, so the store is tainted as a whole (ADR-0022). A removal then deletes
+    /// everything written while tagged data was present. Refused (and nothing changes) when the
+    /// artifact's storage would go over [`MAX_STORAGE_BYTES`].
     pub fn set(&self, id: Id, key: &str, value: &str, origins: &Origins) -> Result<()> {
         if key.is_empty() || key.len() > MAX_KEY_BYTES {
             return Err(ArtifactError::InvalidStorage(format!(
@@ -160,6 +163,17 @@ impl<'c> ArtifactData<'c> {
                 needed: total,
             });
         }
+        // The store's origins include this key's own, so an overwrite keeps them too.
+        let mut tagged = origins.clone();
+        let mut st = tx.conn.prepare(
+            "SELECT origins FROM artifact_storage WHERE artifact_id = ?1 AND origins IS NOT NULL",
+        )?;
+        for stored in st.query_map([id.to_string()], |r| r.get::<_, String>(0))? {
+            let present = Origins::from_json(Some(&stored?))
+                .map_err(|e| ArtifactError::Corrupt(format!("storage origins: {e}")))?;
+            tagged = tagged.union(&present);
+        }
+        drop(st);
         tx.conn.execute(
             &format!(
                 "INSERT INTO artifact_storage (artifact_id, key, value, origins, updated_at)
@@ -167,7 +181,7 @@ impl<'c> ArtifactData<'c> {
                  ON CONFLICT (artifact_id, key) DO UPDATE
                     SET value = excluded.value, origins = excluded.origins, updated_at = excluded.updated_at"
             ),
-            params![id.to_string(), key, value, origins.to_json()],
+            params![id.to_string(), key, value, tagged.to_json()],
         )?;
         tx.commit()?;
         Ok(())
@@ -332,14 +346,74 @@ mod tests {
         assert_eq!(left, 0);
     }
 
+    /// A value read from tagged storage can be written back by any version, under any key:
+    /// v2 (made from mail) stores it, the person restores v1 (untagged), v1 copies it to a new
+    /// key, and revoking mail removes both.
+    #[test]
+    fn an_untagged_version_copying_tagged_data_is_tagged_too() {
+        let c = db();
+        let conv = Id::new();
+        let s = ArtifactStore::new(&c);
+        let v1 = s
+            .create(
+                conv,
+                &ArtifactType::React,
+                "App",
+                "x",
+                &[],
+                &[ArtifactCapability::Storage],
+                &OpContext::user(),
+            )
+            .unwrap();
+        let id = v1.artifact_id;
+        let v2 = s
+            .rewrite(
+                conv,
+                id,
+                None,
+                "y",
+                None,
+                &OpContext::model(None).with_origins(gmail()),
+            )
+            .unwrap();
+        let d = ArtifactData::new(&c);
+        let v2_origins = s.version_origins(id, v2.version.n).unwrap();
+        assert!(!v2_origins.is_empty());
+        d.set(id, "lease", "ends May SECRET", &v2_origins).unwrap();
+        let v3 = s.rollback(conv, id, 1, &OpContext::user()).unwrap();
+        let v3_origins = s.version_origins(id, v3.version.n).unwrap();
+        assert!(v3_origins.is_empty(), "the restored v1 is untagged");
+        let copied = d.get(id, "lease").unwrap().unwrap();
+        d.set(id, "copy", &copied, &v3_origins).unwrap();
+        // Overwriting the tagged key from the untagged version keeps its tag too.
+        d.set(id, "lease", "overwritten", &v3_origins).unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: OriginId::mcp("gmail").unwrap(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        assert!(d.keys(id).unwrap().is_empty(), "{:?}", d.keys(id).unwrap());
+        // Once nothing tagged is left, new writes are untagged again.
+        d.set(id, "fresh", "v", &v3_origins).unwrap();
+        assert!(
+            origins_present(&c).unwrap().is_empty(),
+            "the redacted v2 and the new key are untagged"
+        );
+        assert_eq!(d.keys(id).unwrap(), ["fresh"]);
+    }
+
     #[test]
     fn a_removal_deletes_tagged_values_keys_and_all() {
         let c = db();
         let id = artifact(&c, Id::new(), &[]);
         let d = ArtifactData::new(&c);
+        // Written before anything tagged was there: it stays.
+        d.set(id, "mine", "kept", &Origins::new()).unwrap();
         d.set(id, "from-mail SECRET", "Lease ends May", &gmail())
             .unwrap();
-        d.set(id, "mine", "kept", &Origins::new()).unwrap();
         assert!(
             origins_present(&c)
                 .unwrap()
