@@ -2003,7 +2003,7 @@ pub enum Verdict {
     /// It may load. `report` may hold Warnings that were accepted (or, in the app until
     /// #452, logged). The key is what was checked: call [`still_same`] with it right before
     /// loading, so a file changed in between isn't loaded.
-    Load(Report, CheckKey),
+    Load(Report, Box<CheckKey>),
     /// It may not: Blocked, or Warnings that weren't accepted.
     Refuse(Report),
 }
@@ -2076,7 +2076,7 @@ pub fn gate(
         }
     };
     if accepted(&report, on_warnings, templates) {
-        Verdict::Load(report, key)
+        Verdict::Load(report, Box::new(key))
     } else {
         Verdict::Refuse(report)
     }
