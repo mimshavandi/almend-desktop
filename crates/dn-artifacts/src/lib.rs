@@ -9,12 +9,14 @@
 pub mod error;
 pub mod files;
 pub mod protocol;
+pub mod storage;
 pub mod store;
 
 pub use error::{ArtifactError, Result};
 pub use protocol::{
     ARTIFACT_LIBRARIES, execute_tool_call, op_from_tool_call, tool_result, tool_specs,
 };
+pub use storage::{ArtifactData, Grant, MAX_KEY_BYTES, MAX_STORAGE_BYTES};
 pub use store::{
     Applied, ArtifactStore, ArtifactSummary, OpContext, migrations, origins_present,
     remove_by_origin, type_name,

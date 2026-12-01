@@ -18,6 +18,7 @@ fn migrations_run_under_dn_store_and_are_idempotent() {
         .apply(
             conv,
             &ArtifactOp::Create {
+                capabilities: Vec::new(),
                 files: Vec::new(),
                 artifact_type: ArtifactType::Markdown,
                 title: "Notes".into(),

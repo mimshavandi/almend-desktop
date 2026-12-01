@@ -50,6 +50,13 @@ pub enum ArtifactError {
     #[error("{0}")]
     InvalidFiles(String),
 
+    /// A storage request breaks a rule (ADR-0024 §4.1), phrased for the artifact's code.
+    #[error("{0}")]
+    InvalidStorage(String),
+
+    #[error("this artifact's storage is full: it would need {needed} bytes of {max}")]
+    StorageFull { max: usize, needed: usize },
+
     #[error("invalid input for tool `{tool}`: {reason}")]
     InvalidToolInput { tool: String, reason: String },
 

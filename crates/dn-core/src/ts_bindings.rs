@@ -20,6 +20,7 @@ fn export_all(dir: &Path) {
         Id,
         ArtifactType,
         Author,
+        ArtifactCapability,
         ArtifactFile,
         FileBody,
         ArtifactVersion,
