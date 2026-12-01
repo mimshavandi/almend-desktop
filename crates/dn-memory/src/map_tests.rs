@@ -235,17 +235,175 @@ fn received_mail_never_adds_to_the_persons_own_entity() {
     assert!(o.entities.is_empty());
     assert_eq!(entity(&c, &me.id).unwrap().unwrap().aliases.len(), before);
     assert_eq!(count(&c, "memory_links"), 0);
-    // The person's own sent mail vouches for its recipients.
+    // The person's own sent mail vouches for its recipients' addresses only: a reply's
+    // display names are copied from the mail it answers.
     let sent = Observation {
         sent_by_user: true,
         from: party("me@example.net", None, None),
         to: vec![dana()],
         ..received("m2", party("", None, None), false)
     };
-    observe(&c, &sent).unwrap();
+    let o = observe(&c, &sent).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    assert_eq!(p.name, "d.ruiz@example.org");
+    assert!(active_links(&c, &p.id).unwrap().is_empty());
+    assert_eq!(
+        o.refused.iter().map(|r| r.what).collect::<Vec<_>>(),
+        [
+            Refusable::NameAlias,
+            Refusable::DomainAlias,
+            Refusable::WorksAt
+        ]
+    );
+}
+
+#[test]
+fn multi_tenant_and_free_domains_never_name_an_organisation() {
+    for d in [
+        "evil.onmicrosoft.com",
+        "onmicrosoft.com",
+        "x.googlegroups.com",
+        "duck.com",
+        "tuta.com",
+        "mail.de",
+        "seznam.cz",
+        "naver.com",
+        "att.net",
+        "mail.co.uk",
+    ] {
+        assert!(is_shared_mail_domain(d), "{d}");
+    }
+    assert!(!is_shared_mail_domain("example.org"));
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    let o = observe(
+        &c,
+        &received(
+            "m2",
+            party(
+                "ceo@evil.onmicrosoft.com",
+                Some("Jonas Weber"),
+                Some("evil.onmicrosoft.com"),
+            ),
+            true,
+        ),
+    )
+    .unwrap();
+    assert!(o.refused.iter().any(|r| r.what == Refusable::WorksAt));
+    // A new domain makes a new organisation, even when one is named like it.
+    let org = one(&c, AliasKind::Domain, "example.org");
+    rename_entity(&c, &org.id, "other.org").unwrap();
+    observe(
+        &c,
+        &received(
+            "m3",
+            party("x@other.org", Some("Ana Silva"), Some("other.org")),
+            true,
+        ),
+    )
+    .unwrap();
+    let other = one(&c, AliasKind::Domain, "other.org");
+    assert_ne!(other.id, org.id);
+    assert!(
+        entity(&c, &org.id)
+            .unwrap()
+            .unwrap()
+            .aliases
+            .iter()
+            .all(|a| a.value != "other.org")
+    );
+}
+
+#[test]
+fn undo_doesnt_bring_back_a_forgotten_mails_name() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    observe(
+        &c,
+        &received("m2", party("d.ruiz@example.org", None, None), true),
+    )
+    .unwrap();
     let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
     assert_eq!(p.name, "Dana Ruiz");
-    assert_eq!(active_links(&c, &p.id).unwrap().len(), 1);
+    let held = delete_entity(&c, &p.id).unwrap();
+    forget(&c, Forget::Source(SourceKind::Message, "m1")).unwrap();
+    restore_entity(&c, &held, |_| true).unwrap();
+    assert_eq!(
+        get_entity(&c, &p.id).unwrap().unwrap().name,
+        "d.ruiz@example.org"
+    );
+    // The same through a merge's Undo.
+    observe(
+        &c,
+        &received(
+            "m3",
+            party("jonas@example.com", Some("Jonas Weber"), None),
+            true,
+        ),
+    )
+    .unwrap();
+    let j = one(&c, AliasKind::Email, "jonas@example.com");
+    let m = merge(&c, &j.id, &p.id).unwrap();
+    forget(&c, Forget::Source(SourceKind::Message, "m3")).unwrap();
+    unmerge(&c, &m, |_| true).ok();
+    assert!(
+        get_entity(&c, &j.id)
+            .unwrap()
+            .is_none_or(|e| e.name != "Jonas Weber")
+    );
+}
+
+#[test]
+fn a_memory_and_its_entity_share_a_scope() {
+    let c = db();
+    let p = add_entity(
+        &c,
+        Scope::Project("p1".into()),
+        EntityKind::Person,
+        "Dana Ruiz",
+    )
+    .unwrap();
+    let it = add_user(
+        &c,
+        Scope::Account,
+        Kind::Commitment,
+        "Dana Ruiz",
+        "Send the draft",
+        None,
+    )
+    .unwrap();
+    assert!(matches!(
+        set_subject_entity(&c, &it.id, Some(&p.id)),
+        Err(MemoryError::Invalid(_))
+    ));
+    let l = NewLink {
+        kind: LinkKind::Owes,
+        entity_id: p.id.clone(),
+        other_id: None,
+        target: None,
+        item_id: Some(it.id.clone()),
+        due_at: None,
+        source: None,
+    };
+    assert!(matches!(link(&c, l.clone()), Err(MemoryError::Invalid(_))));
+    let mine = add_user(
+        &c,
+        Scope::Project("p1".into()),
+        Kind::Commitment,
+        "Dana Ruiz",
+        "Send it",
+        None,
+    )
+    .unwrap();
+    set_subject_entity(&c, &mine.id, Some(&p.id)).unwrap();
+    link(
+        &c,
+        NewLink {
+            item_id: Some(mine.id),
+            ..l
+        },
+    )
+    .unwrap();
 }
 
 #[test]

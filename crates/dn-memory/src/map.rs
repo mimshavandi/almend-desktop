@@ -4,8 +4,9 @@
 //! Rules enforced here, not left to callers:
 //! - **Header facts** ([`observe`]) are active at once, but only what the mail vouches for:
 //!   a name alias, a domain alias and a *works at* link come only from an authenticated
-//!   sender, or from the recipients of the person's own sent mail. Everything else gives at
-//!   most an address alias, and each thing left out is reported in [`Observed::refused`].
+//!   sender. Everything else (an unauthenticated sender, any recipient, the recipients of
+//!   the person's own sent mail too) gives at most an address alias, and each thing left
+//!   out is reported in [`Observed::refused`].
 //! - **Domains:** the caller passes the registrable domain it computed (by the Public Suffix
 //!   List). It must contain the address's domain, and a shared mail provider's domain
 //!   ([`SHARED_MAIL_DOMAINS`]) never becomes an organisation's alias.
@@ -129,40 +130,117 @@ const USER: &str = "user";
 /// Mail providers whose domain many unrelated people share. Never an organisation's alias.
 pub const SHARED_MAIL_DOMAINS: &[&str] = &[
     "126.com",
+    "139.com",
     "163.com",
+    "alice.it",
+    "aliyun.com",
     "aol.com",
+    "arcor.de",
+    "att.net",
+    "bell.net",
+    "bigpond.com",
+    "bk.ru",
+    "bluewin.ch",
+    "bol.com.br",
+    "btinternet.com",
     "comcast.net",
+    "cox.net",
+    "daum.net",
+    "disroot.org",
+    "duck.com",
+    "email.com",
     "fastmail.com",
+    "fastmail.fm",
+    "foxmail.com",
     "free.fr",
+    "freenet.de",
     "gmail.com",
+    "gmx.at",
+    "gmx.ch",
     "gmx.com",
     "gmx.de",
     "gmx.net",
     "googlemail.com",
+    "hanmail.net",
     "hey.com",
+    "hispeed.ch",
+    "home.nl",
     "hotmail.com",
+    "hushmail.com",
     "icloud.com",
+    "inbox.com",
+    "inbox.ru",
+    "interia.pl",
+    "kpnmail.nl",
+    "laposte.net",
     "libero.it",
+    "list.ru",
     "live.com",
+    "lycos.com",
     "mac.com",
     "mail.com",
+    "mail.de",
     "mail.ru",
+    "mailbox.org",
+    "mailfence.com",
     "me.com",
     "msn.com",
+    "naver.com",
+    "nifty.com",
+    "ntlworld.com",
+    "o2.pl",
+    "ocn.ne.jp",
+    "onet.pl",
+    "optusnet.com.au",
     "orange.fr",
     "outlook.com",
     "pm.me",
+    "posteo.de",
+    "posteo.net",
     "proton.me",
+    "protonmail.ch",
     "protonmail.com",
     "qq.com",
+    "rambler.ru",
+    "rediffmail.com",
+    "riseup.net",
+    "rocketmail.com",
+    "rogers.com",
+    "runbox.com",
+    "sbcglobal.net",
+    "seznam.cz",
+    "sfr.fr",
+    "shaw.ca",
+    "sina.com",
+    "sky.com",
+    "skynet.be",
+    "sohu.com",
+    "startmail.com",
     "t-online.de",
+    "talktalk.net",
+    "telenet.be",
+    "terra.com.br",
+    "tiscali.it",
+    "tuta.com",
     "tuta.io",
     "tutanota.com",
+    "tutanota.de",
+    "ukr.net",
+    "uol.com.br",
+    "usa.com",
+    "verizon.net",
+    "virgilio.it",
+    "virginmedia.com",
+    "wanadoo.fr",
     "web.de",
+    "wp.pl",
+    "xtra.co.nz",
     "yahoo.com",
     "yandex.com",
     "yandex.ru",
+    "yeah.net",
     "ymail.com",
+    "ziggo.nl",
     "zoho.com",
 ];
 
@@ -176,15 +254,40 @@ pub const SHARED_MAIL_PROVIDERS: &[&str] = &[
     "hotmail",
     "icloud",
     "live",
+    "mail",
+    "naver",
     "msn",
     "outlook",
     "proton",
     "protonmail",
+    "rambler",
+    "rediffmail",
+    "seznam",
+    "tuta",
     "tutanota",
     "yahoo",
     "yandex",
     "ymail",
     "zoho",
+];
+
+/// Domains under which anyone can get their own tenant or relay address
+/// (`evil.onmicrosoft.com`, a forwarding alias): never an organisation's alias, whatever
+/// the label before them. The Public Suffix List's private section splits some of these
+/// into separate registrable domains, which is why they are matched as suffixes here.
+pub const MULTI_TENANT_SUFFIXES: &[&str] = &[
+    "addy.io",
+    "anonaddy.com",
+    "anonaddy.me",
+    "duck.com",
+    "gappssmtp.com",
+    "googlegroups.com",
+    "mozmail.com",
+    "onmicrosoft.com",
+    "privaterelay.appleid.com",
+    "simplelogin.co",
+    "simplelogin.com",
+    "slmail.me",
 ];
 
 pub fn is_shared_mail_domain(domain: &str) -> bool {
@@ -193,6 +296,9 @@ pub fn is_shared_mail_domain(domain: &str) -> bool {
             .split('.')
             .next()
             .is_some_and(|label| SHARED_MAIL_PROVIDERS.contains(&label))
+        || MULTI_TENANT_SUFFIXES
+            .iter()
+            .any(|t| domain == *t || domain.ends_with(&format!(".{t}")))
 }
 
 /// A person, organisation or project.
@@ -289,7 +395,10 @@ pub struct MergeProposal {
 pub struct Party {
     pub address: String,
     pub display_name: Option<String>,
-    /// The address's registrable domain, computed by the caller.
+    /// The address's registrable domain, computed by the caller with the Public Suffix
+    /// List *including its private section* (so `tenant.example-host.com` is its own
+    /// domain, not `example-host.com`), as an ASCII A-label. A domain not yet in the map
+    /// always makes a new organisation; it never joins an existing one, whatever its name.
     pub registrable_domain: Option<String>,
 }
 
@@ -301,7 +410,9 @@ pub struct Observation {
     pub source: Source,
     /// The sender is authenticated (the source's DMARC/DKIM/SPF result).
     pub authenticated: bool,
-    /// The person sent it: then the recipients are theirs to vouch for, and the sender is them.
+    /// The person sent it: the sender is them, and the recipients' addresses are theirs to
+    /// vouch for. Only the addresses: a reply copies the recipients' display names from the
+    /// mail it answers, so a name comes from the person's contacts or their own words.
     pub sent_by_user: bool,
     pub from: Party,
     /// To and Cc.
@@ -1029,7 +1140,7 @@ pub fn observe(conn: &Connection, o: &Observation) -> Result<Observed> {
         }
         let to = o.to.iter().take(MAX_RECIPIENTS);
         let parties: Vec<(&Party, bool)> = if o.sent_by_user {
-            to.map(|p| (p, true)).collect()
+            to.map(|p| (p, false)).collect()
         } else if o.authenticated {
             std::iter::once((&o.from, true))
                 .chain(to.map(|p| (p, false)))
@@ -1509,6 +1620,20 @@ fn check_shape(conn: &Connection, l: &NewLink) -> Result<Scope> {
     if !ok {
         return bad("doesn't fit these entities");
     }
+    if let Some(item) = &l.item_id {
+        let item_scope: Option<String> = conn
+            .query_row(
+                "SELECT scope FROM memory_items WHERE id = ?1",
+                [item],
+                |r| r.get(0),
+            )
+            .optional()?;
+        match item_scope {
+            None => return Err(MemoryError::NotFound(item.clone())),
+            Some(sc) if sc != e.scope.to_string() => return bad("joins two scopes"),
+            Some(_) => {}
+        }
+    }
     if other.as_ref().is_some_and(|o| o.scope != e.scope) {
         return bad("joins two scopes");
     }
@@ -1663,7 +1788,20 @@ pub fn remove_link(conn: &Connection, id: &str) -> Result<()> {
 pub fn set_subject_entity(conn: &Connection, item_id: &str, entity: Option<&str>) -> Result<()> {
     atomic(conn, || {
         if let Some(e) = entity {
-            must_entity(conn, e)?;
+            let e = must_entity(conn, e)?;
+            let item_scope: Option<String> = conn
+                .query_row(
+                    "SELECT scope FROM memory_items WHERE id = ?1",
+                    [item_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let item_scope = item_scope.ok_or_else(|| MemoryError::NotFound(item_id.into()))?;
+            if item_scope != e.scope.to_string() {
+                return Err(MemoryError::Invalid(
+                    "a memory and the entity it's about must be in the same scope".into(),
+                ));
+            }
         }
         let n = conn.execute(
             "UPDATE memory_items SET subject_entity = ?2 WHERE id = ?1",
@@ -1850,6 +1988,10 @@ pub(crate) fn restore_set(
         insert_entity(conn, &d.detail.entity)?;
         for a in aliases {
             insert_alias(conn, &a)?;
+        }
+        if d.detail.entity.created_by == HEADERS {
+            // Its name may have come from a mail forgotten since: only what came back names it.
+            rename_from_aliases(conn, &d.detail.entity.id)?;
         }
         back.push(d);
     }
@@ -2085,6 +2227,35 @@ pub(crate) fn forget_sources(conn: &Connection, what: Forget<'_>) -> Result<()> 
     drop_empty_entities(conn)
 }
 
+/// A header-made entity whose name no alias backs takes its name from one that does (a name,
+/// else an address, else a domain), with that alias's origins.
+fn rename_from_aliases(conn: &Connection, id: &str) -> Result<()> {
+    let backed: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM memory_entities e JOIN memory_aliases a \
+             ON a.entity_id = e.id WHERE e.id = ?1 AND a.value = e.name COLLATE NOCASE)",
+        [id],
+        |r| r.get(0),
+    )?;
+    if backed {
+        return Ok(());
+    }
+    let left: Option<(String, Option<String>)> = conn
+        .query_row(
+            "SELECT value, origins FROM memory_aliases WHERE entity_id = ?1 \
+             ORDER BY CASE kind WHEN 'name' THEN 0 WHEN 'email' THEN 1 ELSE 2 END, created_at",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((value, origins)) = left {
+        conn.execute(
+            "UPDATE memory_entities SET name = ?2, origins = ?3, updated_at = ?4 WHERE id = ?1",
+            params![id, value, origins, now_ms()],
+        )?;
+    }
+    Ok(())
+}
+
 /// Entities nobody made by hand that have no alias and no link left go; the others the mail
 /// named take their name from an alias still there, so a forgotten mail's name doesn't stay.
 fn drop_empty_entities(conn: &Connection) -> Result<()> {
@@ -2097,20 +2268,7 @@ fn drop_empty_entities(conn: &Connection) -> Result<()> {
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (id, _) in named {
-        let left: Option<(String, Option<String>)> = conn
-            .query_row(
-                "SELECT value, origins FROM memory_aliases WHERE entity_id = ?1 \
-                 ORDER BY CASE kind WHEN 'name' THEN 0 WHEN 'email' THEN 1 ELSE 2 END, created_at",
-                [&id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        if let Some((value, origins)) = left {
-            conn.execute(
-                "UPDATE memory_entities SET name = ?2, origins = ?3, updated_at = ?4 WHERE id = ?1",
-                params![id, value, origins, now_ms()],
-            )?;
-        }
+        rename_from_aliases(conn, &id)?;
     }
     let ids: Vec<String> = conn
         .prepare(
