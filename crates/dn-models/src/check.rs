@@ -1721,6 +1721,14 @@ pub fn check_model(first: &Path, origin: &Origin, mut progress: impl FnMut(u64))
 pub struct CheckKey {
     pub files: Vec<FileId>,
     pub sidecar: Option<FileId>,
+    /// The SHA-256 of the stored template's content. A rewrite within one timestamp tick
+    /// moves no stamp in [`FileId`], so a same-size template written right after an accepted
+    /// one would reuse its result (#612). The model's files aren't hashed for the key: they're
+    /// gigabytes, and a download replaces them by renaming, which changes their file id.
+    /// `None` without a stored template, or when it's larger than a template can be (it's
+    /// then not used).
+    #[serde(default)]
+    pub sidecar_sha256: Option<String>,
     /// The Hugging Face cache the check knew of: a result from a run that saw another cache
     /// isn't reused.
     #[serde(default)]
@@ -1747,9 +1755,16 @@ impl CheckKey {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(e),
         };
+        let sidecar_sha256 = match &sidecar {
+            Some(id) if id.size <= crate::template::MAX_TEMPLATE_BYTES as u64 => {
+                sidecar_hash(&side)?
+            }
+            _ => None,
+        };
         Ok(Self {
             files,
             sidecar,
+            sidecar_sha256,
             hf_cache: origin.hf_cache.clone(),
             // Compared with the Hub only when every part got an answer from it.
             hub_listed: !origin.hub_sha256.is_empty()
@@ -1760,6 +1775,18 @@ impl CheckKey {
             rules: RULES,
         })
     }
+}
+
+/// The SHA-256 of the template at `side`, read up to [`crate::template::MAX_TEMPLATE_BYTES`];
+/// `None` when it's longer (then it's not used as a template).
+fn sidecar_hash(side: &Path) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let max = crate::template::MAX_TEMPLATE_BYTES;
+    let mut b = Vec::new();
+    std::fs::File::open(side)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut b)?;
+    Ok((b.len() <= max).then(|| sha256_hex(&b)))
 }
 
 /// Results of earlier checks, in a JSON file the app chooses (`None`: kept in memory only).
@@ -1976,7 +2003,7 @@ pub enum Verdict {
     /// It may load. `report` may hold Warnings that were accepted (or, in the app until
     /// #452, logged). The key is what was checked: call [`still_same`] with it right before
     /// loading, so a file changed in between isn't loaded.
-    Load(Report, CheckKey),
+    Load(Report, Box<CheckKey>),
     /// It may not: Blocked, or Warnings that weren't accepted.
     Refuse(Report),
 }
@@ -2049,7 +2076,7 @@ pub fn gate(
         }
     };
     if accepted(&report, on_warnings, templates) {
-        Verdict::Load(report, key)
+        Verdict::Load(report, Box::new(key))
     } else {
         Verdict::Refuse(report)
     }
@@ -2696,6 +2723,23 @@ mod tests {
     }
 
     #[test]
+    fn a_same_size_sidecar_rewrite_in_one_tick_is_seen() {
+        let dir = std::env::temp_dir().join(format!("dn-check-tick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(&m, model(&base())).unwrap();
+        let side = crate::template::sidecar_path(&m);
+        std::fs::write(&side, "{{ 'x' }}").unwrap();
+        let before = CheckKey::of(&m, &known()).unwrap();
+        std::fs::write(&side, "{{ 'y' }}").unwrap();
+        let mut after = CheckKey::of(&m, &known()).unwrap();
+        // Within one timestamp tick no stamp moves (#612): the content still tells them apart.
+        after.sidecar = before.sidecar.clone();
+        assert_ne!(after, before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     #[cfg(windows)]
     fn a_sidecar_someone_holds_locked_is_still_seen() {
         use std::os::windows::fs::OpenOptionsExt;
@@ -2711,12 +2755,12 @@ mod tests {
             .share_mode(0)
             .open(&side)
             .unwrap();
-        let key = CheckKey::of(&m, &known()).unwrap();
-        assert!(
-            key.sidecar.is_some(),
-            "a locked sidecar isn't an absent one"
-        );
+        // Its content can't be read for the key: an error, never an absent template.
+        let e = CheckKey::of(&m, &known()).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
         drop(lock);
+        let key = CheckKey::of(&m, &known()).unwrap();
+        assert!(key.sidecar.is_some());
         // Rewritten at the same size with the modification time put back: another key.
         let mtime = std::fs::metadata(&side).unwrap().modified().unwrap();
         std::fs::write(&side, "{{ 'y' }}").unwrap();

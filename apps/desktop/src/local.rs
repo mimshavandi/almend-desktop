@@ -1754,7 +1754,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                     name: name.to_string(),
                     path: path.to_path_buf(),
                     origin,
-                    key,
+                    key: *key,
                     template: r.template,
                 })
             }
