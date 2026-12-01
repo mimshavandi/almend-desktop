@@ -31,6 +31,22 @@ A Flatpak build of Demios can't start programs on your computer and offers remot
 
 For a server that uses sign-in, select **Sign in** on its row. The server's sign-in page opens in your browser; finish there, and the row changes to **Connected**. **Sign out**, in the row's **More actions** menu, deletes the stored sign-in and keeps the server's other settings.
 
+### Tool servers that need the internet on Ubuntu
+
+A tool server that runs in the sandbox and needs the internet gets a private network of its own. Its only way out is through Almend, to the hosts you allowed for it. On Ubuntu 23.10 and later, a program can make that private network only if the system allows it for that program.
+
+Almend's .deb package brings that rule for Almend's sandbox program (`/usr/bin/dn-sandbox-launch`), but switched off. Almend turns it on only after you agree:
+
+- A server that needs it shows **Needs permission** and doesn't start. Select **Review permission** on its row, or **Allow…** under **Settings → Tools → Sandbox on this computer**.
+- The dialog says what the rule changes and what to know about it. Select **Allow (needs your password)**, and your system asks for your password. **Not now** changes nothing.
+- **Remove permission**, in the same place, takes the rule away again, after your password. Servers that need the internet then stop.
+
+**What the rule allows:** Almend's sandbox program may create a private network for each tool server. Each server in it can still reach only its allowed hosts. Your other programs stay as they are.
+
+**What to know:** Ubuntu restricts this because flaws in this part of Linux have been used to break out of other sandboxes. With the rule, any program already running as you could use Almend's sandbox program to get past Ubuntu's restriction. Tool servers inside the sandbox can't.
+
+If a later version of Almend changes the rule, it's switched off until you review it. Ubuntu 22.04 and Debian 12 don't restrict this, so there's nothing to allow there. Installed from an AppImage or a tarball, Almend can't add the rule, and servers that need the internet can't run on a restricted Ubuntu.
+
 ### Change or remove a server
 
 Each server's row has a **More actions** menu (the … button):

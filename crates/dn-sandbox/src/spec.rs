@@ -9,6 +9,10 @@ use std::path::PathBuf;
 /// with [`REFUSED_PREFIX`].
 pub const REFUSED_EXIT: i32 = 125;
 pub const REFUSED_PREFIX: &str = "dn-sandbox-launch: refused: ";
+/// In a refusal when the system restricts user namespaces and the launcher isn't allowed
+/// them (Ubuntu without the AppArmor profile, ADR-0021 Amendment B): the app shows the server
+/// as needing the person's permission, not as failed.
+pub const REFUSED_USERNS: &str = "user namespaces are restricted on this system";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct LaunchSpec {

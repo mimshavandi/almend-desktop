@@ -1419,10 +1419,23 @@ impl AppState {
                 let needs_auth = executor
                     .client(&id)
                     .is_some_and(|c| c.status() == dn_tools::ConnectionStatus::NeedsAuth);
+                let needs_permission = executor.client(&id).is_some_and(|c| {
+                    c.status() == dn_tools::ConnectionStatus::NeedsSandboxPermission
+                });
                 if needs_auth {
                     self.set_mcp_status(status(
                         "needs_auth",
                         Some("Sign in to use this server's tools.".into()),
+                        0,
+                    ));
+                } else if needs_permission {
+                    // ADR-0021 Amendment B: Settings › Tools › Sandbox on this computer.
+                    self.set_mcp_status(status(
+                        "needs_sandbox_permission",
+                        Some(format!(
+                            "{name} needs the internet. On this Ubuntu, the sandbox needs your \
+                             permission to give it a private network first."
+                        )),
                         0,
                     ));
                 } else {

@@ -39,6 +39,7 @@ import type {
   McpServerInput,
   McpSandboxActivity,
   McpServersView,
+  SandboxPermission,
   McpServerToolsView,
   ToolChoice,
   HubPullEvent,
@@ -84,6 +85,10 @@ interface Commands {
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
+  sandbox_permission_status: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_allow: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_remove: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_cancel: { args: Record<string, never>; ret: null };
   mcp_sandbox_activity: { args: Record<string, never>; ret: McpSandboxActivity[] };
   pick_mcp_folder: { args: Record<string, never>; ret: string | null };
   save_mcp_server: { args: { input: McpServerInput; editing: string | null }; ret: McpServersView };
@@ -247,6 +252,14 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listMcpServers: () => call("list_mcp_servers", {}),
+  /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
+  sandboxPermissionStatus: () => call("sandbox_permission_status", {}),
+  /** Asks the system for the password, then adds the rule. */
+  sandboxPermissionAllow: () => call("sandbox_permission_allow", {}),
+  /** Asks the system for the password, then removes the rule. */
+  sandboxPermissionRemove: () => call("sandbox_permission_remove", {}),
+  /** Not now while the system waits for the password. */
+  sandboxPermissionCancel: () => call("sandbox_permission_cancel", {}),
   /** What each connected sandboxed server tried to reach and was refused. */
   mcpSandboxActivity: () => call("mcp_sandbox_activity", {}),
   /** The system folder picker; `null` when the person closes it. */

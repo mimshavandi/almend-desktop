@@ -634,6 +634,10 @@ export function createMockApi(): Api {
       console.info("mock: would open the report form", kind, messageId);
       return null;
     },
+    sandboxPermissionStatus: async () => ({ state: "not_needed" as const }),
+    sandboxPermissionAllow: async () => ({ state: "allowed" as const, since_ms: Date.now() }),
+    sandboxPermissionRemove: async () => ({ state: "not_allowed" as const }),
+    sandboxPermissionCancel: async () => null,
     localDataSummary: async () => ({
       conversations: convs.filter((c) => !deleted.has(c.id)).length,
       projects: projects.filter((p) => p.deleted_at === null).length,

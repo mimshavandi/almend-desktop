@@ -174,6 +174,15 @@ mod real_sandbox {
                 .await
                 .expect_err("no network namespace, no start");
             assert!(e.to_string().contains("needs your permission first"), "{e}");
+            assert_eq!(
+                e.kind,
+                dn_tools::error::ToolErrorKind::NeedsSandboxPermission,
+                "{e}"
+            );
+            assert_eq!(
+                c.status(),
+                dn_tools::ConnectionStatus::NeedsSandboxPermission
+            );
             let _ = std::fs::remove_dir_all(base);
             return;
         }
