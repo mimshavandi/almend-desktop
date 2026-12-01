@@ -167,7 +167,7 @@ pub struct LoadArgs {
     #[arg(long)]
     no_prompt_cache: bool,
     /// RAM for other requests' saved prompts, in MiB (default: the smaller of 2048 and a
-    /// tenth of this machine's RAM).
+    /// twentieth of this machine's RAM). Embedding models keep no prompt cache.
     #[arg(long, conflicts_with = "no_prompt_cache")]
     prompt_cache_mib: Option<u64>,
     /// Speculative decoding: a smaller GGUF of the same family that drafts tokens for the
@@ -285,7 +285,17 @@ impl LoadArgs {
         fp: &ModelFootprint,
         mach: &Machine,
     ) -> Result<(LoadOptions, dn_models::fit::Estimate), String> {
-        let opts = self.options()?;
+        let mut opts = self.options()?;
+        // Embedding models keep no prompt cache, as the estimate assumes (#607).
+        if fp.embedding {
+            opts.prompt_cache = PromptCache::off();
+        }
+        // The estimate counts the prompt cache the user chose (#607).
+        let mach = &match (self.no_prompt_cache, self.prompt_cache_mib) {
+            (true, _) => mach.with_prompt_cache_cap(0),
+            (false, Some(mib)) => mach.with_prompt_cache_cap(mib.saturating_mul(1 << 20)),
+            (false, None) => *mach,
+        };
         let report = dn_models::fit(fp, mach);
         // The estimator models f16 and q8_0 KV; q4_0 is planned as q8_0 (conservative).
         let user_kv = self.kv.map(|k| match k {
@@ -796,6 +806,7 @@ fn chat<B: InferenceBackend>(
         // A person reads this answer, like a chat reply.
         caller: "chat.reply".into(),
         cache_prefix: None,
+        adapter: None,
     })
 }
 
@@ -1486,6 +1497,7 @@ mod tests {
             quant: Some("Q4_K_M".into()),
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
+            embedding: false,
         }
     }
 
@@ -1522,6 +1534,39 @@ mod tests {
         assert_eq!(o.gpu_layers, Some(3));
         assert_eq!(o.moe_offload, MoeOffload::All);
         assert_eq!(o.kv_cache, KvCacheQuant::Q4_0);
+    }
+
+    #[test]
+    fn the_estimate_counts_the_prompt_cache_the_user_chose() {
+        let at = |a: LoadArgs| a.plan("m", &moe(), &mach()).unwrap().1.prompt_cache_bytes;
+        assert_eq!(at(LoadArgs::default()), mach().prompt_cache_bytes());
+        let off = LoadArgs {
+            no_prompt_cache: true,
+            ..Default::default()
+        };
+        assert_eq!(at(off), 0);
+        let mib = LoadArgs {
+            prompt_cache_mib: Some(300),
+            ..Default::default()
+        };
+        assert_eq!(at(mib), 300 << 20);
+    }
+
+    #[test]
+    fn an_embedding_model_loads_without_a_prompt_cache() {
+        let embed = ModelFootprint {
+            embedding: true,
+            ..moe()
+        };
+        let mib = LoadArgs {
+            prompt_cache_mib: Some(300),
+            ..Default::default()
+        };
+        for a in [LoadArgs::default(), mib] {
+            let (o, est) = a.plan("m", &embed, &mach()).unwrap();
+            assert_eq!(o.prompt_cache, PromptCache::off());
+            assert_eq!(est.prompt_cache_bytes, 0);
+        }
     }
 
     #[test]
@@ -1599,11 +1644,9 @@ mod tests {
         };
         assert!(check(&m, &exact).is_ok());
         assert!(check(&m, &none).is_ok());
-        // Another template on the same file is refused again. It's a different length on
-        // purpose: on Windows `FileId` has no inode or change time, so a same-size rewrite
-        // within one modification-time tick looks unchanged and reuses the stored result
-        // (#471). That's the file identity's gap, not this rule's.
-        let t2 = "{{ messages[0].content }}{{ ' ' }}";
+        // Another template on the same file is refused again, also when it's the same size
+        // (a same-size rewrite is seen on every platform since #471).
+        let t2 = "{{ messages[0].content }}";
         std::fs::write(dn_models::template::sidecar_path(&m), t2).unwrap();
         let Err(e) = check(&m, &none) else { panic!() };
         assert!(e.contains(&hex256(t2.as_bytes())), "{e}");

@@ -109,6 +109,7 @@ mod tests {
             reasoning,
             caller: caller.into(),
             cache_prefix: None,
+            adapter: None,
         }
     }
 

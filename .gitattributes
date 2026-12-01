@@ -16,3 +16,11 @@ packaging/linux/apparmor/** text eol=lf
 packaging/linux/deb/** text eol=lf
 packaging/linux/libexec/** text eol=lf
 packaging/linux/polkit/** text eol=lf
+
+# Files the unsafe-code check (crates/xtask-unsafe) pins by exact text: LF on every platform,
+# so the pinned bytes and the tests' expectations are the same on a Windows checkout (#591).
+crates/dn-models/src/winfile.rs text eol=lf
+crates/xtask-unsafe/src/approved/winfile.rs.txt text eol=lf
+crates/dn-sandbox/src/bin/dn-sandbox-launch.rs text eol=lf
+apps/desktop/build.rs text eol=lf
+crates/dn-tools/examples/fixture_server.rs text eol=lf

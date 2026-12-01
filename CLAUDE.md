@@ -5,7 +5,7 @@ Guidance for Claude Code sessions in demios-desktop.
 - This is the source-available (PolyForm Shield 1.0.0, ADR-0017) Almend Desktop app and its shared crates. Public docs index: `docs/README.md`; architecture decisions: `docs/adr/`. Maintainers track tasks and planning privately; your brief names your task IDs.
 - Work only on the task IDs in your brief; one worker per set of crates. Report to the lead session, not the owner.
 - `dn-core` types are contracts: change them only with an ADR reference, and tell the lead.
-- No `unsafe` (workspace lint forbids it); only `dn-inference` may opt out for the llama.cpp FFI, with a comment per block.
+- No `unsafe` (workspace lint forbids it); only `dn-inference` may opt out for the llama.cpp FFI, with a comment per block. Pinned exceptions, checked by `cargo run -p xtask-unsafe`: dn-mobile (UniFFI's generated code), dn-sandbox's launcher, and dn-models' `windows_file_identity` (#471).
 - Never commit secrets, model files or `.env`. Keys live in the OS keychain (`dn-secrets`).
 - Gates before every PR: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`.
 - Never copy code or text from the private Demios repo; port contracts and cite `demios@<sha>:<path>` in the PR body.

@@ -223,7 +223,7 @@ fn run(_spec: LaunchSpec) -> ! {
 
 /// `unshare` for the server's namespaces: a new user namespace and a new network namespace,
 /// nothing else. The second of the launcher's two `unsafe` blocks (approved by the owner,
-/// 2026-11-29); `scripts/check-unsafe.py` allows exactly this call, with these flags.
+/// 2026-11-29); `crates/xtask-unsafe` allows exactly this call, with these flags.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn unshare_user_and_net() -> ::rustix::io::Result<()> {
