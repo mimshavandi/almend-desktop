@@ -1645,7 +1645,7 @@ mod tests {
         assert!(check(&m, &exact).is_ok());
         assert!(check(&m, &none).is_ok());
         // Another template on the same file is refused again, also when it's the same size
-        // (a same-size rewrite is seen on every platform since #471).
+        // (its content is part of the check key, #612).
         let t2 = "{{ messages[0].content }}";
         std::fs::write(dn_models::template::sidecar_path(&m), t2).unwrap();
         let Err(e) = check(&m, &none) else { panic!() };
