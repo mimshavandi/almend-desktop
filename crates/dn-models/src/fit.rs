@@ -482,7 +482,14 @@ pub fn pinned(
     pin: Option<crate::catalog::LoadPin>,
 ) -> Option<Estimate> {
     let pin = pin.filter(|p| p.n_ctx <= m.n_ctx_train)?;
-    let e = estimate(m, mach, pin.n_ctx, pin.kv);
+    // The pin's prompt cache cap, as the load uses it.
+    let mach = match pin.prompt_cache_mib {
+        Some(mib) => {
+            mach.with_prompt_cache_cap(mach.prompt_cache_bytes().min(u64::from(mib) << 20))
+        }
+        None => *mach,
+    };
+    let e = estimate(m, &mach, pin.n_ctx, pin.kv);
     matches!(e.status, FitStatus::Ready | FitStatus::Caution).then_some(e)
 }
 
@@ -750,6 +757,8 @@ mod tests {
         let e = pinned(&m, &Machine::unified(32 * GIB), Some(pin)).unwrap();
         assert_eq!((e.n_ctx, e.kv), (32768, KvType::Q8_0));
         assert!(matches!(e.status, FitStatus::Ready | FitStatus::Caution));
+        // Counted at the pin's prompt cache cap, as it's loaded.
+        assert_eq!(e.prompt_cache_bytes, GIB);
         // 16 GB: it doesn't, so the estimator decides as for any model.
         assert!(pinned(&m, &Machine::unified(16 * GIB), Some(pin)).is_none());
         assert!(pinned(&m, &Machine::unified(32 * GIB), None).is_none());
