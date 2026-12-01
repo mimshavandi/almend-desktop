@@ -31,6 +31,13 @@ import type {
   DefinitionStatus,
   DefinitionView,
   DefinitionsView,
+  MemoryFilter,
+  MemoryInput,
+  MemoryItem,
+  MemoryList,
+  MemoryOverview,
+  MemoryUndo,
+  MemoryWhy,
   ProjectSummary,
   ModelCatalog,
   ModelContext,
@@ -134,6 +141,23 @@ interface Commands {
   set_definition_status: { args: { projectId: Id; id: Id; status: DefinitionStatus }; ret: DefinitionView };
   delete_definition: { args: { projectId: Id; id: Id }; ret: { undo: Id } };
   restore_definition: { args: { projectId: Id; undo: Id }; ret: DefinitionView };
+  get_memory: { args: Record<string, never>; ret: MemoryOverview };
+  set_memory_settings: { args: { enabled: boolean; rememberAutomatically: boolean }; ret: MemoryOverview };
+  list_memories: { args: { filter: MemoryFilter }; ret: MemoryList };
+  list_pending_memories: { args: Record<string, never>; ret: MemoryItem[] };
+  memory_why: { args: { id: string }; ret: MemoryWhy };
+  add_memory: { args: { input: MemoryInput }; ret: MemoryItem };
+  edit_memory: { args: { id: string; input: MemoryInput }; ret: MemoryItem };
+  keep_memory: { args: { id: string }; ret: MemoryItem };
+  dismiss_memory: { args: { id: string }; ret: MemoryUndo };
+  dismiss_all_memories: { args: Record<string, never>; ret: MemoryUndo };
+  undo_dismiss_memories: { args: { undo: Id }; ret: number };
+  delete_memory: { args: { id: string }; ret: MemoryUndo };
+  restore_memory: { args: { undo: Id }; ret: MemoryItem };
+  delete_all_memories: { args: Record<string, never>; ret: MemoryUndo };
+  restore_all_memories: { args: { undo: Id }; ret: { left_out: number } };
+  /** The person's chosen file, or null when they cancelled. */
+  export_memories: { args: Record<string, never>; ret: string | null };
   add_project_files: { args: { projectId: Id }; ret: AddedFiles };
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
@@ -344,6 +368,26 @@ export const api = {
   /** Deletes a definition; the returned token puts it back (Undo) for a short time. */
   deleteDefinition: (projectId: Id, id: Id) => call("delete_definition", { projectId, id }),
   restoreDefinition: (projectId: Id, undo: Id) => call("restore_definition", { projectId, undo }),
+  /** Settings › Memory: the switches and the places memories apply. */
+  getMemory: () => call("get_memory", {}),
+  setMemorySettings: (enabled: boolean, rememberAutomatically: boolean) =>
+    call("set_memory_settings", { enabled, rememberAutomatically }),
+  listMemories: (filter: MemoryFilter) => call("list_memories", { filter }),
+  listPendingMemories: () => call("list_pending_memories", {}),
+  memoryWhy: (id: string) => call("memory_why", { id }),
+  addMemory: (input: MemoryInput) => call("add_memory", { input }),
+  editMemory: (id: string, input: MemoryInput) => call("edit_memory", { id, input }),
+  keepMemory: (id: string) => call("keep_memory", { id }),
+  dismissMemory: (id: string) => call("dismiss_memory", { id }),
+  dismissAllMemories: () => call("dismiss_all_memories", {}),
+  undoDismissMemories: (undo: Id) => call("undo_dismiss_memories", { undo }),
+  deleteMemory: (id: string) => call("delete_memory", { id }),
+  restoreMemory: (undo: Id) => call("restore_memory", { undo }),
+  /** Deletes the account's and projects' memories and the people, organisations and projects in them. */
+  deleteAllMemories: () => call("delete_all_memories", {}),
+  restoreAllMemories: (undo: Id) => call("restore_all_memories", { undo }),
+  /** Asks where to save, then writes the export there. */
+  exportMemories: () => call("export_memories", {}),
   /** Opens the system file picker (shown by the backend) and copies the picked files in. */
   addProjectFiles: (projectId: Id) => call("add_project_files", { projectId }),
   removeProjectFile: (projectId: Id, fileId: Id) => call("remove_project_file", { projectId, fileId }),

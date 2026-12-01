@@ -1081,3 +1081,81 @@ export interface AddonConsentAnswer {
   chats_projects: Id[];
   knowledge_projects: Id[];
 }
+
+// ---- Settings › Memory (MemorySettings)
+
+export type MemoryKind = "preference" | "fact" | "person" | "commitment" | "project" | "style" | "correction";
+
+/** A place memories apply: `account` (Everywhere) or `project:<id>`. */
+export interface MemoryScope {
+  scope: string;
+  label: string;
+}
+
+export interface MemoryOverview {
+  enabled: boolean;
+  remember_automatically: boolean;
+  /** Everywhere first, then each project. */
+  scopes: MemoryScope[];
+}
+
+export interface MemorySource {
+  kind: "message" | "file" | "item" | "addon" | "settings";
+  title: string;
+  at: number;
+  conversation_id?: string;
+}
+
+export interface MemoryItem {
+  id: string;
+  text: string;
+  kind: MemoryKind;
+  subject: string;
+  scope: string;
+  scope_label: string;
+  status: "pending" | "active" | "superseded" | "retracted";
+  /** A claim about its source, from someone else's content. */
+  third_party: boolean;
+  said_by_you: boolean;
+  kept_by_you: boolean;
+  /** `user`, or `model:<id>@<prompt version>`. */
+  created_by: string;
+  valid_from: number;
+  updated_at: number;
+  source?: MemorySource;
+}
+
+export interface MemoryList {
+  items: MemoryItem[];
+  /** How many there are without the filters. */
+  total: number;
+}
+
+export interface MemoryFilter {
+  query?: string;
+  kind?: MemoryKind;
+  subject?: string;
+  /** None: Everywhere (the account and every project). */
+  scope?: string;
+}
+
+export interface MemoryInput {
+  text: string;
+  kind: MemoryKind;
+  subject: string;
+  scope: string;
+}
+
+export interface MemoryWhy {
+  memory: MemoryItem;
+  sources: MemorySource[];
+  versions: { text: string; kind: MemoryKind; subject: string; valid_from: number; valid_to: number }[];
+  valid_to?: number;
+  last_used_at?: number;
+}
+
+/** What an Undo needs, and how many memories the action covered. */
+export interface MemoryUndo {
+  undo: Id;
+  count: number;
+}
