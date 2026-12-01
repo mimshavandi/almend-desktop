@@ -212,8 +212,16 @@ fn artifact_frame() {
     let lib = manifest.join("../../ui/artifact-sandbox/dist");
     let lib_manifest = lib.join("lib/manifest.txt");
     println!("cargo::rerun-if-changed={}", lib_manifest.display());
+    // The pinned hashes, from the repository (not from the build output).
+    let lock = manifest.join("../../ui/artifact-sandbox/lib.lock.json");
+    println!("cargo::rerun-if-changed={}", lock.display());
     let (blob, index) = match std::fs::read_to_string(&lib_manifest) {
-        Ok(m) => artifact_lib(&lib, &m),
+        Ok(m) => {
+            let lock = std::fs::read_to_string(&lock)
+                .unwrap_or_else(|e| panic!("{}: {e}", lock.display()));
+            check_against_lock(&m, &lock);
+            artifact_lib(&lib, &m)
+        }
         Err(_) => {
             if std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some() {
                 panic!(
@@ -226,6 +234,35 @@ fn artifact_frame() {
     };
     std::fs::write(out.join("artifact-lib.bin"), blob).expect("write library set");
     std::fs::write(out.join("artifact-lib.json"), index).expect("write library index");
+}
+
+/// The sandbox build's manifest must list exactly the files and hashes `lib.lock.json` pins
+/// (`{ "<path>": "<sha256>", … }`, one entry per line, as scripts/libs.mjs writes it): a stale
+/// or hand-edited `dist/lib/` fails the build instead of being embedded.
+fn check_against_lock(manifest: &str, lock: &str) {
+    let mut pinned: Vec<(String, String)> = lock
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim().trim_end_matches(',');
+            let (path, hash) = l.split_once(": ")?;
+            Some((
+                path.trim_matches('"').to_string(),
+                hash.trim_matches('"').to_string(),
+            ))
+        })
+        .collect();
+    let mut built: Vec<(String, String)> = manifest
+        .lines()
+        .filter(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(' '))
+        .map(|(p, h)| (p.to_string(), h.to_string()))
+        .collect();
+    pinned.sort();
+    built.sort();
+    assert!(
+        !pinned.is_empty() && pinned == built,
+        "ui/artifact-sandbox/dist/lib doesn't match lib.lock.json: rebuild it (npm run sandbox in apps/desktop)\n  pinned: {pinned:?}\n  built: {built:?}"
+    );
 }
 
 /// The library files `manifest.txt` lists (`<path> <sha256>` per line), concatenated, and the

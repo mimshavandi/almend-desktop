@@ -43,16 +43,32 @@ struct FrameCsp {
     network: String,
 }
 
+/// The library set's sources in `csp.json`, both forms of the artifact origin
+/// (`APP_LIB_SOURCES` in ui/artifact-sandbox/src/document.ts).
+const BOTH_LIB_SOURCES: &str = "artifact://localhost/lib/ http://artifact.localhost/lib/";
+
+/// This platform's form only: on macOS and Linux `http://artifact.localhost` would be a
+/// loopback address, not the artifact origin.
+const LIB_SOURCE: &str = if cfg!(windows) {
+    "http://artifact.localhost/lib/"
+} else {
+    "artifact://localhost/lib/"
+};
+
 fn frame_csp() -> &'static FrameCsp {
     static CSP: OnceLock<FrameCsp> = OnceLock::new();
     CSP.get_or_init(|| {
-        serde_json::from_str(FRAME_CSP_JSON).unwrap_or_else(|e| {
+        let csp: FrameCsp = serde_json::from_str(FRAME_CSP_JSON).unwrap_or_else(|e| {
             tracing::warn!("artifact frame CSP is unreadable ({e}); serving a deny-all policy");
             FrameCsp {
                 strict: "default-src 'none'".into(),
                 network: "default-src 'none'".into(),
             }
-        })
+        });
+        FrameCsp {
+            strict: csp.strict.replace(BOTH_LIB_SOURCES, LIB_SOURCE),
+            network: csp.network.replace(BOTH_LIB_SOURCES, LIB_SOURCE),
+        }
     })
 }
 
@@ -748,6 +764,25 @@ mod tests {
     }
 
     #[test]
+    fn the_frame_csp_names_only_this_platforms_lib_origin() {
+        if !frame_built() {
+            return;
+        }
+        let origin = if cfg!(windows) {
+            "http://artifact.localhost"
+        } else {
+            "artifact://localhost"
+        };
+        let r = frame_response(&req(&format!("{origin}/frame/")), cfg!(windows));
+        let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        let script = csp
+            .split("; ")
+            .find(|d| d.starts_with("script-src"))
+            .unwrap();
+        assert_eq!(script, format!("script-src 'unsafe-inline' {LIB_SOURCE}"));
+    }
+
+    #[test]
     fn serves_nothing_else_under_lib() {
         let in_child = cfg!(windows);
         let origin = if cfg!(windows) {
@@ -831,10 +866,9 @@ mod tests {
             let net = csp("artifact://localhost/frame/?net=1");
             assert_ne!(net, strict);
             assert!(net.contains("https:"), "{net}");
-            // The one http: source is the library set on Windows's form of the artifact origin.
+            // On Windows the library set's source is `http://artifact.localhost/lib/`.
             assert!(
-                !net.replace("http://artifact.localhost/lib/", "")
-                    .contains("http:"),
+                !net.replace(LIB_SOURCE, "").contains("http:"),
                 "plain http stays blocked: {net}"
             );
         }
