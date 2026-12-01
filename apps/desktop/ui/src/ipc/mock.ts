@@ -5,6 +5,7 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  MemoryItem,
   NodeOverview,
   ConnectEntryView,
   ConnectView,
@@ -89,6 +90,65 @@ export function createMockApi(): Api {
   // Data definitions per project, and the columns of a sample orders file.
   const definitions: (DefinitionView & { project_id: Id })[] = [];
   const heldDefinitions = new Map<Id, DefinitionView & { project_id: Id }>();
+  // Settings › Memory: a few memories, suggestions and a project, so the page has something to show.
+  const memoryScopes = [
+    { scope: "account", label: "Everywhere" },
+    { scope: "project:trips", label: "Trips" },
+  ];
+  const memoryItems: MemoryItem[] = [
+    {
+      id: "mem-1",
+      text: "Prefers metric units.",
+      kind: "preference",
+      subject: "About you",
+      scope: "account",
+      scope_label: "Everywhere",
+      status: "active",
+      third_party: false,
+      said_by_you: true,
+      kept_by_you: true,
+      created_by: "user",
+      valid_from: Date.now() - 20 * 86_400_000,
+      updated_at: Date.now() - 20 * 86_400_000,
+    },
+    {
+      id: "mem-2",
+      text: "Flying to Lisbon on 12 December.",
+      kind: "fact",
+      subject: "Lisbon trip",
+      scope: "project:trips",
+      scope_label: "Trips",
+      status: "active",
+      third_party: false,
+      said_by_you: false,
+      kept_by_you: true,
+      created_by: "model:qwen3-8b@3",
+      valid_from: Date.now() - 5 * 86_400_000,
+      updated_at: Date.now() - 5 * 86_400_000,
+      source: { kind: "message", title: "Trip to Lisbon", at: Date.now() - 5 * 86_400_000, conversation_id: "mock-chat" },
+    },
+  ];
+  const memoryPending: MemoryItem[] = [
+    {
+      id: "mem-p1",
+      text: "Alice says the review moved to Friday.",
+      kind: "fact",
+      subject: "Alice",
+      scope: "account",
+      scope_label: "Everywhere",
+      status: "pending",
+      third_party: true,
+      said_by_you: false,
+      kept_by_you: false,
+      created_by: "model:qwen3-8b@3",
+      valid_from: Date.now() - 2 * 3_600_000,
+      updated_at: Date.now() - 2 * 3_600_000,
+      source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat" },
+    },
+  ];
+  let memoryOn = true;
+  let memoryAuto = false;
+  const heldMemory = new Map<Id, { items: MemoryItem[]; pending?: MemoryItem[] }>();
   const defFiles = [
     {
       file: "orders.csv",
@@ -850,6 +910,134 @@ export function createMockApi(): Api {
       definitions.push(d);
       const { project_id: _p, ...out } = d;
       return out;
+    },
+    getMemory: async () => ({ enabled: memoryOn, remember_automatically: memoryAuto, scopes: memoryScopes }),
+    setMemorySettings: async (enabled, auto) => {
+      memoryOn = enabled;
+      memoryAuto = auto;
+      return { enabled: memoryOn, remember_automatically: memoryAuto, scopes: memoryScopes };
+    },
+    listMemories: async (f) => {
+      const q = f.query?.toLowerCase();
+      const items = memoryItems.filter(
+        (i) =>
+          (f.kind === undefined || i.kind === f.kind) &&
+          (f.subject === undefined || i.subject === f.subject) &&
+          (f.scope === undefined || i.scope === f.scope) &&
+          (q === undefined || q === "" || `${i.text} ${i.subject}`.toLowerCase().includes(q)),
+      );
+      return { items: [...items].sort((a, b) => b.updated_at - a.updated_at), total: memoryItems.length };
+    },
+    listPendingMemories: async () => [...memoryPending],
+    memoryWhy: async (mid) => {
+      const m = [...memoryItems, ...memoryPending].find((i) => i.id === mid);
+      if (m === undefined) throw { code: "not_found", message: "That memory doesn't exist any more." };
+      return { memory: m, sources: m.source === undefined ? [] : [m.source], versions: [] };
+    },
+    addMemory: async (input) => {
+      const now = Date.now();
+      const m: MemoryItem = {
+        id: id(),
+        ...input,
+        scope_label: memoryScopes.find((s) => s.scope === input.scope)?.label ?? "Everywhere",
+        status: "active",
+        third_party: false,
+        said_by_you: true,
+        kept_by_you: true,
+        created_by: "user",
+        valid_from: now,
+        updated_at: now,
+      };
+      memoryItems.unshift(m);
+      return m;
+    },
+    editMemory: async (mid, input) => {
+      const at = memoryItems.findIndex((i) => i.id === mid);
+      const pend = memoryPending.findIndex((i) => i.id === mid);
+      const old = at >= 0 ? memoryItems[at] : memoryPending[pend];
+      if (old === undefined) throw { code: "not_found", message: "That memory doesn't exist any more." };
+      const m: MemoryItem = {
+        ...old,
+        ...input,
+        scope_label: memoryScopes.find((s) => s.scope === input.scope)?.label ?? "Everywhere",
+        status: "active",
+        third_party: false,
+        said_by_you: true,
+        kept_by_you: true,
+        updated_at: Date.now(),
+      };
+      if (at >= 0) memoryItems[at] = m;
+      else {
+        memoryPending.splice(pend, 1);
+        memoryItems.unshift(m);
+      }
+      return m;
+    },
+    keepMemory: async (mid) => {
+      const at = memoryPending.findIndex((i) => i.id === mid);
+      const p = memoryPending[at];
+      if (p === undefined) throw { code: "invalid_input", message: "That suggestion was already answered." };
+      memoryPending.splice(at, 1);
+      const m: MemoryItem = { ...p, status: "active", kept_by_you: true, updated_at: Date.now() };
+      memoryItems.unshift(m);
+      return m;
+    },
+    dismissMemory: async (mid) => {
+      const at = memoryPending.findIndex((i) => i.id === mid);
+      const p = memoryPending[at];
+      if (p === undefined) throw { code: "invalid_input", message: "That suggestion was already answered." };
+      memoryPending.splice(at, 1);
+      const undo = id();
+      heldMemory.set(undo, { items: [], pending: [p] });
+      return { undo, count: 1 };
+    },
+    dismissAllMemories: async () => {
+      const undo = id();
+      const gone = memoryPending.splice(0);
+      heldMemory.set(undo, { items: [], pending: gone });
+      return { undo, count: gone.length };
+    },
+    undoDismissMemories: async (undo) => {
+      const h = heldMemory.get(undo);
+      heldMemory.delete(undo);
+      if (h?.pending === undefined) throw { code: "expired", message: "That can no longer be undone." };
+      memoryPending.unshift(...h.pending);
+      return h.pending.length;
+    },
+    deleteMemory: async (mid) => {
+      const at = memoryItems.findIndex((i) => i.id === mid);
+      const [m] = memoryItems.splice(at, 1);
+      if (m === undefined) throw { code: "not_found", message: "That memory doesn't exist any more." };
+      const undo = id();
+      heldMemory.set(undo, { items: [m] });
+      return { undo, count: 1 };
+    },
+    restoreMemory: async (undo) => {
+      const h = heldMemory.get(undo);
+      heldMemory.delete(undo);
+      const m = h?.items[0];
+      if (m === undefined) throw { code: "expired", message: "That can no longer be undone." };
+      memoryItems.unshift(m);
+      return m;
+    },
+    deleteAllMemories: async () => {
+      const undo = id();
+      const gone = memoryItems.splice(0);
+      const pending = memoryPending.splice(0);
+      heldMemory.set(undo, { items: gone, pending });
+      return { undo, count: gone.length };
+    },
+    restoreAllMemories: async (undo) => {
+      const h = heldMemory.get(undo);
+      heldMemory.delete(undo);
+      if (h === undefined) throw { code: "expired", message: "That can no longer be undone." };
+      memoryItems.push(...h.items);
+      memoryPending.push(...(h.pending ?? []));
+      return { left_out: 0 };
+    },
+    exportMemories: async () => {
+      console.info("mock: would export memories");
+      return "/Users/you/almend-memories.json";
     },
     listProjectFiles: async (pid) => {
       liveProject(pid);
