@@ -23,12 +23,37 @@ pub enum Author {
     User,
 }
 
+/// One file of a multi-file artifact (ADR-0024 §2): a relative path and its content.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+pub struct ArtifactFile {
+    /// Relative, `/`-separated (e.g. `components/chart.tsx`); dn-artifacts checks the rules.
+    pub path: String,
+    #[serde(flatten)]
+    pub body: FileBody,
+}
+
+/// A file's content: text, or Base64 for a binary asset (an image or a font).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(tag = "encoding", content = "content", rename_all = "snake_case")]
+pub enum FileBody {
+    Text(String),
+    Base64(String),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 pub struct ArtifactVersion {
     /// 1-based, strictly increasing per artifact.
     pub n: u32,
+    /// A single-file version's content. Empty for a multi-file one (its `files`), and the
+    /// removal marker for a redacted version of either kind (ADR-0022).
     pub content: String,
+    /// A multi-file version's files (ADR-0024 §2, React only, entry `index.tsx`); empty for a
+    /// single-file version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<ArtifactFile>,
     pub author: Author,
     /// Version this one was derived from (`None` for v1; a rollback points at the restored version).
     pub parent_n: Option<u32>,
@@ -58,19 +83,29 @@ impl Artifact {
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ArtifactOp {
+    /// `content` for a single-file artifact, or `files` (with `content` empty) for a
+    /// multi-file one (ADR-0024 §2).
     Create {
         artifact_type: ArtifactType,
         title: String,
         content: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<ArtifactFile>,
     },
-    /// Exact-match replacement; `old_str` must occur exactly once in the latest version.
+    /// Exact-match replacement; `old_str` must occur exactly once in the latest version (in
+    /// file `path` of a multi-file version, which requires it).
     Update {
         id: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
         old_str: String,
         new_str: String,
     },
+    /// The whole content, or (with `path`, multi-file only) one file's, added if it's new.
     Rewrite {
         id: Id,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
         content: String,
     },
 }

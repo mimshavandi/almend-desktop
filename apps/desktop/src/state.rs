@@ -1792,6 +1792,7 @@ mod tests {
                         &dn_core::artifact::ArtifactType::Html,
                         "Page",
                         "<p>x</p>",
+                        &[],
                         &ctx,
                     )
                     .unwrap();
@@ -1833,7 +1834,7 @@ mod tests {
             let ctx = dn_artifacts::OpContext::model(None);
             let html = dn_core::artifact::ArtifactType::Html;
             for conv in [secret.id, kept.id] {
-                arts.create(conv, &html, "Invite", "<p>party</p>", &ctx)
+                arts.create(conv, &html, "Invite", "<p>party</p>", &[], &ctx)
                     .unwrap();
             }
             (secret, kept)
@@ -1882,7 +1883,8 @@ mod tests {
             let ctx = dn_artifacts::OpContext::model(None);
             let html = dn_core::artifact::ArtifactType::Html;
             for conv in [gone.id, kept.id] {
-                arts.create(conv, &html, "Page", "<p>x</p>", &ctx).unwrap();
+                arts.create(conv, &html, "Page", "<p>x</p>", &[], &ctx)
+                    .unwrap();
             }
             let l = dn_store::open_connection(&path).unwrap();
             let args = serde_json::json!({});
@@ -2092,6 +2094,7 @@ mod tests {
                 &dn_core::artifact::ArtifactType::Html,
                 "Page",
                 "<p>x</p>",
+                &[],
                 &dn_artifacts::OpContext::model(None),
             )
             .unwrap();

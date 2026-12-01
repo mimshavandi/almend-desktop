@@ -75,6 +75,25 @@ React artifacts may import a fixed set of libraries (react, react-dom, recharts,
 - **The import map is a convenience, not the control.** The document's first script is the host's import map (bare name → `/lib/…`). A later map can't take over a name; a full-URL import goes around the map but `script-src` allows only `/lib/` and inline. The React runtime loads only names in the set (lazily, when the code imports them), and the transpiled code's `require` refuses any other name with "`x` isn't available in artifacts". The artifact's own `import()` goes through that `require` too (sucrase's imports transform).
 - **What a library can do is what artifact code can do**: it runs in the same frame under the same CSP, with no network.
 
+### C9. Multi-file artifacts (ADR-0024 §2)
+A React artifact may be several files: `index.tsx` (the entry) plus modules, `.css`, data (`.json`, `.csv`, `.txt`, `.md`) and binary assets (`.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.woff2`, in Base64).
+- **Rules, checked on every write (dn-artifacts `files.rs`) and again in the frame before anything renders** (`runtime/files.ts`); a table that breaks one is refused, never cut down:
+  - at most 64 files and 5 MB in decoded bytes;
+  - paths are plain ASCII (letters, digits, `.`, `-`, `_`, `/`), so NFC normalisation changes nothing;
+  - paths are relative, at most 200 bytes and 8 folders deep, with no empty part and no part starting with `.` (so no `..`);
+  - paths are unique ignoring case;
+  - one of the listed extensions, with Base64 for exactly the binary ones.
+- **No new route.** The table goes into the document as JSON (`dn-files`, escaped like `dn-src`), delivered once per frame with the render (C5). The artifact origin serves nothing new, and one version can't ask for another's files.
+- **Linking happens in the frame, from the table only.**
+  - Each code file is transpiled with sucrase (the host still never parses artifact content, C7). It becomes a factory defined by an inline script and called by the runtime.
+  - `./` and `../` imports are joined against the importing file and normalised; one that climbs above the root is refused. Only exact table entries are used, tried in a fixed order: the path itself, then `.tsx`, `.ts`, `.jsx`, `.js`, `/index.tsx`, `/index.ts`.
+  - An unresolved import, or a query other than `?raw`, is an error in the pane, never an empty module. Bare names are only the library set (C8).
+- **Data stays data.** `.json` is read with `JSON.parse`, never evaluated. `.csv`, `.txt`, `.md` and `?raw` give the text, and `.css` is set as a `<style>` element's text.
+- **Assets:**
+  - Images become `blob:` URLs of their declared type, for `<img>` and CSS; fonts become `data:` URLs. The frame CSP already allows both, and it doesn't change.
+  - **No `.svg` files.** An SVG asset could become a document with script if the frame navigated itself to its `blob:` URL, and that document wouldn't have the bridge's guards. SVG in JSX works as before.
+- **The append-only rule holds:** the new `files` column is part of a version. A redaction (ADR-0022) clears it with the content, and the trigger allows nothing else.
+
 ## Shell requirements (W-shell, `apps/desktop`)
 | # | Requirement | Why |
 |---|---|---|
@@ -116,6 +135,7 @@ React artifacts may import a fixed set of libraries (react, react-dom, recharts,
 | Bridge protocol | forged `shell-ready`/`render`, wrong nonce, huge sizes, HTML in issue text |
 | Isolation across versions | globals from v1 absent in v2 |
 | Library set (C8) | a library by full URL loads; another origin's module, the shell or any other artifact-origin path as a module, `/lib/../`, an unlisted `/lib/` file and a Worker from `/lib/` are refused; a later import map can't replace `react` or add a name; a frame navigated to a library file gets `sandbox; default-src 'none'`, `text/javascript` and `nosniff` |
+| Multi-file (C9) | imports outside the table (`../outside`, a folder without an index, `?eval`, bare or absolute names), JSON with code in it (parsed, never run), a module trying the host and the network, and the frame refusing a forged table (no entry, `../`, `./` parts, a case-only duplicate, `.svg`, `.html`, the wrong encoding, bad Base64, 65 files, over 5 MB) |
 | Nested frames + WebRTC | markup `srcdoc`, scripted `srcdoc`, about:blank realms, `frames[0]`, closed shadow roots, declarative shadow DOM (markup, `document.write`, `setHTMLUnsafe`), re-inserted frames, prototype-patching attacker, custom elements |
 
 ## Residual risks
