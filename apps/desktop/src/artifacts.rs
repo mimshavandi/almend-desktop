@@ -89,6 +89,10 @@ fn frame_ancestors(in_child: bool) -> &'static str {
 /// 404 for anything else. `in_child`: the request comes from the artifact webview
 /// (`artifact_child::LABEL`, Windows only).
 pub fn frame_response(req: &Request<Vec<u8>>, in_child: bool) -> Response<Vec<u8>> {
+    #[cfg(feature = "dev-fake-model")]
+    if let Some(r) = cors_spike::response(req) {
+        return r;
+    }
     let path = req.uri().path();
     if req.method() != tauri::http::Method::GET
         || !is_frame_origin(req.uri())
@@ -141,6 +145,104 @@ pub fn frame_response(req: &Request<Vec<u8>>, in_child: bool) -> Response<Vec<u8
         .header(header::CACHE_CONTROL, "no-store")
         .body(FRAME_HTML.as_bytes().to_vec())
         .expect("static response")
+}
+
+/// ADR-0024's CORS-on-custom-scheme spike, in e2e builds only (`dev-fake-model`): can an
+/// opaque-origin document load ES modules from `/lib/` on this engine? `/spike/cors/` is a
+/// sandboxed probe page (`?write=1`: written by a shell with `document.write`, as the frame
+/// shell does); `/lib/spike@0/` serves three tiny modules, one without
+/// `Access-Control-Allow-Origin`. The page posts its results to its parent.
+#[cfg(feature = "dev-fake-model")]
+mod cors_spike {
+    use super::frame_ancestors;
+    use tauri::http::{Request, Response, StatusCode, header};
+
+    const LIB: &str = "artifact://localhost/lib/ http://artifact.localhost/lib/";
+
+    const PROBE: &str = r#"<!doctype html><meta charset="utf-8">
+<script type="importmap">{"imports":{"spike-lib":"/lib/spike@0/ok.js"}}</script>
+<script type="module">
+const out = { origin: String(self.origin), url: String(location.href) };
+async function t(name, f) {
+  try { out[name] = { ok: true, value: await f() }; }
+  catch (e) { out[name] = { ok: false, error: String(e) }; }
+}
+await t("bare", async () => (await import("spike-lib")).default);
+await t("dynamic", async () => (await import("/lib/spike@0/echo.js")).default);
+await t("no_cors", async () => (await import("/lib/spike@0/no-cors.js")).default);
+parent.postMessage({ almendCorsSpike: out }, "*");
+</script>
+"#;
+
+    fn page(body: String) -> Response<Vec<u8>> {
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                format!(
+                    "default-src 'none'; script-src 'unsafe-inline' {LIB}; connect-src 'none'; \
+                     sandbox allow-scripts; {}",
+                    frame_ancestors(false)
+                ),
+            )
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(body.into_bytes())
+            .expect("static response")
+    }
+
+    fn module(body: String, cors: bool) -> Response<Vec<u8>> {
+        let mut r = Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+            .header(
+                header::CONTENT_SECURITY_POLICY,
+                "sandbox; default-src 'none'",
+            )
+            .header("X-Content-Type-Options", "nosniff")
+            .header(header::CACHE_CONTROL, "no-store");
+        if cors {
+            r = r.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
+        }
+        r.body(body.into_bytes()).expect("static response")
+    }
+
+    fn header_json(req: &Request<Vec<u8>>, name: &str) -> String {
+        let v = req
+            .headers()
+            .get(name)
+            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
+        serde_json::to_string(&v).expect("a string serialises")
+    }
+
+    pub fn response(req: &Request<Vec<u8>>) -> Option<Response<Vec<u8>>> {
+        if !super::is_frame_origin(req.uri()) {
+            return None;
+        }
+        let write = req.uri().query() == Some("write=1");
+        Some(match req.uri().path() {
+            "/spike/cors/" if write => page(format!(
+                "<!doctype html><script>document.open();document.write({});document.close();</script>",
+                serde_json::to_string(PROBE)
+                    .expect("a string serialises")
+                    .replace("</", "<\\/")
+            )),
+            "/spike/cors/" => page(PROBE.to_string()),
+            "/lib/spike@0/ok.js" => module("export default \"ok\";".into(), true),
+            "/lib/spike@0/no-cors.js" => module("export default \"loaded\";".into(), false),
+            "/lib/spike@0/echo.js" => module(
+                format!(
+                    "export default {{ origin: {}, dest: {}, mode: {}, site: {} }};",
+                    header_json(req, "origin"),
+                    header_json(req, "sec-fetch-dest"),
+                    header_json(req, "sec-fetch-mode"),
+                    header_json(req, "sec-fetch-site"),
+                ),
+                true,
+            ),
+            _ => return None,
+        })
+    }
 }
 
 // ---- views for the UI
