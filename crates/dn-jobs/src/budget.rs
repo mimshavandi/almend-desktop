@@ -10,8 +10,11 @@
 //! - **Once the budget is used up, every job waits for the next local day,** including jobs
 //!   that use no model. The scheduler can't tell which jobs call a model, and an add-on's
 //!   jobs stopping together is easier to understand than some of them stopping.
-//! - A run that has already started is never cut off. It can go over the budget, and what it
-//!   used counts, so the next run waits.
+//! - The scheduler never cuts off a run that has already started, but the host refuses its
+//!   model runs and embeds once the day's budget is spent. An embed's cost is known up front,
+//!   so the host reserves it under one lock before the call: concurrent embeds can't go over.
+//!   A model run's cost is only known after it, so one already under way can go over, and
+//!   what it used counts, so the next run waits.
 //! - **No budget set means no limit.** A host that requires a budget before a job can be
 //!   turned on checks [`daily_budget`] itself.
 //!

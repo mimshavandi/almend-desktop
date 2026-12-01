@@ -13,7 +13,7 @@ use super::{Addons, not_offered, store};
 use crate::state::AppState;
 use dn_core::chat::{Role as CoreRole, ToolCall};
 use dn_plugin_api::{
-    BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, ErrorKind, Grants,
+    BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, Embedding, ErrorKind, Grants,
     GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, JobUsage, KnowledgeHit,
     MemoryItem, ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row,
     SqlValue, ToolHandler, ToolInput, ToolResult,
@@ -312,6 +312,17 @@ impl HostBackend for AppBackend {
             })
             .await
             .map_err(|e| PluginError::failed(e.to_string()))?
+        })
+    }
+
+    fn embed_texts<'a>(
+        &'a self,
+        caller: &'a Caller,
+        texts: Vec<String>,
+    ) -> BoxFuture<'a, Result<Embedding, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::embed(app, caller.clone(), texts).await
         })
     }
 
