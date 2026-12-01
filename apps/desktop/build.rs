@@ -57,6 +57,12 @@ const COMMANDS: &[&str] = &[
     "restore_project",
     "move_conversation",
     "list_project_files",
+    // A project's data definitions (the Definitions card).
+    "list_definitions",
+    "save_definition",
+    "set_definition_status",
+    "delete_definition",
+    "restore_definition",
     "add_project_files",
     "remove_project_file",
     "restore_project_file",
