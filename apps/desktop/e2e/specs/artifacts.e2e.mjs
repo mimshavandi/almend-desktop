@@ -327,6 +327,9 @@ describe("artifacts", () => {
     const json = text.slice(text.indexOf("dn-libs ") + "dn-libs ".length);
     const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
     console.log("chart artifact:", JSON.stringify(r));
-    expect(r).toEqual({ origin: "null", charts: 1, icons: 1, tailwindPadding: "16px" });
+    // The app freezes Object.prototype in its own window only (FREEZE_PROTOTYPE_SCRIPT), never
+    // in an artifact frame, which behaves like a browser on every engine.
+    expect(r).toEqual({ origin: "null", frozenPrototype: false, charts: 1, icons: 1, tailwindPadding: "16px" });
+    expect(await browser.execute(() => Object.isFrozen(Object.prototype))).toBe(true);
   });
 });

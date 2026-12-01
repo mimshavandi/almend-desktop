@@ -90,6 +90,7 @@ export default function Chart() {
       const box = document.querySelector("[data-libs]");
       console.error("dn-libs " + JSON.stringify({
         origin: self.origin,
+        frozenPrototype: Object.isFrozen(Object.prototype),
         charts: document.querySelectorAll(".recharts-surface").length,
         icons: document.querySelectorAll("svg.lucide").length,
         tailwindPadding: box ? getComputedStyle(box).paddingTop : null,
