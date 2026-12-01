@@ -1432,6 +1432,7 @@ mod tests {
             tool_support: None,
             template_sha256: None,
             tokenizer_sha256: None,
+            upstream: None,
         }
     }
 

@@ -1,7 +1,7 @@
 use super::*;
 use crate::gguf::write::{V, gguf};
 
-fn dir(name: &str) -> std::path::PathBuf {
+pub(crate) fn dir(name: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("dn-adapter-{}-{name}", std::process::id()));
     let _ = std::fs::remove_dir_all(&d);
     std::fs::create_dir_all(&d).unwrap();
@@ -9,7 +9,7 @@ fn dir(name: &str) -> std::path::PathBuf {
 }
 
 /// A safetensors file of `(name, dtype, shape, data)`, back to back.
-fn safetensors(tensors: &[(&str, &str, &[u64], Vec<u8>)]) -> Vec<u8> {
+pub(crate) fn safetensors(tensors: &[(&str, &str, &[u64], Vec<u8>)]) -> Vec<u8> {
     let mut header = serde_json::Map::new();
     header.insert("__metadata__".into(), serde_json::json!({"format": "pt"}));
     let mut at = 0;
@@ -29,7 +29,7 @@ fn safetensors(tensors: &[(&str, &str, &[u64], Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-fn f32s(v: impl IntoIterator<Item = f32>) -> Vec<u8> {
+pub(crate) fn f32s(v: impl IntoIterator<Item = f32>) -> Vec<u8> {
     v.into_iter().flat_map(f32::to_le_bytes).collect()
 }
 
@@ -37,11 +37,11 @@ fn read(bytes: &[u8]) -> Result<SafeTensors> {
     safetensors_of(&mut &bytes[..], bytes.len() as u64)
 }
 
-const CONFIG: &str = r#"{"peft_type":"LORA","base_model_name_or_path":"org/Base-8","r":2,"lora_alpha":4,
+pub(crate) const CONFIG: &str = r#"{"peft_type":"LORA","base_model_name_or_path":"org/Base-8","r":2,"lora_alpha":4,
     "use_dora":false,"rank_pattern":{},"alpha_pattern":{},"modules_to_save":null,"fan_in_fan_out":false}"#;
 
 /// A `llama` base: 2 layers, hidden size 8, 2 query heads of 4, 1 key/value head.
-fn base(arch: &str) -> Gguf {
+pub(crate) fn base(arch: &str) -> Gguf {
     let key = |k: &str| format!("{arch}.{k}");
     let (bc, el, hc, hk) = (
         key("block_count"),
@@ -74,7 +74,7 @@ fn base(arch: &str) -> Gguf {
 
 /// A PEFT adapter for layer 0's q_proj, k_proj and down_proj at rank 2, with values that
 /// say where they came from.
-fn peft(q_inputs: u64) -> Vec<u8> {
+pub(crate) fn peft(q_inputs: u64) -> Vec<u8> {
     let n = |r: u64, c: u64, base: f32| f32s((0..r * c).map(move |i| base + i as f32));
     let p = "base_model.model.model.layers.0";
     safetensors(&[
