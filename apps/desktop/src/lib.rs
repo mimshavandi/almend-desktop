@@ -11,6 +11,7 @@ pub mod artifact_child;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
+pub mod chat_search;
 pub mod commands;
 pub mod connect;
 pub mod data_tools;
@@ -27,9 +28,12 @@ pub mod mcp;
 pub mod models;
 pub mod node;
 pub mod node_sync;
+pub mod origins;
 pub mod projects;
 pub mod remote;
 pub mod runs;
+pub mod sandbox;
+pub mod sandbox_permission;
 pub mod secrets;
 pub mod settings;
 pub mod skills;
@@ -93,7 +97,7 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
         .build()
 }
 
-/// Routes `demios://` links from the OS to the add-model confirmation screen, as data
+/// Routes `almend://` links from the OS to the add-model confirmation screen, as data
 /// (`deeplink::AddLinks::receive` parses them; nothing downloads from a link).
 fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppState>) {
     use tauri_plugin_deep_link::DeepLinkExt;
@@ -106,13 +110,13 @@ fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppSt
         std::env::var_os("APPIMAGE").is_some(),
     ) && let Err(e) = app.deep_link().register_all()
     {
-        tracing::warn!("could not register demios:// links: {e}");
+        tracing::warn!("could not register almend:// links: {e}");
     }
     let receive = {
         let state = std::sync::Arc::clone(state);
         move |url: &str| {
             if let Err(why) = state.add_links.receive(url) {
-                tracing::warn!("ignored a demios:// link: {why:?}");
+                tracing::warn!("ignored an almend:// link: {why:?}");
             }
         }
     };
@@ -128,7 +132,7 @@ fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppSt
     });
 }
 
-/// Whether the app registers `demios://` itself: dev builds, and an AppImage on Linux.
+/// Whether the app registers `almend://` itself: dev builds, and an AppImage on Linux.
 pub fn register_scheme_at_runtime(debug: bool, appimage: bool) -> bool {
     debug || (cfg!(target_os = "linux") && appimage)
 }
@@ -185,7 +189,7 @@ fn init_tracing() {
 pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
     init_tracing();
     let builder = tauri::Builder::default()
-        // First: a second launch (e.g. from a demios:// link) hands over to this one. With
+        // First: a second launch (e.g. from an almend:// link) hands over to this one. With
         // the `deep-link` feature the link is forwarded to the deep-link plugin below; the
         // second launch's command line is otherwise ignored.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -195,7 +199,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 let _ = w.set_focus();
             }
         }))
-        // demios://models/add links, from Rust only (no JS commands granted).
+        // almend://models/add links, from Rust only (no JS commands granted).
         .plugin(tauri_plugin_deep_link::init())
         .plugin(navigation_guard())
         // The artifact frame origin (T-ART-06): serves only the sandbox frame shell.
@@ -262,6 +266,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
             addons::commands::addon_set_enabled,
+            addons::commands::addon_set_models_local_only,
+            addons::commands::addon_cloud_consent_begin,
             addons::commands::addons_start_jobs,
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
@@ -275,6 +281,12 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::report_problem,
             commands::open_link,
             commands::list_mcp_servers,
+            sandbox_permission::commands::sandbox_permission_status,
+            sandbox_permission::commands::sandbox_permission_allow,
+            sandbox_permission::commands::sandbox_permission_remove,
+            sandbox_permission::commands::sandbox_permission_cancel,
+            commands::mcp_sandbox_activity,
+            commands::pick_mcp_folder,
             commands::save_mcp_server,
             commands::remove_mcp_server,
             commands::connect_catalogue,
@@ -320,6 +332,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             projects::remove_project_file,
             projects::restore_project_file,
             commands::list_messages,
+            commands::get_chat_summary,
             commands::send_message,
             commands::regenerate,
             commands::stop_generation,

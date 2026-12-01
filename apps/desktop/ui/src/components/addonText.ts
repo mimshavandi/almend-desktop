@@ -11,6 +11,7 @@ export const PERMISSION_ORDER: AddonPermission[] = [
   "notify",
   "network",
   "jobs",
+  "models",
 ];
 
 export function permissionLabel(p: AddonPermission): string {
@@ -29,6 +30,8 @@ export function permissionLabel(p: AddonPermission): string {
       return "Send data to the internet";
     case "jobs":
       return "Run background jobs";
+    case "models":
+      return "Use your Chat model";
   }
 }
 
@@ -49,8 +52,14 @@ export function permissionHelp(v: AddonPermissionView): string {
       return `Only to ${v.hosts.join(", ")}. What it sends there leaves this computer, and Delete all local data can't remove it.`;
     case "jobs":
       return "Each job stays off until you turn it on. Jobs never approve anything on their own.";
+    case "models":
+      return MODELS_HELP;
   }
 }
+
+/** Word for word the app's `addons::model::CONSENT_TEXT` (a Rust test checks it). */
+export const MODELS_HELP =
+  "Can use your Chat model. It may send what it reads to that model. With “Local models only” on, it uses only a model on this computer.";
 
 export function sortPermissions(v: AddonPermissionView[]): AddonPermissionView[] {
   return [...v].sort((a, b) => PERMISSION_ORDER.indexOf(a.permission) - PERMISSION_ORDER.indexOf(b.permission));

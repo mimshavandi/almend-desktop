@@ -2,7 +2,8 @@ use super::*;
 use rusqlite::Connection;
 
 fn db() -> Connection {
-    let c = Connection::open_in_memory().unwrap();
+    // With dn-store's tables: a tagged suggestion is checked against its revocations.
+    let c = dn_store::open_in_memory(&[]).unwrap();
     for m in migrations() {
         c.execute_batch(m).unwrap();
     }
@@ -28,6 +29,7 @@ fn suggestion(scope: Scope, text: &str, third_party: bool, kind: Kind) -> Sugges
         third_party,
         created_by: "model:qwen3-8b@memory-extract-v1".into(),
         sources: vec![msg("m1", "c1")],
+        origins: Default::default(),
     }
 }
 
@@ -378,7 +380,7 @@ fn delete_restores_with_undo_and_delete_all_keeps_addon_memories() {
             .unwrap(),
         1
     );
-    restore(&c, &d).unwrap();
+    restore(&c, &d, |_| true).unwrap();
     let back = detail(&c, &a.id).unwrap().unwrap();
     // The chat message, and the edit that made it the person's.
     assert_eq!((back.sources.len(), back.versions.len()), (2, 1));
@@ -517,7 +519,10 @@ fn undo_cant_bring_back_what_a_purge_removed_and_edits_survive_the_purge() {
     .unwrap();
     let held = delete(&c, &a.id).unwrap();
     forget(&c, Forget::Conversation("c1")).unwrap();
-    assert!(matches!(restore(&c, &held), Err(MemoryError::SourcesGone)));
+    assert!(matches!(
+        restore(&c, &held, |_| true),
+        Err(MemoryError::SourcesGone)
+    ));
     assert!(get(&c, &a.id).unwrap().is_none());
     // An item the person edited is theirs: deleting its chat keeps it.
     let b = suggest(
@@ -574,4 +579,542 @@ fn an_item_cant_supersede_itself_or_move_between_add_ons_and_failures_leave_noth
         .is_err()
     );
     assert!(detail(&c, &a.id).unwrap().unwrap().versions.is_empty());
+}
+
+// ---- data origin (ADR-0022)
+
+mod origin {
+    use super::*;
+    use dn_core::origin::{OriginId, Origins, Removal, Stamp};
+
+    fn mail() -> OriginId {
+        OriginId::mcp("gmail").unwrap()
+    }
+
+    fn stamped(generation: u32, first_at_ms: i64) -> Origins {
+        Origins::one(
+            mail(),
+            Stamp {
+                generation,
+                first_at_ms,
+            },
+        )
+    }
+
+    /// A kept claim from the mail server's content.
+    fn tagged(c: &Connection, text: &str, origins: Origins, src: &str) -> Item {
+        let mut s = suggestion(Scope::Account, text, true, Kind::Fact);
+        s.sources = vec![msg(src, "c1")];
+        s.origins = origins;
+        let it = suggest(c, s).unwrap();
+        keep(c, &it.id).unwrap()
+    }
+
+    fn count(c: &Connection, sql: &str, id: &str) -> i64 {
+        c.query_row(sql, [id], |r| r.get(0)).unwrap()
+    }
+
+    #[test]
+    fn revoking_removes_the_item_everywhere_and_only_up_to_its_generation() {
+        let c = db();
+        let old = tagged(&c, "Alice: the lease ends in May", stamped(1, 100), "m1");
+        let mine = add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "home",
+            "I live in Lisbon",
+            None,
+        )
+        .unwrap();
+        record_used(&c, "msg1", "Chat", &[(old.id.clone(), "retrieved")]).unwrap();
+        let revoke = |g| Removal::Revoke {
+            origin: mail(),
+            up_to_generation: g,
+        };
+        assert_eq!(
+            remove_by_origin(&c, &revoke(0)).unwrap(),
+            0,
+            "a newer generation stays"
+        );
+        assert_eq!(remove_by_origin(&c, &revoke(1)).unwrap(), 1);
+        assert!(get(&c, &old.id).unwrap().is_none());
+        for table in [
+            "memory_sources",
+            "memory_versions",
+            "memory_used",
+            "memory_fts",
+        ] {
+            assert_eq!(
+                count(
+                    &c,
+                    &format!("SELECT COUNT(*) FROM {table} WHERE item_id = ?1"),
+                    &old.id
+                ),
+                0,
+                "{table}"
+            );
+        }
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_tombstones WHERE id = ?1",
+                &old.id
+            ),
+            1,
+            "a tombstone with only the id"
+        );
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_forgotten WHERE ref_id = ?1",
+                "m1"
+            ),
+            1
+        );
+        assert!(
+            get(&c, &mine.id).unwrap().is_some(),
+            "untagged content stays"
+        );
+        assert_eq!(remove_by_origin(&c, &revoke(1)).unwrap(), 0, "idempotent");
+    }
+
+    #[test]
+    fn expiry_includes_the_exact_age_and_mixed_rows_go_with_either_origin() {
+        let c = db();
+        let a = tagged(&c, "Alice: invoice due", stamped(1, 1_000), "m1");
+        let other = OriginId::plugin("notes").unwrap();
+        let both = stamped(1, 5_000).union(&Origins::one(
+            other.clone(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 9_000,
+            },
+        ));
+        let b = tagged(&c, "Bob: notes say Friday", both, "m2");
+        let expire = |origin: &OriginId, before_ms| Removal::Expire {
+            origin: origin.clone(),
+            before_ms,
+        };
+        assert_eq!(remove_by_origin(&c, &expire(&mail(), 999)).unwrap(), 0);
+        assert_eq!(
+            remove_by_origin(&c, &expire(&mail(), 1_000)).unwrap(),
+            1,
+            "<="
+        );
+        assert!(get(&c, &a.id).unwrap().is_none());
+        assert_eq!(remove_by_origin(&c, &expire(&other, 9_000)).unwrap(), 1);
+        assert!(get(&c, &b.id).unwrap().is_none(), "one origin is enough");
+    }
+
+    #[test]
+    fn an_edit_keeps_the_origins_and_undo_cant_bring_a_removed_item_back() {
+        let c = db();
+        let it = tagged(&c, "Alice: the lease ends in May", stamped(1, 1), "m1");
+        let edited = edit(
+            &c,
+            &it.id,
+            Edit {
+                text: "The lease ends in May".into(),
+                kind: Kind::Fact,
+                subject: "lease".into(),
+                scope: Scope::Account,
+            },
+        )
+        .unwrap();
+        assert!(!edited.third_party && edited.trust == Trust::UserStated);
+        assert_eq!(
+            edited.origins,
+            stamped(1, 1),
+            "the person's edit keeps the origin"
+        );
+        // In the profile now (the person's words), and the profile says where it came from.
+        let p = crate::read::profile(&c, &[Scope::Account], 10_000.0, |t| t.len() as f64)
+            .unwrap()
+            .unwrap();
+        assert_eq!(p.origins, stamped(1, 1));
+        // Deleted for Undo, then the origin is revoked meanwhile.
+        let held = delete(&c, &it.id).unwrap();
+        assert_eq!(
+            held.detail.item.origins,
+            stamped(1, 1),
+            "the app sees it on the copy"
+        );
+        let removal = Removal::Revoke {
+            origin: mail(),
+            up_to_generation: 1,
+        };
+        remove_by_origin(&c, &removal).unwrap();
+        // Undo: the app answers from what was removed meanwhile (design §2.4). The edit's
+        // settings source would otherwise let it back in.
+        assert!(held.detail.item.origins.matches(&removal));
+        assert!(matches!(
+            restore(&c, &held, |o| !o.matches(&removal)),
+            Err(MemoryError::OriginRemoved)
+        ));
+        assert!(get(&c, &it.id).unwrap().is_none(), "nothing came back");
+    }
+
+    #[test]
+    fn a_superseded_item_stays_superseded_when_its_successor_is_removed() {
+        let c = db();
+        let older = add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "lease",
+            "Lease ends in April",
+            None,
+        )
+        .unwrap();
+        let newer = tagged(&c, "Alice: the lease ends in May", stamped(1, 1), "m1");
+        supersede(&c, &older.id, &newer.id).unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: mail(),
+                up_to_generation: 1,
+            },
+        )
+        .unwrap();
+        let o = get(&c, &older.id).unwrap().unwrap();
+        assert_eq!(
+            o.status,
+            Status::Superseded,
+            "nothing comes back on its own"
+        );
+        assert_eq!(o.superseded_by, None, "and nothing points at a gone item");
+    }
+
+    #[test]
+    fn a_tagged_suggestion_must_be_a_claim_and_origins_present_reports_the_oldest() {
+        let c = db();
+        let mut s = suggestion(Scope::Account, "the lease ends in May", false, Kind::Fact);
+        s.origins = stamped(1, 1);
+        assert!(matches!(suggest(&c, s), Err(MemoryError::Invalid(_))));
+        tagged(&c, "Alice: a", stamped(3, 50), "m1");
+        tagged(&c, "Alice: b", stamped(2, 70), "m2");
+        let present = origins_present(&c).unwrap();
+        assert_eq!(
+            present,
+            vec![(
+                mail(),
+                Stamp {
+                    generation: 2,
+                    first_at_ms: 50
+                }
+            )]
+        );
+    }
+
+    /// Extraction that read mail before a revocation and stores after it: refused, so the
+    /// claim never comes back; the next generation (after a reconnect) is kept.
+    #[test]
+    fn a_suggestion_from_a_revoked_generation_is_refused() {
+        let c = db();
+        let before = dn_store::retention::stamp(&c, &mail()).unwrap();
+        dn_store::retention::revoke(&c, &mail()).unwrap();
+        let mut s = suggestion(
+            Scope::Account,
+            "Alice: the lease ends in May",
+            true,
+            Kind::Fact,
+        );
+        s.origins = Origins::one(mail(), before);
+        assert!(matches!(suggest(&c, s), Err(MemoryError::OriginRemoved)));
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_items WHERE text LIKE ?1",
+                "%lease%"
+            ),
+            0
+        );
+        let mut s = suggestion(
+            Scope::Account,
+            "Alice: the lease ends in May",
+            true,
+            Kind::Fact,
+        );
+        s.origins = Origins::one(mail(), dn_store::retention::stamp(&c, &mail()).unwrap());
+        assert!(suggest(&c, s).is_ok());
+    }
+
+    #[test]
+    fn the_seed_seam_fills_every_text_column_and_removal_clears_it() {
+        let c = db();
+        let sentinel = "SENTINEL-7f3a";
+        seed_sentinel_for_tests(&c, &mail(), sentinel).unwrap();
+        let hits = |c: &Connection| -> i64 {
+            [
+                "SELECT COUNT(*) FROM memory_items WHERE subject LIKE ?1 OR text LIKE ?1",
+                "SELECT COUNT(*) FROM memory_versions WHERE subject LIKE ?1 OR text LIKE ?1",
+                "SELECT COUNT(*) FROM memory_sources WHERE title LIKE ?1",
+                "SELECT COUNT(*) FROM memory_fts WHERE subject LIKE ?1 OR text LIKE ?1",
+            ]
+            .iter()
+            .map(|q| count(c, q, &format!("%{sentinel}%")))
+            .sum()
+        };
+        assert_eq!(hits(&c), 4, "one row in each of the four tables");
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: mail(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(hits(&c), 0);
+        assert_eq!(
+            count(
+                &c,
+                "SELECT COUNT(*) FROM memory_used WHERE message_id = ?1",
+                "seed"
+            ),
+            0
+        );
+        // Every memory table, FTS shadow tables included, holds no trace of it.
+        let tables: Vec<String> = c
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'memory%'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        for t in tables {
+            let cols: Vec<String> = c
+                .prepare(&format!("SELECT name FROM pragma_table_info('{t}')"))
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<rusqlite::Result<_>>()
+                .unwrap();
+            for col in cols {
+                let n: i64 = c
+                    .query_row(
+                        &format!(
+                            "SELECT COUNT(*) FROM \"{t}\" WHERE instr(CAST(\"{col}\" AS BLOB), CAST('sentinel' AS BLOB)) > 0 \
+                             OR instr(CAST(\"{col}\" AS BLOB), CAST('SENTINEL' AS BLOB)) > 0"
+                        ),
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap_or(0);
+                assert_eq!(n, 0, "{t}.{col}");
+            }
+        }
+    }
+}
+
+#[test]
+fn deleting_a_memory_leaves_no_words_in_the_search_index_shadow_tables() {
+    let c = db();
+    let it = add_user(&c, Scope::Account, Kind::Fact, "pin", "zqxsecret pin", None).unwrap();
+    add_user(&c, Scope::Account, Kind::Fact, "other", "other words", None).unwrap();
+    delete(&c, &it.id).unwrap();
+    let n: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM memory_fts_data WHERE instr(block, CAST('zqxsecret' AS BLOB)) > 0",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(n, 0);
+}
+
+/// An add-on's own memory (ADR-0013 §5): its items only, tagged with its origin, gone with
+/// their chats, with the add-on, and never in the person's profile or recall.
+mod addon {
+    use super::*;
+    use dn_core::origin::{OriginId, Origins};
+
+    fn own(c: &Connection, addon: &str) -> Origins {
+        let o = OriginId::plugin(addon).unwrap();
+        Origins::one(o.clone(), dn_store::retention::stamp(c, &o).unwrap())
+    }
+
+    #[test]
+    fn an_addon_reaches_only_its_own_items() {
+        let c = db();
+        let a = addon_add(
+            &c,
+            "mailer",
+            "Weekly digest goes out on Mondays",
+            &["c1".into()],
+            own(&c, "mailer"),
+        )
+        .unwrap();
+        assert_eq!(a.scope, Scope::Addon("mailer".into()));
+        assert_eq!(a.created_by, "addon:mailer");
+        let b = addon_add(&c, "notes", "Notes sync at night", &[], own(&c, "notes")).unwrap();
+        let mine = add_user(
+            &c,
+            Scope::Account,
+            Kind::Fact,
+            "home",
+            "I live in Lisbon",
+            None,
+        )
+        .unwrap();
+        let listed = addon_list(&c, "mailer").unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].0.id, a.id);
+        assert_eq!(listed[0].1, ["c1"]);
+        for id in [&b.id, &mine.id] {
+            assert!(matches!(
+                addon_update(&c, "mailer", id, "x"),
+                Err(MemoryError::NotFound(_))
+            ));
+            assert!(matches!(
+                addon_delete(&c, "mailer", id),
+                Err(MemoryError::NotFound(_))
+            ));
+        }
+        assert_eq!(get(&c, &mine.id).unwrap().unwrap().text, "I live in Lisbon");
+        let u = addon_update(&c, "mailer", &a.id, "Digest on Tuesdays").unwrap();
+        assert_eq!(u.text, "Digest on Tuesdays");
+        assert_eq!(u.scope, Scope::Addon("mailer".into()), "stays the add-on's");
+        assert!(matches!(
+            addon_update(&c, "mailer", &a.id, "  "),
+            Err(MemoryError::Invalid(_))
+        ));
+        addon_delete(&c, "mailer", &a.id).unwrap();
+        assert!(get(&c, &a.id).unwrap().is_none());
+        assert!(addon_list(&c, "mailer").unwrap().is_empty());
+        assert_eq!(addon_list(&c, "notes").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn writes_are_checked_capped_and_never_name_a_purged_chat() {
+        let c = db();
+        forget(&c, Forget::Conversation("gone")).unwrap();
+        assert!(matches!(
+            addon_add(&c, "mailer", "x", &["gone".into()], own(&c, "mailer")),
+            Err(MemoryError::Invalid(_))
+        ));
+        let long = "x".repeat(MAX_ADDON_TEXT + 1);
+        assert!(matches!(
+            addon_add(&c, "mailer", &long, &[], own(&c, "mailer")),
+            Err(MemoryError::Invalid(_))
+        ));
+        let it = addon_add(&c, "mailer", "ok", &[], own(&c, "mailer")).unwrap();
+        assert!(matches!(
+            addon_update(&c, "mailer", &it.id, &long),
+            Err(MemoryError::Invalid(_))
+        ));
+        for i in 1..MAX_ADDON_ITEMS {
+            addon_add(&c, "mailer", &format!("item {i}"), &[], own(&c, "mailer")).unwrap();
+        }
+        assert!(matches!(
+            addon_add(&c, "mailer", "one too many", &[], own(&c, "mailer")),
+            Err(MemoryError::Invalid(_))
+        ));
+        assert!(
+            addon_add(
+                &c,
+                "notes",
+                "another add-on's own cap",
+                &[],
+                own(&c, "notes")
+            )
+            .is_ok()
+        );
+        // An update after the add-on's origin was revoked is refused.
+        dn_store::retention::revoke(&c, &OriginId::plugin("mailer").unwrap()).unwrap();
+        assert!(matches!(
+            addon_update(&c, "mailer", &it.id, "late"),
+            Err(MemoryError::OriginRemoved)
+        ));
+        // And while memory is off.
+        let n = addon_add(&c, "notes", "n", &[], own(&c, "notes")).unwrap();
+        set_settings(
+            &c,
+            &Scope::Account,
+            Settings {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            addon_update(&c, "notes", &n.id, "x"),
+            Err(MemoryError::Off)
+        ));
+    }
+
+    #[test]
+    fn addon_items_never_reach_the_persons_profile_or_recall() {
+        let c = db();
+        addon_add(&c, "mailer", "Lisbon trip booked", &[], own(&c, "mailer")).unwrap();
+        let scopes = read_scopes(&c, None).unwrap();
+        assert!(!scopes.iter().any(|s| matches!(s, Scope::Addon(_))));
+        assert!(
+            search_ranked_in(&c, "Lisbon", &scopes, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn items_go_with_their_chats_with_the_addon_and_when_memory_is_off_none_are_added() {
+        let c = db();
+        let one = addon_add(
+            &c,
+            "mailer",
+            "From chat one",
+            &["c1".into()],
+            own(&c, "mailer"),
+        )
+        .unwrap();
+        let two = addon_add(
+            &c,
+            "mailer",
+            "From chats one and two",
+            &["c1".into(), "c2".into()],
+            own(&c, "mailer"),
+        )
+        .unwrap();
+        let none = addon_add(&c, "mailer", "From no chat", &[], own(&c, "mailer")).unwrap();
+        forget(&c, Forget::Conversation("c1")).unwrap();
+        assert!(
+            get(&c, &one.id).unwrap().is_none(),
+            "its only chat was purged"
+        );
+        assert!(get(&c, &two.id).unwrap().is_some(), "still from chat two");
+        assert!(get(&c, &none.id).unwrap().is_some());
+        // Revoking the add-on removes all of its items.
+        let removal =
+            dn_store::retention::revoke(&c, &OriginId::plugin("mailer").unwrap()).unwrap();
+        assert_eq!(remove_by_origin(&c, &removal).unwrap(), 2);
+        assert!(addon_list(&c, "mailer").unwrap().is_empty());
+        // Content stamped before the revocation can't come back.
+        let stale = Origins::one(
+            OriginId::plugin("mailer").unwrap(),
+            dn_core::origin::Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        assert!(matches!(
+            addon_add(&c, "mailer", "late", &[], stale),
+            Err(MemoryError::OriginRemoved)
+        ));
+        // Memory off: nothing is added.
+        set_settings(
+            &c,
+            &Scope::Account,
+            Settings {
+                enabled: false,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            addon_add(&c, "mailer", "x", &[], own(&c, "mailer")),
+            Err(MemoryError::Off)
+        ));
+        // Removing the add-on: delete_addon clears what's left.
+        assert_eq!(delete_addon(&c, "mailer").unwrap(), 0);
+    }
 }

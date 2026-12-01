@@ -381,6 +381,10 @@ impl Clock for ZoneClock {
     fn now(&self) -> i64 {
         now_secs()
     }
+
+    fn time_zone(&self) -> Option<String> {
+        self.0.name().map(str::to_owned)
+    }
 }
 
 impl dn_plugin_api::LocalTime for ZoneClock {
@@ -402,7 +406,7 @@ impl JobHost for NoAddOns {
         &'a self,
         job: &'a JobKey,
         _ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         let message = format!("{job} belongs to an add-on this build doesn't have");
         Box::pin(async move { Err(PluginError::unavailable(message)) })
     }
@@ -1520,7 +1524,7 @@ mod tests {
                     if let Some(link) = text
                         .lines()
                         .map(str::trim)
-                        .find(|l| l.starts_with("demios://"))
+                        .find(|l| l.starts_with("almend://"))
                     {
                         let _ = link_tx.send(link.to_owned());
                     }

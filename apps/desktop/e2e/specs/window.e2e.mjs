@@ -11,6 +11,14 @@ const SLACK = 4;
 describe("main window under `unstable`", () => {
   it("the main webview follows the window when it is resized", async () => {
     await browser.waitUntil(async () => browser.execute(() => document.readyState === "complete"), { timeout: 60_000 });
+    // The app mounts after the page loads (it picks its API first), so a slow runner can be
+    // past `complete` with no title bar yet: wait for the app itself.
+    const dragRegions = () => browser.execute(() => document.querySelectorAll("[data-tauri-drag-region]").length);
+    await browser.waitUntil(async () => (await dragRegions()) > 0, {
+      timeout: 60_000,
+      interval: 200,
+      timeoutMsg: "the app's title bar (its drag region) never appeared",
+    });
     const inner = () => browser.execute(() => [window.innerWidth, window.innerHeight, window.devicePixelRatio]);
     const seen = [];
     // Resizes, then waits until the webview fills the new size. A fixed pause read the size
@@ -44,6 +52,6 @@ describe("main window under `unstable`", () => {
     // Grows by (nearly) the same amount as the window: it fills the client area.
     expect(Math.abs(w2 - w1 - 300)).toBeLessThanOrEqual(SLACK);
     expect(Math.abs(h2 - h1 - 140)).toBeLessThanOrEqual(SLACK);
-    expect(await browser.execute(() => document.querySelectorAll("[data-tauri-drag-region]").length)).toBeGreaterThan(0);
+    expect(await dragRegions()).toBeGreaterThan(0);
   });
 });

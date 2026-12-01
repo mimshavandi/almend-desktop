@@ -163,6 +163,12 @@ export type ChatEvent =
       stop?: "completed" | "length" | "step_limit" | "cancelled";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
+  /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
+  | { type: "summarising"; message_id: Id }
+  /** They were: the model now reads `summary` instead of the messages before `first_verbatim`. */
+  | { type: "summarised"; message_id: Id; first_verbatim: Id; summary: string }
+  /** The whole chat fits the model again: the summary isn't used any more. */
+  | { type: "summary_cleared"; message_id: Id }
   /** An artifact was created or got a new version in this turn. */
   | {
       type: "artifact_changed";
@@ -172,6 +178,13 @@ export type ChatEvent =
       title: string;
       version: number;
     };
+
+/** A chat's running summary (design SummaryMarker): the marker goes before `first_verbatim`. */
+export interface ChatSummary {
+  first_verbatim: Id;
+  /** What the model reads instead of the messages above the marker, word for word. */
+  text: string;
+}
 
 export interface TurnStarted {
   user_message: StoredMessage | null;
@@ -210,7 +223,7 @@ export interface ApprovalPrompt {
 export interface McpServerStatus {
   server_id: string;
   name: string;
-  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed";
+  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed" | "needs_sandbox_permission";
   message: string | null;
   tools: number;
   /** Tools that are new or changed since they were reviewed; they always ask meanwhile. */
@@ -421,7 +434,7 @@ export interface HubRepoView {
   license: HubLicense;
   card_url: string;
   variants: HubVariant[];
-  /** The variant a demios:// link chose, if it chose exactly one. */
+  /** The variant an almend:// link chose, if it chose exactly one. */
   selected: string | null;
   /** The fit couldn't be worked out (header unreadable). */
   fit_unknown: boolean;
@@ -429,7 +442,7 @@ export interface HubRepoView {
   traits: ModelTraits | null;
 }
 
-/** A demios://models/add link, validated by the backend (T-INF-12). */
+/** An almend://models/add link, validated by the backend (T-INF-12). */
 export interface AddModelLink {
   repo: string;
   file: string | null;
@@ -543,8 +556,41 @@ export interface McpValueView {
   stored: boolean;
 }
 
+/** How a local server runs (ADR-0021 Amendment A). `missing`: no choice yet, it doesn't start. */
+export type McpSandboxView =
+  | { mode: "missing" }
+  | { mode: "unsandboxed" }
+  | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
+
+/** The choice from the form. */
+export type McpSandboxInput =
+  | { mode: "unsandboxed" }
+  | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
+
+/** Whether the sandbox can be used on this computer. */
+export interface McpSandboxStatus {
+  available: boolean;
+  /** Why not, in words for the person. */
+  problem: string | null;
+  /** A sandboxed server's own folder is `<this>/<server id>`, the only place it writes. */
+  state_root: string | null;
+}
+
+/** One connection a sandboxed server's proxy refused, newest first. */
+export interface McpBlocked {
+  /** `host:port`, or "invalid request". */
+  target: string;
+  count: number;
+}
+
+export interface McpSandboxActivity {
+  server_id: string;
+  refused: number;
+  blocked: McpBlocked[];
+}
+
 export type McpTransportView =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueView[] }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueView[]; sandbox: McpSandboxView }
   | {
       type: "streamable_http";
       url: string;
@@ -592,6 +638,7 @@ export interface McpServersView {
   servers: McpServerView[];
   /** False in builds that can't start local programs (Flatpak): HTTP servers only. */
   local_servers_allowed: boolean;
+  sandbox: McpSandboxStatus;
 }
 
 /** A value from the form. For a secret, `value: null` keeps the stored one. */
@@ -602,7 +649,7 @@ export interface McpValueInput {
 }
 
 export type McpTransportInput =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[] }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput }
   | {
       type: "streamable_http";
       url: string;
@@ -696,6 +743,17 @@ export interface LocalDataSummary {
   keychain: { entries: string[]; problem: string | null };
 }
 
+/**
+ * Settings › Tools › Sandbox on this computer (Linux): the person's permission for the
+ * sandbox to give tool servers their own network (`sandbox_permission.rs`).
+ */
+export type SandboxPermission =
+  | { state: "not_needed" }
+  | { state: "no_package" }
+  | { state: "not_allowed" }
+  | { state: "allowed"; since_ms: number }
+  | { state: "needs_review" };
+
 export interface IpcError {
   code: string;
   message: string;
@@ -736,17 +794,35 @@ export interface McpToolView {
   id: string;
   name: string;
   title: string | null;
-  /** From the server: plain text, never rendered as Markdown or HTML. */
+  /** From the server: plain text, never rendered as Markdown or HTML. Exactly what the model reads. */
   description: string;
+  /** Its inputs and the text about them the model reads (#567), from the cleaned schema. */
+  inputs: McpInputView[];
   seeded_risk: RiskTier;
   /** In force now, after the user's choice and any review flag. */
   approval: ApprovalPolicy;
   runs_without_asking: boolean;
   disabled: boolean;
   choice: ToolChoice;
+  /** It sends, answers or pays: it always asks and every call is recorded. Only "Ask every
+   * time" and "Off" can be chosen. */
+  approval_required: boolean;
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;
+}
+
+/** One input of a tool as the model sees it (tool_review.rs `InputView`). */
+export interface McpInputView {
+  /** `path`, `options.mode`, `files[]`; empty for text about all the inputs. */
+  name: string;
+  /** JSON type(s), `/`-separated; empty when the schema doesn't say. */
+  kind: string;
+  required: boolean;
+  /** Its title and description, cleaned. Plain text. */
+  text: string[];
+  /** The values it may take, if listed. */
+  values: string[];
 }
 
 export interface McpServerToolsView {
@@ -833,7 +909,8 @@ export type AddonPermission =
   | "tools.call"
   | "notify"
   | "network"
-  | "jobs";
+  | "jobs"
+  | "models";
 
 /** A row of Settings › Add-ons. */
 export interface AddonSummary {
@@ -848,6 +925,8 @@ export interface AddonSummary {
   /** Held calls and "Run it now?" questions. */
   waiting: number;
   has_jobs: boolean;
+  /** Set when "Local models only" refused its last model run: the warning on its page and row. */
+  cloud_refused: string | null;
 }
 
 export interface AddonPermissionView {
@@ -916,6 +995,8 @@ export interface AddonDetail {
   knowledge_projects: Id[];
   jobs: AddonJob[];
   held: HeldCall[];
+  /** "Local models only" for its use of the person's models. */
+  models_local_only: boolean;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */

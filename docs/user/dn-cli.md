@@ -21,7 +21,7 @@ Or run it without installing: `cargo run -p dn -- <command>`.
 | `dn models search <text>` | Search Hugging Face for GGUF models |
 | `dn models files <owner/name>` | List the size and quality versions (quantisations) of a Hugging Face model, and its licence |
 | `dn models pull <owner/name> --quant Q4_K_M` | Download one version of a Hugging Face model, at a fixed revision |
-| `dn models open <link>` | Open a `demios://models/add?…` link: show the Hugging Face model it points at, its licence and whether it fits, then download it only if you type `y` |
+| `dn models open <link>` | Open an `almend://models/add?…` link: show the Hugging Face model it points at, its licence and whether it fits, then download it only if you type `y` |
 | `dn fit <model>` | Say whether a model fits this machine and which settings to use |
 | `dn run -m <model> "prompt"` | Chat with a model in the terminal |
 | `dn run --endpoint <url> -m <model> "prompt"` | Chat with a model on an OpenAI-compatible server, such as Ollama or llama-server |
@@ -40,7 +40,7 @@ Or run it without installing: `cargo run -p dn -- <command>`.
 
 ## Add-model links
 
-A `demios://models/add?…` link names a Hugging Face model, and can name one version of it. The app opens them too (see [Adding a model](models.md#links-that-add-a-model)). `dn models open` never downloads without your `y`, and if the link doesn't pick one version, it lists the `dn models pull` commands for each one instead.
+An `almend://models/add?…` link names a Hugging Face model, and can name one version of it. The app opens them too (see [Adding a model](models.md#links-that-add-a-model)). `dn models open` never downloads without your `y`, and if the link doesn't pick one version, it lists the `dn models pull` commands for each one instead.
 
 ## Settings chosen for you
 
@@ -50,19 +50,24 @@ A `demios://models/add?…` link names a Hugging Face model, and can name one ve
 
 Before a local model is used for the first time, and again whenever its file changes, `dn` checks it for known issues:
 
-- bytes hidden after the model's data;
-- settings that hold a large block of data;
-- a damaged file layout;
-- a file in the Hugging Face cache that no longer matches its hash, or points outside the cache;
-- a chat template with web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters.
+- **The file:** bytes hidden after the model's data, settings that hold a large block of data, or a damaged file layout. The model is never loaded.
+- **The Hugging Face cache:** a file that no longer matches its hash, isn't the file Hugging Face lists for that revision, or points outside the cache. The model is never loaded. The list is looked up once, when the model is first checked. Offline, or for a file Hugging Face doesn't list, only the cache's own hash is checked until the list can be read.
+- **The tokenizer:** a copy of a model in the catalogue whose tokenizer, which turns text into tokens, isn't the original's. The model is never loaded.
+- **The chat template:**
+  - **Same as a known original:** the model loads.
+  - **An exact copy of a publisher's own template** (from Qwen, Mistral, Microsoft or NVIDIA, reviewed and listed in Almend): the model loads, and a note says it's the official template. What the scan finds in it is shown as a note too.
+  - **A copy of a catalogue model with another template:** the original's template is used instead. It's read once from the model's pinned file on Hugging Face and kept in the models folder. The model loads, and a note says so.
+  - **Nothing to compare it with:** the template is "not verified against an original", and the model isn't loaded. The message prints the template's SHA-256. To use exactly that template for that file, pass `--accept-template <sha256>`. That's remembered for the file, so later runs don't need it. If the file changes, or its template is another one, the model is refused again. The same applies to a copy of a catalogue model whose original template can't be read, for example offline. `--accept-model-warnings` doesn't cover templates. If such a template also has web addresses, shell commands, text that instructs the model, encoded blocks or invisible characters, it's never loaded. That counts what's written in the template and, as a best effort, what it builds when it's filled in for a range of test chats: a template can still hide text for chats it isn't tested with, which is why a template that can't be compared with an original is never simply trusted.
 
-A model with a problem in the first group is never loaded, and the message says why. A model with only Warnings, such as an unusual chat template, is loaded only with `--accept-model-warnings`. Results are kept in the models folder, so a large file is hashed only once.
+Results are kept in the models folder, so a large file is hashed only once. Templates you accepted are kept there too, in `.accepted-templates.json`. Delete that file to take the acceptances back.
+
+`--accept-model-warnings` loads a model despite its other Warnings, such as a file in the Hugging Face cache that couldn't be checked against its download. Nothing loads a model the check blocks.
 
 "Checked for known issues" means none of the problems above were found. It doesn't mean a model is safe.
 
 ## Faster answers (preview)
 
-- **Prompt reuse (on by default):** the model keeps the last request's tokens, and recent other ones in memory. A request that starts like an earlier one, such as the next turn of a chat, only processes what's new. Other requests get the smaller of 2 GB and a tenth of your RAM (about 800 MB on an 8 GB laptop); `--prompt-cache-mib` changes it, and `--no-prompt-cache` turns reuse off. Models with recurrent layers can't do this; `dn run -v` says so. The Demios app uses the same default.
+- **Prompt reuse (on by default):** the model keeps the last request's tokens, and recent other ones in memory. A request that starts like an earlier one, such as the next turn of a chat, only processes what's new. Other requests get the smaller of 2 GB and a twentieth of your RAM (about 800 MB on a 16 GB laptop); `--prompt-cache-mib` changes it, and `--no-prompt-cache` turns reuse off. Models with recurrent layers can't do this; `dn run -v` says so. The Demios app uses the same default.
 - The draft model below is off unless you ask for it:
 - **`--draft <file>`:** a smaller model of the same family suggests the next few tokens and the model checks them all at once, so it writes faster. The answer is the same as without it. The two must share a vocabulary (for example Qwen3 32B with Qwen3 8B); if they don't, the model doesn't load and the message says what differs. The draft model needs memory of its own, which the automatic settings don't count yet.
 

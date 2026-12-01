@@ -103,7 +103,7 @@ pub async fn report_problem(
         tracing::warn!("could not open the browser: {e}");
         IpcError::new(
             "unavailable",
-            "Couldn't open your browser. Report at github.com/mimshavandi/demios-desktop/issues.",
+            "Couldn't open your browser. Report at github.com/mimshavandi/almend-desktop/issues.",
         )
     })
 }
@@ -188,8 +188,13 @@ pub async fn list_conversations(state: AppStateRef<'_>) -> IpcResult<Vec<Convers
 pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
+    incognito: Option<bool>,
 ) -> IpcResult<Conversation> {
-    blocking(&state, move |s| s.create_conversation_in(project_id)).await
+    let incognito = incognito.unwrap_or(false);
+    blocking(&state, move |s| {
+        s.create_conversation_with(project_id, incognito)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -203,11 +208,9 @@ pub async fn rename_conversation(
         return Err(IpcError::invalid("Title must be 1–200 characters."));
     }
     blocking(&state, move |s| {
-        Ok(store::rename_conversation(
-            &*s.db()?,
-            conversation_id,
-            &title,
-        )?)
+        store::rename_conversation(&*s.db()?, conversation_id, &title)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -315,7 +318,10 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
     blocking(&state, move |s| {
-        Ok(store::delete_conversation(&*s.db()?, conversation_id)?)
+        store::delete_conversation(&*s.db()?, conversation_id)?;
+        // Out of the chat search at once, not only when it's purged at the next start.
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -323,7 +329,9 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
 #[tauri::command]
 pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     blocking(&state, move |s| {
-        Ok(store::restore_conversation(&*s.db()?, conversation_id)?)
+        store::restore_conversation(&*s.db()?, conversation_id)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -334,6 +342,24 @@ pub async fn list_messages(
     conversation_id: Id,
 ) -> IpcResult<Vec<StoredMessage>> {
     blocking(&state, move |s| s.list_messages(conversation_id)).await
+}
+
+/// The chat's running summary, if its earlier messages were summarised for the model
+/// (ADR-0020 §3): where the marker goes and the summary word for word (design SummaryMarker).
+#[tauri::command]
+pub async fn get_chat_summary(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<chat::SummaryView>> {
+    blocking(&state, move |s| {
+        Ok(
+            dn_store::summary::get(&*s.db()?, conversation_id)?.map(|x| chat::SummaryView {
+                first_verbatim: x.first_verbatim,
+                text: x.text,
+            }),
+        )
+    })
+    .await
 }
 
 fn channel_sink(ch: Channel<ChatEvent>) -> impl chat::EventSink {
@@ -879,6 +905,47 @@ pub async fn list_mcp_servers(state: AppStateRef<'_>) -> IpcResult<crate::mcp::S
     blocking(&state, |s| s.mcp_servers_view()).await
 }
 
+/// What each connected sandboxed server tried to reach and was refused (for its row's details).
+#[tauri::command]
+pub async fn mcp_sandbox_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<crate::mcp::SandboxActivity>> {
+    Ok(state.inner().mcp_sandbox_activity().await)
+}
+
+/// Opens the system folder picker for a sandboxed server's "Folders it may read". The path
+/// is the person's pick, but it is not a trust boundary: the page can send any string to
+/// `save_mcp_server`, which checks and resolves every folder itself (and the app checks again
+/// when the server starts). `None` when the person closes the picker.
+#[tauri::command]
+pub async fn pick_mcp_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+) -> IpcResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a folder the tool server may read")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The folder picker closed unexpectedly. Try again.",
+        )
+    })?;
+    match picked {
+        None => Ok(None),
+        Some(p) => p
+            .into_path()
+            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map_err(|_| IpcError::invalid("That isn't a folder on this computer.")),
+    }
+}
+
 /// Adds a server (`editing: null`) or saves changes to one, then (re)connects it.
 #[tauri::command]
 pub async fn save_mcp_server(
@@ -1059,8 +1126,12 @@ pub async fn sign_in_mcp_server(
             tracing::warn!("could not open the browser: {e}");
             IpcError::new("unavailable", "Couldn't open your browser.")
         })?;
+        let state = pending.state().ok_or_else(|| {
+            tracing::warn!("sign-in URL for `{}` has no state", cfg.id);
+            IpcError::new("sign_in", "Sign-in couldn't start safely. Try again.")
+        })?;
         let callback = redirect
-            .wait_timeout(SIGN_IN_TIMEOUT)
+            .wait_timeout(&state, SIGN_IN_TIMEOUT)
             .await
             .map_err(|_| IpcError::new("timeout", "Sign-in took too long. Try again."))?;
         pending.complete(&callback).await.map_err(|e| {
@@ -1306,7 +1377,7 @@ pub async fn delete_hf_token(state: AppStateRef<'_>) -> IpcResult<bool> {
     .await
 }
 
-// ---- demios://models/add links (T-INF-12)
+// ---- almend://models/add links (T-INF-12)
 
 /// The add-model screen subscribes to links from the OS; returns one that arrived first.
 #[tauri::command]
@@ -1359,6 +1430,10 @@ mod tests {
             license: "mit".into(),
             notes: String::new(),
             tool_support: None,
+            template_sha256: None,
+            tokenizer_sha256: None,
+            load: None,
+            upstream: None,
         }
     }
 

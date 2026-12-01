@@ -7,7 +7,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0001](0001-repo-and-crate-layout.md) | Repo and crate layout | Proposed |
 | [0002](0002-desktop-shell.md) | Desktop shell: Tauri 2 | Proposed |
 | [0003](0003-inference-layer.md) | Inference layer: backend trait, llama.cpp default | Proposed |
-| [0004](0004-artifacts-runtime.md) | Claude-style artifacts runtime | Proposed |
+| [0004](0004-artifacts-runtime.md) | Claude-style artifacts runtime | Accepted (amended by [0024](0024-artifacts-target-architecture.md)) |
 | [0005](0005-agent-skill-manifests.md) | Agents and skills: manifests + tool-use loop | Proposed |
 | [0006](0006-tools-mcp-capabilities.md) | Tools: MCP + capability/approval layer | Proposed |
 | [0007](0007-local-storage-and-secrets.md) | Local storage, knowledge index and secrets | Proposed |
@@ -16,7 +16,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0010](0010-design-system.md) | One design system: tokens + headless primitives | Accepted |
 | [0011](0011-model-sources.md) | Model sources: Hugging Face Hub first, no in-house registry | Accepted |
 | [0012](0012-windows-artifact-webview.md) | Artifacts on Windows render in a separate, capability-less webview | Accepted |
-| [0013](0013-plugin-api.md) | Plugin API: in-process add-ons behind host services, same approvals, offline licences | Accepted (amended §9) |
+| [0013](0013-plugin-api.md) | Plugin API: in-process add-ons behind host services, same approvals, offline licences | Accepted (amended §9, §10) |
 | [0014](0014-demios-node.md) | Demios Node: the engine run headless on the user's own machine or server, with paired clients | Accepted (amended §4a, §9a) |
 | [0015](0015-encrypted-sharing-and-forms.md) | Sharing artifacts through encrypted links, and forms that collect encrypted responses | Accepted |
 | [0016](0016-demios-relay.md) | Demios Relay: encrypted store-and-forward mailboxes, addressed by public key | Accepted |
@@ -24,4 +24,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0018](0018-connect-catalogue.md) | Connect: a curated catalogue of tool servers, with no connector code to maintain | Accepted |
 | [0019](0019-iphone-app.md) | The iPhone app: a companion for approvals and add-on views, paired with a Node | Accepted |
 | [0020](0020-agent-runtime.md) | One agent runtime: harness, context and memory for every surface | Accepted |
-| [0021](0021-skill-scripts.md) | Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback | Accepted |
+| [0021](0021-skill-scripts.md) | Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback | Accepted (amended A, B) |
+| [0022](0022-data-origin-and-retention.md) | Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes | Accepted |
+| [0023](0023-skill-scanner.md) | A skill and tool-server scanner in Rust, ported from SkillSpector | Accepted |
+| [0024](0024-artifacts-target-architecture.md) | Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps | Accepted |

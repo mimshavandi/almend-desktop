@@ -4,7 +4,7 @@ Last updated: set on publication
 
 ## Who we are
 
-Almend Desktop ("the app") is a source-available desktop app licensed under the PolyForm Shield License 1.0.0 (earlier versions under Apache-2.0). It is published by **Mahdi Shavandi**, who is responsible for this policy and is the controller for the processing described in [Data protection (GDPR)](#data-protection-gdpr). Mahdi Shavandi is also the provider of the app under the EU AI Act. App id: `io.demios.app`.
+Almend Desktop ("the app") is a source-available desktop app licensed under the PolyForm Shield License 1.0.0 (earlier versions under Apache-2.0). It is published by **Mahdi Shavandi**, who is responsible for this policy and is the controller for the processing described in [Data protection (GDPR)](#data-protection-gdpr). Mahdi Shavandi is also the provider of the app under the EU AI Act. App id: `ai.almend.app`.
 
 Mahdi Shavandi
 Niederkasseler Kirchweg 85
@@ -30,13 +30,13 @@ Nothing reaches us. The app has no code that sends usage data, crash reports or 
 
 ## What stays on your device
 
-The app keeps its data in a SQLite database called `demios.sqlite3`, in your operating system's app-data folder:
+The app keeps its data in a SQLite database called `almend.sqlite3`, in your operating system's app-data folder:
 
 | System | Folder |
 |---|---|
-| macOS | `~/Library/Application Support/io.demios.app/` |
-| Windows | `%LOCALAPPDATA%\io.demios.app\` |
-| Linux | `$XDG_DATA_HOME/io.demios.app/`, usually `~/.local/share/io.demios.app/` |
+| macOS | `~/Library/Application Support/ai.almend.app/` |
+| Windows | `%LOCALAPPDATA%\ai.almend.app\` |
+| Linux | `$XDG_DATA_HOME/ai.almend.app/`, usually `~/.local/share/ai.almend.app/` |
 
 **Settings → General → About** in the app shows the exact folder.
 
@@ -56,13 +56,13 @@ Other things stored locally:
 - **Interface preferences**, for example whether the sidebar is open, in the app window's own storage.
 - **Project files:** a copy of each file you add to a project, in the `project-files` folder inside the same app-data folder.
 - **Skills you write**, if any: in the `skills` folder inside the same app-data folder.
-- **Model files** you download: `demios/models/` in your user data folder (`~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux), or the folder set in `DN_MODELS_DIR`. **Settings → General → About** shows it. The `dn` command-line tool uses the same folder. GGUF models the app finds in your own Hugging Face cache are used where they are; the app never changes or deletes them.
+- **Model files** you download: `almend/models/` in your user data folder (`~/Library/Application Support` on macOS, `%LOCALAPPDATA%` on Windows, `~/.local/share` on Linux), or the folder set in `DN_MODELS_DIR`. **Settings → General → About** shows it. The `dn` command-line tool uses the same folder. GGUF models the app finds in your own Hugging Face cache are used where they are; the app never changes or deletes them.
 
 Nothing in these folders is uploaded anywhere by the app.
 
 ## Keys and secrets
 
-API keys for AI providers, and the secrets and sign-ins for tool servers, are stored in your system keychain: macOS Keychain, Windows Credential Manager, or the Secret Service on Linux (for example GNOME Keyring or KWallet). They are stored under the service name `io.demios.app`.
+API keys for AI providers, and the secrets and sign-ins for tool servers, are stored in your system keychain: macOS Keychain, Windows Credential Manager, or the Secret Service on Linux (for example GNOME Keyring or KWallet). They are stored under the service name `ai.almend.app`.
 
 They are never written to the database or to logs, and the app never shows them back to you. Local tool programs the app starts don't receive them in their environment, except a credential you have explicitly assigned to that server.
 
@@ -99,7 +99,7 @@ No build available today checks for updates. Preview builds and builds from sour
 Tool servers let the model use tools. You add them in **Settings → Models → Tool servers**. There are two kinds:
 
 - **Local servers** are programs on your computer that the app starts for you. Before a program starts for the first time, and again whenever its command changes, the app asks you in a system dialog that shows the exact command. A local server runs with your permissions: it can read and change your files and reach the internet on its own, according to what the program does. Only add servers you trust.
-- **Remote servers** are online services. The app connects to them over HTTPS. If a server needs you to sign in, **Sign in** opens its sign-in page in your browser, and the server sees the app as the client "Demios Desktop". **Sign out** deletes the stored sign-in.
+- **Remote servers** are online services. The app connects to them over HTTPS. If a server needs you to sign in, **Sign in** opens its sign-in page in your browser, and the server sees the app as the client "Almend Desktop". **Sign out** deletes the stored sign-in.
 
 When the model calls a tool, the server receives the **arguments of that call**. These can contain parts of your conversation. The tool's answer comes back into the conversation, so it is also sent to your AI provider if you use one.
 

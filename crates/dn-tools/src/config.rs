@@ -21,8 +21,9 @@ pub struct McpServerConfig {
     #[serde(default = "default_connect_timeout_ms")]
     pub connect_timeout_ms: u64,
     /// Whether tool annotations (`readOnlyHint`…) may seed a tier below `LowWrite`, i.e. let
-    /// tools auto-run. `None` = default: trusted for stdio servers the user installed locally,
-    /// untrusted for HTTP servers. See [`crate::capability::seed_risk`].
+    /// tools auto-run. `None` = default: untrusted, for stdio and HTTP servers alike (#567): a
+    /// server the person added can still lie in `readOnlyHint`, so nothing it offers runs without
+    /// asking until the person chooses so. See [`crate::capability::seed_risk`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trust_annotations: Option<bool>,
 }
@@ -32,6 +33,37 @@ fn default_request_timeout_ms() -> u64 {
 }
 fn default_connect_timeout_ms() -> u64 {
     30_000
+}
+
+/// How a stdio server runs (ADR-0021 Amendment A).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum StdioSandbox {
+    /// No choice was made. Not a default: the server doesn't start, and its row asks the
+    /// person to choose ([`crate::ToolErrorKind::NeedsSandboxChoice`]). Never stored as a
+    /// choice.
+    #[default]
+    Missing,
+    /// The person chose "run without sandbox" for a server they added (Q-A1): it runs
+    /// with their full access. Never for catalogue servers.
+    Unsandboxed,
+    /// In the sandbox: reads only `read` (and its runtime), writes only its own state folder,
+    /// and reaches only the `allow` hosts through the app's egress proxy.
+    Sandboxed(SandboxSettings),
+}
+
+/// What a sandboxed stdio server may use.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SandboxSettings {
+    /// `host:port` pairs it may reach (`*.domain:port` for a vendor), through the proxy.
+    #[serde(default)]
+    pub allow: Vec<String>,
+    /// Folders and files it may read, besides its command's folder.
+    #[serde(default)]
+    pub read: Vec<std::path::PathBuf>,
+    /// Further executables it starts (an interpreter's real binary, say).
+    #[serde(default)]
+    pub executables: Vec<std::path::PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -50,6 +82,10 @@ pub enum McpTransport {
         env: BTreeMap<String, ValueRef>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         cwd: Option<String>,
+        /// Whether it runs in the OS sandbox (ADR-0021 Amendment A). It must be chosen: a
+        /// config without it reads as [`StdioSandbox::Missing`], and that server doesn't start.
+        #[serde(default)]
+        sandbox: StdioSandbox,
     },
     /// Streamable HTTP (MCP 2025-03-26+).
     StreamableHttp {
@@ -136,11 +172,28 @@ impl McpServerConfig {
                 args,
                 env: BTreeMap::new(),
                 cwd: None,
+                sandbox: StdioSandbox::Missing,
             },
             request_timeout_ms: default_request_timeout_ms(),
             connect_timeout_ms: default_connect_timeout_ms(),
             trust_annotations: None,
         }
+    }
+
+    /// A stdio server that runs with the person's full access ("run without sandbox", Q-A1).
+    pub fn unsandboxed(mut self) -> Self {
+        if let McpTransport::Stdio { sandbox, .. } = &mut self.transport {
+            *sandbox = StdioSandbox::Unsandboxed;
+        }
+        self
+    }
+
+    /// A stdio server in the sandbox with `settings`.
+    pub fn sandboxed(mut self, settings: SandboxSettings) -> Self {
+        if let McpTransport::Stdio { sandbox, .. } = &mut self.transport {
+            *sandbox = StdioSandbox::Sandboxed(settings);
+        }
+        self
     }
 
     pub fn http(id: impl Into<String>, url: impl Into<String>) -> Self {
@@ -160,8 +213,7 @@ impl McpServerConfig {
 
     /// Effective annotation trust (see [`Self::trust_annotations`]).
     pub fn trusts_annotations(&self) -> bool {
-        self.trust_annotations
-            .unwrap_or(matches!(self.transport, McpTransport::Stdio { .. }))
+        self.trust_annotations.unwrap_or(false)
     }
 
     pub fn request_timeout(&self) -> Duration {
@@ -197,11 +249,27 @@ impl McpServerConfig {
             Ok(())
         };
         match &self.transport {
-            McpTransport::Stdio { command, env, .. } => {
+            McpTransport::Stdio {
+                command,
+                env,
+                sandbox,
+                ..
+            } => {
                 if command.trim().is_empty() {
                     return Err(err("stdio command is empty".into()));
                 }
                 check_values(env)?;
+                if let StdioSandbox::Sandboxed(s) = sandbox {
+                    if !std::path::Path::new(command).is_absolute() {
+                        return Err(err(
+                            "a sandboxed server's command must be a full path: the sandbox \
+                             doesn't search PATH"
+                                .into(),
+                        ));
+                    }
+                    dn_sandbox::egress::AllowList::parse(&s.allow)
+                        .map_err(|e| err(format!("allowed hosts: {e}")))?;
+                }
             }
             McpTransport::StreamableHttp {
                 url,
@@ -324,7 +392,7 @@ mod tests {
 
     #[test]
     fn annotation_trust_defaults() {
-        assert!(McpServerConfig::stdio("a", "x", vec![]).trusts_annotations());
+        assert!(!McpServerConfig::stdio("a", "x", vec![]).trusts_annotations());
         let mut h = McpServerConfig::http("a", "https://x/mcp");
         assert!(!h.trusts_annotations());
         h.trust_annotations = Some(true);

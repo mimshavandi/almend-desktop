@@ -17,7 +17,7 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 
 fn stdio_cfg() -> McpServerConfig {
-    McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![])
+    McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]).unsandboxed()
 }
 
 fn client(cfg: McpServerConfig) -> McpClient {
@@ -374,6 +374,7 @@ async fn unknown_outcome_blocks_ask_once_grant_and_fresh_call_ids() {
         step: 1,
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
+        incognito: false,
     };
     let out = ToolExecutor::execute(
         ex.as_ref(),

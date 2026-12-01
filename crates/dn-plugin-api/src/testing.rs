@@ -11,14 +11,14 @@
 //! recorded, and queries return the rows set with [`FakeBackend::set_query_rows`].
 
 use crate::data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpRequest, HttpResponse, KnowledgeHit,
-    MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
+    ChatMessage, ConversationSummary, Embedding, HeldCall, HttpRequest, HttpResponse, JobUsage,
+    KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
 };
 use crate::error::{ErrorKind, PluginError};
 use crate::host::{Caller, ChatScope, Consent, Grants, GrantsHandle, Host, HostBackend};
 use crate::manifest::{Permission, check_compatible};
 use crate::plugin::Plugin;
-use crate::registrar::{CancelToken, JobContext, Registrar, Registrations, ToolInput};
+use crate::registrar::{CancelToken, JobContext, JobOutcome, Registrar, Registrations, ToolInput};
 use crate::{BoxFuture, Id, RiskTier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -80,6 +80,11 @@ pub enum Recorded {
         /// The SQL.
         sql: String,
     },
+    /// Texts that were embedded.
+    Embed {
+        /// The texts, in order.
+        texts: Vec<String>,
+    },
 }
 
 #[derive(Default)]
@@ -91,6 +96,7 @@ struct State {
     secrets: BTreeMap<String, String>,
     files: BTreeMap<String, Vec<u8>>,
     query_rows: Vec<Row>,
+    job_usage: Vec<JobUsage>,
     tool_results: BTreeMap<String, (RiskTier, ToolResult)>,
     /// Held calls: the call, and whether it is still held (ADR-0013 §9.2).
     held: Vec<(HeldCall, bool)>,
@@ -138,6 +144,11 @@ impl FakeBackend {
     /// The rows every query returns.
     pub fn set_query_rows(&self, rows: Vec<Row>) {
         self.st().query_rows = rows;
+    }
+
+    /// Sets what `Host::usage().jobs` returns.
+    pub fn set_job_usage(&self, usage: Vec<JobUsage>) {
+        self.st().job_usage = usage;
     }
 
     /// The add-on's memory items.
@@ -248,6 +259,7 @@ impl HostBackend for FakeBackend {
     fn memory_add<'a>(
         &'a self,
         _: &'a Caller,
+        _chats: Option<&'a ChatScope>,
         item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>> {
         let now = self.now();
@@ -324,6 +336,43 @@ impl HostBackend for FakeBackend {
             prompt.request,
             prompt.context.len()
         )))
+    }
+
+    fn model_is_local<'a>(
+        &'a self,
+        _: &'a Caller,
+        _slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        ready(Ok(true))
+    }
+
+    /// One vector per text, `[characters, 1.0]`, none cut short, from the model
+    /// `local:fake-embed`.
+    fn embed_texts<'a>(
+        &'a self,
+        _: &'a Caller,
+        texts: Vec<String>,
+    ) -> BoxFuture<'a, Result<Embedding, PluginError>> {
+        let vectors = texts
+            .iter()
+            .map(|t| vec![t.chars().count() as f32, 1.0])
+            .collect();
+        let truncated = vec![false; texts.len()];
+        self.st().log.push(Recorded::Embed { texts });
+        ready(Ok(Embedding::new(
+            "local:fake-embed",
+            Some("00".repeat(32)),
+            vectors,
+            truncated,
+        )))
+    }
+
+    fn job_usage<'a>(
+        &'a self,
+        _: &'a Caller,
+        _days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        ready(Ok(self.st().job_usage.clone()))
     }
 
     fn call_tool<'a>(
@@ -706,7 +755,7 @@ impl<P: Plugin> Kit<P> {
     }
 
     /// Runs the job `id` once, on time.
-    pub async fn run_job(&self, id: &str) -> Result<(), PluginError> {
+    pub async fn run_job(&self, id: &str) -> Result<JobOutcome, PluginError> {
         let j = self
             .registrations
             .jobs
@@ -842,7 +891,7 @@ mod tests {
             &'a self,
             host: &'a Host,
             _ctx: &'a JobContext,
-        ) -> BoxFuture<'a, Result<(), PluginError>> {
+        ) -> BoxFuture<'a, Result<JobOutcome, PluginError>> {
             Box::pin(async move {
                 host.http()
                     .send(HttpRequest::new(
@@ -850,7 +899,7 @@ mod tests {
                         "https://api.example.com/x",
                     ))
                     .await?;
-                Ok(())
+                Ok(JobOutcome::Done)
             })
         }
     }
@@ -911,7 +960,52 @@ mod tests {
                 tools: vec!["mcp.files.*".into()],
             },
             PermissionRequest::Jobs,
+            PermissionRequest::Models,
         ]
+    }
+
+    fn summarise() -> (ToolDecl, Arc<dyn ToolHandler>) {
+        tool("summarise", RiskTier::Read, |h, _| {
+            Box::pin(async move {
+                let local = h.model().is_local(crate::ModelSlot::Chat).await?;
+                let a = h
+                    .model()
+                    .run(
+                        crate::ModelSlot::Chat,
+                        crate::ModelPrompt::new("Summarise", "x"),
+                    )
+                    .await?;
+                Ok(ToolResult::text(format!("{local}: {}", a.into_inner())))
+            })
+        })
+    }
+
+    #[test]
+    fn the_models_permission_is_needed_and_a_revoke_bites() {
+        // Declared and granted: the model answers.
+        let kit = Kit::new(
+            Notes {
+                m: manifest(all_perms()),
+                tools: vec![summarise()],
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        block_on(kit.call_tool("summarise", json!({}))).unwrap();
+        kit.grants().revoke(Permission::Models);
+        let e = block_on(kit.call_tool("summarise", json!({}))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        // Not declared: neither run nor is_local, never a silent answer.
+        let kit = Kit::new(
+            Notes {
+                m: manifest(vec![PermissionRequest::Memory]),
+                tools: vec![summarise()],
+            },
+            Vec::new(),
+        )
+        .unwrap();
+        let e = block_on(kit.call_tool("summarise", json!({}))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
     }
 
     fn remember() -> (ToolDecl, Arc<dyn ToolHandler>) {
@@ -1047,6 +1141,57 @@ mod tests {
         ] {
             assert_eq!(e.kind, ErrorKind::TierLimit, "{e}");
         }
+    }
+
+    #[test]
+    fn memory_text_is_capped_and_naming_chats_needs_chats_read() {
+        let m = manifest(vec![PermissionRequest::Memory]);
+        let grants =
+            GrantsHandle::new(Grants::new(&m, Consent::new([Permission::Memory])).unwrap());
+        let host = Host::new(
+            Arc::new(FakeBackend::new()),
+            grants,
+            Caller::for_job(&m, "digest", Id::new()),
+        );
+        let long = "x".repeat(crate::host::MAX_MEMORY_TEXT + 1);
+        let e = block_on(host.memory().add(NewMemory::new(long.clone(), vec![]))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
+        let e = block_on(host.memory().add(NewMemory::new("x", vec![Id::new()]))).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied);
+        let id = block_on(host.memory().add(NewMemory::new("x", vec![]))).unwrap();
+        let e = block_on(host.memory().update(id, long)).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
+    }
+
+    #[test]
+    fn usage_needs_no_permission_and_refuses_a_bad_range() {
+        let (host, backend) = host_for(|m| {
+            Caller::for_tool(m, "plugin.notes.read", RiskTier::Read, Id::new(), vec![])
+        });
+        backend.set_job_usage(vec![JobUsage::new("digest", 20_781, 400, 2)]);
+        assert_eq!(
+            block_on(host.usage().jobs(7)).unwrap(),
+            [JobUsage::new("digest", 20_781, 400, 2)]
+        );
+        for bad in [0, crate::host::MAX_USAGE_DAYS + 1] {
+            let e = block_on(host.usage().jobs(bad)).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::InvalidInput, "{bad}");
+        }
+        // Without any permission granted, it still reads its own usage.
+        let m = manifest(vec![]);
+        let grants = GrantsHandle::new(Grants::new(&m, Consent::new([])).unwrap());
+        let host = Host::new(
+            backend.clone(),
+            grants.clone(),
+            Caller::for_job(&m, "digest", Id::new()),
+        );
+        assert_eq!(block_on(host.usage().jobs(1)).unwrap().len(), 1);
+        // A closed handle can't.
+        grants.close();
+        assert_eq!(
+            block_on(host.usage().jobs(1)).unwrap_err().kind,
+            ErrorKind::Revoked
+        );
     }
 
     #[test]
@@ -1369,6 +1514,7 @@ mod tests {
                 m: manifest(vec![
                     PermissionRequest::ChatsRead,
                     PermissionRequest::KnowledgeSearch,
+                    PermissionRequest::Models,
                 ]),
                 tools: vec![],
             },
@@ -1429,5 +1575,137 @@ mod tests {
             block_on(h.notifications().send("t", "b")).unwrap_err().kind,
             ErrorKind::Revoked
         );
+    }
+
+    fn embed_host(perms: Vec<PermissionRequest>) -> (Host, Arc<FakeBackend>) {
+        embed_host_of(manifest(perms))
+    }
+
+    fn embed_host_of(m: PluginManifest) -> (Host, Arc<FakeBackend>) {
+        let consent = Consent::new(Permission::ALL.into_iter().filter(|p| m.asks_for(*p)));
+        let grants = GrantsHandle::new(Grants::new(&m, consent).unwrap());
+        let backend = Arc::new(FakeBackend::new());
+        let caller = Caller::for_tool(&m, "plugin.notes.find", RiskTier::Read, Id::new(), vec![]);
+        (Host::new(backend.clone(), grants, caller), backend)
+    }
+
+    fn quoted(text: &str) -> Quoted {
+        Quoted::new("note", Untrusted::new(text.to_owned()))
+    }
+
+    fn embedded(b: &FakeBackend) -> usize {
+        b.log()
+            .iter()
+            .filter(|r| matches!(r, Recorded::Embed { .. }))
+            .count()
+    }
+
+    #[test]
+    fn embed_passes_the_texts_through_and_names_the_model() {
+        let (h, b) = embed_host(vec![PermissionRequest::Models]);
+        let e = block_on(h.model().embed(&[quoted("abc"), quoted("hello")])).unwrap();
+        assert_eq!(e.model_id, "local:fake-embed");
+        assert_eq!(e.model_sha256.as_deref().map(str::len), Some(64));
+        assert_eq!(e.vectors, vec![vec![3.0, 1.0], vec![5.0, 1.0]]);
+        assert_eq!(e.truncated, [false, false]);
+        assert_eq!(
+            b.log(),
+            vec![Recorded::Embed {
+                texts: vec!["abc".into(), "hello".into()]
+            }]
+        );
+    }
+
+    #[test]
+    fn embed_needs_the_models_permission() {
+        let (h, b) = embed_host(vec![PermissionRequest::Memory]);
+        let e = block_on(h.model().embed(&[quoted("x")])).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied, "{e}");
+        assert_eq!(embedded(&b), 0);
+    }
+
+    #[test]
+    fn embed_is_refused_to_an_add_on_that_can_reach_the_network() {
+        let net = PermissionRequest::Network {
+            hosts: vec!["api.example.com".into()],
+        };
+        let (h, b) = embed_host(vec![PermissionRequest::Models, net.clone()]);
+        let e = block_on(h.model().embed(&[quoted("x")])).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e}");
+        assert!(e.message.contains("network"), "{e}");
+        // Asked for but not granted (it could be granted later): refused too.
+        let m = manifest(vec![PermissionRequest::Models, net]);
+        let grants =
+            GrantsHandle::new(Grants::new(&m, Consent::new([Permission::Models])).unwrap());
+        let caller = Caller::for_tool(&m, "plugin.notes.find", RiskTier::Read, Id::new(), vec![]);
+        let h2 = Host::new(b.clone(), grants, caller);
+        let e = block_on(h2.model().embed(&[quoted("x")])).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e}");
+        assert_eq!(embedded(&b), 0);
+    }
+
+    #[test]
+    fn embed_is_refused_to_an_add_on_that_can_call_other_tools() {
+        let tools = PermissionRequest::ToolsCall {
+            tools: vec!["mcp.*".into()],
+        };
+        let (h, b) = embed_host(vec![PermissionRequest::Models, tools.clone()]);
+        let e = block_on(h.model().embed(&[quoted("x")])).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e}");
+        assert!(e.message.contains("other tools"), "{e}");
+        // Asked for but not granted: refused too.
+        let m = manifest(vec![PermissionRequest::Models, tools]);
+        let grants =
+            GrantsHandle::new(Grants::new(&m, Consent::new([Permission::Models])).unwrap());
+        let caller = Caller::for_tool(&m, "plugin.notes.find", RiskTier::Read, Id::new(), vec![]);
+        let h2 = Host::new(b.clone(), grants, caller);
+        assert_eq!(
+            block_on(h2.model().embed(&[quoted("x")])).unwrap_err().kind,
+            ErrorKind::NotAllowed
+        );
+        assert_eq!(embedded(&b), 0);
+    }
+
+    #[test]
+    fn embed_takes_1_to_64_texts_of_at_most_8192_characters() {
+        use crate::host::{MAX_EMBED_CHARS, MAX_EMBED_INPUTS};
+        assert_eq!((MAX_EMBED_INPUTS, MAX_EMBED_CHARS), (64, 8192));
+        let (h, b) = embed_host(vec![PermissionRequest::Models]);
+        let too_many: Vec<Quoted> = (0..=MAX_EMBED_INPUTS).map(|_| quoted("x")).collect();
+        let too_long = vec![quoted("x"), quoted(&"é".repeat(MAX_EMBED_CHARS + 1))];
+        for bad in [Vec::new(), too_many, too_long] {
+            let e = block_on(h.model().embed(&bad)).unwrap_err();
+            assert_eq!(e.kind, ErrorKind::InvalidInput, "{e}");
+        }
+        assert_eq!(embedded(&b), 0, "the backend is never called");
+        // At the limits: accepted.
+        let most: Vec<Quoted> = (0..MAX_EMBED_INPUTS)
+            .map(|_| quoted(&"é".repeat(MAX_EMBED_CHARS)))
+            .collect();
+        assert_eq!(block_on(h.model().embed(&most)).unwrap().vectors.len(), 64);
+    }
+
+    #[test]
+    fn embed_is_limited_per_add_on_per_minute_across_its_hosts() {
+        use crate::host::EMBED_CALLS_PER_MINUTE;
+        // Its own id: the limit is process-wide, shared with the other tests' add-on.
+        let of = |id: &str| {
+            PluginManifest::new(PluginId::new(id).unwrap(), "Limited", "1.0.0")
+                .with_permission(PermissionRequest::Models)
+        };
+        // Two hosts of one add-on (each with its own grants handle) share one limit.
+        let (a, ba) = embed_host_of(of("limited"));
+        let (b, bb) = embed_host_of(of("limited"));
+        for i in 0..EMBED_CALLS_PER_MINUTE {
+            let h = if i % 2 == 0 { &a } else { &b };
+            block_on(h.model().embed(&[quoted("x")])).unwrap();
+        }
+        let e = block_on(b.model().embed(&[quoted("x")])).unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable, "{e}");
+        assert!(e.message.contains("times in the last minute"), "{e}");
+        assert_eq!(embedded(&ba) + embedded(&bb), EMBED_CALLS_PER_MINUTE);
+        // Another add-on has its own limit.
+        let (c, _) = embed_host_of(of("unlimited"));
+        block_on(c.model().embed(&[quoted("x")])).unwrap();
     }
 }

@@ -91,3 +91,16 @@ pub async fn spawn_http_router(
     });
     format!("http://{addr}/mcp")
 }
+
+/// The fixture as a stdio server whose annotations the person chose to trust, so its
+/// `readOnlyHint` tools run without asking. By default no server's hints are trusted (#567).
+pub fn trusted_fixture() -> dn_tools::McpServerConfig {
+    let mut cfg = dn_tools::McpServerConfig::stdio(
+        "fixture",
+        fixture_server_path().to_string_lossy(),
+        vec![],
+    )
+    .unsandboxed();
+    cfg.trust_annotations = Some(true);
+    cfg
+}

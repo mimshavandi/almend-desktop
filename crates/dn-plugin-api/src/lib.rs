@@ -44,8 +44,9 @@ pub mod testing;
 pub mod untrusted;
 
 pub use data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse,
-    KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Role, Row, SqlValue, ToolResult,
+    ChatMessage, ConversationSummary, Embedding, HeldCall, HttpMethod, HttpRequest, HttpResponse,
+    JobUsage, KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Role, Row, SqlValue,
+    ToolResult,
 };
 /// Types from `dn-core` that cross the boundary, re-exported so add-ons don't depend on
 /// other app crates.
@@ -59,10 +60,12 @@ pub use licence::LicenceStatus;
 pub use manifest::{Permission, PermissionRequest, PluginManifest, risk_floor};
 pub use plugin::Plugin;
 pub use registrar::{
-    CancelToken, JobContext, JobDecl, JobHandler, RegisteredJob, RegisteredTool, Registrar,
-    Registrations, SkillDecl, ToolDecl, ToolHandler, ToolInput,
+    CancelToken, JobContext, JobDecl, JobHandler, JobOutcome, RegisteredJob, RegisteredTool,
+    Registrar, Registrations, SkillDecl, ToolDecl, ToolHandler, ToolInput,
 };
-pub use schedule::{FixedOffset, LocalTime, MissedRunRule, MissedRuns, Schedule, missed_runs};
+pub use schedule::{
+    FixedOffset, LocalNow, LocalTime, MissedRunRule, MissedRuns, Schedule, Weekday, missed_runs,
+};
 pub use settings::{ChoiceOption, Field, FieldKind, SettingsPanel};
 pub use untrusted::{Quoted, Untrusted};
 

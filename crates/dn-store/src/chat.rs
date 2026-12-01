@@ -6,6 +6,7 @@
 use crate::{Result, StoreError, now_ms};
 use dn_core::Id;
 use dn_core::chat::{ChatMessage, ContentPart, FinishReason, Role, ToolCall};
+use dn_core::origin::Origins;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use serde::{Deserialize, Serialize};
@@ -58,6 +59,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::project::MIGRATION,
     crate::sync_rows::MIGRATION,
     crate::sync_rows::INCOGNITO_MIGRATION,
+    crate::retention::MIGRATION,
+    crate::summary::MIGRATION,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +77,10 @@ pub struct Conversation {
     pub incognito: bool,
     pub created_at: i64,
     pub updated_at: i64,
+    /// The origins of a title made from tagged content (ADR-0022): whoever shows the
+    /// title passes them on, like any tagged content. Empty for the person's own title.
+    #[serde(default, skip_serializing_if = "Origins::is_empty")]
+    pub title_origins: Origins,
 }
 
 /// Lifecycle of a stored message. Assistant messages start `Streaming` and end in one of
@@ -112,6 +119,12 @@ pub struct StoredMessage {
     pub error: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
+    /// Where its content came from (ADR-0022): a tool result from a connected service with
+    /// a data rule, and every message a run wrote after reading one. Empty for most.
+    pub origins: Origins,
+    /// Its content was removed (expired or its service disconnected) and replaced by a
+    /// marker.
+    pub redacted: bool,
 }
 
 impl StoredMessage {
@@ -146,9 +159,17 @@ pub struct NewMessage {
     pub tool_call_id: Option<String>,
     pub model: Option<String>,
     pub status: MessageStatus,
+    /// Where its content came from (ADR-0022).
+    pub origins: Origins,
 }
 
 impl NewMessage {
+    /// With the origins of what its content came from.
+    pub fn with_origins(mut self, origins: Origins) -> Self {
+        self.origins = origins;
+        self
+    }
+
     pub fn user_text(text: impl Into<String>) -> Self {
         Self {
             role: Role::User,
@@ -156,6 +177,7 @@ impl NewMessage {
             tool_call_id: None,
             model: None,
             status: MessageStatus::Complete,
+            origins: Origins::new(),
         }
     }
 
@@ -167,6 +189,7 @@ impl NewMessage {
             tool_call_id: Some(tool_call_id.into()),
             model: None,
             status: MessageStatus::Complete,
+            origins: Origins::new(),
         }
     }
 
@@ -178,6 +201,7 @@ impl NewMessage {
             tool_call_id: None,
             model,
             status: MessageStatus::Streaming,
+            origins: Origins::new(),
         }
     }
 }
@@ -224,10 +248,13 @@ fn conversation_from_row(r: &Row<'_>) -> Result<Conversation> {
             .map(parse_id)
             .transpose()?,
         incognito: r.get::<_, i64>(6)? == 1,
+        title_origins: Origins::from_json(r.get::<_, Option<String>>(7)?.as_deref())
+            .map_err(|e| StoreError::Invalid(e.to_string()))?,
     })
 }
 
-const CONVERSATION_COLS: &str = "id, title, model, created_at, updated_at, project_id, incognito";
+const CONVERSATION_COLS: &str =
+    "id, title, model, created_at, updated_at, project_id, incognito, title_origins";
 
 pub fn create_conversation(conn: &Connection, title: &str) -> Result<Conversation> {
     create_conversation_in(conn, title, None)
@@ -262,6 +289,7 @@ pub fn create_conversation_with(
         incognito,
         created_at: now,
         updated_at: now,
+        title_origins: Origins::new(),
     };
     tx.execute(
         "INSERT INTO store_conversations
@@ -341,8 +369,9 @@ pub fn get_conversation(conn: &Connection, id: Id) -> Result<Conversation> {
     }
 }
 
+/// The person's own title: it is theirs, so removal never resets it (ADR-0022).
 pub fn rename_conversation(conn: &Connection, id: Id, title: &str) -> Result<()> {
-    touch(conn, id, "title = ?2", title)
+    touch(conn, id, "title = ?2, title_origins = NULL", title)
 }
 
 pub fn set_conversation_model(conn: &Connection, id: Id, model: &str) -> Result<()> {
@@ -422,6 +451,12 @@ pub fn purge_deleted(conn: &Connection, before_ms: i64) -> Result<Vec<Id>> {
         [before_ms],
     )?;
     tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id IN (
+             SELECT id FROM store_conversations
+             WHERE deleted_at IS NOT NULL AND deleted_at <= ?1)",
+        [before_ms],
+    )?;
+    tx.execute(
         "DELETE FROM store_conversations
          WHERE deleted_at IS NOT NULL AND deleted_at <= ?1",
         [before_ms],
@@ -449,6 +484,11 @@ pub fn purge_incognito(conn: &Connection) -> Result<Vec<Id>> {
         ids
     };
     tx.execute("DELETE FROM store_messages WHERE incognito = 1", [])?;
+    tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id IN
+             (SELECT id FROM store_conversations WHERE incognito = 1)",
+        [],
+    )?;
     tx.execute("DELETE FROM store_conversations WHERE incognito = 1", [])?;
     tx.commit()?;
     Ok(ids)
@@ -487,6 +527,7 @@ pub fn is_purged(conn: &Connection, id: &str) -> Result<bool> {
 pub fn delete_all(conn: &Connection) -> Result<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute("DELETE FROM store_messages", [])?;
+    tx.execute("DELETE FROM store_summaries", [])?;
     tx.execute("DELETE FROM store_conversations", [])?;
     tx.execute("DELETE FROM store_project_files", [])?;
     tx.execute("DELETE FROM store_projects", [])?;
@@ -502,6 +543,7 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
     let tx = conn.unchecked_transaction()?;
     // Fail with NotFound rather than a foreign-key error.
     get_conversation(&tx, conversation_id)?;
+    crate::retention::check_writable(&tx, &m.origins)?;
     let now = now_ms();
     let msg = StoredMessage {
         id: Id::new(),
@@ -516,13 +558,15 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
         error: None,
         created_at: now,
         updated_at: now,
+        origins: m.origins,
+        redacted: false,
     };
     let inserted = tx.execute(
         // `incognito` is copied from the chat (a trigger checks it matches).
         "INSERT INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-            finish_reason, error, created_at, updated_at, incognito)
-         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, NULL, ?8, ?8, incognito
+            finish_reason, error, created_at, updated_at, incognito, origins)
+         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, NULL, ?8, ?8, incognito, ?9
          FROM store_conversations WHERE id = ?2",
         params![
             msg.id.to_string(),
@@ -533,6 +577,7 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
             msg.model,
             msg.status.as_str(),
             now,
+            msg.origins.to_json(),
         ],
     )?;
     // The INSERT … SELECT writes nothing for a missing chat: never report that as done.
@@ -548,12 +593,64 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
 
 /// Writes the final content and status of a (streamed) message.
 pub fn finish_message(conn: &Connection, id: Id, o: MessageOutcome) -> Result<()> {
+    finish_message_with_origins(conn, id, o, &Origins::new())
+}
+
+/// [`finish_message`] for a reply that read tagged content: its origins are added in the
+/// same transaction, so the content is never stored without them. If one of them was
+/// revoked meanwhile, the reply is stored as the marker instead (ADR-0022).
+pub fn finish_message_with_origins(
+    conn: &Connection,
+    id: Id,
+    mut o: MessageOutcome,
+    origins: &Origins,
+) -> Result<()> {
     let now = now_ms();
     let finish = o.finish_reason.as_ref().map(enum_str).transpose()?;
     let tx = conn.unchecked_transaction()?;
+    if !origins.is_empty() {
+        match crate::retention::check_writable(&tx, origins) {
+            Ok(()) => {}
+            Err(StoreError::OriginRemoved(_)) => {
+                o.content = vec![ContentPart::Text {
+                    text: dn_core::origin::MARKER_REVOKED.into(),
+                }];
+                for c in &mut o.tool_calls {
+                    c.arguments = serde_json::json!({});
+                }
+                o.error = None;
+                tx.execute(
+                    "UPDATE store_messages SET content = ?3, redacted_at = coalesce(redacted_at, ?2)
+                     WHERE id = ?1",
+                    params![id.to_string(), now, serde_json::to_string(&o.content)?],
+                )?;
+            }
+            Err(e) => return Err(e),
+        }
+        let stored: Option<String> = tx
+            .query_row(
+                "SELECT origins FROM store_messages WHERE id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let merged = Origins::from_json(stored.as_deref())
+            .map_err(|e| StoreError::Invalid(e.to_string()))?
+            .union(origins);
+        tx.execute(
+            "UPDATE store_messages SET origins = ?2 WHERE id = ?1",
+            params![id.to_string(), merged.to_json()],
+        )?;
+    }
     let n = tx.execute(
+        // A message redacted while it streamed (its origin removed, ADR-0022) keeps the
+        // marker: the stream's content doesn't come back.
         "UPDATE store_messages
-         SET content = ?2, tool_calls = ?3, status = ?4, finish_reason = ?5, error = ?6,
+         SET content = CASE WHEN redacted_at IS NULL THEN ?2 ELSE content END,
+             tool_calls = CASE WHEN redacted_at IS NULL THEN ?3 ELSE tool_calls END,
+             status = ?4, finish_reason = ?5,
+             error = CASE WHEN redacted_at IS NULL THEN ?6 ELSE NULL END,
              updated_at = ?7
          WHERE id = ?1",
         params![
@@ -608,7 +705,7 @@ pub fn get_message(conn: &Connection, message_id: Id) -> Result<StoredMessage> {
 pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
     let mut stmt = conn.prepare(
         "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-                finish_reason, error, created_at, updated_at
+                finish_reason, error, created_at, updated_at, origins, redacted_at
          FROM store_messages WHERE conversation_id = ?1 ORDER BY created_at, id",
     )?;
     let mut rows = stmt.query([conversation_id.to_string()])?;
@@ -632,9 +729,65 @@ pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<Store
             error: r.get(9)?,
             created_at: r.get(10)?,
             updated_at: r.get(11)?,
+            origins: Origins::from_json(r.get::<_, Option<String>>(12)?.as_deref())
+                .map_err(|e| StoreError::Invalid(e.to_string()))?,
+            redacted: r.get::<_, Option<i64>>(13)?.is_some(),
         });
     }
     Ok(out)
+}
+
+/// Adds `origins` to a message already stored (an answer that read a tagged tool result
+/// after it was created): the message keeps the union, oldest time per origin. If one of
+/// them was revoked meanwhile, the message is redacted to the marker in the same
+/// transaction (its content may come from that origin) and `OriginRemoved` is returned.
+pub fn add_message_origins(conn: &Connection, message_id: Id, origins: &Origins) -> Result<()> {
+    if origins.is_empty() {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    let refused = match crate::retention::check_writable(&tx, origins) {
+        Ok(()) => None,
+        Err(e @ StoreError::OriginRemoved(_)) => Some(e),
+        Err(e) => return Err(e),
+    };
+    if refused.is_some() {
+        let marker = serde_json::to_string(&[ContentPart::Text {
+            text: dn_core::origin::MARKER_REVOKED.into(),
+        }])?;
+        let now = now_ms();
+        tx.execute(
+            "UPDATE store_messages SET
+                 content = ?2,
+                 tool_calls = (SELECT coalesce(json_group_array(json_set(value, '$.arguments', json('{}'))), '[]')
+                               FROM json_each(store_messages.tool_calls)),
+                 error = NULL,
+                 redacted_at = coalesce(redacted_at, ?3),
+                 updated_at = ?3
+             WHERE id = ?1",
+            params![message_id.to_string(), marker, now],
+        )?;
+    }
+    let stored: Option<Option<String>> = tx
+        .query_row(
+            "SELECT origins FROM store_messages WHERE id = ?1",
+            [message_id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let stored = stored.ok_or_else(|| StoreError::NotFound(format!("message {message_id}")))?;
+    let merged = Origins::from_json(stored.as_deref())
+        .map_err(|e| StoreError::Invalid(e.to_string()))?
+        .union(origins);
+    tx.execute(
+        "UPDATE store_messages SET origins = ?2 WHERE id = ?1",
+        params![message_id.to_string(), merged.to_json()],
+    )?;
+    tx.commit()?;
+    match refused {
+        Some(e) => Err(e),
+        None => Ok(()),
+    }
 }
 
 /// Deletes `from` and every later message in its conversation (used by regenerate and
@@ -655,6 +808,13 @@ pub fn truncate_from(conn: &Connection, conversation_id: Id, from: Id) -> Result
         "DELETE FROM store_messages
          WHERE conversation_id = ?1 AND (created_at, id) >= (?2, ?3)",
         params![conversation_id.to_string(), created_at, id],
+    )?;
+    // A running summary whose first verbatim message went with them no longer matches
+    // the chat (#510): it goes now, not at the next turn.
+    tx.execute(
+        "DELETE FROM store_summaries WHERE conversation_id = ?1 AND first_verbatim NOT IN
+             (SELECT id FROM store_messages WHERE conversation_id = ?1)",
+        [conversation_id.to_string()],
     )?;
     bump_conversation(&tx, conversation_id, now_ms())?;
     tx.commit()?;

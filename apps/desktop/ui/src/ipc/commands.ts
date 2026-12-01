@@ -3,6 +3,7 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ChatSummary,
   JoinStarted,
   NodeOverview,
   ConnectView,
@@ -36,7 +37,9 @@ import type {
   LocalDataSummary,
   ReportKind,
   McpServerInput,
+  McpSandboxActivity,
   McpServersView,
+  SandboxPermission,
   McpServerToolsView,
   ToolChoice,
   HubPullEvent,
@@ -64,6 +67,8 @@ interface Commands {
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
+  addon_cloud_consent_begin: { args: { id: string }; ret: string };
+  addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
   addons_set_paused: { args: { paused: boolean }; ret: null };
@@ -80,6 +85,12 @@ interface Commands {
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
+  sandbox_permission_status: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_allow: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_remove: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_cancel: { args: Record<string, never>; ret: null };
+  mcp_sandbox_activity: { args: Record<string, never>; ret: McpSandboxActivity[] };
+  pick_mcp_folder: { args: Record<string, never>; ret: string | null };
   save_mcp_server: { args: { input: McpServerInput; editing: string | null }; ret: McpServersView };
   remove_mcp_server: { args: { serverId: string }; ret: McpServersView };
   connect_catalogue: { args: Record<string, never>; ret: ConnectView };
@@ -128,6 +139,7 @@ interface Commands {
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
+  get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
   send_message: {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
@@ -240,6 +252,18 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listMcpServers: () => call("list_mcp_servers", {}),
+  /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
+  sandboxPermissionStatus: () => call("sandbox_permission_status", {}),
+  /** Asks the system for the password, then adds the rule. */
+  sandboxPermissionAllow: () => call("sandbox_permission_allow", {}),
+  /** Asks the system for the password, then removes the rule. */
+  sandboxPermissionRemove: () => call("sandbox_permission_remove", {}),
+  /** Not now while the system waits for the password. */
+  sandboxPermissionCancel: () => call("sandbox_permission_cancel", {}),
+  /** What each connected sandboxed server tried to reach and was refused. */
+  mcpSandboxActivity: () => call("mcp_sandbox_activity", {}),
+  /** The system folder picker; `null` when the person closes it. */
+  pickMcpFolder: () => call("pick_mcp_folder", {}),
   /** Adds (`editing: null`) or updates a server, then connects it. */
   saveMcpServer: (input: McpServerInput, editing: string | null) => call("save_mcp_server", { input, editing }),
   /** Deletes the server with its secrets and sign-in. Can't be undone. */
@@ -271,7 +295,7 @@ export const api = {
   hubCancel: (repo: string, sha: string, variant: string) => call("hub_cancel", { repo, sha, variant }),
   /** Progress of running downloads of these variants (for a screen that came back). */
   hubPullStatus: (repo: string, sha: string, variants: string[]) => call("hub_pull_status", { repo, sha, variants }),
-  /** demios://models/add links from the OS; resolves to one that arrived before subscribing. */
+  /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */
   addLinkDone: () => call("add_link_done", {}),
@@ -310,6 +334,8 @@ export const api = {
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
   restoreConversation: (conversationId: Id) => call("restore_conversation", { conversationId }),
   listMessages: (conversationId: Id) => call("list_messages", { conversationId }),
+  /** The chat's running summary, if its earlier messages were summarised for the model. */
+  getChatSummary: (conversationId: Id) => call("get_chat_summary", { conversationId }),
   listSkills: () => call("list_skills", {}),
   /** Which answers of a chat were written with a skill, with its label then. */
   listAnswerSkills: (conversationId: Id) => call("list_answer_skills", { conversationId }),
@@ -406,6 +432,11 @@ export const api = {
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
+  /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
+  addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),
+  /** On needs nothing; off needs the consent from `addonCloudConsentBegin`. */
+  addonSetModelsLocalOnly: (id: string, on: boolean, consent: string | null = null) =>
+    call("addon_set_models_local_only", { id, on, consent }),
   /** The window's offset from UTC, in minutes; background jobs start once it is known. */
   addonsStartJobs: () => call("addons_start_jobs", {}),
   addonsPaused: () => call("addons_paused", {}),

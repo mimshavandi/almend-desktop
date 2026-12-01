@@ -7,14 +7,14 @@ repository.workspace = true
 rust-version.workspace = true
 description = "Almend Desktop: Tauri 2 shell (ADR-0002)."
 publish = false
-default-run = "demios-desktop"
+default-run = "almend-desktop"
 
 [lib]
 name = "demios_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [[bin]]
-name = "demios-desktop"
+name = "almend-desktop"
 path = "src/main.rs"
 
 [features]
@@ -53,10 +53,12 @@ dn-secrets.workspace = true
 dn-agent.workspace = true
 dn-data.workspace = true
 dn-providers = { path = "../../crates/dn-providers", version = "0.1.0" }
+dn-sandbox = { path = "../../crates/dn-sandbox", version = "0.1.0" }
 dn-tools = { path = "../../crates/dn-tools", version = "0.1.0" }
 dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.1.0" }
 dn-inference = { path = "../../crates/dn-inference", version = "0.1.0" }
 dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
+dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-models = { path = "../../crates/dn-models", version = "0.1.0" }
 # Settings › Node: this computer's device keys, pairing and the paired channel (ADR-0014).
 # The context assembler every chat turn goes through (ADR-0020).
@@ -84,7 +86,7 @@ tauri-plugin-dialog = "2"
 url = "2"
 # Fingerprints of MCP tools, to flag ones that change after review (T-SHELL-11).
 sha2.workspace = true
-# demios://models/add links (T-INF-12): the OS hands the URL to the running app; Rust only.
+# almend://models/add links (T-INF-12): the OS hands the URL to the running app; Rust only.
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
 # Signed self-update for direct downloads only (T-STORE-08). Off unless the `updater` feature

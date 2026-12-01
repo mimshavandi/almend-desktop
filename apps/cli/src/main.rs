@@ -7,6 +7,7 @@ mod eval;
 mod node;
 mod quality;
 mod report;
+mod search_eval;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use dn_core::chat::{ChatMessage, ChatRequest, Role, StreamEvent};
@@ -50,7 +51,10 @@ enum Cmd {
     BenchReport(report::ReportArgs),
     /// Retrieval quality (English and German), speed and memory of an embedding model.
     BenchEmbed(embed_eval::EmbedArgs),
-    /// Measure what Demios does with a model through its own pipeline: golden prompts,
+    /// Keyword (BM25) against hybrid search for past chats and memory with an embedding
+    /// model (#517).
+    BenchSearch(search_eval::SearchArgs),
+    /// Measure what Almend does with a model through its own pipeline: golden prompts,
     /// LongMemEval, speed. Writes one JSON report per run; sends nothing anywhere.
     Eval(eval::EvalArgs),
     /// The curated model catalogue.
@@ -58,7 +62,7 @@ enum Cmd {
         #[command(subcommand)]
         cmd: ModelsCmd,
     },
-    /// The Demios Node: the engine run as a service on your own machine.
+    /// The Almend Node: the engine run as a service on your own machine.
     Node {
         #[command(subcommand)]
         cmd: node::NodeCmd,
@@ -91,7 +95,7 @@ enum ModelsCmd {
         #[arg(long)]
         json: bool,
     },
-    /// Show what a `demios://models/add?…` link points at and ask before downloading
+    /// Show what an `almend://models/add?…` link points at and ask before downloading
     /// (never downloads without an interactive "y").
     Open {
         link: String,
@@ -163,7 +167,7 @@ pub struct LoadArgs {
     #[arg(long)]
     no_prompt_cache: bool,
     /// RAM for other requests' saved prompts, in MiB (default: the smaller of 2048 and a
-    /// tenth of this machine's RAM).
+    /// twentieth of this machine's RAM). Embedding models keep no prompt cache.
     #[arg(long, conflicts_with = "no_prompt_cache")]
     prompt_cache_mib: Option<u64>,
     /// Speculative decoding: a smaller GGUF of the same family that drafts tokens for the
@@ -173,18 +177,42 @@ pub struct LoadArgs {
     /// The most tokens the draft model proposes per step (default 8).
     #[arg(long, requires = "draft")]
     draft_max: Option<u32>,
-    /// Load a model whose check found Warnings (an unusual chat template, a file that
-    /// couldn't be verified). Blocked models are never loaded.
-    #[arg(long)]
-    pub accept_model_warnings: bool,
+    #[command(flatten)]
+    pub accept: Accept,
+}
+
+/// What the person accepts from the model check. Blocked models are never loaded.
+#[derive(clap::Args, Clone, Debug, Default)]
+pub struct Accept {
+    /// Load a model whose check found Warnings, such as a file in the Hugging Face cache
+    /// that couldn't be checked against its download. A chat template that couldn't be
+    /// verified isn't covered: that takes --accept-template.
+    #[arg(long = "accept-model-warnings")]
+    pub warnings: bool,
+    /// Use this chat template, which couldn't be verified against an original, for this
+    /// model file: its SHA-256, as the refusal prints it. It's remembered for the file, so
+    /// it's needed once; a changed file or another template is refused again. Give it once
+    /// per template; a hash given here is accepted for the draft model too if its template
+    /// is the same.
+    #[arg(long = "accept-template", value_name = "SHA256", value_parser = parse_sha256)]
+    pub templates: Vec<String>,
+}
+
+fn parse_sha256(s: &str) -> Result<String, String> {
+    let s = s.trim().to_ascii_lowercase();
+    if s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(s)
+    } else {
+        Err("expected a SHA-256: 64 hexadecimal characters, as the refusal prints it".into())
+    }
 }
 
 impl LoadArgs {
     /// The model check for `path` and the draft model, if one is given ([`check_model`]).
-    pub fn check(&self, path: &std::path::Path) -> Result<Checked, String> {
-        let mut c = check_model(path, self.accept_model_warnings)?;
+    pub async fn check(&self, path: &std::path::Path) -> Result<Checked, String> {
+        let mut c = check_model(path, &self.accept).await?;
         if let Some(d) = &self.draft {
-            c = c.and(check_model(d, self.accept_model_warnings)?);
+            c = c.and(check_model(d, &self.accept).await?);
         }
         Ok(c)
     }
@@ -257,7 +285,17 @@ impl LoadArgs {
         fp: &ModelFootprint,
         mach: &Machine,
     ) -> Result<(LoadOptions, dn_models::fit::Estimate), String> {
-        let opts = self.options()?;
+        let mut opts = self.options()?;
+        // Embedding models keep no prompt cache, as the estimate assumes (#607).
+        if fp.embedding {
+            opts.prompt_cache = PromptCache::off();
+        }
+        // The estimate counts the prompt cache the user chose (#607).
+        let mach = &match (self.no_prompt_cache, self.prompt_cache_mib) {
+            (true, _) => mach.with_prompt_cache_cap(0),
+            (false, Some(mib)) => mach.with_prompt_cache_cap(mib.saturating_mul(1 << 20)),
+            (false, None) => *mach,
+        };
         let report = dn_models::fit(fp, mach);
         // The estimator models f16 and q8_0 KV; q4_0 is planned as q8_0 (conservative).
         let user_kv = self.kv.map(|k| match k {
@@ -429,41 +467,80 @@ pub fn resolve_model(s: &str) -> Result<PathBuf, String> {
 
 /// The model check (#421) before a local model loads: every part, its chat template and,
 /// in the Hugging Face cache, its hash. Blocked findings always refuse the model; Warnings
-/// refuse it unless `accept_warnings`. Results are kept in the models folder, so a model is
-/// hashed once and again only when it changes.
-pub fn check_model(path: &std::path::Path, accept_warnings: bool) -> Result<Checked, String> {
-    let cache = dn_models::check::CheckCache::open(Some(
-        dn_models::download::default_models_dir().join(".model-checks.json"),
-    ));
-    check_model_with(
+/// refuse it unless `accept_warnings`. A copy of a catalogue model whose template differs
+/// from the original loads with the original, read once from the Hub and kept in the models
+/// folder. A file in the Hugging Face cache is compared with the hash the Hub lists for it.
+/// Results are kept in the models folder too, so a model is hashed once and again only when
+/// it changes.
+pub async fn check_model(path: &std::path::Path, accept: &Accept) -> Result<Checked, String> {
+    let dir = dn_models::download::default_models_dir();
+    let cache = dn_models::check::CheckCache::open(Some(dir.join(".model-checks.json")));
+    let accepted =
+        dn_models::check::TemplateAcceptances::open(Some(dir.join(".accepted-templates.json")));
+    let mut origin = dn_models::check::origin_of(
         path,
-        accept_warnings,
-        &cache,
         dn_models::cache::hf_cache_dir().as_deref(),
-    )
+        Some(&dir),
+    );
+    origin.render = Some(dn_inference::llamacpp::render_probes);
+    match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
+        Ok(hub) => {
+            if let Err(e) = dn_models::check::ensure_original(path, &origin, &hub).await {
+                eprintln!("[dn] model check: {e}");
+            }
+            // One listing request, only when there's no stored result.
+            if let Some(hf) = origin.hf_cache.clone()
+                && cache.needs_hub(path, &origin)
+            {
+                origin.hub_sha256 = dn_models::check::hub_hashes(path, &hf, &hub).await;
+            }
+        }
+        Err(e) => eprintln!("[dn] model check: {e}"),
+    }
+    check_model_with(path, accept, &cache, &accepted, origin)
 }
 
-/// Models that passed the check. [`Checked::confirm`] right before loading makes sure the
-/// files are still the ones checked.
-pub struct Checked(
-    Vec<(
-        PathBuf,
-        dn_models::check::Origin,
-        dn_models::check::CheckKey,
-    )>,
-);
+/// One model that passed the check.
+struct CheckedModel {
+    path: PathBuf,
+    origin: dn_models::check::Origin,
+    key: dn_models::check::CheckKey,
+    /// The original template to load it with (its SHA-256), when its own differs.
+    template: Option<String>,
+}
+
+/// Models that passed the check (the model, and the draft model if there is one).
+/// [`Checked::confirm`] right before loading makes sure the files are still the ones
+/// checked, and gives the chat template to load the model with.
+pub struct Checked(Vec<CheckedModel>);
 
 impl Checked {
-    pub fn confirm(&self) -> Result<(), String> {
-        for (path, origin, key) in &self.0 {
-            if !dn_models::check::still_same(path, origin, key) {
+    /// `Ok(Some(template))`: load the model with this template (its original) instead of its
+    /// own; `Ok(None)`: with its own.
+    pub fn confirm(&self) -> Result<Option<String>, String> {
+        for m in &self.0 {
+            if !dn_models::check::still_same(&m.path, &m.origin, &m.key) {
                 return Err(format!(
                     "{} changed after it was checked, so it isn't loaded. Run the command again.",
-                    path.display()
+                    m.path.display()
                 ));
             }
         }
-        Ok(())
+        let Some(first) = self.0.first() else {
+            return Ok(None);
+        };
+        match (&first.template, first.origin.originals.as_deref()) {
+            (None, _) => Ok(None),
+            (Some(sha), Some(dir)) => dn_models::check::read_original(dir, sha)
+                .map(Some)
+                .ok_or_else(|| {
+                    format!(
+                        "{}: the original chat template it needs is missing. Run the command again.",
+                        first.path.display()
+                    )
+                }),
+            (Some(_), None) => Err("the original chat template has nowhere to be kept".into()),
+        }
     }
 
     fn and(mut self, other: Checked) -> Self {
@@ -472,45 +549,98 @@ impl Checked {
     }
 }
 
-/// [`check_model`] with a given result cache and Hugging Face cache (for tests).
+/// [`check_model`] with a given result cache and origin (for tests).
 fn check_model_with(
     path: &std::path::Path,
-    accept_warnings: bool,
+    accept: &Accept,
     cache: &dn_models::check::CheckCache,
-    hf_cache: Option<&std::path::Path>,
+    accepted: &dn_models::check::TemplateAcceptances,
+    origin: dn_models::check::Origin,
 ) -> Result<Checked, String> {
-    use dn_models::check::{self, OnWarnings, State, Verdict};
-    let origin = check::origin_of(path, hf_cache);
-    let on = if accept_warnings {
+    use dn_models::check::{self, OnWarnings, Severity, Verdict};
+    let on = if accept.warnings {
         OnWarnings::Accept
     } else {
         OnWarnings::Refuse
     };
-    let verdict = check::gate(path, &origin, cache, on, |_| {});
+    // The templates given now, and the one accepted earlier for exactly these files.
+    let files = check::CheckKey::of(path, &origin).map(|k| k.files).ok();
+    if let Some(e) = accepted.load_error() {
+        eprintln!("[dn] model check: accepted templates ignored: {e}");
+    }
+    let mut templates = accept.templates.clone();
+    templates.extend(files.as_deref().and_then(|f| accepted.accepted(f)));
+    let verdict = check::gate(path, &origin, cache, on, &templates, |_| {});
     if let Some(e) = cache.take_save_error() {
         eprintln!("[dn] {e}");
     }
     match verdict {
         Verdict::Load(r, key) => {
+            if let Some(sha) = check::unverified_template(&r) {
+                if accept.templates.iter().any(|t| t == sha) {
+                    // Remembered for the files that were checked.
+                    match accepted.accept(&key.files, sha) {
+                        Ok(()) => eprintln!(
+                            "[dn] model check: chat template {sha} accepted for {}, and remembered for this file.",
+                            path.display()
+                        ),
+                        Err(e) => eprintln!("[dn] {e}"),
+                    }
+                } else {
+                    eprintln!(
+                        "[dn] model check: chat template {sha} was accepted earlier for {}.",
+                        path.display()
+                    );
+                }
+            }
             for f in &r.findings {
+                let what = if f.severity == Severity::Info {
+                    "note"
+                } else if check::UNVERIFIED_TEMPLATE.contains(&f.code.as_str()) {
+                    "accepted template"
+                } else {
+                    "accepted warning"
+                };
                 eprintln!(
-                    "[dn] model check: accepted warning: {} ({}) [{}]",
+                    "[dn] model check: {what}: {} ({}) [{}]",
                     f.reason, f.detail, f.code
                 );
             }
-            Ok(Checked(vec![(path.to_path_buf(), origin, key)]))
+            Ok(Checked(vec![CheckedModel {
+                path: path.to_path_buf(),
+                origin,
+                key: *key,
+                template: r.template,
+            }]))
         }
         Verdict::Refuse(r) => Err(format!(
             "{} was checked for known issues and isn't loaded:\n{}\n{}",
             path.display(),
             check::reasons(&r),
-            if r.state == State::Blocked {
-                "This can't be overridden."
-            } else {
-                "To load it anyway, pass --accept-model-warnings."
-            }
+            refusal_help(&r, accept)
         )),
     }
+}
+
+/// What the person can do about a refusal: nothing for Blocked; else the flags it needs.
+fn refusal_help(r: &dn_models::check::Report, accept: &Accept) -> String {
+    use dn_models::check::{self, Severity, State};
+    if r.state == State::Blocked {
+        return "This can't be overridden.".into();
+    }
+    let mut help = vec![];
+    if let Some(sha) = check::unverified_template(r) {
+        help.push(format!(
+            "Its chat template has SHA-256 {sha}. To use exactly this template for this file, pass --accept-template {sha}."
+        ));
+    }
+    let others = r.findings.iter().any(|f| {
+        f.severity == Severity::Warning && !check::UNVERIFIED_TEMPLATE.contains(&f.code.as_str())
+    });
+    if others && !accept.warnings {
+        help.push("To load it despite the other Warnings, pass --accept-model-warnings.".into());
+    }
+    help.join("\n")
 }
 
 fn gib(b: u64) -> String {
@@ -551,16 +681,16 @@ async fn run(a: RunArgs) -> Result<(), String> {
         chat(&m, r, messages, tools, &a)
     } else {
         let path = resolve_model(&a.model)?;
-        let checked = a.load.check(&path)?;
+        let checked = a.load.check(&path).await?;
         let spec = ModelSpec::gguf(&path);
         let backend = Arc::new(LlamaCppBackend::new());
-        let (opts, report) = a.load.auto_options(&path)?;
+        let (mut opts, report) = a.load.auto_options(&path)?;
         if let Some(r) = &report
             && r.status != FitStatus::Ready
         {
             eprintln!("[dn] fit: {} (see `dn fit`)", status_label(r.status));
         }
-        checked.confirm()?;
+        opts.chat_template = checked.confirm()?;
         let m = LoadedModel::load(backend.clone(), &spec, &opts)
             .await
             .map_err(|e| e.to_string())?;
@@ -675,6 +805,8 @@ fn chat<B: InferenceBackend>(
         },
         // A person reads this answer, like a chat reply.
         caller: "chat.reply".into(),
+        cache_prefix: None,
+        adapter: None,
     })
 }
 
@@ -1334,6 +1466,7 @@ async fn main() -> ExitCode {
         Cmd::Bench(a) => bench::run(a).await,
         Cmd::BenchReport(a) => report::run(a),
         Cmd::BenchEmbed(a) => embed_eval::run(a).await,
+        Cmd::BenchSearch(a) => search_eval::run(a).await,
         Cmd::Eval(a) => eval::run(a).await,
         Cmd::Models { cmd } => models_cmd(cmd).await,
         Cmd::Node { cmd } => node::command(cmd).await,
@@ -1364,6 +1497,7 @@ mod tests {
             quant: Some("Q4_K_M".into()),
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
+            embedding: false,
         }
     }
 
@@ -1403,6 +1537,39 @@ mod tests {
     }
 
     #[test]
+    fn the_estimate_counts_the_prompt_cache_the_user_chose() {
+        let at = |a: LoadArgs| a.plan("m", &moe(), &mach()).unwrap().1.prompt_cache_bytes;
+        assert_eq!(at(LoadArgs::default()), mach().prompt_cache_bytes());
+        let off = LoadArgs {
+            no_prompt_cache: true,
+            ..Default::default()
+        };
+        assert_eq!(at(off), 0);
+        let mib = LoadArgs {
+            prompt_cache_mib: Some(300),
+            ..Default::default()
+        };
+        assert_eq!(at(mib), 300 << 20);
+    }
+
+    #[test]
+    fn an_embedding_model_loads_without_a_prompt_cache() {
+        let embed = ModelFootprint {
+            embedding: true,
+            ..moe()
+        };
+        let mib = LoadArgs {
+            prompt_cache_mib: Some(300),
+            ..Default::default()
+        };
+        for a in [LoadArgs::default(), mib] {
+            let (o, est) = a.plan("m", &embed, &mach()).unwrap();
+            assert_eq!(o.prompt_cache, PromptCache::off());
+            assert_eq!(est.prompt_cache_bytes, 0);
+        }
+    }
+
+    #[test]
     fn placement_reestimated_for_user_ctx() {
         // Bigger context → more KV → at least as many expert layers pushed to RAM.
         let small = LoadArgs::default().with_ctx(2048);
@@ -1432,39 +1599,102 @@ mod tests {
     }
 
     #[test]
-    fn the_model_check_refuses_blocked_models_and_needs_a_flag_for_warnings() {
+    fn the_model_check_refuses_blocked_models_and_needs_the_exact_template() {
+        use dn_models::check::{CheckCache, TemplateAcceptances};
         use dn_models::gguf::write::{V, gguf};
         let dir = std::env::temp_dir().join(format!("dn-cli-check-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let cache = dn_models::check::CheckCache::open(None);
+        let cache = CheckCache::open(None);
+        let kept = TemplateAcceptances::open(Some(dir.join(".accepted-templates.json")));
+        let check = |m: &std::path::Path, a: &Accept| {
+            check_model_with(m, a, &cache, &kept, Default::default())
+        };
+        let none = Accept::default();
+        let warnings = Accept {
+            warnings: true,
+            templates: vec![],
+        };
         let good = gguf(
             &[("general.architecture", V::Str("llama"))],
             &[("a.weight", &[8], 0, 32)],
         );
         let m = dir.join("m.gguf");
         std::fs::write(&m, &good).unwrap();
-        assert!(check_model_with(&m, false, &cache, None).is_ok());
-        // A Warning (a URL in the stored template): refused without the flag.
-        std::fs::write(
-            dn_models::template::sidecar_path(&m),
-            "{{ 'see https://x' }}",
-        )
-        .unwrap();
-        let Err(e) = check_model_with(&m, false, &cache, None) else {
-            panic!()
+        assert!(check(&m, &none).is_ok());
+        // A clean template nothing can verify: refused, also with --accept-model-warnings,
+        // and the refusal prints its hash.
+        let t = "{{ messages[1].content }}";
+        std::fs::write(dn_models::template::sidecar_path(&m), t).unwrap();
+        let sha = hex256(t.as_bytes());
+        for a in [&none, &warnings] {
+            let Err(e) = check(&m, a) else { panic!() };
+            assert!(e.contains(&format!("--accept-template {sha}")), "{e}");
+            assert!(!e.contains("--accept-model-warnings"), "{e}");
+        }
+        // Another hash doesn't do.
+        let other = Accept {
+            warnings: false,
+            templates: vec![hex256(b"other")],
         };
-        assert!(e.contains("--accept-model-warnings"), "{e}");
-        assert!(check_model_with(&m, true, &cache, None).is_ok());
-        // Blocked: bytes after the data, refused even with the flag.
+        assert!(check(&m, &other).is_err());
+        // The exact hash: loads, and is remembered for the file.
+        let exact = Accept {
+            warnings: false,
+            templates: vec![sha.clone()],
+        };
+        assert!(check(&m, &exact).is_ok());
+        assert!(check(&m, &none).is_ok());
+        // Another template on the same file is refused again, also when it's the same size
+        // (its content is part of the check key, #612).
+        let t2 = "{{ messages[0].content }}";
+        std::fs::write(dn_models::template::sidecar_path(&m), t2).unwrap();
+        let Err(e) = check(&m, &none) else { panic!() };
+        assert!(e.contains(&hex256(t2.as_bytes())), "{e}");
+        // So is a changed file with the accepted template.
+        std::fs::write(dn_models::template::sidecar_path(&m), t).unwrap();
+        assert!(check(&m, &none).is_ok());
+        let mut grown = good.clone();
+        grown.extend([0u8; 32]);
+        std::fs::write(&m, &grown).unwrap();
+        assert!(check(&m, &none).is_err());
+        // Blocked: bytes after the data, refused whatever is accepted.
         let mut bad = good.clone();
         bad.extend(b"MZ payload");
         let b = dir.join("b.gguf");
         std::fs::write(&b, bad).unwrap();
-        let Err(e) = check_model_with(&b, true, &cache, None) else {
-            panic!()
+        let all = Accept {
+            warnings: true,
+            templates: vec![sha.clone()],
         };
+        let Err(e) = check(&b, &all) else { panic!() };
+        assert!(e.contains("can't be overridden"), "{e}");
+        // Unverified, with something the scan finds: Blocked too, even with its hash.
+        std::fs::write(&m, &good).unwrap();
+        let u = "{{ 'see https://x' }}";
+        std::fs::write(dn_models::template::sidecar_path(&m), u).unwrap();
+        let all = Accept {
+            warnings: true,
+            templates: vec![hex256(u.as_bytes())],
+        };
+        let Err(e) = check(&m, &all) else { panic!() };
         assert!(e.contains("can't be overridden"), "{e}");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn hex256(b: &[u8]) -> String {
+        use sha2::Digest;
+        sha2::Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    }
+
+    #[test]
+    fn accept_template_takes_only_a_sha256() {
+        let sha = "AB".repeat(32);
+        assert_eq!(parse_sha256(&sha).unwrap(), "ab".repeat(32));
+        assert!(parse_sha256("abc").is_err());
+        assert!(parse_sha256(&"g".repeat(64)).is_err());
     }
 
     #[test]
