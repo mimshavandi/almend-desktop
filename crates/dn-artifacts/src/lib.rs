@@ -7,6 +7,7 @@
 //! [`dn_core::artifact`].
 
 pub mod error;
+pub mod files;
 pub mod protocol;
 pub mod store;
 
