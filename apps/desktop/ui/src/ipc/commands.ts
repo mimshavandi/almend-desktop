@@ -30,7 +30,13 @@ import type {
   DefinitionInput,
   DefinitionStatus,
   DefinitionView,
+  AliasKind,
   DefinitionsView,
+  EntityKind,
+  EntityPanelView,
+  EntityQuery,
+  EntityRow,
+  WaitingMap,
   MemoryFilter,
   MemoryInput,
   MemoryItem,
@@ -158,6 +164,21 @@ interface Commands {
   restore_all_memories: { args: { undo: Id }; ret: { left_out: number } };
   /** The person's chosen file, or null when they cancelled. */
   export_memories: { args: Record<string, never>; ret: string | null };
+  list_memory_entities: { args: { query: EntityQuery }; ret: EntityRow[] };
+  memory_entity: { args: { id: string }; ret: EntityPanelView };
+  list_waiting_map: { args: Record<string, never>; ret: WaitingMap };
+  add_memory_entity: { args: { kind: EntityKind; name: string; scope: string }; ret: EntityRow };
+  add_memory_alias: { args: { entityId: string; kind: AliasKind; value: string }; ret: EntityPanelView };
+  remove_memory_alias: { args: { entityId: string; aliasId: string }; ret: EntityPanelView };
+  remove_memory_link: { args: { id: string }; ret: null };
+  keep_memory_link: { args: { id: string }; ret: null };
+  dismiss_memory_link: { args: { id: string }; ret: null };
+  keep_entities_separate: { args: { id: string }; ret: null };
+  dismiss_memory_merge: { args: { id: string }; ret: null };
+  merge_memory_entities: { args: { from: string; into: string }; ret: MemoryUndo };
+  undo_memory_merge: { args: { undo: Id }; ret: { left_out: number } };
+  delete_memory_entity: { args: { id: string }; ret: MemoryUndo };
+  restore_memory_entity: { args: { undo: Id }; ret: { left_out: number } };
   add_project_files: { args: { projectId: Id }; ret: AddedFiles };
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
@@ -388,6 +409,21 @@ export const api = {
   restoreAllMemories: (undo: Id) => call("restore_all_memories", { undo }),
   /** Asks where to save, then writes the export there. */
   exportMemories: () => call("export_memories", {}),
+  listMemoryEntities: (query: EntityQuery) => call("list_memory_entities", { query }),
+  memoryEntity: (id: string) => call("memory_entity", { id }),
+  listWaitingMap: () => call("list_waiting_map", {}),
+  addMemoryEntity: (kind: EntityKind, name: string, scope: string) => call("add_memory_entity", { kind, name, scope }),
+  addMemoryAlias: (entityId: string, kind: AliasKind, value: string) => call("add_memory_alias", { entityId, kind, value }),
+  removeMemoryAlias: (entityId: string, aliasId: string) => call("remove_memory_alias", { entityId, aliasId }),
+  removeMemoryLink: (id: string) => call("remove_memory_link", { id }),
+  keepMemoryLink: (id: string) => call("keep_memory_link", { id }),
+  dismissMemoryLink: (id: string) => call("dismiss_memory_link", { id }),
+  keepEntitiesSeparate: (id: string) => call("keep_entities_separate", { id }),
+  dismissMemoryMerge: (id: string) => call("dismiss_memory_merge", { id }),
+  mergeMemoryEntities: (from: string, into: string) => call("merge_memory_entities", { from, into }),
+  undoMemoryMerge: (undo: Id) => call("undo_memory_merge", { undo }),
+  deleteMemoryEntity: (id: string) => call("delete_memory_entity", { id }),
+  restoreMemoryEntity: (undo: Id) => call("restore_memory_entity", { undo }),
   /** Opens the system file picker (shown by the backend) and copies the picked files in. */
   addProjectFiles: (projectId: Id) => call("add_project_files", { projectId }),
   removeProjectFile: (projectId: Id, fileId: Id) => call("remove_project_file", { projectId, fileId }),

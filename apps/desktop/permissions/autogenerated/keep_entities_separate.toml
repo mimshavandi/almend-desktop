@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-keep-entities-separate"
+description = "Enables the keep_entities_separate command without any pre-configured scope."
+commands.allow = ["keep_entities_separate"]
+
+[[permission]]
+identifier = "deny-keep-entities-separate"
+description = "Denies the keep_entities_separate command without any pre-configured scope."
+commands.deny = ["keep_entities_separate"]

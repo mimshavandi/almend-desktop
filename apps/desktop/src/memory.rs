@@ -28,9 +28,9 @@ impl From<mem::MemoryError> for IpcError {
         match e {
             E::Off => IpcError::new("memory_off", "Memory is off. Turn it on to add memories."),
             E::NotFound(_) => IpcError::new("not_found", "That memory doesn't exist any more."),
-            E::SourcesGone | E::OriginRemoved | E::ScopeGone(_) => {
-                IpcError::new("expired", e.to_string())
-            }
+            E::SourcesGone | E::OriginRemoved => IpcError::new("expired", e.to_string()),
+            // The project it belonged to was deleted since: the same words as an Undo that ran out.
+            E::ScopeGone(_) => IpcError::new("expired", "That can no longer be undone."),
             E::AliasTaken { .. } => IpcError::new("alias_taken", e.to_string()),
             E::Invalid(m) => IpcError::invalid(m),
             E::Sqlite(e) => {
@@ -166,7 +166,7 @@ pub struct RestoredAll {
 // ---- scopes
 
 /// The scopes this page works on: Everywhere, then each live project.
-fn page_scopes(conn: &rusqlite::Connection) -> IpcResult<Vec<(Scope, String)>> {
+pub(crate) fn page_scopes(conn: &rusqlite::Connection) -> IpcResult<Vec<(Scope, String)>> {
     let mut out = vec![(Scope::Account, "Everywhere".to_owned())];
     for p in dn_store::project::list_projects(conn)? {
         out.push((Scope::Project(p.project.id.to_string()), p.project.name));
@@ -176,7 +176,7 @@ fn page_scopes(conn: &rusqlite::Connection) -> IpcResult<Vec<(Scope, String)>> {
 
 /// A scope from the page, refused when it isn't the account or a live project: never an
 /// add-on's, never an invented one.
-fn checked_scope(conn: &rusqlite::Connection, s: &str) -> IpcResult<Scope> {
+pub(crate) fn checked_scope(conn: &rusqlite::Connection, s: &str) -> IpcResult<Scope> {
     let scope = Scope::parse(s)?;
     if matches!(scope, Scope::Addon(_)) {
         return Err(IpcError::invalid(
@@ -190,7 +190,7 @@ fn checked_scope(conn: &rusqlite::Connection, s: &str) -> IpcResult<Scope> {
     }
 }
 
-fn label(scopes: &[(Scope, String)], scope: &Scope) -> String {
+pub(crate) fn label(scopes: &[(Scope, String)], scope: &Scope) -> String {
     scopes
         .iter()
         .find(|(k, _)| k == scope)
@@ -388,10 +388,12 @@ pub fn keep(state: &AppState, id: &str) -> IpcResult<MemoryView> {
 
 // ---- Undo
 
-enum Held {
+pub(crate) enum Held {
     Memory(Box<mem::Deleted>),
     All(Box<mem::DeletedAll>),
     Dismissed(Vec<String>),
+    Entity(Box<mem::map::DeletedEntity>),
+    Merge(Box<mem::map::Merged>),
 }
 
 static HELD: LazyLock<Mutex<HashMap<Id, (Held, Instant)>>> =
@@ -401,7 +403,7 @@ fn held() -> MutexGuard<'static, HashMap<Id, (Held, Instant)>> {
     HELD.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn hold(what: Held) -> Id {
+pub(crate) fn hold(what: Held) -> Id {
     let token = Id::new();
     let mut h = held();
     h.retain(|_, (_, at)| at.elapsed() < UNDO_WINDOW);
@@ -409,7 +411,7 @@ fn hold(what: Held) -> Id {
     token
 }
 
-fn take(undo: Id) -> IpcResult<Held> {
+pub(crate) fn take(undo: Id) -> IpcResult<Held> {
     let mut h = held();
     h.retain(|_, (_, at)| at.elapsed() < UNDO_WINDOW);
     h.remove(&undo)
@@ -420,7 +422,7 @@ fn take(undo: Id) -> IpcResult<Held> {
 /// Whether content with these origins may come back: none is revoked or past its rule.
 /// Whether a memory scope still exists: the account always, a project until it's deleted.
 /// An add-on's own entities never go through Delete all.
-fn scope_exists(db: &rusqlite::Connection, s: &mem::Scope) -> bool {
+pub(crate) fn scope_exists(db: &rusqlite::Connection, s: &mem::Scope) -> bool {
     match s {
         mem::Scope::Account | mem::Scope::Addon(_) => true,
         mem::Scope::Project(p) => dn_store::project::list_projects(db)
@@ -428,7 +430,7 @@ fn scope_exists(db: &rusqlite::Connection, s: &mem::Scope) -> bool {
     }
 }
 
-fn allowed<'a>(
+pub(crate) fn allowed<'a>(
     conn: &'a rusqlite::Connection,
     settings: &'a crate::settings::Settings,
 ) -> impl Fn(&dn_core::origin::Origins) -> bool + 'a {

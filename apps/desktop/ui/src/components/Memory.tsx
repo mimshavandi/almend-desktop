@@ -10,10 +10,12 @@ import {
   type MemoryOverview,
   type MemorySource,
   type MemoryWhy,
+  type WaitingMap,
 } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { DropdownMenu } from "./DropdownMenu";
-import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
+import { MapTab, WaitingMapRows } from "./MemoryMap";
+import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Select, Skeleton, Switch, Tabs, tabPanelProps, TextField } from "./primitives";
 import { useToast } from "./toast";
 
 /**
@@ -68,6 +70,13 @@ function helpLine(m: MemoryItem): string {
 }
 
 type Form = { kind: "new" } | { kind: "edit"; id: string };
+type Tab = "memories" | "person" | "organisation" | "project";
+const TABS: { id: Tab; label: string }[] = [
+  { id: "memories", label: "Memories" },
+  { id: "person", label: "People" },
+  { id: "organisation", label: "Organisations" },
+  { id: "project", label: "Projects" },
+];
 
 export function MemoryPage({ api }: { api: Api }) {
   const toast = useToast();
@@ -81,20 +90,26 @@ export function MemoryPage({ api }: { api: Api }) {
   const [whyId, setWhyId] = useState<string | null>(null);
   const [confirmAll, setConfirmAll] = useState(false);
   const [announce, setAnnounce] = useState("");
+  const [tab, setTab] = useState<Tab>("memories");
+  const [waitingMap, setWaitingMap] = useState<WaitingMap>({ links: [], merges: [] });
+  // Bumped when the map changed, so the open tab and panel load again.
+  const [mapVersion, setMapVersion] = useState(0);
   const listHead = useRef<HTMLHeadingElement>(null);
   const waitingHead = useRef<HTMLHeadingElement>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
-      const [o, p, a, s] = await Promise.all([
+      const [o, p, a, s, w] = await Promise.all([
         api.getMemory(),
         api.listPendingMemories(),
         api.listMemories({}),
         api.listMemories(filter),
+        api.listWaitingMap(),
       ]);
       setOverview(o);
       setPending(p);
+      setWaitingMap(w);
       setAll(a.items);
       setShown({ items: s.items, total: s.total });
     } catch (e) {
@@ -240,6 +255,11 @@ export function MemoryPage({ api }: { api: Api }) {
   };
 
   const rows = shown?.items ?? [];
+  const waitingCount = pending.length + waitingMap.links.length + waitingMap.merges.length;
+  const mapChanged = async () => {
+    setMapVersion((v) => v + 1);
+    await load();
+  };
   const off = overview !== null && !overview.enabled;
 
   return (
@@ -281,13 +301,13 @@ export function MemoryPage({ api }: { api: Api }) {
         )}
       </section>
 
-      {pending.length > 0 && (
+      {waitingCount > 0 && (
         <section className="card" aria-labelledby="memory-waiting-h">
           <div className="card-head">
             <h2 id="memory-waiting-h" ref={waitingHead} tabIndex={-1}>
               Waiting for you
             </h2>
-            <Badge tone="neutral">{pending.length}</Badge>
+            <Badge tone="neutral">{waitingCount}</Badge>
           </div>
           <p className="dn-help">Almend thinks these are worth remembering. Nothing is used until you keep it.</p>
           {pending.map((m) =>
@@ -321,14 +341,34 @@ export function MemoryPage({ api }: { api: Api }) {
               </div>
             ),
           )}
-          <div>
-            <Button size="sm" variant="ghost" onClick={() => void dismissAll()}>
-              Dismiss all
-            </Button>
-          </div>
+          <WaitingMapRows api={api} waiting={waitingMap} onChanged={mapChanged} />
+          {pending.length > 0 && (
+            <div>
+              <Button size="sm" variant="ghost" onClick={() => void dismissAll()}>
+                Dismiss all
+              </Button>
+            </div>
+          )}
         </section>
       )}
 
+      <Tabs label="Memory views" idBase="memory-tabs" items={TABS} value={tab} onChange={setTab} />
+      {tab !== "memories" ? (
+        <div {...tabPanelProps("memory-tabs", tab)}>
+          <MapTab
+            api={api}
+            kind={tab}
+            overview={overview}
+            version={mapVersion}
+            onChanged={() => void mapChanged()}
+            onOpenMemories={(subject) => {
+              setFilter({ subject });
+              setTab("memories");
+            }}
+          />
+        </div>
+      ) : (
+        <div {...tabPanelProps("memory-tabs", "memories")}>
       <section className="card" aria-labelledby="memory-list-h">
         <div className="card-head">
           <h2 id="memory-list-h" ref={listHead} tabIndex={-1}>
@@ -424,6 +464,8 @@ export function MemoryPage({ api }: { api: Api }) {
           )
         )}
       </section>
+        </div>
+      )}
 
       {whyId !== null && (
         <WhyPanel
