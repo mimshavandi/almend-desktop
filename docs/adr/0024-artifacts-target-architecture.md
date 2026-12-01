@@ -59,11 +59,25 @@ Option B would have needed **oxc** as a new crate family (MIT; `oxc_parser`, `ox
   - the escape suite is updated: a dynamic `import()` of `/lib/` now works, so its tests check that nothing else loads.
 - **Library files can never be documents.**
   - Every `/lib/` response carries `Content-Security-Policy: sandbox; default-src 'none'` (ignored when it's loaded as a module, so a frame that navigates itself to it gets a document that can run nothing).
-  - Navigation requests to `/lib/` are refused where the engine says so (`Sec-Fetch-Dest: document` or `iframe`).
+  - Navigation requests to `/lib/` are refused where the engine says so (`Sec-Fetch-Dest: document` or `iframe`). *The spike found that no engine sends `Sec-Fetch-*` to the scheme handler, so this can't be told from the request. Instead, the navigation guard refuses `/lib/` (WebKitGTK and WebView2 ask it about sub-frame navigations), and the response's `CSP: sandbox` holds on every engine, macOS included.*
   - An escape test checks that the frame navigating to a library file ends up with no script, no WebRTC, no nested frames and no history access.
 - **CORS on the custom scheme is a spike before step 1.**
   - Module fetches from an opaque origin are CORS requests, so `/lib/` sends `Access-Control-Allow-Origin: *` (it holds only public code).
   - Engines do CORS only for schemes registered as CORS-enabled. That has to be checked on WKWebView, WebKitGTK and WebView2, including Windows's `http://artifact.localhost` form, before the libraries ship. If an engine can't, the libraries go in the render message instead, like the artifact's own files.
+  - **Spike result (2026-12-01): all three engines load `/lib/` modules into the frame**, so the libraries are served from `/lib/` and don't need to go in the render message. The probe, `cors_spike` in `apps/desktop/src/artifacts.rs`, exists only in e2e builds, with its spec in `e2e/specs/cors-spike.e2e.mjs`. It checked five things in a sandboxed page, both served and written with `document.write`:
+    - the page's origin is `null`;
+    - an import of a bare name through the import map works;
+    - a dynamic `import()` works;
+    - a module served without `Access-Control-Allow-Origin` is refused;
+    - each request carries `Origin: null`, and none carries `Sec-Fetch-*`.
+
+    | Engine | How | Result |
+    |---|---|---|
+    | WebKitGTK (wry 0.55.1, Ubuntu) | the `e2e` CI job | passes |
+    | WebView2 157 (`http://artifact.localhost`) | the `e2e-windows` CI job | passes |
+    | WKWebView (macOS 26.5) | by hand: a WKWebView harness that registers the schemes as wry does, with the same responses (macOS has no WKWebView WebDriver) | passes |
+
+    The probe stays in the e2e suite until step 1 replaces its modules with the real `/lib/` route, so an engine update that breaks this shows up in CI.
 - **No module loads before the artifact document is written** (some engines stop accepting import maps after the first module load, and the shell keeps one window across `document.write`).
 
 | Library | Version line | Licence | Approx. size (min, to be measured at build) | Notes |
