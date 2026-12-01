@@ -579,33 +579,60 @@ fn check_adapter(l: &Loaded, req: &ChatRequest) -> Result<()> {
     Ok(())
 }
 
-/// Loads each adapter for `model`. llama.cpp refuses one made for another architecture or
-/// with tensors of other shapes; the load then fails, naming the adapter.
+/// Loads each adapter for `model`. Right before llama.cpp reads one, its held file is
+/// re-hashed against the sha256 it was checked with, and llama.cpp reads that same open
+/// file ([`held_path`]). llama.cpp refuses one made for another architecture or with tensors
+/// of other shapes; the load then fails, naming the adapter.
 fn load_adapters(
     model: &mut LlamaModel,
     files: &[crate::AdapterFile],
 ) -> Result<HashMap<String, Mutex<LlamaLoraAdapter>>> {
     let mut out = HashMap::new();
     for a in files {
-        if a.id.is_empty() || out.contains_key(&a.id) {
+        if a.id().is_empty() || out.contains_key(a.id()) {
             return Err(InferenceError::Load(format!(
                 "adapter ids must be unique and not empty: {:?}",
-                a.id
+                a.id()
             )));
         }
-        if !a.path.is_file() {
-            return Err(InferenceError::NotFound(a.path.display().to_string()));
-        }
-        let lora = model.lora_adapter_init(&a.path).map_err(|e| {
-            InferenceError::Load(format!(
-                "adapter {} ({}) doesn't fit this model: {e}",
-                a.id,
-                a.path.display()
-            ))
-        })?;
-        out.insert(a.id.clone(), Mutex::new(lora));
+        // Held until init returns: the descriptor stays open and nobody else moves its offset.
+        let file = a.verified()?;
+        let lora = model
+            .lora_adapter_init(held_path(&file, a.path()))
+            .map_err(|e| {
+                InferenceError::Load(format!(
+                    "adapter {} ({}) doesn't fit this model: {e}",
+                    a.id(),
+                    a.path().display()
+                ))
+            })?;
+        drop(file);
+        out.insert(a.id().to_string(), Mutex::new(lora));
     }
     Ok(out)
+}
+
+/// The path llama.cpp opens to read the held `file`: its descriptor, so it reads the
+/// file that was hashed, whatever is at `path` by then.
+#[cfg(target_os = "linux")]
+fn held_path(file: &std::fs::File, _path: &std::path::Path) -> std::path::PathBuf {
+    use std::os::fd::AsRawFd;
+    format!("/proc/self/fd/{}", file.as_raw_fd()).into()
+}
+
+/// The path llama.cpp opens to read the held `file`: its descriptor, so it reads the
+/// file that was hashed, whatever is at `path` by then.
+#[cfg(all(unix, not(target_os = "linux")))]
+fn held_path(file: &std::fs::File, _path: &std::path::Path) -> std::path::PathBuf {
+    use std::os::fd::AsRawFd;
+    format!("/dev/fd/{}", file.as_raw_fd()).into()
+}
+
+/// Windows has no descriptor paths: llama.cpp opens `path`, which the held file (opened
+/// sharing only reads) keeps from being written, renamed over or deleted.
+#[cfg(windows)]
+fn held_path(_file: &std::fs::File, path: &std::path::Path) -> std::path::PathBuf {
+    path.to_path_buf()
 }
 
 /// Loads `d` as the draft for `target`, or fails with why it can't draft for it.

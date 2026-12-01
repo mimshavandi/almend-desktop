@@ -9,6 +9,11 @@ pub struct CatalogEntry {
     pub id: String,
     pub name: String,
     pub repo: String,
+    /// The Hub repo this file was made from (the original weights), as curated here. It's
+    /// what an adapter must have been trained on (#589). `None` for models adapters
+    /// don't apply to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
     /// Hugging Face commit the file is pinned to.
     pub revision: String,
     pub file: String,
