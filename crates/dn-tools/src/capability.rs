@@ -234,7 +234,7 @@ pub fn preflight(
                 server_id: cap.server_id.clone(),
             };
         }
-        ConnectionStatus::Failed { .. } => {
+        ConnectionStatus::Failed { .. } | ConnectionStatus::NeedsSandboxPermission => {
             return Preflight::NeedsConnection {
                 server_id: cap.server_id.clone(),
             };

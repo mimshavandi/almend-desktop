@@ -475,6 +475,27 @@ fn experts_off(m: &ModelFootprint, need: u64, g_fill: u64) -> (u64, u64, Placeme
     )
 }
 
+/// The estimate at a catalogue entry's pinned load settings (#586), when they fit this
+/// machine (`Ready` or `Caution`) and the context is no longer than the model was trained
+/// for. `None` without a pin, or when it doesn't apply: then [`fit`] decides, as for any
+/// other model.
+pub fn pinned(
+    m: &ModelFootprint,
+    mach: &Machine,
+    pin: Option<crate::catalog::LoadPin>,
+) -> Option<Estimate> {
+    let pin = pin.filter(|p| p.n_ctx <= m.n_ctx_train)?;
+    // The pin's prompt cache cap, as the load uses it.
+    let mach = match pin.prompt_cache_mib {
+        Some(mib) => {
+            mach.with_prompt_cache_cap(mach.prompt_cache_bytes().min(u64::from(mib) << 20))
+        }
+        None => *mach,
+    };
+    let e = estimate(m, &mach, pin.n_ctx, pin.kv);
+    matches!(e.status, FitStatus::Ready | FitStatus::Caution).then_some(e)
+}
+
 /// Estimate one configuration.
 pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> Estimate {
     let w = m.weight_bytes;
@@ -731,6 +752,41 @@ mod tests {
             sliding_window: 0,
             embedding: false,
         }
+    }
+
+    /// Qwen3-30B-A3B IQ4_XS: 16.5 GB, the 32 GB default (#586).
+    fn qwen30b_iq4xs() -> ModelFootprint {
+        ModelFootprint {
+            weight_bytes: 16_458_000_000,
+            expert_bytes: 15_500_000_000,
+            quant: Some("IQ4_XS".into()),
+            ..qwen30b_moe()
+        }
+    }
+
+    #[test]
+    fn a_pinned_context_is_used_only_where_it_fits() {
+        let pin = crate::catalog::LoadPin {
+            n_ctx: 32768,
+            kv: KvType::Q8_0,
+            prompt_cache_mib: Some(1024),
+        };
+        let m = qwen30b_iq4xs();
+        // 32 GB of unified memory: the pin fits, at exactly its settings.
+        let e = pinned(&m, &Machine::unified(32 * GIB), Some(pin)).unwrap();
+        assert_eq!((e.n_ctx, e.kv), (32768, KvType::Q8_0));
+        assert!(matches!(e.status, FitStatus::Ready | FitStatus::Caution));
+        // Counted at the pin's prompt cache cap, as it's loaded.
+        assert_eq!(e.prompt_cache_bytes, GIB);
+        // 16 GB: it doesn't, so the estimator decides as for any model.
+        assert!(pinned(&m, &Machine::unified(16 * GIB), Some(pin)).is_none());
+        assert!(pinned(&m, &Machine::unified(32 * GIB), None).is_none());
+        // Never longer than the model was trained for.
+        let long = crate::catalog::LoadPin {
+            n_ctx: m.n_ctx_train + 1,
+            ..pin
+        };
+        assert!(pinned(&m, &Machine::unified(256 * GIB), Some(long)).is_none());
     }
 
     #[test]
