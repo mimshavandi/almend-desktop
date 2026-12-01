@@ -4,7 +4,7 @@
 use crate::error::{ArtifactError, Result};
 use crate::store::{Applied, ArtifactStore, OpContext, check_content, check_title};
 use dn_core::Id;
-use dn_core::artifact::{ArtifactFile, ArtifactOp, ArtifactType, FileBody};
+use dn_core::artifact::{ArtifactCapability, ArtifactFile, ArtifactOp, ArtifactType, FileBody};
 use dn_core::chat::{ToolCall, ToolSpec};
 use serde_json::{Value, json};
 
@@ -46,6 +46,16 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     `content`, with `index.tsx` (the entry) plus other modules, imported by relative path \
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
     and images or fonts in Base64. Returns the artifact id.";
+
+/// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
+pub const CAPABILITY_NAMES: [&str; 1] = ["storage"];
+
+fn parse_capability(name: &str) -> Option<ArtifactCapability> {
+    match name {
+        "storage" => Some(ArtifactCapability::Storage),
+        _ => None,
+    }
+}
 
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
@@ -177,6 +187,24 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             ))
         })
     };
+    let capabilities = || -> Result<Option<Vec<ArtifactCapability>>> {
+        match args.get("capabilities") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|v| {
+                    v.as_str().and_then(parse_capability).ok_or_else(|| {
+                        bad(format!(
+                            "unknown capability {v}; artifacts can ask for {}",
+                            CAPABILITY_NAMES.join(", ")
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+                .map(Some),
+            Some(_) => Err(bad("`capabilities` must be an array of names".into())),
+        }
+    };
     let path = || -> Result<Option<String>> {
         match args.get("path") {
             None | Some(Value::Null) => Ok(None),
@@ -220,6 +248,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 title: title.trim().to_owned(),
                 content,
                 files,
+                capabilities: capabilities()?.unwrap_or_default(),
             })
         }
         TOOL_UPDATE => Ok(ArtifactOp::Update {
@@ -232,6 +261,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             id: id()?,
             path: path()?,
             content: field("content")?,
+            capabilities: capabilities()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
     }
@@ -526,5 +556,47 @@ mod multi_file_protocol_tests {
             ))
             .is_err()
         );
+    }
+}
+
+#[cfg(test)]
+mod capability_protocol_tests {
+    use super::*;
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn capabilities_are_parsed_and_unknown_ones_refused() {
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type": "react", "title": "A", "content": "x", "capabilities": ["storage"]}),
+        ))
+        .unwrap();
+        assert!(
+            matches!(op, ArtifactOp::Create { ref capabilities, .. } if capabilities == &[ArtifactCapability::Storage])
+        );
+        let id = Id::new().to_string();
+        let keep =
+            op_from_tool_call(&call(TOOL_REWRITE, json!({"id": id, "content": "x"}))).unwrap();
+        assert!(matches!(
+            keep,
+            ArtifactOp::Rewrite {
+                capabilities: None,
+                ..
+            }
+        ));
+        for bad in [json!(["network"]), json!("storage"), json!([1])] {
+            let r = op_from_tool_call(&call(
+                TOOL_CREATE,
+                json!({"type": "react", "title": "A", "content": "x", "capabilities": bad}),
+            ));
+            assert!(r.is_err(), "{bad}");
+        }
     }
 }

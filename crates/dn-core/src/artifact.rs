@@ -23,6 +23,17 @@ pub enum Author {
     User,
 }
 
+/// Something an artifact may do beyond rendering, if the person allows it (ADR-0024 §4). The
+/// model declares it in the tool call; the app never reads it from the artifact's code. Later
+/// rollout steps add `model`, `files.open`, `files.save` and `network:<host>`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum ArtifactCapability {
+    /// A key-value store of its own on this computer (`artifact_storage_*`, 5 MB).
+    Storage,
+}
+
 /// One file of a multi-file artifact (ADR-0024 §2): a relative path and its content.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "ts", derive(ts_rs::TS))]
@@ -54,6 +65,10 @@ pub struct ArtifactVersion {
     /// single-file version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<ArtifactFile>,
+    /// What this version asks to do beyond rendering (ADR-0024 §4), sorted and unique; empty
+    /// for one that asks for nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<ArtifactCapability>,
     pub author: Author,
     /// Version this one was derived from (`None` for v1; a rollback points at the restored version).
     pub parent_n: Option<u32>,
@@ -91,6 +106,8 @@ pub enum ArtifactOp {
         content: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<ArtifactFile>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        capabilities: Vec<ArtifactCapability>,
     },
     /// Exact-match replacement; `old_str` must occur exactly once in the latest version (in
     /// file `path` of a multi-file version, which requires it).
@@ -102,10 +119,13 @@ pub enum ArtifactOp {
         new_str: String,
     },
     /// The whole content, or (with `path`, multi-file only) one file's, added if it's new.
+    /// `capabilities` replaces what the version asks for; `None` keeps the previous version's.
     Rewrite {
         id: Id,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
         content: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        capabilities: Option<Vec<ArtifactCapability>>,
     },
 }
