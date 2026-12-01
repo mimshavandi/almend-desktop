@@ -1,6 +1,6 @@
 # Demios for iPhone (early)
 
-The iPhone companion app (ADR-0019): pair with your Demios Node and see what's waiting for you there. The app is SwiftUI over the Rust core `crates/dn-mobile`, through UniFFI.
+The iPhone companion app (ADR-0019): pair with your Almend Node and see what's waiting for you there. The app is SwiftUI over the Rust core `crates/dn-mobile`, through UniFFI.
 
 ## What's here now
 - **`crates/dn-mobile`**, the Rust core. It handles pairing (the same TLS channel with pinned keys, and the same check numbers as the desktop), the Node's status, the held calls waiting for you (read-only), and unpairing. Its keys live in the iOS Keychain, through a Swift `KeyStore`.

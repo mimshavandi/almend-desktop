@@ -1,4 +1,4 @@
-//! `dn node`: the Demios Node, the same engine run headless as a service on the user's
+//! `dn node`: the Almend Node, the same engine run headless as a service on the user's
 //! own machine (ADR-0014).
 //!
 //! - `dn node init` writes `node.json` in the data folder: the secret store, the address to
