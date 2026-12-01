@@ -81,20 +81,6 @@ pub fn allowed_navigation(url: &tauri::Url) -> bool {
     }
 }
 
-/// Tauri 2.11's `freezePrototype` script (`scripts/freeze_prototype.js`), run in the app's own
-/// top-level documents only. Tauri's setting is off: WebView2 runs init scripts in every frame,
-/// so it froze `Object.prototype` inside Windows artifact frames too, which breaks ordinary code
-/// there (recharts, d3, mathjs). An init script runs at document start, before any page
-/// script, so artifact code can't change `window.top` before the check.
-pub const FREEZE_PROTOTYPE_SCRIPT: &str =
-    "if (window === window.top) { Object.freeze(Object.prototype); }";
-
-fn freeze_prototype<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
-    tauri::plugin::Builder::new("freeze-prototype")
-        .js_init_script(FREEZE_PROTOTYPE_SCRIPT.to_string())
-        .build()
-}
-
 fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("navigation-guard")
         .on_navigation(|webview, url| {
@@ -215,7 +201,6 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         }))
         // almend://models/add links, from Rust only (no JS commands granted).
         .plugin(tauri_plugin_deep_link::init())
-        .plugin(freeze_prototype())
         .plugin(navigation_guard())
         // The artifact frame origin (T-ART-06): serves only the sandbox frame shell.
         // On Windows also the artifact webview's host page (artifact_child.rs, ADR-0012).
@@ -520,10 +505,12 @@ mod tests {
 
 #[cfg(test)]
 mod capability_tests {
-    /// Tauri's own `freezePrototype` is off in every config, and the app's script freezes
-    /// `Object.prototype` in top-level documents only, exactly as Tauri's script did.
+    /// Tauri's own `freezePrototype` is off in every config (it reached Windows artifact
+    /// frames too), and every webview that any capability names gets the app's copy of the
+    /// script instead (`window_state::FROZEN_WEBVIEWS`). A future webview with a capability
+    /// (an installed app's window, say) fails here until it gets the freeze too.
     #[test]
-    fn the_prototype_is_frozen_by_the_app_in_top_level_documents_only() {
+    fn every_webview_with_a_capability_has_its_prototype_frozen() {
         for (name, text) in [
             ("tauri.conf.json", include_str!("../tauri.conf.json")),
             (
@@ -562,15 +549,35 @@ mod capability_tests {
                 );
             }
         }
-        assert_eq!(
-            super::FREEZE_PROTOTYPE_SCRIPT,
-            "if (window === window.top) { Object.freeze(Object.prototype); }"
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let cap: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let webviews = cap["webviews"].as_array();
+            assert!(
+                webviews.is_some(),
+                "{}: a capability names its webviews",
+                path.display()
+            );
+            for w in webviews.unwrap() {
+                let w = w.as_str().unwrap();
+                assert!(
+                    crate::window_state::FROZEN_WEBVIEWS.contains(&w),
+                    "{}: webview {w:?} has a capability but no frozen prototype",
+                    path.display()
+                );
+            }
+        }
+        assert!(
+            crate::window_state::FREEZE_PROTOTYPE_SCRIPT
+                .contains("Object.freeze(Object.prototype)")
         );
     }
 
-    /// The capability is granted to the main webview by its label, not to the `main` window:
-    /// a child webview added to that window later (such as an artifact webview, #75) must not
-    /// inherit the app's commands.
     #[test]
     fn capability_is_scoped_to_the_main_webview_only() {
         let cap: serde_json::Value =

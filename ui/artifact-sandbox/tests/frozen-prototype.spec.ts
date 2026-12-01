@@ -1,7 +1,6 @@
-// The app freezes Object.prototype with its own init script, in top-level documents only
-// (FREEZE_PROTOTYPE_SCRIPT in apps/desktop/src/lib.rs). WebView2 runs init scripts in every
-// frame (threat model R8), so this injects it into every frame the same way: the host is frozen,
-// the artifact frame isn't, and every library in the set works there.
+// The app freezes Object.prototype in its main webview only (FREEZE_PROTOTYPE_SCRIPT in
+// apps/desktop/src/window_state.rs, threat model S3); artifact frames are never frozen. Here the
+// host page is frozen and the frame isn't, as in the app, and every library in the set must work.
 import { expect, test } from "@playwright/test";
 import { frame, openDemo } from "./helpers";
 
