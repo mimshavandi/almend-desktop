@@ -24,6 +24,7 @@ pub enum Op {
     Ack = 3,
     Close = 4,
     Deliver = 5,
+    Stats = 6,
 }
 
 fn hash(bytes: &[u8]) -> [u8; 32] {

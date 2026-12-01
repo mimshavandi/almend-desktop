@@ -19,8 +19,11 @@ CREATE TABLE relay_mailbox (
     created_at INTEGER NOT NULL,
     expires_at INTEGER,
     last_fetch INTEGER NOT NULL,
-    closed_at INTEGER
+    closed_at INTEGER,
+    delivered INTEGER NOT NULL DEFAULT 0
 );
+-- An id that has existed never comes back, so nobody can re-create a closed or purged mailbox.
+CREATE TABLE relay_tombstone (id BLOB PRIMARY KEY);
 CREATE TABLE relay_message (
     id BLOB PRIMARY KEY,
     mailbox BLOB NOT NULL,
@@ -33,6 +36,26 @@ CREATE INDEX relay_message_mailbox ON relay_message(mailbox, arrived_at);
 
 /// A closed mailbox keeps its row this long, so a late delivery still hears "closed".
 const CLOSED_KEEP_SECS: u64 = 30 * 86_400;
+
+/// What a `Create` request asks for. Its signature covers all of it.
+#[derive(Clone, Copy, Debug)]
+pub struct NewMailbox {
+    pub kind: Kind,
+    /// Seconds a message is kept; the Relay's default when `None`.
+    pub ttl: Option<u64>,
+    /// Unix seconds when the mailbox ends by itself (a pairing offer's).
+    pub expires_at: Option<u64>,
+}
+
+/// The body a `Create` request signs.
+pub fn create_body(m: &NewMailbox) -> Vec<u8> {
+    let mut v = vec![m.kind.code() as u8];
+    for t in [m.ttl, m.expires_at] {
+        v.push(u8::from(t.is_some()));
+        v.extend_from_slice(&t.unwrap_or(0).to_be_bytes());
+    }
+    v
+}
 
 pub type MessageId = [u8; 16];
 
@@ -73,6 +96,7 @@ struct Row {
     kind: Kind,
     ttl: u64,
     closed: bool,
+    delivered: bool,
 }
 
 pub struct Store<'a> {
@@ -97,7 +121,7 @@ impl<'a> Store<'a> {
         let r = self
             .conn
             .query_row(
-                "SELECT owner_ed25519, kind, ttl_secs, expires_at, closed_at
+                "SELECT owner_ed25519, kind, ttl_secs, expires_at, closed_at, delivered
                  FROM relay_mailbox WHERE id = ?1",
                 [&id.0[..]],
                 |r| {
@@ -107,11 +131,27 @@ impl<'a> Store<'a> {
                         r.get::<_, i64>(2)?,
                         r.get::<_, Option<i64>>(3)?,
                         r.get::<_, Option<i64>>(4)?,
+                        r.get::<_, i64>(5)?,
                     ))
                 },
             )
-            .optional()?
-            .ok_or(RelayError::NoMailbox)?;
+            .optional()?;
+        let Some(r) = r else {
+            let gone = self
+                .conn
+                .query_row(
+                    "SELECT 1 FROM relay_tombstone WHERE id = ?1",
+                    [&id.0[..]],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some();
+            return Err(if gone {
+                RelayError::Closed
+            } else {
+                RelayError::NoMailbox
+            });
+        };
         let owner: [u8; 32] =
             r.0.try_into()
                 .map_err(|_| RelayError::Invalid("stored key"))?;
@@ -123,11 +163,12 @@ impl<'a> Store<'a> {
             kind,
             ttl: r.2 as u64,
             closed,
+            delivered: r.5 != 0,
         })
     }
 
     /// The owner's Ed25519 key, so the caller can check a signed request before acting.
-    pub fn owner_key(&self, id: &MailboxId, now: u64) -> Result<[u8; 32]> {
+    fn owner_key(&self, id: &MailboxId, now: u64) -> Result<[u8; 32]> {
         let row = self.row(id, now)?;
         if row.closed {
             return Err(RelayError::Closed);
@@ -136,14 +177,13 @@ impl<'a> Store<'a> {
     }
 
     /// Creates a mailbox. The id is the hash of the X25519 key only (ADR-0016 §1), and the
-    /// Relay can't check that the creator holds that key: someone who knows an id can create
-    /// the mailbox first under their own Ed25519 key. They can't read what is sealed to the
-    /// owner, but they could refuse or delete it, so ids are shared only where needed. The id
-    /// must be the hash of `owner`'s X25519 key, and the request
-    /// that asked for it is checked by the caller against `owner.ed25519`. `ttl` is
-    /// seconds, within the Relay's range; `expires_at` deletes the mailbox itself then
-    /// (a pairing offer's).
-    pub fn create(
+    /// Relay can't check that the creator holds that key: someone who knows an id could
+    /// create the mailbox first under their own Ed25519 key. They can't read what is sealed
+    /// to the owner, but they could refuse or delete it, so ids are shared only where
+    /// needed. An id that has existed (closed, ended or idle) is remembered and never made
+    /// again. `ttl` is seconds, within the Relay's range; `expires_at` ends the mailbox
+    /// itself (a pairing offer's) and is required for a one-message mailbox.
+    fn create(
         &self,
         owner: &PublicIdentity,
         kind: Kind,
@@ -152,12 +192,29 @@ impl<'a> Store<'a> {
         now: u64,
     ) -> Result<MailboxId> {
         let id = MailboxId::of(&owner.x25519);
+        if kind == Kind::OneMessage && expires_at.is_none() {
+            return Err(RelayError::Invalid(
+                "a one-message mailbox needs an end time",
+            ));
+        }
         let ttl = ttl.unwrap_or(self.limits.default_ttl);
         if ttl < self.limits.min_ttl || ttl > self.limits.max_ttl {
             return Err(RelayError::Invalid("the message lifetime is out of range"));
         }
         if expires_at.is_some_and(|t| t <= now) {
             return Err(RelayError::Invalid("the mailbox would already be gone"));
+        }
+        if self
+            .conn
+            .query_row(
+                "SELECT 1 FROM relay_tombstone WHERE id = ?1",
+                [&id.0[..]],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        {
+            return Err(RelayError::Exists);
         }
         let made = self.conn.execute(
             "INSERT OR IGNORE INTO relay_mailbox
@@ -176,6 +233,92 @@ impl<'a> Store<'a> {
             return Err(RelayError::Exists);
         }
         Ok(id)
+    }
+
+    /// Checks `req` is `op` for `id`, made by the mailbox's owner, over `body`.
+    fn owner_request(
+        &self,
+        req: &SignedRequest,
+        op: Op,
+        id: &MailboxId,
+        body: &[u8],
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<()> {
+        if req.op != op || req.mailbox != *id {
+            return Err(RelayError::BadSignature);
+        }
+        let owner = self.owner_key(id, now)?;
+        req.check(&owner, body, now, nonces)
+    }
+
+    /// Creates a mailbox for `owner` on a `Create` request signed by `owner`'s Ed25519 key
+    /// over exactly these settings.
+    pub fn create_signed(
+        &self,
+        req: &SignedRequest,
+        owner: &PublicIdentity,
+        new: &NewMailbox,
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<MailboxId> {
+        let id = MailboxId::of(&owner.x25519);
+        if req.op != Op::Create || req.mailbox != id {
+            return Err(RelayError::BadSignature);
+        }
+        req.check(&owner.ed25519, &create_body(new), now, nonces)?;
+        self.create(owner, new.kind, new.ttl, new.expires_at, now)
+    }
+
+    pub fn fetch_signed(
+        &self,
+        req: &SignedRequest,
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<Vec<Message>> {
+        self.owner_request(req, Op::Fetch, &req.mailbox, b"", now, nonces)?;
+        self.fetch(&req.mailbox, now)
+    }
+
+    /// The signed body is the ids, 16 bytes each, in the order sent.
+    pub fn ack_signed(
+        &self,
+        req: &SignedRequest,
+        ids: &[MessageId],
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<usize> {
+        self.owner_request(req, Op::Ack, &req.mailbox, &ids.concat(), now, nonces)?;
+        self.ack(&req.mailbox, ids, now)
+    }
+
+    pub fn close_signed(
+        &self,
+        req: &SignedRequest,
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<()> {
+        // Closing twice is fine, so a closed mailbox still answers its owner.
+        let owner = self.row(&req.mailbox, now)?.owner;
+        if req.op != Op::Close {
+            return Err(RelayError::BadSignature);
+        }
+        req.check(&owner, b"", now, nonces)?;
+        self.close(&req.mailbox, now)
+    }
+
+    pub fn stats_signed(
+        &self,
+        req: &SignedRequest,
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<Stats> {
+        let owner = self.row(&req.mailbox, now)?.owner;
+        if req.op != Op::Stats {
+            return Err(RelayError::BadSignature);
+        }
+        req.check(&owner, b"", now, nonces)?;
+        self.stats(&req.mailbox, now)
     }
 
     /// Delivers `body`. The caller has already counted the sender's rate (`RateLimiter`).
@@ -205,11 +348,12 @@ impl<'a> Store<'a> {
             return Err(RelayError::TooLarge);
         }
         let (count, bytes) = self.totals(id, now, row.ttl)?;
-        let cap = if row.kind == Kind::OneMessage {
-            1
-        } else {
-            self.limits.messages(row.kind)
-        };
+        // A one-message mailbox latches on its first delivery: acknowledging or expiry
+        // doesn't open it again.
+        if row.kind == Kind::OneMessage && (row.delivered || count > 0) {
+            return Err(RelayError::Full);
+        }
+        let cap = self.limits.messages(row.kind);
         if count >= cap || bytes + body.len() as u64 > self.limits.bytes(row.kind) {
             return Err(RelayError::Full);
         }
@@ -223,6 +367,10 @@ impl<'a> Store<'a> {
                 body.len() as i64,
                 now as i64
             ],
+        )?;
+        self.conn.execute(
+            "UPDATE relay_mailbox SET delivered = 1 WHERE id = ?1",
+            [&id.0[..]],
         )?;
         Ok(())
     }
@@ -238,7 +386,7 @@ impl<'a> Store<'a> {
     }
 
     /// The mailbox's messages, oldest first. Messages stay until acknowledged.
-    pub fn fetch(&self, id: &MailboxId, now: u64) -> Result<Vec<Message>> {
+    fn fetch(&self, id: &MailboxId, now: u64) -> Result<Vec<Message>> {
         let row = self.row(id, now)?;
         if row.closed {
             return Err(RelayError::Closed);
@@ -273,7 +421,7 @@ impl<'a> Store<'a> {
     }
 
     /// Deletes the acknowledged messages at once. Returns how many there were.
-    pub fn ack(&self, id: &MailboxId, ids: &[MessageId], now: u64) -> Result<usize> {
+    fn ack(&self, id: &MailboxId, ids: &[MessageId], now: u64) -> Result<usize> {
         if self.row(id, now)?.closed {
             return Err(RelayError::Closed);
         }
@@ -288,7 +436,7 @@ impl<'a> Store<'a> {
     }
 
     /// Closes the mailbox and deletes everything in it. Closing twice is fine.
-    pub fn close(&self, id: &MailboxId, now: u64) -> Result<()> {
+    fn close(&self, id: &MailboxId, now: u64) -> Result<()> {
         self.row(id, now)?;
         self.conn
             .execute("DELETE FROM relay_message WHERE mailbox = ?1", [&id.0[..]])?;
@@ -299,18 +447,17 @@ impl<'a> Store<'a> {
         Ok(())
     }
 
-    pub fn stats(&self, id: &MailboxId, now: u64) -> Result<Stats> {
+    fn stats(&self, id: &MailboxId, now: u64) -> Result<Stats> {
         let row = self.row(id, now)?;
         let (messages, bytes) = self.totals(id, now, row.ttl)?;
-        let cap = if row.kind == Kind::OneMessage {
-            1
-        } else {
-            self.limits.messages(row.kind)
-        };
+        let cap = self.limits.messages(row.kind);
         Ok(Stats {
             messages,
             bytes,
-            refusing: row.closed || messages >= cap || bytes >= self.limits.bytes(row.kind),
+            refusing: row.closed
+                || (row.kind == Kind::OneMessage && row.delivered)
+                || messages >= cap
+                || bytes >= self.limits.bytes(row.kind),
         })
     }
 
@@ -319,12 +466,23 @@ impl<'a> Store<'a> {
     /// on a timer.
     pub fn purge(&self, now: u64) -> Result<Purged> {
         let n = now as i64;
+        let gone = "closed_at IS NULL AND (expires_at <= ?1 OR last_fetch + ?2 <= ?1)";
+        self.conn.execute(
+            &format!(
+                "INSERT OR IGNORE INTO relay_tombstone SELECT id FROM relay_mailbox WHERE {gone}"
+            ),
+            params![n, self.limits.idle_secs as i64],
+        )?;
+        self.conn.execute(
+            "INSERT OR IGNORE INTO relay_tombstone SELECT id FROM relay_mailbox
+             WHERE closed_at IS NOT NULL AND closed_at + ?2 <= ?1",
+            params![n, CLOSED_KEEP_SECS as i64],
+        )?;
         let messages = self.conn.execute(
             "DELETE FROM relay_message WHERE mailbox IN (SELECT id FROM relay_mailbox)
              AND arrived_at + (SELECT ttl_secs FROM relay_mailbox m WHERE m.id = mailbox) <= ?1",
             [n],
         )?;
-        let gone = "closed_at IS NULL AND (expires_at <= ?1 OR last_fetch + ?2 <= ?1)";
         let mut messages = messages;
         messages += self.conn.execute(
             &format!(
@@ -434,7 +592,7 @@ mod tests {
                 mailboxes: 1
             }
         );
-        assert!(matches!(s.fetch(&id, 701), Err(RelayError::NoMailbox)));
+        assert!(matches!(s.fetch(&id, 701), Err(RelayError::Closed)));
     }
 
     #[test]
@@ -461,10 +619,7 @@ mod tests {
         assert_eq!(RelayError::Closed.to_string(), "This mailbox is closed.");
         // The closed row is forgotten after 30 days.
         s.purge(102 + 30 * 86_400).unwrap();
-        assert!(matches!(
-            s.fetch(&id, 5_000_000),
-            Err(RelayError::NoMailbox)
-        ));
+        assert!(matches!(s.fetch(&id, 5_000_000), Err(RelayError::Closed)));
     }
 
     #[test]
@@ -522,7 +677,7 @@ mod tests {
         s.purge(86_410 + 90 * 86_400).unwrap();
         assert!(matches!(
             s.fetch(&id, 86_410 + 90 * 86_400),
-            Err(RelayError::NoMailbox)
+            Err(RelayError::Closed)
         ));
     }
 
@@ -586,6 +741,115 @@ mod tests {
                 .is_err()
         );
         assert_eq!(s.fetch(&id, 1008).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_one_message_mailbox_stays_shut_after_its_message_is_acknowledged() {
+        let (c, l) = (db(), Limits::default());
+        let s = Store::new(&c, &l);
+        let id = s
+            .create(&keys().public(), Kind::OneMessage, None, Some(700), 100)
+            .unwrap();
+        assert!(matches!(
+            s.create(&keys().public(), Kind::OneMessage, None, None, 100),
+            Err(RelayError::Invalid(_))
+        ));
+        let mut n = NonceCache::default();
+        s.deliver(&id, b"first", Sender::Anyone, 110, &mut n)
+            .unwrap();
+        let m = s.fetch(&id, 111).unwrap();
+        s.ack(&id, &[m[0].id], 112).unwrap();
+        assert!(matches!(
+            s.deliver(&id, b"second", Sender::Anyone, 113, &mut n),
+            Err(RelayError::Full)
+        ));
+        assert!(s.stats(&id, 114).unwrap().refusing);
+    }
+
+    #[test]
+    fn a_purged_mailbox_can_not_be_created_again() {
+        let (c, l) = (db(), Limits::default());
+        let s = Store::new(&c, &l);
+        let owner = keys();
+        s.create(&owner.public(), Kind::Open, None, Some(500), 100)
+            .unwrap();
+        s.purge(500).unwrap();
+        let again = owner.public();
+        let other_ed = DeviceKeys::generate().unwrap().public().ed25519;
+        let squat = PublicIdentity {
+            ed25519: other_ed,
+            x25519: again.x25519,
+        };
+        assert!(matches!(
+            s.create(&squat, Kind::Open, None, None, 501),
+            Err(RelayError::Exists)
+        ));
+    }
+
+    #[test]
+    fn owner_requests_are_checked_for_operation_mailbox_body_and_key() {
+        let (c, l) = (db(), Limits::default());
+        let s = Store::new(&c, &l);
+        let owner = keys();
+        let id = MailboxId::of(&owner.public().x25519);
+        let mut n = NonceCache::default();
+        let open = NewMailbox {
+            kind: Kind::Open,
+            ttl: None,
+            expires_at: None,
+        };
+        let create = SignedRequest::sign(&owner, Op::Create, id, &create_body(&open), 100).unwrap();
+        // The signature covers the settings: another kind under it fails.
+        assert!(
+            s.create_signed(
+                &create,
+                &owner.public(),
+                &NewMailbox {
+                    kind: Kind::Restricted,
+                    ..open
+                },
+                100,
+                &mut n
+            )
+            .is_err()
+        );
+        s.create_signed(&create, &owner.public(), &open, 100, &mut n)
+            .unwrap();
+        s.deliver(&id, b"a", Sender::Anyone, 101, &mut n).unwrap();
+
+        let fetch = |t, who: &DeviceKeys, op| SignedRequest::sign(who, op, id, b"", t).unwrap();
+        // A fetch can't be used as a close or a stats request, and a stranger can't fetch.
+        let f = fetch(102, &owner, Op::Fetch);
+        assert!(s.close_signed(&f, 102, &mut n).is_err());
+        assert!(s.stats_signed(&f, 102, &mut n).is_err());
+        assert!(
+            s.fetch_signed(&fetch(102, &keys(), Op::Fetch), 102, &mut n)
+                .is_err()
+        );
+        // The mailbox in the request is the one the owner key is looked up for.
+        let mut other = fetch(102, &owner, Op::Fetch);
+        other.mailbox = MailboxId([7; 32]);
+        assert!(s.fetch_signed(&other, 102, &mut n).is_err());
+        let got = s.fetch_signed(&f, 102, &mut n).unwrap();
+        assert_eq!(got.len(), 1);
+        // The ack's signature covers the ids.
+        let ack = SignedRequest::sign(&owner, Op::Ack, id, &got[0].id, 103).unwrap();
+        assert!(s.ack_signed(&ack, &[[0; 16]], 103, &mut n).is_err());
+        assert_eq!(s.ack_signed(&ack, &[got[0].id], 103, &mut n).unwrap(), 1);
+        assert!(
+            !s.stats_signed(&fetch(104, &owner, Op::Stats), 104, &mut n)
+                .unwrap()
+                .refusing
+        );
+        s.close_signed(&fetch(105, &owner, Op::Close), 105, &mut n)
+            .unwrap();
+        // A stranger can't close or reopen it, and the owner can close it again.
+        s.close_signed(&fetch(106, &owner, Op::Close), 106, &mut n)
+            .unwrap();
+        assert!(
+            s.close_signed(&fetch(107, &keys(), Op::Close), 107, &mut n)
+                .is_err()
+        );
     }
 
     #[test]
