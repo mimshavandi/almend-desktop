@@ -657,7 +657,7 @@ function MergeDialog({
     let alive = true;
     api
       .listMemoryEntities({ kind: from.kind, scope: from.scope, ...(query === "" ? {} : { query }) })
-      .then((r) => alive && setOptions(r.filter((o) => o.id !== from.id)))
+      .then((r) => alive && setOptions(r.filter((o) => o.id !== from.id && !o.is_self)))
       .catch((e: unknown) => alive && setError(errorMessage(e)));
     return () => {
       alive = false;

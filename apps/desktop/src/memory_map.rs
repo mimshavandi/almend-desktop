@@ -489,8 +489,13 @@ pub fn dismiss_merge(state: &AppState, id: &str) -> IpcResult<()> {
 
 pub fn merge(state: &AppState, from: &str, into: &str) -> IpcResult<Undoable> {
     let db = state.db()?;
-    own(&db, from)?;
-    own(&db, into)?;
+    // Merging touches who the person is: their own entry is never a side of it, so an
+    // address from received mail can't be merged into "you".
+    for e in [own(&db, from)?, own(&db, into)?] {
+        if e.is_self {
+            return Err(IpcError::invalid("This is you. It can't be merged."));
+        }
+    }
     let m = map::merge(&db, from, into)?;
     let count = m.moved_aliases.len() + m.moved_links.len();
     Ok(Undoable {
@@ -764,6 +769,15 @@ mod tests {
         assert!(delete_entity(&st, &addon.id).is_err());
         assert!(merge(&st, &addon.id, &mine.id).is_err());
         assert!(merge(&st, &mine.id, &addon.id).is_err());
+        // The person's own entry is neither merged away nor merged into.
+        let me = {
+            let db = st.db().unwrap();
+            map::set_self(&db, Scope::Account, "Me", &["me@example.org"]).unwrap()
+        };
+        assert!(merge(&st, &mine.id, &me.id).is_err());
+        assert!(merge(&st, &me.id, &mine.id).is_err());
+        assert!(delete_entity(&st, &me.id).is_err());
+        assert!(people(&st).iter().any(|p| p.id == me.id && p.is_self));
         assert!(add_entity(&st, EntityKind::Person, "x", "addon:notes").is_err());
         assert!(
             list(
