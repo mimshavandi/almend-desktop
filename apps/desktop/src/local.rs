@@ -464,6 +464,7 @@ fn external_entry(
         tool_support: None,
         template_sha256: None,
         tokenizer_sha256: None,
+        upstream: None,
     }
 }
 
@@ -1996,6 +1997,7 @@ mod tests {
             // The fixtures' template is these test models' original.
             template_sha256: Some(dn_models::check::template_sha256(TINY_TEMPLATE)),
             tokenizer_sha256: None,
+            upstream: None,
         }
     }
 
@@ -3197,6 +3199,7 @@ mod tests {
             card_url: format!("https://huggingface.co/{repo}"),
             downloaded_at: 0,
             chat_template: None,
+            claimed_upstream: None,
         };
         std::fs::write(
             dn_models::hub::SourceManifest::path_for(&path),
