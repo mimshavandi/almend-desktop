@@ -199,3 +199,53 @@ pub async fn addons_watch(
     }));
     Ok(())
 }
+
+/// The add-ons' views, for the sidebar and Settings (ADR-0013 §9.3, #534).
+#[tauri::command]
+pub async fn addon_views(state: AppStateRef<'_>) -> IpcResult<Vec<super::views::ViewSummary>> {
+    Ok(state.addons.views())
+}
+
+/// Draws one view: its handler runs at the `read` tier, and the document is checked and
+/// filled in with the host's parts before the UI gets it.
+#[tauri::command]
+pub async fn addon_view_render(
+    state: AppStateRef<'_>,
+    addon: String,
+    view: String,
+) -> IpcResult<super::views::RenderedView> {
+    let app = std::sync::Arc::clone(&*state);
+    app.addons
+        .render_view(&app, &addon, &view)
+        .await
+        .map_err(|m| IpcError::new("unavailable", m))
+}
+
+/// A pressed host verb: checked against what the view last drew, and again on its own. The UI
+/// opens the screen it names.
+#[tauri::command]
+pub async fn addon_view_press(
+    state: AppStateRef<'_>,
+    addon: String,
+    view: String,
+    verb: dn_plugin_api::HostVerb,
+) -> IpcResult<super::views::VerbTarget> {
+    state
+        .addons
+        .press_verb(&addon, &view, &verb)
+        .map_err(|m| IpcError::new("not_allowed", m))
+}
+
+/// Tells the UI when an add-on asked for one of its views to be drawn again.
+#[tauri::command]
+pub async fn addon_views_watch(
+    state: AppStateRef<'_>,
+    on_change: tauri::ipc::Channel<(String, String)>,
+) -> IpcResult<()> {
+    state
+        .addons
+        .watch_views(std::sync::Arc::new(move |addon, view| {
+            let _ = on_change.send((addon, view));
+        }));
+    Ok(())
+}

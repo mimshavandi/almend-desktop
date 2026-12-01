@@ -88,6 +88,8 @@ pub struct Addons {
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
     /// and row until a run gets a model or the switch goes off.
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// Add-on views: who listens for redraws, and what each view last drew (#534).
+    views: Mutex<views::ViewState>,
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -828,3 +830,4 @@ pub(crate) fn not_offered(caller: &dn_plugin_api::Caller, what: &str) -> PluginE
 
 #[cfg(test)]
 mod tests;
+pub mod views;

@@ -924,3 +924,223 @@ mod time_zone {
         assert!(Zone::system().is_ok());
     }
 }
+
+/// An add-on with views (ADR-0013 §9.3, §10, #534), shaped like the morning brief.
+struct ViewAddon {
+    m: PluginManifest,
+    receipts: Arc<std::sync::Mutex<Vec<Id>>>,
+}
+
+struct BriefView(Arc<std::sync::Mutex<Vec<Id>>>);
+
+impl dn_plugin_api::ViewHandler for BriefView {
+    fn render<'a>(
+        &'a self,
+        host: &'a Host,
+    ) -> BoxFuture<'a, Result<dn_plugin_api::ViewDocument, PluginError>> {
+        Box::pin(async move {
+            use dn_plugin_api::{
+                Action, Block, Completeness, HostVerb, ModelLine, ReceiptId, Tone,
+            };
+            // A view's handler can only read.
+            assert_eq!(
+                host.settings()
+                    .set("budget", serde_json::json!(5))
+                    .await
+                    .unwrap_err()
+                    .kind,
+                ErrorKind::TierLimit
+            );
+            let receipts = self.0.lock().unwrap().clone();
+            let model_text = |r: Id| Block::ModelText {
+                receipt: ReceiptId(r),
+                source: "your mail".into(),
+                completeness: Completeness::MayBeIncomplete,
+                lines: vec![ModelLine::new("You're waiting for", "access to staging")],
+            };
+            Ok(dn_plugin_api::ViewDocument::new(vec![Block::Section {
+                title: "H2 roadmap workshop".into(),
+                subtitle: Some("Wed 19 May · 10:00–13:00".into()),
+                blocks: vec![
+                    model_text(receipts[0]),
+                    model_text(receipts[1]),
+                    Block::Notice {
+                        tone: Tone::Warning,
+                        text: "Open items weren't checked: today's budget was reached.".into(),
+                        actions: vec![
+                            Action::Verb {
+                                verb: HostVerb::OpenAddonSetting {
+                                    key: "budget".into(),
+                                    label: "Raise budget".into(),
+                                },
+                            },
+                            Action::Verb {
+                                verb: HostVerb::ChooseModel {
+                                    slot: dn_plugin_api::ModelSlot::Chat,
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }]))
+        })
+    }
+}
+
+struct BadView;
+
+impl dn_plugin_api::ViewHandler for BadView {
+    fn render<'a>(
+        &'a self,
+        _: &'a Host,
+    ) -> BoxFuture<'a, Result<dn_plugin_api::ViewDocument, PluginError>> {
+        Box::pin(async {
+            Ok(dn_plugin_api::ViewDocument::new(vec![
+                dn_plugin_api::Block::Text {
+                    text: "x".repeat(2_001),
+                },
+            ]))
+        })
+    }
+}
+
+impl Plugin for ViewAddon {
+    fn manifest(&self) -> &PluginManifest {
+        &self.m
+    }
+    fn register(&self, r: &mut Registrar) -> Result<(), PluginError> {
+        r.settings(dn_plugin_api::SettingsPanel::new(vec![
+            dn_plugin_api::Field::new(
+                "budget",
+                "Daily budget",
+                dn_plugin_api::FieldKind::Number {
+                    default: 10,
+                    min: 0,
+                    max: 100,
+                },
+            ),
+        ]))?;
+        r.view(
+            dn_plugin_api::ViewDecl::new(
+                "brief",
+                "Morning brief",
+                dn_plugin_api::Placement::Sidebar,
+            ),
+            Arc::new(BriefView(Arc::clone(&self.receipts))),
+        )?;
+        r.view(
+            dn_plugin_api::ViewDecl::new("bad", "Bad", dn_plugin_api::Placement::Settings),
+            Arc::new(BadView),
+        )
+    }
+    fn forget_conversation<'a>(
+        &'a self,
+        _: &'a Host,
+        _: Id,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn delete_all<'a>(&'a self, _: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[test]
+fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
+    with_state(async |st| {
+        let receipts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = ViewAddon {
+            m: PluginManifest::new(PluginId::new("brief").unwrap(), "Brief", "1.0.0"),
+            receipts: Arc::clone(&receipts),
+        };
+        Addons::install(&st, vec![Arc::new(a)]);
+        let views = st.addons.views();
+        assert_eq!(
+            views.iter().map(|v| v.view.as_str()).collect::<Vec<_>>(),
+            ["brief", "bad"]
+        );
+        // One receipt of this add-on, one of another add-on.
+        let (mine, theirs) = (Id::new(), Id::new());
+        {
+            let db = st.db().unwrap();
+            let model: dn_core::model::ModelRef = "local:qwen3-8b".parse().unwrap();
+            store::add_receipt(&db, &PluginId::new("brief").unwrap(), mine, &model).unwrap();
+            store::add_receipt(&db, &PluginId::new("other").unwrap(), theirs, &model).unwrap();
+        }
+        *receipts.lock().unwrap() = vec![mine, theirs];
+
+        let drawn = st.addons.render_view(&st, "brief", "brief").await.unwrap();
+        assert_eq!(drawn.title, "Morning brief");
+        let views::Drawn::Section { blocks, .. } = &drawn.blocks[0] else {
+            panic!("{drawn:?}")
+        };
+        assert!(
+            matches!(&blocks[0], views::Drawn::ModelText { model, local: true, .. } if model == "local:qwen3-8b")
+        );
+        assert_eq!(
+            blocks[1],
+            views::Drawn::ModelUnknown,
+            "another add-on's receipt"
+        );
+
+        // Only verbs the view drew are accepted.
+        let raise = dn_plugin_api::HostVerb::OpenAddonSetting {
+            key: "budget".into(),
+            label: "Raise budget".into(),
+        };
+        assert_eq!(
+            st.addons.press_verb("brief", "brief", &raise).unwrap(),
+            views::VerbTarget::AddonSetting {
+                addon: "brief".into(),
+                key: "budget".into()
+            }
+        );
+        let other_key = dn_plugin_api::HostVerb::OpenAddonSetting {
+            key: "token".into(),
+            label: "Key".into(),
+        };
+        assert!(st.addons.press_verb("brief", "brief", &other_key).is_err());
+        let thread = dn_plugin_api::HostVerb::OpenMailThread {
+            server: "gmail".into(),
+            thread: "t1".into(),
+        };
+        assert!(st.addons.press_verb("brief", "brief", &thread).is_err());
+        assert!(
+            st.addons.press_verb("brief", "bad", &raise).is_err(),
+            "not drawn in that view"
+        );
+
+        // A document over the limits isn't drawn at all.
+        let e = st
+            .addons
+            .render_view(&st, "brief", "bad")
+            .await
+            .unwrap_err();
+        assert!(e.contains("can't show"), "{e}");
+        assert!(st.addons.render_view(&st, "brief", "nope").await.is_err());
+        assert!(st.addons.render_view(&st, "other", "brief").await.is_err());
+    });
+}
+
+#[test]
+fn a_views_redraws_are_coalesced_and_only_for_its_own_views() {
+    with_state(async |st| {
+        let a = ViewAddon {
+            m: PluginManifest::new(PluginId::new("brief").unwrap(), "Brief", "1.0.0"),
+            receipts: Arc::default(),
+        };
+        Addons::install(&st, vec![Arc::new(a)]);
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = Arc::clone(&heard);
+        st.addons
+            .watch_views(Arc::new(move |a, v| h.lock().unwrap().push((a, v))));
+        let id = PluginId::new("brief").unwrap();
+        for _ in 0..3 {
+            Addons::view_changed(&st, &id, "brief").unwrap();
+        }
+        // The first is told at once; the rest wait for the interval, as one.
+        assert_eq!(heard.lock().unwrap().len(), 1);
+        assert!(Addons::view_changed(&st, &id, "nope").is_err());
+        assert!(Addons::view_changed(&st, &PluginId::new("other").unwrap(), "brief").is_err());
+    });
+}
