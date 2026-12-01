@@ -705,6 +705,20 @@ mod tests {
         assert_eq!(frame_response(&post, false).status(), StatusCode::NOT_FOUND);
     }
 
+    /// A sandbox built before its library set (#619) has the frame shell but no `dist/lib`, an
+    /// import map or the library CSP source: say so, instead of failing on a symptom.
+    fn require_a_current_sandbox() {
+        if frame_built() {
+            let map = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../ui/artifact-sandbox/build/importmap.json");
+            assert!(
+                LIB_INDEX != "[]" && map.exists() && FRAME_CSP_JSON.contains(BOTH_LIB_SOURCES),
+                "the artifact sandbox build in ui/artifact-sandbox is out of date (it has no library \
+                 set): run `npm run sandbox` in apps/desktop, then run the tests again"
+            );
+        }
+    }
+
     /// The library set's index, as build.rs wrote it (empty without a sandbox build).
     fn lib_paths() -> Vec<String> {
         serde_json::from_str::<Vec<LibEntry>>(LIB_INDEX)
@@ -716,6 +730,7 @@ mod tests {
 
     #[test]
     fn serves_every_library_file_as_javascript_that_cant_be_a_document() {
+        require_a_current_sandbox();
         let paths = lib_paths();
         if frame_built() {
             assert!(
@@ -746,6 +761,7 @@ mod tests {
 
     #[test]
     fn the_tool_description_names_the_library_set() {
+        require_a_current_sandbox();
         let map = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../ui/artifact-sandbox/build/importmap.json");
         let Ok(text) = std::fs::read_to_string(&map) else {
@@ -765,6 +781,7 @@ mod tests {
 
     #[test]
     fn the_frame_csp_names_only_this_platforms_lib_origin() {
+        require_a_current_sandbox();
         if !frame_built() {
             return;
         }
@@ -784,6 +801,7 @@ mod tests {
 
     #[test]
     fn serves_nothing_else_under_lib() {
+        require_a_current_sandbox();
         let in_child = cfg!(windows);
         let origin = if cfg!(windows) {
             "http://artifact.localhost"
