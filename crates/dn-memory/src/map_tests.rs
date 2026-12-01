@@ -589,8 +589,157 @@ fn forgetting_a_source_removes_only_what_came_from_it() {
     let j = one(&c, AliasKind::Email, "jonas@example.com");
     let held = delete_entity(&c, &j.id).unwrap();
     forget(&c, Forget::Source(SourceKind::Message, "m3")).unwrap();
-    restore_entity(&c, &held, |_| true).unwrap();
-    assert!(entity(&c, &j.id).unwrap().unwrap().aliases.is_empty());
+    assert!(matches!(
+        restore_entity(&c, &held, |_| true),
+        Err(MemoryError::SourcesGone)
+    ));
+    assert!(get_entity(&c, &j.id).unwrap().is_none());
+    // Seeing the forgotten mail again doesn't bring it back either.
+    assert!(matches!(
+        observe(
+            &c,
+            &received("m3", party("jonas@example.com", None, None), true)
+        ),
+        Err(MemoryError::SourcesGone)
+    ));
+}
+
+#[test]
+fn a_forgotten_mails_name_doesnt_stay_on_the_entity() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    observe(
+        &c,
+        &received("m2", party("d.ruiz@example.org", None, None), true),
+    )
+    .unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    assert_eq!(p.name, "Dana Ruiz");
+    forget(&c, Forget::Source(SourceKind::Message, "m1")).unwrap();
+    assert_eq!(
+        get_entity(&c, &p.id).unwrap().unwrap().name,
+        "d.ruiz@example.org"
+    );
+    // A name the person gave is theirs, whatever is forgotten.
+    rename_entity(&c, &p.id, "Dana").unwrap();
+    forget(&c, Forget::Source(SourceKind::Message, "m2")).unwrap();
+    assert_eq!(get_entity(&c, &p.id).unwrap().unwrap().name, "Dana");
+}
+
+#[test]
+fn disguises_in_names_and_domains_are_refused() {
+    let c = db();
+    // Mixed scripts (a Cyrillic а) and a display name that is another address.
+    for (i, n) in [
+        "D\u{0430}na Ruiz",
+        "ceo@example.org",
+        "Dana\u{00AD}Ruiz",
+        "Dana\u{E0041}",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let o = observe(
+            &c,
+            &received(
+                &format!("m{i}"),
+                party(&format!("x{i}@example.net"), Some(n), None),
+                true,
+            ),
+        )
+        .unwrap();
+        assert_eq!(o.refused[0].why, RefusedWhy::BadName, "{n:?}");
+    }
+    // A lookalike spelled all in one script still reads as the known name.
+    observe(&c, &received("m10", dana(), true)).unwrap();
+    observe(
+        &c,
+        &received("m11", party("y@example.net", Some("Dаnа Ruіz"), None), true),
+    )
+    .ok();
+    observe(
+        &c,
+        &received(
+            "m12",
+            party("z@example.net", Some("DANA  ruiz"), None),
+            true,
+        ),
+    )
+    .unwrap();
+    assert_eq!(merge_proposals(&c).unwrap().len(), 1);
+    // Country domains of shared providers, and domains that aren't A-labels.
+    assert!(is_shared_mail_domain("yahoo.co.uk") && is_shared_mail_domain("outlook.de"));
+    let o = observe(
+        &c,
+        &received(
+            "m13",
+            party("a@yahoo.co.uk", Some("Ana"), Some("yahoo.co.uk")),
+            true,
+        ),
+    )
+    .unwrap();
+    assert!(
+        o.refused
+            .iter()
+            .any(|r| r.why == RefusedWhy::SharedMailDomain)
+    );
+    assert!(normalize_domain("exаmple.org").is_none());
+    assert_eq!(
+        normalize_domain("xn--exmple-cua.org").as_deref(),
+        Some("xn--exmple-cua.org")
+    );
+}
+
+#[test]
+fn many_senders_with_one_name_make_one_proposal_each() {
+    let c = db();
+    for i in 0..5 {
+        observe(
+            &c,
+            &received(
+                &format!("m{i}"),
+                party(&format!("p{i}@example.net"), Some("Dana Ruiz"), None),
+                true,
+            ),
+        )
+        .unwrap();
+    }
+    assert_eq!(merge_proposals(&c).unwrap().len(), 4);
+}
+
+#[test]
+fn a_second_origins_touch_is_removed_with_it() {
+    let c = db();
+    let (gmail, outlook) = (
+        OriginId::mcp("gmail").unwrap(),
+        OriginId::mcp("outlook").unwrap(),
+    );
+    let mut m = received("m1", dana(), true);
+    m.origins = Origins::one(
+        gmail.clone(),
+        dn_store::retention::stamp(&c, &gmail).unwrap(),
+    );
+    observe(&c, &m).unwrap();
+    let stamp = dn_store::retention::stamp(&c, &outlook).unwrap();
+    let mut m = received("m2", dana(), true);
+    m.origins = Origins::one(outlook.clone(), stamp);
+    observe(&c, &m).unwrap();
+    remove_by_origin(
+        &c,
+        &Removal::Revoke {
+            origin: outlook,
+            up_to_generation: stamp.generation,
+        },
+    )
+    .unwrap();
+    let left: i64 = c
+        .query_row(
+            "SELECT COUNT(*) FROM memory_map_sources WHERE ref_id = 'm2'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0);
 }
 
 #[test]

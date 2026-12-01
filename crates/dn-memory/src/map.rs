@@ -166,8 +166,33 @@ pub const SHARED_MAIL_DOMAINS: &[&str] = &[
     "zoho.com",
 ];
 
+/// Providers whose every country domain is shared too (`yahoo.co.uk`, `outlook.de`): matched
+/// on the registrable domain's first label.
+pub const SHARED_MAIL_PROVIDERS: &[&str] = &[
+    "aol",
+    "gmail",
+    "gmx",
+    "googlemail",
+    "hotmail",
+    "icloud",
+    "live",
+    "msn",
+    "outlook",
+    "proton",
+    "protonmail",
+    "tutanota",
+    "yahoo",
+    "yandex",
+    "ymail",
+    "zoho",
+];
+
 pub fn is_shared_mail_domain(domain: &str) -> bool {
     SHARED_MAIL_DOMAINS.contains(&domain)
+        || domain
+            .split('.')
+            .next()
+            .is_some_and(|label| SHARED_MAIL_PROVIDERS.contains(&label))
 }
 
 /// A person, organisation or project.
@@ -335,18 +360,88 @@ pub const MAX_ADDRESS_CHARS: usize = 320;
 /// The recipients of one mail that [`observe`] looks at.
 pub const MAX_RECIPIENTS: usize = 100;
 
-/// Characters that hide or reorder text: never in a name or an address.
+/// Characters that hide, join or reorder text (controls, format characters and other
+/// default-ignorable code points): never in a name or an address.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        || matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{0600}'..='\u{0605}' | '\u{06DD}' | '\u{070F}' | '\u{08E2}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+            | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{110BD}' | '\u{110CD}'
+            | '\u{13430}'..='\u{1343F}' | '\u{1BCA0}'..='\u{1BCA3}' | '\u{1D173}'..='\u{1D17A}'
+            | '\u{E0000}'..='\u{E0FFF}')
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Script {
+    Latin,
+    Greek,
+    Cyrillic,
+}
+
+fn script(c: char) -> Option<Script> {
+    match c {
+        'a'..='z' | 'A'..='Z' | '\u{00C0}'..='\u{024F}' | '\u{1E00}'..='\u{1EFF}' => {
+            Some(Script::Latin)
+        }
+        '\u{0370}'..='\u{03FF}' | '\u{1F00}'..='\u{1FFF}' => Some(Script::Greek),
+        '\u{0400}'..='\u{052F}' => Some(Script::Cyrillic),
+        _ => None,
+    }
+}
+
+/// Letters from more than one of Latin, Greek and Cyrillic in one word: a lookalike
+/// ("Jаne" with a Cyrillic а), never a real name.
+fn mixed_script(n: &str) -> bool {
+    n.split_whitespace().any(|w| {
+        let mut seen = None;
+        w.chars()
+            .filter_map(script)
+            .any(|s| *seen.get_or_insert(s) != s)
+    })
+}
+
+/// A name folded for comparing: lower case, single spaces, and the Greek and Cyrillic
+/// letters that look like Latin ones read as those.
+fn skeleton(n: &str) -> String {
+    n.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            'а' | 'α' => 'a',
+            'в' | 'β' => 'b',
+            'с' | 'ς' => 'c',
+            'ԁ' => 'd',
+            'е' | 'ε' => 'e',
+            'һ' | 'η' => 'h',
+            'і' | 'ι' | 'ı' => 'i',
+            'ј' => 'j',
+            'к' | 'κ' => 'k',
+            'м' | 'μ' => 'm',
+            'п' | 'ν' => 'n',
+            'о' | 'ο' => 'o',
+            'р' | 'ρ' => 'p',
+            'ѕ' => 's',
+            'т' | 'τ' => 't',
+            'у' | 'υ' => 'y',
+            'х' | 'χ' => 'x',
+            'ᴢ' | 'ζ' => 'z',
+            other => other,
+        })
+        .collect()
 }
 
 /// A name the person or the mail gives, checked.
 fn name_value(v: &str) -> Result<String> {
     let n = clean("name", v)?;
-    if n.chars().count() > MAX_NAME_CHARS || n.chars().any(hidden) {
+    if n.chars().count() > MAX_NAME_CHARS || n.chars().any(hidden) || mixed_script(&n) {
         return Err(MemoryError::Invalid(format!(
-            "a name is at most {MAX_NAME_CHARS} characters, with no hidden characters"
+            "a name is at most {MAX_NAME_CHARS} characters, with no hidden characters and \
+             no lookalike letters mixed in"
         )));
     }
     Ok(n)
@@ -391,6 +486,14 @@ pub struct DeletedEntity {
     pub merges: Vec<MergeProposal>,
     /// Memory items that named it as their subject.
     pub items: Vec<String>,
+}
+
+/// What an Undo couldn't bring back: aliases and links whose sources were forgotten or
+/// whose origin was removed since, or (links) whose other end is gone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Restored {
+    pub left_out_aliases: Vec<String>,
+    pub left_out_links: Vec<String>,
 }
 
 /// A merge, held by the app for Undo ([`unmerge`]).
@@ -631,14 +734,16 @@ pub fn normalize_address(a: &str) -> Option<String> {
     ok.then_some(a)
 }
 
-/// A domain, lower-cased without a trailing dot, or `None` when it isn't one.
+/// A domain, lower-cased without a trailing dot, or `None` when it isn't one. Only ASCII:
+/// callers pass internationalised domains as A-labels (`xn--…`), so one domain can't be
+/// written two ways, and a lookalike shows as its `xn--` form.
 pub fn normalize_domain(d: &str) -> Option<String> {
-    let d = d.trim().trim_end_matches('.').to_lowercase();
+    let d = d.trim().trim_end_matches('.').to_ascii_lowercase();
     let ok = d.contains('.')
         && !d.starts_with('.')
         && !d.contains("..")
         && d.chars()
-            .all(|c| c.is_alphanumeric() || c == '-' || c == '.');
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '.');
     ok.then_some(d)
 }
 
@@ -660,6 +765,11 @@ fn display_name(p: &Party, address: &str) -> std::result::Result<Option<String>,
     let n = n.trim().trim_matches('"').trim();
     if n.is_empty() || n.eq_ignore_ascii_case(address) {
         return Ok(None);
+    }
+    // A display name that is another address ("ceo@example.com" <x@evil.test>) is a
+    // disguise, not a name.
+    if n.contains('@') {
+        return Err(());
     }
     name_value(n).map(Some).map_err(|_| ())
 }
@@ -684,9 +794,38 @@ fn is_removed(conn: &Connection, key: &str) -> Result<bool> {
 }
 
 fn mark_removed(conn: &Connection, key: &str, origins: &Origins) -> Result<()> {
+    let before: Option<Option<String>> = conn
+        .query_row(
+            "SELECT origins FROM memory_map_removed WHERE what = ?1",
+            [key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let all = match before {
+        Some(o) => origins_from(o)?.union(origins),
+        None => origins.clone(),
+    };
     conn.execute(
         "INSERT OR REPLACE INTO memory_map_removed (what, origins) VALUES (?1, ?2)",
-        params![key, origins.to_json()],
+        params![key, all.to_json()],
+    )?;
+    Ok(())
+}
+
+/// Adds `origins` to a row the mail touched again, so removing that origin finds it.
+fn add_origins(conn: &Connection, table: &str, id: &str, origins: &Origins) -> Result<()> {
+    if origins.is_empty() {
+        return Ok(());
+    }
+    let before: Option<String> = conn.query_row(
+        &format!("SELECT origins FROM {table} WHERE id = ?1"),
+        [id],
+        |r| r.get(0),
+    )?;
+    let all = origins_from(before)?.union(origins);
+    conn.execute(
+        &format!("UPDATE {table} SET origins = ?2 WHERE id = ?1"),
+        params![id, all.to_json()],
     )?;
     Ok(())
 }
@@ -873,6 +1012,10 @@ pub fn observe(conn: &Connection, o: &Observation) -> Result<Observed> {
             return Err(MemoryError::Off);
         }
         writable(conn, &o.origins)?;
+        if forgotten(conn, &o.source)? {
+            // The person forgot this mail: seeing it again doesn't bring it back.
+            return Err(MemoryError::SourcesGone);
+        }
         let mut out = Observed::default();
         for p in o.to.iter().skip(MAX_RECIPIENTS) {
             refuse(
@@ -935,7 +1078,10 @@ fn header_alias(
         )
         .optional()?;
     match existing {
-        Some(id) => add_source(conn, &id, &o.source),
+        Some(id) => {
+            add_origins(conn, "memory_aliases", &id, &o.origins)?;
+            add_source(conn, &id, &o.source)
+        }
         None => {
             let mut a = new_alias(entity_id, kind, value.into(), HEADERS);
             a.origins = o.origins.clone();
@@ -992,7 +1138,9 @@ fn observe_party(
             e.origins = o.origins.clone();
             insert_entity(conn, &e)?;
             header_alias(conn, o, &e.id, AliasKind::Email, &addr)?;
-            for other in same {
+            // One proposal per newcomer, against the oldest match, so many senders with one
+            // name make a list as long as they are, not its square.
+            if let Some(other) = same.first() {
                 conn.execute(
                     "INSERT OR IGNORE INTO memory_merges (id, a, b, reason, status, created_at) \
                      VALUES (?1, ?2, ?3, 'same_name', 'pending', ?4)",
@@ -1016,7 +1164,9 @@ fn observe_party(
     if let Some(n) = &name {
         if !vouched {
             refuse(out, &addr, Refusable::NameAlias, RefusedWhy::NotVouched);
-        } else if !n.eq_ignore_ascii_case(&person.name) {
+        } else {
+            // Kept as an alias even when it's the entity's name, so the name has a source
+            // and goes with it when that mail is forgotten.
             if is_removed(conn, &removed_key_alias(&o.scope, AliasKind::Name, n))? {
                 refuse(out, &addr, Refusable::NameAlias, RefusedWhy::RemovedByYou);
             } else {
@@ -1106,6 +1256,7 @@ fn header_works_at(
         )
         .optional()?;
     if let Some(id) = existing {
+        add_origins(conn, "memory_links", &id, &o.origins)?;
         return add_source(conn, &id, &o.source);
     }
     let again = is_removed(
@@ -1143,17 +1294,35 @@ fn header_works_at(
     )
 }
 
-/// The other people (never the person's own entity) with this name or name alias.
+/// The other people (never the person's own entity) whose name or a name alias reads the
+/// same ([`skeleton`]), oldest first.
 fn same_name(conn: &Connection, scope: &Scope, name: &str) -> Result<Vec<String>> {
-    Ok(conn
+    let want = skeleton(name);
+    let rows: Vec<(String, String)> = conn
         .prepare(
-            "SELECT DISTINCT p.id FROM memory_entities p LEFT JOIN memory_aliases a \
+            "SELECT p.id, p.name FROM memory_entities p \
+             WHERE p.scope = ?1 AND p.kind = 'person' AND p.is_self = 0 \
+             UNION ALL SELECT p.id, a.value FROM memory_entities p JOIN memory_aliases a \
              ON a.entity_id = p.id AND a.kind = 'name' \
              WHERE p.scope = ?1 AND p.kind = 'person' AND p.is_self = 0 \
-             AND (p.name = ?2 COLLATE NOCASE OR a.value = ?2 COLLATE NOCASE)",
+             ORDER BY 1",
         )?
-        .query_map(params![scope.to_string(), name], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
+        .query_map([scope.to_string()], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut ids: Vec<String> = Vec::new();
+    for (id, n) in rows {
+        if skeleton(&n) == want && !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    let mut dated = Vec::new();
+    for id in ids {
+        if let Some(e) = get_entity(conn, &id)? {
+            dated.push((e.created_at, id));
+        }
+    }
+    dated.sort();
+    Ok(dated.into_iter().map(|(_, id)| id).collect())
 }
 
 // ---- the person's own changes
@@ -1216,9 +1385,11 @@ pub fn rename_entity(conn: &Connection, id: &str, name: &str) -> Result<Entity> 
         let mut e = must_entity(conn, id)?;
         e.name = name_value(name)?;
         e.origins = Origins::new();
+        e.created_by = USER.into();
         e.updated_at = now_ms();
         conn.execute(
-            "UPDATE memory_entities SET name = ?2, origins = NULL, updated_at = ?3 WHERE id = ?1",
+            "UPDATE memory_entities SET name = ?2, origins = NULL, created_by = 'user', \
+             updated_at = ?3 WHERE id = ?1",
             params![e.id, e.name, e.updated_at],
         )?;
         Ok(e)
@@ -1562,6 +1733,11 @@ fn drop_entity(conn: &Connection, d: &DeletedEntity) -> Result<()> {
         "DELETE FROM memory_entities WHERE id = ?1",
         [&d.detail.entity.id],
     )?;
+    // Removal records naming it by id go with it.
+    conn.execute(
+        "DELETE FROM memory_map_removed WHERE what LIKE 'link|%' AND instr(what, ?1) > 0",
+        [&d.detail.entity.id],
+    )?;
     tombstone(conn, &d.detail.entity.id)
 }
 
@@ -1610,27 +1786,47 @@ pub fn restore_entity(
     conn: &Connection,
     d: &DeletedEntity,
     still_allowed: impl Fn(&Origins) -> bool,
-) -> Result<()> {
+) -> Result<Restored> {
     atomic(conn, || {
-        let allowed = |o: &Origins| o.is_empty() || still_allowed(o);
-        if !allowed(&d.detail.entity.origins) {
+        let allowed = |o: &Origins| -> Result<bool> {
+            if o.is_empty() {
+                return Ok(true);
+            }
+            Ok(still_allowed(o)
+                && match writable(conn, o) {
+                    Ok(()) => true,
+                    Err(MemoryError::OriginRemoved) => false,
+                    Err(e) => return Err(e),
+                })
+        };
+        if !allowed(&d.detail.entity.origins)? {
             return Err(MemoryError::OriginRemoved);
         }
-        insert_entity(conn, &d.detail.entity)?;
+        let mut out = Restored::default();
+        let mut aliases = Vec::new();
         for a in &d.detail.aliases {
-            if !allowed(&a.origins) {
+            if !allowed(&a.origins)? {
+                out.left_out_aliases.push(a.id.clone());
                 continue;
             }
-            let Some(sources) = live_sources(conn, &a.sources)? else {
-                continue;
-            };
-            insert_alias(
-                conn,
-                &Alias {
+            match live_sources(conn, &a.sources)? {
+                Some(sources) => aliases.push(Alias {
                     sources,
                     ..a.clone()
-                },
-            )?;
+                }),
+                None => out.left_out_aliases.push(a.id.clone()),
+            }
+        }
+        let had = !d.detail.aliases.is_empty() || !d.detail.links.is_empty();
+        if d.detail.entity.created_by == HEADERS && had && aliases.is_empty() {
+            // Everything the mail said about it is gone: an empty shell isn't brought back.
+            return Err(MemoryError::SourcesGone);
+        }
+        insert_entity(conn, &d.detail.entity)?;
+        for a in aliases {
+            {
+                insert_alias(conn, &a)?;
+            }
         }
         for l in &d.detail.links {
             let ends_exist = get_entity(conn, &l.entity_id)?.is_some()
@@ -1638,10 +1834,12 @@ pub fn restore_entity(
                     Some(o) => get_entity(conn, o)?.is_some(),
                     None => true,
                 };
-            if !allowed(&l.origins) || !ends_exist {
+            if !allowed(&l.origins)? || !ends_exist {
+                out.left_out_links.push(l.id.clone());
                 continue;
             }
             let Some(sources) = live_sources(conn, &l.sources)? else {
+                out.left_out_links.push(l.id.clone());
                 continue;
             };
             insert_link(
@@ -1667,7 +1865,7 @@ pub fn restore_entity(
                 params![it, d.detail.entity.id],
             )?;
         }
-        Ok(())
+        Ok(out)
     })
 }
 
@@ -1745,7 +1943,7 @@ pub fn unmerge(
     conn: &Connection,
     m: &Merged,
     still_allowed: impl Fn(&Origins) -> bool,
-) -> Result<()> {
+) -> Result<Restored> {
     atomic(conn, || {
         must_entity(conn, &m.into)?;
         for id in &m.moved_aliases {
@@ -1828,8 +2026,33 @@ pub(crate) fn forget_sources(conn: &Connection, what: Forget<'_>) -> Result<()> 
     drop_empty_entities(conn)
 }
 
-/// Entities nobody made by hand that have no alias and no link left.
+/// Entities nobody made by hand that have no alias and no link left go; the others the mail
+/// named take their name from an alias still there, so a forgotten mail's name doesn't stay.
 fn drop_empty_entities(conn: &Connection) -> Result<()> {
+    let named: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT id, name FROM memory_entities e WHERE created_by = 'headers' AND is_self = 0 \
+             AND NOT EXISTS (SELECT 1 FROM memory_aliases a WHERE a.entity_id = e.id \
+                             AND a.value = e.name COLLATE NOCASE)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, _) in named {
+        let left: Option<(String, Option<String>)> = conn
+            .query_row(
+                "SELECT value, origins FROM memory_aliases WHERE entity_id = ?1 \
+                 ORDER BY CASE kind WHEN 'name' THEN 0 WHEN 'email' THEN 1 ELSE 2 END, created_at",
+                [&id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        if let Some((value, origins)) = left {
+            conn.execute(
+                "UPDATE memory_entities SET name = ?2, origins = ?3, updated_at = ?4 WHERE id = ?1",
+                params![id, value, origins, now_ms()],
+            )?;
+        }
+    }
     let ids: Vec<String> = conn
         .prepare(
             "SELECT id FROM memory_entities e WHERE created_by != 'user' AND is_self = 0 \
@@ -1956,6 +2179,11 @@ pub(crate) fn delete_scope(conn: &Connection, scope: &Scope) -> Result<()> {
         let d = snapshot(conn, &id)?;
         drop_entity(conn, &d)?;
     }
+    let prefix = format!("alias|{scope}|");
+    conn.execute(
+        "DELETE FROM memory_map_removed WHERE substr(what, 1, length(?1)) = ?1",
+        [prefix],
+    )?;
     Ok(())
 }
 
