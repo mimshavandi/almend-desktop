@@ -63,6 +63,22 @@ fn frame<R: Runtime>(w: &WebviewWindow<R>) -> tauri::Result<Rect> {
     })
 }
 
+/// Tauri's `freezePrototype` script, verbatim: `scripts/freeze_prototype.js` in the tauri crate,
+/// version 2.11.6 (Apache-2.0 OR MIT). Tauri's setting is off because WebView2 also ran it in
+/// Windows artifact frames, where it broke ordinary code; the app adds it to the main webview
+/// itself (threat model S3).
+pub const FREEZE_PROTOTYPE_SCRIPT: &str =
+    "// Copyright 2019-2024 Tauri Programme within The Commons Conservancy
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
+
+Object.freeze(Object.prototype)
+";
+
+/// Webviews that get [`FREEZE_PROTOTYPE_SCRIPT`]. Every webview a capability names must be here
+/// (a test checks it). Artifact webviews have no capability and don't get it.
+pub const FROZEN_WEBVIEWS: &[&str] = &[MAIN];
+
 /// Creates the main window hidden, places it, then shows it (#195). The window is
 /// `create: false` in every config, so Tauri doesn't build it before setup: it would
 /// load the page while the database opens, and a later placement would undo any resize
@@ -75,6 +91,7 @@ pub fn open<R: Runtime>(app: &tauri::AppHandle<R>, state: &AppState) -> tauri::R
         return Err(tauri::Error::WindowNotFound);
     };
     let w = WebviewWindowBuilder::from_config(app, config)?
+        .initialization_script(FREEZE_PROTOTYPE_SCRIPT)
         .visible(false)
         .build()?;
     if let Err(e) = place(&w, state) {

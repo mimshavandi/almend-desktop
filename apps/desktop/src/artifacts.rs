@@ -43,16 +43,32 @@ struct FrameCsp {
     network: String,
 }
 
+/// The library set's sources in `csp.json`, both forms of the artifact origin
+/// (`APP_LIB_SOURCES` in ui/artifact-sandbox/src/document.ts).
+const BOTH_LIB_SOURCES: &str = "artifact://localhost/lib/ http://artifact.localhost/lib/";
+
+/// This platform's form only: on macOS and Linux `http://artifact.localhost` would be a
+/// loopback address, not the artifact origin.
+const LIB_SOURCE: &str = if cfg!(windows) {
+    "http://artifact.localhost/lib/"
+} else {
+    "artifact://localhost/lib/"
+};
+
 fn frame_csp() -> &'static FrameCsp {
     static CSP: OnceLock<FrameCsp> = OnceLock::new();
     CSP.get_or_init(|| {
-        serde_json::from_str(FRAME_CSP_JSON).unwrap_or_else(|e| {
+        let csp: FrameCsp = serde_json::from_str(FRAME_CSP_JSON).unwrap_or_else(|e| {
             tracing::warn!("artifact frame CSP is unreadable ({e}); serving a deny-all policy");
             FrameCsp {
                 strict: "default-src 'none'".into(),
                 network: "default-src 'none'".into(),
             }
-        })
+        });
+        FrameCsp {
+            strict: csp.strict.replace(BOTH_LIB_SOURCES, LIB_SOURCE),
+            network: csp.network.replace(BOTH_LIB_SOURCES, LIB_SOURCE),
+        }
     })
 }
 
@@ -61,10 +77,75 @@ pub fn is_frame_path(path: &str) -> bool {
     matches!(path, "/frame/" | "/frame/index.html")
 }
 
-/// Where a frame in the main window may navigate on the artifact origin: the frame shell, and
-/// in e2e builds the CORS spike's probe page.
-pub fn is_navigable_path(path: &str) -> bool {
-    is_frame_path(path) || (cfg!(fake_model) && path == "/spike/cors/")
+/// The library set (ADR-0024 §3), copied from `ui/artifact-sandbox/dist/lib/` by build.rs: every
+/// file in one blob, and where each one is in it with its SHA-256. Empty without a sandbox
+/// build (builds with `custom-protocol` require it).
+const LIB_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/artifact-lib.bin"));
+const LIB_INDEX: &str = include_str!(concat!(env!("OUT_DIR"), "/artifact-lib.json"));
+
+#[derive(Deserialize)]
+struct LibEntry {
+    path: String,
+    offset: usize,
+    len: usize,
+    sha256: String,
+}
+
+/// `/lib/…` path → the file, for the paths the sandbox build listed and nothing else. Each file
+/// is checked against its SHA-256 once; one that doesn't match isn't served.
+fn libraries() -> &'static std::collections::HashMap<String, &'static [u8]> {
+    static LIBS: OnceLock<std::collections::HashMap<String, &'static [u8]>> = OnceLock::new();
+    LIBS.get_or_init(|| {
+        let entries: Vec<LibEntry> = serde_json::from_str(LIB_INDEX).unwrap_or_else(|e| {
+            tracing::error!("artifact library index is unreadable ({e}); no libraries are served");
+            Vec::new()
+        });
+        entries
+            .into_iter()
+            .filter_map(|e| {
+                let Some(body) = e
+                    .offset
+                    .checked_add(e.len)
+                    .and_then(|end| LIB_BLOB.get(e.offset..end))
+                else {
+                    tracing::error!(
+                        "artifact library {} is outside the blob; not served",
+                        e.path
+                    );
+                    return None;
+                };
+                let hash: String = <sha2::Sha256 as sha2::Digest>::digest(body)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if hash != e.sha256 {
+                    tracing::error!(
+                        "artifact library {} doesn't match its SHA-256; not served",
+                        e.path
+                    );
+                    return None;
+                }
+                Some((e.path, body))
+            })
+            .collect()
+    })
+}
+
+/// A library file: JavaScript only, never a document (`sandbox`: navigating to it gets a page
+/// that can run nothing), and readable by the opaque-origin frame (CORS, `*`: public code).
+fn library_response(body: &'static [u8]) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "sandbox; default-src 'none'",
+        )
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body.to_vec())
+        .expect("static response")
 }
 
 /// Whether the request is for the artifact origin itself: `artifact://localhost` (macOS, Linux)
@@ -95,11 +176,15 @@ fn frame_ancestors(in_child: bool) -> &'static str {
 /// 404 for anything else. `in_child`: the request comes from the artifact webview
 /// (`artifact_child::LABEL`, Windows only).
 pub fn frame_response(req: &Request<Vec<u8>>, in_child: bool) -> Response<Vec<u8>> {
-    #[cfg(fake_model)]
-    if let Some(r) = cors_spike::response(req) {
-        return r;
-    }
     let path = req.uri().path();
+    // The library set, where artifacts render: everywhere but Windows's main window.
+    if req.method() == tauri::http::Method::GET
+        && is_frame_origin(req.uri())
+        && (in_child || !cfg!(windows))
+        && let Some(body) = libraries().get(path)
+    {
+        return library_response(body);
+    }
     if req.method() != tauri::http::Method::GET
         || !is_frame_origin(req.uri())
         || !is_frame_path(path)
@@ -151,105 +236,6 @@ pub fn frame_response(req: &Request<Vec<u8>>, in_child: bool) -> Response<Vec<u8
         .header(header::CACHE_CONTROL, "no-store")
         .body(FRAME_HTML.as_bytes().to_vec())
         .expect("static response")
-}
-
-/// ADR-0024's CORS-on-custom-scheme spike, in e2e builds only (`cfg(fake_model)`: a debug
-/// build with `dev-fake-model`): can an opaque-origin document load ES modules from `/lib/`
-/// on this engine? `/spike/cors/` is a
-/// sandboxed probe page (`?write=1`: written by a shell with `document.write`, as the frame
-/// shell does); `/lib/spike@0/` serves three tiny modules, one without
-/// `Access-Control-Allow-Origin`. The page posts its results to its parent.
-#[cfg(fake_model)]
-mod cors_spike {
-    use super::frame_ancestors;
-    use tauri::http::{Request, Response, StatusCode, header};
-
-    const LIB: &str = "artifact://localhost/lib/ http://artifact.localhost/lib/";
-
-    const PROBE: &str = r#"<!doctype html><meta charset="utf-8">
-<script type="importmap">{"imports":{"spike-lib":"/lib/spike@0/ok.js"}}</script>
-<script type="module">
-const out = { origin: String(self.origin), url: String(location.href) };
-async function t(name, f) {
-  try { out[name] = { ok: true, value: await f() }; }
-  catch (e) { out[name] = { ok: false, error: String(e) }; }
-}
-await t("bare", async () => (await import("spike-lib")).default);
-await t("dynamic", async () => (await import("/lib/spike@0/echo.js")).default);
-await t("no_cors", async () => (await import("/lib/spike@0/no-cors.js")).default);
-parent.postMessage({ almendCorsSpike: out }, "*");
-</script>
-"#;
-
-    fn page(body: String) -> Response<Vec<u8>> {
-        Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/html; charset=utf-8")
-            .header(
-                header::CONTENT_SECURITY_POLICY,
-                format!(
-                    "default-src 'none'; script-src 'unsafe-inline' {LIB}; connect-src 'none'; \
-                     sandbox allow-scripts; {}",
-                    frame_ancestors(false)
-                ),
-            )
-            .header(header::CACHE_CONTROL, "no-store")
-            .body(body.into_bytes())
-            .expect("static response")
-    }
-
-    fn module(body: String, cors: bool) -> Response<Vec<u8>> {
-        let mut r = Response::builder()
-            .status(StatusCode::OK)
-            .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
-            .header(
-                header::CONTENT_SECURITY_POLICY,
-                "sandbox; default-src 'none'",
-            )
-            .header("X-Content-Type-Options", "nosniff")
-            .header(header::CACHE_CONTROL, "no-store");
-        if cors {
-            r = r.header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*");
-        }
-        r.body(body.into_bytes()).expect("static response")
-    }
-
-    fn header_json(req: &Request<Vec<u8>>, name: &str) -> String {
-        let v = req
-            .headers()
-            .get(name)
-            .map(|v| String::from_utf8_lossy(v.as_bytes()).into_owned());
-        serde_json::to_string(&v).expect("a string serialises")
-    }
-
-    pub fn response(req: &Request<Vec<u8>>) -> Option<Response<Vec<u8>>> {
-        if !super::is_frame_origin(req.uri()) {
-            return None;
-        }
-        let write = req.uri().query() == Some("write=1");
-        Some(match req.uri().path() {
-            "/spike/cors/" if write => page(format!(
-                "<!doctype html><script>document.open();document.write({});document.close();</script>",
-                serde_json::to_string(PROBE)
-                    .expect("a string serialises")
-                    .replace("</", "<\\/")
-            )),
-            "/spike/cors/" => page(PROBE.to_string()),
-            "/lib/spike@0/ok.js" => module("export default \"ok\";".into(), true),
-            "/lib/spike@0/no-cors.js" => module("export default \"loaded\";".into(), false),
-            "/lib/spike@0/echo.js" => module(
-                format!(
-                    "export default {{ origin: {}, dest: {}, mode: {}, site: {} }};",
-                    header_json(req, "origin"),
-                    header_json(req, "sec-fetch-dest"),
-                    header_json(req, "sec-fetch-mode"),
-                    header_json(req, "sec-fetch-site"),
-                ),
-                true,
-            ),
-            _ => return None,
-        })
-    }
 }
 
 // ---- views for the UI
@@ -719,6 +705,128 @@ mod tests {
         assert_eq!(frame_response(&post, false).status(), StatusCode::NOT_FOUND);
     }
 
+    /// The library set's index, as build.rs wrote it (empty without a sandbox build).
+    fn lib_paths() -> Vec<String> {
+        serde_json::from_str::<Vec<LibEntry>>(LIB_INDEX)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
+    }
+
+    #[test]
+    fn serves_every_library_file_as_javascript_that_cant_be_a_document() {
+        let paths = lib_paths();
+        if frame_built() {
+            assert!(
+                paths.iter().any(|p| p.starts_with("/lib/react@")),
+                "{paths:?}"
+            );
+        }
+        // Every file matches its hash, so all of them are served.
+        assert_eq!(libraries().len(), paths.len());
+        // Where artifacts render: the main window (macOS, Linux) or the artifact webview (Windows).
+        let in_child = cfg!(windows);
+        let origin = if cfg!(windows) {
+            "http://artifact.localhost"
+        } else {
+            "artifact://localhost"
+        };
+        for path in &paths {
+            let r = frame_response(&req(&format!("{origin}{path}")), in_child);
+            assert_eq!(r.status(), StatusCode::OK, "{path}");
+            let h = r.headers();
+            assert_eq!(h["content-type"], "text/javascript; charset=utf-8");
+            assert_eq!(h["x-content-type-options"], "nosniff");
+            assert_eq!(h["content-security-policy"], "sandbox; default-src 'none'");
+            assert_eq!(h["access-control-allow-origin"], "*");
+            assert_eq!(r.body().as_slice(), *libraries().get(path).unwrap());
+        }
+    }
+
+    #[test]
+    fn the_tool_description_names_the_library_set() {
+        let map = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../ui/artifact-sandbox/build/importmap.json");
+        let Ok(text) = std::fs::read_to_string(&map) else {
+            assert!(
+                !frame_built(),
+                "the sandbox is built but {} is missing",
+                map.display()
+            );
+            return;
+        };
+        let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
+        let names: Vec<&str> = map.keys().map(String::as_str).collect();
+        let mut listed = dn_artifacts::ARTIFACT_LIBRARIES.to_vec();
+        listed.sort_unstable();
+        assert_eq!(names, listed);
+    }
+
+    #[test]
+    fn the_frame_csp_names_only_this_platforms_lib_origin() {
+        if !frame_built() {
+            return;
+        }
+        let origin = if cfg!(windows) {
+            "http://artifact.localhost"
+        } else {
+            "artifact://localhost"
+        };
+        let r = frame_response(&req(&format!("{origin}/frame/")), cfg!(windows));
+        let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        let script = csp
+            .split("; ")
+            .find(|d| d.starts_with("script-src"))
+            .unwrap();
+        assert_eq!(script, format!("script-src 'unsafe-inline' {LIB_SOURCE}"));
+    }
+
+    #[test]
+    fn serves_nothing_else_under_lib() {
+        let in_child = cfg!(windows);
+        let origin = if cfg!(windows) {
+            "http://artifact.localhost"
+        } else {
+            "artifact://localhost"
+        };
+        let some = lib_paths()
+            .into_iter()
+            .next()
+            .unwrap_or("/lib/react@19.3.1/react.js".into());
+        for bad in [
+            "/lib/".to_string(),
+            "/lib/react@19.3.1/".to_string(),
+            "/lib/react@19.3.1/nope.js".to_string(),
+            "/lib/../frame/".to_string(),
+            format!("{some}/"),
+            format!("{some}x"),
+            some.to_uppercase(),
+            some.replace("/lib/", "/lib//"),
+            some.replace('@', "%40"),
+        ] {
+            let r = frame_response(&req(&format!("{origin}{bad}")), in_child);
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{bad}");
+        }
+        // Another host, or a method other than GET.
+        let r = frame_response(&req(&format!("artifact://evil{some}")), in_child);
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let post = Request::builder()
+            .method("POST")
+            .uri(format!("{origin}{some}"))
+            .body(vec![])
+            .unwrap();
+        assert_eq!(
+            frame_response(&post, in_child).status(),
+            StatusCode::NOT_FOUND
+        );
+        // Windows's main window never renders artifacts, so it gets none.
+        if cfg!(windows) && frame_built() {
+            let r = frame_response(&req(&format!("{origin}{some}")), false);
+            assert_ne!(r.status(), StatusCode::OK);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_serves_the_shell_only_to_the_artifact_webview() {
@@ -758,7 +866,11 @@ mod tests {
             let net = csp("artifact://localhost/frame/?net=1");
             assert_ne!(net, strict);
             assert!(net.contains("https:"), "{net}");
-            assert!(!net.contains("http:"), "plain http stays blocked: {net}");
+            // On Windows the library set's source is `http://artifact.localhost/lib/`.
+            assert!(
+                !net.replace(LIB_SOURCE, "").contains("http:"),
+                "plain http stays blocked: {net}"
+            );
         }
     }
 

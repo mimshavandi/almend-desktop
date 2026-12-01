@@ -13,7 +13,9 @@
       "default": "./dist/index.js"
     }
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "scripts": {
     "build": "node scripts/build.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
@@ -22,11 +24,20 @@
     "check": "npm run typecheck && npm test"
   },
   "dependencies": {
+    "@tailwindcss/browser": "4.3.5",
+    "d3": "7.9.2",
+    "date-fns": "4.4.0",
+    "lucide-react": "1.85.0",
     "marked": "18.3.0",
+    "mathjs": "15.3.0",
     "mermaid": "12.3.0",
+    "papaparse": "5.7.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "sucrase": "3.35.1"
+    "recharts": "3.11.3",
+    "sucrase": "3.35.1",
+    "three": "0.187.0",
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@playwright/test": "1.57.0",

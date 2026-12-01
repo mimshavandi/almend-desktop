@@ -16,6 +16,20 @@
       "reason": "package.json has no license field; its license file is the MIT License (via mermaid in the artifact sandbox)."
     }
   ],
+  "npm_licence_texts": [
+    {
+      "name": "seedrandom",
+      "version": "3.0.5",
+      "text_files": ["licenses/seedrandom.txt"],
+      "reason": "MIT in package.json, but the package ships no licence file; the text is the MIT notice at the top of its seedrandom.js (via mathjs in the artifact sandbox)."
+    },
+    {
+      "name": "javascript-natural-sort",
+      "version": "0.7.1",
+      "text_files": ["licenses/javascript-natural-sort.txt"],
+      "reason": "MIT in package.json, but the package ships no licence file; its naturalSort.js says it is released under the MIT license and names the author (via mathjs in the artifact sandbox)."
+    }
+  ],
   "npm_exceptions": [
     {
       "name": "robust-predicates",
