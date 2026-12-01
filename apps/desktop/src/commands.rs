@@ -1433,6 +1433,7 @@ mod tests {
             template_sha256: None,
             tokenizer_sha256: None,
             load: None,
+            upstream: None,
         }
     }
 

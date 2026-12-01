@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// What a backend can do. Agents use this to decide which features to ask for.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -157,15 +158,107 @@ pub struct LoadOptions {
     /// #589). Each is loaded with the model, and checked against it then: one that doesn't
     /// fit the model fails the load with the reason. The caller passes only adapters pinned
     /// to this model's base.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub adapters: Vec<AdapterFile>,
+    ///
+    /// Never serialised: an [`AdapterFile`] is an open file. Cloned options share the same
+    /// files (an `Arc`), and every load re-hashes them, so the options can be loaded more
+    /// than once. Options compare equal when their adapters have the same ids and sha256s.
+    #[serde(skip)]
+    pub adapters: Arc<[AdapterFile]>,
 }
 
-/// A GGUF LoRA adapter file and the id requests name it by.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+/// A GGUF LoRA adapter, held open, with the id requests name it by and the sha256 its
+/// bytes must have. Each load re-hashes the held file right before llama.cpp reads it, and
+/// llama.cpp reads that same open file (`/proc/self/fd/N` on Linux, `/dev/fd/N` on other
+/// Unix), not whatever is at the path by then. On Windows llama.cpp opens the path: the
+/// file must have been opened sharing only reads, so it can't be written, renamed over or
+/// deleted while held.
+#[derive(Debug)]
 pub struct AdapterFile {
-    pub id: String,
-    pub path: std::path::PathBuf,
+    id: String,
+    /// Locked from the hash until llama.cpp has read the file, so two loads never share its
+    /// offset (on macOS, opening `/dev/fd/N` duplicates the descriptor, offset included).
+    file: Mutex<std::fs::File>,
+    sha256: String,
+    /// Where it was opened: what llama.cpp opens on Windows, and named in errors.
+    path: PathBuf,
+}
+
+impl AdapterFile {
+    /// An adapter llama.cpp may load: `file`, open for reading from `path`, whose bytes must
+    /// hash to `sha256` (lowercase hex).
+    ///
+    /// This is **not a trust boundary by itself**: all it guarantees is that the bytes
+    /// llama.cpp loads hash to the given sha256. Pass only an adapter that passed
+    /// `dn_models::adapter_store::attachable` for this model (the parts of its
+    /// `Checked::into_parts`), through the app's one function that builds
+    /// [`LoadOptions::adapters`].
+    pub fn new(id: String, file: std::fs::File, sha256: String, path: PathBuf) -> Self {
+        Self {
+            id,
+            file: Mutex::new(file),
+            sha256,
+            path,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Locks the held file and checks its bytes, from the start, hash to the expected
+    /// sha256; leaves it at offset 0. Keep the guard until llama.cpp has read the file.
+    pub(crate) fn verified(&self) -> crate::Result<MutexGuard<'_, std::fs::File>> {
+        use std::io::{Seek, SeekFrom};
+        let fail = |why: String| {
+            crate::InferenceError::Load(format!(
+                "adapter {} ({}): {why}",
+                self.id,
+                self.path.display()
+            ))
+        };
+        let mut file = self
+            .file
+            .lock()
+            .map_err(|_| fail("its lock is poisoned".into()))?;
+        let got = sha256_hex(&mut file).map_err(|e| fail(format!("can't read it: {e}")))?;
+        if got != self.sha256 {
+            return Err(fail(format!(
+                "its bytes hash to {got}, not the {} it was checked with",
+                self.sha256
+            )));
+        }
+        file.seek(SeekFrom::Start(0))
+            .map_err(|e| fail(format!("can't read it: {e}")))?;
+        Ok(file)
+    }
+}
+
+/// The same id and the same expected bytes.
+impl PartialEq for AdapterFile {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id && self.sha256 == other.sha256
+    }
+}
+
+/// The sha256 (lowercase hex) of `file`, read from its start.
+fn sha256_hex(file: &mut std::fs::File) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::{Read, Seek, SeekFrom};
+    file.seek(SeekFrom::Start(0))?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = file.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// A draft model for speculative decoding (ADR-0020 §6). It must share the target's
@@ -205,11 +298,13 @@ impl PromptCache {
     pub const MAX_DEFAULT_RAM_BYTES: u64 = 2 << 30;
 
     /// The default on a machine with `total_ram` bytes: on, with the smaller of 2 GiB and a
-    /// tenth of the RAM for other chats (about 800 MB on an 8 GB laptop).
+    /// twentieth of the RAM for other chats (about 800 MB on a 16 GB laptop). The model
+    /// estimate counts this RAM, so a twentieth leaves room for the default model's context
+    /// (#607).
     pub fn for_ram(total_ram: u64) -> Self {
         Self {
             enabled: true,
-            ram_bytes: Self::MAX_DEFAULT_RAM_BYTES.min(total_ram / 10),
+            ram_bytes: Self::MAX_DEFAULT_RAM_BYTES.min(total_ram / 20),
         }
     }
 
@@ -246,7 +341,7 @@ impl Default for LoadOptions {
             prompt_cache: PromptCache::default(),
             draft: None,
             chat_template: None,
-            adapters: Vec::new(),
+            adapters: Arc::new([]),
         }
     }
 }
@@ -284,6 +379,38 @@ mod tests {
         assert!(!serde_json::to_string(&s).unwrap().contains("sk-secret"));
     }
 
+    /// sha256("abc").
+    const ABC: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    fn an_adapter_is_loaded_only_if_the_held_bytes_hash_to_its_sha256() {
+        use std::io::{Read, Write};
+        let path = std::env::temp_dir().join(format!("dn-adapter-{}.gguf", std::process::id()));
+        std::fs::write(&path, b"abc").unwrap();
+        let a = AdapterFile::new(
+            "sql".into(),
+            std::fs::File::open(&path).unwrap(),
+            ABC.into(),
+            path.clone(),
+        );
+        let mut read = String::new();
+        a.verified().unwrap().read_to_string(&mut read).unwrap();
+        assert_eq!(read, "abc", "verified leaves the file at its start");
+        // The same file, written in place: the load fails, naming the adapter.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .and_then(|mut w| w.write_all(b"abd"))
+            .unwrap();
+        match a.verified() {
+            Err(crate::InferenceError::Load(e)) => {
+                assert!(e.contains("adapter sql") && e.contains(ABC), "{e}")
+            }
+            other => panic!("{other:?}"),
+        }
+        let _ = std::fs::remove_file(&path);
+    }
+
     #[test]
     fn gguf_spec_uses_file_stem() {
         assert_eq!(
@@ -298,10 +425,11 @@ mod prompt_cache_tests {
     use super::PromptCache;
 
     #[test]
-    fn other_chats_get_a_tenth_of_the_ram_at_most_2_gib() {
+    fn other_chats_get_a_twentieth_of_the_ram_at_most_2_gib() {
         let gib = 1u64 << 30;
-        assert_eq!(PromptCache::for_ram(8 * gib).ram_bytes, 8 * gib / 10);
-        assert_eq!(PromptCache::for_ram(16 * gib).ram_bytes, 16 * gib / 10);
+        assert_eq!(PromptCache::for_ram(8 * gib).ram_bytes, 8 * gib / 20);
+        assert_eq!(PromptCache::for_ram(16 * gib).ram_bytes, 16 * gib / 20);
+        assert_eq!(PromptCache::for_ram(32 * gib).ram_bytes, 32 * gib / 20);
         assert_eq!(PromptCache::for_ram(64 * gib).ram_bytes, 2 * gib);
         assert!(PromptCache::for_ram(8 * gib).enabled);
         assert!(!PromptCache::off().enabled);

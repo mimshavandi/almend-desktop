@@ -2408,6 +2408,7 @@ mod tests {
                 template_sha256: None,
                 tokenizer_sha256: None,
                 load: None,
+                upstream: None,
             }],
         };
         let mut models = crate::models::ModelRegistry::default();
@@ -2461,6 +2462,7 @@ mod tests {
                 template_sha256: None,
                 tokenizer_sha256: None,
                 load: None,
+                upstream: None,
             }],
         };
         // 1 MiB of RAM: the 999B model can't fit.
@@ -2518,6 +2520,7 @@ mod tests {
                 template_sha256: None,
                 tokenizer_sha256: None,
                 load: None,
+                upstream: None,
             }],
         };
         let local = crate::local::LocalModels::new(

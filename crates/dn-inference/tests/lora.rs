@@ -22,6 +22,16 @@ fn env_path(var: &str) -> std::path::PathBuf {
         .into()
 }
 
+/// The adapter at `path`, held open, with the sha256 of its bytes now.
+fn adapter(path: std::path::PathBuf) -> AdapterFile {
+    use sha2::{Digest, Sha256};
+    let sha = Sha256::digest(std::fs::read(&path).unwrap())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    AdapterFile::new("sql".into(), std::fs::File::open(&path).unwrap(), sha, path)
+}
+
 async fn load(
     path: std::path::PathBuf,
     prompt_cache: bool,
@@ -32,10 +42,7 @@ async fn load(
             enabled: prompt_cache,
             ram_bytes: 1 << 30,
         },
-        adapters: vec![AdapterFile {
-            id: "sql".into(),
-            path: env_path("DN_TEST_LORA_GGUF"),
-        }],
+        adapters: vec![adapter(env_path("DN_TEST_LORA_GGUF"))].into(),
         ..Default::default()
     };
     LoadedModel::load(
@@ -149,4 +156,32 @@ async fn an_adapter_for_another_model_fails_the_load() {
         panic!("an adapter for another architecture loaded");
     };
     assert!(e.to_string().contains("doesn't fit this model"), "{e}");
+}
+
+#[tokio::test]
+#[ignore = "needs DN_TEST_LORA_BASE_GGUF and DN_TEST_LORA_GGUF"]
+async fn an_adapter_whose_bytes_dont_hash_to_its_sha256_fails_the_load() {
+    let path = env_path("DN_TEST_LORA_GGUF");
+    let opts = LoadOptions {
+        n_ctx: Some(4096),
+        adapters: vec![AdapterFile::new(
+            "sql".into(),
+            std::fs::File::open(&path).unwrap(),
+            "0".repeat(64),
+            path,
+        )]
+        .into(),
+        ..Default::default()
+    };
+    let Err(e) = LoadedModel::load(
+        Arc::new(LlamaCppBackend::new()),
+        &ModelSpec::gguf(env_path("DN_TEST_LORA_BASE_GGUF")),
+        &opts,
+    )
+    .await
+    else {
+        panic!("an adapter with other bytes loaded");
+    };
+    let e = e.to_string();
+    assert!(e.contains("adapter sql") && e.contains("hash to"), "{e}");
 }

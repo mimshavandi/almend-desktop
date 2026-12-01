@@ -44,8 +44,9 @@ pub mod testing;
 pub mod untrusted;
 
 pub use data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse, JobUsage,
-    KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Role, Row, SqlValue, ToolResult,
+    ChatMessage, ConversationSummary, Embedding, HeldCall, HttpMethod, HttpRequest, HttpResponse,
+    JobUsage, KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Role, Row, SqlValue,
+    ToolResult,
 };
 /// Types from `dn-core` that cross the boundary, re-exported so add-ons don't depend on
 /// other app crates.

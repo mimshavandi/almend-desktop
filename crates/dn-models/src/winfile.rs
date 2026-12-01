@@ -3,7 +3,7 @@
 //! the modification time, or a file replaced by renaming another over it, looked unchanged.
 //!
 //! This is the only `unsafe` in dn-models (owner's decision on #471, 2026-11-30):
-//! `scripts/check-unsafe.py` allows exactly this one function, on Windows, with one
+//! `crates/xtask-unsafe` allows exactly this one function, on Windows, with one
 //! `unsafe` block holding the two `GetFileInformationByHandleEx` calls, and nothing else in
 //! the crate.
 
