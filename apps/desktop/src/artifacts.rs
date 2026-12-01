@@ -64,7 +64,7 @@ pub fn is_frame_path(path: &str) -> bool {
 /// Where a frame in the main window may navigate on the artifact origin: the frame shell, and
 /// in e2e builds the CORS spike's probe page.
 pub fn is_navigable_path(path: &str) -> bool {
-    is_frame_path(path) || (cfg!(feature = "dev-fake-model") && path == "/spike/cors/")
+    is_frame_path(path) || (cfg!(fake_model) && path == "/spike/cors/")
 }
 
 /// Whether the request is for the artifact origin itself: `artifact://localhost` (macOS, Linux)
@@ -95,7 +95,7 @@ fn frame_ancestors(in_child: bool) -> &'static str {
 /// 404 for anything else. `in_child`: the request comes from the artifact webview
 /// (`artifact_child::LABEL`, Windows only).
 pub fn frame_response(req: &Request<Vec<u8>>, in_child: bool) -> Response<Vec<u8>> {
-    #[cfg(feature = "dev-fake-model")]
+    #[cfg(fake_model)]
     if let Some(r) = cors_spike::response(req) {
         return r;
     }
@@ -153,12 +153,13 @@ pub fn frame_response(req: &Request<Vec<u8>>, in_child: bool) -> Response<Vec<u8
         .expect("static response")
 }
 
-/// ADR-0024's CORS-on-custom-scheme spike, in e2e builds only (`dev-fake-model`): can an
-/// opaque-origin document load ES modules from `/lib/` on this engine? `/spike/cors/` is a
+/// ADR-0024's CORS-on-custom-scheme spike, in e2e builds only (`cfg(fake_model)`: a debug
+/// build with `dev-fake-model`): can an opaque-origin document load ES modules from `/lib/`
+/// on this engine? `/spike/cors/` is a
 /// sandboxed probe page (`?write=1`: written by a shell with `document.write`, as the frame
 /// shell does); `/lib/spike@0/` serves three tiny modules, one without
 /// `Access-Control-Allow-Origin`. The page posts its results to its parent.
-#[cfg(feature = "dev-fake-model")]
+#[cfg(fake_model)]
 mod cors_spike {
     use super::frame_ancestors;
     use tauri::http::{Request, Response, StatusCode, header};
