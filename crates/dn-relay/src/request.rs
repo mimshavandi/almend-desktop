@@ -1,0 +1,280 @@
+//! Signed requests and delivery grants (ADR-0016 §1, §2). No accounts, passwords or bearer
+//! tokens: an owner's request is an Ed25519 signature over the operation, the mailbox, a
+//! time, a random nonce and the hash of the body, so it can't be replayed on another
+//! mailbox or operation, or after a short window.
+
+use crate::{RelayError, Result};
+use aws_lc_rs::digest::{SHA256, digest};
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use dn_sync::DeviceKeys;
+use dn_sync::pairing::MailboxId;
+use std::collections::HashMap;
+
+/// How far a request's time may differ from the Relay's clock.
+pub const SKEW_SECS: u64 = 120;
+const MAX_NONCES: usize = 100_000;
+const REQUEST_LABEL: &[u8] = b"almend-relay-request-v1";
+const GRANT_LABEL: &[u8] = b"almend-relay-grant-v1";
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Op {
+    Create = 1,
+    Fetch = 2,
+    Ack = 3,
+    Close = 4,
+    Deliver = 5,
+}
+
+fn hash(bytes: &[u8]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    out.copy_from_slice(digest(&SHA256, bytes).as_ref());
+    out
+}
+
+fn verify(ed25519: &[u8; 32], message: &[u8], signature: &[u8; 64]) -> Result<()> {
+    UnparsedPublicKey::new(&ED25519, ed25519)
+        .verify(message, signature)
+        .map_err(|_| RelayError::BadSignature)
+}
+
+#[derive(Clone, Debug)]
+pub struct SignedRequest {
+    pub op: Op,
+    pub mailbox: MailboxId,
+    /// Unix seconds, from the signer's clock.
+    pub time: u64,
+    pub nonce: [u8; 16],
+    pub body_hash: [u8; 32],
+    pub signature: [u8; 64],
+}
+
+fn signing_bytes(
+    op: Op,
+    mailbox: &MailboxId,
+    time: u64,
+    nonce: &[u8; 16],
+    body_hash: &[u8; 32],
+) -> Vec<u8> {
+    let mut v = Vec::with_capacity(REQUEST_LABEL.len() + 1 + 32 + 8 + 16 + 32);
+    v.extend_from_slice(REQUEST_LABEL);
+    v.push(op as u8);
+    v.extend_from_slice(&mailbox.0);
+    v.extend_from_slice(&time.to_be_bytes());
+    v.extend_from_slice(nonce);
+    v.extend_from_slice(body_hash);
+    v
+}
+
+impl SignedRequest {
+    /// Signs a request for `mailbox` with `keys`, over `body` (empty when there is none).
+    pub fn sign(
+        keys: &DeviceKeys,
+        op: Op,
+        mailbox: MailboxId,
+        body: &[u8],
+        now: u64,
+    ) -> Result<Self> {
+        let mut nonce = [0u8; 16];
+        SystemRandom::new()
+            .fill(&mut nonce)
+            .map_err(|_| RelayError::Invalid("no random numbers"))?;
+        let body_hash = hash(body);
+        let signature = keys.sign(&signing_bytes(op, &mailbox, now, &nonce, &body_hash));
+        Ok(Self {
+            op,
+            mailbox,
+            time: now,
+            nonce,
+            body_hash,
+            signature,
+        })
+    }
+
+    /// Checks the time, the body and the signature by `signer` (an Ed25519 key), then
+    /// records the nonce. The nonce is recorded only for a request that checks, so
+    /// garbage can't fill the cache.
+    pub fn check(
+        &self,
+        signer: &[u8; 32],
+        body: &[u8],
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<()> {
+        if self.time.abs_diff(now) > SKEW_SECS {
+            return Err(RelayError::BadTime);
+        }
+        if hash(body) != self.body_hash {
+            return Err(RelayError::BadSignature);
+        }
+        verify(
+            signer,
+            &signing_bytes(
+                self.op,
+                &self.mailbox,
+                self.time,
+                &self.nonce,
+                &self.body_hash,
+            ),
+            &self.signature,
+        )?;
+        nonces.insert(self.nonce, self.time, now)
+    }
+}
+
+/// Nonces seen in the last two skew windows, in memory only.
+#[derive(Default, Debug)]
+pub struct NonceCache {
+    seen: HashMap<[u8; 16], u64>,
+}
+
+impl NonceCache {
+    fn insert(&mut self, nonce: [u8; 16], time: u64, now: u64) -> Result<()> {
+        self.seen
+            .retain(|_, t| t.saturating_add(2 * SKEW_SECS) >= now);
+        if self.seen.contains_key(&nonce) {
+            return Err(RelayError::Replay);
+        }
+        if self.seen.len() >= MAX_NONCES {
+            return Err(RelayError::RateLimited);
+        }
+        self.seen.insert(nonce, time);
+        Ok(())
+    }
+}
+
+/// The owner's statement that `sender` may deliver to a restricted mailbox until
+/// `expires_at` (ADR-0016 §1). Paired devices get one when they pair.
+#[derive(Clone, Debug)]
+pub struct DeliveryGrant {
+    pub mailbox: MailboxId,
+    pub sender: [u8; 32],
+    pub expires_at: u64,
+    pub signature: [u8; 64],
+}
+
+fn grant_bytes(mailbox: &MailboxId, sender: &[u8; 32], expires_at: u64) -> Vec<u8> {
+    let mut v = Vec::with_capacity(GRANT_LABEL.len() + 72);
+    v.extend_from_slice(GRANT_LABEL);
+    v.extend_from_slice(&mailbox.0);
+    v.extend_from_slice(sender);
+    v.extend_from_slice(&expires_at.to_be_bytes());
+    v
+}
+
+impl DeliveryGrant {
+    pub fn issue(owner: &DeviceKeys, sender_ed25519: [u8; 32], expires_at: u64) -> Self {
+        let mailbox = MailboxId::of(&owner.public().x25519);
+        let signature = owner.sign(&grant_bytes(&mailbox, &sender_ed25519, expires_at));
+        Self {
+            mailbox,
+            sender: sender_ed25519,
+            expires_at,
+            signature,
+        }
+    }
+
+    /// Valid for `mailbox`, signed by its owner and not expired.
+    pub fn check(&self, owner: &[u8; 32], mailbox: &MailboxId, now: u64) -> Result<()> {
+        if self.mailbox != *mailbox || self.expires_at <= now {
+            return Err(RelayError::BadGrant);
+        }
+        verify(
+            owner,
+            &grant_bytes(&self.mailbox, &self.sender, self.expires_at),
+            &self.signature,
+        )
+        .map_err(|_| RelayError::BadGrant)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn keys() -> DeviceKeys {
+        DeviceKeys::generate().unwrap()
+    }
+
+    #[test]
+    fn a_signed_request_checks_once() {
+        let k = keys();
+        let id = MailboxId::of(&k.public().x25519);
+        let mut n = NonceCache::default();
+        let r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
+        r.check(&k.public().ed25519, b"", 1010, &mut n).unwrap();
+        assert!(matches!(
+            r.check(&k.public().ed25519, b"", 1011, &mut n),
+            Err(RelayError::Replay)
+        ));
+    }
+
+    #[test]
+    fn another_key_body_or_time_fails() {
+        let k = keys();
+        let id = MailboxId::of(&k.public().x25519);
+        let mut n = NonceCache::default();
+        let r = SignedRequest::sign(&k, Op::Ack, id, b"ids", 1000).unwrap();
+        assert!(matches!(
+            r.check(&keys().public().ed25519, b"ids", 1000, &mut n),
+            Err(RelayError::BadSignature)
+        ));
+        assert!(matches!(
+            r.check(&k.public().ed25519, b"other", 1000, &mut n),
+            Err(RelayError::BadSignature)
+        ));
+        assert!(matches!(
+            r.check(&k.public().ed25519, b"ids", 1000 + SKEW_SECS + 1, &mut n),
+            Err(RelayError::BadTime)
+        ));
+        assert!(matches!(
+            r.check(&k.public().ed25519, b"ids", 1000 - SKEW_SECS - 1, &mut n),
+            Err(RelayError::BadTime)
+        ));
+        // None of the failures used the nonce up.
+        r.check(&k.public().ed25519, b"ids", 1000, &mut n).unwrap();
+    }
+
+    #[test]
+    fn a_request_does_not_move_to_another_operation_or_mailbox() {
+        let k = keys();
+        let id = MailboxId::of(&k.public().x25519);
+        let mut n = NonceCache::default();
+        let mut r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
+        r.op = Op::Close;
+        assert!(r.check(&k.public().ed25519, b"", 1000, &mut n).is_err());
+        let mut r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
+        r.mailbox = MailboxId([9; 32]);
+        assert!(r.check(&k.public().ed25519, b"", 1000, &mut n).is_err());
+    }
+
+    #[test]
+    fn old_nonces_are_forgotten_after_the_window() {
+        let k = keys();
+        let id = MailboxId::of(&k.public().x25519);
+        let mut n = NonceCache::default();
+        let r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
+        r.check(&k.public().ed25519, b"", 1000, &mut n).unwrap();
+        let later = SignedRequest::sign(&k, Op::Fetch, id, b"", 2000).unwrap();
+        later.check(&k.public().ed25519, b"", 2000, &mut n).unwrap();
+        assert_eq!(n.seen.len(), 1);
+    }
+
+    #[test]
+    fn a_grant_names_one_mailbox_sender_and_time() {
+        let owner = keys();
+        let sender = keys();
+        let id = MailboxId::of(&owner.public().x25519);
+        let g = DeliveryGrant::issue(&owner, sender.public().ed25519, 5000);
+        g.check(&owner.public().ed25519, &id, 4999).unwrap();
+        assert!(g.check(&owner.public().ed25519, &id, 5000).is_err());
+        assert!(
+            g.check(&owner.public().ed25519, &MailboxId([1; 32]), 100)
+                .is_err()
+        );
+        assert!(g.check(&sender.public().ed25519, &id, 100).is_err());
+        let mut forged = g.clone();
+        forged.sender = keys().public().ed25519;
+        assert!(forged.check(&owner.public().ed25519, &id, 100).is_err());
+    }
+}
