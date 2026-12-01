@@ -492,6 +492,8 @@ pub struct DeletedEntity {
 /// whose origin was removed since, or (links) whose other end is gone.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Restored {
+    /// Entities whose own origin was removed, or that the mail made and nothing of is left.
+    pub left_out_entities: Vec<String>,
     pub left_out_aliases: Vec<String>,
     pub left_out_links: Vec<String>,
 }
@@ -1713,7 +1715,7 @@ fn snapshot(conn: &Connection, id: &str) -> Result<DeletedEntity> {
             links: links_where(conn, "entity_id = ?1 OR other_id = ?1", id)?,
             entity,
         },
-        merges: merges_where(conn, "a = ?1 OR b = ?1", Some(id))?,
+        merges: merges_where(conn, "(a = ?1 OR b = ?1) AND status = 'pending'", Some(id))?,
         items: items_about(conn, id)?,
     })
 }
@@ -1781,28 +1783,47 @@ fn live_sources(conn: &Connection, sources: &[Source]) -> Result<Option<Vec<Sour
 
 /// Undo a delete. Aliases and links whose sources were forgotten since, or whose origin was
 /// removed (`still_allowed`), don't come back; the entity itself is refused when its own
-/// origin was removed.
+/// origin was removed, or when the mail made it and nothing of it is left.
 pub fn restore_entity(
     conn: &Connection,
     d: &DeletedEntity,
     still_allowed: impl Fn(&Origins) -> bool,
 ) -> Result<Restored> {
     atomic(conn, || {
-        let allowed = |o: &Origins| -> Result<bool> {
-            if o.is_empty() {
-                return Ok(true);
-            }
-            Ok(still_allowed(o)
-                && match writable(conn, o) {
-                    Ok(()) => true,
-                    Err(MemoryError::OriginRemoved) => false,
-                    Err(e) => return Err(e),
-                })
-        };
-        if !allowed(&d.detail.entity.origins)? {
-            return Err(MemoryError::OriginRemoved);
+        restore_set(conn, std::slice::from_ref(d), &still_allowed, true)
+    })
+}
+
+/// Restores several deleted entities together (Undo of "Delete all memories"), so links
+/// between them come back. An entity that can't come back is reported in
+/// [`Restored::left_out_entities`] instead of failing the rest; with `strict`, it fails.
+pub(crate) fn restore_set(
+    conn: &Connection,
+    ds: &[DeletedEntity],
+    still_allowed: &dyn Fn(&Origins) -> bool,
+    strict: bool,
+) -> Result<Restored> {
+    let allowed = |o: &Origins| -> Result<bool> {
+        if o.is_empty() {
+            return Ok(true);
         }
-        let mut out = Restored::default();
+        Ok(still_allowed(o)
+            && match writable(conn, o) {
+                Ok(()) => true,
+                Err(MemoryError::OriginRemoved) => false,
+                Err(e) => return Err(e),
+            })
+    };
+    let mut out = Restored::default();
+    let mut back = Vec::new();
+    for d in ds {
+        if !allowed(&d.detail.entity.origins)? {
+            if strict {
+                return Err(MemoryError::OriginRemoved);
+            }
+            out.left_out_entities.push(d.detail.entity.id.clone());
+            continue;
+        }
         let mut aliases = Vec::new();
         for a in &d.detail.aliases {
             if !allowed(&a.origins)? {
@@ -1820,15 +1841,24 @@ pub fn restore_entity(
         let had = !d.detail.aliases.is_empty() || !d.detail.links.is_empty();
         if d.detail.entity.created_by == HEADERS && had && aliases.is_empty() {
             // Everything the mail said about it is gone: an empty shell isn't brought back.
-            return Err(MemoryError::SourcesGone);
+            if strict {
+                return Err(MemoryError::SourcesGone);
+            }
+            out.left_out_entities.push(d.detail.entity.id.clone());
+            continue;
         }
         insert_entity(conn, &d.detail.entity)?;
         for a in aliases {
-            {
-                insert_alias(conn, &a)?;
-            }
+            insert_alias(conn, &a)?;
         }
+        back.push(d);
+    }
+    // Links, merges and subjects once every entity that comes back is there.
+    for d in &back {
         for l in &d.detail.links {
+            if get_link(conn, &l.id)?.is_some() || out.left_out_links.contains(&l.id) {
+                continue; // a link between two restored entities is in both copies
+            }
             let ends_exist = get_entity(conn, &l.entity_id)?.is_some()
                 && match &l.other_id {
                     Some(o) => get_entity(conn, o)?.is_some(),
@@ -1865,8 +1895,37 @@ pub fn restore_entity(
                 params![it, d.detail.entity.id],
             )?;
         }
-        Ok(out)
-    })
+    }
+    out.left_out_links.sort();
+    out.left_out_links.dedup();
+    Ok(out)
+}
+
+/// Part of "Delete all memories": every entity outside add-on scopes, with its aliases,
+/// links, waiting links and merge proposals. Returns copies for Undo.
+pub(crate) fn delete_all(conn: &Connection) -> Result<Vec<DeletedEntity>> {
+    let ids: Vec<String> = conn
+        .prepare(
+            "SELECT id FROM memory_entities WHERE scope NOT LIKE 'addon:%' ORDER BY created_at, id",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    // Copies first, so each holds its links before any other delete takes them.
+    let copies = ids
+        .iter()
+        .map(|id| snapshot(conn, id))
+        .collect::<Result<Vec<_>>>()?;
+    for d in &copies {
+        if get_entity(conn, &d.detail.entity.id)?.is_some() {
+            let now = snapshot(conn, &d.detail.entity.id)?;
+            drop_entity(conn, &now)?;
+        }
+    }
+    conn.execute(
+        "DELETE FROM memory_map_removed WHERE what NOT LIKE 'alias|addon:%'",
+        [],
+    )?;
+    Ok(copies)
 }
 
 /// The person merges `from` into `into`: its aliases, links and memories move, and `from`

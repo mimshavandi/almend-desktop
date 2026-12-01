@@ -960,15 +960,63 @@ pub fn restore(
     })
 }
 
-/// "Delete all memories": account and project memories and the suggestions waiting; add-on
+/// What "Delete all memories" deleted, held by the app for Undo ([`restore_all`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedAll {
+    pub items: Vec<Deleted>,
+    /// The people, organisations and projects, with their aliases, links and the links and
+    /// merges waiting (ADR-0020 §4.3).
+    pub entities: Vec<crate::map::DeletedEntity>,
+}
+
+/// "Delete all memories": account and project memories, the suggestions waiting, and the
+/// map of people, organisations and projects with its waiting links and merges; add-on
 /// memories stay (each add-on's page deletes its own). Returns copies for Undo.
-pub fn delete_all_memories(conn: &Connection) -> Result<Vec<Deleted>> {
+pub fn delete_all_memories(conn: &Connection) -> Result<DeletedAll> {
     atomic(conn, || {
         let ids: Vec<String> = conn
             .prepare("SELECT id FROM memory_items WHERE scope NOT LIKE 'addon:%'")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        ids.iter().map(|id| delete(conn, id)).collect()
+        let items = ids
+            .iter()
+            .map(|id| delete(conn, id))
+            .collect::<Result<_>>()?;
+        Ok(DeletedAll {
+            items,
+            entities: crate::map::delete_all(conn)?,
+        })
+    })
+}
+
+/// What an Undo of "Delete all memories" couldn't bring back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoredAll {
+    /// Items refused (their sources deleted for good, or their origin removed), with why.
+    pub left_out_items: Vec<(String, String)>,
+    pub map: crate::map::Restored,
+}
+
+/// Undo "Delete all memories": each item and entity that may come back does, and the rest
+/// is reported, not silently dropped.
+pub fn restore_all(
+    conn: &Connection,
+    d: &DeletedAll,
+    still_allowed: impl Fn(&Origins) -> bool,
+) -> Result<RestoredAll> {
+    atomic(conn, || {
+        let mut out = RestoredAll::default();
+        for it in &d.items {
+            match restore(conn, it, &still_allowed) {
+                Ok(()) => {}
+                Err(e @ (MemoryError::SourcesGone | MemoryError::OriginRemoved)) => out
+                    .left_out_items
+                    .push((it.detail.item.id.clone(), e.to_string())),
+                Err(e) => return Err(e),
+            }
+        }
+        out.map = crate::map::restore_set(conn, &d.entities, &still_allowed, false)?;
+        Ok(out)
     })
 }
 

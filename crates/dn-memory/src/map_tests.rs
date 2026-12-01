@@ -829,3 +829,43 @@ fn removing_a_services_data_removes_what_its_mail_made() {
         Err(MemoryError::OriginRemoved)
     ));
 }
+
+#[test]
+fn delete_all_memories_takes_the_map_and_undo_brings_it_back() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    observe(
+        &c,
+        &received(
+            "m2",
+            party("dana@example.net", Some("Dana Ruiz"), None),
+            true,
+        ),
+    )
+    .unwrap();
+    let (p, o) = works_at(&c);
+    propose_link(&c, suggestion(&p, &o, false)).unwrap();
+    let addon = add_entity(&c, Scope::Addon("mail".into()), EntityKind::Person, "Ana").unwrap();
+    add_user(&c, Scope::Account, Kind::Fact, "you", "Likes tea", None).unwrap();
+    let before: Vec<_> = list_entities(&c, &EntityFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|e| entity(&c, &e.id).unwrap().unwrap())
+        .collect();
+    let gone = crate::delete_all_memories(&c).unwrap();
+    assert_eq!(gone.items.len(), 1);
+    let left = list_entities(&c, &EntityFilter::default()).unwrap();
+    assert_eq!(left, vec![addon.clone()], "an add-on's own entities stay");
+    assert!(pending_links(&c).unwrap().is_empty());
+    assert!(merge_proposals(&c).unwrap().is_empty());
+    let r = crate::restore_all(&c, &gone, |_| true).unwrap();
+    assert_eq!(r, crate::RestoredAll::default());
+    let after: Vec<_> = list_entities(&c, &EntityFilter::default())
+        .unwrap()
+        .into_iter()
+        .map(|e| entity(&c, &e.id).unwrap().unwrap())
+        .collect();
+    assert_eq!(after, before);
+    assert_eq!(pending_links(&c).unwrap().len(), 1);
+    assert_eq!(merge_proposals(&c).unwrap().len(), 1);
+}
