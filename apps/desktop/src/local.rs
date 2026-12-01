@@ -549,7 +549,8 @@ pub fn detect_compute() -> (Machine, dn_models::compute::Compute) {
 /// which were estimated together (T-INF-20).
 ///
 /// Prompt reuse is on, with the smaller of 2 GiB and a twentieth of the RAM for other chats'
-/// prompts (ADR-0020 §6, #345).
+/// prompts (ADR-0020 §6, #345). Embedding models keep no prompt cache, as the fit estimate
+/// assumes (#607).
 pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
     let prompt_cache = dn_inference::PromptCache::for_ram(machine.total_ram);
     let Ok(g) = Gguf::open(path) else {
@@ -560,7 +561,11 @@ pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
     };
     let fp = ModelFootprint::from_gguf(&g);
     LoadOptions {
-        prompt_cache,
+        prompt_cache: if fp.embedding {
+            dn_inference::PromptCache::off()
+        } else {
+            prompt_cache
+        },
         ..options_for(&dn_models::fit(&fp, machine).recommended, fp.n_layer)
     }
 }
@@ -2185,6 +2190,29 @@ mod tests {
                 prompt_cache: dn_inference::PromptCache::for_ram(16 * gib),
                 ..LoadOptions::default()
             }
+        );
+    }
+
+    #[test]
+    fn an_embedding_model_loads_without_a_prompt_cache() {
+        use dn_models::gguf::write::{V, gguf};
+        let gib = dn_models::fit::GIB;
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-embed-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("embed.gguf");
+        let bytes = gguf(
+            &[("general.architecture", V::Str("bert"))],
+            &[("a.weight", &[8], 0, 32)],
+        );
+        std::fs::write(&path, bytes).unwrap();
+        let o = load_options(&path, &Machine::unified(16 * gib));
+        assert_eq!(o.prompt_cache, dn_inference::PromptCache::off());
+        // A chat model keeps the default.
+        let chat = dir.0.join("chat.gguf");
+        std::fs::write(&chat, tiny_gguf()).unwrap();
+        assert_eq!(
+            load_options(&chat, &Machine::unified(16 * gib)).prompt_cache,
+            dn_inference::PromptCache::for_ram(16 * gib)
         );
     }
 

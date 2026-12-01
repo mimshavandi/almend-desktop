@@ -167,7 +167,7 @@ pub struct LoadArgs {
     #[arg(long)]
     no_prompt_cache: bool,
     /// RAM for other requests' saved prompts, in MiB (default: the smaller of 2048 and a
-    /// twentieth of this machine's RAM).
+    /// twentieth of this machine's RAM). Embedding models keep no prompt cache.
     #[arg(long, conflicts_with = "no_prompt_cache")]
     prompt_cache_mib: Option<u64>,
     /// Speculative decoding: a smaller GGUF of the same family that drafts tokens for the
@@ -285,7 +285,11 @@ impl LoadArgs {
         fp: &ModelFootprint,
         mach: &Machine,
     ) -> Result<(LoadOptions, dn_models::fit::Estimate), String> {
-        let opts = self.options()?;
+        let mut opts = self.options()?;
+        // Embedding models keep no prompt cache, as the estimate assumes (#607).
+        if fp.embedding {
+            opts.prompt_cache = PromptCache::off();
+        }
         // The estimate counts the prompt cache the user chose (#607).
         let mach = &match (self.no_prompt_cache, self.prompt_cache_mib) {
             (true, _) => mach.with_prompt_cache_cap(0),
@@ -1546,6 +1550,23 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(at(mib), 300 << 20);
+    }
+
+    #[test]
+    fn an_embedding_model_loads_without_a_prompt_cache() {
+        let embed = ModelFootprint {
+            embedding: true,
+            ..moe()
+        };
+        let mib = LoadArgs {
+            prompt_cache_mib: Some(300),
+            ..Default::default()
+        };
+        for a in [LoadArgs::default(), mib] {
+            let (o, est) = a.plan("m", &embed, &mach()).unwrap();
+            assert_eq!(o.prompt_cache, PromptCache::off());
+            assert_eq!(est.prompt_cache_bytes, 0);
+        }
     }
 
     #[test]
