@@ -66,6 +66,72 @@ export interface ProjectSummary extends Project {
 }
 
 /** A file added to a project: a copy kept in the app data folder. */
+// ---- data definitions (apps/desktop/src/definitions.rs, dn-data definitions)
+
+export type DefinitionStatus = "draft" | "confirmed";
+export type AggregateOp = "sum" | "mean" | "median" | "min" | "max" | "count";
+export type FilterOp = "is" | "is_not" | "contains" | "at_least" | "at_most" | "above" | "below";
+
+export interface DefinitionFilter {
+  column: string;
+  op: FilterOp;
+  value: string;
+}
+
+export interface ColumnRef {
+  file: string;
+  column: string;
+}
+
+/** What a definition holds: `dn_data::definitions::Target`. */
+export type DefinitionTarget =
+  | { kind: "term"; column?: ColumnRef }
+  | { kind: "metric"; file: string; query: { op: AggregateOp; measure?: string; filters?: DefinitionFilter[] } }
+  | { kind: "join"; from: ColumnRef; to: ColumnRef };
+
+export interface DefinitionView {
+  id: Id;
+  kind: "term" | "metric" | "join";
+  name: string;
+  synonyms: string[];
+  description: string | null;
+  /** In plain words, from the backend: "Sum of amount in orders.csv, where status is not refund". */
+  words: string;
+  status: DefinitionStatus;
+  set_at_ms: number;
+  source: {
+    kind: "added" | "correction" | "imported";
+    conversation_id?: Id;
+    conversation_title?: string;
+    quote?: string;
+    /** The file an imported definition came from. */
+    file?: string;
+  };
+  /** Why it no longer fits its files, if it doesn't. */
+  unusable: string | null;
+  target: DefinitionTarget;
+  versions: { name: string; words: string; status: DefinitionStatus; set_at_ms: number }[];
+}
+
+export interface DefinitionFileView {
+  file: string;
+  columns: { name: string; kind: "number" | "date" | "yes_no" | "text" | "mixed" | "empty" }[];
+}
+
+export interface DefinitionsView {
+  definitions: DefinitionView[];
+  files: DefinitionFileView[];
+}
+
+/** What the form sends; who, when and where from are the backend's to fill in. */
+export interface DefinitionInput {
+  name: string;
+  synonyms: string[];
+  description: string | null;
+  target: DefinitionTarget;
+  status: DefinitionStatus;
+}
+
 export interface ProjectFile {
   id: Id;
   project_id: Id;
