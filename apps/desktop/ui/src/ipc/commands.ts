@@ -27,6 +27,10 @@ import type {
   AddedFiles,
   Project,
   ProjectFile,
+  DefinitionInput,
+  DefinitionStatus,
+  DefinitionView,
+  DefinitionsView,
   ProjectSummary,
   ModelCatalog,
   ModelContext,
@@ -125,6 +129,11 @@ interface Commands {
   restore_project: { args: { projectId: Id }; ret: null };
   move_conversation: { args: { conversationId: Id; projectId: Id | null }; ret: Id | null };
   list_project_files: { args: { projectId: Id }; ret: ProjectFile[] };
+  list_definitions: { args: { projectId: Id }; ret: DefinitionsView };
+  save_definition: { args: { projectId: Id; id: Id | null; input: DefinitionInput }; ret: DefinitionView };
+  set_definition_status: { args: { projectId: Id; id: Id; status: DefinitionStatus }; ret: DefinitionView };
+  delete_definition: { args: { projectId: Id; id: Id }; ret: { undo: Id } };
+  restore_definition: { args: { projectId: Id; undo: Id }; ret: DefinitionView };
   add_project_files: { args: { projectId: Id }; ret: AddedFiles };
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
@@ -325,6 +334,16 @@ export const api = {
   moveConversation: (conversationId: Id, projectId: Id | null) =>
     call("move_conversation", { conversationId, projectId }),
   listProjectFiles: (projectId: Id) => call("list_project_files", { projectId }),
+  /** The project's definitions, and its data files' columns for the form. */
+  listDefinitions: (projectId: Id) => call("list_definitions", { projectId }),
+  /** Adds (`id` null) or edits a definition the person wrote. */
+  saveDefinition: (projectId: Id, id: Id | null, input: DefinitionInput) =>
+    call("save_definition", { projectId, id, input }),
+  setDefinitionStatus: (projectId: Id, id: Id, status: DefinitionStatus) =>
+    call("set_definition_status", { projectId, id, status }),
+  /** Deletes a definition; the returned token puts it back (Undo) for a short time. */
+  deleteDefinition: (projectId: Id, id: Id) => call("delete_definition", { projectId, id }),
+  restoreDefinition: (projectId: Id, undo: Id) => call("restore_definition", { projectId, undo }),
   /** Opens the system file picker (shown by the backend) and copies the picked files in. */
   addProjectFiles: (projectId: Id) => call("add_project_files", { projectId }),
   removeProjectFile: (projectId: Id, fileId: Id) => call("remove_project_file", { projectId, fileId }),

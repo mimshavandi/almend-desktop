@@ -36,6 +36,10 @@ import type {
   HubSearchPage,
   Project,
   ProjectFile,
+  DefinitionInput,
+  DefinitionTarget,
+  DefinitionView,
+  Id,
 } from "./types";
 
 const REPLY = (q: string, turn: number) =>
@@ -82,6 +86,56 @@ export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
+  // Data definitions per project, and the columns of a sample orders file.
+  const definitions: (DefinitionView & { project_id: Id })[] = [];
+  const heldDefinitions = new Map<Id, DefinitionView & { project_id: Id }>();
+  const defFiles = [
+    {
+      file: "orders.csv",
+      columns: [
+        { name: "order_id", kind: "number" as const },
+        { name: "customer_name", kind: "text" as const },
+        { name: "amount", kind: "number" as const },
+        { name: "status", kind: "text" as const },
+        { name: "ordered_on", kind: "date" as const },
+      ],
+    },
+  ];
+  const defWords = (t: DefinitionTarget, synonyms: string[], description: string | null): string => {
+    if (t.kind === "join") return `${t.from.file} ${t.from.column} matches ${t.to.file} ${t.to.column}`;
+    if (t.kind === "term") {
+      const parts = [
+        ...(synonyms.length > 0 ? [`also ${synonyms.join(", ")}`] : []),
+        ...(t.column ? [`the ${t.column.column} column in ${t.column.file}`] : []),
+      ];
+      return parts.length > 0 ? parts.join("; ") : (description ?? "");
+    }
+    const op = { sum: "Sum", mean: "Mean", median: "Median", min: "Minimum", max: "Maximum", count: "Count" }[t.query.op];
+    const figure =
+      t.query.op === "count" && t.query.measure === undefined
+        ? `Count of rows in ${t.file}`
+        : `${op} of ${t.query.measure ?? ""} in ${t.file}`;
+    const ops = { is: "is", is_not: "is not", contains: "contains", at_least: "is at least", at_most: "is at most", above: "is above", below: "is below" };
+    const f = t.query.filters ?? [];
+    return f.length === 0 ? figure : `${figure}, where ${f.map((c) => `${c.column} ${ops[c.op]} ${c.value}`).join(" and ")}`;
+  };
+  const defUnusable = (t: DefinitionTarget): string | null => {
+    const refs =
+      t.kind === "metric"
+        ? [t.query.measure, ...(t.query.filters ?? []).map((f) => f.column)].filter((c): c is string => c !== undefined).map((column) => ({ file: t.file, column }))
+        : t.kind === "join"
+          ? [t.from, t.to]
+          : t.column
+            ? [t.column]
+            : [];
+    for (const r of refs) {
+      const file = defFiles.find((f) => f.file.toLowerCase() === r.file.toLowerCase());
+      if (file === undefined) return `${r.file} isn't one of this project's data files.`;
+      if (!file.columns.some((c) => c.name.toLowerCase() === r.column.toLowerCase()))
+        return `${file.file} has no column "${r.column}". Its columns are: ${file.columns.map((c) => `"${c.name}"`).join(", ")}.`;
+    }
+    return null;
+  };
   const liveProject = (pid: string) => {
     const p = projects.find((x) => x.id === pid && x.deleted_at === null);
     if (p === undefined) throw { code: "not_found", message: "This project was deleted." };
@@ -656,6 +710,8 @@ export function createMockApi(): Api {
       convs.length = 0;
       projects.length = 0;
       projectFiles.length = 0;
+      definitions.length = 0;
+      heldDefinitions.clear();
       msgs.clear();
       deleted.clear();
       keys.clear();
@@ -729,6 +785,71 @@ export function createMockApi(): Api {
       c.project_id = pid;
       c.updated_at = now();
       return before;
+    },
+    listDefinitions: async (pid) => {
+      liveProject(pid);
+      return {
+        definitions: definitions.filter((d) => d.project_id === pid).map(({ project_id: _p, ...d }) => d),
+        files: defFiles,
+      };
+    },
+    saveDefinition: async (pid, did, input: DefinitionInput) => {
+      liveProject(pid);
+      const why = defUnusable(input.target);
+      if (why !== null) throw { code: "invalid_input", message: why };
+      const name = input.name.trim();
+      if (name === "") throw { code: "invalid_input", message: "The name can't be empty." };
+      if (definitions.some((d) => d.project_id === pid && d.id !== did && d.name.toLowerCase() === name.toLowerCase()))
+        throw { code: "invalid_input", message: `There's already a definition called "${name}". Edit that one, or choose another name.` };
+      const old = did === null ? undefined : definitions.find((d) => d.id === did && d.project_id === pid);
+      if (did !== null && old === undefined) throw { code: "not_found", message: "That definition no longer exists." };
+      const kind = input.target.kind;
+      const next: DefinitionView & { project_id: Id } = {
+        id: old?.id ?? id(),
+        project_id: pid,
+        kind,
+        name,
+        synonyms: input.synonyms,
+        description: input.description,
+        words: defWords(input.target, input.synonyms, input.description),
+        status: input.status,
+        set_at_ms: now(),
+        source: old?.source ?? { kind: "added" },
+        unusable: null,
+        target: input.target,
+        versions: old ? [{ name: old.name, words: old.words, status: old.status, set_at_ms: old.set_at_ms }, ...old.versions].slice(0, 32) : [],
+      };
+      if (old) definitions.splice(definitions.indexOf(old), 1, next);
+      else definitions.push(next);
+      const { project_id: _p, ...out } = next;
+      return out;
+    },
+    setDefinitionStatus: async (pid, did, status) => {
+      const d = definitions.find((x) => x.id === did && x.project_id === pid);
+      if (d === undefined) throw { code: "not_found", message: "That definition no longer exists." };
+      if (d.status !== status) {
+        d.versions = [{ name: d.name, words: d.words, status: d.status, set_at_ms: d.set_at_ms }, ...d.versions].slice(0, 32);
+        d.status = status;
+        d.set_at_ms = now();
+      }
+      const { project_id: _p, ...out } = d;
+      return out;
+    },
+    deleteDefinition: async (pid, did) => {
+      const i = definitions.findIndex((x) => x.id === did && x.project_id === pid);
+      if (i < 0) throw { code: "not_found", message: "That definition no longer exists." };
+      const [d] = definitions.splice(i, 1);
+      const undo = id();
+      if (d !== undefined) heldDefinitions.set(undo, d);
+      return { undo };
+    },
+    restoreDefinition: async (pid, undo) => {
+      const d = heldDefinitions.get(undo);
+      heldDefinitions.delete(undo);
+      if (d === undefined || d.project_id !== pid) throw { code: "expired", message: "The definition can no longer be restored." };
+      definitions.push(d);
+      const { project_id: _p, ...out } = d;
+      return out;
     },
     listProjectFiles: async (pid) => {
       liveProject(pid);

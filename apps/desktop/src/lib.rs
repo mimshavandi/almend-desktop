@@ -16,6 +16,7 @@ pub mod commands;
 pub mod connect;
 pub mod data_tools;
 pub mod deeplink;
+pub mod definitions;
 pub mod distribution;
 pub mod error;
 #[cfg(any(fake_model, test))]
@@ -328,6 +329,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             projects::restore_project,
             projects::move_conversation,
             projects::list_project_files,
+            definitions::list_definitions,
+            definitions::save_definition,
+            definitions::set_definition_status,
+            definitions::delete_definition,
+            definitions::restore_definition,
             projects::add_project_files,
             projects::remove_project_file,
             projects::restore_project_file,
