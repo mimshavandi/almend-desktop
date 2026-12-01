@@ -425,10 +425,11 @@ mod prompt_cache_tests {
     use super::PromptCache;
 
     #[test]
-    fn other_chats_get_a_tenth_of_the_ram_at_most_2_gib() {
+    fn other_chats_get_a_twentieth_of_the_ram_at_most_2_gib() {
         let gib = 1u64 << 30;
-        assert_eq!(PromptCache::for_ram(8 * gib).ram_bytes, 8 * gib / 10);
-        assert_eq!(PromptCache::for_ram(16 * gib).ram_bytes, 16 * gib / 10);
+        assert_eq!(PromptCache::for_ram(8 * gib).ram_bytes, 8 * gib / 20);
+        assert_eq!(PromptCache::for_ram(16 * gib).ram_bytes, 16 * gib / 20);
+        assert_eq!(PromptCache::for_ram(32 * gib).ram_bytes, 32 * gib / 20);
         assert_eq!(PromptCache::for_ram(64 * gib).ram_bytes, 2 * gib);
         assert!(PromptCache::for_ram(8 * gib).enabled);
         assert!(!PromptCache::off().enabled);

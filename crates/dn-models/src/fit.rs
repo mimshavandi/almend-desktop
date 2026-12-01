@@ -485,7 +485,7 @@ pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> E
     } else {
         prompt_cache_cost(mach.prompt_cache_bytes())
     };
-    let need = w + kvb + o + pc;
+    let need = w.saturating_add(kvb).saturating_add(o).saturating_add(pc);
     let full = Placement::FULL;
     let (budget, ratio, status, placement) = match mach.memory {
         MemoryKind::Unified { gpu_budget } => {
@@ -515,7 +515,7 @@ pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> E
             let g = ((vram as f64 * 0.9) as u64).saturating_sub(GPU_DRIVER_RESERVE);
             let c = mach.cpu_budget();
             // The prompt cache is in system RAM, not on the GPU.
-            let need = need - pc;
+            let need = need.saturating_sub(pc);
             if need <= g {
                 let r = (need as f64 / g as f64).max(pc as f64 / c as f64);
                 (g, r, status_of(r), full)
@@ -539,7 +539,8 @@ pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> E
                         },
                     )
                 };
-                let r = (gpu_bytes as f64 / g as f64).max((cpu_bytes + pc) as f64 / c as f64);
+                let r = (gpu_bytes as f64 / g as f64)
+                    .max(cpu_bytes.saturating_add(pc) as f64 / c as f64);
                 (g, r, worse(status_of(r), FitStatus::Caution), placement)
             }
         }
@@ -868,6 +869,24 @@ mod tests {
         );
         // Qwen3-8B-sized models keep 32k on 16 GB with the default cap (#607).
         assert_eq!(fit(&llama8b(), &mac16).recommended.n_ctx, 32768);
+    }
+
+    #[test]
+    fn a_huge_prompt_cache_cap_does_not_wrap() {
+        for mach in [
+            Machine::unified(16 * GIB),
+            Machine::cpu_only(16 * GIB),
+            Machine::discrete(16 * GIB, 24 * GIB),
+        ] {
+            let e = estimate(
+                &llama8b(),
+                &mach.with_prompt_cache_cap(u64::MAX),
+                8192,
+                KvType::F16,
+            );
+            assert_eq!(e.need_bytes, u64::MAX);
+            assert_eq!(e.status, FitStatus::MemoryBlocked, "{mach:?}");
+        }
     }
 
     #[test]
