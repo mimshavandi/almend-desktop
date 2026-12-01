@@ -26,6 +26,7 @@ pub mod knowledge;
 pub mod links;
 pub mod local;
 pub mod mcp;
+pub mod memory;
 pub mod models;
 pub mod node;
 pub mod node_sync;
@@ -334,6 +335,22 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             definitions::set_definition_status,
             definitions::delete_definition,
             definitions::restore_definition,
+            memory::get_memory,
+            memory::set_memory_settings,
+            memory::list_memories,
+            memory::list_pending_memories,
+            memory::memory_why,
+            memory::add_memory,
+            memory::edit_memory,
+            memory::keep_memory,
+            memory::dismiss_memory,
+            memory::dismiss_all_memories,
+            memory::undo_dismiss_memories,
+            memory::delete_memory,
+            memory::restore_memory,
+            memory::delete_all_memories,
+            memory::restore_all_memories,
+            memory::export_memories,
             projects::add_project_files,
             projects::remove_project_file,
             projects::restore_project_file,

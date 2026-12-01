@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-all-memories"
+description = "Enables the dismiss_all_memories command without any pre-configured scope."
+commands.allow = ["dismiss_all_memories"]
+
+[[permission]]
+identifier = "deny-dismiss-all-memories"
+description = "Denies the dismiss_all_memories command without any pre-configured scope."
+commands.deny = ["dismiss_all_memories"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-undo-dismiss-memories"
+description = "Enables the undo_dismiss_memories command without any pre-configured scope."
+commands.allow = ["undo_dismiss_memories"]
+
+[[permission]]
+identifier = "deny-undo-dismiss-memories"
+description = "Denies the undo_dismiss_memories command without any pre-configured scope."
+commands.deny = ["undo_dismiss_memories"]
