@@ -1027,3 +1027,73 @@ fn delete_all_memories_takes_the_map_and_undo_brings_it_back() {
     assert_eq!(pending_links(&c).unwrap().len(), 1);
     assert_eq!(merge_proposals(&c).unwrap().len(), 1);
 }
+
+#[test]
+fn undo_of_delete_all_keeps_what_the_person_removed_removed() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    let l = active_links(&c, &p.id).unwrap().remove(0);
+    remove_link(&c, &l.id).unwrap();
+    let name = entity(&c, &p.id)
+        .unwrap()
+        .unwrap()
+        .aliases
+        .into_iter()
+        .find(|a| a.kind == AliasKind::Name)
+        .unwrap();
+    remove_alias(&c, &name.id).unwrap();
+    let addon = Scope::Addon("mail".into());
+    let mut a = received("m9", party("x@example.com", None, None), true);
+    a.scope = addon.clone();
+    observe(&c, &a).unwrap();
+    let x = matching_alias(&c, &addon, AliasKind::Email, "x@example.com")
+        .unwrap()
+        .remove(0);
+    let xa = entity(&c, &x.id).unwrap().unwrap().aliases.remove(0);
+    remove_alias(&c, &xa.id).unwrap();
+
+    let gone = crate::delete_all_memories(&c).unwrap();
+    assert_eq!(
+        gone.removed.len(),
+        2,
+        "the link's and the name's, not the add-on's"
+    );
+    assert_eq!(count(&c, "memory_map_removed"), 1);
+    let r = crate::restore_all(&c, &gone, |_| true).unwrap();
+    assert_eq!(r.map.left_out_removals, 0);
+    assert_eq!(count(&c, "memory_map_removed"), 3);
+    // Mail seen again doesn't relearn them: the link comes back only as a suggestion, and
+    // the name stays removed.
+    let o = observe(&c, &received("m2", dana(), true)).unwrap();
+    assert!(
+        o.refused
+            .iter()
+            .any(|r| r.what == Refusable::NameAlias && r.why == RefusedWhy::RemovedByYou)
+    );
+    assert!(active_links(&c, &p.id).unwrap().is_empty());
+    assert_eq!(pending_links(&c).unwrap().len(), 1);
+}
+
+#[test]
+fn undo_of_delete_all_leaves_out_a_removed_origins_records() {
+    let c = db();
+    let mail = OriginId::mcp("gmail").unwrap();
+    let mut m = received("m1", dana(), true);
+    m.origins = Origins::one(mail.clone(), dn_store::retention::stamp(&c, &mail).unwrap());
+    observe(&c, &m).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    let name = entity(&c, &p.id)
+        .unwrap()
+        .unwrap()
+        .aliases
+        .into_iter()
+        .find(|a| a.kind == AliasKind::Name)
+        .unwrap();
+    remove_alias(&c, &name.id).unwrap();
+    let gone = crate::delete_all_memories(&c).unwrap();
+    dn_store::retention::revoke(&c, &mail).unwrap();
+    let r = crate::restore_all(&c, &gone, |_| true).unwrap();
+    assert_eq!(r.map.left_out_removals, 1);
+    assert_eq!(count(&c, "memory_map_removed"), 0);
+}

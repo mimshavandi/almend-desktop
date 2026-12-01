@@ -967,6 +967,9 @@ pub struct DeletedAll {
     /// The people, organisations and projects, with their aliases, links and the links and
     /// merges waiting (ADR-0020 §4.3).
     pub entities: Vec<crate::map::DeletedEntity>,
+    /// What the person had removed from what the mail made, so an Undo keeps it removed.
+    #[serde(default)]
+    pub removed: Vec<crate::map::RemovalRecord>,
 }
 
 /// "Delete all memories": account and project memories, the suggestions waiting, and the
@@ -982,9 +985,11 @@ pub fn delete_all_memories(conn: &Connection) -> Result<DeletedAll> {
             .iter()
             .map(|id| delete(conn, id))
             .collect::<Result<_>>()?;
+        let (entities, removed) = crate::map::delete_all(conn)?;
         Ok(DeletedAll {
             items,
-            entities: crate::map::delete_all(conn)?,
+            entities,
+            removed,
         })
     })
 }
@@ -1016,6 +1021,7 @@ pub fn restore_all(
             }
         }
         out.map = crate::map::restore_set(conn, &d.entities, &still_allowed, false)?;
+        out.map.left_out_removals = crate::map::restore_removals(conn, &d.removed, &still_allowed)?;
         Ok(out)
     })
 }
