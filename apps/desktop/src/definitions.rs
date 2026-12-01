@@ -54,7 +54,7 @@ pub struct FileView {
 
 #[derive(Clone, Debug, Serialize)]
 pub struct SourceView {
-    /// `added` or `correction`.
+    /// `added`, `correction` or `imported`.
     pub kind: &'static str,
     /// The chat a correction came from, while it exists.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -64,6 +64,9 @@ pub struct SourceView {
     /// The person's words the suggestion quoted.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+    /// The file an imported definition came from.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -160,6 +163,14 @@ fn source_view(state: &AppState, s: &Source) -> SourceView {
             conversation_id: None,
             conversation_title: None,
             quote: None,
+            file: None,
+        },
+        Source::Imported { file, .. } => SourceView {
+            kind: "imported",
+            conversation_id: None,
+            conversation_title: None,
+            quote: None,
+            file: Some(file.clone()),
         },
         Source::Correction {
             conversation,
@@ -176,6 +187,7 @@ fn source_view(state: &AppState, s: &Source) -> SourceView {
                 conversation_id: title.as_ref().map(|_| *conversation),
                 conversation_title: title,
                 quote: Some(quote.clone()),
+                file: None,
             }
         }
     }

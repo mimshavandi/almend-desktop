@@ -100,10 +100,12 @@ export interface DefinitionView {
   status: DefinitionStatus;
   set_at_ms: number;
   source: {
-    kind: "added" | "correction";
+    kind: "added" | "correction" | "imported";
     conversation_id?: Id;
     conversation_title?: string;
     quote?: string;
+    /** The file an imported definition came from. */
+    file?: string;
   };
   /** Why it no longer fits its files, if it doesn't. */
   unusable: string | null;

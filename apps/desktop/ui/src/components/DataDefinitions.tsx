@@ -75,19 +75,22 @@ function when(ms: number): string {
   });
 }
 
-/** "Confirmed by you, 1 Dec · From your correction in “Q3 sales”". */
+/**
+ * "Confirmed by you, 1 Dec · From your correction in “Q3 sales”", or for a draft
+ * "Draft · Imported from shared.yaml, 1 Dec".
+ */
 function helpLine(d: DefinitionView): string {
-  const status =
-    d.status === "confirmed"
-      ? `Confirmed by you, ${when(d.set_at_ms)}`
-      : `Draft · set by you, ${when(d.set_at_ms)}`;
   const from =
     d.source.kind === "correction"
       ? d.source.conversation_title !== undefined
         ? `From your correction in “${d.source.conversation_title}”`
         : "From your correction in a chat"
-      : "Added by you";
-  return `${status} · ${from}`;
+      : d.source.kind === "imported"
+        ? `Imported from ${d.source.file ?? "a file"}`
+        : "Added by you";
+  return d.status === "confirmed"
+    ? `Confirmed by you, ${when(d.set_at_ms)} · ${from}`
+    : `Draft · ${from}, ${when(d.set_at_ms)}`;
 }
 
 type Load =
