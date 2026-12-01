@@ -94,6 +94,21 @@ A React artifact may be several files: `index.tsx` (the entry) plus modules, `.c
   - **No `.svg` files.** An SVG asset could become a document with script if the frame navigated itself to its `blob:` URL, and that document wouldn't have the bridge's guards. SVG in JSX works as before.
 - **The append-only rule holds:** the new `files` column is part of a version. A redaction (ADR-0022) clears it with the content, and the trigger allows nothing else.
 
+### C10. What an artifact may do, and its storage (ADR-0024 §4)
+An artifact gets nothing beyond rendering unless it **declares** an item in its tool call (`capabilities`, stored with the version; the app never reads it from the code) and the person **allows** it for that artifact. The first item is `storage`.
+- **The store** (dn-artifacts `storage.rs`):
+  - `artifact_grants` holds the person's answer per artifact and item; no answer is no.
+  - `artifact_storage` is each artifact's key-value store: keys up to 512 bytes, 5 MB per artifact counting keys and values. A write that doesn't fit is refused and nothing changes.
+  - Both go with their artifact (`ON DELETE CASCADE`, and the purge clears orphans too).
+- **Origins (ADR-0022):** a stored value carries the origins of the version that wrote it, and a removal deletes matching entries, key and all. `origins_present` includes them, so the sweep finds them.
+- **Part of the version:** `capabilities` can't be changed in place, because the append-only trigger pins it. A redaction keeps it.
+- **Default deny:** no answer is no, and nothing allows an item but the person's Allow in the pane. Until the pane exists, no grant can exist, so every `window.almend.storage` call is refused with a clear error. There's no fallback to allowed anywhere.
+- **Which versions ask again:** grants are kept across restarts, per artifact. A version that declares an item the artifact wasn't granted before asks again for that item only. A version the model made keeps storage; model and network (later steps) are paused until the person confirms.
+- **Incognito chats:** an artifact made in an incognito chat gets no storage. Its calls are refused ("Storage isn't available in an incognito chat"), with no memory-only stand-in, so nothing it does outlives the chat. Nothing from it is indexed.
+- **Stored values are untrusted data written by artifact code.** They're never put into a model's prompt, memory or the search index unless a later step's ADR says so. The Permissions dialog shows them only as text.
+- **Sync:** artifact storage and grants stay on this device. Artifacts aren't in dn-sync's records yet. When they sync, storage rides the existing end-to-end encrypted sync, and an ADR-0022 removal cascades as a tombstone (#624).
+- **The bridge** (next) checks each request in Rust against the render it came from, the declared item and the grant, before it reaches the store. Until then nothing in the app calls the store.
+
 ## Shell requirements (W-shell, `apps/desktop`)
 | # | Requirement | Why |
 |---|---|---|

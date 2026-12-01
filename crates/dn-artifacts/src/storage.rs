@@ -1,0 +1,361 @@
+//! What an artifact may do beyond rendering (ADR-0024 §4): the person's answer per artifact and
+//! item (`artifact_grants`), and an artifact's own key-value storage (`artifact_storage`).
+//!
+//! This is the store only. The bridge checks each request against the render it came from and
+//! the grants before it gets here (apps/desktop). A value carries the origins of the version that
+//! wrote it (ADR-0022); [`crate::remove_by_origin`] deletes it, key and all.
+
+use crate::error::{ArtifactError, Result};
+use crate::store::WriteTx;
+use dn_core::Id;
+use dn_core::artifact::ArtifactCapability;
+use dn_core::origin::Origins;
+use rusqlite::{Connection, OptionalExtension, params};
+
+/// An artifact's storage: keys and values together (bytes).
+pub const MAX_STORAGE_BYTES: usize = 5 * 1024 * 1024;
+/// Longest key (bytes).
+pub const MAX_KEY_BYTES: usize = 512;
+
+const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+
+/// The person's answer for one item of one artifact.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct Grant {
+    pub capability: ArtifactCapability,
+    pub allowed: bool,
+    /// RFC 3339.
+    pub decided_at: String,
+}
+
+fn capability_key(c: ArtifactCapability) -> &'static str {
+    match c {
+        ArtifactCapability::Storage => "storage",
+    }
+}
+
+fn parse_capability(s: &str) -> Result<ArtifactCapability> {
+    match s {
+        "storage" => Ok(ArtifactCapability::Storage),
+        other => Err(ArtifactError::Corrupt(format!("capability `{other}`"))),
+    }
+}
+
+/// Grants and storage over a connection the app owns. Migrations must have run.
+pub struct ArtifactData<'c> {
+    conn: &'c Connection,
+}
+
+impl<'c> ArtifactData<'c> {
+    pub fn new(conn: &'c Connection) -> Self {
+        Self { conn }
+    }
+
+    fn ensure_exists(&self, id: Id) -> Result<()> {
+        self.conn
+            .query_row(
+                "SELECT 1 FROM artifact_artifacts WHERE id = ?1",
+                [id.to_string()],
+                |_| Ok(()),
+            )
+            .optional()?
+            .ok_or(ArtifactError::NotFound { id })
+    }
+
+    /// The person's answers for an artifact, by item.
+    pub fn grants(&self, id: Id) -> Result<Vec<Grant>> {
+        let mut st = self.conn.prepare(
+            "SELECT capability, allowed, decided_at FROM artifact_grants WHERE artifact_id = ?1 ORDER BY capability",
+        )?;
+        let rows = st
+            .query_map([id.to_string()], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, bool>(1)?,
+                    r.get::<_, String>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(c, allowed, decided_at)| {
+                Ok(Grant {
+                    capability: parse_capability(&c)?,
+                    allowed,
+                    decided_at,
+                })
+            })
+            .collect()
+    }
+
+    /// Whether the person allowed `capability` for this artifact (no answer is no).
+    pub fn is_allowed(&self, id: Id, capability: ArtifactCapability) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT allowed FROM artifact_grants WHERE artifact_id = ?1 AND capability = ?2",
+                params![id.to_string(), capability_key(capability)],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
+    /// Record the person's answer (Allow, Don't allow, Turn off, or Undo).
+    pub fn set_grant(
+        &self,
+        id: Id,
+        capability: ArtifactCapability,
+        allowed: bool,
+    ) -> Result<Grant> {
+        self.ensure_exists(id)?;
+        let decided_at: String = self.conn.query_row(
+            &format!(
+                "INSERT INTO artifact_grants (artifact_id, capability, allowed, decided_at)
+                 VALUES (?1, ?2, ?3, {NOW})
+                 ON CONFLICT (artifact_id, capability) DO UPDATE
+                    SET allowed = excluded.allowed, decided_at = excluded.decided_at
+                 RETURNING decided_at"
+            ),
+            params![id.to_string(), capability_key(capability), allowed],
+            |r| r.get(0),
+        )?;
+        Ok(Grant {
+            capability,
+            allowed,
+            decided_at,
+        })
+    }
+
+    pub fn get(&self, id: Id, key: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT value FROM artifact_storage WHERE artifact_id = ?1 AND key = ?2",
+                params![id.to_string(), key],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Store `value` under `key`, tagged with the writing version's `origins`. Refused (and
+    /// nothing changes) when the artifact's storage would go over [`MAX_STORAGE_BYTES`].
+    pub fn set(&self, id: Id, key: &str, value: &str, origins: &Origins) -> Result<()> {
+        if key.is_empty() || key.len() > MAX_KEY_BYTES {
+            return Err(ArtifactError::InvalidStorage(format!(
+                "a key must be 1 to {MAX_KEY_BYTES} bytes"
+            )));
+        }
+        self.ensure_exists(id)?;
+        let tx = WriteTx::begin(self.conn)?;
+        let others: i64 = tx.conn.query_row(
+            "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0)
+             FROM artifact_storage WHERE artifact_id = ?1 AND key != ?2",
+            params![id.to_string(), key],
+            |r| r.get(0),
+        )?;
+        let total = others as usize + key.len() + value.len();
+        if total > MAX_STORAGE_BYTES {
+            return Err(ArtifactError::StorageFull {
+                max: MAX_STORAGE_BYTES,
+                needed: total,
+            });
+        }
+        tx.conn.execute(
+            &format!(
+                "INSERT INTO artifact_storage (artifact_id, key, value, origins, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, {NOW})
+                 ON CONFLICT (artifact_id, key) DO UPDATE
+                    SET value = excluded.value, origins = excluded.origins, updated_at = excluded.updated_at"
+            ),
+            params![id.to_string(), key, value, origins.to_json()],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Returns whether the key was there.
+    pub fn delete(&self, id: Id, key: &str) -> Result<bool> {
+        Ok(self.conn.execute(
+            "DELETE FROM artifact_storage WHERE artifact_id = ?1 AND key = ?2",
+            params![id.to_string(), key],
+        )? > 0)
+    }
+
+    pub fn keys(&self, id: Id) -> Result<Vec<String>> {
+        let mut st = self
+            .conn
+            .prepare("SELECT key FROM artifact_storage WHERE artifact_id = ?1 ORDER BY key")?;
+        let keys = st
+            .query_map([id.to_string()], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        Ok(keys)
+    }
+
+    /// Bytes used, keys and values together.
+    pub fn usage(&self, id: Id) -> Result<usize> {
+        let n: i64 = self.conn.query_row(
+            "SELECT COALESCE(SUM(LENGTH(CAST(key AS BLOB)) + LENGTH(CAST(value AS BLOB))), 0)
+             FROM artifact_storage WHERE artifact_id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )?;
+        Ok(n as usize)
+    }
+
+    /// Clear storage: everything the artifact stored. Returns how many keys went.
+    pub fn clear(&self, id: Id) -> Result<usize> {
+        Ok(self.conn.execute(
+            "DELETE FROM artifact_storage WHERE artifact_id = ?1",
+            [id.to_string()],
+        )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::tests::db;
+    use crate::{ArtifactStore, OpContext, origins_present, remove_by_origin};
+    use dn_core::artifact::ArtifactType;
+    use dn_core::origin::{OriginId, Removal, Stamp};
+
+    fn artifact(conn: &Connection, conv: Id, caps: &[ArtifactCapability]) -> Id {
+        ArtifactStore::new(conn)
+            .create(
+                conv,
+                &ArtifactType::React,
+                "App",
+                "export default () => null;",
+                &[],
+                caps,
+                &OpContext::model(None),
+            )
+            .unwrap()
+            .artifact_id
+    }
+
+    fn gmail() -> Origins {
+        Origins::one(
+            OriginId::mcp("gmail").unwrap(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 1,
+            },
+        )
+    }
+
+    #[test]
+    fn grants_start_unanswered_and_record_each_answer() {
+        let c = db();
+        let id = artifact(&c, Id::new(), &[ArtifactCapability::Storage]);
+        let d = ArtifactData::new(&c);
+        assert!(d.grants(id).unwrap().is_empty());
+        assert!(
+            !d.is_allowed(id, ArtifactCapability::Storage).unwrap(),
+            "no answer is no"
+        );
+        assert!(
+            d.set_grant(id, ArtifactCapability::Storage, true)
+                .unwrap()
+                .allowed
+        );
+        assert!(d.is_allowed(id, ArtifactCapability::Storage).unwrap());
+        d.set_grant(id, ArtifactCapability::Storage, false).unwrap();
+        assert!(
+            !d.is_allowed(id, ArtifactCapability::Storage).unwrap(),
+            "turned off"
+        );
+        assert_eq!(d.grants(id).unwrap().len(), 1);
+        assert!(matches!(
+            d.set_grant(Id::new(), ArtifactCapability::Storage, true),
+            Err(ArtifactError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn storage_keeps_values_per_artifact_within_the_limit() {
+        let c = db();
+        let conv = Id::new();
+        let (a, b) = (artifact(&c, conv, &[]), artifact(&c, conv, &[]));
+        let d = ArtifactData::new(&c);
+        d.set(a, "habits", "[1,2]", &Origins::new()).unwrap();
+        d.set(a, "theme", "dark", &Origins::new()).unwrap();
+        assert_eq!(d.get(a, "habits").unwrap().as_deref(), Some("[1,2]"));
+        assert_eq!(
+            d.get(b, "habits").unwrap(),
+            None,
+            "another artifact's storage"
+        );
+        assert_eq!(d.keys(a).unwrap(), ["habits", "theme"]);
+        assert_eq!(d.usage(a).unwrap(), "habits[1,2]themedark".len());
+        d.set(a, "theme", "light", &Origins::new()).unwrap();
+        assert_eq!(d.get(a, "theme").unwrap().as_deref(), Some("light"));
+        assert!(d.delete(a, "theme").unwrap());
+        assert!(!d.delete(a, "theme").unwrap());
+        // The key's own rules.
+        assert!(d.set(a, "", "x", &Origins::new()).is_err());
+        assert!(
+            d.set(a, &"k".repeat(MAX_KEY_BYTES + 1), "x", &Origins::new())
+                .is_err()
+        );
+        // Keys and values count; a value that doesn't fit is refused and nothing changes.
+        let big = "x".repeat(MAX_STORAGE_BYTES - "habits[1,2]".len() - "big".len());
+        d.set(a, "big", &big, &Origins::new()).unwrap();
+        assert_eq!(d.usage(a).unwrap(), MAX_STORAGE_BYTES);
+        assert!(matches!(
+            d.set(a, "more", "y", &Origins::new()),
+            Err(ArtifactError::StorageFull { .. })
+        ));
+        assert_eq!(d.get(a, "more").unwrap(), None);
+        // Replacing a value counts only the new one.
+        d.set(a, "big", "small", &Origins::new()).unwrap();
+        assert_eq!(d.clear(a).unwrap(), 2);
+        assert!(d.keys(a).unwrap().is_empty());
+        assert!(matches!(
+            d.set(Id::new(), "k", "v", &Origins::new()),
+            Err(ArtifactError::NotFound { .. })
+        ));
+    }
+
+    #[test]
+    fn storage_and_grants_go_with_the_artifact() {
+        let c = db();
+        let conv = Id::new();
+        let id = artifact(&c, conv, &[ArtifactCapability::Storage]);
+        let d = ArtifactData::new(&c);
+        d.set_grant(id, ArtifactCapability::Storage, true).unwrap();
+        d.set(id, "k", "v", &Origins::new()).unwrap();
+        ArtifactStore::new(&c).delete_conversation(conv).unwrap();
+        let left: i64 = c
+            .query_row("SELECT (SELECT COUNT(*) FROM artifact_grants) + (SELECT COUNT(*) FROM artifact_storage)", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
+    fn a_removal_deletes_tagged_values_keys_and_all() {
+        let c = db();
+        let id = artifact(&c, Id::new(), &[]);
+        let d = ArtifactData::new(&c);
+        d.set(id, "from-mail SECRET", "Lease ends May", &gmail())
+            .unwrap();
+        d.set(id, "mine", "kept", &Origins::new()).unwrap();
+        assert!(
+            origins_present(&c)
+                .unwrap()
+                .iter()
+                .any(|(o, _)| o.as_str() == "mcp:gmail")
+        );
+        let n = remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: OriginId::mcp("gmail").unwrap(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        assert_eq!(n, 1);
+        assert_eq!(d.keys(id).unwrap(), ["mine"]);
+        assert!(origins_present(&c).unwrap().is_empty());
+    }
+}
