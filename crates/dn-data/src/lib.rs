@@ -10,12 +10,14 @@
 //! Inc.), reimplemented in Rust; no code was copied. See [`profile`] for what was taken and
 //! what was added.
 //!
-//! Pure: bytes in, facts out. Nothing here reads files by path, writes anything or uses the
-//! network. Cell text is data from the file; whoever shows a fact sheet to a model renders
-//! it as untrusted content.
+//! Bytes in, facts out: nothing here reads files by path or uses the network. Cell text is
+//! data from the file; whoever shows a fact sheet to a model renders it as untrusted
+//! content. The one thing stored is a project's [`definitions`], through the connection the
+//! app passes in ([`definitions::store`]), and only as the person chose.
 
 pub mod aggregate;
 pub mod csv;
+pub mod definitions;
 pub mod profile;
 pub mod table;
 pub mod tool;
