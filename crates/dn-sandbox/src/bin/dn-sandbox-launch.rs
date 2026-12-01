@@ -192,8 +192,9 @@ fn enter_network(net: &dn_sandbox::spec::NetSpec) -> Result<(), String> {
     unshare_user_and_net().map_err(|e| format!("a network namespace for the server: {e}"))?;
     dn_sandbox::linux::map_ids(uid, gid).map_err(|e| {
         format!(
-            "this system doesn't let the sandbox make a network namespace for the server \
-             ({e}); on Ubuntu, it needs your permission first"
+            "{}: the sandbox can't make a network namespace for the server ({e}); on Ubuntu, \
+             it needs your permission first",
+            dn_sandbox::spec::REFUSED_USERNS
         )
     })?;
     dn_sandbox::linux::loopback_up()?;
@@ -222,7 +223,7 @@ fn run(_spec: LaunchSpec) -> ! {
 
 /// `unshare` for the server's namespaces: a new user namespace and a new network namespace,
 /// nothing else. The second of the launcher's two `unsafe` blocks (approved by the owner,
-/// 2026-11-29); `scripts/check-unsafe.py` allows exactly this call, with these flags.
+/// 2026-11-29); `crates/xtask-unsafe` allows exactly this call, with these flags.
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]
 fn unshare_user_and_net() -> ::rustix::io::Result<()> {

@@ -606,6 +606,12 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .dn-dialog-body ul { margin: 0; padding-left: var(--dn-space-5); display: grid; gap: var(--dn-space-1); }
 .dn-dialog-body strong { color: var(--dn-color-text); }
 .dn-dialog-actions { display: flex; justify-content: flex-end; gap: var(--dn-space-2); }
+/* SandboxPermission (Linux): the consent dialog's two headed parts. */
+.sp-body { display: grid; gap: var(--dn-space-2); }
+.sp-h { margin: var(--dn-space-2) 0 0; font-weight: var(--dn-weight-medium); color: var(--dn-color-text); }
+.sp-p { margin: 0; }
+.sp-mono { font-family: var(--font-mono); font-size: var(--dn-text-xs); overflow-wrap: anywhere; }
+.sp-foot { margin: var(--dn-space-2) 0 0; }
 @keyframes dn-fade-in { from { opacity: 0; } }
 
 /* ---------- responsive (§3) ---------- */

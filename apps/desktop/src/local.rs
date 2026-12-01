@@ -292,6 +292,10 @@ impl<B: InferenceBackend> Drop for Resident<B> {
     }
 }
 
+/// The loaded embedding model: its id, the model, and its file's SHA-256 (the catalogue's;
+/// `None` for a model from elsewhere).
+type EmbeddingSlot<B> = (String, Arc<LoadedModel<B>>, Option<String>);
+
 pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     dir: PathBuf,
     catalog: Catalog,
@@ -314,8 +318,8 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// The one local model the app holds (others may live on briefly in running replies).
     loaded: tokio::sync::Mutex<Option<(String, Arc<Resident<B>>)>>,
     /// The embedding model for knowledge search (#116), in its own slot so it never evicts
-    /// the chat model.
-    embedding: tokio::sync::Mutex<Option<(String, Arc<LoadedModel<B>>)>>,
+    /// the chat model, with the SHA-256 of its file (see [`Self::embedding_model`]).
+    embedding: tokio::sync::Mutex<Option<EmbeddingSlot<B>>>,
     /// Hub downloads and Hugging Face cache models (see [`Self::refresh_externals`]).
     externals: Mutex<Vec<External>>,
     /// The user's Hugging Face cache, read for models to reuse; `None` = don't look (tests).
@@ -464,6 +468,8 @@ fn external_entry(
         tool_support: None,
         template_sha256: None,
         tokenizer_sha256: None,
+        load: None,
+        upstream: None,
     }
 }
 
@@ -543,9 +549,19 @@ pub fn detect_compute() -> (Machine, dn_models::compute::Compute) {
 /// dense model's layers on the CPU); then its recommended context, KV type and placement,
 /// which were estimated together (T-INF-20).
 ///
-/// Prompt reuse is on, with the smaller of 2 GiB and a tenth of the RAM for other chats'
-/// prompts (ADR-0020 §6, #345).
-pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
+/// A catalogue entry's pinned context and KV cache (`pin`, #586) come first, wherever they
+/// fit this machine; then the context and KV type are always set, never llama.cpp's
+/// default. Where the pin doesn't fit, the estimator decides as for any model, and a warning
+/// is logged.
+///
+/// Prompt reuse is on, with the smaller of 2 GiB and a twentieth of the RAM for other chats'
+/// prompts (ADR-0020 §6, #345). Embedding models keep no prompt cache, as the fit estimate
+/// assumes (#607).
+pub fn load_options(
+    path: &Path,
+    machine: &Machine,
+    pin: Option<dn_models::LoadPin>,
+) -> LoadOptions {
     let prompt_cache = dn_inference::PromptCache::for_ram(machine.total_ram);
     let Ok(g) = Gguf::open(path) else {
         return LoadOptions {
@@ -554,9 +570,41 @@ pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
         };
     };
     let fp = ModelFootprint::from_gguf(&g);
+    if let Some(e) = dn_models::fit::pinned(&fp, machine, pin) {
+        // A pin may lower the prompt cache's RAM, to keep headroom (#586).
+        let mut prompt_cache = prompt_cache;
+        if let Some(mib) = pin.and_then(|p| p.prompt_cache_mib) {
+            prompt_cache.ram_bytes = prompt_cache.ram_bytes.min(u64::from(mib) << 20);
+        }
+        return LoadOptions {
+            prompt_cache,
+            n_ctx: Some(e.n_ctx),
+            kv_cache: kv_quant(e.kv),
+            ..options_for(&e, fp.n_layer)
+        };
+    }
+    if let Some(p) = pin {
+        tracing::warn!(
+            "{}: its pinned {} tokens ({:?} KV) don't fit this machine; the fit estimate decides",
+            path.display(),
+            p.n_ctx,
+            p.kv
+        );
+    }
     LoadOptions {
-        prompt_cache,
+        prompt_cache: if fp.embedding {
+            dn_inference::PromptCache::off()
+        } else {
+            prompt_cache
+        },
         ..options_for(&dn_models::fit(&fp, machine).recommended, fp.n_layer)
+    }
+}
+
+fn kv_quant(kv: dn_models::fit::KvType) -> KvCacheQuant {
+    match kv {
+        dn_models::fit::KvType::F16 => KvCacheQuant::F16,
+        dn_models::fit::KvType::Q8_0 => KvCacheQuant::Q8_0,
     }
 }
 
@@ -572,10 +620,7 @@ fn options_for(rec: &dn_models::fit::Estimate, n_layer: u32) -> LoadOptions {
             k if k >= n_layer => MoeOffload::All,
             k => MoeOffload::FirstLayers(k),
         },
-        kv_cache: match rec.kv {
-            dn_models::fit::KvType::F16 => KvCacheQuant::F16,
-            dn_models::fit::KvType::Q8_0 => KvCacheQuant::Q8_0,
-        },
+        kv_cache: kv_quant(rec.kv),
         ..LoadOptions::default()
     }
 }
@@ -613,6 +658,7 @@ fn estimated_footprint(e: &CatalogEntry) -> ModelFootprint {
         swa_kv_elems_per_token: 0,
         sliding_window: 0,
         quant: Some(e.quant.clone()),
+        embedding: dn_models::kind::of_catalog(e).kind == dn_models::kind::ModelKind::Embedding,
     }
 }
 
@@ -1349,9 +1395,9 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         drop(loaded);
         let mut emb = self.embedding.lock().await;
-        if let Some((cur, m)) = emb.take() {
+        if let Some((cur, m, sha)) = emb.take() {
             if cur != id {
-                *emb = Some((cur, m));
+                *emb = Some((cur, m, sha));
             } else {
                 match Arc::try_unwrap(m) {
                     Ok(idle) => {
@@ -1360,7 +1406,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                         }
                     }
                     Err(in_use) => {
-                        *emb = Some((cur, in_use));
+                        *emb = Some((cur, in_use, sha));
                         return Err(busy());
                     }
                 }
@@ -1708,7 +1754,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                     name: name.to_string(),
                     path: path.to_path_buf(),
                     origin,
-                    key,
+                    key: *key,
                     template: r.template,
                 })
             }
@@ -1769,7 +1815,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                 Err(in_use) => drop(in_use),
             }
         }
-        if let Some((_, m)) = self.embedding.lock().await.take()
+        if let Some((_, m, _)) = self.embedding.lock().await.take()
             && let Ok(idle) = Arc::try_unwrap(m)
             && let Err(e) = idle.unload().await
         {
@@ -1866,8 +1912,8 @@ impl<B: InferenceBackend> LocalModels<B> {
         let path = self.path(&e);
         let checked = self.check_before_load(&e.name, &path).await?;
         let mut opts = {
-            let (path, machine) = (path.clone(), self.machine());
-            tauri::async_runtime::spawn_blocking(move || load_options(&path, &machine))
+            let (path, machine, pin) = (path.clone(), self.machine(), e.load);
+            tauri::async_runtime::spawn_blocking(move || load_options(&path, &machine, pin))
                 .await
                 .unwrap_or_default()
         };
@@ -1890,8 +1936,14 @@ impl<B: InferenceBackend> LocalModels<B> {
 
     /// The embedding model `local:<id>` for knowledge search (#116): loaded on first use and
     /// kept in its own slot, so it never evicts the chat model. Same refusals as
-    /// [`Self::chat_model`]: not an embedding model, not downloaded, or won't fit.
-    pub async fn embedding_model(&self, id: &str) -> Result<Arc<LoadedModel<B>>, CoreError> {
+    /// [`Self::chat_model`]: not an embedding model, not downloaded, or won't fit. Comes with
+    /// the SHA-256 of the file it was loaded from: the catalogue's, which the download
+    /// verified the file against. `None` for a model from elsewhere (a Hub download or the
+    /// Hugging Face cache), which the catalogue has no hash for.
+    pub async fn embedding_model(
+        &self,
+        id: &str,
+    ) -> Result<(Arc<LoadedModel<B>>, Option<String>), CoreError> {
         let unavailable = |user: String, dev: String| CoreError::ModelUnavailable {
             user_message: user,
             developer_message: dev,
@@ -1931,12 +1983,12 @@ impl<B: InferenceBackend> LocalModels<B> {
             ));
         }
         let mut slot = self.embedding.lock().await;
-        if let Some((cur, m)) = slot.as_ref()
+        if let Some((cur, m, sha)) = slot.as_ref()
             && cur == id
         {
-            return Ok(Arc::clone(m));
+            return Ok((Arc::clone(m), sha.clone()));
         }
-        if let Some((_, old)) = slot.take()
+        if let Some((_, old, _)) = slot.take()
             && let Ok(idle) = Arc::try_unwrap(old)
             && let Err(err) = idle.unload().await
         {
@@ -1947,6 +1999,24 @@ impl<B: InferenceBackend> LocalModels<B> {
         // saw. A small embedding model needs no GPU/CPU split (`load_options`).
         let path = self.path(&e);
         let checked = self.check_before_load(&e.name, &path).await?;
+        // The catalogue's hash, not a re-read of the file (hundreds of MB at every load): the
+        // download wrote the `.sha256` marker only after the file hashed to it
+        // (`dn_models::download`), the marker still says so with the file at its size, and
+        // `confirm()` below makes sure the file is still the one the check saw. A marker that
+        // no longer matches is refused, never reported as the catalogue's hash.
+        let sha256 = if self.is_external(id) || e.sha256.is_empty() {
+            None
+        } else if dn_models::download::is_verified(&path, e.size, &e.sha256).await {
+            Some(e.sha256.clone())
+        } else {
+            return Err(unavailable(
+                format!(
+                    "{} doesn't match its checksum. Download it again in Settings → Models.",
+                    e.name
+                ),
+                format!("{id}: the verified marker doesn't match the catalogue's sha256"),
+            ));
+        };
         let n_ctx = {
             let path = path.clone();
             tauri::async_runtime::spawn_blocking(move || embedding_ctx(&path))
@@ -1967,8 +2037,8 @@ impl<B: InferenceBackend> LocalModels<B> {
                 )
             })?;
         let m = Arc::new(m);
-        *slot = Some((id.to_string(), Arc::clone(&m)));
-        Ok(m)
+        *slot = Some((id.to_string(), Arc::clone(&m), sha256.clone()));
+        Ok((m, sha256))
     }
 }
 
@@ -1996,6 +2066,8 @@ mod tests {
             // The fixtures' template is these test models' original.
             template_sha256: Some(dn_models::check::template_sha256(TINY_TEMPLATE)),
             tokenizer_sha256: None,
+            load: None,
+            upstream: None,
         }
     }
 
@@ -2108,6 +2180,7 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
             quant: Some("Q4_K_M".into()),
+            embedding: false,
         }
     }
 
@@ -2145,14 +2218,82 @@ mod tests {
     }
 
     #[test]
+    fn a_catalogue_pin_sets_the_context_and_kv_cache_where_it_fits() {
+        let gib = dn_models::fit::GIB;
+        let dir = std::env::temp_dir().join(format!("dn-local-pin-{}", dn_core::Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.gguf");
+        // A model trained for 40k tokens, so a 32k pin is within it.
+        let gguf = {
+            use dn_models::gguf::write::{V, gguf};
+            gguf(
+                &[
+                    ("general.architecture", V::Str("llama")),
+                    ("llama.context_length", V::U32(40_960)),
+                    ("tokenizer.chat_template", V::Str(TINY_TEMPLATE)),
+                ],
+                &[("a.weight", &[8], 0, 32)],
+            )
+        };
+        std::fs::write(&path, gguf).unwrap();
+        let pin = dn_models::LoadPin {
+            n_ctx: 32768,
+            kv: dn_models::fit::KvType::Q8_0,
+            prompt_cache_mib: Some(1024),
+        };
+        // It fits: exactly the pinned context and KV type, not llama.cpp's default, and the
+        // prompt cache at most the pinned 1 GiB (32 GB's default would be 2 GiB).
+        let o = load_options(&path, &Machine::unified(32 * gib), Some(pin));
+        assert_eq!((o.n_ctx, o.kv_cache), (Some(32768), KvCacheQuant::Q8_0));
+        assert_eq!(o.prompt_cache.ram_bytes, gib);
+        // It doesn't fit (a machine with almost no memory): the estimator decides, as
+        // without a pin.
+        let tiny = Machine::unified(1 << 20);
+        let (with, without) = (
+            load_options(&path, &tiny, Some(pin)),
+            load_options(&path, &tiny, None),
+        );
+        assert_eq!(with.n_ctx, without.n_ctx);
+        assert_eq!(with.kv_cache, without.kv_cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn unreadable_gguf_loads_with_defaults() {
         let gib = dn_models::fit::GIB;
         assert_eq!(
-            load_options(Path::new("/nonexistent.gguf"), &Machine::unified(16 * gib)),
+            load_options(
+                Path::new("/nonexistent.gguf"),
+                &Machine::unified(16 * gib),
+                None
+            ),
             LoadOptions {
                 prompt_cache: dn_inference::PromptCache::for_ram(16 * gib),
                 ..LoadOptions::default()
             }
+        );
+    }
+
+    #[test]
+    fn an_embedding_model_loads_without_a_prompt_cache() {
+        use dn_models::gguf::write::{V, gguf};
+        let gib = dn_models::fit::GIB;
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-embed-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("embed.gguf");
+        let bytes = gguf(
+            &[("general.architecture", V::Str("bert"))],
+            &[("a.weight", &[8], 0, 32)],
+        );
+        std::fs::write(&path, bytes).unwrap();
+        let o = load_options(&path, &Machine::unified(16 * gib), None);
+        assert_eq!(o.prompt_cache, dn_inference::PromptCache::off());
+        // A chat model keeps the default.
+        let chat = dir.0.join("chat.gguf");
+        std::fs::write(&chat, tiny_gguf()).unwrap();
+        assert_eq!(
+            load_options(&chat, &Machine::unified(16 * gib), None).prompt_cache,
+            dn_inference::PromptCache::for_ram(16 * gib)
         );
     }
 
@@ -2867,7 +3008,7 @@ mod tests {
     async fn the_embedding_model_has_its_own_slot_and_never_unloads_the_chat_model() {
         let dir = Dir(std::env::temp_dir().join(format!("dn-local-embed-{}", dn_core::Id::new())));
         std::fs::create_dir_all(&dir.0).unwrap();
-        for id in ["a", "e", "f"] {
+        for id in ["a", "e", "f", "g"] {
             std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
             std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
         }
@@ -2882,22 +3023,37 @@ mod tests {
             dir.0.clone(),
             Catalog {
                 version: 1,
-                models: vec![entry("a", n, "aa"), embedding("e"), embedding("f")],
+                models: vec![
+                    entry("a", n, "aa"),
+                    embedding("e"),
+                    embedding("f"),
+                    embedding("g"),
+                ],
             },
             Machine::cpu_only(16 << 30),
             pull_fetch(),
             Arc::clone(&rec),
         );
         let chat = lm.chat_model("a").await.unwrap();
-        let emb = lm.embedding_model("e").await.unwrap();
+        let (emb, sha) = lm.embedding_model("e").await.unwrap();
+        // The catalogue's hash, which the download's marker vouches for (not a re-read).
+        assert_eq!(sha.as_deref(), Some("aa"));
         // Loaded once, then reused; the chat model stays loaded.
-        let again = lm.embedding_model("e").await.unwrap();
+        let (again, sha_again) = lm.embedding_model("e").await.unwrap();
         assert!(Arc::ptr_eq(&emb, &again));
+        assert_eq!(sha, sha_again);
         assert_eq!(*lock(&rec.0), ["load a", "load e"]);
         // Switching embedding models unloads the idle old one, still not the chat model.
         drop((emb, again));
         drop(lm.embedding_model("f").await.unwrap());
         assert_eq!(*lock(&rec.0), ["load a", "load e", "unload e", "load f"]);
+        // A file whose marker no longer matches the catalogue's hash isn't loaded.
+        std::fs::write(dir.0.join("g.gguf.sha256"), "bb").unwrap();
+        let Err(err) = lm.embedding_model("g").await else {
+            panic!("a file that doesn't match its checksum loaded");
+        };
+        assert!(format!("{err:?}").contains("checksum"), "{err:?}");
+        assert!(!lock(&rec.0).iter().any(|l| l == "load g"));
         // A chat model isn't an embedding model (and the other way round).
         let Err(err) = lm.embedding_model("a").await else {
             panic!("a chat model loaded as an embedding model");
@@ -3197,6 +3353,7 @@ mod tests {
             card_url: format!("https://huggingface.co/{repo}"),
             downloaded_at: 0,
             chat_template: None,
+            claimed_upstream: None,
         };
         std::fs::write(
             dn_models::hub::SourceManifest::path_for(&path),
