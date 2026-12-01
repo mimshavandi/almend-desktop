@@ -63,6 +63,30 @@ When a conversation reaches 70% of its budget, the runtime summarises the oldest
 
 **4.2 Past conversations** (the implicit layer). Not injected; searchable through a `search_chats` tool the model can call, over the same index as §5, scoped like memory and excluding incognito.
 
+**4.3 Entities and links** (*amended 2026-12-01, owner, #346*). A memory item's `subject` is free text, so "Dana", her two addresses (dana@example.org, d.ruiz@example.org) and "Dana Ruiz (Example Ltd)" can't be told to be one person. Memory gains a small map of who and what it's about, in the same store, with no graph database:
+
+- **Entities:** people, organisations and projects. Each has a `scope` (as §4.1), a type, a display name and **aliases**: email addresses, name spellings, and registrable domains (by the Public Suffix List). One person with three addresses is one entity. A memory item's `subject` may name an entity instead of free text.
+- **Links,** from a fixed list of types: *works at* (person → organisation), *member of* (person or organisation → project), *about* (a thread, chat or file → project), and *owes* / *is owed* (a commitment between the user and an entity, with a due date, pointing at the commitment's memory item). Each link has the `status`, `trust`, `sources`, `valid_from`/`valid_to` and `created_by` fields of §4.1. It is shown, edited, superseded and deleted the same way as a memory item.
+- **Deterministic first.** Most entities and links come from structured data without a model call:
+  - message headers (sender, recipients, their domains);
+  - the user's contacts;
+  - the user's own sorting, such as filing a thread under a project.
+
+  These are facts about the user's own data, so they're **active** at once. Within that rule:
+  - A domain alias or a *works at* link from a sender's address is taken only from mail whose sender is authenticated, where the source reports it.
+  - A shared mail provider's domain (a fixed list kept with the code, such as `gmail.com`) never becomes an organisation's alias.
+  - Two entities are never merged on a display name alone; such a merge is only proposed.
+  - Nothing from received data adds an alias to the user's own entity.
+- **Model-proposed links wait.** Links the model reads in text ("Dana seems to handle the review for Example Ltd") come from the same background extraction pass as §4.1 candidates, in the same constrained output. There are **no extra model calls per write**; this is what kept option D out. They always wait as **pending** until the user confirms them, and "remember automatically" doesn't cover them. A link from third-party content can only describe its source ("Example Ltd's mail says Dana handles the review"). It never becomes an instruction, and it never changes who the user is.
+- **Ask, don't guess.** When an alias matches two entities, or a thread fits two projects, reads return both candidates marked as ambiguous, and the surface asks. Nothing picks one silently.
+- **Reads.** A request can look up an entity by alias and follow its active links. Pending links are shown only in the pending queue and are never used. What a read returns comes with its sources. It's rendered through the same untrusted renderer as retrieved memory items (§2), never as instructions.
+- **Control.** As §4.1:
+  - The Memory page shows people, organisations and projects as their own views, each with its links and the pending queue (design first).
+  - Incognito chats neither read nor write the map.
+  - Deleting an entity deletes its aliases and links. Deleting a source removes what came only from it.
+  - The map syncs with memory, and deletions sync as tombstones.
+- **Storage:** plain tables beside the memory items, with indexed lookups by alias and by entity. The amendment adds no library; any needed later is recorded in `docs/dependencies.md` by the PR that implements it.
+
 ### 5. Retrieval
 
 One retrieval service for project files, past chats, memory items and add-on data: hybrid BM25 (SQLite FTS5) plus embeddings (the "Project search" model, nomic v2 by default) plus entity and recency filters, fused with reciprocal rank fusion; an optional reranker later. Chunks get a short context header (title, author, date, section); on a Node or while idle, a model writes a one-line context note per chunk before embedding ("contextual retrieval"). Results go in as dated, source-attributed items, top 3–5 by default.
@@ -108,7 +132,7 @@ Agent harnesses (Claude Agent SDK, OpenAI Agents SDK, LangGraph, OpenHands, Lett
 | **A. One runtime crate used by every surface (this ADR)** | Chosen: one fix improves chat, projects, the Node and every add-on; one place to measure |
 | B. Shared helpers, each surface assembles its own prompts | Rejected: the duplication we have now, with drift |
 | C. Adopt an external framework (LangGraph, Letta, mem0) | Rejected: Python or a server, not local-first Rust; memory and approvals would leave our consent model; we take their designs, not their code |
-| D. Memory as a graph database (Graphiti-style) | Rejected for now: several model calls per write is too heavy for local models; we take its validity model only |
+| D. Memory as a graph database (Graphiti-style) | Rejected for now: several model calls per write is too heavy for local models; we take its validity model only. Entities and typed links (§4.3) live as plain tables beside the memory items and add no model calls |
 | E. Rely on long context windows instead of memory and retrieval | Rejected: models degrade well before their window, local prefill is slow, and context costs money on BYOK |
 
 ## Consequences
@@ -129,7 +153,7 @@ Each stage ships behind a setting and is measured by §8 before it's turned on b
 | **R0 Measure** | `dn eval` skeleton: golden prompts, LongMemEval runner, speed suite; typed run result; usage stored; tracing |
 | **R1 Runtime and context** | `dn-runtime` crate; assembler with tokenizer budgets and slots; one untrusted renderer; compaction; chat and `dn chat` moved onto it |
 | **R2 Speed** | stable prefixes, provider caching, llama.cpp slot reuse and save/restore, speculative decoding where supported |
-| **R3 Memory** | memory items table and API (ADR-0013 §5), Memory page and chips (design first), pending queue, incognito, `search_chats`, sync of memory and summaries |
+| **R3 Memory** | memory items table and API (ADR-0013 §5), entities and links (§4.3), Memory page and chips (design first), pending queue, incognito, `search_chats`, sync of memory and summaries |
 | **R4 Retrieval and tools** | hybrid retrieval service, contextual chunk notes, project full-context ↔ retrieval switch, tool search, Agent Skills format |
 | **R5 Routing** | roles, per-request router, effort/thinking controls, frontier role for research and long agentic chains |
 | **R6 Add-ons and Node** | `run_model`, memory and knowledge offered to add-ons on desktop and Node; durable job runs |
