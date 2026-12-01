@@ -103,16 +103,31 @@ jobs:
   # generated code, the sandbox launcher's two calls, dn-models' Windows file identity);
   # every other crate keeps the workspace's forbid(unsafe_code). Checked on the syntax tree
   # by crates/xtask-unsafe (#591).
+  # The checker is built from the base branch, never from the change under test: a PR
+  # controls its own `.cargo/config*` and toolchain file, and could make cargo skip the check.
+  # The built binary then reads the PR's checkout. On a push to main, both are main.
   unsafe-code:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
         with:
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test -p xtask-unsafe --locked
-      - run: cargo run -p xtask-unsafe --locked
+          path: pr
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.base_ref || github.sha }}
+          path: checker
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the checker from the base branch
+        working-directory: checker
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo-home
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo test -p xtask-unsafe --locked
+          cargo build -p xtask-unsafe --locked
+      - name: Check the change
+        working-directory: pr
+        run: ../checker/target/debug/xtask-unsafe
   # The iPhone app's Rust core as an XCFramework, device and Simulator (ADR-0019 §2). Its
   # tests run on the host in the main Rust job.
   ios-core:
