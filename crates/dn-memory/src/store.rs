@@ -31,7 +31,7 @@ pub type Result<T> = std::result::Result<T, MemoryError>;
 
 /// Runs `f` as one unit: a savepoint, so it nests inside a caller's transaction or another
 /// memory operation, and nothing is left half done when a step fails.
-fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     conn.execute_batch("SAVEPOINT memory_op")?;
     match f() {
         Ok(v) => {
@@ -45,7 +45,7 @@ fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -101,10 +101,10 @@ macro_rules! str_enum {
             pub fn as_str(self) -> &'static str {
                 match self { $(Self::$v => $s),+ }
             }
-            pub fn parse(s: &str) -> Result<Self> {
+            pub fn parse(s: &str) -> $crate::Result<Self> {
                 match s {
                     $($s => Ok(Self::$v),)+
-                    _ => Err(MemoryError::Invalid(format!(concat!("bad ", stringify!($name), " {:?}"), s))),
+                    _ => Err($crate::MemoryError::Invalid(format!(concat!("bad ", stringify!($name), " {:?}"), s))),
                 }
             }
         }
@@ -147,7 +147,7 @@ pub enum Trust {
 }
 
 impl Trust {
-    fn from_i64(n: i64) -> Result<Self> {
+    pub(crate) fn from_i64(n: i64) -> Result<Self> {
         Ok(match n {
             0 => Self::ThirdParty,
             1 => Self::OwnContent,
@@ -276,7 +276,7 @@ const COLS: &str = "id, scope, kind, subject, text, status, trust, third_party, 
                     valid_from, valid_to, superseded_by, last_used_at, last_used_in, created_at, \
                     updated_at, origins";
 
-fn conv<T>(r: Result<T>) -> rusqlite::Result<T> {
+pub(crate) fn conv<T>(r: Result<T>) -> rusqlite::Result<T> {
     r.map_err(|e| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
     })
@@ -307,7 +307,7 @@ fn item_from(row: &Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
-fn clean(field: &str, s: &str) -> Result<String> {
+pub(crate) fn clean(field: &str, s: &str) -> Result<String> {
     let t = s.trim();
     if t.is_empty() {
         return Err(MemoryError::Invalid(format!("{field} is empty")));
@@ -982,6 +982,7 @@ pub fn delete_addon(conn: &Connection, addon_id: &str) -> Result<usize> {
         for id in &ids {
             remove(conn, id)?;
         }
+        crate::map::delete_scope(conn, &Scope::Addon(addon_id.into()))?;
         Ok(ids.len())
     })
 }
@@ -998,7 +999,10 @@ pub fn delete_all_local(conn: &Connection) -> Result<()> {
             "memory_settings",
             "memory_forgotten",
             "memory_tombstones",
-        ] {
+        ]
+        .into_iter()
+        .chain(crate::map::TABLES)
+        {
             conn.execute(&format!("DELETE FROM {t}"), [])?;
         }
         Ok(())
@@ -1064,6 +1068,7 @@ pub fn forget(conn: &Connection, what: Forget<'_>) -> Result<Vec<String>> {
                 gone.push(id);
             }
         }
+        crate::map::forget_sources(conn, what)?;
         Ok(gone)
     })
 }
@@ -1078,7 +1083,8 @@ pub fn export(conn: &Connection) -> Result<serde_json::Value> {
         .iter()
         .map(|id| detail(conn, id)?.ok_or_else(|| MemoryError::NotFound(id.clone())))
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items }))
+    let entities = crate::map::export_entities(conn)?;
+    Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items, "entities": entities }))
 }
 
 // ---- an add-on's own memory (ADR-0013 §5, ADR-0020 R6)
@@ -1103,7 +1109,7 @@ fn addon_text(text: &str) -> Result<String> {
     Ok(t)
 }
 
-fn writable(conn: &Connection, origins: &Origins) -> Result<()> {
+pub(crate) fn writable(conn: &Connection, origins: &Origins) -> Result<()> {
     dn_store::retention::check_writable(conn, origins).map_err(|e| match e {
         dn_store::StoreError::OriginRemoved(_) => MemoryError::OriginRemoved,
         dn_store::StoreError::Sqlite(e) => MemoryError::Sqlite(e),
@@ -1238,7 +1244,7 @@ pub fn addon_delete(conn: &Connection, addon_id: &str, id: &str) -> Result<()> {
 
 // ---- data origin (ADR-0022)
 
-fn to_sql(e: MemoryError) -> rusqlite::Error {
+pub(crate) fn to_sql(e: MemoryError) -> rusqlite::Error {
     match e {
         MemoryError::Sqlite(e) => e,
         other => rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
@@ -1290,7 +1296,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
             )?;
             remove(conn, &it.id)?;
         }
-        Ok(items.len())
+        Ok(items.len() + crate::map::remove_by_origin_rows(conn, removal)?)
     })
     .map_err(to_sql)
 }
@@ -1306,6 +1312,7 @@ pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Sta
         })?;
         all = all.union(&o);
     }
+    let all = all.union(&crate::map::origins_in_rows(conn)?);
     Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
 }
 
@@ -1349,7 +1356,7 @@ pub fn seed_sentinel_for_tests(
             "INSERT INTO memory_used (message_id, item_id, how) VALUES ('seed', ?1, 'retrieved')",
             [&it.id],
         )?;
-        Ok(())
+        crate::map::seed_sentinel(conn, origin, text, it.created_at)
     })
     .map_err(to_sql)
 }

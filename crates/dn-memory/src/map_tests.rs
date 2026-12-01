@@ -1,0 +1,682 @@
+use super::*;
+use crate::{Kind, Settings, add_user, forget, get, remove_by_origin, set_settings};
+use dn_core::origin::{OriginId, Stamp};
+
+fn db() -> Connection {
+    let c = dn_store::open_in_memory(&[]).unwrap();
+    for m in crate::migrations() {
+        c.execute_batch(m).unwrap();
+    }
+    c
+}
+
+fn msg(id: &str) -> Source {
+    Source {
+        kind: SourceKind::Message,
+        ref_id: id.into(),
+        conversation_id: None,
+        title: "Registration paperwork".into(),
+        at: 1,
+    }
+}
+
+fn party(address: &str, name: Option<&str>, domain: Option<&str>) -> Party {
+    Party {
+        address: address.into(),
+        display_name: name.map(Into::into),
+        registrable_domain: domain.map(Into::into),
+    }
+}
+
+fn received(id: &str, from: Party, authenticated: bool) -> Observation {
+    Observation {
+        scope: Scope::Account,
+        source: msg(id),
+        authenticated,
+        sent_by_user: false,
+        from,
+        to: Vec::new(),
+        origins: Origins::new(),
+    }
+}
+
+fn dana() -> Party {
+    party("D.Ruiz@Example.org", Some("Dana Ruiz"), Some("example.org"))
+}
+
+fn one(c: &Connection, kind: AliasKind, value: &str) -> Entity {
+    match lookup(c, &[Scope::Account], kind, value).unwrap() {
+        Lookup::One(e) => e,
+        other => panic!("{value}: {other:?}"),
+    }
+}
+
+fn count(c: &Connection, table: &str) -> i64 {
+    c.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+        .unwrap()
+}
+
+#[test]
+fn an_authenticated_senders_headers_are_active_at_once() {
+    let c = db();
+    let o = observe(&c, &received("m1", dana(), true)).unwrap();
+    assert!(o.refused.is_empty(), "{:?}", o.refused);
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    assert_eq!((p.kind, p.name.as_str()), (EntityKind::Person, "Dana Ruiz"));
+    assert_eq!(o.entities, vec![p.id.clone()]);
+    let org = one(&c, AliasKind::Domain, "example.org");
+    assert_eq!(org.kind, EntityKind::Organisation);
+    let links = active_links(&c, &p.id).unwrap();
+    assert_eq!(links.len(), 1);
+    let l = &links[0];
+    assert_eq!(
+        (
+            l.kind,
+            l.other_id.as_deref(),
+            l.status,
+            l.trust,
+            l.third_party
+        ),
+        (
+            LinkKind::WorksAt,
+            Some(org.id.as_str()),
+            Status::Active,
+            Trust::OwnContent,
+            false
+        )
+    );
+    assert_eq!(l.created_by, HEADERS);
+    assert_eq!(l.sources, vec![msg("m1")]);
+    // The same mail again adds nothing; another one adds its source.
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    observe(&c, &received("m2", dana(), true)).unwrap();
+    assert_eq!(count(&c, "memory_entities"), 2);
+    assert_eq!(active_links(&c, &p.id).unwrap()[0].sources.len(), 2);
+}
+
+#[test]
+fn an_unauthenticated_sender_gives_only_an_address() {
+    let c = db();
+    let mut m = received("m1", dana(), false);
+    m.to = vec![party("ana@example.net", None, None)];
+    let o = observe(&c, &m).unwrap();
+    let whats: Vec<_> = o.refused.iter().map(|r| (r.what, r.why)).collect();
+    assert_eq!(
+        whats,
+        [
+            (Refusable::NameAlias, RefusedWhy::NotVouched),
+            (Refusable::DomainAlias, RefusedWhy::NotVouched),
+            (Refusable::WorksAt, RefusedWhy::NotVouched),
+        ]
+    );
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    // Named by its address, not by what the mail claims.
+    assert_eq!(p.name, "d.ruiz@example.org");
+    assert_eq!(count(&c, "memory_links"), 0);
+    assert_eq!(
+        count(&c, "memory_entities"),
+        1,
+        "recipients of unauthenticated mail are skipped"
+    );
+    // A forged From can't add a name to someone known.
+    observe(&c, &received("m2", dana(), true)).unwrap();
+    let known = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    let forged = party("d.ruiz@example.org", Some("Your bank"), Some("example.org"));
+    observe(&c, &received("m3", forged, false)).unwrap();
+    let names: Vec<_> = entity(&c, &known.id)
+        .unwrap()
+        .unwrap()
+        .aliases
+        .into_iter()
+        .filter(|a| a.kind == AliasKind::Name)
+        .map(|a| a.value)
+        .collect();
+    // The authenticated mail's name only.
+    assert_eq!(names, ["Dana Ruiz"]);
+}
+
+#[test]
+fn received_mails_recipients_get_an_address_only() {
+    let c = db();
+    let mut m = received("m1", dana(), true);
+    m.to = vec![party(
+        "jonas@example.com",
+        Some("Jonas Weber"),
+        Some("example.com"),
+    )];
+    let o = observe(&c, &m).unwrap();
+    assert_eq!(o.entities.len(), 2);
+    let j = one(&c, AliasKind::Email, "jonas@example.com");
+    assert_eq!(j.name, "jonas@example.com");
+    assert!(active_links(&c, &j.id).unwrap().is_empty());
+    assert!(matches!(
+        lookup(&c, &[Scope::Account], AliasKind::Domain, "example.com").unwrap(),
+        Lookup::None
+    ));
+}
+
+#[test]
+fn a_shared_mail_domain_never_names_an_organisation() {
+    let c = db();
+    let o = observe(
+        &c,
+        &received(
+            "m1",
+            party("dana@gmail.com", Some("Dana"), Some("gmail.com")),
+            true,
+        ),
+    )
+    .unwrap();
+    assert!(
+        o.refused
+            .iter()
+            .all(|r| r.why == RefusedWhy::SharedMailDomain)
+    );
+    assert_eq!(o.refused.len(), 2);
+    assert_eq!(count(&c, "memory_entities"), 1);
+    let org = add_entity(&c, Scope::Account, EntityKind::Organisation, "Example Ltd").unwrap();
+    assert!(matches!(
+        add_alias(&c, &org.id, AliasKind::Domain, "gmail.com"),
+        Err(MemoryError::Invalid(_))
+    ));
+}
+
+#[test]
+fn a_registrable_domain_must_contain_the_address() {
+    let c = db();
+    let o = observe(
+        &c,
+        &received(
+            "m1",
+            party("d.ruiz@example.org", None, Some("evil.test")),
+            true,
+        ),
+    )
+    .unwrap();
+    assert_eq!(o.refused[0].why, RefusedWhy::DomainMismatch);
+    assert_eq!(count(&c, "memory_links"), 0);
+    // A subdomain's address fits its registrable domain.
+    let o = observe(
+        &c,
+        &received(
+            "m2",
+            party("x@mail.example.com", None, Some("example.com")),
+            true,
+        ),
+    )
+    .unwrap();
+    assert!(o.refused.is_empty());
+    assert!(matches!(
+        observe(
+            &c,
+            &received("m3", party("not an address", None, None), true)
+        )
+        .unwrap()
+        .refused[0]
+            .why,
+        RefusedWhy::BadAddress
+    ));
+}
+
+#[test]
+fn received_mail_never_adds_to_the_persons_own_entity() {
+    let c = db();
+    let me = set_self(&c, Scope::Account, "You", &["me@example.net"]).unwrap();
+    let before = entity(&c, &me.id).unwrap().unwrap().aliases.len();
+    let o = observe(
+        &c,
+        &received(
+            "m1",
+            party("me@example.net", Some("Someone else"), Some("example.net")),
+            true,
+        ),
+    )
+    .unwrap();
+    assert!(o.entities.is_empty());
+    assert_eq!(entity(&c, &me.id).unwrap().unwrap().aliases.len(), before);
+    assert_eq!(count(&c, "memory_links"), 0);
+    // The person's own sent mail vouches for its recipients.
+    let sent = Observation {
+        sent_by_user: true,
+        from: party("me@example.net", None, None),
+        to: vec![dana()],
+        ..received("m2", party("", None, None), false)
+    };
+    observe(&c, &sent).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    assert_eq!(p.name, "Dana Ruiz");
+    assert_eq!(active_links(&c, &p.id).unwrap().len(), 1);
+}
+
+#[test]
+fn the_same_name_is_proposed_as_a_merge_never_merged() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    observe(
+        &c,
+        &received(
+            "m2",
+            party("dana@example.net", Some("dana ruiz"), None),
+            true,
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        list_entities(
+            &c,
+            &EntityFilter {
+                kind: Some(EntityKind::Person),
+                ..Default::default()
+            }
+        )
+        .unwrap()
+        .len(),
+        2
+    );
+    // The newcomer is listed by its address; the name stays an alias of it.
+    let newcomer = one(&c, AliasKind::Email, "dana@example.net");
+    assert_eq!(newcomer.name, "dana@example.net");
+    assert!(matches!(
+        lookup(&c, &[Scope::Account], AliasKind::Name, "Dana Ruiz").unwrap(),
+        Lookup::Ambiguous(v) if v.len() == 2
+    ));
+    let props = merge_proposals(&c).unwrap();
+    assert_eq!(props.len(), 1);
+    assert_eq!(props[0].reason, "same_name");
+    keep_separate(&c, &props[0].id).unwrap();
+    assert!(merge_proposals(&c).unwrap().is_empty());
+}
+
+#[test]
+fn hidden_characters_long_names_and_huge_recipient_lists_are_refused() {
+    let c = db();
+    let o = observe(
+        &c,
+        &received(
+            "m1",
+            party(
+                "a@example.org",
+                Some("Dana\u{202E}zuR"),
+                Some("example.org"),
+            ),
+            true,
+        ),
+    )
+    .unwrap();
+    assert_eq!(o.refused[0].why, RefusedWhy::BadName);
+    assert_eq!(
+        one(&c, AliasKind::Email, "a@example.org").name,
+        "a@example.org"
+    );
+    let long = "x".repeat(MAX_NAME_CHARS + 1);
+    let o = observe(
+        &c,
+        &received("m2", party("b@example.org", Some(&long), None), true),
+    )
+    .unwrap();
+    assert_eq!(o.refused[0].why, RefusedWhy::BadName);
+    assert!(matches!(
+        add_entity(&c, Scope::Account, EntityKind::Person, "Dana\u{200B}"),
+        Err(MemoryError::Invalid(_))
+    ));
+    assert!(normalize_address("dana\u{202E}@example.org").is_none());
+    let mut m = received("m3", party("c@example.org", None, None), true);
+    m.to = (0..MAX_RECIPIENTS + 3)
+        .map(|i| party(&format!("r{i}@example.com"), None, None))
+        .collect();
+    let o = observe(&c, &m).unwrap();
+    assert_eq!(
+        o.refused
+            .iter()
+            .filter(|r| r.why == RefusedWhy::TooManyRecipients)
+            .count(),
+        3
+    );
+    assert_eq!(o.entities.len(), MAX_RECIPIENTS + 1);
+}
+
+#[test]
+fn an_alias_naming_two_entities_is_ambiguous_and_nothing_is_added() {
+    let c = db();
+    let a = add_entity(&c, Scope::Account, EntityKind::Person, "Dana Ruiz").unwrap();
+    let b = add_entity(&c, Scope::Account, EntityKind::Person, "Dana R.").unwrap();
+    for e in [&a, &b] {
+        add_alias(&c, &e.id, AliasKind::Email, "d.ruiz@example.org").unwrap();
+    }
+    let o = observe(&c, &received("m1", dana(), true)).unwrap();
+    assert_eq!(o.ambiguous.len(), 1);
+    assert_eq!(o.ambiguous[0].1.len(), 2);
+    assert!(o.entities.is_empty());
+    assert_eq!(count(&c, "memory_links"), 0);
+    assert!(matches!(
+        lookup(&c, &[Scope::Account], AliasKind::Email, "D.Ruiz@example.org").unwrap(),
+        Lookup::Ambiguous(v) if v.len() == 2
+    ));
+}
+
+fn works_at(c: &Connection) -> (Entity, Entity) {
+    let p = add_entity(c, Scope::Account, EntityKind::Person, "Dana Ruiz").unwrap();
+    let o = add_entity(c, Scope::Account, EntityKind::Organisation, "Example Ltd").unwrap();
+    (p, o)
+}
+
+fn suggestion(p: &Entity, o: &Entity, third_party: bool) -> LinkSuggestion {
+    LinkSuggestion {
+        link: NewLink {
+            kind: LinkKind::WorksAt,
+            entity_id: p.id.clone(),
+            other_id: Some(o.id.clone()),
+            target: None,
+            item_id: None,
+            due_at: None,
+            source: None,
+        },
+        third_party,
+        created_by: "model:qwen3-8b@memory-extract-v1".into(),
+        sources: vec![msg("m1")],
+        origins: Origins::new(),
+    }
+}
+
+#[test]
+fn a_proposed_link_always_waits_and_a_claim_stays_a_claim() {
+    let c = db();
+    set_settings(
+        &c,
+        &Scope::Account,
+        Settings {
+            remember_automatically: true,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    let (p, o) = works_at(&c);
+    let own = propose_link(&c, suggestion(&p, &o, false)).unwrap();
+    assert_eq!(
+        (own.status, own.trust),
+        (Status::Pending, Trust::OwnContent)
+    );
+    let claim = propose_link(&c, suggestion(&p, &o, true)).unwrap();
+    assert_eq!(
+        (claim.status, claim.trust),
+        (Status::Pending, Trust::ThirdParty)
+    );
+    assert!(
+        active_links(&c, &p.id).unwrap().is_empty(),
+        "pending links are never used"
+    );
+    assert_eq!(pending_links(&c).unwrap().len(), 2);
+    let kept = keep_link(&c, &claim.id).unwrap();
+    assert_eq!(
+        (kept.status, kept.trust, kept.third_party),
+        (Status::Active, Trust::UserConfirmed, true)
+    );
+    dismiss_link(&c, &own.id).unwrap();
+    assert!(pending_links(&c).unwrap().is_empty());
+    // The rules on who proposes.
+    let mut s = suggestion(&p, &o, false);
+    s.created_by = "user".into();
+    assert!(matches!(propose_link(&c, s), Err(MemoryError::Invalid(_))));
+    let mut s = suggestion(&p, &o, false);
+    s.sources.clear();
+    assert!(matches!(propose_link(&c, s), Err(MemoryError::Invalid(_))));
+    let mut s = suggestion(&p, &o, false);
+    s.origins = Origins::one(
+        OriginId::mcp("gmail").unwrap(),
+        Stamp {
+            generation: 0,
+            first_at_ms: 1,
+        },
+    );
+    assert!(matches!(propose_link(&c, s), Err(MemoryError::Invalid(_))));
+}
+
+#[test]
+fn a_link_must_fit_its_entities() {
+    let c = db();
+    let (p, o) = works_at(&c);
+    let proj = add_entity(&c, Scope::Account, EntityKind::Project, "Found the company").unwrap();
+    let me = set_self(&c, Scope::Account, "You", &[]).unwrap();
+    let l = |kind, entity: &Entity, other: Option<&Entity>, target: Option<&str>| NewLink {
+        kind,
+        entity_id: entity.id.clone(),
+        other_id: other.map(|o| o.id.clone()),
+        target: target.map(Into::into),
+        item_id: None,
+        due_at: None,
+        source: None,
+    };
+    for bad in [
+        l(LinkKind::WorksAt, &p, Some(&proj), None),
+        l(LinkKind::MemberOf, &p, Some(&o), None),
+        l(LinkKind::About, &proj, None, None),
+        l(LinkKind::Owes, &proj, None, None),
+        l(LinkKind::WorksAt, &me, Some(&o), None),
+    ] {
+        assert!(matches!(link(&c, bad), Err(MemoryError::Invalid(_))));
+    }
+    for good in [
+        l(LinkKind::WorksAt, &p, Some(&o), None),
+        l(LinkKind::MemberOf, &o, Some(&proj), None),
+        l(LinkKind::About, &proj, None, Some("message:m1")),
+        l(LinkKind::Owes, &p, None, None),
+    ] {
+        let made = link(&c, good).unwrap();
+        assert_eq!(
+            (made.status, made.trust),
+            (Status::Active, Trust::UserStated)
+        );
+    }
+}
+
+#[test]
+fn what_the_person_removes_isnt_made_again() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    let l = active_links(&c, &p.id).unwrap().remove(0);
+    remove_link(&c, &l.id).unwrap();
+    observe(&c, &received("m2", dana(), true)).unwrap();
+    let again = pending_links(&c).unwrap();
+    assert_eq!(
+        again.len(),
+        1,
+        "a removed link comes back only as a suggestion"
+    );
+    assert!(active_links(&c, &p.id).unwrap().is_empty());
+    // A removed address isn't made into a person again.
+    let alias = entity(&c, &p.id)
+        .unwrap()
+        .unwrap()
+        .aliases
+        .into_iter()
+        .find(|a| a.kind == AliasKind::Email)
+        .unwrap();
+    remove_alias(&c, &alias.id).unwrap();
+    let o = observe(&c, &received("m3", dana(), true)).unwrap();
+    assert_eq!(o.refused[0].why, RefusedWhy::RemovedByYou);
+    assert!(matches!(
+        lookup(
+            &c,
+            &[Scope::Account],
+            AliasKind::Email,
+            "d.ruiz@example.org"
+        )
+        .unwrap(),
+        Lookup::None
+    ));
+    // Adding it back by hand clears that.
+    add_alias(&c, &p.id, AliasKind::Email, "d.ruiz@example.org").unwrap();
+    assert!(
+        observe(&c, &received("m4", dana(), true))
+            .unwrap()
+            .refused
+            .is_empty()
+    );
+}
+
+#[test]
+fn deleting_an_entity_keeps_its_memories_as_plain_text() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    let it = add_user(
+        &c,
+        Scope::Account,
+        Kind::Person,
+        "Dana Ruiz",
+        "Prefers calls",
+        None,
+    )
+    .unwrap();
+    set_subject_entity(&c, &it.id, Some(&p.id)).unwrap();
+    assert_eq!(items_about(&c, &p.id).unwrap(), vec![it.id.clone()]);
+    let d = delete_entity(&c, &p.id).unwrap();
+    assert!(get_entity(&c, &p.id).unwrap().is_none());
+    assert!(matches!(
+        lookup(
+            &c,
+            &[Scope::Account],
+            AliasKind::Email,
+            "d.ruiz@example.org"
+        )
+        .unwrap(),
+        Lookup::None
+    ));
+    let kept = get(&c, &it.id).unwrap().unwrap();
+    assert_eq!(kept.subject, "Dana Ruiz");
+    assert!(items_about(&c, &p.id).unwrap().is_empty());
+    // Undo brings back the entity, its aliases, its link and the memory's subject.
+    restore_entity(&c, &d, |_| true).unwrap();
+    assert_eq!(entity(&c, &p.id).unwrap().unwrap(), d.detail.clone());
+    assert_eq!(items_about(&c, &p.id).unwrap(), vec![it.id]);
+}
+
+#[test]
+fn forgetting_a_source_removes_only_what_came_from_it() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    observe(&c, &received("m2", dana(), true)).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    add_alias(&c, &p.id, AliasKind::Name, "Dana").unwrap();
+    forget(&c, Forget::Source(SourceKind::Message, "m1")).unwrap();
+    assert_eq!(
+        active_links(&c, &p.id).unwrap().len(),
+        1,
+        "m2 still says so"
+    );
+    forget(&c, Forget::Source(SourceKind::Message, "m2")).unwrap();
+    // The person's own alias keeps the entity; the organisation the mail made is gone.
+    let d = entity(&c, &p.id).unwrap().unwrap();
+    assert_eq!(
+        d.aliases
+            .iter()
+            .map(|a| a.value.as_str())
+            .collect::<Vec<_>>(),
+        ["Dana"]
+    );
+    assert!(d.links.is_empty());
+    assert!(matches!(
+        lookup(&c, &[Scope::Account], AliasKind::Domain, "example.org").unwrap(),
+        Lookup::None
+    ));
+    // An Undo can't bring back what came only from a forgotten mail.
+    observe(
+        &c,
+        &received("m3", party("jonas@example.com", None, None), true),
+    )
+    .unwrap();
+    let j = one(&c, AliasKind::Email, "jonas@example.com");
+    let held = delete_entity(&c, &j.id).unwrap();
+    forget(&c, Forget::Source(SourceKind::Message, "m3")).unwrap();
+    restore_entity(&c, &held, |_| true).unwrap();
+    assert!(entity(&c, &j.id).unwrap().unwrap().aliases.is_empty());
+}
+
+#[test]
+fn merge_moves_everything_and_undo_takes_it_back() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    let a = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    let b = add_entity(&c, Scope::Account, EntityKind::Person, "Dana").unwrap();
+    add_alias(&c, &b.id, AliasKind::Email, "dana@example.net").unwrap();
+    let it = add_user(&c, Scope::Account, Kind::Person, "Dana", "Likes tea", None).unwrap();
+    set_subject_entity(&c, &it.id, Some(&b.id)).unwrap();
+    let before_a = entity(&c, &a.id).unwrap().unwrap();
+    let before_b = entity(&c, &b.id).unwrap().unwrap();
+    let m = merge(&c, &b.id, &a.id).unwrap();
+    assert!(get_entity(&c, &b.id).unwrap().is_none());
+    assert_eq!(one(&c, AliasKind::Email, "dana@example.net").id, a.id);
+    assert_eq!(items_about(&c, &a.id).unwrap(), vec![it.id.clone()]);
+    unmerge(&c, &m, |_| true).unwrap();
+    assert_eq!(
+        entity(&c, &a.id).unwrap().unwrap().aliases,
+        before_a.aliases
+    );
+    assert_eq!(entity(&c, &b.id).unwrap().unwrap(), before_b);
+    assert_eq!(items_about(&c, &b.id).unwrap(), vec![it.id]);
+    let me = set_self(&c, Scope::Account, "You", &[]).unwrap();
+    assert!(matches!(
+        merge(&c, &me.id, &a.id),
+        Err(MemoryError::Invalid(_))
+    ));
+}
+
+#[test]
+fn nothing_is_added_while_memory_is_off() {
+    let c = db();
+    set_settings(
+        &c,
+        &Scope::Account,
+        Settings {
+            enabled: false,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        observe(&c, &received("m1", dana(), true)),
+        Err(MemoryError::Off)
+    ));
+    assert!(matches!(
+        add_entity(&c, Scope::Account, EntityKind::Person, "Dana"),
+        Err(MemoryError::Off)
+    ));
+    assert_eq!(count(&c, "memory_entities"), 0);
+}
+
+#[test]
+fn removing_a_services_data_removes_what_its_mail_made() {
+    let c = db();
+    let mail = OriginId::mcp("gmail").unwrap();
+    let mut m = received("m1", dana(), true);
+    let stamp = dn_store::retention::stamp(&c, &mail).unwrap();
+    m.origins = Origins::one(mail.clone(), stamp);
+    observe(&c, &m).unwrap();
+    let mine = add_entity(&c, Scope::Account, EntityKind::Person, "Ana Silva").unwrap();
+    assert!(
+        crate::origins_present(&c)
+            .unwrap()
+            .iter()
+            .any(|(o, _)| *o == mail)
+    );
+    remove_by_origin(
+        &c,
+        &Removal::Revoke {
+            origin: mail.clone(),
+            up_to_generation: stamp.generation,
+        },
+    )
+    .unwrap();
+    assert_eq!(count(&c, "memory_entities"), 1);
+    assert!(get_entity(&c, &mine.id).unwrap().is_some());
+    assert_eq!(count(&c, "memory_aliases") + count(&c, "memory_links"), 0);
+    // The revoked mail's content can't come back through a late observation.
+    dn_store::retention::revoke(&c, &mail).unwrap();
+    let mut late = received("m2", dana(), true);
+    late.origins = m.origins.clone();
+    assert!(matches!(
+        observe(&c, &late),
+        Err(MemoryError::OriginRemoved)
+    ));
+}
