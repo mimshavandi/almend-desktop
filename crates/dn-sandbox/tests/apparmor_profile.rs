@@ -3,7 +3,8 @@
 //! profile that grants anything more must not ship as a quiet refresh: it needs the person to
 //! agree again, so changing these rules has to fail this test first.
 
-/// A packaging file, read at run time (check-unsafe.py refuses `include_str!` in dn-sandbox).
+/// A packaging file, read at run time (the unsafe-code check, crates/xtask-unsafe, refuses
+/// `include_str!` in dn-sandbox).
 fn packaging(path: &str) -> String {
     let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../packaging/linux")
