@@ -30,6 +30,11 @@ const inputs = Math.max(
 if (!force && existsSync(built) && statSync(built).mtimeMs >= inputs) {
   console.log("artifact sandbox is up to date");
 } else {
-  if (!existsSync(join(pkg, "node_modules"))) run("ci", "--no-audit", "--no-fund");
+  // npm writes node_modules/.package-lock.json on every install: older than package-lock.json
+  // means the dependencies changed since (the library set, #619), so install them again.
+  const installed = join(pkg, "node_modules", ".package-lock.json");
+  if (!existsSync(installed) || statSync(installed).mtimeMs < statSync(join(pkg, "package-lock.json")).mtimeMs) {
+    run("ci", "--no-audit", "--no-fund");
+  }
   run("run", "build");
 }

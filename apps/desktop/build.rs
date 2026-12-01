@@ -235,6 +235,12 @@ fn artifact_frame() {
                     lib_manifest.display()
                 );
             }
+            // A frame shell without the library set is a sandbox built before the set existed.
+            if html.exists() {
+                println!(
+                    "cargo::warning=the artifact sandbox build is out of date (no dist/lib, the library set): run `npm run sandbox` in apps/desktop"
+                );
+            }
             (Vec::new(), "[]".to_string())
         }
     };
