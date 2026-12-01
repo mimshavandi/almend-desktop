@@ -452,6 +452,13 @@ jobs:
           mkdir -p "$RUNNER_TEMP/debctl" && dpkg-deb -e "out/$PREFIX-linux-amd64.deb" "$RUNNER_TEMP/debctl" && ls -l "$RUNNER_TEMP/debctl"
           # No `grep -q` here: it quits at the first match, dpkg-deb gets SIGPIPE, and pipefail fails the line.
           dpkg-deb -c "out/$PREFIX-linux-amd64.deb" | grep -E ' (\./)?usr/bin/dn-sandbox-launch$' > /dev/null || { echo "::error::deb has no /usr/bin/dn-sandbox-launch"; exit 1; }
+          # The consent flow's helpers and polkit action: root-owned, and the helpers executable.
+          dpkg-deb -c "out/$PREFIX-linux-amd64.deb" > "$RUNNER_TEMP/deb.list"
+          for h in allow remove; do
+            grep -E "^-rwxr-xr-x root/root .* (\./)?usr/libexec/almend/almend-sandbox-$h\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no root-owned 0755 almend-sandbox-$h"; exit 1; }
+          done
+          grep -E "^-rw-r--r-- root/root .* (\./)?usr/share/polkit-1/actions/ai\.almend\.sandbox\.policy\$" "$RUNNER_TEMP/deb.list" > /dev/null || { echo "::error::deb has no polkit policy"; exit 1; }
+          dpkg-deb -f "out/$PREFIX-linux-amd64.deb" Depends | grep -q pkexec || { echo "::error::deb does not depend on pkexec"; exit 1; }
           (cd "$RUNNER_TEMP" && "$GITHUB_WORKSPACE/out/$PREFIX-linux-x86_64.AppImage" --appimage-extract usr/bin/dn-sandbox-launch > /dev/null)
           test -x "$RUNNER_TEMP/squashfs-root/usr/bin/dn-sandbox-launch" || { echo "::error::AppImage has no usr/bin/dn-sandbox-launch"; exit 1; }
           echo "- deb and AppImage carry dn-sandbox-launch (the rpm is checked in the Fedora smoke test)" >> "$GITHUB_STEP_SUMMARY"
