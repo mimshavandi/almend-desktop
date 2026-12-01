@@ -3,6 +3,7 @@ import { expect, test } from "@playwright/test";
 import { FIX_PROMPT_MAX_CHARS, buildFixPrompt } from "../src/fix";
 import { isSeparateOrigin } from "../src/origin";
 import { parseFrameMessage } from "../src/protocol";
+import { base64DecodedLength, joinRelative, pathProblem, resolveImport } from "../src/runtime/files";
 
 test.describe("isSeparateOrigin (custom schemes have URL.origin === 'null')", () => {
   const cases: [string, string, boolean][] = [
@@ -53,4 +54,35 @@ test("keys: only Escape and Ctrl/Cmd combinations leave the frame, as validated 
   expect(k({ key: "n", ctrl: true })).toBeNull();
   expect(k(press("x".repeat(40), { ctrl: true }))).toBeNull();
   expect(k(press("Escape"), "other")).toBeNull();
+});
+
+test.describe("multi-file paths and imports (runtime/files.ts, the same rules as dn-artifacts)", () => {
+  test("paths", () => {
+    for (const ok of ["index.tsx", "components/Chart.tsx", "data/sales-2026_q1.csv", "img/logo.png", "a/b/c/d/e/f/g/h.ts"]) {
+      expect(pathProblem(ok), ok).toBeNull();
+    }
+    for (const bad of ["", "/index.tsx", "../x.ts", "a/../b.ts", "./a.ts", "a//b.ts", ".env.ts", "a\\b.ts", "a%2e.ts", "café.ts", "a b.ts", "x.svg", "x.html", "x.TSX", "a/b/c/d/e/f/g/h/i.ts", `${"a".repeat(198)}.ts`]) {
+      expect(pathProblem(bad), bad).not.toBeNull();
+    }
+  });
+
+  test("Base64 sizes are decoded sizes", () => {
+    expect(base64DecodedLength("YQ==")).toBe(1);
+    expect(base64DecodedLength("YWJj")).toBe(3);
+    for (const bad of ["YQ", "YQ=", "YW I", "YW-_", "=YWJ"]) expect(base64DecodedLength(bad), bad).toBeNull();
+  });
+
+  test("relative imports resolve to exact table entries, in the fixed order only", () => {
+    const paths = new Set(["index.tsx", "chart.tsx", "chart.ts", "lib/util.ts", "lib/index.ts", "data/rows.json", "styles.css"]);
+    const r = (from: string, spec: string) => resolveImport(from, spec, paths);
+    expect(r("index.tsx", "./chart")).toEqual({ path: "chart.tsx", raw: false });
+    expect(r("index.tsx", "./chart.ts")).toEqual({ path: "chart.ts", raw: false });
+    expect(r("index.tsx", "./lib")).toEqual({ path: "lib/index.ts", raw: false });
+    expect(r("lib/util.ts", "../data/rows.json")).toEqual({ path: "data/rows.json", raw: false });
+    expect(r("lib/util.ts", "./../styles.css?raw")).toEqual({ path: "styles.css", raw: true });
+    for (const bad of ["./missing", "../index.tsx", "./lib/../../index.tsx", "chart", "/chart.tsx", "./chart?x", "./chart?raw?raw", "./data/rows", "./Chart"]) {
+      expect(() => r("index.tsx", bad), bad).toThrow();
+    }
+    expect(joinRelative("a/b.ts", "../../x")).toBeNull();
+  });
 });

@@ -2,7 +2,7 @@
 // executes artifact content; it only places it into this document, escaped where it is data.
 
 import importMap from "runtime:importmap";
-import type { ArtifactType } from "./types";
+import type { ArtifactFile, ArtifactType } from "./types";
 
 /**
  * Where the library set is served (ADR-0024 §3): the artifact origin's `/lib/`, as
@@ -20,6 +20,8 @@ export interface DocumentOptions {
   allowNetwork?: boolean;
   /** CSP source of the library set; the app's by default ([`APP_LIB_SOURCES`]). */
   libSources?: string;
+  /** A multi-file React version's files (ADR-0024 §2), delivered with the document. */
+  files?: ArtifactFile[];
 }
 
 /** Inline runtime scripts, loaded lazily per artifact type (see runtimes.ts). */
@@ -139,6 +141,10 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
   ].join("");
 
   const data = (): string => `<script type="application/json" id="dn-src">${jsonForHtml(content)}</script>`;
+  const files = (): string =>
+    opts.files && opts.files.length > 0
+      ? `<script type="application/json" id="dn-files">${jsonForHtml(opts.files)}</script>`
+      : "";
   const renderer = (): string => {
     if (!rt.renderer) throw new Error(`missing renderer for ${type.kind}`);
     return inlineScript(rt.renderer);
@@ -160,6 +166,6 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     case "mermaid":
       return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":
-      return `${head}</head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
+      return `${head}</head><body><div id="root"></div>${data()}${files()}${renderer()}</body></html>`;
   }
 }

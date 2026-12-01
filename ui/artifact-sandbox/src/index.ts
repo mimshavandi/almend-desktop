@@ -1,4 +1,4 @@
-export { ArtifactFrame, SANDBOX, prepareDocument, type ArtifactFrameOptions, type FrameLike } from "./frame";
+export { ArtifactFrame, SANDBOX, prepareDocument, type ArtifactFrameOptions, type FrameLike, type RenderOptions } from "./frame";
 export { isSeparateOrigin } from "./origin";
 export { ArtifactView, versionLabel, type ArtifactViewOptions, type FixRequest } from "./view";
 export { FIX_PROMPT_MAX_CHARS, buildFixPrompt } from "./fix";

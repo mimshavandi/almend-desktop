@@ -13,8 +13,8 @@
 import { isSeparateOrigin } from "./origin";
 import { CHANNEL, parseFrameMessage, type KeyPress } from "./protocol";
 import { runtimesFor } from "./runtimes";
-import { buildDocument, rendererFor } from "./document";
-import type { ArtifactType, SandboxIssue } from "./types";
+import { buildDocument, rendererFor, type DocumentOptions } from "./document";
+import type { ArtifactFile, ArtifactType, SandboxIssue } from "./types";
 
 export const SANDBOX = "allow-scripts";
 
@@ -43,25 +43,32 @@ export interface ArtifactFrameOptions {
  */
 export interface FrameLike {
   readonly element: HTMLElement;
-  render(type: ArtifactType, content: string, opts?: { allowNetwork?: boolean; title?: string }): Promise<void>;
+  render(type: ArtifactType, content: string, opts?: RenderOptions): Promise<void>;
   /** The iframe, when it is in this document. */
   readonly frame: HTMLIFrameElement | null;
   destroy(): void;
+}
+
+/** What a render may carry besides the content. */
+export interface RenderOptions {
+  allowNetwork?: boolean;
+  title?: string;
+  /** A multi-file React version's files (ADR-0024 §2). */
+  files?: ArtifactFile[] | undefined;
 }
 
 /** The document for one render, and the nonce its frame must use in every message. */
 export async function prepareDocument(
   type: ArtifactType,
   content: string,
-  opts: { allowNetwork?: boolean; libSources?: string } = {},
+  opts: { allowNetwork?: boolean; libSources?: string; files?: ArtifactFile[] | undefined } = {},
 ): Promise<{ html: string; nonce: string }> {
   const runtimes = await runtimesFor(rendererFor(type));
   const nonce = randomNonce();
-  const doc = { nonce, allowNetwork: opts.allowNetwork === true };
-  return {
-    html: buildDocument(type, content, runtimes, opts.libSources ? { ...doc, libSources: opts.libSources } : doc),
-    nonce,
-  };
+  const doc: DocumentOptions = { nonce, allowNetwork: opts.allowNetwork === true };
+  if (opts.libSources) doc.libSources = opts.libSources;
+  if (opts.files && opts.files.length > 0) doc.files = opts.files;
+  return { html: buildDocument(type, content, runtimes, doc), nonce };
 }
 
 export class ArtifactFrame implements FrameLike {
@@ -86,11 +93,11 @@ export class ArtifactFrame implements FrameLike {
   }
 
   /** Render content in a brand-new frame. Resolves once the content has been posted to it. */
-  async render(type: ArtifactType, content: string, opts: { allowNetwork?: boolean; title?: string } = {}): Promise<void> {
+  async render(type: ArtifactType, content: string, opts: RenderOptions = {}): Promise<void> {
     const seq = ++this.renderSeq;
     const allowNetwork = opts.allowNetwork === true;
     const libSources = new URL("/lib/", new URL(this.opts.frameUrl, location.href)).href;
-    const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources });
+    const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources, files: opts.files });
     if (seq !== this.renderSeq) return; // superseded while loading
 
     const url = new URL(this.opts.frameUrl, location.href);

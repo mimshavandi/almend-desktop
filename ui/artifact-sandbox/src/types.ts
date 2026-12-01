@@ -13,10 +13,21 @@ export type ArtifactKind = ArtifactType["kind"];
 
 export type Author = "model" | "user";
 
+/** One file of a multi-file React artifact (ADR-0024 §2). */
+export interface ArtifactFile {
+  /** Relative, `/`-separated, e.g. `components/chart.tsx`. */
+  path: string;
+  encoding: "text" | "base64";
+  content: string;
+}
+
 export interface ArtifactVersion {
   /** 1-based, strictly increasing per artifact. */
   n: number;
+  /** Empty for a multi-file version (its `files`). */
   content: string;
+  /** A multi-file version's files; absent for a single-file version. */
+  files?: ArtifactFile[];
   author: Author;
   /** `null` for v1; a rollback points at the restored version. */
   parent_n: number | null;

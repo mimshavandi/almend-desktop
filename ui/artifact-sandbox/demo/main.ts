@@ -1,6 +1,6 @@
 // Demo and test host. It plays the desktop shell: holds a store, applies model operations,
 // shows the artifact panel. Tests drive it through the buttons and `window.dnDemo`.
-import { ArtifactView, MemoryArtifactStore, StoreError, type Artifact, type ArtifactOp, type ArtifactType } from "../src/index";
+import { ArtifactView, MemoryArtifactStore, StoreError, type Artifact, type ArtifactFile, type ArtifactOp, type ArtifactType } from "../src/index";
 import { SAMPLES } from "./samples";
 
 const params = new URL(location.href).searchParams;
@@ -106,6 +106,8 @@ declare global {
       view: ArtifactView;
       apply: typeof apply;
       show: (type: ArtifactType, content: string, opts?: { allowNetwork?: boolean }) => Promise<void>;
+      /** A multi-file React version as the app delivers it (no store rules: tests forge tables). */
+      showFiles: (files: ArtifactFile[]) => Promise<void>;
       fixRequests: unknown[];
     };
   }
@@ -119,6 +121,17 @@ window.dnDemo = {
   show: (type, content, opts = {}) => {
     const a = store.apply(CONV, { op: "create", artifact_type: type, title: "Test artifact", content });
     if (opts.allowNetwork) networkAllowed.add(a.id);
+    current = a;
+    return view.setArtifact(a);
+  },
+  showFiles: (files) => {
+    const a: Artifact = {
+      id: `files-${Date.now()}-${Math.random()}`,
+      conversation_id: CONV,
+      artifact_type: { kind: "react" },
+      title: "Files artifact",
+      versions: [{ n: 1, content: "", files, author: "model", parent_n: null, message_id: null, created_at: new Date().toISOString() }],
+    };
     current = a;
     return view.setArtifact(a);
   },
