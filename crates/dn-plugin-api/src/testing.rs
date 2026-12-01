@@ -19,6 +19,7 @@ use crate::host::{Caller, ChatScope, Consent, Grants, GrantsHandle, Host, HostBa
 use crate::manifest::{Permission, check_compatible};
 use crate::plugin::Plugin;
 use crate::registrar::{CancelToken, JobContext, JobOutcome, Registrar, Registrations, ToolInput};
+use crate::view::{Known, ReceiptId, ViewDocument};
 use crate::{BoxFuture, Id, RiskTier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -85,6 +86,11 @@ pub enum Recorded {
         /// The texts, in order.
         texts: Vec<String>,
     },
+    /// A view asked to be drawn again.
+    ViewChanged {
+        /// The view.
+        view: String,
+    },
 }
 
 #[derive(Default)]
@@ -102,6 +108,10 @@ struct State {
     held: Vec<(HeldCall, bool)>,
     log: Vec<Recorded>,
     clock: i64,
+    /// Model receipts: which add-on each belongs to.
+    receipts: BTreeMap<Id, String>,
+    /// The add-on's registered views.
+    views: Vec<String>,
 }
 
 /// An in-memory host backend for one add-on.
@@ -116,6 +126,11 @@ impl FakeBackend {
 
     fn st(&self) -> std::sync::MutexGuard<'_, State> {
         self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// The add-on that owns `receipt`, if the host has it.
+    pub fn receipt_owner(&self, receipt: ReceiptId) -> Option<String> {
+        self.st().receipts.get(&receipt.0).cloned()
     }
 
     /// Adds a conversation with its messages.
@@ -336,6 +351,42 @@ impl HostBackend for FakeBackend {
             prompt.request,
             prompt.context.len()
         )))
+    }
+
+    fn run_model_with_receipt<'a>(
+        &'a self,
+        caller: &'a Caller,
+        _slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> BoxFuture<'a, Result<(String, ReceiptId), PluginError>> {
+        let receipt = Id::new();
+        self.st()
+            .receipts
+            .insert(receipt, caller.plugin_id.to_string());
+        ready(Ok((
+            format!(
+                "answer to: {} ({} quoted)",
+                prompt.request,
+                prompt.context.len()
+            ),
+            ReceiptId(receipt),
+        )))
+    }
+
+    fn view_changed<'a>(
+        &'a self,
+        caller: &'a Caller,
+        view: String,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let mut st = self.st();
+        if !st.views.contains(&view) {
+            return ready(Err(PluginError::invalid(format!(
+                "{} has no view `{view}`",
+                caller.plugin_name
+            ))));
+        }
+        st.log.push(Recorded::ViewChanged { view });
+        ready(Ok(()))
     }
 
     fn model_is_local<'a>(
@@ -676,11 +727,18 @@ impl<P: Plugin> Kit<P> {
         let grants = GrantsHandle::new(Grants::new(&m, consent)?);
         let mut r = Registrar::new(&m);
         plugin.register(&mut r)?;
+        let registrations = r.finish();
+        let backend = FakeBackend::new();
+        backend.st().views = registrations
+            .views
+            .iter()
+            .map(|v| v.decl.id.clone())
+            .collect();
         let kit = Self {
             plugin: Arc::new(plugin),
-            backend: Arc::new(FakeBackend::new()),
+            backend: Arc::new(backend),
             grants,
-            registrations: r.finish(),
+            registrations,
             queued_purges: BTreeSet::new(),
         };
         // Shown in the add-on's own test and CI output.
@@ -752,6 +810,53 @@ impl<P: Plugin> Kit<P> {
         t.handler
             .call(&host, ToolInput::new(arguments, CancelToken::new()))
             .await
+    }
+
+    /// Draws the view `id` the way the host does (ADR-0013 §9.3, §10): its handler runs with
+    /// a `read`-tier `Host`, and the document must pass [`ViewDocument::validate`] against
+    /// the add-on's own tools, views and settings, and name only receipts of this add-on
+    /// that the host has.
+    pub async fn render_view(&self, id: &str) -> Result<ViewDocument, PluginError> {
+        let v = self
+            .registrations
+            .views
+            .iter()
+            .find(|v| v.decl.id == id)
+            .ok_or_else(|| PluginError::invalid(format!("No view `{id}`")))?;
+        let host = self.host(Caller::for_view(self.plugin.manifest(), id, Id::new()));
+        let doc = v.handler.render(&host).await?;
+        let tools: Vec<&str> = self
+            .registrations
+            .tools
+            .iter()
+            .map(|t| t.decl.name.as_str())
+            .collect();
+        let views: Vec<&str> = self
+            .registrations
+            .views
+            .iter()
+            .map(|v| v.decl.id.as_str())
+            .collect();
+        let settings: Vec<&str> = self
+            .registrations
+            .settings
+            .iter()
+            .flat_map(|p| p.fields.iter().map(|f| f.key.as_str()))
+            .collect();
+        doc.validate(Known {
+            tools: &tools,
+            views: &views,
+            settings: &settings,
+        })?;
+        let me = self.plugin.manifest().id.to_string();
+        for r in doc.receipts() {
+            if self.backend.receipt_owner(r).as_deref() != Some(me.as_str()) {
+                return Err(PluginError::invalid(
+                    "A model text block names a receipt this add-on doesn't have",
+                ));
+            }
+        }
+        Ok(doc)
     }
 
     /// Runs the job `id` once, on time.
@@ -1707,5 +1812,491 @@ mod tests {
         // Another add-on has its own limit.
         let (c, _) = embed_host_of(of("unlimited"));
         block_on(c.model().embed(&[quoted("x")])).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod view_tests {
+    use super::*;
+    use crate::PluginId;
+    use crate::data::{HttpMethod, NewMemory};
+    use crate::manifest::{PermissionRequest, PluginManifest};
+    use crate::registrar::{ToolDecl, ToolHandler};
+    use crate::settings::{Field, FieldKind, SettingsPanel};
+    use crate::view::{
+        Action, Block, Completeness, HostVerb, Item, ModelLine, Placement, Tone, ViewDecl,
+        ViewHandler,
+    };
+    use serde_json::json;
+
+    type Render =
+        dyn for<'a> Fn(&'a Host) -> BoxFuture<'a, Result<ViewDocument, PluginError>> + Send + Sync;
+    struct V(Box<Render>);
+    impl ViewHandler for V {
+        fn render<'a>(
+            &'a self,
+            host: &'a Host,
+        ) -> BoxFuture<'a, Result<ViewDocument, PluginError>> {
+            (self.0)(host)
+        }
+    }
+    struct Archive;
+    impl ToolHandler for Archive {
+        fn call<'a>(
+            &'a self,
+            _: &'a Host,
+            _: ToolInput,
+        ) -> BoxFuture<'a, Result<ToolResult, PluginError>> {
+            Box::pin(async { Ok(ToolResult::text("done")) })
+        }
+    }
+
+    /// An add-on with a brief view, written the way the morning brief would be, plus views
+    /// that try what a `read` handler can't.
+    struct Brief {
+        m: PluginManifest,
+        views: Vec<(&'static str, Arc<V>)>,
+    }
+    impl Plugin for Brief {
+        fn manifest(&self) -> &PluginManifest {
+            &self.m
+        }
+        fn register(&self, r: &mut Registrar) -> Result<(), PluginError> {
+            r.tool(
+                ToolDecl::new(
+                    "archive",
+                    "Archive",
+                    "Archive a mail",
+                    json!({"type": "object"}),
+                    RiskTier::LowWrite,
+                ),
+                Arc::new(Archive),
+            )?;
+            r.settings(SettingsPanel::new(vec![Field::new(
+                "daily_budget",
+                "Daily budget",
+                FieldKind::Number {
+                    default: 10,
+                    min: 0,
+                    max: 1000,
+                },
+            )]))?;
+            for (id, h) in &self.views {
+                r.view(ViewDecl::new(*id, "Brief", Placement::Sidebar), h.clone())?;
+            }
+            Ok(())
+        }
+        fn forget_conversation<'a>(
+            &'a self,
+            _: &'a Host,
+            _: Id,
+        ) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn delete_all<'a>(&'a self, _: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn view(
+        f: impl for<'a> Fn(&'a Host) -> BoxFuture<'a, Result<ViewDocument, PluginError>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Arc<V> {
+        Arc::new(V(Box::new(f)))
+    }
+
+    fn kit(views: Vec<(&'static str, Arc<V>)>) -> Kit<Brief> {
+        let m = PluginManifest::new(PluginId::new("brief").unwrap(), "Brief", "1.0.0")
+            .with_permission(PermissionRequest::Models)
+            .with_permission(PermissionRequest::Memory)
+            .with_permission(PermissionRequest::Network {
+                hosts: vec!["api.example.com".into()],
+            });
+        Kit::new(Brief { m, views }, Vec::new()).unwrap()
+    }
+
+    fn meeting() -> Arc<V> {
+        view(|h| {
+            Box::pin(async move {
+                let (_, receipt) = h
+                    .model()
+                    .run_with_receipt(
+                        crate::ModelSlot::Background,
+                        crate::data::ModelPrompt::new("Find open items", "List them"),
+                    )
+                    .await?;
+                let mut person = Item::new("Ruben Osei");
+                person.subtitle = Some("Last mail: Driver app staging access · 12 May".into());
+                person.badges = vec!["Accepted".into()];
+                person.actions = vec![Action::Verb {
+                    verb: HostVerb::OpenMailThread {
+                        server: "gmail".into(),
+                        thread: "18f2a_b-9".into(),
+                    },
+                }];
+                Ok(ViewDocument::new(vec![Block::Section {
+                    title: "H2 roadmap workshop".into(),
+                    subtitle: Some("Wed 19 May · 10:00–13:00 · Harbourline office".into()),
+                    blocks: vec![
+                        Block::Items {
+                            items: vec![person],
+                        },
+                        Block::ModelText {
+                            receipt,
+                            source: "your mail".into(),
+                            completeness: Completeness::MayBeIncomplete,
+                            lines: vec![ModelLine::new(
+                                "You're waiting for",
+                                "access to staging, by Thursday",
+                            )],
+                        },
+                        Block::Notice {
+                            tone: Tone::Warning,
+                            text:
+                                "Open items weren't checked: today's budget was reached at 14:10."
+                                    .into(),
+                            actions: vec![Action::Verb {
+                                verb: HostVerb::OpenAddonSetting {
+                                    key: "daily_budget".into(),
+                                    label: "Raise budget".into(),
+                                },
+                            }],
+                        },
+                    ],
+                }]))
+            })
+        })
+    }
+
+    #[test]
+    fn a_view_renders_a_valid_document_with_its_receipt() {
+        let k = kit(vec![("brief", meeting())]);
+        let doc = block_on(k.render_view("brief")).unwrap();
+        let receipts = doc.receipts();
+        assert_eq!(receipts.len(), 1);
+        assert_eq!(
+            k.backend().receipt_owner(receipts[0]).as_deref(),
+            Some("brief")
+        );
+        // Plain data both ways.
+        let json = serde_json::to_value(&doc).unwrap();
+        assert_eq!(serde_json::from_value::<ViewDocument>(json).unwrap(), doc);
+    }
+
+    #[test]
+    fn a_view_handler_is_read_only() {
+        let k = kit(vec![
+            (
+                "writes",
+                view(|h| {
+                    Box::pin(async move {
+                        h.memory().add(NewMemory::new("x", Vec::new())).await?;
+                        Ok(ViewDocument::default())
+                    })
+                }),
+            ),
+            (
+                "fetches",
+                view(|h| {
+                    Box::pin(async move {
+                        h.http()
+                            .send(HttpRequest::new(
+                                HttpMethod::Get,
+                                "https://api.example.com/x",
+                            ))
+                            .await?;
+                        Ok(ViewDocument::default())
+                    })
+                }),
+            ),
+            (
+                "calls",
+                view(|h| {
+                    Box::pin(async move {
+                        h.tools().call("plugin.brief.archive", json!({})).await?;
+                        Ok(ViewDocument::default())
+                    })
+                }),
+            ),
+        ]);
+        for v in ["writes", "fetches", "calls"] {
+            let e = block_on(k.render_view(v)).unwrap_err();
+            assert!(
+                matches!(e.kind, ErrorKind::TierLimit | ErrorKind::NotAllowed),
+                "{v}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_document_naming_what_the_add_on_lacks_or_breaking_a_limit_is_refused() {
+        let bad: Vec<(&'static str, Block)> = vec![
+            (
+                "other tool",
+                Block::Notice {
+                    tone: Tone::Info,
+                    text: "x".into(),
+                    actions: vec![Action::Tool {
+                        tool: "send".into(),
+                        arguments: json!({}),
+                        label: "Send".into(),
+                    }],
+                },
+            ),
+            (
+                "other view",
+                Block::Notice {
+                    tone: Tone::Info,
+                    text: "x".into(),
+                    actions: vec![Action::View {
+                        view: "nope".into(),
+                        label: "Open".into(),
+                    }],
+                },
+            ),
+            (
+                "other setting",
+                Block::Notice {
+                    tone: Tone::Info,
+                    text: "x".into(),
+                    actions: vec![Action::Verb {
+                        verb: HostVerb::OpenAddonSetting {
+                            key: "api_key".into(),
+                            label: "Key".into(),
+                        },
+                    }],
+                },
+            ),
+            (
+                "thread id",
+                Block::Notice {
+                    tone: Tone::Info,
+                    text: "x".into(),
+                    actions: vec![Action::Verb {
+                        verb: HostVerb::OpenMailThread {
+                            server: "gmail".into(),
+                            thread: "../x?y".into(),
+                        },
+                    }],
+                },
+            ),
+            (
+                "long label",
+                Block::Notice {
+                    tone: Tone::Info,
+                    text: "x".into(),
+                    actions: vec![Action::Verb {
+                        verb: HostVerb::OpenAddonSetting {
+                            key: "daily_budget".into(),
+                            label: "a".repeat(25),
+                        },
+                    }],
+                },
+            ),
+            (
+                "three actions",
+                Block::Notice {
+                    tone: Tone::Info,
+                    text: "x".into(),
+                    actions: vec![
+                        Action::Verb {
+                            verb: HostVerb::ChooseModel {
+                                slot: crate::ModelSlot::Chat
+                            }
+                        };
+                        3
+                    ],
+                },
+            ),
+            (
+                "long text",
+                Block::Text {
+                    text: "a".repeat(2_001),
+                },
+            ),
+            (
+                "badges",
+                Block::Items {
+                    items: vec![{
+                        let mut i = Item::new("A");
+                        i.badges = vec!["a".into(); 4];
+                        i
+                    }],
+                },
+            ),
+            (
+                "long badge",
+                Block::Items {
+                    items: vec![{
+                        let mut i = Item::new("A");
+                        i.badges = vec!["a".repeat(33)];
+                        i
+                    }],
+                },
+            ),
+            (
+                "loading",
+                Block::Loading {
+                    label: "x".into(),
+                    size: crate::view::LoadingSize::Lines(7),
+                },
+            ),
+            (
+                "source",
+                Block::ModelText {
+                    receipt: ReceiptId(Id::new()),
+                    source: "a".repeat(41),
+                    completeness: Completeness::Complete,
+                    lines: vec![ModelLine::new("a", "b")],
+                },
+            ),
+            (
+                "deep",
+                Block::Section {
+                    title: "1".into(),
+                    subtitle: None,
+                    blocks: vec![Block::Section {
+                        title: "2".into(),
+                        subtitle: None,
+                        blocks: vec![Block::Section {
+                            title: "3".into(),
+                            subtitle: None,
+                            blocks: vec![Block::Section {
+                                title: "4".into(),
+                                subtitle: None,
+                                blocks: vec![Block::Text { text: "5".into() }],
+                            }],
+                        }],
+                    }],
+                },
+            ),
+        ];
+        let views = bad
+            .into_iter()
+            .map(|(name, b)| {
+                let doc = ViewDocument::new(vec![b]);
+                (
+                    name,
+                    view(move |_| {
+                        let d = doc.clone();
+                        Box::pin(async move { Ok(d) })
+                    }),
+                )
+            })
+            .collect::<Vec<_>>();
+        let names: Vec<&str> = views.iter().map(|(n, _)| *n).collect();
+        // View ids must be names: register under v0, v1, ….
+        let ids: Vec<&'static str> =
+            ["v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9"].to_vec();
+        for chunk in views.chunks(10).zip(names.chunks(10)) {
+            let k = kit(chunk
+                .0
+                .iter()
+                .enumerate()
+                .map(|(i, (_, v))| (ids[i], v.clone()))
+                .collect());
+            for (i, name) in chunk.1.iter().enumerate() {
+                assert_eq!(
+                    block_on(k.render_view(ids[i])).unwrap_err().kind,
+                    ErrorKind::InvalidInput,
+                    "{name}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn too_many_blocks_and_a_foreign_receipt_are_refused() {
+        let k = kit(vec![
+            (
+                "many",
+                view(|_| {
+                    Box::pin(async {
+                        Ok(ViewDocument::new(vec![
+                            Block::Text { text: "x".into() };
+                            201
+                        ]))
+                    })
+                }),
+            ),
+            (
+                "foreign",
+                view(|_| {
+                    Box::pin(async {
+                        Ok(ViewDocument::new(vec![Block::ModelText {
+                            receipt: ReceiptId(Id::new()),
+                            source: "your mail".into(),
+                            completeness: Completeness::MayBeIncomplete,
+                            lines: vec![ModelLine::new("a", "b")],
+                        }]))
+                    })
+                }),
+            ),
+        ]);
+        assert!(block_on(k.render_view("many")).is_err());
+        assert!(block_on(k.render_view("foreign")).is_err());
+    }
+
+    #[test]
+    fn a_view_asks_to_be_drawn_again_only_for_its_own_views() {
+        let k = kit(vec![(
+            "brief",
+            view(|h| {
+                Box::pin(async move {
+                    h.views().changed("brief").await?;
+                    assert!(h.views().changed("other").await.is_err());
+                    assert!(h.views().changed("Not A Name").await.is_err());
+                    Ok(ViewDocument::default())
+                })
+            }),
+        )]);
+        block_on(k.render_view("brief")).unwrap();
+        assert!(k.backend().log().contains(&Recorded::ViewChanged {
+            view: "brief".into()
+        }));
+    }
+
+    #[test]
+    fn unknown_block_and_verb_kinds_are_kept_as_unsupported() {
+        let doc: ViewDocument = serde_json::from_value(json!({"blocks": [
+            {"kind": "chart", "points": [1, 2]},
+            {"kind": "notice", "tone": "info", "text": "x", "actions": [{"kind": "verb", "verb": {"verb": "open_calendar_event", "id": "e1"}}]}
+        ]})).unwrap();
+        assert_eq!(doc.blocks[0], Block::Unsupported);
+        assert!(
+            matches!(&doc.blocks[1], Block::Notice { actions, .. } if actions[0] == Action::Verb { verb: HostVerb::Unsupported })
+        );
+    }
+
+    #[test]
+    fn views_are_registered_once_with_a_title() {
+        let mut r = Registrar::new(&PluginManifest::new(
+            PluginId::new("brief").unwrap(),
+            "Brief",
+            "1.0.0",
+        ));
+        let h = meeting();
+        r.view(
+            ViewDecl::new("brief", "Brief", Placement::Sidebar),
+            h.clone(),
+        )
+        .unwrap();
+        assert!(
+            r.view(
+                ViewDecl::new("brief", "Again", Placement::Sidebar),
+                h.clone()
+            )
+            .is_err()
+        );
+        assert!(
+            r.view(ViewDecl::new("Bad Id", "B", Placement::Sidebar), h.clone())
+                .is_err()
+        );
+        assert!(
+            r.view(ViewDecl::new("empty", " ", Placement::Settings), h)
+                .is_err()
+        );
     }
 }

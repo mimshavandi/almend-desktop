@@ -7,6 +7,7 @@ use crate::id::check_name;
 use crate::manifest::{Permission, PluginManifest, risk_floor};
 use crate::schedule::{LocalNow, MissedRunRule, Schedule};
 use crate::settings::SettingsPanel;
+use crate::view::{ViewDecl, ViewHandler};
 use crate::{BoxFuture, Id, RiskTier, ToolResult, Untrusted};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -326,6 +327,18 @@ pub struct RegisteredJob {
     pub handler: Arc<dyn JobHandler>,
 }
 
+/// A registered view.
+#[derive(Clone)]
+pub struct RegisteredView {
+    /// The declaration.
+    pub decl: ViewDecl,
+    /// The handler, run at the `read` tier.
+    pub handler: Arc<dyn ViewHandler>,
+}
+
+/// The most views one add-on can register.
+pub const MAX_VIEWS: usize = 10;
+
 /// Everything one add-on registered.
 #[derive(Clone, Default)]
 pub struct Registrations {
@@ -337,6 +350,8 @@ pub struct Registrations {
     pub jobs: Vec<RegisteredJob>,
     /// Its settings panel, if any.
     pub settings: Option<SettingsPanel>,
+    /// Its views (ADR-0013 §9.3).
+    pub views: Vec<RegisteredView>,
 }
 
 /// Collects an add-on's registrations, checking each one as it comes.
@@ -462,6 +477,35 @@ impl Registrar {
         }
         panel.validate()?;
         self.out.settings = Some(panel);
+        Ok(())
+    }
+
+    /// Registers a view (ADR-0013 §9.3). Its handler runs at the `read` tier. Refuses a bad
+    /// or repeated id, an empty or long title, and more than [`MAX_VIEWS`] views.
+    pub fn view(
+        &mut self,
+        decl: ViewDecl,
+        handler: Arc<dyn ViewHandler>,
+    ) -> Result<(), PluginError> {
+        check_name("view id", &decl.id)?;
+        if self.out.views.iter().any(|v| v.decl.id == decl.id) {
+            return Err(PluginError::invalid(format!(
+                "The view `{}` is registered twice",
+                decl.id
+            )));
+        }
+        if decl.title.trim().is_empty() || decl.title.chars().count() > 60 {
+            return Err(PluginError::invalid(format!(
+                "The view `{}` needs a title of 1 to 60 characters",
+                decl.id
+            )));
+        }
+        if self.out.views.len() >= MAX_VIEWS {
+            return Err(PluginError::invalid(format!(
+                "An add-on can register at most {MAX_VIEWS} views"
+            )));
+        }
+        self.out.views.push(RegisteredView { decl, handler });
         Ok(())
     }
 
