@@ -74,6 +74,39 @@ pub const FAKE_PROBE_ARTIFACT: &str = r##"<!doctype html>
 </script></body></html>
 "##;
 
+/// "make a chart artifact": a TSX artifact that imports from the library set (ADR-0024 §3) and
+/// reports what rendered as one console error line (`dn-libs {json}`), which the pane shows in
+/// its issue list, on every platform (on Windows the frame is out of WebDriver's reach).
+pub const FAKE_CHART_ARTIFACT: &str = r##"import "tailwindcss";
+import { useEffect } from "react";
+import { LineChart, Line, XAxis } from "recharts";
+import { Heart } from "lucide-react";
+
+const data: { x: number; y: number }[] = [{ x: 1, y: 2 }, { x: 2, y: 5 }, { x: 3, y: 3 }];
+
+export default function Chart() {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const box = document.querySelector("[data-libs]");
+      console.error("dn-libs " + JSON.stringify({
+        origin: self.origin,
+        frozenPrototype: Object.isFrozen(Object.prototype),
+        charts: document.querySelectorAll(".recharts-surface").length,
+        icons: document.querySelectorAll("svg.lucide").length,
+        tailwindPadding: box ? getComputedStyle(box).paddingTop : null,
+      }));
+    }, 500);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div data-libs className="p-4">
+      <Heart />
+      <LineChart width={240} height={120} data={data}><XAxis dataKey="x" /><Line dataKey="y" /></LineChart>
+    </div>
+  );
+}
+"##;
+
 fn text_of(m: &dn_core::chat::ChatMessage) -> String {
     m.content
         .iter()
@@ -150,6 +183,20 @@ impl FakeChatModel {
                         "type": "html",
                         "title": "Probe artifact",
                         "content": FAKE_PROBE_ARTIFACT,
+                    }),
+                }),
+            );
+        }
+        if user.contains("chart artifact") && offered("artifact_create") {
+            return (
+                "Making a chart artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_chart".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "react",
+                        "title": "Chart artifact",
+                        "content": FAKE_CHART_ARTIFACT,
                     }),
                 }),
             );

@@ -307,4 +307,29 @@ describe("artifacts", () => {
     await browser.pause(500);
     expect(await conversationCount()).toBe(conversationsBefore);
   });
+
+  // ADR-0024 §3: a TSX artifact imports from the library set, served at /lib/ by the app, on
+  // every platform. The artifact reports what rendered through the pane's issue list.
+  it("a React artifact renders with libraries from the set (recharts, lucide-react, Tailwind)", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a chart artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-libs "), { timeout: 60_000 })
+      .catch(async () => {
+        // What the artifact said instead (a library that didn't load, a refused import).
+        throw new Error(`the chart artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-libs ") + "dn-libs ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("chart artifact:", JSON.stringify(r));
+    // The app freezes Object.prototype in its own window only (FREEZE_PROTOTYPE_SCRIPT), never
+    // in an artifact frame, which behaves like a browser on every engine.
+    expect(r).toEqual({ origin: "null", frozenPrototype: false, charts: 1, icons: 1, tailwindPadding: "16px" });
+    expect(await browser.execute(() => Object.isFrozen(Object.prototype))).toBe(true);
+  });
 });

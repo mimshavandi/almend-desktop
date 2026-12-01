@@ -8,6 +8,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 // mermaid optionally uses elkjs (EPL-2.0 OR GPL-3.0): it is stubbed out, and the build fails
 // if any of it gets in (runtimes and every file of dist/).
 import { elkProblems, noElk } from "./no-elk.mjs";
+import { buildLibs } from "./libs.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const out = join(root, "build", "runtime");
@@ -18,6 +19,9 @@ await rm(join(root, "build"), { recursive: true, force: true });
 await rm(dist, { recursive: true, force: true });
 await mkdir(out, { recursive: true });
 
+// The library set first (ADR-0024 §3): the runtimes and the document need its import map.
+const libs = await buildLibs(root, dist, { updateLock: process.argv.includes("--update-lib-lock") });
+await writeFile(join(root, "build", "importmap.json"), JSON.stringify(libs.imports));
 
 const sizes = {};
 for (const [name, file] of Object.entries(RUNTIMES)) {
@@ -28,7 +32,7 @@ for (const [name, file] of Object.entries(RUNTIMES)) {
     minify: true,
     target: ["es2020", "safari15"],
     platform: "browser",
-    define: { "process.env.NODE_ENV": '"production"' },
+    define: { "process.env.NODE_ENV": '"production"', __DN_LIBS__: JSON.stringify(Object.keys(libs.imports)) },
     legalComments: "eof",
     plugins: [noElk],
     write: false,
@@ -47,6 +51,10 @@ const runtimeText = {
   name: "runtime-text",
   setup(b) {
     b.onResolve({ filter: /^runtime:/ }, (a) => ({ path: a.path.slice("runtime:".length), namespace: "runtime" }));
+    b.onLoad({ filter: /^importmap$/, namespace: "runtime" }, async () => ({
+      contents: await readFile(join(root, "build", "importmap.json"), "utf8"),
+      loader: "json",
+    }));
     b.onLoad({ filter: /.*/, namespace: "runtime" }, async (a) => ({
       contents: await readFile(join(out, `${a.path}.js`), "utf8"),
       loader: "text",
@@ -124,3 +132,4 @@ for (const f of await readdir(dist, { recursive: true, withFileTypes: true })) {
 const leaked = elkProblems(undefined, shipped);
 if (leaked.length > 0) throw new Error(`elkjs must not ship (EPL-2.0 OR GPL-3.0): ${leaked.join("; ")}`);
 console.log("runtimes:", sizes);
+console.log(`libraries: ${libs.files.length} files, ${(libs.total / 1024 / 1024).toFixed(1)} MB`);

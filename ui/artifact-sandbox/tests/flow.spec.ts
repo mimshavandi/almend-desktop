@@ -147,12 +147,72 @@ test.describe("every v1 type renders", () => {
     await expect(f.getByTestId("react-total")).toHaveText("8 check-ins");
   });
 
-  test("react import outside the allow-list is a clear error", async ({ page }) => {
+  test("react import outside the library set is a clear error", async ({ page }) => {
     await openDemo(page);
     await page.evaluate(() =>
       window.dnDemo.show({ kind: "react" }, 'import _ from "lodash";\nexport default () => <p>{_.join(["a"])}</p>;'),
     );
-    await expect(page.getByTestId("artifact-issues")).toContainText('Cannot import "lodash"');
+    await expect(page.getByTestId("artifact-issues")).toContainText(`"lodash" isn't available in artifacts. Use: react,`);
+  });
+
+  test("react with libraries from the set (recharts, lucide-react, Tailwind, d3, date-fns, papaparse, xlsx, three, mathjs)", async ({ page }) => {
+    await openDemo(page);
+    await page.evaluate(() =>
+      window.dnDemo.show(
+        { kind: "react" },
+        [
+          'import "tailwindcss";',
+          'import { LineChart, Line, XAxis } from "recharts";',
+          'import { Heart } from "lucide-react";',
+          'import * as d3 from "d3";',
+          'import { format } from "date-fns";',
+          'import Papa from "papaparse";',
+          'import * as XLSX from "xlsx";',
+          'import * as THREE from "three";',
+          'import { evaluate } from "mathjs";',
+          "const data = [{ x: 1, y: 2 }, { x: 2, y: 5 }];",
+          "export default function App() {",
+          '  const rows = Papa.parse("a,b\\n1,2").data.length;',
+          '  const sheet = XLSX.utils.sheet_to_csv(XLSX.utils.aoa_to_sheet([["k", 1]])).trim();',
+          "  return (",
+          '    <div className="p-4 text-red-600" data-testid="libs">',
+          '      <Heart data-testid="icon" />',
+          "      <LineChart width={200} height={100} data={data}><XAxis dataKey=\"x\" /><Line dataKey=\"y\" /></LineChart>",
+          '      <p data-testid="facts">{[d3.sum([1, 2, 3]), format(new Date(2026, 0, 2), "yyyy-MM-dd"), rows, sheet, new THREE.Vector3(1, 2, 2).length(), evaluate("sqrt(16) + 1")].join(" ")}</p>',
+          "    </div>",
+          "  );",
+          "}",
+        ].join("\n"),
+      ),
+    );
+    const f = frame(page);
+    await expect(f.getByTestId("facts")).toHaveText("6 2026-01-02 2 k,1 3 5", { timeout: 15_000 });
+    await expect(f.locator(".recharts-surface")).toBeVisible();
+    await expect(f.getByTestId("icon")).toBeVisible();
+    // Tailwind generated `p-4` in the frame.
+    await expect(f.getByTestId("libs")).toHaveCSS("padding-top", "16px");
+  });
+
+  test("libraries share one React (hooks across a library and the artifact)", async ({ page }) => {
+    await openDemo(page);
+    await page.evaluate(() =>
+      window.dnDemo.show(
+        { kind: "react" },
+        [
+          'import { useState } from "react";',
+          'import { ResponsiveContainer, BarChart, Bar } from "recharts";',
+          "export default function App() {",
+          "  const [n, setN] = useState(1);",
+          '  return <div><button onClick={() => setN(n + 1)}>more</button><p data-testid="n">{n}</p>',
+          "    <div style={{ width: 200, height: 100 }}><ResponsiveContainer><BarChart data={[{ v: n }]}><Bar dataKey=\"v\" /></BarChart></ResponsiveContainer></div></div>;",
+          "}",
+        ].join("\n"),
+      ),
+    );
+    const f = frame(page);
+    await f.getByRole("button", { name: "more" }).click();
+    await expect(f.getByTestId("n")).toHaveText("2");
+    await expect(page.getByTestId("artifact-issues")).toBeHidden();
   });
 
   test("react syntax error is reported", async ({ page }) => {

@@ -21,7 +21,12 @@ function newest(dir) {
 
 const built = join(pkg, "dist", "frame", "index.html");
 const force = process.argv.includes("--force");
-const inputs = Math.max(newest(join(pkg, "src")), statSync(join(pkg, "package-lock.json")).mtimeMs, statSync(join(pkg, "scripts", "build.mjs")).mtimeMs);
+const inputs = Math.max(
+  newest(join(pkg, "src")),
+  newest(join(pkg, "scripts")),
+  statSync(join(pkg, "package-lock.json")).mtimeMs,
+  statSync(join(pkg, "lib.lock.json")).mtimeMs,
+);
 if (!force && existsSync(built) && statSync(built).mtimeMs >= inputs) {
   console.log("artifact sandbox is up to date");
 } else {

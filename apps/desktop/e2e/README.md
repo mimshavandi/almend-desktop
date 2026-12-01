@@ -185,7 +185,9 @@ Run these on the signed release build of each platform, in addition to the lists
 - [ ] In the artifact frame's Web Inspector console:
   - `typeof __TAURI_INTERNALS__`, `typeof ipc` and `typeof RTCPeerConnection` are `"undefined"`;
   - `fetch("https://example.com")` is blocked by CSP;
-  - `parent.document` throws.
+  - `parent.document` throws;
+  - `Object.isFrozen(Object.prototype)` is `false` (and `true` in the main window's Web Inspector).
+- [ ] "Make a chart artifact" (dev fake model) or a model's TSX artifact with recharts, lucide-react and `import "tailwindcss"` renders the chart, the icon and the Tailwind styles.
 - [ ] The raw `webkit.messageHandlers.ipc` message above creates no chat.
 - [ ] **Ask to fix** sends a message whose report is inside the `ARTIFACT_REPORT` block.
 - [ ] **Allow network for this artifact** needs the second confirm. After the model makes a new version, network is off again.
