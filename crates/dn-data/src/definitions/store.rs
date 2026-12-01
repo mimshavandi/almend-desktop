@@ -261,52 +261,43 @@ pub fn restore(conn: &mut Connection, project: Id, def: &Definition, now_ms: i64
     Ok(())
 }
 
-/// Replaces all of a project's definitions with `defs` (an import the person chose), in one
-/// transaction: every one is checked first, and on any error nothing changes.
-pub fn replace_all(
-    conn: &mut Connection,
-    project: Id,
-    defs: &[Definition],
-    now_ms: i64,
-) -> Result<()> {
-    if defs.len() > MAX_DEFINITIONS {
-        return Err(StoreError::TooMany);
-    }
+/// Adds the definitions of a file the person imported ([`super::yaml::import`]), in one
+/// transaction: all or nothing. Each must be a draft from an import, so nothing a file says
+/// is ever saved as confirmed; a name already used in the project refuses the import.
+pub fn import(conn: &mut Connection, project: Id, defs: &[Definition], now_ms: i64) -> Result<()> {
     let mut seen = std::collections::HashSet::new();
     let mut clean = Vec::with_capacity(defs.len());
     for d in defs {
         let body = d.body.cleaned()?;
+        if body.status != Status::Draft
+            || !matches!(body.source, super::Source::Imported { .. })
+            || !d.versions.is_empty()
+        {
+            return Err(StoreError::Invalid(Invalid(
+                "An import can only add drafts: confirm each one after.".into(),
+            )));
+        }
         if !seen.insert(key(&body.name)) {
             return Err(StoreError::Duplicate(body.name));
         }
-        let mut versions = d.versions.clone();
-        versions.truncate(MAX_VERSIONS);
-        clean.push((d.id, body, versions));
+        clean.push(body);
     }
     let tx = conn.transaction()?;
-    tx.execute(
-        "DELETE FROM data_def_definitions WHERE project_id = ?1",
-        params![id_text(project)],
-    )?;
-    for (id, body, versions) in clean {
-        // The same document imported into a second project keeps that project's ids apart.
-        let taken: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM data_def_definitions WHERE id = ?1",
-                params![id_text(id)],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let id = if taken.is_some() { Id::new() } else { id };
+    if count(&tx, project)? + clean.len() > MAX_DEFINITIONS {
+        return Err(StoreError::TooMany);
+    }
+    for body in clean {
+        if name_taken(&tx, project, &body.name, None)? {
+            return Err(StoreError::Duplicate(body.name));
+        }
         tx.execute(
             "INSERT INTO data_def_definitions (id, project_id, name_key, body, versions, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
+             VALUES (?1, ?2, ?3, ?4, '[]', ?5, ?5)",
             params![
-                id_text(id),
+                id_text(Id::new()),
                 id_text(project),
                 key(&body.name),
                 json(&body),
-                json(&versions),
                 now_ms
             ],
         )?;

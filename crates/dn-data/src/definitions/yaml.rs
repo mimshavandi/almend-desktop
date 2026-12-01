@@ -460,11 +460,41 @@ fn plain_yaml(text: &str) -> Result<(), Invalid> {
     })
 }
 
-/// The definitions in a document, each checked as an edit is ([`Body::cleaned`]). Whether
-/// they fit the project's files is checked where they're used. The text is untrusted: it's
+/// The definitions of a file the person imports (`file` is its name), all as **drafts**: a
+/// file's contents can't confirm a definition. Each gets a new id, `source: imported` with
+/// the file and the time, and no earlier versions; what the file claims about its status,
+/// who set it, where it came from and its history is dropped. The person confirms each one.
+pub fn import(text: &str, file: &str, now_ms: i64) -> Result<Vec<Definition>, Invalid> {
+    let file = file.trim();
+    parse(text)?
+        .into_iter()
+        .map(|d| {
+            let body = Body {
+                status: Status::Draft,
+                set_by: SetBy::Person,
+                set_at_ms: now_ms,
+                source: Source::Imported {
+                    file: file.to_owned(),
+                    at_ms: now_ms,
+                },
+                ..d.body
+            }
+            .cleaned()?;
+            Ok(Definition {
+                id: Id::new(),
+                body,
+                versions: vec![],
+            })
+        })
+        .collect()
+}
+
+/// The definitions in a document exactly as it states them, each checked as an edit is
+/// ([`Body::cleaned`]). Only for reading back what this app wrote (tests); an import goes
+/// through [`import`], which never keeps a file's claims. The text is untrusted: it's
 /// size-checked before parsing, anchors, aliases and tags are refused, and an unknown key
 /// anywhere refuses the whole document.
-pub fn read(text: &str) -> Result<Vec<Definition>, Invalid> {
+pub(crate) fn parse(text: &str) -> Result<Vec<Definition>, Invalid> {
     if text.len() > MAX_BYTES {
         return Err(Invalid(format!(
             "The definitions file is larger than {} KiB.",

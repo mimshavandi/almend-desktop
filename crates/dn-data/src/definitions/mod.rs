@@ -8,7 +8,8 @@
 //! Each is `draft` or `confirmed`, with who set it, when, where it came from, and its
 //! earlier versions. **Only the person** adds, edits or confirms one: nothing in this module
 //! takes a definition from a file's contents or from a model. The app saves what the person
-//! chose, through [`store`]; [`yaml`] is the interchange form.
+//! chose, through [`store`]; [`yaml`] is the interchange form. An imported file's
+//! definitions always arrive as drafts ([`yaml::import`]), for the person to confirm.
 
 pub mod store;
 pub mod yaml;
@@ -60,6 +61,10 @@ pub enum Source {
         message: Id,
         quote: String,
     },
+    /// From a definitions file the person imported, at `at_ms`. An import always lands as a
+    /// draft: a file's contents can never confirm a definition, so what the file says about
+    /// status, who set it and where it came from is dropped ([`yaml::import`]).
+    Imported { file: String, at_ms: i64 },
 }
 
 /// A column of one of the project's files, by the file's name and the column's header.
@@ -278,6 +283,10 @@ impl Body {
         };
         let source = match &self.source {
             Source::Added => Source::Added,
+            Source::Imported { file, at_ms } => Source::Imported {
+                file: required(file, MAX_NAME * 2, "The imported file's name")?,
+                at_ms: *at_ms,
+            },
             Source::Correction {
                 conversation,
                 message,

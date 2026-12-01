@@ -447,25 +447,105 @@ fn a_failed_import_changes_nothing() {
     let mut c = db();
     let p = Id::new();
     store::add(&mut c, p, &customer(), 1).unwrap();
-    let defs = vec![
+    let doc = yaml::write(
+        "Sales",
+        &[
+            Definition {
+                id: Id::new(),
+                body: revenue(),
+                versions: vec![],
+            },
+            Definition {
+                id: Id::new(),
+                body: Body {
+                    name: "Customer".into(),
+                    ..join()
+                },
+                versions: vec![],
+            },
+        ],
+    );
+    let defs = yaml::import(&doc, "shared.yaml", 2).unwrap();
+    // "Customer" is already the project's: the whole import is refused.
+    assert!(matches!(
+        store::import(&mut c, p, &defs, 2),
+        Err(store::StoreError::Duplicate(_))
+    ));
+    let left = store::list(&c, p).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].body.name, "Customer");
+}
+
+/// #628 review: a file's contents can never confirm a definition. Whatever an imported file
+/// claims (confirmed, set by the person, from a correction, a history), it lands as a draft
+/// from that file, with a new id and no versions.
+#[test]
+fn an_imported_file_cant_confirm_anything() {
+    let mut claimed = Definition {
+        id: Id::new(),
+        body: revenue(),
+        versions: vec![],
+    };
+    assert_eq!(claimed.body.status, Status::Confirmed);
+    assert!(matches!(claimed.body.source, Source::Correction { .. }));
+    claimed.versions.push(customer());
+    let doc = yaml::write("Elsewhere", std::slice::from_ref(&claimed));
+    let defs = yaml::import(&doc, "from-a-colleague.yaml", 5_000).unwrap();
+    assert_eq!(defs.len(), 1);
+    let d = &defs[0];
+    assert_eq!(d.body.status, Status::Draft);
+    assert_eq!(
+        d.body.source,
+        Source::Imported {
+            file: "from-a-colleague.yaml".into(),
+            at_ms: 5_000
+        }
+    );
+    assert_eq!(d.body.set_at_ms, 5_000);
+    assert!(d.versions.is_empty());
+    assert_ne!(d.id, claimed.id);
+    // What it means is kept.
+    assert_eq!(d.body.words(), claimed.body.words());
+
+    let mut c = db();
+    let p = Id::new();
+    store::import(&mut c, p, &defs, 5_000).unwrap();
+    let stored = store::list(&c, p).unwrap();
+    assert_eq!(stored[0].body.status, Status::Draft);
+    assert!(matches!(stored[0].body.source, Source::Imported { .. }));
+
+    // The store refuses an import that isn't all drafts, whoever builds it.
+    for bad in [
         Definition {
             id: Id::new(),
-            body: revenue(),
+            body: Body {
+                name: "A".into(),
+                ..d.body.clone()
+            }
+            .with_status(Status::Confirmed),
             versions: vec![],
         },
         Definition {
             id: Id::new(),
             body: Body {
-                name: "revenue".into(),
-                ..join()
+                name: "B".into(),
+                source: Source::Added,
+                ..d.body.clone()
             },
             versions: vec![],
         },
-    ];
-    assert!(store::replace_all(&mut c, p, &defs, 2).is_err());
-    let left = store::list(&c, p).unwrap();
-    assert_eq!(left.len(), 1);
-    assert_eq!(left[0].body.name, "Customer");
+        Definition {
+            id: Id::new(),
+            body: Body {
+                name: "C".into(),
+                ..d.body.clone()
+            },
+            versions: vec![customer()],
+        },
+    ] {
+        assert!(store::import(&mut c, p, &[bad], 6_000).is_err());
+    }
+    assert_eq!(store::list(&c, p).unwrap().len(), 1);
 }
 
 #[test]
@@ -527,18 +607,20 @@ fn the_yaml_round_trips_and_has_the_ossie_shape() {
     ] {
         assert!(text.contains(key), "{key} in\n{text}");
     }
-    let mut back = yaml::read(&text).unwrap();
+    let mut back = yaml::parse(&text).unwrap();
     let mut want = defs.clone();
     back.sort_by_key(|d| d.id);
     want.sort_by_key(|d| d.id);
     assert_eq!(back, want);
-    // And into a store and out again, unchanged.
-    let mut c = db();
-    let p = Id::new();
-    store::replace_all(&mut c, p, &back, 1).unwrap();
-    let mut stored = store::list(&c, p).unwrap();
-    stored.sort_by_key(|d| d.id);
-    assert_eq!(stored, want);
+    // Imported, the same meanings arrive as drafts.
+    let imported = yaml::import(&text, "sales.yaml", 9).unwrap();
+    assert_eq!(imported.len(), want.len());
+    assert!(imported.iter().all(|d| d.body.status == Status::Draft));
+    let mut words: Vec<String> = imported.iter().map(|d| d.body.words()).collect();
+    let mut want_words: Vec<String> = want.iter().map(|d| d.body.words()).collect();
+    words.sort();
+    want_words.sort();
+    assert_eq!(words, want_words);
 }
 
 #[test]
@@ -551,20 +633,20 @@ fn a_bad_document_is_refused_whole() {
             versions: vec![],
         }],
     );
-    assert!(yaml::read(&good).is_ok());
+    assert!(yaml::parse(&good).is_ok());
     let unknown = good.replacen("format:", "sql: SELECT 1\nformat:", 1);
     assert!(
-        yaml::read(&unknown)
+        yaml::parse(&unknown)
             .unwrap_err()
             .0
             .contains("can't be read")
     );
     let wrong = good.replace("almend-definitions/1", "almend-definitions/9");
-    assert!(yaml::read(&wrong).unwrap_err().0.contains("format"));
+    assert!(yaml::parse(&wrong).unwrap_err().0.contains("format"));
     let big = format!("{good}\n# {}", "x".repeat(yaml::MAX_BYTES));
-    assert!(yaml::read(&big).unwrap_err().0.contains("larger than"));
+    assert!(yaml::parse(&big).unwrap_err().0.contains("larger than"));
     let bad_column = good.replace("customer_name", "\"\"");
-    assert!(yaml::read(&bad_column).is_err());
+    assert!(yaml::parse(&bad_column).is_err());
     let two = yaml::write(
         "Sales",
         &[
@@ -585,7 +667,7 @@ fn a_bad_document_is_refused_whole() {
         ],
     );
     assert!(
-        yaml::read(&two)
+        yaml::parse(&two)
             .unwrap_err()
             .0
             .contains("Two definitions are called")
@@ -606,7 +688,7 @@ fn anchors_aliases_and_tags_are_refused_but_the_characters_in_text_are_fine() {
             versions: vec![],
         }],
     );
-    let back = yaml::read(&good).unwrap();
+    let back = yaml::parse(&good).unwrap();
     assert_eq!(
         back[0].body.description.as_deref(),
         Some("salt, & pepper; *not* an alias, a & b")
@@ -618,7 +700,7 @@ fn anchors_aliases_and_tags_are_refused_but_the_characters_in_text_are_fine() {
         .replacen("term: Customer", "term: &who Customer", 1)
         .replacen("set_by: person", "set_by: *who", 1);
     assert!(
-        yaml::read(&small)
+        yaml::parse(&small)
             .unwrap_err()
             .0
             .contains("anchors or aliases"),
@@ -634,12 +716,18 @@ fn anchors_aliases_and_tags_are_refused_but_the_characters_in_text_are_fine() {
     }
     let started = std::time::Instant::now();
     assert!(
-        yaml::read(&bomb)
+        yaml::parse(&bomb)
             .unwrap_err()
             .0
             .contains("anchors or aliases")
     );
     assert!(started.elapsed() < std::time::Duration::from_secs(2));
     let tagged = good.replacen("set_by: person", "set_by: !person person", 1);
-    assert!(yaml::read(&tagged).is_err());
+    assert!(yaml::parse(&tagged).is_err());
+}
+
+impl Body {
+    fn with_status(self, status: Status) -> Body {
+        Body { status, ..self }
+    }
 }
