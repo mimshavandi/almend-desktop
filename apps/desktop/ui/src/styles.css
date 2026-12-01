@@ -784,3 +784,5 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .memory-sources li { display: flex; gap: var(--dn-space-2); align-items: flex-start; }
 @media (max-width: 1023px) { .memory-why { width: 100%; } }
 @media (max-width: 720px) { .memory-form-row { grid-template-columns: 1fr; } }
+.memory-open { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
+.memory-open:hover .row-title { text-decoration: underline; }

@@ -1159,3 +1159,97 @@ export interface MemoryUndo {
   undo: Id;
   count: number;
 }
+
+// ---- Settings › Memory: people, organisations and projects (MemoryMap)
+
+export type EntityKind = "person" | "organisation" | "project";
+export type AliasKind = "email" | "name" | "domain";
+export type LinkKind = "works_at" | "member_of" | "about" | "owes" | "owed";
+
+export interface CommitmentView {
+  link_id: string;
+  /** The person owes the entity (otherwise the entity owes the person). */
+  you_owe: boolean;
+  text: string;
+  due_at: number | null;
+  memory_id: string | null;
+}
+
+export interface EntityRow {
+  id: string;
+  kind: EntityKind;
+  name: string;
+  scope: string;
+  scope_label: string;
+  /** The person themselves. */
+  is_self: boolean;
+  works_at: string[];
+  projects: string[];
+  people: number;
+  organisations: number;
+  threads: number;
+  domains: string[];
+  commitments: CommitmentView[];
+  /** Suggestions and merge proposals about it, in Waiting for you. */
+  waiting: number;
+}
+
+export interface EntityAlias {
+  id: string;
+  kind: AliasKind;
+  value: string;
+  /** `user`, `headers`, or the model that proposed it. */
+  created_by: string;
+  at: number;
+}
+
+export interface EntityLink {
+  id: string;
+  kind: LinkKind;
+  entity_id: string;
+  entity_name: string;
+  other_id: string | null;
+  other_name: string | null;
+  target: string | null;
+  status: "pending" | "active" | "superseded" | "retracted";
+  third_party: boolean;
+  trust: "third_party" | "own_content" | "user_confirmed" | "user_stated";
+  created_by: string;
+  updated_at: number;
+  due_at: number | null;
+  source?: MemorySource;
+}
+
+export interface EntityPanelView {
+  row: EntityRow;
+  aliases: EntityAlias[];
+  links: EntityLink[];
+  /** How many memories name it as their subject. */
+  memories: number;
+}
+
+export interface EntityRef {
+  id: string;
+  name: string;
+  kind: EntityKind;
+}
+
+export interface MergeProposalView {
+  id: string;
+  into: EntityRef;
+  from: EntityRef;
+  reason: string;
+  from_aliases: number;
+  from_links: number;
+}
+
+export interface WaitingMap {
+  links: EntityLink[];
+  merges: MergeProposalView[];
+}
+
+export interface EntityQuery {
+  kind?: EntityKind;
+  query?: string;
+  scope?: string;
+}

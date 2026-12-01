@@ -5,6 +5,11 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  EntityAlias,
+  EntityKind,
+  EntityLink,
+  EntityRow,
+  MergeProposalView,
   MemoryItem,
   NodeOverview,
   ConnectEntryView,
@@ -146,6 +151,85 @@ export function createMockApi(): Api {
       source: { kind: "message", title: "Weekly plan", at: Date.now() - 2 * 3_600_000, conversation_id: "mock-chat" },
     },
   ];
+  // The people, organisations and projects in memory.
+  const NOW = Date.now();
+  type MockEntity = { id: string; kind: EntityKind; name: string; scope: string; is_self: boolean };
+  let entities: MockEntity[] = [
+    { id: "e-dana", kind: "person", name: "Dana Ruiz", scope: "account", is_self: false },
+    { id: "e-dana2", kind: "person", name: "Dana", scope: "account", is_self: false },
+    { id: "e-org", kind: "organisation", name: "Example Ltd", scope: "account", is_self: false },
+    { id: "e-proj", kind: "project", name: "Found the company", scope: "account", is_self: false },
+  ];
+  let aliases: (EntityAlias & { entity_id: string })[] = [
+    { id: "a1", entity_id: "e-dana", kind: "email", value: "d.ruiz@example.org", created_by: "headers", at: NOW - 17 * 86_400_000 },
+    { id: "a2", entity_id: "e-dana", kind: "name", value: "Dana", created_by: "user", at: NOW - 9 * 86_400_000 },
+    { id: "a3", entity_id: "e-org", kind: "domain", value: "example.org", created_by: "headers", at: NOW - 17 * 86_400_000 },
+  ];
+  const link = (id: string, kind: EntityLink["kind"], entity_id: string, other_id: string | null, extra: Partial<EntityLink> = {}): EntityLink => ({
+    id,
+    kind,
+    entity_id,
+    entity_name: "",
+    other_id,
+    other_name: null,
+    target: null,
+    status: "active",
+    third_party: false,
+    trust: "user_stated",
+    created_by: "headers",
+    updated_at: NOW - 17 * 86_400_000,
+    due_at: null,
+    ...extra,
+  });
+  let links: EntityLink[] = [
+    link("l1", "works_at", "e-dana", "e-org"),
+    link("l2", "member_of", "e-org", "e-proj", { created_by: "user", updated_at: NOW - 12 * 86_400_000 }),
+    link("l3", "owed", "e-dana", null, { due_at: NOW + 4 * 86_400_000, created_by: "user" }),
+    link("l4", "member_of", "e-dana", "e-proj", {
+      status: "pending",
+      third_party: true,
+      trust: "third_party",
+      created_by: "model:qwen3-8b@3",
+      updated_at: NOW - 2 * 3_600_000,
+      source: { kind: "message", title: "Registration paperwork", at: NOW - 2 * 3_600_000 },
+    }),
+  ];
+  let merges: MergeProposalView[] = [
+    { id: "mg1", into: { id: "e-dana", name: "Dana Ruiz", kind: "person" }, from: { id: "e-dana2", name: "Dana", kind: "person" }, reason: "same_name", from_aliases: 0, from_links: 0 },
+  ];
+  const heldEntities = new Map<Id, { entities: MockEntity[]; aliases: typeof aliases; links: EntityLink[]; merges: MergeProposalView[] }>();
+  const entName = (eid: string | null) => entities.find((e) => e.id === eid)?.name ?? null;
+  const linkOut = (l: EntityLink): EntityLink => ({ ...l, entity_name: entName(l.entity_id) ?? "", other_name: entName(l.other_id) });
+  const rowOf = (e: MockEntity): EntityRow => {
+    const mine = links.filter((l) => l.status === "active" && (l.entity_id === e.id || l.other_id === e.id));
+    const own = (k: EntityLink["kind"]) => mine.filter((l) => l.kind === k && l.entity_id === e.id);
+    const into = (k: EntityLink["kind"]) => mine.filter((l) => l.kind === k && l.other_id === e.id);
+    const kindOf = (l: EntityLink) => entities.find((x) => x.id === l.entity_id)?.kind;
+    return {
+      id: e.id,
+      kind: e.kind,
+      name: e.name,
+      scope: e.scope,
+      scope_label: memoryScopes.find((s) => s.scope === e.scope)?.label ?? "Everywhere",
+      is_self: e.is_self,
+      works_at: own("works_at").map((l) => entName(l.other_id) ?? ""),
+      projects: own("member_of").map((l) => entName(l.other_id) ?? ""),
+      people: into("works_at").length + into("member_of").filter((l) => kindOf(l) === "person").length,
+      organisations: into("member_of").filter((l) => kindOf(l) === "organisation").length,
+      threads: own("about").length,
+      domains: aliases.filter((a) => a.entity_id === e.id && a.kind === "domain").map((a) => a.value),
+      commitments: [...own("owes"), ...own("owed")].map((l) => ({
+        link_id: l.id,
+        you_owe: l.kind === "owed",
+        text: "Send the signed draft",
+        due_at: l.due_at,
+        memory_id: null,
+      })),
+      waiting:
+        links.filter((l) => l.status === "pending" && (l.entity_id === e.id || l.other_id === e.id)).length +
+        merges.filter((x) => x.into.id === e.id || x.from.id === e.id).length,
+    };
+  };
   let memoryOn = true;
   let memoryAuto = false;
   const heldMemory = new Map<Id, { items: MemoryItem[]; pending?: MemoryItem[] }>();
@@ -1033,6 +1117,109 @@ export function createMockApi(): Api {
       if (h === undefined) throw { code: "expired", message: "That can no longer be undone." };
       memoryItems.push(...h.items);
       memoryPending.push(...(h.pending ?? []));
+      return { left_out: 0 };
+    },
+    listMemoryEntities: async (q) => {
+      const w = q.query?.toLowerCase();
+      return entities
+        .filter(
+          (e) =>
+            (q.kind === undefined || e.kind === q.kind) &&
+            (q.scope === undefined || e.scope === q.scope) &&
+            (w === undefined || w === "" || e.name.toLowerCase().includes(w) || aliases.some((a) => a.entity_id === e.id && a.value.toLowerCase().includes(w))),
+        )
+        .map(rowOf)
+        .sort((a, b) => a.name.localeCompare(b.name));
+    },
+    memoryEntity: async (eid) => {
+      const e = entities.find((x) => x.id === eid);
+      if (e === undefined) throw { code: "not_found", message: "That doesn't exist any more." };
+      return {
+        row: rowOf(e),
+        aliases: aliases.filter((a) => a.entity_id === eid).map(({ entity_id: _e, ...a }) => a),
+        links: links.filter((l) => l.status !== "retracted" && (l.entity_id === eid || l.other_id === eid)).map(linkOut),
+        memories: 2,
+      };
+    },
+    listWaitingMap: async () => ({ links: links.filter((l) => l.status === "pending").map(linkOut), merges: [...merges] }),
+    addMemoryEntity: async (kind, name, scope) => {
+      const e: MockEntity = { id: id(), kind, name, scope, is_self: false };
+      entities.push(e);
+      return rowOf(e);
+    },
+    addMemoryAlias: async (eid, kind, value) => {
+      aliases.push({ id: id(), entity_id: eid, kind, value, created_by: "user", at: Date.now() });
+      return api.memoryEntity(eid);
+    },
+    removeMemoryAlias: async (eid, aid) => {
+      aliases = aliases.filter((a) => a.id !== aid);
+      return api.memoryEntity(eid);
+    },
+    removeMemoryLink: async (lid) => {
+      links = links.filter((l) => l.id !== lid);
+      return null;
+    },
+    keepMemoryLink: async (lid) => {
+      links = links.map((l) => (l.id === lid ? { ...l, status: "active" as const, trust: "user_confirmed" as const } : l));
+      return null;
+    },
+    dismissMemoryLink: async (lid) => {
+      links = links.filter((l) => l.id !== lid);
+      return null;
+    },
+    keepEntitiesSeparate: async (mid) => {
+      merges = merges.filter((x) => x.id !== mid);
+      return null;
+    },
+    dismissMemoryMerge: async (mid) => {
+      merges = merges.filter((x) => x.id !== mid);
+      return null;
+    },
+    mergeMemoryEntities: async (from, into) => {
+      const undo = id();
+      heldEntities.set(undo, {
+        entities: entities.filter((e) => e.id === from),
+        aliases: aliases.filter((a) => a.entity_id === from),
+        links: links.filter((l) => l.entity_id === from || l.other_id === from),
+        merges: merges.filter((x) => x.from.id === from || x.into.id === from),
+      });
+      entities = entities.filter((e) => e.id !== from);
+      aliases = aliases.map((a) => (a.entity_id === from ? { ...a, entity_id: into } : a));
+      merges = merges.filter((x) => x.from.id !== from && x.into.id !== from);
+      return { undo, count: 0 };
+    },
+    undoMemoryMerge: async (undo) => {
+      const h = heldEntities.get(undo);
+      heldEntities.delete(undo);
+      if (h === undefined) throw { code: "expired", message: "That can no longer be undone." };
+      entities.push(...h.entities);
+      aliases.push(...h.aliases.filter((a) => !aliases.some((x) => x.id === a.id)));
+      merges.push(...h.merges);
+      return { left_out: 0 };
+    },
+    deleteMemoryEntity: async (eid) => {
+      const undo = id();
+      const gone = links.filter((l) => l.entity_id === eid || l.other_id === eid);
+      heldEntities.set(undo, {
+        entities: entities.filter((e) => e.id === eid),
+        aliases: aliases.filter((a) => a.entity_id === eid),
+        links: gone,
+        merges: merges.filter((x) => x.from.id === eid || x.into.id === eid),
+      });
+      entities = entities.filter((e) => e.id !== eid);
+      aliases = aliases.filter((a) => a.entity_id !== eid);
+      links = links.filter((l) => !gone.includes(l));
+      merges = merges.filter((x) => x.from.id !== eid && x.into.id !== eid);
+      return { undo, count: gone.length };
+    },
+    restoreMemoryEntity: async (undo) => {
+      const h = heldEntities.get(undo);
+      heldEntities.delete(undo);
+      if (h === undefined) throw { code: "expired", message: "That can no longer be undone." };
+      entities.push(...h.entities);
+      aliases.push(...h.aliases);
+      links.push(...h.links);
+      merges.push(...h.merges);
       return { left_out: 0 };
     },
     exportMemories: async () => {
