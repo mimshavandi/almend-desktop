@@ -397,6 +397,51 @@ function fakeApi() {
     exportMemories: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
+    listMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listWaitingMap: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepEntitiesSeparate: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    mergeMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     addProjectFiles: async (pid) => {
       const added = project.pick.map((x) => ({
         id: id(),
