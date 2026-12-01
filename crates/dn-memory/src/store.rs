@@ -25,6 +25,16 @@ pub enum MemoryError {
     /// The call breaks a rule (trust, kind, status); the message says which.
     #[error("{0}")]
     Invalid(String),
+    /// An address or a domain another entity in the same scope already has (ADR-0020 §4.3).
+    #[error("{value} already belongs to {name}")]
+    AliasTaken {
+        value: String,
+        entity_id: String,
+        name: String,
+    },
+    /// Undo for something whose project or add-on was deleted since.
+    #[error("this belonged to something that has since been deleted ({0})")]
+    ScopeGone(String),
 }
 
 pub type Result<T> = std::result::Result<T, MemoryError>;
@@ -1008,6 +1018,7 @@ pub fn restore_all(
     conn: &Connection,
     d: &DeletedAll,
     still_allowed: impl Fn(&Origins) -> bool,
+    scope_exists: impl Fn(&Scope) -> bool,
 ) -> Result<RestoredAll> {
     atomic(conn, || {
         let mut out = RestoredAll::default();
@@ -1020,7 +1031,7 @@ pub fn restore_all(
                 Err(e) => return Err(e),
             }
         }
-        out.map = crate::map::restore_set(conn, &d.entities, &still_allowed, false)?;
+        out.map = crate::map::restore_set(conn, &d.entities, &still_allowed, &scope_exists, false)?;
         out.map.left_out_removals = crate::map::restore_removals(conn, &d.removed, &still_allowed)?;
         Ok(out)
     })

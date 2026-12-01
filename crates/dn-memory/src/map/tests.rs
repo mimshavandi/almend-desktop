@@ -327,7 +327,7 @@ fn undo_doesnt_bring_back_a_forgotten_mails_name() {
     assert_eq!(p.name, "Dana Ruiz");
     let held = delete_entity(&c, &p.id).unwrap();
     forget(&c, Forget::Source(SourceKind::Message, "m1")).unwrap();
-    restore_entity(&c, &held, |_| true).unwrap();
+    restore_entity(&c, &held, |_| true, |_| true).unwrap();
     assert_eq!(
         get_entity(&c, &p.id).unwrap().unwrap().name,
         "d.ruiz@example.org"
@@ -345,7 +345,7 @@ fn undo_doesnt_bring_back_a_forgotten_mails_name() {
     let j = one(&c, AliasKind::Email, "jonas@example.com");
     let m = merge(&c, &j.id, &p.id).unwrap();
     forget(&c, Forget::Source(SourceKind::Message, "m3")).unwrap();
-    unmerge(&c, &m, |_| true).ok();
+    unmerge(&c, &m, |_| true, |_| true).ok();
     assert!(
         get_entity(&c, &j.id)
             .unwrap()
@@ -377,7 +377,7 @@ fn a_memory_and_its_entity_share_a_scope() {
         Err(MemoryError::Invalid(_))
     ));
     let l = NewLink {
-        kind: LinkKind::Owes,
+        kind: LinkKind::OwesUser,
         entity_id: p.id.clone(),
         other_id: None,
         target: None,
@@ -498,8 +498,15 @@ fn an_alias_naming_two_entities_is_ambiguous_and_nothing_is_added() {
     let c = db();
     let a = add_entity(&c, Scope::Account, EntityKind::Person, "Dana Ruiz").unwrap();
     let b = add_entity(&c, Scope::Account, EntityKind::Person, "Dana R.").unwrap();
+    // Two entities with one address can't be made by hand any more (AliasTaken); a copy that
+    // came from elsewhere is still handled.
     for e in [&a, &b] {
-        add_alias(&c, &e.id, AliasKind::Email, "d.ruiz@example.org").unwrap();
+        c.execute(
+            "INSERT INTO memory_aliases (id, entity_id, kind, value, created_by, origins, created_at) \
+             VALUES (?1, ?2, 'email', 'd.ruiz@example.org', 'user', NULL, 1)",
+            params![dn_core::Id::new().to_string(), e.id],
+        )
+        .unwrap();
     }
     let o = observe(&c, &received("m1", dana(), true)).unwrap();
     assert_eq!(o.ambiguous.len(), 1);
@@ -608,7 +615,7 @@ fn a_link_must_fit_its_entities() {
         l(LinkKind::WorksAt, &p, Some(&proj), None),
         l(LinkKind::MemberOf, &p, Some(&o), None),
         l(LinkKind::About, &proj, None, None),
-        l(LinkKind::Owes, &proj, None, None),
+        l(LinkKind::OwesUser, &proj, None, None),
         l(LinkKind::WorksAt, &me, Some(&o), None),
     ] {
         assert!(matches!(link(&c, bad), Err(MemoryError::Invalid(_))));
@@ -617,7 +624,7 @@ fn a_link_must_fit_its_entities() {
         l(LinkKind::WorksAt, &p, Some(&o), None),
         l(LinkKind::MemberOf, &o, Some(&proj), None),
         l(LinkKind::About, &proj, None, Some("message:m1")),
-        l(LinkKind::Owes, &p, None, None),
+        l(LinkKind::OwesUser, &p, None, None),
     ] {
         let made = link(&c, good).unwrap();
         assert_eq!(
@@ -705,7 +712,7 @@ fn deleting_an_entity_keeps_its_memories_as_plain_text() {
     assert_eq!(kept.subject, "Dana Ruiz");
     assert!(items_about(&c, &p.id).unwrap().is_empty());
     // Undo brings back the entity, its aliases, its link and the memory's subject.
-    restore_entity(&c, &d, |_| true).unwrap();
+    restore_entity(&c, &d, |_| true, |_| true).unwrap();
     assert_eq!(entity(&c, &p.id).unwrap().unwrap(), d.detail.clone());
     assert_eq!(items_about(&c, &p.id).unwrap(), vec![it.id]);
 }
@@ -748,7 +755,7 @@ fn forgetting_a_source_removes_only_what_came_from_it() {
     let held = delete_entity(&c, &j.id).unwrap();
     forget(&c, Forget::Source(SourceKind::Message, "m3")).unwrap();
     assert!(matches!(
-        restore_entity(&c, &held, |_| true),
+        restore_entity(&c, &held, |_| true, |_| true),
         Err(MemoryError::SourcesGone)
     ));
     assert!(get_entity(&c, &j.id).unwrap().is_none());
@@ -915,7 +922,7 @@ fn merge_moves_everything_and_undo_takes_it_back() {
     assert!(get_entity(&c, &b.id).unwrap().is_none());
     assert_eq!(one(&c, AliasKind::Email, "dana@example.net").id, a.id);
     assert_eq!(items_about(&c, &a.id).unwrap(), vec![it.id.clone()]);
-    unmerge(&c, &m, |_| true).unwrap();
+    unmerge(&c, &m, |_| true, |_| true).unwrap();
     assert_eq!(
         entity(&c, &a.id).unwrap().unwrap().aliases,
         before_a.aliases
@@ -1016,7 +1023,7 @@ fn delete_all_memories_takes_the_map_and_undo_brings_it_back() {
     assert_eq!(left, vec![addon.clone()], "an add-on's own entities stay");
     assert!(pending_links(&c).unwrap().is_empty());
     assert!(merge_proposals(&c).unwrap().is_empty());
-    let r = crate::restore_all(&c, &gone, |_| true).unwrap();
+    let r = crate::restore_all(&c, &gone, |_| true, |_| true).unwrap();
     assert_eq!(r, crate::RestoredAll::default());
     let after: Vec<_> = list_entities(&c, &EntityFilter::default())
         .unwrap()
@@ -1060,7 +1067,7 @@ fn undo_of_delete_all_keeps_what_the_person_removed_removed() {
         "the link's and the name's, not the add-on's"
     );
     assert_eq!(count(&c, "memory_map_removed"), 1);
-    let r = crate::restore_all(&c, &gone, |_| true).unwrap();
+    let r = crate::restore_all(&c, &gone, |_| true, |_| true).unwrap();
     assert_eq!(r.map.left_out_removals, 0);
     assert_eq!(count(&c, "memory_map_removed"), 3);
     // Mail seen again doesn't relearn them: the link comes back only as a suggestion, and
@@ -1093,7 +1100,114 @@ fn undo_of_delete_all_leaves_out_a_removed_origins_records() {
     remove_alias(&c, &name.id).unwrap();
     let gone = crate::delete_all_memories(&c).unwrap();
     dn_store::retention::revoke(&c, &mail).unwrap();
-    let r = crate::restore_all(&c, &gone, |_| true).unwrap();
+    let r = crate::restore_all(&c, &gone, |_| true, |_| true).unwrap();
     assert_eq!(r.map.left_out_removals, 1);
     assert_eq!(count(&c, "memory_map_removed"), 0);
+}
+
+#[test]
+fn an_address_or_domain_names_one_entity_and_only_organisations_have_domains() {
+    let c = db();
+    observe(&c, &received("m1", dana(), true)).unwrap();
+    let p = one(&c, AliasKind::Email, "d.ruiz@example.org");
+    let other = add_entity(&c, Scope::Account, EntityKind::Person, "Jonas Weber").unwrap();
+    match add_alias(&c, &other.id, AliasKind::Email, "D.Ruiz@example.org") {
+        Err(e @ MemoryError::AliasTaken { .. }) => {
+            assert_eq!(
+                e.to_string(),
+                "d.ruiz@example.org already belongs to Dana Ruiz"
+            );
+            if let MemoryError::AliasTaken { entity_id, .. } = e {
+                assert_eq!(entity_id, p.id);
+            }
+        }
+        other => panic!("{other:?}"),
+    }
+    let org = one(&c, AliasKind::Domain, "example.org");
+    let second = add_entity(
+        &c,
+        Scope::Account,
+        EntityKind::Organisation,
+        "Example Group",
+    )
+    .unwrap();
+    assert!(matches!(
+        add_alias(&c, &second.id, AliasKind::Domain, "example.org"),
+        Err(MemoryError::AliasTaken { entity_id, .. }) if entity_id == org.id
+    ));
+    for e in [
+        &p,
+        &add_entity(&c, Scope::Account, EntityKind::Project, "Found the company").unwrap(),
+    ] {
+        assert!(matches!(
+            add_alias(&c, &e.id, AliasKind::Domain, "example.net"),
+            Err(MemoryError::Invalid(_))
+        ));
+    }
+    // Names may repeat; another scope is another map.
+    add_alias(&c, &other.id, AliasKind::Name, "Dana Ruiz").unwrap();
+    let elsewhere =
+        add_entity(&c, Scope::Project("p1".into()), EntityKind::Person, "Dana").unwrap();
+    add_alias(&c, &elsewhere.id, AliasKind::Email, "d.ruiz@example.org").unwrap();
+}
+
+#[test]
+fn undo_waits_for_memory_and_needs_its_project() {
+    let c = db();
+    let p = add_entity(
+        &c,
+        Scope::Project("p1".into()),
+        EntityKind::Person,
+        "Dana Ruiz",
+    )
+    .unwrap();
+    let held = delete_entity(&c, &p.id).unwrap();
+    assert!(matches!(
+        restore_entity(&c, &held, |_| true, |s| *s != Scope::Project("p1".into())),
+        Err(MemoryError::ScopeGone(s)) if s == "project:p1"
+    ));
+    set_settings(
+        &c,
+        &Scope::Account,
+        Settings {
+            enabled: false,
+            ..Settings::default()
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        restore_entity(&c, &held, |_| true, |_| true),
+        Err(MemoryError::Off)
+    ));
+    set_settings(&c, &Scope::Account, Settings::default()).unwrap();
+    restore_entity(&c, &held, |_| true, |_| true).unwrap();
+    // A merge's Undo checks the same, and leaves the merge as it was when refused.
+    let q = add_entity(&c, Scope::Project("p1".into()), EntityKind::Person, "Dana").unwrap();
+    let m = merge(&c, &q.id, &p.id).unwrap();
+    assert!(matches!(
+        unmerge(&c, &m, |_| true, |_| false),
+        Err(MemoryError::ScopeGone(_))
+    ));
+    assert!(get_entity(&c, &q.id).unwrap().is_none());
+    assert!(get_entity(&c, &p.id).unwrap().is_some());
+    // Undo of Delete all leaves out what belonged to a deleted project, and restores the rest.
+    let acc = add_entity(&c, Scope::Account, EntityKind::Person, "Ana Silva").unwrap();
+    let gone = crate::delete_all_memories(&c).unwrap();
+    let r = crate::restore_all(&c, &gone, |_| true, |s| *s == Scope::Account).unwrap();
+    assert_eq!(r.map.left_out_entities, vec![p.id.clone()]);
+    assert!(get_entity(&c, &acc.id).unwrap().is_some());
+}
+
+#[test]
+fn commitment_links_read_from_the_entitys_side() {
+    assert_eq!(LinkKind::OwesUser.as_str(), "owes");
+    assert_eq!(LinkKind::OwedByUser.as_str(), "owed");
+    assert_eq!(
+        serde_json::to_string(&LinkKind::OwesUser).unwrap(),
+        "\"owes_user\""
+    );
+    assert_eq!(
+        serde_json::to_string(&LinkKind::OwedByUser).unwrap(),
+        "\"owed_by_user\""
+    );
 }
