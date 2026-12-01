@@ -349,6 +349,54 @@ function fakeApi() {
     restoreDefinition: async () => {
       throw { code: "invalid", message: "not in this test" };
     },
+    getMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setMemorySettings: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listPendingMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryWhy: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    editMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoDismissMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    exportMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     addProjectFiles: async (pid) => {
       const added = project.pick.map((x) => ({
         id: id(),
@@ -1903,10 +1951,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Node"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Memory", "Node"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -1941,6 +1989,7 @@ describe("Settings sections (#174)", () => {
         "Models",
         "Tools",
         "Skills",
+        "Memory",
         "Node",
         "Add-ons",
       ]),

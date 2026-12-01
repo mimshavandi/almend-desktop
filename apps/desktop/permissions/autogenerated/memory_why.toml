@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-why"
+description = "Enables the memory_why command without any pre-configured scope."
+commands.allow = ["memory_why"]
+
+[[permission]]
+identifier = "deny-memory-why"
+description = "Denies the memory_why command without any pre-configured scope."
+commands.deny = ["memory_why"]
