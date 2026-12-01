@@ -37,11 +37,12 @@ The frame loads `frame/index.html` from an origin that is not the app's (ADR-000
 
 ### C3. Artifact CSP (header on the shell + meta in the document)
 ```
-default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:;
+default-src 'none'; script-src 'unsafe-inline' artifact://localhost/lib/ http://artifact.localhost/lib/;
+style-src 'unsafe-inline'; img-src data: blob:;
 font-src data:; media-src data: blob:; connect-src 'none'; frame-src 'none'; child-src 'none';
 worker-src 'none'; object-src 'none'; manifest-src 'none'; form-action 'none'; base-uri 'none'
 ```
-No fetch of anything from anywhere, including the app and artifact origins. `'unsafe-inline'` is required (artifacts are inline code) and harmless inside C1. No `'unsafe-eval'` (React artifacts run via an inline script element, not eval). The **header** (from `dist/frame/csp.json`) is the enforcing copy; the host also writes the same policy as the first `<meta>` of the artifact document, so a missing header still leaves the policy in force (policies only ever add up, so artifact code cannot loosen it).
+No fetch of anything from anywhere, including the app and artifact origins, except scripts from the library set at `/lib/` (C8). `'unsafe-inline'` is required (artifacts are inline code) and harmless inside C1. No `'unsafe-eval'` (React artifacts run via an inline script element, not eval). The **header** (from `dist/frame/csp.json`) is the enforcing copy; the host also writes the same policy as the first `<meta>` of the artifact document, so a missing header still leaves the policy in force (policies only ever add up, so artifact code cannot loosen it).
 
 **Network toggle (ADR-0004, per artifact, off by default):** the shell URL gets `?net=1` and the server sends the `network` policy, which adds `https:` only. Plain `http:` and `ws:` stay blocked. **`https:` is any HTTPS host, including `https://localhost`, `https://127.0.0.1` and HTTPS services on the LAN**: CSP has no way to exclude address ranges, so the policy cannot block loopback or private networks (residual R6). Turning it on needs two clicks, and the second names the risk (C5). Notices can be faked by artifact code, so the toggle is never one click. The host posts content once per frame (C5), so an artifact cannot navigate itself to the `?net=1` shell to upgrade.
 
@@ -66,6 +67,13 @@ No fetch of anything from anywhere, including the app and artifact origins. `'un
 
 ### C7. Rendering without the host parsing content
 The host never parses or runs artifact content. It escapes data into the document (`jsonForHtml` for source blobs, HTML-escaping for code), and runtimes (marked, mermaid with `securityLevel: "strict"`, sucrase + React) run inside the frame. No CDN: every library is bundled at a pinned version (docs/dependencies.md).
+
+### C8. The library set at `/lib/` (ADR-0024 §3)
+React artifacts may import a fixed set of libraries (react, react-dom, recharts, lucide-react, d3, three, papaparse, xlsx, mathjs, date-fns, Tailwind's browser build). They are pinned in `ui/artifact-sandbox/package.json`, built into one ES module file each by `scripts/libs.mjs`, and checked against `lib.lock.json` (SHA-256 per file; a library changes only with a pinned bump). The app embeds them and serves them on the artifact origin's `/lib/`.
+- **Only the listed files, as JavaScript.** Exact path match against the build's index; anything else under `/lib/` (a folder, a suffix, a different case, `..`, `%40` for `@`) is a 404. Each response has `Content-Type: text/javascript`, `X-Content-Type-Options: nosniff`, `Access-Control-Allow-Origin: *` (module loads from the opaque origin are CORS requests; the files are public code) and `Content-Security-Policy: sandbox; default-src 'none'`. The app checks each file's SHA-256 once and doesn't serve one that doesn't match. On Windows only the artifact webview gets them.
+- **Never a document.** A frame that navigates itself to a library file gets a sandboxed page that can run nothing. No engine sends `Sec-Fetch-*` to the scheme handler (ADR-0024 spike), so the request can't be told apart. Instead, WebKitGTK and WebView2 ask the navigation guard about sub-frame navigations, and it refuses `/lib/`. On macOS the response's `sandbox` CSP is the control.
+- **The import map is a convenience, not the control.** The document's first script is the host's import map (bare name → `/lib/…`). A later map can't take over a name; a full-URL import goes around the map but `script-src` allows only `/lib/` and inline. The React runtime loads only names in the set (lazily, when the code imports them), and the transpiled code's `require` refuses any other name with "`x` isn't available in artifacts". The artifact's own `import()` goes through that `require` too (sucrase's imports transform).
+- **What a library can do is what artifact code can do**: it runs in the same frame under the same CSP, with no network.
 
 ## Shell requirements (W-shell, `apps/desktop`)
 | # | Requirement | Why |
@@ -107,6 +115,7 @@ The host never parses or runs artifact content. It escapes data into the documen
 | Network toggle on | still no `http:`/loopback, still no host access |
 | Bridge protocol | forged `shell-ready`/`render`, wrong nonce, huge sizes, HTML in issue text |
 | Isolation across versions | globals from v1 absent in v2 |
+| Library set (C8) | a library by full URL loads; another origin's module, the shell or any other artifact-origin path as a module, `/lib/../`, an unlisted `/lib/` file and a Worker from `/lib/` are refused; a later import map can't replace `react` or add a name; a frame navigated to a library file gets `sandbox; default-src 'none'`, `text/javascript` and `nosniff` |
 | Nested frames + WebRTC | markup `srcdoc`, scripted `srcdoc`, about:blank realms, `frames[0]`, closed shadow roots, declarative shadow DOM (markup, `document.write`, `setHTMLUnsafe`), re-inserted frames, prototype-patching attacker, custom elements |
 
 ## Residual risks

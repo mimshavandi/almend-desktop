@@ -307,4 +307,23 @@ describe("artifacts", () => {
     await browser.pause(500);
     expect(await conversationCount()).toBe(conversationsBefore);
   });
+
+  // ADR-0024 §3: a TSX artifact imports from the library set, served at /lib/ by the app, on
+  // every platform. The artifact reports what rendered through the pane's issue list.
+  it("a React artifact renders with libraries from the set (recharts, lucide-react, Tailwind)", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a chart artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    await browser.waitUntil(async () => (await browser.execute((e) => e.textContent ?? "", issues)).includes("dn-libs "), {
+      timeout: 60_000,
+      timeoutMsg: "the chart artifact never reported",
+    });
+    const text = await browser.execute((e) => e.textContent ?? "", issues);
+    const json = text.slice(text.indexOf("dn-libs ") + "dn-libs ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("chart artifact:", JSON.stringify(r));
+    expect(r).toEqual({ origin: "null", charts: 1, icons: 1, tailwindPadding: "16px" });
+  });
 });
