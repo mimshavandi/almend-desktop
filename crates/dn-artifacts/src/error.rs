@@ -46,6 +46,10 @@ pub enum ArtifactError {
     #[error("title is {actual} characters; use a short title (at most {max})")]
     TitleTooLong { max: usize, actual: usize },
 
+    /// A multi-file artifact's files break a rule (ADR-0024 §2), phrased for the model.
+    #[error("{0}")]
+    InvalidFiles(String),
+
     #[error("invalid input for tool `{tool}`: {reason}")]
     InvalidToolInput { tool: String, reason: String },
 

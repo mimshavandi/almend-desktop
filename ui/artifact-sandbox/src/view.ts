@@ -311,6 +311,7 @@ export class ArtifactView {
     await this.frame.render(t, this.opts.mark?.(a, v) ?? v.content, {
       title: a.title,
       allowNetwork: this.opts.allowNetwork?.(a.id) ?? false,
+      files: v.files,
     });
   }
 

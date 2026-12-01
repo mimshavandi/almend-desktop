@@ -332,4 +332,25 @@ describe("artifacts", () => {
     expect(r).toEqual({ origin: "null", frozenPrototype: false, charts: 1, icons: 1, tailwindPadding: "16px" });
     expect(await browser.execute(() => Object.isFrozen(Object.prototype))).toBe(true);
   });
+
+  // ADR-0024 §2: a multi-file artifact goes through the store and IPC with its file table, and
+  // the frame links its modules, JSON and CSS (on Windows, in the artifact webview).
+  it("a multi-file React artifact renders, its modules linked in the frame", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a multi-file artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-files "), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`the multi-file artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-files ") + "dn-files ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("multi-file artifact:", JSON.stringify(r));
+    expect(r).toEqual({ origin: "null", charts: 1, points: 3, color: "rgb(1, 2, 3)" });
+  });
 });

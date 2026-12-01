@@ -12,7 +12,7 @@
 // The pane's labels, issue bar and live announcements stay in this (main) webview.
 
 import { Channel } from "@tauri-apps/api/core";
-import type { ArtifactFrameOptions, ArtifactType, FrameLike } from "@dn-artifacts";
+import type { ArtifactFrameOptions, ArtifactType, FrameLike, RenderOptions } from "@dn-artifacts";
 import { api, type ChildEvent } from "./ipc/commands";
 import { overlayOver, watchLayout, type Box } from "./overlay";
 
@@ -92,9 +92,9 @@ export class ArtifactWebviewFrame implements FrameLike {
     this.stop = watchLayout(() => this.sync());
   }
 
-  async render(type: ArtifactType, content: string, opts: { allowNetwork?: boolean; title?: string } = {}): Promise<void> {
+  async render(type: ArtifactType, content: string, opts: RenderOptions = {}): Promise<void> {
     const seq = ++this.seq;
-    const { html, nonce } = await this.m.prepareDocument(type, content, { allowNetwork: opts.allowNetwork === true });
+    const { html, nonce } = await this.m.prepareDocument(type, content, { allowNetwork: opts.allowNetwork === true, files: opts.files });
     await this.opened;
     if (seq !== this.seq || this.dead) return; // superseded while loading
     this.nonce = nonce;
