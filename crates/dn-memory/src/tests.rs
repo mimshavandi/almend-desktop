@@ -422,7 +422,7 @@ fn delete_restores_with_undo_and_delete_all_keeps_addon_memories() {
         None,
     )
     .unwrap();
-    assert_eq!(delete_all_memories(&c).unwrap().len(), 2);
+    assert_eq!(delete_all_memories(&c).unwrap().items.len(), 2);
     let left = list(&c, &Filter::default()).unwrap();
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].scope, Scope::Addon("mail".into()));
