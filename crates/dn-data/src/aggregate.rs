@@ -13,12 +13,12 @@ use crate::profile::{
 };
 use crate::table::Table;
 use crate::value::{Date, Decimal, DecimalMark, MAX_SCALE, parse_number};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// Most groups in one result.
 pub const MAX_GROUPS: usize = 50;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum Op {
     Sum,
@@ -30,7 +30,7 @@ pub enum Op {
     Count,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum FilterOp {
     /// Text: same value (ignoring case). Number: equal. Date: in that day, month
@@ -46,7 +46,7 @@ pub enum FilterOp {
     Below,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct Filter {
     pub column: String,
@@ -71,7 +71,7 @@ pub struct Query {
 
 /// A date period from a filter value: `2026-10-05`, `2026-10` or `2026`, as the first and
 /// last day it covers.
-fn period(value: &str) -> Option<(Date, Date)> {
+pub(crate) fn period(value: &str) -> Option<(Date, Date)> {
     let v = value.trim();
     let parts: Vec<&str> = v.split('-').collect();
     let num = |s: &str| s.parse::<u32>().ok();
@@ -93,7 +93,7 @@ fn period(value: &str) -> Option<(Date, Date)> {
     }
 }
 
-fn number(value: &str) -> Option<Decimal> {
+pub(crate) fn number(value: &str) -> Option<Decimal> {
     parse_number(value, DecimalMark::Dot).or_else(|| parse_number(value, DecimalMark::Comma))
 }
 

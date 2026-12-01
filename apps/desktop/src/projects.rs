@@ -277,6 +277,12 @@ pub fn sweep(conn: &Connection, root: &Path) -> dn_store::Result<()> {
 pub fn purge_on_start(conn: &Connection, root: &Path) -> dn_store::Result<()> {
     let purged = project::purge_deleted(conn, dn_store::now_ms())?;
     remove_copies(root, &purged);
+    // Their data definitions go with them (kept until now, so Undo of a delete keeps them).
+    for p in &purged.projects {
+        if let Err(e) = dn_data::definitions::store::delete_project(conn, *p) {
+            tracing::warn!("could not delete a purged project's definitions: {e}");
+        }
+    }
     sweep(conn, root)
 }
 

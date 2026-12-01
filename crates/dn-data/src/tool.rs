@@ -12,6 +12,7 @@
 //! runs on it, the host calls [`wrap`].
 
 use crate::aggregate::{Filter, Op, Query, aggregate};
+use crate::definitions::{Definition, FileColumns, Fit, Status, Target};
 use crate::{FactSheet, Limits, Options, Table, kind_of, profile, read};
 use dn_core::chat::ToolSpec;
 use dn_core::untrusted::{NOTICE, SourceRef, block};
@@ -24,6 +25,12 @@ pub const AGGREGATE_CAPABILITY_ID: &str = "data.aggregate";
 
 /// Most facts across all sheets of one call, so the result stays a reasonable size.
 pub const MAX_FACTS: usize = 800;
+
+/// How the model must use a project's definitions; part of both tools' descriptions.
+const DEFINITIONS_RULE: &str = "The fact sheet also lists the project's definitions (D1, D2, …): \
+                                use a confirmed one as written, say \"draft\" when you use a \
+                                draft, and never use one marked not usable. For a metric, ask \
+                                data_aggregate with its name as `metric`.";
 
 /// How the model must use the results; part of both tools' descriptions.
 const QUOTE_RULE: &str = "Quote numbers only from the result, each followed by its id in \
@@ -39,7 +46,7 @@ pub fn spec() -> ToolSpec {
             "Compute a fact sheet for a CSV or spreadsheet file of this project: rows, \
              missing values, sums, means, quartiles, per-group totals and totals per month, \
              each with an id like [F12]. Use it before saying anything about the numbers in \
-             a data file. {QUOTE_RULE}"
+             a data file. {DEFINITIONS_RULE} {QUOTE_RULE}"
         ),
         input_schema: serde_json::json!({
             "type": "object",
@@ -61,13 +68,17 @@ pub fn aggregate_spec() -> ToolSpec {
              sheet doesn't have: a sum, mean, median, minimum, maximum or count, over the \
              rows that pass every filter, optionally one per value of a column (or per \
              month of a date column). Each result has an id like [A3] and says how many \
-             rows it covers. Call data_profile first to see the columns. {QUOTE_RULE}"
+             rows it covers. Call data_profile first to see the columns. To compute one of \
+             the project's metrics, give its name as `metric` instead of `op` and `measure`: \
+             it runs exactly as defined, and your `filters` and `group_by` only narrow or \
+             split it. {QUOTE_RULE}"
         ),
         input_schema: serde_json::json!({
             "type": "object",
             "properties": {
                 "file": {"type": "string", "description": "The file's name, as listed in the project."},
                 "sheet": {"type": "string", "description": "The sheet, for a spreadsheet with more than one."},
+                "metric": {"type": "string", "description": "A metric defined for this project, by name (instead of `op` and `measure`)."},
                 "op": {"type": "string", "enum": ["sum", "mean", "median", "min", "max", "count"]},
                 "measure": {"type": "string", "description": "The number column (not needed to count rows)."},
                 "filters": {
@@ -85,7 +96,7 @@ pub fn aggregate_spec() -> ToolSpec {
                 },
                 "group_by": {"type": "string", "description": "A text, yes/no or date column: one result per value (per month for dates)."}
             },
-            "required": ["file", "op"],
+            "required": ["file"],
             "additionalProperties": false
         }),
     }
@@ -113,7 +124,11 @@ pub struct AggregateArgs {
     pub file: String,
     #[serde(default)]
     pub sheet: Option<String>,
-    pub op: Op,
+    /// A metric defined for the project, by name or synonym.
+    #[serde(default)]
+    pub metric: Option<String>,
+    #[serde(default)]
+    pub op: Option<Op>,
     #[serde(default)]
     pub measure: Option<String>,
     #[serde(default)]
@@ -124,21 +139,20 @@ pub struct AggregateArgs {
 
 impl AggregateArgs {
     pub fn parse(arguments: &serde_json::Value) -> Result<Self, String> {
-        serde_json::from_value(arguments.clone()).map_err(|e| {
+        let args: Self = serde_json::from_value(arguments.clone()).map_err(|e| {
             format!(
                 "The arguments don't fit the tool: {e}. Give `file` and `op`, and `measure`, \
                  `filters` or `group_by` as needed."
             )
-        })
-    }
-
-    fn query(&self) -> Query {
-        Query {
-            op: self.op,
-            measure: self.measure.clone(),
-            filters: self.filters.clone(),
-            group_by: self.group_by.clone(),
+        })?;
+        if args.op.is_none() && args.metric.is_none() {
+            return Err(
+                "Give `file` and `op` (and `measure` unless counting rows), or a project \
+                 metric's name as `metric`."
+                    .into(),
+            );
         }
+        Ok(args)
     }
 }
 
@@ -188,6 +202,16 @@ fn tables(name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Vec<Table>, S
 
 /// `data_profile` on `bytes` (the file called `name`). Errors are messages for the model.
 pub fn run(name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Profiled, String> {
+    run_with(name, bytes, sheet, &[])
+}
+
+/// [`run`], listing the project's definitions about this file after the fact sheet.
+pub fn run_with(
+    name: &str,
+    bytes: &[u8],
+    sheet: Option<&str>,
+    definitions: &[Definition],
+) -> Result<Profiled, String> {
     let tables = tables(name, bytes, sheet)?;
     let per_sheet = (MAX_FACTS / tables.len().max(1)).max(100);
     let opts = Options {
@@ -203,16 +227,66 @@ pub fn run(name: &str, bytes: &[u8], sheet: Option<&str>) -> Result<Profiled, St
             next += 1;
         }
     }
-    let text = sheets
+    let mut text = sheets
         .iter()
         .map(FactSheet::render)
         .collect::<Vec<_>>()
         .join("\n");
+    // One list for the file; a definition's columns are checked against the first sheet
+    // (or the one asked for), as data_aggregate reads it.
+    if let Some(first) = tables.first() {
+        let cols = FileColumns::of(name, first);
+        if let Some(sec) =
+            crate::definitions::section(definitions, name, std::slice::from_ref(&cols))
+        {
+            text.push('\n');
+            text.push_str(&sec);
+        }
+    }
     Ok(Profiled { text, sheets })
 }
 
 /// `data_aggregate` on `bytes` (the file called `name`). Errors are messages for the model.
 pub fn run_aggregate(name: &str, bytes: &[u8], args: &AggregateArgs) -> Result<Profiled, String> {
+    run_aggregate_with(name, bytes, args, &[])
+}
+
+/// The metric `args` names, among the project's definitions about `file`, by name or
+/// synonym.
+fn metric<'a>(defs: &'a [Definition], file: &str, want: &str) -> Result<&'a Definition, String> {
+    let metrics: Vec<&Definition> = defs
+        .iter()
+        .filter(|d| matches!(d.body.target, Target::Metric { .. }) && d.about(file))
+        .collect();
+    let want = want.trim();
+    metrics
+        .iter()
+        .find(|d| {
+            d.body.name.eq_ignore_ascii_case(want)
+                || d.body.synonyms.iter().any(|s| s.eq_ignore_ascii_case(want))
+        })
+        .copied()
+        .ok_or_else(|| {
+            if metrics.is_empty() {
+                format!(
+                    "{file} has no metrics defined in this project: ask with `op` and `measure`."
+                )
+            } else {
+                format!(
+                    "{file} has no metric called \"{want}\". Its metrics: {}.",
+                    crate::profile::listed(metrics.iter().map(|d| d.body.name.as_str()))
+                )
+            }
+        })
+}
+
+/// [`run_aggregate`] with the project's definitions, for `metric`.
+pub fn run_aggregate_with(
+    name: &str,
+    bytes: &[u8],
+    args: &AggregateArgs,
+    definitions: &[Definition],
+) -> Result<Profiled, String> {
     let mut tables = tables(name, bytes, args.sheet.as_deref())?;
     if tables.len() > 1 {
         let names: Vec<String> = tables.iter().filter_map(|t| t.sheet.clone()).collect();
@@ -222,12 +296,55 @@ pub fn run_aggregate(name: &str, bytes: &[u8], args: &AggregateArgs) -> Result<P
         ));
     }
     let table = tables.remove(0);
-    let sheet = aggregate(&table, name, &args.query())?;
+    let (query, used) = match &args.metric {
+        None => (
+            Query {
+                op: args
+                    .op
+                    .ok_or("Give `op`, or a project metric's name as `metric`.")?,
+                measure: args.measure.clone(),
+                filters: args.filters.clone(),
+                group_by: args.group_by.clone(),
+            },
+            None,
+        ),
+        Some(want) => {
+            let def = metric(definitions, name, want)?;
+            if let Fit::Unusable(why) = def
+                .body
+                .fit_in(&[FileColumns::of(name, &table)], Some(name))
+            {
+                return Err(format!(
+                    "The metric \"{}\" can't be used: {why}",
+                    def.body.name
+                ));
+            }
+            let q = def.metric_query(
+                args.op,
+                args.measure.as_deref(),
+                &args.filters,
+                args.group_by.clone(),
+            )?;
+            (q, Some(def))
+        }
+    };
+    let sheet = aggregate(&table, name, &query)?;
     let mut text = format!("Result for {}", sheet.source);
     if let Some(s) = &sheet.sheet {
         text.push_str(&format!(", sheet {s}"));
     }
     text.push_str(":\n");
+    if let Some(def) = used {
+        let status = match def.body.status {
+            Status::Confirmed => "confirmed definition",
+            Status::Draft => "draft definition",
+        };
+        text.push_str(&format!(
+            "Metric \"{}\" ({status}): {}\n",
+            def.body.name,
+            def.body.words()
+        ));
+    }
     for f in &sheet.facts {
         text.push_str(&format!("[{}] {}: {}\n", f.id, f.label, f.value.text()));
     }
@@ -296,6 +413,137 @@ mod tests {
         );
     }
 
+    fn defs() -> Vec<Definition> {
+        use crate::aggregate::FilterOp;
+        use crate::definitions::{Body, MetricQuery, SetBy, Source};
+        let metric = |name: &str, status, measure: &str| Definition {
+            id: dn_core::Id::new(),
+            body: Body {
+                name: name.into(),
+                synonyms: vec!["sales".into()],
+                description: None,
+                target: Target::Metric {
+                    file: "orders.csv".into(),
+                    query: MetricQuery {
+                        op: Op::Sum,
+                        measure: Some(measure.into()),
+                        filters: vec![Filter {
+                            column: "status".into(),
+                            op: FilterOp::IsNot,
+                            value: "refund".into(),
+                        }],
+                    },
+                },
+                status,
+                set_by: SetBy::Person,
+                set_at_ms: 0,
+                source: Source::Added,
+            },
+            versions: vec![],
+        };
+        vec![
+            metric("Revenue", Status::Confirmed, "amount"),
+            metric("Gross", Status::Draft, "amount"),
+            metric("Broken", Status::Confirmed, "total"),
+        ]
+    }
+
+    const ORDERS: &[u8] = b"order_id,amount,status,ordered_on\n1,10.50,paid,2026-10-02\n2,4.00,refund,2026-10-03\n3,20.00,paid,2026-11-01\n";
+
+    #[test]
+    fn a_metric_runs_exactly_as_defined() {
+        let defs = defs();
+        let args = |v: serde_json::Value| AggregateArgs::parse(&v).unwrap();
+        let r = run_aggregate_with(
+            "orders.csv",
+            ORDERS,
+            &args(serde_json::json!({"file": "orders.csv", "metric": "revenue"})),
+            &defs,
+        )
+        .unwrap();
+        assert!(r.text.contains("Metric \"Revenue\" (confirmed definition): Sum of amount in orders.csv, where status is not refund"), "{}", r.text);
+        assert!(
+            r.text.contains(": 30.50"),
+            "the refund is left out: {}",
+            r.text
+        );
+        // By synonym, narrowed by the call's own filter.
+        let r = run_aggregate_with("orders.csv", ORDERS, &args(serde_json::json!({"file": "orders.csv", "metric": "Revenue", "filters": [{"column": "ordered_on", "op": "is", "value": "2026-10"}]})), &defs).unwrap();
+        assert!(r.text.contains(": 10.50"), "{}", r.text);
+        let r = run_aggregate_with(
+            "orders.csv",
+            ORDERS,
+            &args(serde_json::json!({"file": "orders.csv", "metric": "Gross"})),
+            &defs,
+        )
+        .unwrap();
+        assert!(r.text.contains("(draft definition)"), "{}", r.text);
+        // Can't be changed, unknown, or unusable.
+        let e = run_aggregate_with(
+            "orders.csv",
+            ORDERS,
+            &args(serde_json::json!({"file": "orders.csv", "metric": "Revenue", "op": "mean"})),
+            &defs,
+        )
+        .unwrap_err();
+        assert!(e.contains("leave out `op`"), "{e}");
+        let e = run_aggregate_with(
+            "orders.csv",
+            ORDERS,
+            &args(serde_json::json!({"file": "orders.csv", "metric": "Profit"})),
+            &defs,
+        )
+        .unwrap_err();
+        assert!(
+            e.contains("no metric called \"Profit\"") && e.contains("\"Revenue\""),
+            "{e}"
+        );
+        let e = run_aggregate_with(
+            "orders.csv",
+            ORDERS,
+            &args(serde_json::json!({"file": "orders.csv", "metric": "Broken"})),
+            &defs,
+        )
+        .unwrap_err();
+        assert!(e.contains("can't be used") && e.contains("total"), "{e}");
+        let e = run_aggregate(
+            "orders.csv",
+            ORDERS,
+            &args(serde_json::json!({"file": "orders.csv", "metric": "Revenue"})),
+        )
+        .unwrap_err();
+        assert!(e.contains("no metrics defined"), "{e}");
+    }
+
+    #[test]
+    fn the_fact_sheet_lists_the_files_definitions() {
+        let p = run_with("orders.csv", ORDERS, None, &defs()).unwrap();
+        assert!(
+            p.text.contains("Definitions (this project's)"),
+            "{}",
+            p.text
+        );
+        assert!(
+            p.text
+                .contains("\"Broken\" (metric, confirmed): not usable:"),
+            "{}",
+            p.text
+        );
+        assert!(
+            p.text.contains("\"Gross\" (metric, draft): Sum of amount"),
+            "{}",
+            p.text
+        );
+        assert!(
+            !run("orders.csv", ORDERS, None)
+                .unwrap()
+                .text
+                .contains("Definitions")
+        );
+        assert!(spec().description.contains("say \"draft\""));
+        assert!(aggregate_spec().description.contains("`metric`"));
+    }
+
     #[test]
     fn bad_arguments_and_files_say_what_to_do() {
         assert!(Args::parse(&serde_json::json!({"file": "a.csv"})).is_ok());
@@ -308,6 +556,11 @@ mod tests {
             AggregateArgs::parse(&serde_json::json!({"file": "a.csv", "op": "total"}))
                 .unwrap_err()
                 .contains("Give `file` and `op`")
+        );
+        assert!(
+            AggregateArgs::parse(&serde_json::json!({"file": "a.csv"}))
+                .unwrap_err()
+                .contains("as `metric`")
         );
         assert!(
             run("notes.pdf", b"%PDF", None)
