@@ -1564,8 +1564,11 @@ dependencies = [
  "calamine",
  "dn-core",
  "encoding_rs",
+ "jiff 1.0.2",
+ "rusqlite",
  "serde",
  "serde_json",
+ "serde_yaml_ng",
  "thiserror 2.0.21",
 ]
 
