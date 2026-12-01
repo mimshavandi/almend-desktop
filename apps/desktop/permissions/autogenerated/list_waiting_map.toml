@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-waiting-map"
+description = "Enables the list_waiting_map command without any pre-configured scope."
+commands.allow = ["list_waiting_map"]
+
+[[permission]]
+identifier = "deny-list-waiting-map"
+description = "Denies the list_waiting_map command without any pre-configured scope."
+commands.deny = ["list_waiting_map"]

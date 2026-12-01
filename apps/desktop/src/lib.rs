@@ -27,6 +27,7 @@ pub mod links;
 pub mod local;
 pub mod mcp;
 pub mod memory;
+pub mod memory_map;
 pub mod models;
 pub mod node;
 pub mod node_sync;
@@ -351,6 +352,21 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             memory::delete_all_memories,
             memory::restore_all_memories,
             memory::export_memories,
+            memory_map::list_memory_entities,
+            memory_map::memory_entity,
+            memory_map::list_waiting_map,
+            memory_map::add_memory_entity,
+            memory_map::add_memory_alias,
+            memory_map::remove_memory_alias,
+            memory_map::remove_memory_link,
+            memory_map::keep_memory_link,
+            memory_map::dismiss_memory_link,
+            memory_map::keep_entities_separate,
+            memory_map::dismiss_memory_merge,
+            memory_map::merge_memory_entities,
+            memory_map::undo_memory_merge,
+            memory_map::delete_memory_entity,
+            memory_map::restore_memory_entity,
             projects::add_project_files,
             projects::remove_project_file,
             projects::restore_project_file,

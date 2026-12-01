@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-dismiss-memory-link"
+description = "Enables the dismiss_memory_link command without any pre-configured scope."
+commands.allow = ["dismiss_memory_link"]
+
+[[permission]]
+identifier = "deny-dismiss-memory-link"
+description = "Denies the dismiss_memory_link command without any pre-configured scope."
+commands.deny = ["dismiss_memory_link"]

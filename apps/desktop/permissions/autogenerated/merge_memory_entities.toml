@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-merge-memory-entities"
+description = "Enables the merge_memory_entities command without any pre-configured scope."
+commands.allow = ["merge_memory_entities"]
+
+[[permission]]
+identifier = "deny-merge-memory-entities"
+description = "Denies the merge_memory_entities command without any pre-configured scope."
+commands.deny = ["merge_memory_entities"]

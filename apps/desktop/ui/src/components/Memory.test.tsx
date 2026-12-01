@@ -40,7 +40,7 @@ describe("Memory page", () => {
     const api = createMockApi();
     ui(api);
     fireEvent.click(await screen.findByRole("button", { name: /^Keep “Alice says/ }));
-    await waitFor(() => expect(screen.queryByText("Waiting for you")).toBeNull());
+    await waitFor(() => expect(screen.queryByTestId("memory-waiting-row")).toBeNull());
     await waitFor(() => expect(screen.getByTestId("memory-count").textContent).toBe("3 memories"));
   });
 
@@ -105,6 +105,98 @@ describe("Memory page", () => {
     expect(await screen.findByText("Nothing remembered yet")).toBeTruthy();
     fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
     await waitFor(() => expect(screen.getAllByTestId("memory-row")).toHaveLength(2));
+  });
+
+  it("lists people with where they work, opens the panel with aliases and sources, and removes an alias", async () => {
+    ui(createMockApi());
+    fireEvent.click(await screen.findByRole("tab", { name: "People" }));
+    const row = (await screen.findAllByTestId("memory-entity-row")).find((r) => within(r).queryByText("Dana Ruiz") !== null) as HTMLElement;
+    expect(within(row).getByText(/Example Ltd/)).toBeTruthy();
+    expect(within(row).getByText("2 waiting")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: /^Open Dana Ruiz/ }));
+    const panel = await screen.findByRole("dialog", { name: "Dana Ruiz" });
+    expect(await within(panel).findByText("d.ruiz@example.org")).toBeTruthy();
+    expect(within(panel).getByText("From your mail")).toBeTruthy();
+    expect(within(panel).getByText("Works at Example Ltd")).toBeTruthy();
+    expect(within(panel).getAllByText(/From your mail headers/).length).toBeGreaterThan(0);
+    expect(within(panel).getByText(/You owe Dana Ruiz/)).toBeTruthy();
+    fireEvent.click(within(panel).getByRole("button", { name: "Remove alias “Dana” from Dana Ruiz" }));
+    await waitFor(() => expect(within(panel).queryByText("You added this")).toBeNull());
+    fireEvent.keyDown(panel, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Dana Ruiz" })).toBeNull());
+  });
+
+  it("deleting a person says how many links went and Undo brings her back", async () => {
+    ui(createMockApi());
+    fireEvent.click(await screen.findByRole("tab", { name: "People" }));
+    const trigger = await screen.findByRole("button", { name: "More for Dana Ruiz" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Delete" }));
+    expect(await screen.findByText(/Dana Ruiz and 3 links deleted/)).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Open Dana Ruiz/ })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("button", { name: /^Open Dana Ruiz/ })).toBeTruthy();
+  });
+
+  it("merges two people from a row's menu and Undo splits them again", async () => {
+    ui(createMockApi());
+    fireEvent.click(await screen.findByRole("tab", { name: "People" }));
+    const trigger = await screen.findByRole("button", { name: "More for Dana" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("menuitem", { name: "Merge with…" }));
+    const dialog = await screen.findByRole("dialog", { name: "Merge Dana with…" });
+    fireEvent.click(await within(dialog).findByRole("button", { name: "Dana Ruiz" }));
+    expect(within(dialog).getByText(/Dana goes into Dana Ruiz/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Merge" }));
+    expect(await screen.findByText("Dana merged into Dana Ruiz")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByRole("button", { name: "More for Dana" })).toBeNull());
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    expect(await screen.findByRole("button", { name: "More for Dana" })).toBeTruthy();
+  });
+
+  it("Waiting for you holds link claims and possible merges; names alone never merge", async () => {
+    ui(createMockApi());
+    const link = await screen.findByTestId("memory-waiting-link");
+    // Someone else's content is their claim, with the words on a badge.
+    expect(within(link).getByText(/“Registration paperwork” says: Dana Ruiz is a member of Found the company/)).toBeTruthy();
+    expect(within(link).getByText("From someone else")).toBeTruthy();
+    const merge = screen.getByTestId("memory-waiting-merge");
+    expect(within(merge).getByText(/Dana and Dana Ruiz might be one person/)).toBeTruthy();
+    fireEvent.click(within(merge).getByRole("button", { name: "Keep separate" }));
+    await waitFor(() => expect(screen.queryByTestId("memory-waiting-merge")).toBeNull());
+    fireEvent.click(within(link).getByRole("button", { name: /^Keep: / }));
+    await waitFor(() => expect(screen.queryByTestId("memory-waiting-link")).toBeNull());
+    expect(screen.getByTestId("memory-waiting-row")).toBeTruthy();
+  });
+
+  it("an alias held by someone else says whose it is, and a person can't be given a domain", async () => {
+    const api = createMockApi();
+    api.addMemoryAlias = async () => {
+      throw { code: "alias_taken", message: "d.ruiz@example.org already belongs to Dana" };
+    };
+    ui(api);
+    fireEvent.click(await screen.findByRole("tab", { name: "People" }));
+    const row = (await screen.findAllByTestId("memory-entity-row")).find((r) => within(r).queryByText("Dana Ruiz") !== null) as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /^Open Dana Ruiz/ }));
+    const panel = await screen.findByRole("dialog", { name: "Dana Ruiz" });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Add alias" }));
+    fireEvent.click(within(panel).getByRole("combobox", { name: "Kind" }));
+    expect(screen.queryByRole("option", { name: "Domain" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "Email address" }));
+    fireEvent.change(within(panel).getByLabelText("Alias"), { target: { value: "d.ruiz@example.org" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Add" }));
+    expect(await within(panel).findByText("d.ruiz@example.org already belongs to Dana")).toBeTruthy();
+  });
+
+  it("an empty tab offers to add, and a person is added with a name", async () => {
+    ui(createMockApi());
+    fireEvent.click(await screen.findByRole("tab", { name: "Projects" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Add project" }));
+    fireEvent.change(await screen.findByLabelText("Name"), { target: { value: "Trips" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    expect(await screen.findByRole("button", { name: /^Open Trips/ })).toBeTruthy();
   });
 
   it("a failed load says so and offers Retry", async () => {
