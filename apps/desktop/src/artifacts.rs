@@ -61,6 +61,12 @@ pub fn is_frame_path(path: &str) -> bool {
     matches!(path, "/frame/" | "/frame/index.html")
 }
 
+/// Where a frame in the main window may navigate on the artifact origin: the frame shell, and
+/// in e2e builds the CORS spike's probe page.
+pub fn is_navigable_path(path: &str) -> bool {
+    is_frame_path(path) || (cfg!(feature = "dev-fake-model") && path == "/spike/cors/")
+}
+
 /// Whether the request is for the artifact origin itself: `artifact://localhost` (macOS, Linux)
 /// or `http://artifact.localhost` (Windows). On Windows wry hands the scheme handler the
 /// `artifact://localhost/…` form (it undoes its `http://artifact.localhost` workaround first), so

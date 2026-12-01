@@ -72,8 +72,8 @@ pub fn allowed_navigation(url: &tauri::Url) -> bool {
         // The artifact frame shell (T-ART-06): WebKitGTK and WebView2 also ask about sub-frame
         // navigations. Only the shell's own document; should the main window ever land there,
         // the shell removes the IPC globals and refuses to run (it renders only for a parent).
-        "artifact" => host == "localhost" && artifacts::is_frame_path(url.path()),
-        "http" if host == "artifact.localhost" => artifacts::is_frame_path(url.path()),
+        "artifact" => host == "localhost" && artifacts::is_navigable_path(url.path()),
+        "http" if host == "artifact.localhost" => artifacts::is_navigable_path(url.path()),
         "http" if cfg!(debug_assertions) => {
             (host == "localhost" || host == "127.0.0.1") && url.port() == Some(1420)
         }
