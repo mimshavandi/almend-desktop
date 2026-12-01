@@ -1,4 +1,4 @@
-import { ChevronRight, FolderPlus, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldOff, Trash2, X } from "lucide-react";
+import { ChevronRight, FolderPlus, KeyRound, LogIn, LogOut, MoreHorizontal, Pencil, Plus, RotateCcw, ShieldCheck, ShieldOff, Trash2, X } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
@@ -14,6 +14,7 @@ import {
 } from "../ipc/types";
 import { DropdownMenu } from "./DropdownMenu";
 import { McpToolsPanel } from "./McpTools";
+import { SandboxPermissionDialog, needsSandboxPermission } from "./SandboxPermission";
 import { Badge, Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton, Switch, TextField } from "./primitives";
 import { useToast } from "./toast";
 
@@ -52,6 +53,8 @@ export function McpServersCard({
       if (!next.delete(id)) next.add(id);
       return next;
     });
+  // The server whose Review permission dialog is open (ADR-0021 Amendment B).
+  const [permissionFor, setPermissionFor] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   // Servers whose Tools section is open (T-SHELL-11).
   const [openTools, setOpenTools] = useState<ReadonlySet<string>>(new Set());
@@ -300,6 +303,25 @@ export function McpServersCard({
                     >
                       Choose how {s.name} runs before it can start: in the sandbox, or with your full access.
                     </InlineMessage>
+                  ) : st !== null && needsSandboxPermission(st) ? (
+                    <InlineMessage
+                      tone="warning"
+                      action={
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          icon={<KeyRound {...ICON} aria-hidden="true" />}
+                          onClick={() => {
+                            returnFocus.current = `More actions for ${s.name}`;
+                            setPermissionFor(s.id);
+                          }}
+                        >
+                          Review permission
+                        </Button>
+                      }
+                    >
+                      {statusText(st)}
+                    </InlineMessage>
                   ) : st?.state === "failed" && how !== null ? (
                     <InlineMessage tone="error">
                       {st.message ?? "Couldn't connect."}
@@ -444,6 +466,17 @@ export function McpServersCard({
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
+      <SandboxPermissionDialog
+        api={api}
+        open={permissionFor !== null}
+        onOpenChange={(o) => {
+          if (!o) setPermissionFor(null);
+        }}
+        onAllowed={() => {
+          setPermissionFor(null);
+          void load();
+        }}
+      />
     </section>
   );
 }
@@ -589,7 +622,6 @@ function statusText(st: McpServerStatus | null): string {
       return st.message ?? "Sign in to use this server's tools.";
     case "failed":
       return st.message ?? "Couldn't connect.";
-    // ADR-0021 Amendment B: its badge and Review permission come with the row (SandboxPermission).
     case "needs_sandbox_permission":
       return st.message ?? "It needs the internet, and the sandbox needs your permission first.";
   }
@@ -603,6 +635,12 @@ function StatusBadge({ status }: { status: McpServerStatus | null }) {
       return <Badge tone="danger">Failed</Badge>;
     case "needs_auth":
       return <Badge tone="warning">Needs sign-in</Badge>;
+    case "needs_sandbox_permission":
+      return (
+        <Badge tone="warning" icon={<KeyRound {...ICON} aria-hidden="true" />}>
+          Needs permission
+        </Badge>
+      );
     case "signing_in":
       return <Badge tone="neutral">Signing in</Badge>;
     case "connecting":

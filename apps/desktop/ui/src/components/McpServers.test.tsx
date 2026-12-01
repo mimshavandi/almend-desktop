@@ -320,6 +320,28 @@ describe("McpServersCard", () => {
     expect(within(rawRow).getByText("Runs with your full access.")).toBeTruthy();
   });
 
+  it("a server that needs the sandbox's permission says so and opens the permission dialog", async () => {
+    const net = sandboxed("net", "Net", { mode: "sandboxed", allow: ["api.example.com:443"], read: [], executables: [] });
+    const waiting: McpServerStatus = {
+      server_id: "net",
+      name: "Net",
+      state: "needs_sandbox_permission",
+      message: "Net needs the internet, and the sandbox needs your permission first.",
+      tools: 0,
+      review: 0,
+      revision: 0,
+    };
+    const { api } = fake({ servers: [net], local_servers_allowed: true, sandbox: sbx });
+    (api as unknown as Record<string, unknown>).sandboxPermissionStatus = async () => ({ state: "not_allowed" });
+    ui(api, [waiting]);
+    const row = await screen.findByTestId("mcp-server-row");
+    expect(within(row).getByText("Needs permission")).toBeTruthy();
+    expect(within(row).getByText("Sandboxed")).toBeTruthy();
+    expect(within(row).getByText("Net needs the internet, and the sandbox needs your permission first.")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Review permission" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
   it("a server with no choice says so, offers Choose how it runs, and can't be saved until chosen", async () => {
     const notes = sandboxed("notes", "Notes folder", { mode: "missing" });
     notes.status = { server_id: "notes", name: "Notes folder", state: "failed", message: "x", tools: 0, review: 0, revision: 0 };
