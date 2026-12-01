@@ -97,6 +97,9 @@ const READY: f64 = 0.80;
 const CAUTION: f64 = 0.95;
 const PRESSURE: f64 = 1.10;
 const MIN_GOOD_CTX: u32 = 4096;
+/// A context long enough for chats with tools and documents: a Caution config all on the
+/// GPU at this context or more beats a Ready one below it.
+const LONG_CTX: u32 = 16384;
 const CTX_LADDER: [u32; 5] = [32768, 16384, 8192, 4096, 2048];
 
 /// Approximate bits per weight of llama.cpp quant types (incl. block scales and the
@@ -598,9 +601,21 @@ fn best(m: &ModelFootprint, mach: &Machine) -> Estimate {
         .map(|(c, kv)| estimate(m, mach, c, kv))
         .collect();
     let good_ctx = |e: &&Estimate| e.n_ctx >= MIN_GOOD_CTX.min(m.n_ctx_train);
+    let long_ctx = |e: &&Estimate| e.n_ctx >= LONG_CTX.min(m.n_ctx_train);
     all.iter()
-        .filter(good_ctx)
+        .filter(long_ctx)
         .find(|e| e.status == FitStatus::Ready)
+        // A long context all on the GPU, with less headroom, beats a short one with more.
+        .or_else(|| {
+            all.iter()
+                .filter(long_ctx)
+                .find(|e| e.status == FitStatus::Caution && !e.placement.is_split())
+        })
+        .or_else(|| {
+            all.iter()
+                .filter(good_ctx)
+                .find(|e| e.status == FitStatus::Ready)
+        })
         // Among Caution configs, all on the GPU (faster) beats a bigger context with a split.
         .or_else(|| {
             all.iter()
@@ -618,6 +633,13 @@ fn best(m: &ModelFootprint, mach: &Machine) -> Estimate {
         .clone()
 }
 
+/// Some setting of `m` with at least [`MIN_GOOD_CTX`] is Ready on `mach`.
+fn ready_at_good_ctx(m: &ModelFootprint, mach: &Machine) -> bool {
+    candidates(m).into_iter().any(|(c, kv)| {
+        c >= MIN_GOOD_CTX.min(m.n_ctx_train) && estimate(m, mach, c, kv).status == FitStatus::Ready
+    })
+}
+
 /// Recommend settings for `model` on `machine`.
 pub fn fit(model: &ModelFootprint, machine: &Machine) -> FitReport {
     let rec = best(model, machine);
@@ -632,10 +654,7 @@ pub fn fit(model: &ModelFootprint, machine: &Machine) -> FitReport {
             .iter()
             .filter(|(_, b)| *b < current - 0.05)
             .filter_map(|(q, _)| model.requantized(q))
-            .find(|alt| {
-                let e = best(alt, machine);
-                e.status == FitStatus::Ready && e.n_ctx >= MIN_GOOD_CTX.min(alt.n_ctx_train)
-            })
+            .find(|alt| ready_at_good_ctx(alt, machine))
             .and_then(|alt| alt.quant);
         if let Some(q) = &suggested_quant {
             notes.push(format!(
@@ -943,6 +962,28 @@ mod tests {
         assert!(without.ratio < 0.5);
         assert_eq!(with.placement, without.placement);
         assert!((with.ratio - 4.0 / 6.0).abs() < 1e-9, "{}", with.ratio);
+    }
+
+    #[test]
+    fn a_long_context_with_caution_beats_a_short_one_that_is_ready() {
+        // A GPU budget where this model is Ready only below 16k, and Caution, all on the
+        // GPU, at 16k and above (gpt-oss-20b on a 24 GB Mac, #607).
+        let m = llama8b();
+        let mach = |b| Machine {
+            total_ram: 64 * GIB,
+            memory: MemoryKind::Unified {
+                gpu_budget: Some(b),
+            },
+            prompt_cache_cap: Some(0),
+        };
+        let at = |b, c| estimate(&m, &mach(b), c, KvType::Q8_0);
+        let b = (at(64 * GIB, 16384).need_bytes as f64 / 0.90) as u64;
+        assert_eq!(at(b, 4096).status, FitStatus::Ready);
+        assert_eq!(at(b, 16384).status, FitStatus::Caution);
+        let r = fit(&m, &mach(b));
+        assert!(r.recommended.n_ctx >= 16384, "{}", r.recommended.n_ctx);
+        assert_eq!(r.recommended.status, FitStatus::Caution);
+        assert!(!r.recommended.placement.is_split());
     }
 
     #[test]
