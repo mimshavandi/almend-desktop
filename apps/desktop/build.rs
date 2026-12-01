@@ -205,6 +205,98 @@ fn artifact_frame() {
     };
     std::fs::write(out.join("artifact-host.html"), hh).expect("write host page");
     std::fs::write(out.join("artifact-host.js"), hj).expect("write host script");
+
+    // The artifact library set (ADR-0024 §3, `dist/lib/`): its files in one blob, and an index
+    // of where each one is, with its SHA-256 from the sandbox build. Without a sandbox build
+    // the set is empty (every /lib/ request is a 404).
+    let lib = manifest.join("../../ui/artifact-sandbox/dist");
+    let lib_manifest = lib.join("lib/manifest.txt");
+    println!("cargo::rerun-if-changed={}", lib_manifest.display());
+    // The pinned hashes, from the repository (not from the build output).
+    let lock = manifest.join("../../ui/artifact-sandbox/lib.lock.json");
+    println!("cargo::rerun-if-changed={}", lock.display());
+    let (blob, index) = match std::fs::read_to_string(&lib_manifest) {
+        Ok(m) => {
+            let lock = std::fs::read_to_string(&lock)
+                .unwrap_or_else(|e| panic!("{}: {e}", lock.display()));
+            check_against_lock(&m, &lock);
+            artifact_lib(&lib, &m)
+        }
+        Err(_) => {
+            if std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some() {
+                panic!(
+                    "the artifact sandbox is not built ({} missing): run `npm run sandbox` in apps/desktop",
+                    lib_manifest.display()
+                );
+            }
+            (Vec::new(), "[]".to_string())
+        }
+    };
+    std::fs::write(out.join("artifact-lib.bin"), blob).expect("write library set");
+    std::fs::write(out.join("artifact-lib.json"), index).expect("write library index");
+}
+
+/// The sandbox build's manifest must list exactly the files and hashes `lib.lock.json` pins
+/// (`{ "<path>": "<sha256>", … }`, one entry per line, as scripts/libs.mjs writes it): a stale
+/// or hand-edited `dist/lib/` fails the build instead of being embedded.
+fn check_against_lock(manifest: &str, lock: &str) {
+    let mut pinned: Vec<(String, String)> = lock
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim().trim_end_matches(',');
+            let (path, hash) = l.split_once(": ")?;
+            Some((
+                path.trim_matches('"').to_string(),
+                hash.trim_matches('"').to_string(),
+            ))
+        })
+        .collect();
+    let mut built: Vec<(String, String)> = manifest
+        .lines()
+        .filter(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(' '))
+        .map(|(p, h)| (p.to_string(), h.to_string()))
+        .collect();
+    pinned.sort();
+    built.sort();
+    assert!(
+        !pinned.is_empty() && pinned == built,
+        "ui/artifact-sandbox/dist/lib doesn't match lib.lock.json: rebuild it (npm run sandbox in apps/desktop)\n  pinned: {pinned:?}\n  built: {built:?}"
+    );
+}
+
+/// The library files `manifest.txt` lists (`<path> <sha256>` per line), concatenated, and the
+/// index `[{"path", "offset", "len", "sha256"}]` for `src/artifacts.rs`.
+fn artifact_lib(dist: &std::path::Path, manifest: &str) -> (Vec<u8>, String) {
+    let mut blob = Vec::new();
+    let mut index = Vec::new();
+    for line in manifest.lines().filter(|l| !l.is_empty()) {
+        let (path, sha256) = line
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("library manifest line without a hash: {line}"));
+        // Written by scripts/libs.mjs; checked here so the JSON below needs no escaping.
+        assert!(
+            path.starts_with("/lib/")
+                && path.ends_with(".js")
+                && !path.contains("..")
+                && path
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/@.-_".contains(&b))
+                && sha256.len() == 64
+                && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            "unexpected library manifest line: {line}"
+        );
+        let file = dist.join(path.trim_start_matches('/'));
+        println!("cargo::rerun-if-changed={}", file.display());
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        index.push(format!(
+            r#"{{"path":"{path}","offset":{},"len":{},"sha256":"{sha256}"}}"#,
+            blob.len(),
+            bytes.len()
+        ));
+        blob.extend_from_slice(&bytes);
+    }
+    (blob, format!("[{}]", index.join(",")))
 }
 
 // The distribution guard (T-STORE-08), shared with the app as `crate::distribution`.

@@ -18,6 +18,7 @@ fn migrations_run_under_dn_store_and_are_idempotent() {
         .apply(
             conv,
             &ArtifactOp::Create {
+                files: Vec::new(),
                 artifact_type: ArtifactType::Markdown,
                 title: "Notes".into(),
                 content: "# One".into(),
@@ -30,6 +31,7 @@ fn migrations_run_under_dn_store_and_are_idempotent() {
         .apply(
             conv,
             &ArtifactOp::Update {
+                path: None,
                 id,
                 old_str: "One".into(),
                 new_str: "Two".into(),
