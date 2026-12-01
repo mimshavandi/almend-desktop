@@ -5,13 +5,14 @@
 //! Same rules as [`crate::memory`]: only the account's and the projects' entities, links and
 //! aliases; an add-on's are refused by id, never listed. Everything returned is plain text.
 //!
-//! A commitment link reads from the entity's side: `owes` is the entity owing the person,
-//! `owed` is the person owing the entity.
+//! A commitment link reads from the entity's side: `owes_user` is the entity owing the
+//! person, `owed_by_user` is the person owing the entity.
 
 use crate::commands::{AppStateRef, blocking};
 use crate::error::{IpcError, IpcResult};
 use crate::memory::{
-    Held, SourceView, Undoable, allowed, checked_scope, hold, label, page_scopes, take,
+    Held, SourceView, Undoable, allowed, checked_scope, hold, label, page_scopes, scope_exists,
+    take,
 };
 use crate::state::AppState;
 use dn_core::Id;
@@ -256,14 +257,14 @@ fn row(
                 _ => {}
             },
             LinkKind::About => out.threads += 1,
-            LinkKind::Owes | LinkKind::Owed => {
+            LinkKind::OwesUser | LinkKind::OwedByUser => {
                 let text = match &l.item_id {
                     Some(i) => mem::get(conn, i)?.map(|m| m.text),
                     None => None,
                 };
                 out.commitments.push(CommitmentView {
                     link_id: l.id.clone(),
-                    you_owe: l.kind == LinkKind::Owed,
+                    you_owe: l.kind == LinkKind::OwedByUser,
                     text: text.unwrap_or_default(),
                     due_at: l.due_at,
                     memory_id: l.item_id.clone(),
@@ -510,7 +511,7 @@ pub fn undo_merge(state: &AppState, undo: Id) -> IpcResult<EntityRestored> {
     };
     let settings = state.settings()?;
     let db = state.db()?;
-    let r = map::unmerge(&db, &m, allowed(&db, &settings))?;
+    let r = map::unmerge(&db, &m, allowed(&db, &settings), |s| scope_exists(&db, s))?;
     Ok(restored(&r))
 }
 
@@ -534,7 +535,7 @@ pub fn restore_entity(state: &AppState, undo: Id) -> IpcResult<EntityRestored> {
     };
     let settings = state.settings()?;
     let db = state.db()?;
-    let r = map::restore_entity(&db, &d, allowed(&db, &settings))?;
+    let r = map::restore_entity(&db, &d, allowed(&db, &settings), |s| scope_exists(&db, s))?;
     Ok(restored(&r))
 }
 
@@ -822,7 +823,7 @@ mod tests {
             map::link(
                 &db,
                 NewLink {
-                    kind: LinkKind::Owes,
+                    kind: LinkKind::OwesUser,
                     entity_id: dana.id.clone(),
                     other_id: None,
                     target: None,
@@ -855,6 +856,26 @@ mod tests {
         assert_eq!(restore_entity(&st, d.undo).unwrap().left_out, 0);
         assert!(restore_entity(&st, d.undo).is_err(), "once");
         assert!(people(&st).iter().any(|p| p.id == dana.id));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_alias_another_entry_holds_is_refused_and_a_domain_fits_only_an_organisation() {
+        let (st, dir) = state();
+        let (a, b, org) = {
+            let db = st.db().unwrap();
+            let a = map::add_entity(&db, Scope::Account, EntityKind::Person, "Dana").unwrap();
+            let b = map::add_entity(&db, Scope::Account, EntityKind::Person, "Dana Ruiz").unwrap();
+            let org = map::add_entity(&db, Scope::Account, EntityKind::Organisation, "Example Ltd")
+                .unwrap();
+            (a, b, org)
+        };
+        add_alias(&st, &a.id, AliasKind::Email, "d.ruiz@example.org").unwrap();
+        let e = add_alias(&st, &b.id, AliasKind::Email, "d.ruiz@example.org").unwrap_err();
+        assert_eq!(e.code, "alias_taken");
+        assert_eq!(e.message, "d.ruiz@example.org already belongs to Dana");
+        assert!(add_alias(&st, &a.id, AliasKind::Domain, "example.org").is_err());
+        add_alias(&st, &org.id, AliasKind::Domain, "example.org").unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 

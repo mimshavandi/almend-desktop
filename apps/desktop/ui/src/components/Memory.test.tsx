@@ -171,6 +171,25 @@ describe("Memory page", () => {
     expect(screen.getByTestId("memory-waiting-row")).toBeTruthy();
   });
 
+  it("an alias held by someone else says whose it is, and a person can't be given a domain", async () => {
+    const api = createMockApi();
+    api.addMemoryAlias = async () => {
+      throw { code: "alias_taken", message: "d.ruiz@example.org already belongs to Dana" };
+    };
+    ui(api);
+    fireEvent.click(await screen.findByRole("tab", { name: "People" }));
+    const row = (await screen.findAllByTestId("memory-entity-row")).find((r) => within(r).queryByText("Dana Ruiz") !== null) as HTMLElement;
+    fireEvent.click(within(row).getByRole("button", { name: /^Open Dana Ruiz/ }));
+    const panel = await screen.findByRole("dialog", { name: "Dana Ruiz" });
+    fireEvent.click(await within(panel).findByRole("button", { name: "Add alias" }));
+    fireEvent.click(within(panel).getByRole("combobox", { name: "Kind" }));
+    expect(screen.queryByRole("option", { name: "Domain" })).toBeNull();
+    fireEvent.click(screen.getByRole("option", { name: "Email address" }));
+    fireEvent.change(within(panel).getByLabelText("Alias"), { target: { value: "d.ruiz@example.org" } });
+    fireEvent.click(within(panel).getByRole("button", { name: "Add" }));
+    expect(await within(panel).findByText("d.ruiz@example.org already belongs to Dana")).toBeTruthy();
+  });
+
   it("an empty tab offers to add, and a person is added with a name", async () => {
     ui(createMockApi());
     fireEvent.click(await screen.findByRole("tab", { name: "Projects" }));

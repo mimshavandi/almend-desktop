@@ -184,7 +184,7 @@ export function createMockApi(): Api {
   let links: EntityLink[] = [
     link("l1", "works_at", "e-dana", "e-org"),
     link("l2", "member_of", "e-org", "e-proj", { created_by: "user", updated_at: NOW - 12 * 86_400_000 }),
-    link("l3", "owed", "e-dana", null, { due_at: NOW + 4 * 86_400_000, created_by: "user" }),
+    link("l3", "owed_by_user", "e-dana", null, { due_at: NOW + 4 * 86_400_000, created_by: "user" }),
     link("l4", "member_of", "e-dana", "e-proj", {
       status: "pending",
       third_party: true,
@@ -218,9 +218,9 @@ export function createMockApi(): Api {
       organisations: into("member_of").filter((l) => kindOf(l) === "organisation").length,
       threads: own("about").length,
       domains: aliases.filter((a) => a.entity_id === e.id && a.kind === "domain").map((a) => a.value),
-      commitments: [...own("owes"), ...own("owed")].map((l) => ({
+      commitments: [...own("owes_user"), ...own("owed_by_user")].map((l) => ({
         link_id: l.id,
-        you_owe: l.kind === "owed",
+        you_owe: l.kind === "owed_by_user",
         text: "Send the signed draft",
         due_at: l.due_at,
         memory_id: null,

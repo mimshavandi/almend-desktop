@@ -1164,7 +1164,7 @@ export interface MemoryUndo {
 
 export type EntityKind = "person" | "organisation" | "project";
 export type AliasKind = "email" | "name" | "domain";
-export type LinkKind = "works_at" | "member_of" | "about" | "owes" | "owed";
+export type LinkKind = "works_at" | "member_of" | "about" | "owes_user" | "owed_by_user";
 
 export interface CommitmentView {
   link_id: string;

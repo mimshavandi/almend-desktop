@@ -62,9 +62,9 @@ export function linkWords(l: EntityLink, viewing: string | null): string {
       return viewing === l.entity_id ? `Member of ${other}` : viewing === l.other_id ? `${l.entity_name} is a member` : `${l.entity_name} is a member of ${other}`;
     case "about":
       return `Thread: ${l.target ?? ""}`;
-    case "owes":
+    case "owes_user":
       return `${l.entity_name} owes you`;
-    case "owed":
+    case "owed_by_user":
       return `You owe ${l.entity_name}`;
   }
 }
@@ -449,7 +449,7 @@ function EntityPanel({
 
   const failed = (what: string) => (e: unknown) => toast({ tone: "error", title: `${what} ${errorMessage(e)}` });
   const r = panel?.row;
-  const links = (panel?.links ?? []).filter((l) => l.kind !== "owes" && l.kind !== "owed");
+  const links = (panel?.links ?? []).filter((l) => l.kind !== "owes_user" && l.kind !== "owed_by_user");
   const group = (title: string, items: EntityLink[]) =>
     items.length === 0 ? null : (
       <section aria-label={title}>
@@ -526,6 +526,7 @@ function EntityPanel({
             </ul>
             {adding ? (
               <AliasForm
+                entityKind={r.kind}
                 onCancel={() => setAdding(false)}
                 onAdd={async (kind, value) => {
                   setPanel(await api.addMemoryAlias(r.id, kind, value));
@@ -579,7 +580,15 @@ function EntityPanel({
   );
 }
 
-function AliasForm({ onAdd, onCancel }: { onAdd: (kind: AliasKind, value: string) => Promise<void>; onCancel: () => void }) {
+function AliasForm({
+  entityKind,
+  onAdd,
+  onCancel,
+}: {
+  entityKind: EntityKind;
+  onAdd: (kind: AliasKind, value: string) => Promise<void>;
+  onCancel: () => void;
+}) {
   const id = useId();
   const [kind, setKind] = useState<AliasKind>("name");
   const [value, setValue] = useState("");
@@ -613,7 +622,8 @@ function AliasForm({ onAdd, onCancel }: { onAdd: (kind: AliasKind, value: string
               options: [
                 { value: "name", label: "Name" },
                 { value: "email", label: "Email address" },
-                { value: "domain", label: "Domain" },
+                // A domain names an organisation, never a person or a project.
+                ...(entityKind === "organisation" ? [{ value: "domain", label: "Domain" }] : []),
               ],
             },
           ]}
