@@ -433,18 +433,19 @@ pub(crate) fn hidden(c: char) -> bool {
         )
 }
 
-/// A badge as compared with [`RESERVED_BADGE_WORDS`]: lower case, every kind of space as one
-/// space, and the dots that look like "·" as "·".
+/// A badge as compared with [`RESERVED_BADGE_WORDS`]: lower case, any run of any kind of space
+/// as one space (a page collapses them, so "On  this device" looks like the host's mark), and
+/// the dots that look like "·" as "·".
 fn badge_skeleton(badge: &str) -> String {
-    badge
+    let dotted: String = badge
         .to_lowercase()
         .chars()
         .map(|c| match c {
-            c if c.is_whitespace() => ' ',
             '•' | '⋅' | '∙' | '・' | '･' | '‧' | '⸱' | '.' => '·',
             c => c,
         })
-        .collect()
+        .collect();
+    dotted.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Refuses text that says one of the host's own marks ([`RESERVED_BADGE_WORDS`]), so a badge
@@ -662,6 +663,7 @@ fn check_block(b: &Block, depth: usize, c: &mut Check<'_>) -> Result<(), PluginE
                 ));
             }
             c.text("A model text source", source, MAX_SOURCE_CHARS)?;
+            no_host_marks("A model text source", source)?;
             if lines.is_empty() || lines.len() > MAX_MODEL_LINES {
                 return Err(PluginError::invalid(format!(
                     "Model text has 1 to {MAX_MODEL_LINES} lines"
@@ -883,10 +885,20 @@ mod tests {
         for bad in [
             "On this device · Qwen3 8B",
             "On\u{00A0}this device",
+            "On  this device",
+            "On \t this\u{2003}device",
             "Cloud",
             "Verified",
         ] {
             assert!(check(vec![block(bad)]).is_err(), "{bad}");
+            // The note's source is drawn beside the badge too.
+            let source = Block::ModelText {
+                receipt: ReceiptId(Id::new()),
+                source: bad.into(),
+                completeness: Completeness::MayBeIncomplete,
+                lines: vec![ModelLine::new("Ruben", "access")],
+            };
+            assert!(check(vec![source]).is_err(), "source {bad}");
         }
         assert!(check(vec![block("Ruben Osei, you're waiting for")]).is_ok());
     }
