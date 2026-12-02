@@ -197,6 +197,12 @@ pub fn claim_tagged(
     // IMMEDIATE takes the write lock up front, so two connections can't both read "absent"
     // and race to insert.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Inside the write lock: a revocation between the stamp and this row would otherwise
+    // leave the row of a revoked generation (ADR-0022 §3).
+    if !origins.is_empty() {
+        dn_store::retention::check_writable(&tx, origins)
+            .map_err(|e| LedgerError::Origin(e.to_string()))?;
+    }
     let existing = get(&tx, key)?;
     let now = now_ms();
     let claim = match existing {
@@ -468,6 +474,12 @@ fn sql(e: impl std::fmt::Display) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(e.to_string().into())
 }
 
+/// A ledger with dn-store's origin tables, as in the app's database.
+#[cfg(test)]
+fn tagged_db() -> Connection {
+    dn_store::open_in_memory(&[dn_store::MigrationSet::new("tool_ledger", migrations())]).unwrap()
+}
+
 #[cfg(test)]
 pub(crate) fn test_db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -593,7 +605,7 @@ mod tests {
     /// the content and keeps the row, so the call is still never repeated.
     #[test]
     fn removal_clears_a_tagged_rows_content_and_still_refuses_a_repeat() {
-        let db = test_db();
+        let db = tagged_db();
         let mail = tagged("mcp:gmail", 1, 1_000);
         let args = json!({"query": "from:ann invoice"});
         claim_tagged(
@@ -679,7 +691,7 @@ mod tests {
 
     #[test]
     fn expiry_clears_rows_at_or_before_the_bound_and_a_retry_keeps_the_origin() {
-        let db = test_db();
+        let db = tagged_db();
         let a = json!({"q": "x"});
         claim_tagged(
             &db,
@@ -717,5 +729,22 @@ mod tests {
             get(&db, "new").unwrap().unwrap().output,
             Some(json!("newer mail"))
         );
+    }
+
+    /// Review of #650: a call stamped before its origin was revoked isn't recorded after.
+    #[test]
+    fn a_claim_of_a_revoked_generation_is_refused() {
+        let mut db = tagged_db();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let before = Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&db, &gmail).unwrap(),
+        );
+        dn_store::retention::revoke_and_remove(&mut db, &gmail, &[remove_by_origin]).unwrap();
+        assert!(matches!(
+            claim_tagged(&db, "k", "mcp.gmail.get", "c", &json!({}), &before),
+            Err(LedgerError::Origin(_))
+        ));
+        assert!(get(&db, "k").unwrap().is_none());
     }
 }
