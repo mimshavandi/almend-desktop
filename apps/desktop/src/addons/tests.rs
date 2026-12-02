@@ -894,6 +894,146 @@ fn a_run_in_flight_cant_write_after_its_grant_is_taken_away() {
     });
 }
 
+/// Re-check of #665: a grant taken away while a call is being held is seen by the hold,
+/// because the grant is checked in the hold's own transaction (it waits for the take-away
+/// to commit, then refuses). No tagged row is left behind.
+#[test]
+fn a_grant_taken_away_during_a_hold_is_seen_by_it() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        mail_chat(&st, "x");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let id = PluginId::new("brief").unwrap();
+        // The take-away, on the app's connection, holds the write lock; the hold runs on
+        // the jobs connection to the same file.
+        let main = st.db().unwrap();
+        let tx =
+            rusqlite::Transaction::new_unchecked(&main, rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+        store::revoke_origin(&tx, &id, &gmail).unwrap();
+        let (st2, caller2, taint2) = (Arc::clone(&st), caller.clone(), taint.clone());
+        let hold = std::thread::spawn(move || {
+            super::jobs::hold_tool(
+                &st2,
+                &caller2,
+                "daily",
+                "plugin.brief.save",
+                &serde_json::json!({ "text": "Ann's invoice" }),
+                &taint2,
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        tx.commit().unwrap();
+        drop(main);
+        let e = hold.join().unwrap().unwrap_err();
+        assert!(e.message.contains("may no longer read"), "{}", e.message);
+        assert!(
+            super::jobs::held_of_addon(&st, &id).unwrap().is_empty(),
+            "nothing held"
+        );
+    });
+}
+
+/// Review of the #661 merge: a model receipt is kept under the same under-lock grant check as
+/// a held call or a memory. A grant taken away while a run is answering leaves no tagged
+/// receipt (the keep waits for the take-away to commit, then refuses); with the grant it's
+/// kept with the run's origin, and an untainted run needs none.
+#[test]
+fn a_grant_taken_away_while_a_receipt_is_kept_is_seen_by_it() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        mail_chat(&st, "x");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let id = PluginId::new("brief").unwrap();
+        let model: dn_core::model::ModelRef = "local:qwen3-8b".parse().unwrap();
+
+        // With the grant: kept, tagged with Gmail.
+        let kept = Id::new();
+        super::model::keep_receipt(
+            &st.db().unwrap(),
+            &caller,
+            kept,
+            &model,
+            "Ann's invoice",
+            &taint,
+        )
+        .unwrap();
+        assert!(
+            store::receipt(&st.db().unwrap(), &id, kept)
+                .unwrap()
+                .is_some()
+        );
+        // A run that read nothing needs no grant.
+        let plain = Id::new();
+        super::model::keep_receipt(
+            &st.db().unwrap(),
+            &caller,
+            plain,
+            &model,
+            "likes short briefs",
+            &dn_core::origin::Origins::new(),
+        )
+        .unwrap();
+
+        // The take-away holds the write lock and commits while the keep waits for it.
+        let main = st.db().unwrap();
+        let tx =
+            rusqlite::Transaction::new_unchecked(&main, rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+        store::revoke_origin(&tx, &id, &gmail).unwrap();
+        store::remove_plugin_receipts(&tx, &id, &gmail).unwrap();
+        let (st2, caller2, taint2, model2) = (
+            Arc::clone(&st),
+            caller.clone(),
+            taint.clone(),
+            model.clone(),
+        );
+        let late = Id::new();
+        let keep = std::thread::spawn(move || {
+            let db = st2.db().unwrap();
+            super::model::keep_receipt(&db, &caller2, late, &model2, "Ann's invoice 2", &taint2)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        tx.commit().unwrap();
+        drop(main);
+        let e = keep.join().unwrap().unwrap_err();
+        assert!(e.message.contains("may no longer read"), "{}", e.message);
+        let db = st.db().unwrap();
+        assert!(
+            store::receipt(&db, &id, late).unwrap().is_none(),
+            "none left behind"
+        );
+        assert!(
+            store::receipt(&db, &id, kept).unwrap().is_none(),
+            "the take-away removed it"
+        );
+        assert!(
+            store::receipt(&db, &id, plain).unwrap().is_some(),
+            "an untainted one stays"
+        );
+    });
+}
+
 /// Review of #661 (5): a service removed with its rules takes the add-ons' grants along,
 /// and a grant for a service that's gone can still be turned off.
 #[test]
@@ -1901,5 +2041,265 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
             })
         };
         all_finish("writes against Delete all", vec![writes(200), wipe_job]);
+    });
+}
+
+/// An add-on with views (ADR-0013 §9.3, §10, #534), shaped like the morning brief.
+struct ViewAddon {
+    m: PluginManifest,
+    receipts: Arc<std::sync::Mutex<Vec<Id>>>,
+}
+
+struct BriefView(Arc<std::sync::Mutex<Vec<Id>>>);
+
+impl dn_plugin_api::ViewHandler for BriefView {
+    fn render<'a>(
+        &'a self,
+        host: &'a Host,
+    ) -> BoxFuture<'a, Result<dn_plugin_api::ViewDocument, PluginError>> {
+        Box::pin(async move {
+            use dn_plugin_api::{
+                Action, Block, Completeness, HostVerb, ModelLine, ReceiptId, Tone,
+            };
+            // A view's handler can only read.
+            assert_eq!(
+                host.settings()
+                    .set("budget", serde_json::json!(5))
+                    .await
+                    .unwrap_err()
+                    .kind,
+                ErrorKind::TierLimit
+            );
+            let receipts = self.0.lock().unwrap().clone();
+            let model_text = |r: Id| Block::ModelText {
+                receipt: ReceiptId(r),
+                source: "your mail".into(),
+                completeness: Completeness::MayBeIncomplete,
+                lines: vec![ModelLine::new(
+                    "You're waiting for",
+                    "access to staging, by Thursday",
+                )],
+            };
+            Ok(dn_plugin_api::ViewDocument::new(vec![Block::Section {
+                title: "H2 roadmap workshop".into(),
+                subtitle: Some("Wed 19 May · 10:00–13:00".into()),
+                blocks: vec![
+                    model_text(receipts[0]),
+                    model_text(receipts[1]),
+                    Block::Notice {
+                        tone: Tone::Warning,
+                        text: "Open items weren't checked: today's budget was reached.".into(),
+                        actions: vec![
+                            Action::Verb {
+                                verb: HostVerb::OpenAddonSetting {
+                                    key: "budget".into(),
+                                    label: "Raise budget".into(),
+                                },
+                            },
+                            Action::Verb {
+                                verb: HostVerb::ChooseModel {
+                                    slot: dn_plugin_api::ModelSlot::Chat,
+                                },
+                            },
+                        ],
+                    },
+                ],
+            }]))
+        })
+    }
+}
+
+struct BadView;
+
+impl dn_plugin_api::ViewHandler for BadView {
+    fn render<'a>(
+        &'a self,
+        _: &'a Host,
+    ) -> BoxFuture<'a, Result<dn_plugin_api::ViewDocument, PluginError>> {
+        Box::pin(async {
+            Ok(dn_plugin_api::ViewDocument::new(vec![
+                dn_plugin_api::Block::Text {
+                    text: "x".repeat(2_001),
+                },
+            ]))
+        })
+    }
+}
+
+impl Plugin for ViewAddon {
+    fn manifest(&self) -> &PluginManifest {
+        &self.m
+    }
+    fn register(&self, r: &mut Registrar) -> Result<(), PluginError> {
+        r.settings(dn_plugin_api::SettingsPanel::new(vec![
+            dn_plugin_api::Field::new(
+                "budget",
+                "Daily budget",
+                dn_plugin_api::FieldKind::Number {
+                    default: 10,
+                    min: 0,
+                    max: 100,
+                },
+            ),
+        ]))?;
+        r.view(
+            dn_plugin_api::ViewDecl::new(
+                "brief",
+                "Morning brief",
+                dn_plugin_api::Placement::Sidebar,
+            ),
+            Arc::new(BriefView(Arc::clone(&self.receipts))),
+        )?;
+        r.view(
+            dn_plugin_api::ViewDecl::new("bad", "Bad", dn_plugin_api::Placement::Settings),
+            Arc::new(BadView),
+        )
+    }
+    fn forget_conversation<'a>(
+        &'a self,
+        _: &'a Host,
+        _: Id,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async { Ok(()) })
+    }
+    fn delete_all<'a>(&'a self, _: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[test]
+fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
+    with_state(async |st| {
+        let receipts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let a = ViewAddon {
+            m: PluginManifest::new(PluginId::new("brief").unwrap(), "Brief", "1.0.0"),
+            receipts: Arc::clone(&receipts),
+        };
+        Addons::install(&st, vec![Arc::new(a)]);
+        let views = st.addons.views(&st);
+        assert_eq!(
+            views.iter().map(|v| v.view.as_str()).collect::<Vec<_>>(),
+            ["brief", "bad"]
+        );
+        // One receipt of this add-on, one of another add-on.
+        let (mine, theirs) = (Id::new(), Id::new());
+        {
+            let db = st.db().unwrap();
+            let model: dn_core::model::ModelRef = "local:qwen3-8b".parse().unwrap();
+            let answer = "Ruben Osei: access to staging, by Thursday";
+            let none = dn_core::origin::Origins::new();
+            store::add_receipt(
+                &db,
+                &PluginId::new("brief").unwrap(),
+                mine,
+                &model,
+                answer,
+                &none,
+            )
+            .unwrap();
+            store::add_receipt(
+                &db,
+                &PluginId::new("other").unwrap(),
+                theirs,
+                &model,
+                answer,
+                &none,
+            )
+            .unwrap();
+        }
+        *receipts.lock().unwrap() = vec![mine, theirs];
+
+        let drawn = st.addons.render_view(&st, "brief", "brief").await.unwrap();
+        assert_eq!(drawn.title, "Morning brief");
+        let views::Drawn::Section { blocks, .. } = &drawn.blocks[0] else {
+            panic!("{drawn:?}")
+        };
+        assert!(
+            matches!(&blocks[0], views::Drawn::ModelText { model, local: true, .. } if model == "local:qwen3-8b")
+        );
+        assert_eq!(
+            blocks[1],
+            views::Drawn::ModelUnknown,
+            "another add-on's receipt"
+        );
+
+        // Only verbs the view drew are accepted.
+        let raise = dn_plugin_api::HostVerb::OpenAddonSetting {
+            key: "budget".into(),
+            label: "Raise budget".into(),
+        };
+        assert_eq!(
+            st.addons.press_verb(&st, "brief", "brief", &raise).unwrap(),
+            views::VerbTarget::AddonSetting {
+                addon: "brief".into(),
+                key: "budget".into()
+            }
+        );
+        let other_key = dn_plugin_api::HostVerb::OpenAddonSetting {
+            key: "token".into(),
+            label: "Key".into(),
+        };
+        assert!(
+            st.addons
+                .press_verb(&st, "brief", "brief", &other_key)
+                .is_err()
+        );
+        let thread = dn_plugin_api::HostVerb::OpenMailThread {
+            server: "gmail".into(),
+            thread: "t1".into(),
+        };
+        assert!(
+            st.addons
+                .press_verb(&st, "brief", "brief", &thread)
+                .is_err()
+        );
+        assert!(
+            st.addons.press_verb(&st, "brief", "bad", &raise).is_err(),
+            "not drawn in that view"
+        );
+
+        // Turned off: no views, and nothing drawn earlier can be pressed, even once it is
+        // turned on again, until the view is drawn again.
+        st.addons.set_enabled(&st, "brief", false).unwrap();
+        assert!(st.addons.views(&st).is_empty());
+        assert!(st.addons.press_verb(&st, "brief", "brief", &raise).is_err());
+        assert!(st.addons.render_view(&st, "brief", "brief").await.is_err());
+        st.addons.set_enabled(&st, "brief", true).unwrap();
+        assert!(st.addons.press_verb(&st, "brief", "brief", &raise).is_err());
+        st.addons.render_view(&st, "brief", "brief").await.unwrap();
+        assert!(st.addons.press_verb(&st, "brief", "brief", &raise).is_ok());
+
+        // A document over the limits isn't drawn at all.
+        let e = st
+            .addons
+            .render_view(&st, "brief", "bad")
+            .await
+            .unwrap_err();
+        assert!(e.contains("can't show"), "{e}");
+        assert!(st.addons.render_view(&st, "brief", "nope").await.is_err());
+        assert!(st.addons.render_view(&st, "other", "brief").await.is_err());
+    });
+}
+
+#[test]
+fn a_views_redraws_are_coalesced_and_only_for_its_own_views() {
+    with_state(async |st| {
+        let a = ViewAddon {
+            m: PluginManifest::new(PluginId::new("brief").unwrap(), "Brief", "1.0.0"),
+            receipts: Arc::default(),
+        };
+        Addons::install(&st, vec![Arc::new(a)]);
+        let heard = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let h = Arc::clone(&heard);
+        st.addons
+            .watch_views(Arc::new(move |a, v| h.lock().unwrap().push((a, v))));
+        let id = PluginId::new("brief").unwrap();
+        for _ in 0..3 {
+            Addons::view_changed(&st, &id, "brief").unwrap();
+        }
+        // The first is told at once; the rest wait for the interval, as one.
+        assert_eq!(heard.lock().unwrap().len(), 1);
+        assert!(Addons::view_changed(&st, &id, "nope").is_err());
+        assert!(Addons::view_changed(&st, &PluginId::new("other").unwrap(), "brief").is_err());
     });
 }

@@ -264,6 +264,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .invoke_handler(tauri::generate_handler![
             addons::commands::addons_list,
             addons::commands::addons_watch,
+            addons::commands::addon_views,
+            addons::commands::addon_view_render,
+            addons::commands::addon_view_press,
+            addons::commands::addon_views_watch,
             addons::commands::addon_detail,
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
