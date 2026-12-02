@@ -9,6 +9,10 @@
 //!   version the request carries): the render is live, the token and the webview match, the
 //!   per-render rate limit, a known method, the version **declares** the item, the chat isn't
 //!   incognito, the person **allowed** it for this artifact, and the arguments' shape and size.
+//! - **A removal ends it:** a render records its artifact's storage epoch when it opens, and
+//!   once a removal of an origin touches that artifact, or the person clears its storage, the
+//!   epoch moves on and the render can't read or write (`ended`). So data it still holds in
+//!   memory can't be written back without its tag.
 //! - **Default deny:** no answer is no. Until the permissions pane exists no grant can exist,
 //!   so every `storage` call is refused with a clear error.
 //! - **What comes back is data,** never code: strings, a list of keys, or a typed error.
@@ -57,6 +61,8 @@ struct Record {
     artifact: Id,
     version: u32,
     conversation: Id,
+    /// The artifact's storage epoch when the render opened ([`ArtifactData::epoch`]).
+    epoch: i64,
     window: (Instant, u32),
 }
 
@@ -82,14 +88,15 @@ fn same(a: &str, b: &str) -> bool {
 }
 
 impl Renders {
-    /// A new render of `artifact` at `version` in `webview`. Ends any other render in that
-    /// webview (it has one frame).
+    /// A new render of `artifact` at `version` in `webview`, at the artifact's storage
+    /// `epoch`. Ends any other render in that webview (it has one frame).
     pub fn open(
         &self,
         webview: &str,
         artifact: Id,
         version: u32,
         conversation: Id,
+        epoch: i64,
     ) -> RenderTicket {
         let render = Id::new().to_string();
         let token = random_token();
@@ -103,6 +110,7 @@ impl Renders {
                 artifact,
                 version,
                 conversation,
+                epoch,
                 window: (Instant::now(), 0),
             },
         );
@@ -119,14 +127,14 @@ impl Renders {
         }
     }
 
-    /// The render's artifact, version and chat, after the render, token, webview and rate
-    /// checks.
+    /// The render's artifact, version, chat and epoch, after the render, token, webview and
+    /// rate checks.
     fn check(
         &self,
         webview: &str,
         render: &str,
         token: &str,
-    ) -> Result<(Id, u32, Id), BridgeError> {
+    ) -> Result<(Id, u32, Id, i64), BridgeError> {
         let mut m = lock(&self.0);
         let r = m
             .get_mut(render)
@@ -143,7 +151,7 @@ impl Renders {
                 format!("Too many requests: at most {MAX_CALLS_PER_SECOND} a second"),
             ));
         }
-        Ok((r.artifact, r.version, r.conversation))
+        Ok((r.artifact, r.version, r.conversation, r.epoch))
     }
 }
 
@@ -186,7 +194,7 @@ pub fn call(
     method: &str,
     params: &Value,
 ) -> Result<Value, BridgeError> {
-    let (artifact, version, conversation) = renders.check(webview, render, token)?;
+    let (artifact, version, conversation, epoch) = renders.check(webview, render, token)?;
     let item = needs(method).ok_or_else(|| {
         BridgeError::new(
             "unknown_method",
@@ -199,6 +207,17 @@ pub fn call(
     let db = state
         .db()
         .map_err(|_| BridgeError::new("failed", "Couldn't read this artifact"))?;
+    // Checked under the same database lock as the read or write below.
+    if ArtifactData::new(&db)
+        .epoch(artifact)
+        .map_err(store_error)?
+        != epoch
+    {
+        return Err(BridgeError::new(
+            "ended",
+            "Some of this artifact's data was removed: show it again",
+        ));
+    }
     let declared = ArtifactStore::new(&db)
         .version(artifact, version)
         .map_err(store_error)?
@@ -301,7 +320,7 @@ mod tests {
         with_state(|st| {
             let r = Renders::default();
             let (id, conv) = artifact(st, false, &[ArtifactCapability::Storage]);
-            let t = r.open("main", id, 1, conv);
+            let t = r.open("main", id, 1, conv, 0);
             // No grant: refused, never allowed by default.
             assert_eq!(set(st, &r, &t, "k").unwrap_err().code, "not_allowed");
             // With the person's Allow (the pane, later), it works.
@@ -391,13 +410,61 @@ mod tests {
         });
     }
 
+    /// A revoke racing a live render: the frame still holds the mail data in memory, but its
+    /// next autosave is refused, so it can't store it again untagged.
+    #[test]
+    fn a_removal_or_clear_ends_live_renders() {
+        use dn_core::origin::{OriginId, Origins, Removal, Stamp};
+        with_state(|st| {
+            let r = Renders::default();
+            let (id, conv) = artifact(st, false, &[ArtifactCapability::Storage]);
+            let gmail = Origins::one(
+                OriginId::mcp("gmail").unwrap(),
+                Stamp {
+                    generation: 0,
+                    first_at_ms: 1,
+                },
+            );
+            {
+                let db = st.db().unwrap();
+                let d = ArtifactData::new(&db);
+                d.set_grant(id, ArtifactCapability::Storage, true).unwrap();
+                d.set(id, "mail", "lease ends May", &gmail).unwrap();
+            }
+            let t = r.open("main", id, 1, conv, 0);
+            set(st, &r, &t, "autosave").unwrap();
+            dn_artifacts::remove_by_origin(
+                &st.db().unwrap(),
+                &Removal::Revoke {
+                    origin: OriginId::mcp("gmail").unwrap(),
+                    up_to_generation: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(set(st, &r, &t, "autosave").unwrap_err().code, "ended");
+            assert!(
+                ArtifactData::new(&st.db().unwrap())
+                    .keys(id)
+                    .unwrap()
+                    .is_empty()
+            );
+
+            // Shown again, at the new epoch, it works; Clear storage ends it too.
+            let epoch = ArtifactData::new(&st.db().unwrap()).epoch(id).unwrap();
+            let t = r.open("main", id, 1, conv, epoch);
+            set(st, &r, &t, "k").unwrap();
+            ArtifactData::new(&st.db().unwrap()).clear(id).unwrap();
+            assert_eq!(set(st, &r, &t, "k").unwrap_err().code, "ended");
+        });
+    }
+
     #[test]
     fn a_render_ends_when_another_opens_or_it_closes() {
         with_state(|st| {
             let r = Renders::default();
             let (id, conv) = artifact(st, false, &[ArtifactCapability::Storage]);
-            let first = r.open("main", id, 1, conv);
-            let second = r.open("main", id, 1, conv);
+            let first = r.open("main", id, 1, conv, 0);
+            let second = r.open("main", id, 1, conv, 0);
             assert_eq!(
                 set(st, &r, &first, "k").unwrap_err().code,
                 "ended",
@@ -405,7 +472,7 @@ mod tests {
             );
             assert_eq!(set(st, &r, &second, "k").unwrap_err().code, "not_allowed");
             // Another webview's render stays.
-            let other = r.open("artifact", id, 1, conv);
+            let other = r.open("artifact", id, 1, conv, 0);
             r.close("main", &second.render, "wrong");
             assert_eq!(
                 set(st, &r, &second, "k").unwrap_err().code,
@@ -436,13 +503,13 @@ mod tests {
         with_state(|st| {
             let r = Renders::default();
             let (plain, conv) = artifact(st, false, &[]);
-            let t = r.open("main", plain, 1, conv);
+            let t = r.open("main", plain, 1, conv, 0);
             assert_eq!(set(st, &r, &t, "k").unwrap_err().code, "not_declared");
             let (secret, conv) = artifact(st, true, &[ArtifactCapability::Storage]);
             ArtifactData::new(&st.db().unwrap())
                 .set_grant(secret, ArtifactCapability::Storage, true)
                 .unwrap();
-            let t = r.open("main", secret, 1, conv);
+            let t = r.open("main", secret, 1, conv, 0);
             assert_eq!(
                 set(st, &r, &t, "k").unwrap_err().code,
                 "incognito",
@@ -484,11 +551,15 @@ pub mod commands {
         in_child: bool,
     ) -> IpcResult<RenderTicket> {
         let st = std::sync::Arc::clone(state.inner());
-        let artifact = tauri::async_runtime::spawn_blocking(move || {
+        let (artifact, epoch) = tauri::async_runtime::spawn_blocking(move || {
             let db = st.db()?;
-            dn_artifacts::ArtifactStore::new(&db)
+            let a = dn_artifacts::ArtifactStore::new(&db)
                 .get(artifact_id)
-                .map_err(|_| IpcError::new("not_found", "No such artifact"))
+                .map_err(|_| IpcError::new("not_found", "No such artifact"))?;
+            let epoch = dn_artifacts::ArtifactData::new(&db)
+                .epoch(artifact_id)
+                .map_err(|_| IpcError::new("storage", "Couldn't read this artifact"))?;
+            Ok::<_, IpcError>((a, epoch))
         })
         .await
         .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??;
@@ -500,6 +571,7 @@ pub mod commands {
             artifact_id,
             version,
             artifact.conversation_id,
+            epoch,
         ))
     }
 

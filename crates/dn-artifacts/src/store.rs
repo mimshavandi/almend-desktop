@@ -170,6 +170,18 @@ CREATE TABLE artifact_storage (
 ) WITHOUT ROWID;
 CREATE INDEX artifact_storage_tagged ON artifact_storage (artifact_id) WHERE origins IS NOT NULL;
 "#,
+        // ADR-0024 §4 with ADR-0022: an artifact's storage as a whole. `origins` is every origin
+        // its storage has held, kept when the values that carried it are deleted or rewritten,
+        // so code that reads tagged data, deletes it and writes it back can't drop the tag; only
+        // a removal of that origin or Clear storage takes it out. `epoch` goes up on both, and
+        // a render opened before can't read or write any more.
+        r#"
+CREATE TABLE artifact_storage_state (
+    artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    origins     TEXT,
+    epoch       INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+"#,
     ]
 }
 
@@ -702,7 +714,12 @@ impl<'c> ArtifactStore<'c> {
         };
         // ON DELETE CASCADE removes the versions; this also covers a connection opened
         // without foreign keys (orphaned versions are allowed to go, see the trigger).
-        for table in ["artifact_versions", "artifact_grants", "artifact_storage"] {
+        for table in [
+            "artifact_versions",
+            "artifact_grants",
+            "artifact_storage",
+            "artifact_storage_state",
+        ] {
             self.conn.execute(
                 &format!(
                     "DELETE FROM {table} WHERE artifact_id NOT IN (SELECT id FROM artifact_artifacts)"
@@ -1089,6 +1106,8 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     let r = (|| {
         let key = removal.origin().as_str();
         let mut changed = 0;
+        // Artifacts whose versions or storage the removal touched: their live renders end.
+        let mut touched = std::collections::BTreeSet::new();
         let versions: Vec<(String, u32, Option<String>)> = conn
             .prepare(
                 "SELECT artifact_id, n, origins FROM artifact_versions \
@@ -1107,6 +1126,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                     ),
                     params![id, n, removal.marker()],
                 )?;
+                touched.insert(id);
             }
         }
         // An artifact's stored values carry the origins of the version that wrote them: a
@@ -1128,7 +1148,34 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                     "DELETE FROM artifact_storage WHERE artifact_id = ?1 AND key = ?2",
                     params![id, k],
                 )?;
+                touched.insert(id);
             }
+        }
+        // The storage's sticky origins lose the removed one.
+        let sticky: Vec<(String, Option<String>)> = conn
+            .prepare(
+                "SELECT artifact_id, origins FROM artifact_storage_state \
+                 WHERE origins IS NOT NULL AND EXISTS \
+                 (SELECT 1 FROM json_each(artifact_storage_state.origins) WHERE json_each.key = ?1)",
+            )?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, o) in sticky {
+            let o = Origins::from_json(o.as_deref()).map_err(corrupt_sql)?;
+            if o.matches(removal) {
+                let mut kept = Origins::new();
+                for (origin, stamp) in o.iter().filter(|(origin, _)| *origin != removal.origin()) {
+                    kept.add(origin.clone(), *stamp);
+                }
+                conn.execute(
+                    "UPDATE artifact_storage_state SET origins = ?2 WHERE artifact_id = ?1",
+                    params![id, kept.to_json()],
+                )?;
+                touched.insert(id);
+            }
+        }
+        for id in touched {
+            crate::storage::end_renders(conn, &id)?;
         }
         let titles: Vec<(String, String, Option<String>)> = conn
             .prepare(
@@ -1170,6 +1217,7 @@ pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Sta
         "SELECT origins FROM artifact_versions WHERE origins IS NOT NULL",
         "SELECT title_origins FROM artifact_artifacts WHERE title_origins IS NOT NULL",
         "SELECT origins FROM artifact_storage WHERE origins IS NOT NULL",
+        "SELECT origins FROM artifact_storage_state WHERE origins IS NOT NULL",
     ] {
         let mut st = conn.prepare(sql)?;
         for stored in st.query_map([], |r| r.get::<_, String>(0))? {
