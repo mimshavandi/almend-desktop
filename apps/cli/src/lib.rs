@@ -1453,17 +1453,8 @@ async fn models_cmd(cmd: ModelsCmd) -> Result<(), String> {
 }
 
 /// `dn`'s command line, with the add-ons of this build. The open-source `dn` passes none.
-///
-/// The Node doesn't host add-ons yet (#349): a build that passes some is refused with that
-/// reason, never run without them.
+/// `dn node run` loads them (`node::Node::start_with_addons`).
 pub async fn main_with_addons(addons: Vec<Arc<dyn dn_plugin_api::Plugin>>) -> ExitCode {
-    if !addons.is_empty() {
-        eprintln!(
-            "dn: this build has {} add-on(s), and this version of dn can't host add-ons yet",
-            addons.len()
-        );
-        return ExitCode::FAILURE;
-    }
     // Warnings only by default, so `dn`'s own output stays as it was; `RUST_LOG=info` adds
     // one line per model run (ADR-0020 §8). Written to stderr, never sent anywhere.
     let filter = tracing_subscriber::EnvFilter::try_from_default_env()
@@ -1482,7 +1473,7 @@ pub async fn main_with_addons(addons: Vec<Arc<dyn dn_plugin_api::Plugin>>) -> Ex
         Cmd::BenchSearch(a) => search_eval::run(a).await,
         Cmd::Eval(a) => eval::run(a).await,
         Cmd::Models { cmd } => models_cmd(cmd).await,
-        Cmd::Node { cmd } => node::command(cmd).await,
+        Cmd::Node { cmd } => node::command(cmd, addons).await,
     };
     match r {
         Ok(()) => ExitCode::SUCCESS,
@@ -1496,45 +1487,6 @@ pub async fn main_with_addons(addons: Vec<Arc<dyn dn_plugin_api::Plugin>>) -> Ex
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct SomeAddon(dn_plugin_api::PluginManifest);
-
-    impl dn_plugin_api::Plugin for SomeAddon {
-        fn manifest(&self) -> &dn_plugin_api::PluginManifest {
-            &self.0
-        }
-        fn register(
-            &self,
-            _: &mut dn_plugin_api::Registrar,
-        ) -> Result<(), dn_plugin_api::PluginError> {
-            Ok(())
-        }
-        fn forget_conversation<'a>(
-            &'a self,
-            _: &'a dn_plugin_api::Host,
-            _: dn_core::Id,
-        ) -> dn_plugin_api::BoxFuture<'a, Result<(), dn_plugin_api::PluginError>> {
-            Box::pin(async { Ok(()) })
-        }
-        fn delete_all<'a>(
-            &'a self,
-            _: &'a dn_plugin_api::Host,
-        ) -> dn_plugin_api::BoxFuture<'a, Result<(), dn_plugin_api::PluginError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    /// Until the Node hosts add-ons, a build that has some is refused, never run without them.
-    #[tokio::test]
-    async fn a_build_with_add_ons_is_refused_until_the_node_hosts_them() {
-        let m = dn_plugin_api::PluginManifest::new(
-            dn_plugin_api::PluginId::new("twin").unwrap(),
-            "Twin",
-            "1.0.0",
-        );
-        let code = main_with_addons(vec![Arc::new(SomeAddon(m))]).await;
-        assert_eq!(code, ExitCode::FAILURE);
-    }
 
     fn moe() -> ModelFootprint {
         ModelFootprint {
