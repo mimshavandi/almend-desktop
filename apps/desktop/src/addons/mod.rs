@@ -699,6 +699,7 @@ fn forget_origin(
         }
     }
     dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
+    store::remove_plugin_receipts(db, plugin, origin).map_err(|e| e.to_string())?;
     Ok(())
 }
 

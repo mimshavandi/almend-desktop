@@ -301,26 +301,27 @@ pub async fn run_with_receipt(
     prompt: ModelPrompt,
     taint: dn_core::origin::Origins,
 ) -> Result<(String, dn_plugin_api::ReceiptId), PluginError> {
-    // A receipt keeps the answer for a view to show, with no origin: an answer written from
-    // a ruled service's content would outlive the rule (ADR-0022 Amendment A).
-    if !taint.is_empty() {
-        return Err(PluginError::new(
-            ErrorKind::NotAllowed,
-            format!(
-                "{} read content from a connected service in this run, so its model answer \
-                 can't be kept for a view",
-                caller.plugin_name
-            ),
-        ));
-    }
     let job = job_run(&app, &caller)?;
-    let (text, model) =
-        run_model_of(Arc::clone(&app), caller.clone(), slot, prompt, job, taint).await?;
+    let (text, model) = run_model_of(
+        Arc::clone(&app),
+        caller.clone(),
+        slot,
+        prompt,
+        job,
+        taint.clone(),
+    )
+    .await?;
     let receipt = dn_core::Id::new();
     let answer = text.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.db().map_err(|e| PluginError::failed(e.to_string()))?;
-        store::add_receipt(&db, &caller.plugin_id, receipt, &model, &answer)
+        // The receipt keeps what its run read (ADR-0022 Amendment A), as a held call does.
+        dn_store::retention::check_writable(&db, &taint).map_err(|_| {
+            PluginError::not_allowed(
+                "Access to a service this run read from ended, so the answer wasn't kept",
+            )
+        })?;
+        store::add_receipt(&db, &caller.plugin_id, receipt, &model, &answer, &taint)
             .map_err(|e| PluginError::failed(e.to_string()))
     })
     .await
