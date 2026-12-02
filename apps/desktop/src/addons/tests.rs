@@ -171,6 +171,9 @@ impl Plugin for TestAddon {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async { Ok(()) })
     }
+    fn migrations(&self) -> &'static [&'static str] {
+        &["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);"]
+    }
     fn delete_all<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.deleted.fetch_add(1, Ordering::SeqCst);
@@ -1513,4 +1516,124 @@ mod time_zone {
     fn the_system_zone_is_readable_here() {
         assert!(Zone::system().is_ok());
     }
+}
+
+/// #600: an add-on's own database, from the first call to "Delete all": encrypted on disk,
+/// what a tagged run writes carries Gmail, a later read takes it into its run, and taking
+/// the grant away, the service's removal and "Delete all" each reach it.
+#[test]
+fn an_add_ons_database_keeps_where_its_content_came_from() {
+    with_state(async |st| {
+        use dn_plugin_api::{ChatScope, HostBackend, SqlValue};
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let conv = mail_chat(&st, "Ann's invoice is due Friday");
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let text = |s: &str| vec![SqlValue::Text(s.into())];
+        let insert = "INSERT INTO notes (text) VALUES (?1)";
+
+        // An untagged run's row; the database is made on first use.
+        let plain = backend::AppBackend::new(&st);
+        assert_eq!(
+            plain
+                .db_execute(&caller, insert.into(), text("likes short briefs"))
+                .await
+                .unwrap(),
+            1
+        );
+        let path = st.data_dir().unwrap().join("addons/brief/db.sqlite");
+        assert!(path.exists());
+        assert!(
+            st.keys
+                .store
+                .get(&dn_addons::db::key_id(&manifest.id))
+                .unwrap()
+                .is_some()
+        );
+
+        // A run that read Gmail: its row carries it.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let tagged = backend::AppBackend::new(&st);
+        tagged
+            .read_messages(&caller, &ChatScope::All, conv)
+            .await
+            .unwrap();
+        assert_eq!(
+            tagged
+                .db_execute(&caller, insert.into(), text("Ann's invoice: Friday"))
+                .await
+                .unwrap(),
+            1
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(7).any(|w| w == b"invoice"),
+            "in the clear on disk"
+        );
+
+        // A new run that reads the table takes Gmail into its run.
+        let reader = backend::AppBackend::new(&st);
+        let rows = reader
+            .db_query(&caller, "SELECT text FROM notes ORDER BY id".into(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(reader.taint().get(&gmail).is_some());
+        // A failed statement still counts, and its message is masked in a tagged run.
+        let e = reader
+            .db_query(
+                &caller,
+                "SELECT json_extract('{}', text) FROM notes".into(),
+                vec![],
+            )
+            .await
+            .unwrap_err();
+        assert!(!e.message.contains("invoice"), "{}", e.message);
+        assert_eq!(super::db::present(&st).unwrap().len(), 1);
+
+        // Taking the grant away removes its Gmail rows only.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", false)
+            .unwrap();
+        let rows = backend::AppBackend::new(&st)
+            .db_query(&caller, "SELECT text FROM notes".into(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![text("likes short briefs")]);
+        assert!(super::db::present(&st).unwrap().is_empty());
+
+        // The service's own removal reaches it too.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let again = backend::AppBackend::new(&st);
+        again
+            .read_messages(&caller, &ChatScope::All, conv)
+            .await
+            .unwrap();
+        again
+            .db_execute(&caller, insert.into(), text("Ann again"))
+            .await
+            .unwrap();
+        let removal = dn_core::origin::Removal::Revoke {
+            origin: gmail.clone(),
+            up_to_generation: u32::MAX,
+        };
+        assert_eq!(crate::origins::run_file_removers(&st, &removal), 1);
+
+        // "Delete all local data": the file, then its key.
+        st.addons.delete_all(&st).await;
+        assert!(!path.exists());
+        assert!(
+            st.keys
+                .store
+                .get(&dn_addons::db::key_id(&manifest.id))
+                .unwrap()
+                .is_none()
+        );
+    });
 }

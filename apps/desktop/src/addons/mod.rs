@@ -19,6 +19,7 @@
 
 pub mod backend;
 pub mod commands;
+pub mod db;
 pub mod jobs;
 pub mod model;
 
@@ -60,6 +61,8 @@ pub struct Addons {
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
     /// and row until a run gets a model or the switch goes off.
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// Each add-on's own database, once opened (#600).
+    pub(crate) dbs: db::Dbs,
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -231,12 +234,27 @@ impl Addons {
         // The grant and what the add-on kept from it go together, or neither does: a
         // failure leaves the grant on, so taking it away again retries the removal.
         let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
-        if store::revoke_origin(&tx, &manifest.id, &origin).map_err(|e| e.to_string())? {
+        let revoked =
+            store::revoke_origin(&tx, &manifest.id, &origin).map_err(|e| e.to_string())?;
+        if revoked {
             forget_origin(&tx, &manifest.id, &origin)?;
             tx.commit().map_err(|e| e.to_string())?;
             drop(db);
             self.restart_host(state, &manifest.id)?;
+        } else {
+            drop(tx);
+            drop(db);
         }
+        // Its own database is a file of its own, outside that transaction. It runs on every
+        // "take it away", granted or not, so taking it away again retries a removal that
+        // failed (a missing key, say).
+        db::remove_origin(state, &manifest.id, &origin).map_err(|e| {
+            format!(
+                "{} can no longer read {origin}, but what it kept from it in its database \
+                 couldn't be removed yet ({e}). Take it away again to retry.",
+                manifest.name
+            )
+        })?;
         Ok(())
     }
 
@@ -359,6 +377,14 @@ impl Addons {
                     .map(|r| (e.manifest.clone(), e.grants.clone(), r))
             })
             .collect()
+    }
+
+    /// The migrations of loaded add-on `id`, for its database.
+    pub(crate) fn migrations_of(&self, id: &PluginId) -> Option<&'static [&'static str]> {
+        lock(&self.entries)
+            .iter()
+            .find(|e| e.manifest.id == *id && e.loaded())
+            .map(|e| e.plugin.migrations())
     }
 
     fn find(&self, id: &str) -> Result<(PluginManifest, GrantsHandle, bool), String> {
@@ -725,8 +751,8 @@ fn forget_origin(
         }
     }
     dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
-    // The add-on's own database (#600): its rows of `origin` go here too, through
-    // `crate::origins::FILE_REMOVERS`' add-on part (W-inference).
+    // Its own database (#600) is a file outside this transaction: `set_origin_grant`
+    // removes its rows of `origin` after the commit (`db::remove_origin`).
     Ok(())
 }
 
@@ -775,6 +801,7 @@ pub fn wipe(state: &AppState) -> Vec<String> {
             }
         }
     }
+    failed.extend(db::delete_every(state));
     if let Err(e) = store::delete_all(&db) {
         tracing::warn!("could not delete add-on settings: {e}");
         failed.push("add-on settings".into());
