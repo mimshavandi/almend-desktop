@@ -962,6 +962,23 @@ impl dn_tools::InProcessTool for ToolBridge {
                 .state
                 .upgrade()
                 .ok_or_else(|| ToolError::new(id, ToolErrorKind::Unavailable, "closing"))?;
+            // A second guard behind taking its tools out of the executor: a turned-off
+            // add-on's tool doesn't run.
+            let on = store::state(
+                &*state
+                    .db()
+                    .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.message))?,
+                &self.manifest.id,
+            )
+            .map(|s| s.enabled)
+            .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.to_string()))?;
+            if !on {
+                return Err(ToolError::new(
+                    id,
+                    ToolErrorKind::Unavailable,
+                    format!("{} is turned off in Settings › Add-ons", self.manifest.name),
+                ));
+            }
             let caller = Caller::for_tool(
                 &self.manifest,
                 id.clone(),

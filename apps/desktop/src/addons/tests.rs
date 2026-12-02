@@ -1928,5 +1928,42 @@ fn listing_add_ons_while_one_is_switched_does_not_hang() {
             }));
         }
         all_finish("switching against the list", jobs);
+        // Whatever the order the switches ran in, the executor has what the last one left.
+        let on = store::state(&st.db().unwrap(), &PluginId::new("brief").unwrap())
+            .unwrap()
+            .enabled;
+        let registered = st
+            .executor
+            .clone()
+            .unwrap()
+            .call_tier("plugin.brief.look")
+            .is_some();
+        assert_eq!(registered, on, "the tools don't match the switch");
+    });
+}
+
+/// A turned-off add-on's tool doesn't run, even if it's still in the executor (a second
+/// guard behind taking its tools out).
+#[test]
+fn a_turned_off_add_ons_tool_refuses_to_run() {
+    with_state(async |st| {
+        use dn_tools::InProcessTool;
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let bridge = backend::ToolBridge::new(
+            &st,
+            manifest.clone(),
+            "plugin.brief.look".into(),
+            RiskTier::Read,
+            Arc::new(Tool(Does::Nothing, Arc::default())),
+            dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+        );
+        let ctx = dn_tools::CallContext::new(Some("conv".into()), Id::new());
+        assert!(bridge.call(&ctx, serde_json::json!({})).await.is_ok());
+        // Off in the store, before any sync took its tools out.
+        store::set_enabled(&st.db().unwrap(), &manifest.id, false).unwrap();
+        let e = bridge.call(&ctx, serde_json::json!({})).await.unwrap_err();
+        assert!(e.to_string().contains("turned off"), "{e}");
     });
 }
