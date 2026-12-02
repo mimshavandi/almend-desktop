@@ -449,14 +449,23 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         .ok_or_else(|| "Tools aren't available.".to_owned())?;
     // A connected service's tool runs for an add-on only while it has the grant (ADR-0022
     // Amendment A): taken away since the call was held, it doesn't run.
-    if let Some(origin) = exec.origin_for(&call.tool) {
-        let granted =
-            super::store::has_origin_grant(&*state.db().map_err(|e| e.message)?, plugin, &origin)
-                .map_err(|e| e.to_string())?;
-        if !granted {
+    {
+        let settings = state.settings().map_err(|e| e.message)?;
+        let db = state.db().map_err(|e| e.message)?;
+        if let Some(origin) = exec.origin_for(&call.tool)
+            && !super::store::has_origin_grant(&db, plugin, &origin).map_err(|e| e.to_string())?
+        {
             return Err(format!(
                 "{} may no longer read {}, so the call wasn't run.",
                 manifest.name, call.tool
+            ));
+        }
+        // Its arguments hold what the run that queued it read: that needs the grant still.
+        if let Some(o) = backend::missing_grant(&db, &settings, plugin, &call.origins) {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name,
+                crate::origins::service_name(&settings, &o)
             ));
         }
     }
@@ -791,8 +800,12 @@ impl JobHost for AppJobHost {
             let Some((manifest, grants, tier, handler)) = found else {
                 return Err(PluginError::unavailable("The add-on isn't running"));
             };
-            let host = Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
+            let (host, backend) =
+                Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
             match backend::guarded(handler.run(&host, ctx)).await {
+                // The run's error is kept with the run (`jobs_runs`), which holds no origins:
+                // a run that read a ruled service keeps no text of it there.
+                Some(Err(e)) => Err(backend.masked(host.caller(), e)),
                 Some(r) => r,
                 None => {
                     state.addons.stop_after_panic(&manifest.id);
