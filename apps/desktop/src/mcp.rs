@@ -884,6 +884,11 @@ impl AppState {
                 )
             })?;
         }
+        if moved {
+            // Its sign-in goes below: the access what came from it was read with ended
+            // (ADR-0022 §3).
+            self.purge_server_content(&cfg.id)?;
+        }
         match servers.iter_mut().find(|s| s.id == cfg.id) {
             Some(s) => *s = cfg.clone(),
             None => servers.push(cfg.clone()),
@@ -949,6 +954,7 @@ impl AppState {
             secrets,
             reviewed: settings.reviewed_tools.get(id).cloned(),
             connect_tools: settings.connect_tools.get(id).cloned(),
+            data_rule: settings.data_rules.get(&format!("mcp:{id}")).cloned(),
             overrides: settings
                 .tool_overrides
                 .iter()
@@ -1018,6 +1024,9 @@ impl AppState {
         if let Some(r) = held.connect_tools {
             settings.connect_tools.insert(id.to_owned(), r);
         }
+        if let Some(r) = held.data_rule {
+            settings.data_rules.insert(format!("mcp:{id}"), r);
+        }
         settings.tool_overrides.extend(held.overrides);
         self.save_settings(&settings)?;
         {
@@ -1032,8 +1041,10 @@ impl AppState {
         Ok(held.config)
     }
 
-    /// Removes a server from the list and deletes its secrets and sign-in. Blocking; the
-    /// caller stops the running client.
+    /// Removes a server from the list and deletes its secrets and sign-in. What came from a
+    /// server whose data rule says so goes first, at once, while its rule is still saved
+    /// (ADR-0022 §3): Undo brings the server back, not that content. Blocking; the caller
+    /// stops the running client.
     pub fn remove_mcp_server_config(&self, id: &str) -> IpcResult<()> {
         let mut servers = self.settings()?.mcp_servers;
         let before = servers.len();
@@ -1041,6 +1052,7 @@ impl AppState {
         if servers.len() == before {
             return Err(IpcError::new("not_found", "That server no longer exists."));
         }
+        self.purge_server_content(id)?;
         self.set_mcp_servers(servers)?;
         self.forget_mcp_sign_in(id)?;
         self.clear_mcp_grants(id);
@@ -1049,12 +1061,14 @@ impl AppState {
         Ok(())
     }
 
-    /// Deletes a server's stored OAuth tokens. Blocking; the caller stops the running client.
+    /// Deletes a server's stored OAuth tokens, and what came from it if its data rule says
+    /// so (ADR-0022 §3). Blocking; the caller stops the running client.
     pub fn sign_out_mcp_server(&self, id: &str) -> IpcResult<McpServerConfig> {
         let cfg = self.mcp_server(id)?;
         let Some(sid) = oauth_id(&cfg) else {
             return Err(invalid("This server doesn't use sign-in."));
         };
+        self.purge_server_content(id)?;
         self.keys.store.delete(&dn_secrets::SecretId::mcp(&sid))?;
         crate::settings::forget_mcp_secret_id(&*self.db()?, &sid)?;
         Ok(cfg)
@@ -1078,6 +1092,8 @@ pub struct RemovedMcpServer {
     /// Its Connect entry's tool rules (#245, #332): Undo must bring the approval-required
     /// marks and "only listed tools" back with it.
     connect_tools: Option<crate::connect::ToolRules>,
+    /// Its data rule (ADR-0022): content stored after Undo is kept by the same rule.
+    data_rule: Option<String>,
     overrides: Vec<(String, dn_tools::CapabilityOverride)>,
     launches: Vec<String>,
     grants: Vec<(String, String)>,
@@ -2254,9 +2270,9 @@ mod tests {
         let texts = |msgs: Vec<dn_plugin_api::ChatMessage>| -> Vec<String> {
             msgs.into_iter().map(|m| m.text).collect()
         };
-        // No rule for Gmail yet: nothing to leave out.
+        // Tagged content is left out even before its rule is saved (review of #650).
         let before = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
-        assert!(before.iter().any(|t| t.contains("invoice")));
+        assert!(before.iter().all(|t| !t.contains("invoice")));
 
         let mut settings = st.settings().unwrap();
         settings
