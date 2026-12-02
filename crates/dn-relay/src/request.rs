@@ -142,6 +142,8 @@ pub struct NonceCache {
     /// no one address or block can use up everyone's share.
     per_address: HashMap<Hashed, u32>,
     per_group: HashMap<Hashed, u32>,
+    /// Slots held for established mailboxes, per network block.
+    established_per_group: HashMap<Hashed, u32>,
     caps: Caps,
 }
 
@@ -149,6 +151,7 @@ pub struct NonceCache {
 struct Caps {
     total: usize,
     reserve: usize,
+    reserve_group: Option<u32>,
     address: Option<u32>,
     group: Option<u32>,
 }
@@ -158,6 +161,7 @@ impl Default for Caps {
         Self {
             total: 200_000,
             reserve: 0,
+            reserve_group: None,
             address: None,
             group: None,
         }
@@ -189,6 +193,7 @@ impl NonceCache {
         Self::with(Caps {
             total: limits.nonce_cap,
             reserve: limits.nonce_reserve,
+            reserve_group: Some(limits.nonce_reserve_per_group),
             address: Some(limits.nonces_per_address),
             group: Some(limits.nonces_per_group),
         })
@@ -226,6 +231,14 @@ impl NonceCache {
                     self.per_group.remove(&old.group);
                 }
             }
+            if old.established
+                && let Some(c) = self.established_per_group.get_mut(&old.group)
+            {
+                *c -= 1;
+                if *c == 0 {
+                    self.established_per_group.remove(&old.group);
+                }
+            }
         }
         if self.seen.contains(&(signer, nonce)) {
             return Err(RelayError::Replay);
@@ -233,13 +246,28 @@ impl NonceCache {
         let held = self.per_signer.get(&signer).copied().unwrap_or(0);
         let from_here = self.per_address.get(&slot.address).copied().unwrap_or(0);
         let from_block = self.per_group.get(&slot.group).copied().unwrap_or(0);
-        // Requests for new mailboxes can't use the part of the cache kept for old ones.
+        // Requests for new mailboxes can't use the part of the cache kept for old ones,
+        // and one network block can hold only a small part of that reserve: a mailbox is
+        // established by waiting an hour, which a patient attacker can do in bulk.
+        let open_room = self.caps.total.saturating_sub(self.caps.reserve);
         let room = if slot.established {
             self.caps.total
         } else {
-            self.caps.total.saturating_sub(self.caps.reserve)
+            open_room
         };
-        if held >= MAX_NONCES_PER_SIGNER
+        let reserve_held = self
+            .established_per_group
+            .get(&slot.group)
+            .copied()
+            .unwrap_or(0);
+        let past_reserve_share = slot.established
+            && self.seen.len() >= open_room
+            && self
+                .caps
+                .reserve_group
+                .is_some_and(|cap| reserve_held >= cap);
+        if past_reserve_share
+            || held >= MAX_NONCES_PER_SIGNER
             || self.caps.address.is_some_and(|cap| from_here >= cap)
             || self.caps.group.is_some_and(|cap| from_block >= cap)
             || self.seen.len() >= room
@@ -251,6 +279,9 @@ impl NonceCache {
         *self.per_signer.entry(signer).or_insert(0) += 1;
         *self.per_address.entry(slot.address).or_insert(0) += 1;
         *self.per_group.entry(slot.group).or_insert(0) += 1;
+        if slot.established {
+            *self.established_per_group.entry(slot.group).or_insert(0) += 1;
+        }
         Ok(())
     }
 }
@@ -404,6 +435,7 @@ mod tests {
         let mut n = NonceCache::with(Caps {
             total: 100,
             reserve: 0,
+            reserve_group: None,
             address: Some(3),
             group: Some(5),
         });
@@ -442,6 +474,7 @@ mod tests {
         let mut n = NonceCache::with(Caps {
             total: 10,
             reserve: 4,
+            reserve_group: None,
             address: None,
             group: None,
         });
@@ -461,6 +494,46 @@ mod tests {
             n.insert([40; 32], [40; 16], slot(40, 40, true), 1000),
             Err(RelayError::RateLimited)
         ));
+    }
+
+    #[test]
+    fn one_block_can_not_age_its_way_into_the_whole_reserve() {
+        let mut n = NonceCache::with(Caps {
+            total: 10,
+            reserve: 6,
+            reserve_group: Some(2),
+            address: None,
+            group: None,
+        });
+        // The part open to everyone (4 of 10) fills with new mailboxes.
+        for i in 0..4u8 {
+            n.insert([i; 32], [i; 16], slot(i, i, false), 1000).unwrap();
+        }
+        // Established mailboxes may use the reserve, but a block only 2 of its 6.
+        for i in 10..12u8 {
+            n.insert([i; 32], [i; 16], slot(i, 50, true), 1000).unwrap();
+        }
+        assert!(matches!(
+            n.insert([12; 32], [12; 16], slot(12, 50, true), 1000),
+            Err(RelayError::RateLimited)
+        ));
+        // Other blocks still have theirs, until the cache is full.
+        for (i, block) in [(20u8, 51u8), (21, 51), (22, 52), (23, 52)] {
+            n.insert([i; 32], [i; 16], slot(i, block, true), 1000)
+                .unwrap();
+        }
+        assert!(matches!(
+            n.insert([30; 32], [30; 16], slot(30, 53, true), 1000),
+            Err(RelayError::RateLimited)
+        ));
+        // After the window, the block's share is free again.
+        n.insert(
+            [12; 32],
+            [12; 16],
+            slot(12, 50, true),
+            1000 + 2 * SKEW_SECS + 1,
+        )
+        .unwrap();
     }
 
     #[test]
