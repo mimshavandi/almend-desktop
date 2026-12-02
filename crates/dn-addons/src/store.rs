@@ -74,8 +74,8 @@ pub fn allow_cloud_models(conn: &Connection, plugin: &PluginId) -> rusqlite::Res
     write_models_local_only(conn, plugin, false)
 }
 
-/// Sets the switch either way, for tests.
-#[cfg(test)]
+/// Sets the switch either way, for tests (also the app's, through `test-util`).
+#[cfg(any(test, feature = "test-util"))]
 pub fn set_models_local_only(
     conn: &Connection,
     plugin: &PluginId,
