@@ -523,8 +523,28 @@ pub fn replace_tagged(
     origins: &Origins,
     now: i64,
 ) -> Result<HeldApproval> {
-    let tx = conn.unchecked_transaction()?;
-    let old = held_of(&tx, plugin, id, now)?;
+    // A savepoint, so it also runs inside a caller's transaction (the host checks the
+    // add-on's grant in the same one).
+    conn.execute_batch("SAVEPOINT held_replace")?;
+    let r = replace_in(conn, plugin, id, arguments, origins, now);
+    let end = if r.is_ok() {
+        "RELEASE held_replace"
+    } else {
+        "ROLLBACK TO held_replace; RELEASE held_replace"
+    };
+    conn.execute_batch(end)?;
+    r
+}
+
+fn replace_in(
+    tx: &Connection,
+    plugin: &dn_plugin_api::PluginId,
+    id: Id,
+    arguments: &serde_json::Value,
+    origins: &Origins,
+    now: i64,
+) -> Result<HeldApproval> {
+    let old = held_of(tx, plugin, id, now)?;
     let changed = tx.execute(
         "UPDATE held_approvals SET state = 'replaced' WHERE id = ?1 AND state = 'held'",
         [id.to_string()],
@@ -554,9 +574,7 @@ pub fn replace_tagged(
             old.origins.union(origins).to_json()
         ],
     )?;
-    let new = get(&tx, new_id)?;
-    tx.commit()?;
-    Ok(new)
+    get(tx, new_id)
 }
 
 /// The user dismissed a held call: it won't run.
