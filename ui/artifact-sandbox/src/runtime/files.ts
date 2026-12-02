@@ -98,15 +98,21 @@ export function joinRelative(from: string, spec: string): string | null {
  * CSP refuses it: other schemes (`data:`, `blob:`, `http:`), `//host`, `/absolute`, `#fragment`,
  * a `?query` or `#hash` on a path, a path that climbs out of the root or isn't a file, a text
  * file, and anything with a backslash escape. `@import` and `image-set()` aren't followed.
+ * The URLs it adds total at most MAX_FILES_BYTES (a font is inlined at each reference): once
+ * that is spent the rest stay as written, so a stylesheet can't grow without bound.
  */
 export function rewriteCssUrls(css: string, from: string, paths: ReadonlySet<string>, assetUrl: (path: string) => string): string {
+  let budget = MAX_FILES_BYTES;
   return css.replace(/url\(\s*(?:"([^"\\\n]*)"|'([^'\\\n]*)'|([^\s"'()\\]*))\s*\)/gi, (whole, dq?: string, sq?: string, bare?: string) => {
     const ref = dq ?? sq ?? bare ?? "";
     // Anything with a scheme, an authority, an absolute path, a query or a hash is not a file.
     if (ref === "" || /^[a-z][a-z0-9+.-]*:/i.test(ref) || /^[/\\#]/.test(ref) || /[?#]/.test(ref)) return whole;
     const path = joinRelative(from, ref);
     if (path === null || !paths.has(path) || !(extension(path) in BINARY_TYPES)) return whole;
-    return `url("${assetUrl(path)}")`;
+    const url = assetUrl(path);
+    if (url.length > budget) return whole;
+    budget -= url.length;
+    return `url("${url}")`;
   });
 }
 

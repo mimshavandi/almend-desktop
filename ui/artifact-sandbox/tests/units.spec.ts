@@ -129,4 +129,18 @@ test.describe("multi-file paths and imports (runtime/files.ts, the same rules as
     rewriteCssUrls("a { b: url(https://e.example/x.png) url(missing.png) url(img/dot.png) }", "styles.css", paths, (p) => (made.push(p), "u"));
     expect(made).toEqual(["img/dot.png"]);
   });
+
+  test("the URLs a stylesheet gets are capped, so a big font can't be inlined without bound", () => {
+    const paths = new Set(["index.tsx", "fonts/a.woff2"]);
+    const font = "x".repeat(1024 * 1024); // 1 MiB, as one data: URL
+    const refs = 10;
+    const css = Array.from({ length: refs }, () => "a { src: url(fonts/a.woff2) }").join("\n");
+    const out = rewriteCssUrls(css, "styles.css", paths, () => font);
+    // Five of the ten fit in 5 MiB; the rest stay as written (the CSP refuses them).
+    expect(out.split(font).length - 1).toBe(5);
+    expect(out.split("url(fonts/a.woff2)").length - 1).toBe(refs - 5);
+    expect(out.length).toBeLessThan(5 * 1024 * 1024 + css.length);
+    // A single URL bigger than the whole budget is never inlined.
+    expect(rewriteCssUrls("a { src: url(fonts/a.woff2) }", "styles.css", paths, () => "y".repeat(5 * 1024 * 1024 + 1))).toBe("a { src: url(fonts/a.woff2) }");
+  });
 });
