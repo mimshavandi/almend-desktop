@@ -17,6 +17,23 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 type Result<T> = std::result::Result<T, SyncError>;
 
+/// The most of a Relay's answer that is read. A pairing message is a few KiB; a Relay that
+/// sends more is hostile or broken, and the rest is never read.
+const ERROR_MAX: usize = 4 * 1024;
+const FETCH_MAX: usize = 128 * 1024;
+
+/// Reads a response body up to `cap` bytes, or `None` if it is longer or breaks off.
+async fn read_capped(r: &mut reqwest::Response, cap: usize) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    while let Some(chunk) = r.chunk().await.ok()? {
+        if out.len() + chunk.len() > cap {
+            return None;
+        }
+        out.extend_from_slice(&chunk);
+    }
+    Some(out)
+}
+
 /// A message is fetched with no waiting: the pairing flow polls on its own timer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
@@ -100,10 +117,10 @@ impl HttpRelay {
     }
 
     /// What the Relay said, in its own words, for a refusal.
-    async fn failure(r: reqwest::Response) -> SyncError {
+    async fn failure(mut r: reqwest::Response) -> SyncError {
         let status = r.status();
-        let text = r.text().await.unwrap_or_default();
-        let said = serde_json::from_str::<serde_json::Value>(&text)
+        let text = read_capped(&mut r, ERROR_MAX).await.unwrap_or_default();
+        let said = serde_json::from_slice::<serde_json::Value>(&text)
             .ok()
             .and_then(|v| v["error"].as_str().map(str::to_owned));
         refused(said.unwrap_or_else(|| format!("The Relay answered {status}.")))
@@ -162,7 +179,7 @@ impl PairingRelay for HttpRelay {
 
     async fn fetch(&self, owner: &DeviceKeys) -> Result<Option<Vec<u8>>> {
         let (id, sig) = Self::sign(owner, Op::Fetch, b"")?;
-        let r = self
+        let mut r = self
             .send(
                 self.http
                     .get(self.url(id, "/messages"))
@@ -171,11 +188,9 @@ impl PairingRelay for HttpRelay {
             .await?;
         match r.status() {
             StatusCode::OK => {
-                let text = r
-                    .text()
-                    .await
-                    .map_err(|_| SyncError::Protocol("the Relay's answer is damaged"))?;
-                let v: serde_json::Value = serde_json::from_str(&text)
+                let damaged = SyncError::Protocol("the Relay's answer is damaged");
+                let text = read_capped(&mut r, FETCH_MAX).await.ok_or(damaged)?;
+                let v: serde_json::Value = serde_json::from_slice(&text)
                     .map_err(|_| SyncError::Protocol("the Relay's answer is damaged"))?;
                 let first = v["messages"]
                     .as_array()
