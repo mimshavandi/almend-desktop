@@ -19,9 +19,9 @@ ProtectKernelTunables=true
 ProtectControlGroups=true
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 SystemCallFilter=@system-service
-# Nothing about requests goes to the journal.
+# Nothing about requests is written. A crash message (never an address) goes to the journal.
 StandardOutput=null
-StandardError=null
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
