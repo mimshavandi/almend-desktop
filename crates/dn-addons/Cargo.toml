@@ -1,0 +1,23 @@
+[package]
+name = "dn-addons"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The add-on host's shared parts for the app and the Node: ownership and consent tables, loading guards, refusals (ADR-0013)"
+
+[features]
+# Test helpers for the hosts' own tests.
+test-util = []
+
+[dependencies]
+dn-core.workspace = true
+dn-plugin-api.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true
