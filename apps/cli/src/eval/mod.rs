@@ -198,7 +198,7 @@ impl ModelArgs {
             _ => self.load.clone(),
         };
         let (mut opts, _) = load.auto_options(&path)?;
-        opts.chat_template = checked.confirm()?;
+        checked.confirm_load(&mut opts)?;
         let t0 = Instant::now();
         let chat = LoadedModel::load(
             Arc::new(LlamaCppBackend::new()),
