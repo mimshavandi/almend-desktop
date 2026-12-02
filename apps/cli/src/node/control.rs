@@ -426,6 +426,7 @@ mod unix {
         address: Option<String>,
     ) -> Result<(), String> {
         use dn_sync::SyncError;
+        use dn_sync::devices::DeviceList;
         use dn_sync::relay_pair::{PersonAnswer, RelayOffer};
         let (keys, db) = (ops.node_keys(), ops.node_db());
         let now = || now_secs() as u64;
@@ -517,9 +518,22 @@ mod unix {
                 Err(message) => Reply::Error { message },
             },
             Ok(None) => Reply::Declined,
-            Err(e) => Reply::Error {
-                message: e.to_string(),
-            },
+            Err(e) => {
+                // The device is added to the list before the answer is delivered. If the
+                // Relay failed meanwhile, the person was told the pairing failed, so the
+                // list must say so too: the same rollback as a failed group add.
+                let identity = &join.request.identity;
+                let lock = || db.lock().unwrap_or_else(|p| p.into_inner());
+                let added = DeviceList::by_signing_key(&lock(), &identity.ed25519);
+                if let Ok(Some(d)) = added
+                    && d.is_member()
+                {
+                    let _ = DeviceList::remove(&lock(), d.id, dn_store::now_ms());
+                }
+                Reply::Error {
+                    message: e.to_string(),
+                }
+            }
         };
         write_line(write, &reply).await
     }
@@ -869,6 +883,88 @@ mod unix {
             assert_eq!(added, vec!["iPhone".to_owned()]);
             // The Node itself isn't in this test's list; the phone is.
             assert_eq!(members, 1);
+        }
+
+        /// The Node's side of the Relay, but the answer can't be delivered.
+        struct NoAnswer<'a>(&'a HttpRelay);
+
+        impl PairingRelay for NoAnswer<'_> {
+            async fn create(&self, owner: &DeviceKeys, expires_at: u64) -> dn_sync::Result<()> {
+                self.0.create(owner, expires_at).await
+            }
+            async fn deliver(
+                &self,
+                _: dn_sync::pairing::MailboxId,
+                _: &[u8],
+            ) -> dn_sync::Result<()> {
+                Err(dn_sync::SyncError::Relay("The Relay is gone.".into()))
+            }
+            async fn fetch(&self, owner: &DeviceKeys) -> dn_sync::Result<Option<Vec<u8>>> {
+                self.0.fetch(owner).await
+            }
+            async fn close(&self, owner: &DeviceKeys) -> dn_sync::Result<()> {
+                self.0.close(owner).await
+            }
+        }
+
+        /// The person said yes, but the Relay failed before the device was told: the list
+        /// must not keep a device the person was told wasn't paired.
+        #[tokio::test]
+        async fn dn_node_pair_relay_removes_the_device_when_the_answer_cannot_be_delivered() {
+            let relay = relay().await;
+            let node = Arc::new(DeviceKeys::generate().unwrap());
+            let phone = DeviceKeys::generate().unwrap();
+            let db = Arc::new(StdMutex::new(
+                dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())])
+                    .unwrap(),
+            ));
+            let ops = Fake {
+                keys: node,
+                db: db.clone(),
+                added: StdMutex::new(vec![]),
+            };
+            let (cli, server) = UnixStream::pair().unwrap();
+            let (sr, mut sw) = server.into_split();
+            let mut sreader = BufReader::new(sr);
+            let (cr, mut cw) = cli.into_split();
+            let mut creader = BufReader::new(cr);
+            let node_relay = NoAnswer(&relay);
+            let node_side = relay_pair_once(
+                &mut sreader,
+                &mut sw,
+                &ops,
+                &node_relay,
+                "https://relay.example.net",
+                None,
+            );
+            let cli_side = async {
+                let Some(Reply::Offer { link, .. }) = read_line(&mut creader).await.unwrap() else {
+                    panic!("an offer first");
+                };
+                let link = PairingLink::parse(&link, now_secs() as u64).unwrap();
+                join_through_relay(
+                    &relay,
+                    &phone,
+                    &link,
+                    "iPhone",
+                    DeviceKind::Phone,
+                    now_secs() as u64,
+                )
+                .await
+                .unwrap();
+                let Some(Reply::Joining { .. }) = read_line(&mut creader).await.unwrap() else {
+                    panic!("the check numbers");
+                };
+                write_line(&mut cw, &Request::Confirm { accepted: true })
+                    .await
+                    .unwrap();
+                read_line::<Reply>(&mut creader).await.unwrap().unwrap()
+            };
+            let (done, last) = tokio::join!(node_side, cli_side);
+            done.unwrap();
+            assert!(matches!(last, Reply::Error { .. }), "{last:?}");
+            assert!(ops.added.lock().unwrap().is_empty());
+            assert_eq!(DeviceList::members(&db.lock().unwrap()).unwrap().len(), 0);
         }
 
         #[tokio::test]
