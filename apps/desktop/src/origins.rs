@@ -75,10 +75,12 @@ impl crate::state::AppState {
         Ok(purge_server(&mut *self.db()?, &settings, server_id)?)
     }
 
-    /// [`sweep`] on the app's database. Blocking.
+    /// [`on_start`] on the app's database: recorded revocations run again (output a call
+    /// still running at the revocation wrote afterwards goes too), then the age sweep.
+    /// Blocking.
     pub fn sweep_expired(&self) -> IpcResult<usize> {
         let settings = self.settings()?;
-        Ok(sweep(&mut *self.db()?, &settings)?)
+        Ok(on_start(&mut *self.db()?, &settings)?)
     }
 
     /// Runs [`Self::sweep_expired`] every [`SWEEP_EVERY`] while the app is open.
@@ -100,9 +102,10 @@ impl crate::state::AppState {
 }
 
 /// The rule for content of `origin`: the one saved with its server (from its Connect
-/// entry's `data_rules`). Content of a tool server that isn't here any more (removed by an
-/// older build, or synced in from a device that has it) follows [`ORPHAN_RULE`]: only a
-/// server with a rule tags its content, so it had one, and it must still expire.
+/// entry's `data_rules`). Tagged content of a tool server without a saved rule follows
+/// [`ORPHAN_RULE`]: only a server with a rule tags its content, so it had one. That covers
+/// a server that's gone (removed by an older build, or content synced in from a device
+/// that has it) and one added again under the same id without its rule.
 pub fn rule_for(settings: &Settings, origin: &OriginId) -> Option<Rule> {
     if let Some(rule) = settings
         .data_rules
@@ -111,14 +114,14 @@ pub fn rule_for(settings: &Settings, origin: &OriginId) -> Option<Rule> {
     {
         return Some(rule);
     }
-    let server = origin.as_str().strip_prefix("mcp:")?;
-    if settings.mcp_servers.iter().any(|s| s.id == server) {
-        return None;
-    }
-    rule_named(ORPHAN_RULE)
+    origin
+        .as_str()
+        .starts_with("mcp:")
+        .then(|| rule_named(ORPHAN_RULE))
+        .flatten()
 }
 
-/// The rule of tagged content whose tool server is gone: the strictest there is.
+/// The rule of tagged tool-server content without a saved rule: the strictest there is.
 pub const ORPHAN_RULE: &str = "provider_mail";
 
 /// Where `model` runs: in this app, on a server on this computer or the local network
@@ -220,7 +223,11 @@ mod tests {
         assert!(missing_consent(&s, &tagged("mcp:oldmail"), Locality::Cloud).is_some());
         s.mcp_servers
             .push(dn_tools::McpServerConfig::stdio("oldmail", "x", vec![]));
-        assert_eq!(rule_for(&s, &gone), None, "a server here without a rule");
+        assert_eq!(
+            rule_for(&s, &gone),
+            rule_named(ORPHAN_RULE),
+            "review of #650: added again under the same id, without its rule"
+        );
         assert_eq!(
             rule_for(&s, &OriginId::new("plugin:outlook").unwrap()),
             None
@@ -230,13 +237,11 @@ mod tests {
     #[test]
     fn consent_is_needed_only_for_ruled_origins_on_a_cloud_model() {
         let mut s = Settings::default();
-        s.mcp_servers
-            .push(dn_tools::McpServerConfig::stdio("gmail", "x", vec![]));
         let gmail = tagged("mcp:gmail");
+        // An add-on's own origin has no rule: nothing to ask.
         assert_eq!(
-            missing_consent(&s, &gmail, Locality::Cloud),
-            None,
-            "no rule: nothing to ask"
+            missing_consent(&s, &tagged("plugin:notes"), Locality::Cloud),
+            None
         );
         s.data_rules
             .insert("mcp:gmail".into(), "provider_mail".into());
@@ -290,16 +295,22 @@ mod tests {
         dn_tools::results::seed_sentinel_for_tests(db, conv.id, origin, text).unwrap();
         let cap = format!("mcp.{}.search", origin.as_str().trim_start_matches("mcp:"));
         let key = format!("{cap}|conv:{}|field:id={text}", conv.id);
-        dn_tools::ledger::claim_tagged(
+        dn_tools::ledger::claim(
             db,
             &key,
             &cap,
             &format!("conv:{}", conv.id),
             &serde_json::json!({ "q": text }),
-            &tag,
         )
         .unwrap();
         dn_tools::ledger::succeed(db, &key, &serde_json::json!(text)).unwrap();
+        // Tagged by hand: a claim refuses generation 0 once anything is revoked, and this
+        // row stands for one written before (or synced in after) a revocation.
+        db.execute(
+            "UPDATE tool_ledger_runs SET origins = ?2 WHERE idempotency_key = ?1",
+            rusqlite::params![key, tag.to_json()],
+        )
+        .unwrap();
         dn_memory::seed_sentinel_for_tests(db, origin, text).unwrap();
         dn_jobs::held::hold_tagged(
             db,
@@ -438,7 +449,7 @@ mod tests {
     }
 
     #[test]
-    fn signing_out_of_a_ruled_server_removes_its_content_and_an_unruled_one_keeps_it() {
+    fn signing_out_removes_tagged_content_and_keeps_the_rest() {
         let st = app();
         server(&st, "gmail");
         server(&st, "notes");
@@ -446,24 +457,26 @@ mod tests {
         {
             let db = st.db().unwrap();
             seed_everywhere(&db, &OriginId::mcp("gmail").unwrap(), MAIL);
-            tagged_message(&db, &OriginId::mcp("notes").unwrap(), "notetext");
+            // A server without a rule never tags its results: its content is untagged.
+            let conv = dn_store::chat::create_conversation(&db, "n").unwrap();
+            dn_store::chat::add_message(
+                &db,
+                conv.id,
+                dn_store::chat::NewMessage::user_text("notetext from my notes"),
+            )
+            .unwrap();
+            // Left tagged by "notes" under a rule it no longer has (added again under the
+            // same id): it still goes when access ends (review of #650).
+            tagged_message(&db, &OriginId::mcp("notes").unwrap(), "leftover");
         }
         st.sign_out_mcp_server("notes").unwrap();
-        assert_eq!(
-            st.purge_server_content("notes").unwrap(),
-            0,
-            "no rule: nothing goes"
-        );
         st.sign_out_mcp_server("gmail").unwrap();
         let db = st.db().unwrap();
         assert_eq!(tables_holding(&db, MAIL), Vec::<String>::new());
+        assert_eq!(tables_holding(&db, "leftover"), Vec::<String>::new());
         assert_eq!(
             tables_holding(&db, "notetext"),
             vec!["store_messages".to_owned()]
-        );
-        assert_eq!(
-            dn_store::retention::revoked_up_to(&db, &OriginId::mcp("notes").unwrap()).unwrap(),
-            0
         );
     }
 
@@ -543,7 +556,7 @@ mod tests {
 
     /// At start-up, a revocation recorded earlier runs again (content synced in after it),
     /// and content past its rule's age goes, also of a server that's gone (its rule went
-    /// with it); a server here without a rule keeps its content.
+    /// with it) or one here without its saved rule.
     #[test]
     fn start_up_repeats_revocations_and_removes_expired_content() {
         let dir = std::env::temp_dir().join(format!("dn-app-retention-{}", dn_core::Id::new()));
@@ -566,7 +579,7 @@ mod tests {
             // Arrived after the revocation, from before it (generation 0, as from a sync).
             seed_everywhere(&c, &gmail, MAIL);
             // Old content of a ruled origin that was never revoked (seeded at time 0), and
-            // of an origin without a rule.
+            // of a server here without a saved rule (added again under the same id).
             seed_everywhere(&c, &OriginId::mcp("calendar").unwrap(), "meetingtext");
             seed_everywhere(&c, &OriginId::mcp("notes").unwrap(), "notetext");
             // A server that's gone, with no rule left: content synced in from elsewhere.
@@ -587,14 +600,14 @@ mod tests {
                     .all(|t| t == "store_messages" || t.starts_with("memory_")),
                 "{kept:?}"
             );
-            assert!(tables_holding(&db, "notetext").len() >= 6);
-            let orphan = tables_holding(&db, "orphantext");
-            assert!(
-                orphan
-                    .iter()
-                    .all(|t| t == "store_messages" || t.starts_with("memory_")),
-                "only what was stamped now is left: {orphan:?}"
-            );
+            for text in ["notetext", "orphantext"] {
+                let left = tables_holding(&db, text);
+                assert!(
+                    left.iter()
+                        .all(|t| t == "store_messages" || t.starts_with("memory_")),
+                    "{text}: only what was stamped now is left: {left:?}"
+                );
+            }
         });
         let _ = std::fs::remove_dir_all(dir);
     }
