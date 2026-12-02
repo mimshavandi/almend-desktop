@@ -798,19 +798,51 @@ impl HostBackend for AppBackend {
     fn db_execute<'a>(
         &'a self,
         caller: &'a Caller,
-        _sql: String,
-        _params: Vec<SqlValue>,
+        sql: String,
+        params: Vec<SqlValue>,
     ) -> BoxFuture<'a, Result<u64, PluginError>> {
-        ready(Err(not_offered(caller, "its own database")))
+        Box::pin(async move {
+            let app = self.app()?;
+            // A write keeps what this run read: it needs every grant still, and none of its
+            // services revoked meanwhile (ADR-0022 Amendment A).
+            let taint = self.taint();
+            self.check_granted(caller, &taint)?;
+            self.db(|db| dn_store::retention::check_writable(db, &taint))
+                .map_err(|_| {
+                    PluginError::not_allowed(format!(
+                        "{} can't save this: access to a service it read ended",
+                        caller.plugin_name
+                    ))
+                })?;
+            let c = caller.clone();
+            let (out, read) = tauri::async_runtime::spawn_blocking(move || {
+                super::db::execute(&app, &c, &sql, &params, &taint)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+            // What the statement read is this run's now, whether it worked or not.
+            self.add_taint(&read);
+            out.map_err(|e| self.masked(caller, e))
+        })
     }
 
     fn db_query<'a>(
         &'a self,
         caller: &'a Caller,
-        _sql: String,
-        _params: Vec<SqlValue>,
+        sql: String,
+        params: Vec<SqlValue>,
     ) -> BoxFuture<'a, Result<Vec<Row>, PluginError>> {
-        ready(Err(not_offered(caller, "its own database")))
+        Box::pin(async move {
+            let app = self.app()?;
+            let c = caller.clone();
+            let (out, read) = tauri::async_runtime::spawn_blocking(move || {
+                super::db::query(&app, &c, &sql, &params)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+            self.add_taint(&read);
+            out.map_err(|e| self.masked(caller, e))
+        })
     }
 }
 

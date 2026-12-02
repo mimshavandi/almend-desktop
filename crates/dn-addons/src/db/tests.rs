@@ -826,3 +826,30 @@ fn autoincrement_and_its_counters_are_refused() {
         e.message
     );
 }
+
+#[test]
+fn the_host_opens_an_existing_database_without_the_add_ons_migrations() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    write(
+        &mut db,
+        "INSERT INTO items (text) VALUES ('from mail')",
+        &[],
+        &gmail(1, 50),
+    )
+    .unwrap();
+    drop(db);
+    let key = existing_key(&f.store, &plugin()).unwrap();
+    let mut db = AddonDb::open_for_host(&f.path, &key).unwrap();
+    assert_eq!(
+        db.remove_origin(&OriginId::mcp("google-gmail").unwrap())
+            .unwrap(),
+        1
+    );
+    // No file: an error, nothing made.
+    delete_files(&f.path).unwrap();
+    assert!(AddonDb::open_for_host(&f.path, &key).is_err());
+    assert!(!f.path.exists());
+    delete_key(&f.store, &plugin()).unwrap();
+    assert!(existing_key(&f.store, &plugin()).is_err());
+}

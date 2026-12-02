@@ -37,8 +37,8 @@ pub const PRESENT: &[PresentFn] = &[
 pub type FileRemoveFn = fn(&crate::state::AppState, &Removal) -> Result<usize, String>;
 /// Their origins, for the age sweep.
 pub type FilePresentFn = fn(&crate::state::AppState) -> Result<Vec<(OriginId, Stamp)>, String>;
-pub const FILE_REMOVERS: &[FileRemoveFn] = &[];
-pub const FILE_PRESENT: &[FilePresentFn] = &[];
+pub const FILE_REMOVERS: &[FileRemoveFn] = &[crate::addons::db::remove_by_origin];
+pub const FILE_PRESENT: &[FilePresentFn] = &[crate::addons::db::present];
 
 /// Runs [`FILE_REMOVERS`] for `removal`. Returns how many rows changed.
 pub fn run_file_removers(state: &crate::state::AppState, removal: &Removal) -> usize {
