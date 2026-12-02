@@ -564,7 +564,7 @@ impl Node {
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
-        for a in &dn_addons::load::load(Some(&conn), addons) {
+        for a in &dn_addons::load::load(|| Some(&conn), addons) {
             let (name, version) = (&a.manifest.name, &a.manifest.version);
             match &a.not_running {
                 None => eprintln!(
