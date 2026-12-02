@@ -165,6 +165,14 @@ fn delete_keys(
     {
         deleted += 1;
     }
+    if config.secrets == SecretsConfig::Keychain {
+        // A Node from before `ai.almend.node` kept its keys under the desktop's service,
+        // where a desktop on the same user may still use them: they're left there, and the
+        // marker stops the Node taking them again at its next start.
+        store
+            .set(&server::legacy_keys_off(), &dn_secrets::Secret::new("1"))
+            .map_err(|e| format!("couldn't finish deleting the Node's keys: {e}"))?;
+    }
     Ok(deleted)
 }
 
