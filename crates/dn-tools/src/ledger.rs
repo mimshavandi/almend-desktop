@@ -12,12 +12,14 @@
 //! Functions take a `&rusqlite::Connection` the app passes in; tables are prefixed
 //! `tool_ledger_` and created by [`migrations`], which `dn-store` composes.
 
+use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 /// Schema migrations for this crate, applied in order by `dn-store`.
 pub fn migrations() -> &'static [&'static str] {
-    &[r#"
+    &[
+        r#"
 CREATE TABLE IF NOT EXISTS tool_ledger_runs (
     idempotency_key TEXT PRIMARY KEY NOT NULL,
     capability_id   TEXT NOT NULL,
@@ -34,7 +36,11 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_conversation
     ON tool_ledger_runs (conversation_id, created_at_ms);
 CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
     ON tool_ledger_runs (status) WHERE status = 'unknown';
-"#]
+"#,
+        // The origins of a call to a server with a data rule (ADR-0022): its arguments and
+        // output are that service's content, removed with it.
+        "ALTER TABLE tool_ledger_runs ADD COLUMN origins TEXT;",
+    ]
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -81,6 +87,8 @@ pub enum LedgerError {
     NotRunning(String),
     #[error("idempotency key `{0}` has no unknown outcome to resolve")]
     NotUnknown(String),
+    #[error("couldn't stamp the call's origin: {0}")]
+    Origin(String),
 }
 
 /// Outcome of [`claim`].
@@ -166,9 +174,35 @@ pub fn claim(
     conversation_id: &str,
     arguments: &serde_json::Value,
 ) -> Result<Claim, LedgerError> {
+    claim_tagged(
+        conn,
+        key,
+        capability_id,
+        conversation_id,
+        arguments,
+        &Origins::new(),
+    )
+}
+
+/// [`claim`] for a call to a server whose content carries `origins` (ADR-0022): the row
+/// is stamped in the same write, so [`remove_by_origin`] finds it.
+pub fn claim_tagged(
+    conn: &Connection,
+    key: &str,
+    capability_id: &str,
+    conversation_id: &str,
+    arguments: &serde_json::Value,
+    origins: &Origins,
+) -> Result<Claim, LedgerError> {
     // IMMEDIATE takes the write lock up front, so two connections can't both read "absent"
     // and race to insert.
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Inside the write lock: a revocation between the stamp and this row would otherwise
+    // leave the row of a revoked generation (ADR-0022 §3).
+    if !origins.is_empty() {
+        dn_store::retention::check_writable(&tx, origins)
+            .map_err(|e| LedgerError::Origin(e.to_string()))?;
+    }
     let existing = get(&tx, key)?;
     let now = now_ms();
     let claim = match existing {
@@ -176,14 +210,15 @@ pub fn claim(
             tx.execute(
                 "INSERT INTO tool_ledger_runs
                    (idempotency_key, capability_id, conversation_id, arguments_json, status,
-                    attempts, created_at_ms, updated_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, 'running', 1, ?5, ?5)",
+                    attempts, created_at_ms, updated_at_ms, origins)
+                 VALUES (?1, ?2, ?3, ?4, 'running', 1, ?5, ?5, ?6)",
                 params![
                     key,
                     capability_id,
                     conversation_id,
                     serde_json::to_string(arguments)?,
-                    now
+                    now,
+                    origins.to_json()
                 ],
             )?;
             Claim::Acquired { attempt: 1 }
@@ -199,12 +234,20 @@ pub fn claim(
                 RunStatus::Running => Claim::InFlight,
                 RunStatus::Unknown => Claim::OutcomeUnknown { error: e.error },
                 RunStatus::Failed => {
+                    let stored: Option<String> = tx.query_row(
+                        "SELECT origins FROM tool_ledger_runs WHERE idempotency_key = ?1",
+                        params![key],
+                        |r| r.get(0),
+                    )?;
+                    let all = Origins::from_json(stored.as_deref())
+                        .map_err(|e| LedgerError::Corrupt(e.to_string()))?
+                        .union(origins);
                     tx.execute(
                         "UPDATE tool_ledger_runs
                          SET status = 'running', error = NULL, attempts = attempts + 1,
-                             updated_at_ms = ?2
+                             updated_at_ms = ?2, origins = ?3
                          WHERE idempotency_key = ?1",
-                        params![key, now],
+                        params![key, now, all.to_json()],
                     )?;
                     Claim::Acquired {
                         attempt: e.attempts + 1,
@@ -372,6 +415,71 @@ pub fn delete_all(conn: &Connection) -> Result<usize, LedgerError> {
     Ok(conn.execute("DELETE FROM tool_ledger_runs", [])?)
 }
 
+/// Removes the content of `removal`'s origin from the ledger (ADR-0022). A row keeps its
+/// status and attempts, and its key when the key is the run's call (a retry with that key
+/// no longer matches its arguments and is refused, so the call is still never repeated);
+/// its arguments, output and error become the removal's marker. A key made from an
+/// argument's value (a tool's idempotency field) is that content too, so it's replaced:
+/// a later call with the same value is no longer recognised as a repeat. A row still
+/// `running` keeps its origins, so output written after this goes the next time the
+/// removal runs (at start-up). Idempotent.
+pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String, String, Option<String>)> = conn
+        .prepare(
+            "SELECT idempotency_key, capability_id, status, origins FROM tool_ledger_runs \
+             WHERE origins IS NOT NULL AND EXISTS \
+             (SELECT 1 FROM json_each(tool_ledger_runs.origins) WHERE json_each.key = ?1)",
+        )?
+        .query_map([removal.origin().as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let marker = serde_json::Value::from(removal.marker()).to_string();
+    let mut changed = 0;
+    for (key, cap, status, stored) in rows {
+        let o = Origins::from_json(stored.as_deref()).map_err(sql)?;
+        if !o.matches(removal) {
+            continue;
+        }
+        let kept = (status == RunStatus::Running.as_str()).then_some(stored);
+        // See `Executor::idempotency_key`: `<cap>|<scope>|field:<name>=<value>`.
+        let new_key = if key.contains("|field:") {
+            format!("{cap}|removed:{}", dn_core::Id::new())
+        } else {
+            key.clone()
+        };
+        changed += conn.execute(
+            "UPDATE tool_ledger_runs SET idempotency_key = ?5, arguments_json = ?2, \
+                 output_json = CASE WHEN output_json IS NULL THEN NULL ELSE ?2 END, \
+                 error = CASE WHEN error IS NULL THEN NULL ELSE ?3 END, origins = ?4 \
+             WHERE idempotency_key = ?1",
+            params![key, marker, removal.marker(), kept.flatten(), new_key],
+        )?;
+    }
+    Ok(changed)
+}
+
+/// Origins in the ledger's rows, with their oldest time and lowest generation.
+pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
+    let mut all = Origins::new();
+    let mut stmt =
+        conn.prepare("SELECT origins FROM tool_ledger_runs WHERE origins IS NOT NULL")?;
+    for stored in stmt.query_map([], |r| r.get::<_, Option<String>>(0))? {
+        all = all.union(&Origins::from_json(stored?.as_deref()).map_err(sql)?);
+    }
+    Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
+}
+
+fn sql(e: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(e.to_string().into())
+}
+
+/// A ledger with dn-store's origin tables, as in the app's database.
+#[cfg(test)]
+fn tagged_db() -> Connection {
+    dn_store::open_in_memory(&[dn_store::MigrationSet::new("tool_ledger", migrations())]).unwrap()
+}
+
 #[cfg(test)]
 pub(crate) fn test_db() -> Connection {
     let conn = Connection::open_in_memory().unwrap();
@@ -481,5 +589,162 @@ mod tests {
 
         assert_eq!(delete_all(&db).unwrap(), 1);
         assert!(get(&db, "other").unwrap().is_none());
+    }
+
+    fn tagged(origin: &str, generation: u32, at: i64) -> Origins {
+        Origins::one(
+            OriginId::new(origin).unwrap(),
+            Stamp {
+                generation,
+                first_at_ms: at,
+            },
+        )
+    }
+
+    /// ADR-0022: a call to a ruled server keeps its content in the ledger; removal clears
+    /// the content and keeps the row, so the call is still never repeated.
+    #[test]
+    fn removal_clears_a_tagged_rows_content_and_still_refuses_a_repeat() {
+        let db = tagged_db();
+        let mail = tagged("mcp:gmail", 1, 1_000);
+        let args = json!({"query": "from:ann invoice"});
+        claim_tagged(
+            &db,
+            "done",
+            "mcp.gmail.search_threads",
+            "conv:1",
+            &args,
+            &mail,
+        )
+        .unwrap();
+        succeed(&db, "done", &json!({"text": "Ann: invoice due Friday"})).unwrap();
+        claim_tagged(&db, "bad", "mcp.gmail.get_thread", "conv:1", &args, &mail).unwrap();
+        fail(&db, "bad", "thread from Ann not found").unwrap();
+        claim_tagged(&db, "live", "mcp.gmail.get_thread", "conv:1", &args, &mail).unwrap();
+        let field = "mcp.gmail.get_thread|conv:1|field:thread=Ann's invoice";
+        claim_tagged(&db, field, "mcp.gmail.get_thread", "conv:1", &args, &mail).unwrap();
+        succeed(&db, field, &json!("x")).unwrap();
+        claim(&db, "plain", "mcp.fs.read", "conv:1", &args).unwrap();
+        succeed(&db, "plain", &json!("kept")).unwrap();
+        let later = tagged("mcp:gmail", 2, 9_000);
+        claim_tagged(
+            &db,
+            "after",
+            "mcp.gmail.get_thread",
+            "conv:1",
+            &args,
+            &later,
+        )
+        .unwrap();
+        succeed(&db, "after", &json!("reconnected")).unwrap();
+        assert_eq!(origins_present(&db).unwrap().len(), 1);
+
+        let revoke = Removal::Revoke {
+            origin: OriginId::new("mcp:gmail").unwrap(),
+            up_to_generation: 1,
+        };
+        assert_eq!(remove_by_origin(&db, &revoke).unwrap(), 4);
+        assert!(
+            get(&db, field).unwrap().is_none(),
+            "a key made of content is replaced"
+        );
+        let dump: String = db
+            .query_row(
+                "SELECT group_concat(idempotency_key || arguments_json || ifnull(output_json, '') \
+                 || ifnull(error, ''), '|') FROM tool_ledger_runs \
+                 WHERE idempotency_key NOT IN ('plain', 'after')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!dump.contains("Ann") && !dump.contains("invoice"), "{dump}");
+        let done = get(&db, "done").unwrap().unwrap();
+        assert_eq!(done.status, RunStatus::Succeeded);
+        assert_eq!(done.output, Some(json!(revoke.marker())));
+        assert_eq!(
+            get(&db, "bad").unwrap().unwrap().error.as_deref(),
+            Some(revoke.marker())
+        );
+        assert!(matches!(
+            claim(&db, "done", "mcp.gmail.search_threads", "conv:1", &args),
+            Err(LedgerError::ArgumentsMismatch(_))
+        ));
+        // Another origin's, an untagged and a later generation's rows are untouched.
+        assert_eq!(
+            get(&db, "plain").unwrap().unwrap().output,
+            Some(json!("kept"))
+        );
+        assert_eq!(
+            get(&db, "after").unwrap().unwrap().output,
+            Some(json!("reconnected"))
+        );
+
+        // The running call's output, written after the removal, goes when it runs again.
+        succeed(&db, "live", &json!("Ann's reply")).unwrap();
+        assert_eq!(remove_by_origin(&db, &revoke).unwrap(), 1);
+        assert_eq!(
+            get(&db, "live").unwrap().unwrap().output,
+            Some(json!(revoke.marker()))
+        );
+        assert_eq!(remove_by_origin(&db, &revoke).unwrap(), 0, "idempotent");
+    }
+
+    #[test]
+    fn expiry_clears_rows_at_or_before_the_bound_and_a_retry_keeps_the_origin() {
+        let db = tagged_db();
+        let a = json!({"q": "x"});
+        claim_tagged(
+            &db,
+            "old",
+            "mcp.gmail.get",
+            "c",
+            &a,
+            &tagged("mcp:gmail", 1, 100),
+        )
+        .unwrap();
+        fail(&db, "old", "e").unwrap();
+        // A retry of a failed call adds nothing untagged: its origins stay.
+        claim(&db, "old", "mcp.gmail.get", "c", &a).unwrap();
+        succeed(&db, "old", &json!("mail text")).unwrap();
+        claim_tagged(
+            &db,
+            "new",
+            "mcp.gmail.get",
+            "c",
+            &a,
+            &tagged("mcp:gmail", 1, 500),
+        )
+        .unwrap();
+        succeed(&db, "new", &json!("newer mail")).unwrap();
+        let expire = Removal::Expire {
+            origin: OriginId::new("mcp:gmail").unwrap(),
+            before_ms: 100,
+        };
+        assert_eq!(remove_by_origin(&db, &expire).unwrap(), 1);
+        assert_eq!(
+            get(&db, "old").unwrap().unwrap().output,
+            Some(json!(expire.marker()))
+        );
+        assert_eq!(
+            get(&db, "new").unwrap().unwrap().output,
+            Some(json!("newer mail"))
+        );
+    }
+
+    /// Review of #650: a call stamped before its origin was revoked isn't recorded after.
+    #[test]
+    fn a_claim_of_a_revoked_generation_is_refused() {
+        let mut db = tagged_db();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let before = Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&db, &gmail).unwrap(),
+        );
+        dn_store::retention::revoke_and_remove(&mut db, &gmail, &[remove_by_origin]).unwrap();
+        assert!(matches!(
+            claim_tagged(&db, "k", "mcp.gmail.get", "c", &json!({}), &before),
+            Err(LedgerError::Origin(_))
+        ));
+        assert!(get(&db, "k").unwrap().is_none());
     }
 }
