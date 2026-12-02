@@ -12,6 +12,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Clone, Copy, PartialEq)]
 enum Does {
     ListChats,
+    /// Reads every chat's messages and answers with a fresh result (no origins of its own).
+    ReadChats,
+    /// Reads every chat, then calls its own `save` tool with what it read.
+    ReadThenSave,
+    /// Reads every chat, then fails with what it read in the message.
+    ReadThenFail,
+    /// Saves its arguments as a setting.
+    SaveSetting,
     Panic,
     CallMailFromJob,
     Nothing,
@@ -31,6 +39,38 @@ impl ToolHandler for Tool {
                 Does::ListChats => {
                     let n = host.chats().list().await?.len();
                     Ok(ToolResult::text(format!("{n} chats")))
+                }
+                Does::ReadChats => {
+                    let mut n = 0;
+                    for c in host.chats().list().await? {
+                        n += host.chats().messages(c.into_inner().id).await?.len();
+                    }
+                    Ok(ToolResult::text(format!("{n} messages")))
+                }
+                Does::ReadThenSave | Does::ReadThenFail => {
+                    let mut text = String::new();
+                    for c in host.chats().list().await? {
+                        for m in host.chats().messages(c.into_inner().id).await? {
+                            text.push_str(&m.into_inner().text);
+                        }
+                    }
+                    if self.0 == Does::ReadThenFail {
+                        return Err(PluginError::failed(text));
+                    }
+                    let id = host.caller().plugin_id.clone();
+                    host.tools()
+                        .call(
+                            &format!("plugin.{id}.save"),
+                            serde_json::json!({ "text": text }),
+                        )
+                        .await?;
+                    Ok(ToolResult::text("saved"))
+                }
+                Does::SaveSetting => {
+                    host.settings()
+                        .set("last", _input.arguments.clone().into_inner())
+                        .await?;
+                    Ok(ToolResult::text("saved"))
                 }
                 Does::Panic => panic!("boom"),
                 _ => Ok(ToolResult::text("done")),
@@ -107,7 +147,14 @@ impl Plugin for TestAddon {
                 serde_json::json!({"type": "object"}),
                 RiskTier::LowWrite.max(r.risk_floor()),
             ),
-            Arc::new(Tool(Does::Nothing, Arc::clone(&self.calls))),
+            Arc::new(Tool(
+                if self.does == Does::ReadThenSave {
+                    Does::SaveSetting
+                } else {
+                    Does::Nothing
+                },
+                Arc::clone(&self.calls),
+            )),
         )?;
         if self.does == Does::CallMailFromJob {
             r.job(
@@ -317,6 +364,370 @@ fn an_addons_memory_is_its_own() {
         assert!(present.iter().any(|(o, _)| o.as_str() == "plugin:mailer"));
         backend.memory_delete(&mc, id).await.unwrap();
         assert!(backend.memory_list(&mc).await.unwrap().is_empty());
+    });
+}
+
+/// A chat whose reply came from Gmail, which has Google's data rule.
+fn mail_chat(st: &AppState, text: &str) -> Id {
+    let mut s = st.settings().unwrap();
+    s.data_rules
+        .insert("mcp:gmail".into(), "provider_mail".into());
+    st.save_settings(&s).unwrap();
+    let db = st.db().unwrap();
+    let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+    let c = dn_store::chat::create_conversation(&db, "Mail").unwrap();
+    let a = dn_store::chat::add_message(
+        &db,
+        c.id,
+        dn_store::chat::NewMessage::assistant_placeholder(None),
+    )
+    .unwrap();
+    dn_store::chat::finish_message_with_origins(
+        &db,
+        a.id,
+        dn_store::chat::MessageOutcome {
+            content: vec![dn_core::chat::ContentPart::Text { text: text.into() }],
+            tool_calls: vec![],
+            status: dn_store::chat::MessageStatus::Complete,
+            finish_reason: None,
+            error: None,
+        },
+        &dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&db, &gmail).unwrap(),
+        ),
+    )
+    .unwrap();
+    c.id
+}
+
+/// ADR-0022 Amendment A: an add-on reads Gmail only with its grant; what its run then
+/// keeps carries Gmail's origin, a setting can't hold it, and taking the grant away
+/// removes what it kept.
+#[test]
+fn a_granted_add_on_reads_gmail_and_what_it_keeps_goes_with_the_grant() {
+    with_state(async |st| {
+        use dn_plugin_api::{ChatScope, HostBackend, NewMemory};
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let conv = mail_chat(&st, "Ann's invoice is due Friday");
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+
+        // No grant: left out, and the run holds nothing.
+        let backend = backend::AppBackend::new(&st);
+        let msgs = backend
+            .read_messages(&caller, &ChatScope::All, conv)
+            .await
+            .unwrap();
+        assert!(msgs.iter().all(|m| !m.text.contains("invoice")));
+        assert!(backend.taint().is_empty());
+        backend
+            .setting_set(&caller, "k".into(), serde_json::json!("v"))
+            .await
+            .unwrap();
+
+        // Granted: the text, and the run is tagged.
+        assert!(
+            st.addons
+                .set_origin_grant(&st, "brief", "mcp:unknown", true)
+                .is_err(),
+            "only a service with data rules"
+        );
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let backend = backend::AppBackend::new(&st);
+        let msgs = backend
+            .read_messages(&caller, &ChatScope::All, conv)
+            .await
+            .unwrap();
+        assert!(msgs.iter().any(|m| m.text.contains("invoice")));
+        assert!(backend.taint().get(&gmail).is_some());
+        let e = backend
+            .setting_set(&caller, "k".into(), serde_json::json!("Ann's invoice"))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::HoldsRuledContent, "{e:?}");
+        assert!(e.message.contains("gmail"), "{}", e.message);
+        let id = backend
+            .memory_add(
+                &caller,
+                None,
+                NewMemory::new("Ann's invoice: Friday", vec![]),
+            )
+            .await
+            .unwrap();
+        let item = dn_memory::get(&st.db().unwrap(), &id.to_string())
+            .unwrap()
+            .unwrap();
+        assert!(
+            item.origins.get(&gmail).is_some(),
+            "the memory carries Gmail"
+        );
+        // One from an untagged run stays when the grant goes.
+        let plain = backend::AppBackend::new(&st)
+            .memory_add(&caller, None, NewMemory::new("likes short briefs", vec![]))
+            .await
+            .unwrap();
+
+        // Taken away: what it kept from Gmail goes; the rest stays.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", false)
+            .unwrap();
+        let left = backend::AppBackend::new(&st)
+            .memory_list(&caller)
+            .await
+            .unwrap();
+        assert_eq!(left.iter().map(|m| m.id).collect::<Vec<_>>(), vec![plain]);
+        let msgs = backend::AppBackend::new(&st)
+            .read_messages(&caller, &ChatScope::All, conv)
+            .await
+            .unwrap();
+        assert!(
+            msgs.iter().all(|m| !m.text.contains("invoice")),
+            "left out again"
+        );
+    });
+}
+
+/// Review of #654: an add-on's tool result is tagged from what the host handed its run,
+/// even when the add-on returns a fresh result without origins; the chat's run takes it.
+#[test]
+fn an_add_on_tools_result_carries_what_its_run_read() {
+    with_state(async |st| {
+        use dn_agent::ToolExecutor;
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::ReadChats);
+        Addons::install(&st, vec![Arc::new(a)]);
+        st.addons
+            .consent(
+                &st,
+                "brief",
+                &["chats.read"],
+                ConsentAnswer {
+                    allowed: vec!["chats.read".into()],
+                    chats_all: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        mail_chat(&st, "Ann's invoice");
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let exec = st.executor.clone().unwrap();
+        let ctx = || dn_agent::ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: None,
+            run_id: Id::new(),
+            step: 0,
+            cancel: dn_agent::CancelToken::new(),
+            allowed_tools: Vec::new(),
+            incognito: false,
+        };
+        let call = dn_core::chat::ToolCall {
+            id: "c1".into(),
+            name: "plugin.brief.look".into(),
+            arguments: serde_json::json!({}),
+        };
+        // Without the grant the mail is left out, and the result carries nothing.
+        let out = ToolExecutor::execute(&*exec, &call, &ctx()).await.unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        assert!(out.origins.get(&gmail).is_none());
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let out = ToolExecutor::execute(&*exec, &call, &ctx()).await.unwrap();
+        assert!(out.origins.get(&gmail).is_some(), "{:?}", out.origins);
+    });
+}
+
+fn allow_chats(st: &Arc<AppState>, id: &str) {
+    st.addons
+        .consent(
+            st,
+            id,
+            &["chats.read"],
+            ConsentAnswer {
+                allowed: vec!["chats.read".into()],
+                chats_all: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn chat_ctx() -> dn_agent::ToolContext {
+    dn_agent::ToolContext {
+        agent_id: "assistant.default".into(),
+        caller: "chat.reply".into(),
+        conversation_id: None,
+        run_id: Id::new(),
+        step: 0,
+        cancel: dn_agent::CancelToken::new(),
+        allowed_tools: Vec::new(),
+        incognito: false,
+    }
+}
+
+fn tool_call(name: &str) -> dn_core::chat::ToolCall {
+    dn_core::chat::ToolCall {
+        id: "c1".into(),
+        name: name.into(),
+        arguments: serde_json::json!({}),
+    }
+}
+
+/// Security review: an add-on's own tool, called from a run that read Gmail, starts with
+/// that run's origins: it can't save the content in a setting.
+#[test]
+fn a_nested_tool_call_keeps_the_runs_origins() {
+    with_state(async |st| {
+        use dn_agent::ToolExecutor;
+        let a = TestAddon::new(
+            "brief",
+            vec![PermissionRequest::ChatsRead],
+            Does::ReadThenSave,
+        );
+        Addons::install(&st, vec![Arc::new(a)]);
+        allow_chats(&st, "brief");
+        mail_chat(&st, "Ann's invoice");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let exec = st.executor.clone().unwrap();
+        let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &chat_ctx())
+            .await
+            .unwrap();
+        assert!(out.is_error, "{:?}", out.content);
+        let id = PluginId::new("brief").unwrap();
+        assert_eq!(
+            store::setting_get(&st.db().unwrap(), &id, "last").unwrap(),
+            None,
+            "nothing saved"
+        );
+    });
+}
+
+/// Security review: what another add-on's tool returns from Gmail reaches an add-on only
+/// with its own grant.
+#[test]
+fn another_add_ons_gmail_result_needs_this_add_ons_grant() {
+    with_state(async |st| {
+        use dn_plugin_api::HostBackend;
+        let b = TestAddon::new(
+            "mailbox",
+            vec![PermissionRequest::ChatsRead],
+            Does::ReadChats,
+        );
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let brief = a.m.clone();
+        Addons::install(&st, vec![Arc::new(b), Arc::new(a)]);
+        allow_chats(&st, "mailbox");
+        mail_chat(&st, "Ann's invoice");
+        st.addons
+            .set_origin_grant(&st, "mailbox", "mcp:gmail", true)
+            .unwrap();
+        let caller = dn_plugin_api::Caller::for_tool(
+            &brief,
+            "plugin.brief.look",
+            RiskTier::Read,
+            Id::new(),
+            vec![],
+        );
+        let backend = backend::AppBackend::new(&st);
+        let e = backend
+            .call_tool(&caller, "plugin.mailbox.look".into(), serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            e.message.contains("can't read what this tool returned"),
+            "{}",
+            e.message
+        );
+        assert!(backend.taint().is_empty());
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let r = backend::AppBackend::new(&st)
+            .call_tool(&caller, "plugin.mailbox.look".into(), serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(!r.origins.is_empty());
+    });
+}
+
+/// Security review: listing its held calls hands an add-on what their arguments hold, so
+/// the run takes their origins; a failing tool's message from a tagged run isn't passed on.
+#[test]
+fn held_calls_and_error_messages_keep_the_tag() {
+    with_state(async |st| {
+        use dn_agent::ToolExecutor;
+        use dn_plugin_api::HostBackend;
+        let a = TestAddon::new(
+            "brief",
+            vec![PermissionRequest::ChatsRead],
+            Does::ReadThenFail,
+        );
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        allow_chats(&st, "brief");
+        mail_chat(&st, "Ann's invoice");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        super::jobs::hold_tool(
+            &st,
+            &caller,
+            "daily",
+            "plugin.brief.save",
+            &serde_json::json!({ "text": "Ann's invoice" }),
+            &taint,
+        )
+        .unwrap();
+        let backend = backend::AppBackend::new(&st);
+        assert_eq!(backend.held_list(&caller).await.unwrap().len(), 1);
+        assert!(backend.taint().get(&gmail).is_some());
+
+        let exec = st.executor.clone().unwrap();
+        let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &chat_ctx())
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        let text = format!("{:?}", out.content);
+        assert!(!text.contains("invoice"), "{text}");
+    });
+}
+
+/// Review of #654: an add-on that's no longer in the build leaves no grant, choice or
+/// memory behind, so a later build under the same id asks again.
+#[test]
+fn an_add_on_that_leaves_the_build_leaves_nothing_behind() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        mail_chat(&st, "x");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let id = PluginId::new("brief").unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        assert!(store::has_origin_grant(&st.db().unwrap(), &id, &gmail).unwrap());
+        Addons::install(&st, vec![]);
+        let db = st.db().unwrap();
+        assert!(!store::has_origin_grant(&db, &id, &gmail).unwrap());
+        assert!(store::known_plugins(&db).unwrap().is_empty());
+        drop(db);
+        // Back under the same id: it asks again.
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        assert!(summary_of(&st, "brief").needs_consent);
     });
 }
 
@@ -1068,14 +1479,23 @@ fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
             let db = st.db().unwrap();
             let model: dn_core::model::ModelRef = "local:qwen3-8b".parse().unwrap();
             let answer = "Ruben Osei: access to staging, by Thursday";
-            store::add_receipt(&db, &PluginId::new("brief").unwrap(), mine, &model, answer)
-                .unwrap();
+            let none = dn_core::origin::Origins::new();
+            store::add_receipt(
+                &db,
+                &PluginId::new("brief").unwrap(),
+                mine,
+                &model,
+                answer,
+                &none,
+            )
+            .unwrap();
             store::add_receipt(
                 &db,
                 &PluginId::new("other").unwrap(),
                 theirs,
                 &model,
                 answer,
+                &none,
             )
             .unwrap();
         }

@@ -8,11 +8,13 @@ use dn_core::origin::{Locality, OriginId, Origins, Rule, rule_named};
 use dn_store::retention::{PresentFn, RemoveFn};
 
 /// Every store of content from a connected service, copies first and the source last
-/// (`dn_store::retention::run`): stored tool results, the tool ledger, memory, artifacts,
-/// the knowledge index, then chat messages and titles.
+/// (`dn_store::retention::run`): stored tool results, the tool ledger, held calls, add-on
+/// model receipts, memory, artifacts, the knowledge index, then chat messages and titles.
 pub const REMOVERS: &[RemoveFn] = &[
     dn_tools::results::remove_by_origin,
     dn_tools::ledger::remove_by_origin,
+    dn_jobs::held::remove_by_origin,
+    dn_addons::store::remove_receipts_by_origin,
     dn_memory::remove_by_origin,
     dn_artifacts::store::remove_by_origin,
     dn_knowledge::remove_by_origin,
@@ -23,6 +25,8 @@ pub const REMOVERS: &[RemoveFn] = &[
 pub const PRESENT: &[PresentFn] = &[
     dn_tools::results::origins_present,
     dn_tools::ledger::origins_present,
+    dn_jobs::held::origins_present,
+    dn_addons::store::receipts_origins_present,
     dn_memory::origins_present,
     dn_artifacts::store::origins_present,
     dn_knowledge::origins_present,
@@ -310,6 +314,29 @@ mod tests {
         )
         .unwrap();
         dn_memory::seed_sentinel_for_tests(db, origin, text).unwrap();
+        dn_jobs::held::hold_tagged(
+            db,
+            &dn_jobs::held::HoldRequest {
+                job: dn_jobs::JobKey::new(dn_plugin_api::PluginId::new("brief").unwrap(), "daily"),
+                run: dn_core::Id::new(),
+                tool: "plugin.brief.send_mail".into(),
+                arguments: serde_json::json!({ "body": text }),
+                summary: format!("Send {text}"),
+            },
+            &tag,
+            None,
+            0,
+        )
+        .unwrap();
+        dn_addons::store::add_receipt(
+            db,
+            &dn_plugin_api::PluginId::new("brief").unwrap(),
+            dn_core::Id::new(),
+            &"local:test.gguf".parse().unwrap(),
+            &format!("Brief: {text}"),
+            &tag,
+        )
+        .unwrap();
         dn_artifacts::store::seed_sentinel_for_tests(db, conv.id, origin, text).unwrap();
         // Its seam records a citation under a fixed id: once per database.
         let cited: i64 = db
@@ -383,6 +410,58 @@ mod tests {
             },
         };
         st.save_mcp_server(&input, None).unwrap();
+    }
+
+    /// A receipt written from a ruled service's content goes with that content: when access
+    /// ends, and when the add-on's grant is taken away. An untainted one stays.
+    #[test]
+    fn a_tagged_receipt_goes_with_its_origin_and_an_untainted_one_stays() {
+        let mut db = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let gmail = OriginId::mcp("gmail").unwrap();
+        let tag = Origins::one(
+            gmail.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 0,
+            },
+        );
+        let brief = dn_plugin_api::PluginId::new("brief").unwrap();
+        let model: ModelRef = "local:test.gguf".parse().unwrap();
+        let add = |db: &dn_store::Connection, origins: &Origins| {
+            let id = dn_core::Id::new();
+            dn_addons::store::add_receipt(db, &brief, id, &model, "Ann: invoice", origins).unwrap();
+            id
+        };
+        let kept = |db: &dn_store::Connection, id| {
+            dn_addons::store::receipt(db, &brief, id).unwrap().is_some()
+        };
+        let tagged = add(&db, &tag);
+        let plain = add(&db, &Origins::new());
+        assert!(
+            dn_addons::store::receipts_origins_present(&db)
+                .unwrap()
+                .iter()
+                .any(|(o, _)| *o == gmail),
+            "the age sweep sees it"
+        );
+
+        dn_store::retention::revoke_and_remove(&mut db, &gmail, REMOVERS).unwrap();
+        assert!(!kept(&db, tagged), "access ended: the answer goes");
+        assert!(kept(&db, plain), "an untainted receipt stays");
+
+        // The grant taken away: only its add-on's receipts of that origin go.
+        let calendar = OriginId::mcp("calendar").unwrap();
+        let cal = Origins::one(
+            calendar.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 0,
+            },
+        );
+        let tagged = add(&db, &cal);
+        dn_addons::store::remove_plugin_receipts(&db, &brief, &calendar).unwrap();
+        assert!(!kept(&db, tagged));
+        assert!(kept(&db, plain));
     }
 
     #[test]
