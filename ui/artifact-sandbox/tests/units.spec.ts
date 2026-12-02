@@ -3,7 +3,7 @@ import { expect, test } from "@playwright/test";
 import { FIX_PROMPT_MAX_CHARS, buildFixPrompt } from "../src/fix";
 import { isSeparateOrigin } from "../src/origin";
 import { parseFrameMessage } from "../src/protocol";
-import { base64DecodedLength, joinRelative, pathProblem, resolveImport } from "../src/runtime/files";
+import { base64DecodedLength, joinRelative, pathProblem, resolveImport, rewriteCssUrls } from "../src/runtime/files";
 
 test.describe("isSeparateOrigin (custom schemes have URL.origin === 'null')", () => {
   const cases: [string, string, boolean][] = [
@@ -84,5 +84,49 @@ test.describe("multi-file paths and imports (runtime/files.ts, the same rules as
       expect(() => r("index.tsx", bad), bad).toThrow();
     }
     expect(joinRelative("a/b.ts", "../../x")).toBeNull();
+  });
+
+  test("CSS url() is rewritten only for exact binary assets of the table, joined to the stylesheet's folder", () => {
+    const paths = new Set(["index.tsx", "styles.css", "css/theme.css", "img/dot.png", "fonts/a.woff2", "data/rows.json", "notes.txt"]);
+    const asset = (p: string) => `blob:x/${p}`;
+    const rw = (css: string, from = "styles.css") => rewriteCssUrls(css, from, paths, asset);
+    // Quoted either way, bare, spaces inside, upper case: all the same file.
+    expect(rw('a { background: url("img/dot.png") } b { background: URL( \'./img/dot.png\' ) } c { background: url(img/dot.png) }')).toBe(
+      'a { background: url("blob:x/img/dot.png") } b { background: url("blob:x/img/dot.png") } c { background: url("blob:x/img/dot.png") }',
+    );
+    // Relative to the stylesheet, not to the entry.
+    expect(rw("a { background: url(../img/dot.png) }", "css/theme.css")).toBe('a { background: url("blob:x/img/dot.png") }');
+    expect(rw("@font-face { src: url(fonts/a.woff2) format('woff2') }")).toBe("@font-face { src: url(\"blob:x/fonts/a.woff2\") format('woff2') }");
+    // Everything else is left exactly as written: the frame's CSP still decides.
+    for (const same of [
+      "url(https://evil.example/a.png)",
+      "url(//evil.example/a.png)",
+      "url(/img/dot.png)",
+      "url(data:image/png;base64,AAAA)",
+      "url(blob:abc)",
+      "url(javascript:alert(1))",
+      "url(#frag)",
+      "url(img/dot.png?x=1)",
+      "url(img/dot.png#a)",
+      "url(img/missing.png)",
+      "url(img/DOT.png)",
+      "url(../img/dot.png)", // climbs out of the root from styles.css
+      "url(data/rows.json)", // not an asset
+      "url(notes.txt)",
+      "url(styles.css)",
+      "url(index.tsx)",
+      "url(img/dot\\.png)", // an escape: not decoded
+      'url("img/dot.png" )x',
+      "url()",
+      'url("")',
+    ]) {
+      const out = rw(`a { background: ${same} }`);
+      if (same === 'url("img/dot.png" )x') expect(out, same).toBe('a { background: url("blob:x/img/dot.png")x }');
+      else expect(out, same).toBe(`a { background: ${same} }`);
+    }
+    // No asset URL is made for what isn't rewritten.
+    const made: string[] = [];
+    rewriteCssUrls("a { b: url(https://e.example/x.png) url(missing.png) url(img/dot.png) }", "styles.css", paths, (p) => (made.push(p), "u"));
+    expect(made).toEqual(["img/dot.png"]);
   });
 });
