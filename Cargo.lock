@@ -1729,10 +1729,15 @@ name = "dn-relay"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "axum",
  "dn-store",
  "dn-sync",
+ "reqwest",
  "rusqlite",
+ "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "tokio",
 ]
 
 [[package]]

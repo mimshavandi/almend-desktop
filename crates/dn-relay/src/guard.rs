@@ -11,6 +11,7 @@ use crate::limits::Limits;
 use crate::rate::{Hashed, RateLimiter, Seen};
 use crate::request::NonceCache;
 use dn_sync::pairing::MailboxId;
+use std::net::IpAddr;
 
 /// A request that has been counted against its sender, for one mailbox.
 #[derive(Debug)]
@@ -38,12 +39,12 @@ impl Guard {
     /// per-mailbox limits too.
     pub fn admit(
         &mut self,
-        address: &[u8],
+        ip: IpAddr,
         mailbox: MailboxId,
         open: bool,
         now: u64,
     ) -> Result<Admitted> {
-        let Seen { address, group } = self.limiter.allow(address, mailbox, open, now)?;
+        let Seen { address, group } = self.limiter.allow(ip, mailbox, open, now)?;
         Ok(Admitted {
             address,
             group,
@@ -53,13 +54,8 @@ impl Guard {
     }
 
     /// Counts a Create: the sender may make only a few mailboxes an hour.
-    pub fn admit_create(
-        &mut self,
-        address: &[u8],
-        mailbox: MailboxId,
-        now: u64,
-    ) -> Result<Admitted> {
-        let Seen { address, group } = self.limiter.allow_create(address, mailbox, now)?;
+    pub fn admit_create(&mut self, ip: IpAddr, mailbox: MailboxId, now: u64) -> Result<Admitted> {
+        let Seen { address, group } = self.limiter.allow_create(ip, mailbox, now)?;
         Ok(Admitted {
             address,
             group,

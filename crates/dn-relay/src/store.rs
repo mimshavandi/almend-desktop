@@ -60,12 +60,12 @@ pub fn create_body(m: &NewMailbox) -> Vec<u8> {
     v
 }
 
-/// Most message ids one acknowledgement may name.
-pub const MAX_ACK_IDS: usize = 1_000;
-
 /// Proof that a signed fetch checked. Only [`Store::authorize_fetch`] makes one.
 #[derive(Debug)]
 pub struct FetchTicket(MailboxId);
+
+/// Most message ids one acknowledgement may name.
+pub const MAX_ACK_IDS: usize = 1_000;
 
 /// The request was counted for this mailbox, and as a Create or not.
 fn counted(adm: &Admitted, mailbox: &MailboxId, create: bool) -> Result<()> {
@@ -625,7 +625,18 @@ mod tests {
     use dn_sync::DeviceKeys;
 
     /// The test's sender address.
-    const ME: &[u8] = b"203.0.113.9";
+    const ME: std::net::IpAddr = std::net::IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 9));
+
+    fn ip(t: &str) -> std::net::IpAddr {
+        t.parse().unwrap()
+    }
+
+    /// An IPv6 address whose /64 is these 8 bytes.
+    fn v6(prefix: [u8; 8]) -> std::net::IpAddr {
+        let mut b = [0u8; 16];
+        b[..8].copy_from_slice(&prefix);
+        std::net::IpAddr::V6(std::net::Ipv6Addr::from(b))
+    }
 
     fn dt(
         s: &Store<'_>,
@@ -1094,7 +1105,7 @@ mod tests {
             ttl: None,
             expires_at: None,
         };
-        let make = |g: &mut Guard, who: &[u8], k: &DeviceKeys| {
+        let make = |g: &mut Guard, who: std::net::IpAddr, k: &DeviceKeys| {
             let id = MailboxId::of(&k.public().x25519);
             let req = SignedRequest::sign(k, Op::Create, id, &create_body(&new(k)), 100).unwrap();
             let adm = g.admit_create(who, id, 100)?;
@@ -1103,21 +1114,21 @@ mod tests {
         // Throwaway keys behind one address: three mailboxes, then no more this hour.
         let keys3: Vec<_> = (0..3).map(|_| keys()).collect();
         for k in &keys3 {
-            make(&mut g, b"203.0.113.1", k).unwrap();
+            make(&mut g, ip("203.0.113.1"), k).unwrap();
         }
         assert!(matches!(
-            make(&mut g, b"203.0.113.1", &keys()),
+            make(&mut g, ip("203.0.113.1"), &keys()),
             Err(RelayError::RateLimited)
         ));
         // Another address is unaffected.
-        make(&mut g, b"203.0.113.2", &keys()).unwrap();
+        make(&mut g, ip("203.0.113.2"), &keys()).unwrap();
         // The creates above hold slots in the cache: 3 for the first address (its cap is 5),
         // and what is left for it is what two more owner requests can use.
         let id = MailboxId::of(&keys3[0].public().x25519);
         let mut ok = 0;
         for _ in 0..4 {
             let req = SignedRequest::sign(&keys3[0], Op::Stats, id, b"", 100).unwrap();
-            let adm = g.admit(b"203.0.113.1", id, false, 100).unwrap();
+            let adm = g.admit(ip("203.0.113.1"), id, false, 100).unwrap();
             if s.stats_signed(&req, 100, adm, &mut g).is_ok() {
                 ok += 1;
             }
@@ -1125,7 +1136,7 @@ mod tests {
         assert_eq!(ok, 2, "5 slots per address, 3 already used");
         // Other addresses still get their requests through.
         let req = SignedRequest::sign(&keys3[0], Op::Stats, id, b"", 100).unwrap();
-        let adm = g.admit(b"198.51.100.5", id, false, 100).unwrap();
+        let adm = g.admit(ip("198.51.100.5"), id, false, 100).unwrap();
         s.stats_signed(&req, 100, adm, &mut g).unwrap();
     }
 
@@ -1148,21 +1159,22 @@ mod tests {
             .create(&owner.public(), Kind::Open, None, None, 0)
             .unwrap();
         let now = 10_000;
-        let stats = |g: &mut Guard, who: &[u8], k: &DeviceKeys, id: MailboxId, t: u64| {
-            let req = SignedRequest::sign(k, Op::Stats, id, b"", t).unwrap();
-            let adm = g.admit(who, id, false, t)?;
-            s.stats_signed(&req, t, adm, g)
-        };
+        let stats =
+            |g: &mut Guard, who: std::net::IpAddr, k: &DeviceKeys, id: MailboxId, t: u64| {
+                let req = SignedRequest::sign(k, Op::Stats, id, b"", t).unwrap();
+                let adm = g.admit(who, id, false, t)?;
+                s.stats_signed(&req, t, adm, g)
+            };
         // Three /48s, each with many /64s, each /64 with a new mailbox of its own. A /64
         // (8 bytes) is [block, block, block, block, block, block, n, n].
         for block in 0..3u8 {
             let mut served = 0;
             for net in 0..20u8 {
-                let who = [block, block, block, block, block, block, net, net];
+                let who = v6([block, block, block, block, block, block, net, net]);
                 let k = keys();
                 let id = s.create(&k.public(), Kind::Open, None, None, now).unwrap();
                 for _ in 0..4 {
-                    if stats(&mut g, &who, &k, id, now).is_ok() {
+                    if stats(&mut g, who, &k, id, now).is_ok() {
                         served += 1;
                     }
                 }
@@ -1172,8 +1184,8 @@ mod tests {
             assert_eq!(served, if block < 2 { 12 } else { 6 }, "block {block}");
         }
         // New mailboxes are shut out now, but the old owner is served from the reserve.
-        let who = [200, 200, 200, 200, 200, 200, 1, 1];
-        stats(&mut g, &who, &owner, oid, now).unwrap();
+        let who = v6([200, 200, 200, 200, 200, 200, 1, 1]);
+        stats(&mut g, who, &owner, oid, now).unwrap();
     }
 
     #[test]
