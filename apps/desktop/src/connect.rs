@@ -468,6 +468,20 @@ fn is_at(cfg: &dn_tools::McpServerConfig, url: &str) -> bool {
         .is_some_and(|a| Some(a) == normalised(url))
 }
 
+/// Whether `cfg` is on the same scheme, host and port as `url`, whatever its path.
+fn on_host_of(cfg: &dn_tools::McpServerConfig, url: &str) -> bool {
+    let origin = |raw: &str| {
+        url::Url::parse(raw.trim()).ok().and_then(|u| {
+            let host = u.host_str()?.to_ascii_lowercase();
+            let host = host.strip_suffix('.').unwrap_or(&host).to_owned();
+            Some((u.scheme().to_owned(), host, u.port_or_known_default()))
+        })
+    };
+    server_url(cfg)
+        .and_then(origin)
+        .is_some_and(|a| Some(a) == origin(url))
+}
+
 /// `scheme://host[:port]path[?query]`, with the scheme and host lowercase, the default
 /// port left out, no trailing slash and no fragment.
 fn normalised(raw: &str) -> Option<String> {
@@ -590,15 +604,20 @@ impl Entry {
 pub fn refresh_tool_rules(cat: &Catalogue, settings: &mut crate::settings::Settings) -> bool {
     let mut changed = false;
     for s in &settings.mcp_servers {
-        let Some(entry) = cat.entries.iter().find(|e| is_at(s, &e.server.url)) else {
-            continue;
-        };
-        let rules = entry.tool_rules();
-        if settings.connect_tools.get(&s.id) != Some(&rules) {
-            settings.connect_tools.insert(s.id.clone(), rules);
-            changed = true;
+        if let Some(entry) = cat.entries.iter().find(|e| is_at(s, &e.server.url)) {
+            let rules = entry.tool_rules();
+            if settings.connect_tools.get(&s.id) != Some(&rules) {
+                settings.connect_tools.insert(s.id.clone(), rules);
+                changed = true;
+            }
         }
-        if let Some(rule) = &entry.data_rules {
+        // A data rule goes by the host alone: Google's MCP hosts serve nothing else, so no
+        // path, query or encoding of one escapes the rule.
+        let ruled = cat
+            .entries
+            .iter()
+            .find(|e| e.data_rules.is_some() && on_host_of(s, &e.server.url));
+        if let Some(rule) = ruled.and_then(|e| e.data_rules.as_ref()) {
             let origin = format!("mcp:{}", s.id);
             if settings.data_rules.get(&origin) != Some(rule) {
                 settings.data_rules.insert(origin, rule.clone());
@@ -1226,6 +1245,38 @@ mod tests {
                 normalised("https://mcp.northwind.example/mcp"),
                 "{other}"
             );
+        }
+    }
+
+    /// Review of #650: a data rule goes by the entry's host, so another path, a query or
+    /// an encoded path on that host still gets it; another host, port or scheme doesn't.
+    #[test]
+    fn a_data_rule_covers_every_path_on_the_entrys_host() {
+        let mut ruled = sample();
+        ruled["entries"][0]["data_rules"] = "provider_mail".into();
+        let cat = parse_json(&ruled).unwrap();
+        let rule_of = |url: &str| {
+            let mut settings = crate::settings::Settings::default();
+            settings
+                .mcp_servers
+                .push(dn_tools::McpServerConfig::http("x", url));
+            refresh_tool_rules(&cat, &mut settings);
+            settings.data_rules.get("mcp:x").cloned()
+        };
+        for url in [
+            "https://mcp.northwind.example/mcp?x=1",
+            "https://mcp.northwind.example/other",
+            "https://mcp.northwind.example/%6Dcp",
+            "https://MCP.northwind.example:443/",
+        ] {
+            assert_eq!(rule_of(url).as_deref(), Some("provider_mail"), "{url}");
+        }
+        for url in [
+            "https://northwind.example/mcp",
+            "https://mcp.northwind.example:8443/mcp",
+            "http://mcp.northwind.example/mcp",
+        ] {
+            assert_eq!(rule_of(url), None, "{url}");
         }
     }
 

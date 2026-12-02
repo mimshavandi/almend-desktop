@@ -161,7 +161,8 @@ impl Executor {
             ),
             None => String::new(),
         };
-        ToolOutput::text(format!("{}{tail}", c.text))
+        // The kept copy's origins go with what is read from it (ADR-0022 §2).
+        ToolOutput::text(format!("{}{tail}", c.text)).with_origins(stored.origins)
     }
 }
 
