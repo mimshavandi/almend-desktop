@@ -226,6 +226,20 @@ fn sender_address(state: &AppState, peer: SocketAddr, h: &HeaderMap) -> Vec<u8> 
     }
 }
 
+/// Owner requests count against the sender's address too, so signed requests made with
+/// keys of someone's own can't be used to fill the Relay's memory (ADR-0016 §5).
+fn owner_rate(
+    st: &AppState,
+    inner: &mut Inner,
+    peer: SocketAddr,
+    h: &HeaderMap,
+    id: MailboxId,
+    now: u64,
+) -> Result<()> {
+    let address = sender_address(st, peer, h);
+    inner.limiter.allow(&address, id, false, now)
+}
+
 // ---- handlers
 
 #[derive(Deserialize)]
@@ -239,6 +253,7 @@ struct CreateBody {
 
 async fn create(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     h: HeaderMap,
     axum::Json(b): axum::Json<CreateBody>,
@@ -266,6 +281,7 @@ async fn create(
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
+    owner_rate(&st, inner, peer, &h, id, now)?;
     let made = Store::new(&inner.conn, &st.limits).create_signed(
         &req,
         &owner,
@@ -329,6 +345,7 @@ struct WaitQuery {
 
 async fn fetch(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     Query(q): Query<WaitQuery>,
     h: HeaderMap,
@@ -341,6 +358,7 @@ async fn fetch(
         let now = (st.clock)();
         let mut g = st.lock();
         let inner = &mut *g;
+        owner_rate(&st, inner, peer, &h, id, now)?;
         Store::new(&inner.conn, &st.limits).authorize_fetch(&req, now, &mut inner.nonces)?
     };
     loop {
@@ -377,6 +395,7 @@ struct Acked {
 
 async fn ack(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     h: HeaderMap,
     axum::Json(b): axum::Json<AckBody>,
@@ -391,6 +410,7 @@ async fn ack(
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
+    owner_rate(&st, inner, peer, &h, id, now)?;
     let deleted =
         Store::new(&inner.conn, &st.limits).ack_signed(&req, &ids, now, &mut inner.nonces)?;
     Ok(axum::Json(Acked { deleted }))
@@ -405,6 +425,7 @@ struct StatsOut {
 
 async fn stats(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     h: HeaderMap,
 ) -> Answer<axum::Json<StatsOut>> {
@@ -413,6 +434,7 @@ async fn stats(
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
+    owner_rate(&st, inner, peer, &h, id, now)?;
     let s = Store::new(&inner.conn, &st.limits).stats_signed(&req, now, &mut inner.nonces)?;
     Ok(axum::Json(StatsOut {
         messages: s.messages,
@@ -423,6 +445,7 @@ async fn stats(
 
 async fn close(
     State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     h: HeaderMap,
 ) -> Answer<StatusCode> {
@@ -431,6 +454,7 @@ async fn close(
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
+    owner_rate(&st, inner, peer, &h, id, now)?;
     Store::new(&inner.conn, &st.limits).close_signed(&req, now, &mut inner.nonces)?;
     Ok(StatusCode::NO_CONTENT)
 }

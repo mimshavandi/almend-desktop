@@ -9,11 +9,13 @@ use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
 use dn_sync::pairing::MailboxId;
 use dn_sync::{DeviceKeys, b64};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 /// How far a request's time may differ from the Relay's clock.
 pub const SKEW_SECS: u64 = 120;
-const MAX_NONCES: usize = 100_000;
+const MAX_NONCES: usize = 200_000;
+/// Requests one key can have in flight inside the replay window.
+const MAX_NONCES_PER_SIGNER: u32 = 64;
 const REQUEST_LABEL: &[u8] = b"almend-relay-request-v1";
 const GRANT_LABEL: &[u8] = b"almend-relay-grant-v1";
 
@@ -153,27 +155,46 @@ impl SignedRequest {
             ),
             &self.signature,
         )?;
-        nonces.insert(self.nonce, self.time, now)
+        nonces.insert(*signer, self.nonce, now)
     }
 }
 
-/// Nonces seen in the last two skew windows, in memory only.
+/// Nonces seen in the last two skew windows, in memory only. A request's nonce is kept
+/// per signer, and one signer can hold only a few at once, so someone making keys of their
+/// own can't fill the cache for everyone else's requests.
 #[derive(Default, Debug)]
 pub struct NonceCache {
-    seen: HashMap<[u8; 16], u64>,
+    seen: HashSet<([u8; 32], [u8; 16])>,
+    /// In the order they were recorded, so old ones leave from the front.
+    order: VecDeque<(u64, [u8; 32], [u8; 16])>,
+    per_signer: HashMap<[u8; 32], u32>,
 }
 
 impl NonceCache {
-    fn insert(&mut self, nonce: [u8; 16], time: u64, now: u64) -> Result<()> {
-        self.seen
-            .retain(|_, t| t.saturating_add(2 * SKEW_SECS) >= now);
-        if self.seen.contains_key(&nonce) {
+    fn insert(&mut self, signer: [u8; 32], nonce: [u8; 16], now: u64) -> Result<()> {
+        while let Some(&(at, who, n)) = self.order.front() {
+            if at.saturating_add(2 * SKEW_SECS) >= now {
+                break;
+            }
+            self.order.pop_front();
+            self.seen.remove(&(who, n));
+            if let Some(c) = self.per_signer.get_mut(&who) {
+                *c -= 1;
+                if *c == 0 {
+                    self.per_signer.remove(&who);
+                }
+            }
+        }
+        if self.seen.contains(&(signer, nonce)) {
             return Err(RelayError::Replay);
         }
-        if self.seen.len() >= MAX_NONCES {
+        let held = self.per_signer.get(&signer).copied().unwrap_or(0);
+        if held >= MAX_NONCES_PER_SIGNER || self.seen.len() >= MAX_NONCES {
             return Err(RelayError::RateLimited);
         }
-        self.seen.insert(nonce, time);
+        self.seen.insert((signer, nonce));
+        self.order.push_back((now, signer, nonce));
+        *self.per_signer.entry(signer).or_insert(0) += 1;
         Ok(())
     }
 }
@@ -309,6 +330,26 @@ mod tests {
     }
 
     #[test]
+    fn one_key_can_not_fill_the_cache_for_everyone() {
+        let mut n = NonceCache::default();
+        let mine = [1u8; 32];
+        for i in 0..MAX_NONCES_PER_SIGNER {
+            n.insert(mine, [i as u8; 16], 1000).unwrap();
+        }
+        assert!(matches!(
+            n.insert(mine, [200; 16], 1000),
+            Err(RelayError::RateLimited)
+        ));
+        // Another signer is unaffected, and mine can send again once the window has passed.
+        n.insert([2u8; 32], [0; 16], 1000).unwrap();
+        n.insert(mine, [200; 16], 1000 + 2 * SKEW_SECS + 1).unwrap();
+        assert_eq!(n.per_signer.get(&mine), Some(&1));
+        // The same nonce under another key is not a replay.
+        n.insert([3u8; 32], [200; 16], 2000 + 2 * SKEW_SECS)
+            .unwrap();
+    }
+
+    #[test]
     fn old_nonces_are_forgotten_after_the_window() {
         let k = keys();
         let id = MailboxId::of(&k.public().x25519);
@@ -318,6 +359,7 @@ mod tests {
         let later = SignedRequest::sign(&k, Op::Fetch, id, b"", 2000).unwrap();
         later.check(&k.public().ed25519, b"", 2000, &mut n).unwrap();
         assert_eq!(n.seen.len(), 1);
+        assert_eq!(n.order.len(), 1);
     }
 
     #[test]

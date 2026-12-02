@@ -366,3 +366,33 @@ async fn a_message_over_the_limit_is_refused_before_it_is_stored() {
         StatusCode::INSUFFICIENT_STORAGE
     );
 }
+
+#[tokio::test]
+async fn owner_requests_count_against_the_senders_address_too() {
+    let relay = start(
+        Limits {
+            address_per_hour: 3,
+            ..Limits::default()
+        },
+        false,
+    )
+    .await;
+    let owner = DeviceKeys::generate().unwrap();
+    assert_eq!(
+        relay.create(&owner, Kind::Open, None).await,
+        StatusCode::CREATED
+    );
+    assert_eq!(relay.fetch(&owner, 0).await.0, StatusCode::OK);
+    assert_eq!(relay.fetch(&owner, 0).await.0, StatusCode::OK);
+    // The fourth request from this address in the hour is refused, signed or not.
+    assert_eq!(
+        relay.fetch(&owner, 0).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    // Someone making keys of their own is stopped the same way.
+    let other = DeviceKeys::generate().unwrap();
+    assert_eq!(
+        relay.create(&other, Kind::Open, None).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
