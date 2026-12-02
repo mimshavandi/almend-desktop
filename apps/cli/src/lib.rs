@@ -510,6 +510,9 @@ struct CheckedModel {
     key: dn_models::check::CheckKey,
     /// The original template to load it with (its SHA-256), when its own differs.
     template: Option<String>,
+    /// SHA-256 of its own template as the check read it, when that is the one used. The engine
+    /// verifies it at load (#616).
+    checked_template: Option<String>,
 }
 
 /// Models that passed the check (the model, and the draft model if there is one).
@@ -518,6 +521,22 @@ struct CheckedModel {
 pub struct Checked(Vec<CheckedModel>);
 
 impl Checked {
+    /// [`confirm`](Self::confirm), and sets what the engine needs to load the model as checked:
+    /// the original template, or the hash its own must have at load.
+    pub fn confirm_load(&self, opts: &mut LoadOptions) -> Result<(), String> {
+        opts.chat_template = self.confirm()?;
+        // Nothing is verified when the original is handed over as text; else exactly what the
+        // check read: a hash, or that the model had no template.
+        opts.checked_template = match (&opts.chat_template, self.0.first()) {
+            (Some(_), _) | (None, None) => None,
+            (None, Some(m)) => Some(match &m.checked_template {
+                Some(sha) => dn_inference::CheckedTemplate::Sha256(sha.clone()),
+                None => dn_inference::CheckedTemplate::Absent,
+            }),
+        };
+        Ok(())
+    }
+
     /// `Ok(Some(template))`: load the model with this template (its original) instead of its
     /// own; `Ok(None)`: with its own.
     pub fn confirm(&self) -> Result<Option<String>, String> {
@@ -614,6 +633,7 @@ fn check_model_with(
                 origin,
                 key: *key,
                 template: r.template,
+                checked_template: r.checked_template,
             }]))
         }
         Verdict::Refuse(r) => Err(format!(
@@ -693,7 +713,7 @@ async fn run(a: RunArgs) -> Result<(), String> {
         {
             eprintln!("[dn] fit: {} (see `dn fit`)", status_label(r.status));
         }
-        opts.chat_template = checked.confirm()?;
+        checked.confirm_load(&mut opts)?;
         let m = LoadedModel::load(backend.clone(), &spec, &opts)
             .await
             .map_err(|e| e.to_string())?;
