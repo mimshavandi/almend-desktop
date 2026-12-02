@@ -26,4 +26,6 @@ The Caddyfile also cuts off slow clients (10 seconds for the headers and for the
 
 ## Limits
 
+The Relay counts requests by sender address: an IPv4 address, or an IPv6 /64, and also by network block (an IPv4 /24, an IPv6 /48) for the share of its replay cache. That stops one machine or one network from using up what others need, and the part of the cache reserved for mailboxes that already exist keeps their owners working. It can't stop an attacker who has a large pool of different IPv4 addresses (a proxy network); that kind of flood is for the host's network protection, not the Relay.
+
 The defaults are ADR-0016 §5's and are set in `dn_relay::limits::Limits`.
