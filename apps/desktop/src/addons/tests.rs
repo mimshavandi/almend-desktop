@@ -696,6 +696,13 @@ fn held_calls_and_error_messages_keep_the_tag() {
         let backend = backend::AppBackend::new(&st);
         assert_eq!(backend.held_list(&caller).await.unwrap().len(), 1);
         assert!(backend.taint().get(&gmail).is_some());
+        // Without the grant (its removal not run yet), it isn't handed back.
+        let id = PluginId::new("brief").unwrap();
+        store::revoke_origin(&st.db().unwrap(), &id, &gmail).unwrap();
+        let fresh = backend::AppBackend::new(&st);
+        assert!(fresh.held_list(&caller).await.unwrap().is_empty());
+        assert!(fresh.taint().is_empty());
+        store::grant_origin(&st.db().unwrap(), &id, &gmail, 1).unwrap();
 
         let exec = st.executor.clone().unwrap();
         let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &chat_ctx())
@@ -803,13 +810,23 @@ fn an_add_on_that_leaves_the_build_asks_again_and_keeps_its_data() {
         let manifest = a.m.clone();
         Addons::install(&st, vec![Arc::new(a)]);
         allow_chats(&st, "brief");
-        mail_chat(&st, "x");
+        let conv = mail_chat(&st, "x");
         st.addons
             .set_origin_grant(&st, "brief", "mcp:gmail", true)
             .unwrap();
         let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
         backend::AppBackend::new(&st)
             .memory_add(&caller, None, NewMemory::new("likes short briefs", vec![]))
+            .await
+            .unwrap();
+        // One kept from Gmail goes with the grant when the add-on leaves the build.
+        let tagged = backend::AppBackend::new(&st);
+        tagged
+            .read_messages(&caller, &dn_plugin_api::ChatScope::All, conv)
+            .await
+            .unwrap();
+        tagged
+            .memory_add(&caller, None, NewMemory::new("Ann: Friday", vec![]))
             .await
             .unwrap();
         let id = PluginId::new("brief").unwrap();
@@ -824,11 +841,9 @@ fn an_add_on_that_leaves_the_build_asks_again_and_keeps_its_data() {
             let db = st.db().unwrap();
             assert!(!store::has_origin_grant(&db, &id, &gmail).unwrap());
             assert!(store::state(&db, &id).unwrap().allowed.is_empty());
-            assert_eq!(
-                dn_memory::addon_list(&db, "brief").unwrap().len(),
-                1,
-                "data kept"
-            );
+            let left = dn_memory::addon_list(&db, "brief").unwrap();
+            assert_eq!(left.len(), 1, "its own data kept, the Gmail copy gone");
+            assert_eq!(left[0].0.text, "likes short briefs");
         }
         let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
         Addons::install(&st, vec![Arc::new(a)]);

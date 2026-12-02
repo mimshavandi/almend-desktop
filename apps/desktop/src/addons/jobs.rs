@@ -583,20 +583,22 @@ fn held_error(e: dn_jobs::JobsError) -> PluginError {
     }
 }
 
-/// The add-on's own calls waiting for the person's answer.
-/// The add-on's waiting calls, and the origins of what their arguments hold.
+/// The add-on's own calls waiting for the person's answer, each with the origins of what
+/// its arguments hold.
 pub(crate) fn held_of_addon(
     state: &AppState,
     plugin: &PluginId,
-) -> Result<(Vec<dn_plugin_api::HeldCall>, dn_core::origin::Origins), PluginError> {
+) -> Result<Vec<(dn_plugin_api::HeldCall, dn_core::origin::Origins)>, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
-    let rows = held::waiting_for(&lock(&db), plugin, now).map_err(held_error)?;
-    let origins = rows.iter().fold(dn_core::origin::Origins::new(), |all, h| {
-        all.union(&h.origins)
-    });
-    let calls = rows.into_iter().map(held_call).collect::<Result<_, _>>()?;
-    Ok((calls, origins))
+    held::waiting_for(&lock(&db), plugin, now)
+        .map_err(held_error)?
+        .into_iter()
+        .map(|h| {
+            let origins = h.origins.clone();
+            held_call(h).map(|c| (c, origins))
+        })
+        .collect()
 }
 
 /// The add-on takes back its own held call.

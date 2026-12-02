@@ -734,8 +734,20 @@ fn forget_origin(
 /// scopes and grants. Its data stays (content from a ruled service still follows its
 /// rules). Runs at every start while it's missing; idempotent.
 fn forget_plugin(db: &rusqlite::Connection, plugin: &str) {
-    if let Err(e) = store::forget_consent(db, plugin) {
-        tracing::warn!("could not forget the choices of add-on {plugin}: {e}");
+    // What it kept from a service it had a grant for goes with that grant, in one go.
+    let r = (|| {
+        let id = PluginId::new(plugin).map_err(|e| e.to_string())?;
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (origin, _) in store::origin_grants(&tx, &id)? {
+            forget_origin(&tx, &id, &origin)?;
+        }
+        store::forget_consent(&tx, plugin).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })();
+    if let Err(e) = r {
+        tracing::warn!(
+            "could not forget the choices of add-on {plugin}, tried again next start: {e}"
+        );
     }
 }
 

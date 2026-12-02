@@ -723,14 +723,23 @@ impl HostBackend for AppBackend {
         &'a self,
         caller: &'a Caller,
     ) -> BoxFuture<'a, Result<Vec<dn_plugin_api::HeldCall>, PluginError>> {
-        let r = self
-            .app()
-            .and_then(|app| super::jobs::held_of_addon(&app, &caller.plugin_id))
-            .map(|(calls, origins)| {
-                // Their arguments hold what the runs that queued them read.
-                self.add_taint(&origins);
-                calls
-            });
+        let r = self.app().and_then(|app| {
+            let calls = super::jobs::held_of_addon(&app, &caller.plugin_id)?;
+            let settings = app
+                .settings()
+                .map_err(|e| PluginError::unavailable(e.message))?;
+            let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+            Ok(calls
+                .into_iter()
+                // One holding a service it may no longer read isn't handed back.
+                .filter(|(_, o)| missing_grant(&db, &settings, &caller.plugin_id, o).is_none())
+                .map(|(c, o)| {
+                    // Its arguments hold what the run that queued it read.
+                    self.add_taint(&o);
+                    c
+                })
+                .collect())
+        });
         ready(r)
     }
 
