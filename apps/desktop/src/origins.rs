@@ -1,17 +1,123 @@
 //! Data origin and retention in the app (ADR-0022): which rule an origin has, where the
 //! chat model runs, and whether content may go to it.
 
+use crate::error::IpcResult;
 use crate::settings::Settings;
 use dn_core::model::ModelRef;
 use dn_core::origin::{Locality, OriginId, Origins, Rule, rule_named};
+use dn_store::retention::{PresentFn, RemoveFn};
 
-/// The rule saved for `origin` (from its Connect entry's `data_rules`), if any.
+/// Every store of content from a connected service, copies first and the source last
+/// (`dn_store::retention::run`): stored tool results, the tool ledger, memory, artifacts,
+/// the knowledge index, then chat messages and titles.
+pub const REMOVERS: &[RemoveFn] = &[
+    dn_tools::results::remove_by_origin,
+    dn_tools::ledger::remove_by_origin,
+    dn_memory::remove_by_origin,
+    dn_artifacts::store::remove_by_origin,
+    dn_knowledge::remove_by_origin,
+    dn_store::retention::remove_by_origin,
+];
+
+/// The same stores' origins, for the age sweep.
+pub const PRESENT: &[PresentFn] = &[
+    dn_tools::results::origins_present,
+    dn_tools::ledger::origins_present,
+    dn_memory::origins_present,
+    dn_artifacts::store::origins_present,
+    dn_knowledge::origins_present,
+    dn_store::retention::origins_present,
+];
+
+/// How often the age sweep runs while the app is open (it also runs at start-up).
+pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Removes what came from tool server `server_id` when its access ends (removed, signed
+/// out, or its sign-in refused), if its data rule says so (ADR-0022 §3). The revocation is
+/// recorded in the same transaction, so content stored later (after signing in again) is
+/// kept, and the removal runs again at every start. Returns how many rows changed.
+pub fn purge_server(
+    db: &mut dn_store::Connection,
+    settings: &Settings,
+    server_id: &str,
+) -> dn_store::Result<usize> {
+    let Ok(origin) = OriginId::mcp(server_id) else {
+        return Ok(0);
+    };
+    if !rule_for(settings, &origin).is_some_and(|r| r.purge_on_revoke) {
+        return Ok(0);
+    }
+    dn_store::retention::revoke_and_remove(db, &origin, REMOVERS)
+}
+
+/// At start-up: every revocation recorded so far runs again (content synced in after it,
+/// or left by work that was interrupted, goes too), then content past its rule's age goes.
+/// Returns how many rows changed.
+pub fn on_start(db: &mut dn_store::Connection, settings: &Settings) -> dn_store::Result<usize> {
+    let mut changed = 0;
+    for removal in dn_store::retention::recorded_revocations(db)? {
+        changed += dn_store::retention::run(db, &removal, REMOVERS)?;
+    }
+    Ok(changed + sweep(db, settings)?)
+}
+
+/// Removes content past its rule's age (ADR-0022 §2).
+pub fn sweep(db: &mut dn_store::Connection, settings: &Settings) -> dn_store::Result<usize> {
+    dn_store::retention::sweep(db, |o| rule_for(settings, o), PRESENT, REMOVERS)
+}
+
+impl crate::state::AppState {
+    /// [`purge_server`] on the app's database. Blocking.
+    pub fn purge_server_content(&self, server_id: &str) -> IpcResult<usize> {
+        let settings = self.settings()?;
+        Ok(purge_server(&mut *self.db()?, &settings, server_id)?)
+    }
+
+    /// [`sweep`] on the app's database. Blocking.
+    pub fn sweep_expired(&self) -> IpcResult<usize> {
+        let settings = self.settings()?;
+        Ok(sweep(&mut *self.db()?, &settings)?)
+    }
+
+    /// Runs [`Self::sweep_expired`] every [`SWEEP_EVERY`] while the app is open.
+    pub(crate) fn start_retention_sweep(self: &std::sync::Arc<Self>) {
+        let state = std::sync::Arc::downgrade(self);
+        tauri::async_runtime::spawn(async move {
+            loop {
+                tokio::time::sleep(SWEEP_EVERY).await;
+                let Some(st) = state.upgrade() else { return };
+                match tauri::async_runtime::spawn_blocking(move || st.sweep_expired()).await {
+                    Ok(Ok(0)) => {}
+                    Ok(Ok(n)) => tracing::info!("removed {n} expired item(s) of content"),
+                    Ok(Err(e)) => tracing::warn!("expired content sweep: {}", e.message),
+                    Err(e) => tracing::warn!("expired content sweep: {e}"),
+                }
+            }
+        });
+    }
+}
+
+/// The rule for content of `origin`: the one saved with its server (from its Connect
+/// entry's `data_rules`). Content of a tool server that isn't here any more (removed by an
+/// older build, or synced in from a device that has it) follows [`ORPHAN_RULE`]: only a
+/// server with a rule tags its content, so it had one, and it must still expire.
 pub fn rule_for(settings: &Settings, origin: &OriginId) -> Option<Rule> {
-    settings
+    if let Some(rule) = settings
         .data_rules
         .get(origin.as_str())
         .and_then(|name| rule_named(name))
+    {
+        return Some(rule);
+    }
+    let server = origin.as_str().strip_prefix("mcp:")?;
+    if settings.mcp_servers.iter().any(|s| s.id == server) {
+        return None;
+    }
+    rule_named(ORPHAN_RULE)
 }
+
+/// The rule of tagged content whose tool server is gone: the strictest there is.
+pub const ORPHAN_RULE: &str = "provider_mail";
 
 /// Where `model` runs: in this app, on a server on this computer or the local network
 /// (an endpoint `dn_providers::is_local_host` accepts), or in the cloud.
@@ -103,9 +209,27 @@ mod tests {
         )
     }
 
+    /// Content of a server that's gone still needs consent for a cloud model.
+    #[test]
+    fn content_of_a_server_thats_gone_keeps_the_strictest_rule() {
+        let mut s = Settings::default();
+        let gone = OriginId::new("mcp:oldmail").unwrap();
+        assert_eq!(rule_for(&s, &gone), rule_named(ORPHAN_RULE));
+        assert!(missing_consent(&s, &tagged("mcp:oldmail"), Locality::Cloud).is_some());
+        s.mcp_servers
+            .push(dn_tools::McpServerConfig::stdio("oldmail", "x", vec![]));
+        assert_eq!(rule_for(&s, &gone), None, "a server here without a rule");
+        assert_eq!(
+            rule_for(&s, &OriginId::new("plugin:outlook").unwrap()),
+            None
+        );
+    }
+
     #[test]
     fn consent_is_needed_only_for_ruled_origins_on_a_cloud_model() {
         let mut s = Settings::default();
+        s.mcp_servers
+            .push(dn_tools::McpServerConfig::stdio("gmail", "x", vec![]));
         let gmail = tagged("mcp:gmail");
         assert_eq!(
             missing_consent(&s, &gmail, Locality::Cloud),
@@ -142,5 +266,350 @@ mod tests {
         );
         assert_eq!(locality(&s, &m("remote:gone:llama")), Locality::Cloud);
         assert_eq!(locality(&s, &m("byok:openai:gpt")), Locality::Cloud);
+    }
+
+    // ---- removal of connected services' content (ADR-0022 §3, #484)
+
+    const MAIL: &str = "zebrafinch";
+
+    /// `text` from `origin` in every store: a chat message and its title, a stored tool
+    /// result, a ledger row, a memory, an artifact and the knowledge index.
+    pub(crate) fn seed_everywhere(db: &dn_store::Connection, origin: &OriginId, text: &str) {
+        tagged_message(db, origin, text);
+        let conv = dn_store::chat::create_conversation(db, "y").unwrap();
+        // Like the crates' sentinels: generation 0, at time 0.
+        let tag = Origins::one(
+            origin.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 0,
+            },
+        );
+        dn_tools::results::seed_sentinel_for_tests(db, conv.id, origin, text).unwrap();
+        let cap = format!("mcp.{}.search", origin.as_str().trim_start_matches("mcp:"));
+        let key = format!("{cap}|conv:{}|field:id={text}", conv.id);
+        dn_tools::ledger::claim_tagged(
+            db,
+            &key,
+            &cap,
+            &format!("conv:{}", conv.id),
+            &serde_json::json!({ "q": text }),
+            &tag,
+        )
+        .unwrap();
+        dn_tools::ledger::succeed(db, &key, &serde_json::json!(text)).unwrap();
+        dn_memory::seed_sentinel_for_tests(db, origin, text).unwrap();
+        dn_artifacts::store::seed_sentinel_for_tests(db, conv.id, origin, text).unwrap();
+        // Its seam records a citation under a fixed id: once per database.
+        let cited: i64 = db
+            .query_row("SELECT count(*) FROM knowledge_sources", [], |r| r.get(0))
+            .unwrap();
+        if cited == 0 {
+            dn_knowledge::seed_sentinel_for_tests(db, &format!("src-{}", conv.id), origin, text)
+                .unwrap();
+        }
+    }
+
+    /// Every table with `text` anywhere in a row.
+    pub(crate) fn tables_holding(db: &dn_store::Connection, text: &str) -> Vec<String> {
+        let tables: Vec<String> = db
+            .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let mut found = Vec::new();
+        for t in tables {
+            let mut st = db.prepare(&format!("SELECT * FROM \"{t}\"")).unwrap();
+            let cols = st.column_count();
+            let mut rows = st.query([]).unwrap();
+            'rows: while let Some(row) = rows.next().unwrap() {
+                for i in 0..cols {
+                    let hit = match row.get_ref(i).unwrap() {
+                        rusqlite::types::ValueRef::Text(b) | rusqlite::types::ValueRef::Blob(b) => {
+                            String::from_utf8_lossy(b).contains(text)
+                        }
+                        _ => false,
+                    };
+                    if hit {
+                        found.push(t.clone());
+                        break 'rows;
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn ruled(st: &crate::state::AppState, server: &str) {
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert(format!("mcp:{server}"), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+    }
+
+    fn app() -> std::sync::Arc<crate::state::AppState> {
+        let conn = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        std::sync::Arc::new(crate::state::AppState::new(
+            conn,
+            crate::models::ModelRegistry::default(),
+            crate::secrets::Keys::memory(),
+        ))
+    }
+
+    fn server(st: &std::sync::Arc<crate::state::AppState>, id: &str) {
+        let input = crate::mcp::ServerInput {
+            id: id.into(),
+            name: None,
+            transport: crate::mcp::TransportInput::StreamableHttp {
+                url: format!("https://{id}.example.test/mcp"),
+                headers: vec![],
+                oauth: true,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+            },
+        };
+        st.save_mcp_server(&input, None).unwrap();
+    }
+
+    #[test]
+    fn removing_a_ruled_server_removes_its_content_from_every_store() {
+        let st = app();
+        server(&st, "gmail");
+        server(&st, "notes");
+        ruled(&st, "gmail");
+        {
+            let db = st.db().unwrap();
+            seed_everywhere(&db, &OriginId::mcp("gmail").unwrap(), MAIL);
+            assert!(
+                tables_holding(&db, MAIL).len() >= 6,
+                "{:?}",
+                tables_holding(&db, MAIL)
+            );
+        }
+        st.remove_mcp_server_for_undo("gmail").unwrap();
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            Vec::<String>::new()
+        );
+        // The rule went with the server; Undo brings the server back, not the content.
+        st.restore_mcp_server_config("gmail").unwrap();
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            st.settings()
+                .unwrap()
+                .data_rules
+                .get("mcp:gmail")
+                .map(String::as_str),
+            Some("provider_mail"),
+            "Undo restores the rule"
+        );
+        // Content stored after the removal (a later generation) is kept when the
+        // removal runs again at start-up.
+        let settings = st.settings().unwrap();
+        let mut db = st.db().unwrap();
+        tagged_message(&db, &OriginId::mcp("gmail").unwrap(), "afterwards");
+        on_start(&mut db, &settings).unwrap();
+        assert_eq!(
+            tables_holding(&db, "afterwards"),
+            vec!["store_messages".to_owned()]
+        );
+    }
+
+    #[test]
+    fn signing_out_of_a_ruled_server_removes_its_content_and_an_unruled_one_keeps_it() {
+        let st = app();
+        server(&st, "gmail");
+        server(&st, "notes");
+        ruled(&st, "gmail");
+        {
+            let db = st.db().unwrap();
+            seed_everywhere(&db, &OriginId::mcp("gmail").unwrap(), MAIL);
+            tagged_message(&db, &OriginId::mcp("notes").unwrap(), "notetext");
+        }
+        st.sign_out_mcp_server("notes").unwrap();
+        assert_eq!(
+            st.purge_server_content("notes").unwrap(),
+            0,
+            "no rule: nothing goes"
+        );
+        st.sign_out_mcp_server("gmail").unwrap();
+        let db = st.db().unwrap();
+        assert_eq!(tables_holding(&db, MAIL), Vec::<String>::new());
+        assert_eq!(
+            tables_holding(&db, "notetext"),
+            vec!["store_messages".to_owned()]
+        );
+        assert_eq!(
+            dn_store::retention::revoked_up_to(&db, &OriginId::mcp("notes").unwrap()).unwrap(),
+            0
+        );
+    }
+
+    /// Security review: moving a ruled server to another address ends the access its
+    /// content was read with (its sign-in goes too); renaming it doesn't.
+    #[test]
+    fn moving_a_ruled_server_removes_its_content_and_renaming_it_keeps_it() {
+        let st = app();
+        server(&st, "gmail");
+        ruled(&st, "gmail");
+        tagged_message(&st.db().unwrap(), &OriginId::mcp("gmail").unwrap(), MAIL);
+        let edit = |name: Option<&str>, host: &str| crate::mcp::ServerInput {
+            id: "gmail".into(),
+            name: name.map(str::to_owned),
+            transport: crate::mcp::TransportInput::StreamableHttp {
+                url: format!("https://{host}/mcp"),
+                headers: vec![],
+                oauth: true,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+            },
+        };
+        st.save_mcp_server(&edit(Some("Mail"), "gmail.example.test"), Some("gmail"))
+            .unwrap();
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            vec!["store_messages".to_owned()]
+        );
+        st.save_mcp_server(&edit(Some("Mail"), "elsewhere.example.test"), Some("gmail"))
+            .unwrap();
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            Vec::<String>::new()
+        );
+    }
+
+    /// A ruled server whose sign-in is gone or refused at connect (needs_auth) loses its
+    /// content: the service's access ended.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_ruled_server_that_needs_sign_in_again_loses_its_content() {
+        let mut st = crate::state::AppState::new(
+            dn_store::open_in_memory(&crate::state::migration_sets()).unwrap(),
+            crate::models::ModelRegistry::default(),
+            crate::secrets::Keys::memory(),
+        );
+        let ledger = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let (gate, _rx) = dn_tools::ApprovalGate::new(4);
+        let exec = std::sync::Arc::new(dn_tools::Executor::new(
+            std::sync::Arc::new(gate),
+            std::sync::Arc::new(std::sync::Mutex::new(ledger)),
+        ));
+        st.executor = Some(std::sync::Arc::clone(&exec));
+        let st = std::sync::Arc::new(st);
+        server(&st, "gmail");
+        ruled(&st, "gmail");
+        seed_everywhere(&st.db().unwrap(), &OriginId::mcp("gmail").unwrap(), MAIL);
+        let cfg = st.mcp_server("gmail").unwrap();
+        let epoch = st.mcp_epoch_now();
+        st.connect_mcp_server(&exec, cfg, epoch).await;
+        let status = &st.mcp_statuses()["gmail"];
+        assert_eq!(status.state, "needs_auth");
+        assert!(
+            status
+                .message
+                .as_deref()
+                .unwrap_or("")
+                .contains("sign-in ended, so what came from it was removed"),
+            "{:?}",
+            status.message
+        );
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            Vec::<String>::new()
+        );
+    }
+
+    /// At start-up, a revocation recorded earlier runs again (content synced in after it),
+    /// and content past its rule's age goes, also of a server that's gone (its rule went
+    /// with it); a server here without a rule keeps its content.
+    #[test]
+    fn start_up_repeats_revocations_and_removes_expired_content() {
+        let dir = std::env::temp_dir().join(format!("dn-app-retention-{}", dn_core::Id::new()));
+        let path = dir.join("db.sqlite3");
+        {
+            let mut c = dn_store::open(&path, &crate::state::migration_sets()).unwrap();
+            let mut s = Settings::default();
+            s.data_rules
+                .insert("mcp:gmail".into(), "provider_mail".into());
+            s.data_rules
+                .insert("mcp:calendar".into(), "provider_mail".into());
+            s.mcp_servers.push(dn_tools::McpServerConfig::stdio(
+                "notes",
+                "notes-server",
+                vec![],
+            ));
+            crate::settings::save(&c, &s).unwrap();
+            let gmail = OriginId::mcp("gmail").unwrap();
+            dn_store::retention::revoke_and_remove(&mut c, &gmail, REMOVERS).unwrap();
+            // Arrived after the revocation, from before it (generation 0, as from a sync).
+            seed_everywhere(&c, &gmail, MAIL);
+            // Old content of a ruled origin that was never revoked (seeded at time 0), and
+            // of an origin without a rule.
+            seed_everywhere(&c, &OriginId::mcp("calendar").unwrap(), "meetingtext");
+            seed_everywhere(&c, &OriginId::mcp("notes").unwrap(), "notetext");
+            // A server that's gone, with no rule left: content synced in from elsewhere.
+            seed_everywhere(&c, &OriginId::mcp("oldmail").unwrap(), "orphantext");
+        }
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = crate::state::AppState::open_for_tests(&path).unwrap();
+            let db = st.db().unwrap();
+            // The revoked origin's reply was stamped at its current generation: kept.
+            assert_eq!(tables_holding(&db, MAIL), vec!["store_messages".to_owned()]);
+            // Calendar's content stamped at time 0 is gone; its reply and memory, stamped
+            // now, are kept.
+            let kept = tables_holding(&db, "meetingtext");
+            assert!(kept.contains(&"store_messages".to_owned()), "{kept:?}");
+            assert!(
+                kept.iter()
+                    .all(|t| t == "store_messages" || t.starts_with("memory_")),
+                "{kept:?}"
+            );
+            assert!(tables_holding(&db, "notetext").len() >= 6);
+            let orphan = tables_holding(&db, "orphantext");
+            assert!(
+                orphan
+                    .iter()
+                    .all(|t| t == "store_messages" || t.starts_with("memory_")),
+                "only what was stamped now is left: {orphan:?}"
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A chat reply with `text`, stamped as content of `origin` stored now.
+    fn tagged_message(db: &dn_store::Connection, origin: &OriginId, text: &str) {
+        let conv = dn_store::chat::create_conversation(db, "x").unwrap();
+        let tag = Origins::one(
+            origin.clone(),
+            dn_store::retention::stamp(db, origin).unwrap(),
+        );
+        let a = dn_store::chat::add_message(
+            db,
+            conv.id,
+            dn_store::chat::NewMessage::assistant_placeholder(None),
+        )
+        .unwrap();
+        dn_store::chat::finish_message_with_origins(
+            db,
+            a.id,
+            dn_store::chat::MessageOutcome {
+                content: vec![dn_core::chat::ContentPart::Text {
+                    text: format!("{text} in a reply"),
+                }],
+                tool_calls: vec![],
+                status: dn_store::chat::MessageStatus::Complete,
+                finish_reason: None,
+                error: None,
+            },
+            &tag,
+        )
+        .unwrap();
     }
 }

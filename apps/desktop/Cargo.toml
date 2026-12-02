@@ -103,6 +103,11 @@ aws-lc-rs.workspace = true
 [dev-dependencies]
 dn-addons = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
+# Their test seams, for the app's no-leftovers test of connected services' content (ADR-0022).
+dn-tools = { path = "../../crates/dn-tools", features = ["test-seams"] }
+dn-artifacts = { path = "../../crates/dn-artifacts", features = ["test-seams"] }
+dn-knowledge = { path = "../../crates/dn-knowledge", features = ["test-seams"] }
+dn-memory = { path = "../../crates/dn-memory", features = ["test-seams"] }
 
 [lints]
 workspace = true

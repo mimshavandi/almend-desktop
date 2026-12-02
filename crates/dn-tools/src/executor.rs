@@ -1347,11 +1347,24 @@ impl Executor {
         }
 
         let mut guard = None;
+        // A server with a data rule (ADR-0022): the row holds its content, so it carries
+        // the origin like the result does.
+        let tag = self
+            .rd(&self.tagged)
+            .and_then(|t| t.get(&cap.server_id).cloned());
         let attempt_base = match &key {
             Some(key) => {
-                match self
-                    .with_ledger(&id, |c| ledger::claim(c, key, &id, &scope, &call.arguments))?
-                {
+                match self.with_ledger(&id, |c| {
+                    let origins = match &tag {
+                        Some(o) => dn_core::origin::Origins::one(
+                            o.clone(),
+                            dn_store::retention::stamp(c, o)
+                                .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?,
+                        ),
+                        None => dn_core::origin::Origins::new(),
+                    };
+                    ledger::claim_tagged(c, key, &id, &scope, &call.arguments, &origins)
+                })? {
                     Claim::Acquired { attempt } => {
                         guard = Some(ClaimGuard {
                             ledger: self.ledger.clone(),
