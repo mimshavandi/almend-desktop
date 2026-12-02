@@ -69,6 +69,9 @@ pub struct NodeState {
     /// nothing. Held while the Node is recorded, so a cancel can't slip in between.
     active: tokio::sync::Mutex<Option<u64>>,
     next_join: std::sync::atomic::AtomicU64,
+    /// Counts cancels, so one that arrives while a join is still being set up (reaching
+    /// the Node, reading the keychain) isn't lost.
+    cancels: std::sync::atomic::AtomicU64,
     /// Sync with the paired Node (crate::node_sync).
     pub sync: crate::node_sync::SyncControl,
 }
@@ -331,6 +334,10 @@ pub async fn join_begin(
     node: &NodeState,
     link_text: &str,
 ) -> IpcResult<JoinStarted> {
+    use std::sync::atomic::Ordering;
+    let cancels_at_start = node.cancels.load(Ordering::SeqCst);
+    // A new join replaces any older one: an older join still waiting stops now.
+    *node.active.lock().await = None;
     let now = (dn_store::now_ms() / 1000) as u64;
     let link = PairingLink::parse(link_text, now).map_err(|e| link_problem(&e))?;
     let st = state.clone();
@@ -352,9 +359,7 @@ pub async fn join_begin(
     if let Some(old) = pending.take() {
         old.cancel().await;
     }
-    let id = node
-        .next_join
-        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let id = node.next_join.fetch_add(1, Ordering::SeqCst);
     // A link with the Node's own address pairs directly; one without it, through its Relay.
     let started = match (link.address.clone(), link.relay.clone()) {
         (Some(address), _) => begin_direct(id, keys, link, address).await?,
@@ -367,6 +372,11 @@ pub async fn join_begin(
         }
     };
     let (join, numbers) = started;
+    // A cancel (or Delete all) that came while this was being set up wins.
+    if node.cancels.load(Ordering::SeqCst) != cancels_at_start {
+        join.cancel().await;
+        return Err(join_stopped());
+    }
     *pending = Some(join);
     *node.active.lock().await = Some(id);
     Ok(numbers)
@@ -556,11 +566,15 @@ pub async fn join_wait(
     })
     .await
     .map_err(|e| IpcError::new("node", e.to_string()));
+    let saved = saved.and_then(|r| r);
+    if saved.is_ok() {
+        // Paired: sync starts (the first round seeds what's already here). Started while
+        // `active` is still held, so a Delete all waiting on it finds the task and stops it.
+        crate::node_sync::start(state);
+    }
     *active = None;
     drop(active);
-    saved??;
-    // Paired: sync starts (the first round seeds what's already here).
-    crate::node_sync::start(state);
+    saved?;
     overview(state).await
 }
 
@@ -593,7 +607,10 @@ pub async fn sync_now(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
 
 /// "They don't match" or Cancel: stops the join; nothing is added.
 pub async fn join_cancel(node: &NodeState) {
-    // A join already waiting sees this and stops; one not yet waiting is closed here.
+    // A join still being set up sees the count change; one already waiting sees `active`
+    // cleared and stops; one in between is closed here.
+    node.cancels
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     *node.active.lock().await = None;
     if let Some(p) = node.pending.lock().await.take() {
         p.cancel().await;
@@ -707,6 +724,16 @@ mod tests {
         confirm: bool,
         wait: Duration,
     ) -> (String, tokio::task::JoinHandle<()>) {
+        fake_node_slow(confirm, Duration::ZERO, wait).await
+    }
+
+    /// A Node that takes `greet` before it answers the connection, then has its person
+    /// answer `confirm` after `wait`.
+    async fn fake_node_slow(
+        confirm: bool,
+        greet: Duration,
+        wait: Duration,
+    ) -> (String, tokio::task::JoinHandle<()>) {
         let keys = Arc::new(DeviceKeys::generate().unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -718,7 +745,10 @@ mod tests {
         ));
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let mut ch = transport::accept(stream, &keys).await.unwrap();
+            tokio::time::sleep(greet).await;
+            let Ok(mut ch) = transport::accept(stream, &keys).await else {
+                return;
+            };
             let now = || (dn_store::now_ms() / 1000) as u64;
             let Ok(req) = transport::read_join(&db, &mut ch, &mut offer, now).await else {
                 return;
@@ -918,6 +948,29 @@ mod tests {
         assert_eq!(e.code, "node_join_stopped");
         // The Node's yes comes after; still nothing here.
         tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(link::get(&st.db().unwrap()).unwrap().is_none());
+    }
+
+    /// A cancel (or Delete all) while the join is still reaching the Node isn't lost: the
+    /// join that then comes up is closed, and a later yes records nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancel_while_the_join_is_being_set_up_is_not_lost() {
+        let (link, _node) =
+            fake_node_slow(true, Duration::from_millis(400), Duration::from_millis(100)).await;
+        let st = state();
+        let begin = {
+            let st = st.clone();
+            tokio::spawn(async move { join_begin(&st, &st.node, &link).await })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        join_cancel(&st.node).await;
+        let r = begin.await.unwrap();
+        assert_eq!(r.unwrap_err().code, "node_join_stopped");
+        assert_eq!(
+            join_wait(&st, &st.node).await.unwrap_err().code,
+            "node_no_join"
+        );
+        tokio::time::sleep(Duration::from_millis(400)).await;
         assert!(link::get(&st.db().unwrap()).unwrap().is_none());
     }
 
