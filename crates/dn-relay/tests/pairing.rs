@@ -100,4 +100,16 @@ fn only_https_or_this_machine_is_a_relay_address() {
     assert!(HttpRelay::new("http://127.0.0.1.evil.example").is_err());
     assert!(HttpRelay::new("https://user:pw@relay.example.net").is_err());
     assert!(HttpRelay::new("ftp://relay.example.net").is_err());
+    // Userinfo can't make another host look local.
+    for evil in [
+        "http://localhost:80@evil.example",
+        "http://127.0.0.1:1@evil.example",
+        "http://localhost@evil.example",
+        "http://localhost.evil.example",
+        "http://127.0.0.1:8787?x=1",
+        "http://[::1]:8787@evil.example",
+    ] {
+        assert!(HttpRelay::new(evil).is_err(), "{evil}");
+    }
+    assert!(HttpRelay::new("http://[::1]:8787").is_ok());
 }

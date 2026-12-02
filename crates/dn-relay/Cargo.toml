@@ -11,7 +11,7 @@ rust-version.workspace = true
 # The HTTP server (`almend-relay`, #315). The desktop app and the Node don't turn it on.
 server = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json"]
 # The HTTP client: `HttpRelay`, the pairing Relay over HTTPS (#315).
-client = ["dep:reqwest", "dep:serde_json"]
+client = ["dep:reqwest", "dep:serde_json", "dep:url"]
 
 [[bin]]
 name = "almend-relay"
@@ -28,6 +28,7 @@ rusqlite.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
+url = { version = "2", optional = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "signal"], optional = true }
 
 [dev-dependencies]

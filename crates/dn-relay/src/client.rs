@@ -31,16 +31,37 @@ fn now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// A Relay on this machine: `http`, no user name or password, no query or fragment, and a
+/// host that is exactly `localhost`, `127.0.0.1` or `::1`. Parsed, never split by hand, so
+/// `http://localhost:80@evil.example` is not one.
 fn local_http(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("http://") else {
+    use url::{Host, Url};
+    let Ok(u) = Url::parse(url) else {
         return false;
     };
-    let host = rest.split(['/', ':']).next().unwrap_or("");
-    host == "127.0.0.1" || host == "localhost"
+    u.scheme() == "http"
+        && u.username().is_empty()
+        && u.password().is_none()
+        && u.query().is_none()
+        && u.fragment().is_none()
+        && match u.host() {
+            Some(Host::Domain(d)) => d == "localhost",
+            Some(Host::Ipv4(a)) => a.is_loopback(),
+            Some(Host::Ipv6(a)) => a.is_loopback(),
+            None => false,
+        }
 }
 
+/// A Relay's words are shown as they are, but a hostile one can't flood the screen or hide
+/// text in control characters.
 fn refused(e: impl std::fmt::Display) -> SyncError {
-    SyncError::Relay(e.to_string())
+    let text: String = e
+        .to_string()
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(200)
+        .collect();
+    SyncError::Relay(text)
 }
 
 impl HttpRelay {
@@ -50,7 +71,12 @@ impl HttpRelay {
         if !(valid_relay_url(base) || local_http(base)) {
             return Err(SyncError::BadLink("the Relay isn't an https address"));
         }
-        let http = Client::builder()
+        let mut builder = Client::builder();
+        if local_http(base) {
+            // A Relay on this machine is never reached through a proxy.
+            builder = builder.no_proxy();
+        }
+        let http = builder
             // A Relay never redirects; a redirect would send a signed request elsewhere.
             .redirect(redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
