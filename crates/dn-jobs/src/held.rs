@@ -655,7 +655,6 @@ pub fn recover(conn: &Connection) -> Result<usize> {
     )?)
 }
 
-/// Deletes one add-on's held calls.
 /// Removes held calls whose content `removal` applies to (ADR-0022 §3): they're deleted,
 /// whatever their state, so a call of a revoked or expired origin never runs. One that is
 /// running now keeps its row (the runner finishes it) with its arguments and summary
@@ -704,6 +703,7 @@ fn sql(e: impl std::fmt::Display) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(e.to_string().into())
 }
 
+/// Deletes one add-on's held calls.
 pub fn delete_plugin(conn: &Connection, plugin: &dn_plugin_api::PluginId) -> Result<()> {
     conn.execute(
         "DELETE FROM held_approvals WHERE plugin_id = ?1",
