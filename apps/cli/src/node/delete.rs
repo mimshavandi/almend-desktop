@@ -175,11 +175,13 @@ fn delete_keys(
             .delete(&server::legacy_keys_on())
             .map_err(|e| format!("couldn't finish deleting the Node's keys: {e}"))?
     {
-        // Its old identity stays: the desktop on this user may use the same item.
+        // Its old identity and group keys stay: the desktop on this user may use the same
+        // items.
         eprintln!(
-            "dn node: the keychain item device/identity under {} was left: this Node kept \
-             it there before it had its own, and the desktop app on this user uses the same \
-             name. If the desktop app isn't used on this user, remove it by hand",
+            "dn node: the keychain items device/identity and device/group.* under {} were \
+             left: this Node kept them there before it had its own, and the desktop app on \
+             this user uses the same names. If the desktop app isn't used on this user, \
+             remove them by hand",
             dn_secrets::DEFAULT_SERVICE
         );
     }

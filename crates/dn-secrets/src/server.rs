@@ -155,8 +155,10 @@ pub fn legacy_keys_on() -> SecretId {
 /// has checked that it's this Node's, and then sets [`legacy_keys_on`].
 ///
 /// With that marker, the Node's group and records keys move: one missing here is copied
-/// from there when it's read, and deleting one deletes both copies, so a key rotation or
-/// `delete-all` leaves no old key behind. Without it, nothing is read from or deleted in
+/// from there when it's read. Deleting a records key deletes both copies, so a key rotation
+/// or `delete-all` leaves no old one behind: only the Node keeps those. A group key's old
+/// copy stays: a desktop on the same user paired into the Node's group keeps the same key
+/// under the same name. Without the marker, nothing is read from or deleted in
 /// the desktop's service. Nothing outside `device/…` ever is, so the Node never picks up a
 /// desktop's tokens.
 struct KeychainServerStore {
@@ -186,7 +188,9 @@ impl SecretStore for KeychainServerStore {
     }
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
         let here = self.current.delete(id)?;
-        let there = self.moves(id)? && self.legacy.delete(id)?;
+        let there = id.account().starts_with("device/records.")
+            && self.moves(id)?
+            && self.legacy.delete(id)?;
         Ok(here || there)
     }
 }
@@ -1331,7 +1335,7 @@ mod tests {
         assert!(desktop.get(&old_group).unwrap().is_some());
 
         // A Node from before, its identity checked (the marker): its records and group keys
-        // move. One is copied when read, and deleting it (a rotation's end, `delete-all`)
+        // are copied when read. Deleting a records key (a rotation's end, `delete-all`)
         // deletes both copies, so no old key is left to open a backup.
         node.set(&legacy_keys_on(), &Secret::new("1")).unwrap();
         assert_eq!(
@@ -1342,8 +1346,21 @@ mod tests {
         assert_eq!(desktop.get(&old_records).unwrap(), None);
         assert_eq!(node.get(&old_records).unwrap(), None);
         // One never read is deleted there too.
+        let older_records = SecretId::device("records.1");
+        desktop
+            .set(&older_records, &Secret::new("older-records"))
+            .unwrap();
+        assert!(node.delete(&older_records).unwrap());
+        assert_eq!(desktop.get(&older_records).unwrap(), None);
+        // A group key is copied, and its old copy stays: a desktop on this user paired into
+        // the Node's group keeps the same key under the same name.
+        assert_eq!(node.get(&old_group).unwrap().unwrap().expose(), "old-group");
         assert!(node.delete(&old_group).unwrap());
-        assert_eq!(desktop.get(&old_group).unwrap(), None);
+        assert_eq!(
+            desktop.get(&old_group).unwrap().unwrap().expose(),
+            "old-group",
+            "the desktop keeps the keys of a group it's still in"
+        );
         // The identity still never is.
         assert_eq!(node.get(&identity).unwrap(), None);
         assert!(desktop.get(&identity).unwrap().is_some());
