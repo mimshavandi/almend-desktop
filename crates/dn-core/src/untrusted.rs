@@ -1,6 +1,6 @@
 //! One format for untrusted content in a prompt (ADR-0020 §2.4).
 //!
-//! Everything not written by the person or by Demios (project files, retrieved text, web and
+//! Everything not written by the person or by Almend (project files, retrieved text, web and
 //! tool output, an add-on's quoted mail or calendar) goes into the prompt through
 //! [`block`]: in its own delimited block, labelled with its source, with anything in it that
 //! could pass for a delimiter neutralised, so it can't close its block and continue "outside".
