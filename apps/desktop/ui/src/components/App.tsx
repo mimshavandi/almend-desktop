@@ -1141,6 +1141,7 @@ function Shell({ api }: { api: Api }) {
           modelName={(ref) => modelName(ref, catalog)}
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
+          onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}
           notice={catalog?.chat_model_tools === false ? NO_ARTIFACT_TOOLS : null}
         />
       )}

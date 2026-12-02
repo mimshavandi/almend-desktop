@@ -79,6 +79,9 @@ function webviewLabel(): string | null {
     if (!d || d.channel !== CHANNEL || d.type !== "render" || typeof d.html !== "string") return;
     done = true;
     window.removeEventListener("message", onMessage);
+    // The render's bridge port, for the bridge script at the top of the document to take.
+    const port = e.ports[0];
+    if (port) Object.defineProperty(window, "__dnPort", { value: port, configurable: true });
     // Same document, same CSP: document.open keeps the policy and clears all listeners.
     document.open();
     document.write(d.html);
