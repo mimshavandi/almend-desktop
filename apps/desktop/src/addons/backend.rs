@@ -327,7 +327,7 @@ impl HostBackend for AppBackend {
                 &item.text,
                 &chats,
                 // And what the run read: the memory goes with that content too.
-                Origins::one(origin, stamp).union(&self.taint()),
+                Origins::one(origin, stamp).union(&taint),
             )
             .map_err(memory_err)?;
             parse_id(&it.id)
