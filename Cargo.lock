@@ -1501,6 +1501,7 @@ dependencies = [
  "dn-models",
  "dn-plugin-api",
  "dn-providers",
+ "dn-relay",
  "dn-runtime",
  "dn-secrets",
  "dn-store",
