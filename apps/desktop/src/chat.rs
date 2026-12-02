@@ -2813,6 +2813,11 @@ mod tests {
         .unwrap();
         let cloud: ModelRef = "byok:openai:gpt".parse().unwrap();
         let local: ModelRef = "local:qwen".parse().unwrap();
+        // A Gmail server here without a rule (one that's gone keeps the strictest rule).
+        let mut s = crate::settings::load(&db).unwrap();
+        s.mcp_servers
+            .push(dn_tools::McpServerConfig::stdio("gmail", "x", vec![]));
+        crate::settings::save(&db, &s).unwrap();
         assert!(
             check_consent(&db, conv.id, &cloud).is_ok(),
             "no rule: nothing to ask"
