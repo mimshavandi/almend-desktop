@@ -447,6 +447,18 @@ fn badge_skeleton(badge: &str) -> String {
         .collect()
 }
 
+/// Refuses text that says one of the host's own marks ([`RESERVED_BADGE_WORDS`]), so a badge
+/// or a label can't pass for the model's badge drawn beside it.
+fn no_host_marks(what: &str, s: &str) -> Result<(), PluginError> {
+    let lower = badge_skeleton(s);
+    match RESERVED_BADGE_WORDS.iter().find(|w| lower.contains(*w)) {
+        Some(w) => Err(PluginError::invalid(format!(
+            "{what} says \"{w}\", which only the app's own marks say"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// Whether the model text lines `texts` come from `answer`, in its order: each is one whole
 /// line of the answer, or what follows the first ": " or a leading "- " or "* " of one, so
 /// an add-on can split the answer into labelled lines but not pick words out of it. An
@@ -599,12 +611,7 @@ fn check_block(b: &Block, depth: usize, c: &mut Check<'_>) -> Result<(), PluginE
                         return Err(PluginError::invalid("A badge is empty"));
                     }
                     c.text("A badge", badge, MAX_BADGE_CHARS)?;
-                    let lower = badge_skeleton(badge);
-                    if let Some(w) = RESERVED_BADGE_WORDS.iter().find(|w| lower.contains(*w)) {
-                        return Err(PluginError::invalid(format!(
-                            "A badge says \"{w}\", which only the app's own marks say"
-                        )));
-                    }
+                    no_host_marks("A badge", badge)?;
                 }
                 if i.actions.len() > MAX_ITEM_ACTIONS {
                     return Err(PluginError::invalid(format!(
@@ -662,6 +669,7 @@ fn check_block(b: &Block, depth: usize, c: &mut Check<'_>) -> Result<(), PluginE
             }
             lines.iter().try_for_each(|l| {
                 c.text("A model text label", &l.label, MAX_MODEL_LABEL)?;
+                no_host_marks("A model text label", &l.label)?;
                 if l.text.trim().is_empty() {
                     return Err(PluginError::invalid("A model text line is empty"));
                 }
@@ -862,6 +870,25 @@ mod tests {
         assert!(check(tool(serde_json::json!({ "id": "m1" }))).is_ok());
         let huge = serde_json::json!({ "id": "x".repeat(MAX_TOOL_ARGUMENTS) });
         assert!(check(tool(huge)).is_err());
+    }
+
+    #[test]
+    fn a_model_lines_label_cannot_imitate_the_models_badge() {
+        let block = |label: &str| Block::ModelText {
+            receipt: ReceiptId(Id::new()),
+            source: "your mail".into(),
+            completeness: Completeness::MayBeIncomplete,
+            lines: vec![ModelLine::new(label, "access")],
+        };
+        for bad in [
+            "On this device · Qwen3 8B",
+            "On\u{00A0}this device",
+            "Cloud",
+            "Verified",
+        ] {
+            assert!(check(vec![block(bad)]).is_err(), "{bad}");
+        }
+        assert!(check(vec![block("Ruben Osei, you're waiting for")]).is_ok());
     }
 
     #[test]
