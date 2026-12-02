@@ -21,46 +21,18 @@ pub mod backend;
 pub mod commands;
 pub mod jobs;
 pub mod model;
-pub mod store;
+
+pub(crate) use dn_addons::not_offered;
+pub use dn_addons::{NotRunning, store};
+use dn_addons::{grants_for, register};
 
 use crate::state::AppState;
 use dn_plugin_api::{
-    Consent, Grants, GrantsHandle, Permission, Plugin, PluginError, PluginId, PluginManifest,
-    Registrar, Registrations,
+    Consent, Grants, GrantsHandle, Permission, Plugin, PluginId, PluginManifest, Registrations,
 };
 use serde::Serialize;
 use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, Weak};
-
-/// Why an add-on isn't running, in the person's words (AddonsSettings, "Why an add-on
-/// isn't running").
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum NotRunning {
-    /// Built for another interface version.
-    Incompatible { message: String },
-    /// Its manifest or `register` failed, or a claim was refused.
-    FailedToStart { message: String },
-    /// A handler panicked; off until restart.
-    Stopped { message: String },
-    /// "Delete all local data" ran; it starts again with the next launch.
-    DataDeleted,
-}
-
-impl NotRunning {
-    pub fn message(&self, name: &str) -> String {
-        match self {
-            Self::Incompatible { message } => message.clone(),
-            Self::FailedToStart { message } => format!("{name} couldn't start: {message}"),
-            Self::Stopped { .. } => {
-                format!("{name} stopped after an error and is off until Almend restarts.")
-            }
-            Self::DataDeleted => {
-                format!("{name}'s data was deleted. It starts again when Almend restarts.")
-            }
-        }
-    }
-}
 
 /// One add-on as the registry holds it.
 pub(crate) struct Entry {
@@ -88,6 +60,8 @@ pub struct Addons {
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
     /// and row until a run gets a model or the switch goes off.
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// Add-on views: who listens for redraws, and what each view last drew (#534).
+    views: Mutex<views::ViewState>,
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -105,33 +79,6 @@ pub const CLOUD_CONSENT_TTL: std::time::Duration = std::time::Duration::from_sec
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
-}
-
-/// Grants from what was stored, limited to what this version asks for (a permission the
-/// add-on no longer asks for is dropped, never carried over).
-fn grants_for(manifest: &PluginManifest, st: &store::AddonState) -> Grants {
-    let allowed: Vec<Permission> = st
-        .allowed
-        .iter()
-        .copied()
-        .filter(|p| manifest.asks_for(*p))
-        .collect();
-    let consent = Consent::new(allowed)
-        .with_chats(st.chats.clone())
-        .with_knowledge_projects(st.knowledge.clone());
-    Grants::new(manifest, consent).unwrap_or_else(|_| Grants::none())
-}
-
-/// Runs `register` with a panic caught: a panicking add-on isn't loaded.
-fn register(plugin: &Arc<dyn Plugin>, manifest: &PluginManifest) -> Result<Registrations, String> {
-    let mut r = Registrar::new(manifest);
-    let outcome =
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| plugin.register(&mut r)));
-    match outcome {
-        Ok(Ok(())) => Ok(r.finish()),
-        Ok(Err(e)) => Err(e.message),
-        Err(_) => Err("it stopped with an internal error while starting".into()),
-    }
 }
 
 impl Addons {
@@ -244,6 +191,7 @@ impl Addons {
         }
         drop(db);
         *lock(&me.entries) = entries;
+        me.forget_drawn(None);
         me.sync_tools(state);
         me.jobs.rebuild(state);
     }
@@ -626,6 +574,9 @@ impl Addons {
         let db = state.db().map_err(|e| e.message)?;
         store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
         drop(db);
+        if !on {
+            self.forget_drawn(Some(manifest.id.as_str()));
+        }
         self.sync_tools(state);
         self.jobs.rebuild(state);
         Ok(())
@@ -638,6 +589,7 @@ impl Addons {
     pub async fn delete_all(&self, state: &Arc<AppState>) -> Vec<String> {
         let mut failed = Vec::new();
         self.jobs.stop_for_deletion(state);
+        self.forget_drawn(None);
         let loaded: Vec<(Arc<dyn Plugin>, PluginManifest)> = {
             let mut entries = lock(&self.entries);
             for e in entries.iter_mut() {
@@ -818,13 +770,6 @@ pub struct ConsentRequest {
     pub permissions: Vec<PermissionView>,
 }
 
-/// A clear message for a host service this version doesn't offer add-ons yet.
-pub(crate) fn not_offered(caller: &dn_plugin_api::Caller, what: &str) -> PluginError {
-    PluginError::unavailable(format!(
-        "{} can't use {what}: this version of Almend doesn't offer it to add-ons yet",
-        caller.plugin_name
-    ))
-}
-
 #[cfg(test)]
 mod tests;
+pub mod views;
