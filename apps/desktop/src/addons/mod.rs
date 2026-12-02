@@ -81,6 +81,8 @@ pub struct Addons {
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
     /// Each add-on's own database, once opened (#600).
     pub(crate) dbs: db::Dbs,
+    /// Add-on views: who listens for redraws, and what each view last drew (#534).
+    views: Mutex<views::ViewState>,
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -233,13 +235,14 @@ impl Addons {
         // a removal left from before, or the ones just recorded for add-ons that left.
         db::retry_pending(state);
         *lock(&me.entries) = entries;
+        me.forget_drawn(None);
         me.sync_tools(state);
         me.jobs.rebuild(state);
     }
 
     /// Lets add-on `id` read content from the connected service `origin`, or takes that
     /// away (ADR-0022 Amendment A). Taking it away removes what the add-on kept from it:
-    /// its memories and held calls holding that content. Blocking.
+    /// its memories, held calls and model receipts holding that content. Blocking.
     pub fn set_origin_grant(
         &self,
         state: &Arc<AppState>,
@@ -716,6 +719,9 @@ impl Addons {
             let db = state.db().map_err(|e| e.message)?;
             store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
             drop(db);
+            if !on {
+                self.forget_drawn(Some(manifest.id.as_str()));
+            }
             self.sync_tools_held(state);
         }
         self.jobs.rebuild(state);
@@ -729,6 +735,7 @@ impl Addons {
     pub async fn delete_all(&self, state: &Arc<AppState>) -> Vec<String> {
         let mut failed = Vec::new();
         self.jobs.stop_for_deletion(state);
+        self.forget_drawn(None);
         let loaded: Vec<(Arc<dyn Plugin>, PluginManifest)> = {
             let mut entries = lock(&self.entries);
             for e in entries.iter_mut() {
@@ -799,6 +806,7 @@ fn forget_origin(
         }
     }
     dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
+    store::remove_plugin_receipts(db, plugin, origin).map_err(|e| e.to_string())?;
     // Its own database (#600) is a file outside this transaction: `set_origin_grant`
     // removes its rows of `origin` after the commit (`db::remove_origin`).
     Ok(())
@@ -970,3 +978,4 @@ pub struct ConsentRequest {
 
 #[cfg(test)]
 mod tests;
+pub mod views;
