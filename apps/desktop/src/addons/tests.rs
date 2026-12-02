@@ -891,6 +891,56 @@ fn a_run_in_flight_cant_write_after_its_grant_is_taken_away() {
     });
 }
 
+/// Re-check of #665: a grant taken away while a call is being held is seen by the hold,
+/// because the grant is checked in the hold's own transaction (it waits for the take-away
+/// to commit, then refuses). No tagged row is left behind.
+#[test]
+fn a_grant_taken_away_during_a_hold_is_seen_by_it() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        mail_chat(&st, "x");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let id = PluginId::new("brief").unwrap();
+        // The take-away, on the app's connection, holds the write lock; the hold runs on
+        // the jobs connection to the same file.
+        let main = st.db().unwrap();
+        let tx =
+            rusqlite::Transaction::new_unchecked(&main, rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+        store::revoke_origin(&tx, &id, &gmail).unwrap();
+        let (st2, caller2, taint2) = (Arc::clone(&st), caller.clone(), taint.clone());
+        let hold = std::thread::spawn(move || {
+            super::jobs::hold_tool(
+                &st2,
+                &caller2,
+                "daily",
+                "plugin.brief.save",
+                &serde_json::json!({ "text": "Ann's invoice" }),
+                &taint2,
+            )
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        tx.commit().unwrap();
+        drop(main);
+        let e = hold.join().unwrap().unwrap_err();
+        assert!(e.message.contains("may no longer read"), "{}", e.message);
+        assert!(
+            super::jobs::held_of_addon(&st, &id).unwrap().is_empty(),
+            "nothing held"
+        );
+    });
+}
+
 /// Review of #661 (5): a service removed with its rules takes the add-ons' grants along,
 /// and a grant for a service that's gone can still be turned off.
 #[test]
