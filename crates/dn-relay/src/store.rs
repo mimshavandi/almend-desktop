@@ -4,7 +4,7 @@
 
 use crate::guard::{Admitted, Guard};
 use crate::limits::{Kind, Limits};
-use crate::request::{DeliveryGrant, Op, SignedRequest};
+use crate::request::{DeliveryGrant, Op, SignedRequest, Slot};
 use crate::{RelayError, Result};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use dn_sync::PublicIdentity;
@@ -117,6 +117,7 @@ struct Row {
     ttl: u64,
     closed: bool,
     delivered: bool,
+    created_at: u64,
 }
 
 pub struct Store<'a> {
@@ -141,7 +142,7 @@ impl<'a> Store<'a> {
         let r = self
             .conn
             .query_row(
-                "SELECT owner_ed25519, kind, ttl_secs, expires_at, closed_at, delivered
+                "SELECT owner_ed25519, kind, ttl_secs, expires_at, closed_at, delivered, created_at
                  FROM relay_mailbox WHERE id = ?1",
                 [&id.0[..]],
                 |r| {
@@ -152,6 +153,7 @@ impl<'a> Store<'a> {
                         r.get::<_, Option<i64>>(3)?,
                         r.get::<_, Option<i64>>(4)?,
                         r.get::<_, i64>(5)?,
+                        r.get::<_, i64>(6)?,
                     ))
                 },
             )
@@ -184,16 +186,8 @@ impl<'a> Store<'a> {
             ttl: r.2 as u64,
             closed,
             delivered: r.5 != 0,
+            created_at: r.6 as u64,
         })
-    }
-
-    /// The owner's Ed25519 key, so the caller can check a signed request before acting.
-    fn owner_key(&self, id: &MailboxId, now: u64) -> Result<[u8; 32]> {
-        let row = self.row(id, now)?;
-        if row.closed {
-            return Err(RelayError::Closed);
-        }
-        Ok(row.owner)
     }
 
     /// The settings a Create may ask for, checked before anything is spent on the request.
@@ -295,8 +289,22 @@ impl<'a> Store<'a> {
             return Err(RelayError::BadSignature);
         }
         counted(&adm, id, false)?;
-        let owner = self.owner_key(id, now)?;
-        req.check(&owner, body, now, &mut guard.nonces, adm.address)
+        let row = self.row(id, now)?;
+        if row.closed {
+            return Err(RelayError::Closed);
+        }
+        let slot = self.slot(&adm, &row, now);
+        req.check(&row.owner, body, now, &mut guard.nonces, slot)
+    }
+
+    /// Where a request's replay-cache slot is charged. Requests for a mailbox that has
+    /// existed a while may use the part of the cache kept back for them.
+    fn slot(&self, adm: &Admitted, row: &Row, now: u64) -> Slot {
+        Slot {
+            address: adm.address,
+            group: adm.group,
+            established: row.created_at + self.limits.established_secs <= now,
+        }
     }
 
     /// Creates a mailbox for `new.owner` on a `Create` request signed by the owner's Ed25519
@@ -321,12 +329,17 @@ impl<'a> Store<'a> {
         if self.taken(&id)? {
             return Err(RelayError::Exists);
         }
+        let slot = Slot {
+            address: adm.address,
+            group: adm.group,
+            established: false,
+        };
         req.check(
             &owner.ed25519,
             &create_body(new),
             now,
             &mut guard.nonces,
-            adm.address,
+            slot,
         )?;
         self.create(owner, new.kind, new.ttl, new.expires_at, now)
     }
@@ -388,12 +401,13 @@ impl<'a> Store<'a> {
         guard: &mut Guard,
     ) -> Result<()> {
         // Closing twice is fine, so a closed mailbox still answers its owner.
-        let owner = self.row(&req.mailbox, now)?.owner;
+        let row = self.row(&req.mailbox, now)?;
         if req.op != Op::Close {
             return Err(RelayError::BadSignature);
         }
         counted(&adm, &req.mailbox, false)?;
-        req.check(&owner, b"", now, &mut guard.nonces, adm.address)?;
+        let slot = self.slot(&adm, &row, now);
+        req.check(&row.owner, b"", now, &mut guard.nonces, slot)?;
         self.close(&req.mailbox, now)
     }
 
@@ -404,12 +418,13 @@ impl<'a> Store<'a> {
         adm: Admitted,
         guard: &mut Guard,
     ) -> Result<Stats> {
-        let owner = self.row(&req.mailbox, now)?.owner;
+        let row = self.row(&req.mailbox, now)?;
         if req.op != Op::Stats {
             return Err(RelayError::BadSignature);
         }
         counted(&adm, &req.mailbox, false)?;
-        req.check(&owner, b"", now, &mut guard.nonces, adm.address)?;
+        let slot = self.slot(&adm, &row, now);
+        req.check(&row.owner, b"", now, &mut guard.nonces, slot)?;
         self.stats(&req.mailbox, now)
     }
 
@@ -451,7 +466,8 @@ impl<'a> Store<'a> {
             if request.op != Op::Deliver || request.mailbox != *id {
                 return Err(RelayError::BadSignature);
             }
-            request.check(&grant.sender, body, now, &mut guard.nonces, adm.address)?;
+            let slot = self.slot(&adm, &row, now);
+            request.check(&grant.sender, body, now, &mut guard.nonces, slot)?;
         }
         self.conn.execute(
             "INSERT INTO relay_message (id, mailbox, body, size, arrived_at)
@@ -1122,6 +1138,52 @@ mod tests {
         let req = SignedRequest::sign(&keys3[0], Op::Stats, id, b"", 100).unwrap();
         let adm = g.admit(b"198.51.100.5", id, false, 100).unwrap();
         s.stats_signed(&req, 100, adm, &mut g).unwrap();
+    }
+
+    #[test]
+    fn a_whole_network_block_of_new_mailboxes_can_not_lock_out_an_existing_owner() {
+        let c = db();
+        let l = Limits {
+            nonce_cap: 40,
+            nonce_reserve: 10,
+            nonces_per_group: 12,
+            nonces_per_address: 4,
+            ..Limits::default()
+        };
+        let s = Store::new(&c, &l);
+        let mut g = Guard::new(&l, 0).unwrap();
+        // An owner whose mailbox is old.
+        let owner = keys();
+        let oid = s
+            .create(&owner.public(), Kind::Open, None, None, 0)
+            .unwrap();
+        let now = 10_000;
+        let stats = |g: &mut Guard, who: &[u8], k: &DeviceKeys, id: MailboxId, t: u64| {
+            let req = SignedRequest::sign(k, Op::Stats, id, b"", t).unwrap();
+            let adm = g.admit(who, id, false, t)?;
+            s.stats_signed(&req, t, adm, g)
+        };
+        // Three /48s, each with many /64s, each /64 with a new mailbox of its own. A /64
+        // (8 bytes) is [block, block, block, block, block, block, n, n].
+        for block in 0..3u8 {
+            let mut served = 0;
+            for net in 0..20u8 {
+                let who = [block, block, block, block, block, block, net, net];
+                let k = keys();
+                let id = s.create(&k.public(), Kind::Open, None, None, now).unwrap();
+                for _ in 0..4 {
+                    if stats(&mut g, &who, &k, id, now).is_ok() {
+                        served += 1;
+                    }
+                }
+            }
+            // A block gets its share (12) and no more, however many /64s it spreads over;
+            // the third finds only what is left of the 30 slots open to new mailboxes.
+            assert_eq!(served, if block < 2 { 12 } else { 6 }, "block {block}");
+        }
+        // New mailboxes are shut out now, but the old owner is served from the reserve.
+        let who = [200, 200, 200, 200, 200, 200, 1, 1];
+        stats(&mut g, &who, &owner, oid, now).unwrap();
     }
 
     #[test]
