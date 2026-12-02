@@ -33,9 +33,33 @@ struct Checked {
     key: dn_models::check::CheckKey,
     /// The original template to load it with (its SHA-256), when its own differs.
     template: Option<String>,
+    /// SHA-256 of its own template as the check read it, when that is the one used. The engine
+    /// verifies it at load (#616).
+    checked_template: Option<String>,
+}
+
+/// What the engine verifies of a model's own template at load: nothing when the original is
+/// handed over as text, else exactly what the check read, a hash or that there was none.
+fn checked_template_of(
+    original: &Option<String>,
+    own_sha256: &Option<String>,
+) -> Option<dn_inference::CheckedTemplate> {
+    match (original, own_sha256) {
+        (Some(_), _) => None,
+        (None, Some(sha)) => Some(dn_inference::CheckedTemplate::Sha256(sha.clone())),
+        (None, None) => Some(dn_inference::CheckedTemplate::Absent),
+    }
 }
 
 impl Checked {
+    /// [`confirm`](Self::confirm), and sets what the engine needs to load the model as checked:
+    /// the original template, or the hash its own must have at load.
+    fn confirm_load(&self, opts: &mut LoadOptions) -> Result<(), CoreError> {
+        opts.chat_template = self.confirm()?;
+        opts.checked_template = checked_template_of(&opts.chat_template, &self.checked_template);
+        Ok(())
+    }
+
     /// The chat template to load the model with: `Some(original)` when its own differs from
     /// the original, `None` for its own. Fails if a file changed after the check, or the
     /// original it needs is gone.
@@ -1756,6 +1780,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                     origin,
                     key: *key,
                     template: r.template,
+                    checked_template: r.checked_template,
                 })
             }
             Verdict::Refuse(r) => Err(CoreError::ModelUnavailable {
@@ -1917,7 +1942,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                 .await
                 .unwrap_or_default()
         };
-        opts.chat_template = checked.confirm()?;
+        checked.confirm_load(&mut opts)?;
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
             .map_err(|err| CoreError::ModelUnavailable {
@@ -2076,6 +2101,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// What the model check read of the template goes to the engine with the load options, so
+    /// the engine can refuse a template that changed since (#616); a changed file is refused
+    /// before that.
+    #[test]
+    fn confirm_load_hands_the_engine_the_checked_template() {
+        use dn_models::gguf::write::{V, gguf};
+        let dir = Dir(std::env::temp_dir().join(format!("dn-confirm-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("m.gguf");
+        let bytes = gguf(
+            &[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str("{{ messages }}")),
+            ],
+            &[("blk.0.attn_q.weight", &[8, 8], 0, 64)],
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        let origin = dn_models::check::Origin::default();
+        let key = dn_models::check::CheckKey::of(&path, &origin).unwrap();
+        let sha = dn_models::check::template_sha256("{{ messages }}");
+        let checked = Checked {
+            name: "m".into(),
+            path: path.clone(),
+            origin,
+            key,
+            template: None,
+            checked_template: Some(sha.clone()),
+        };
+        let mut opts = LoadOptions::default();
+        checked.confirm_load(&mut opts).unwrap();
+        assert_eq!(
+            opts.checked_template,
+            Some(dn_inference::CheckedTemplate::Sha256(sha.clone()))
+        );
+        assert_eq!(opts.chat_template, None);
+        // A file that changed after the check isn't loaded, and nothing is handed over.
+        std::fs::write(&path, [&bytes[..], b"x"].concat()).unwrap();
+        let mut again = LoadOptions::default();
+        assert!(checked.confirm_load(&mut again).is_err());
+        assert_eq!(again.checked_template, None);
+        // A model checked as having no template is verified as having none at load, and the
+        // original handed over as text needs nothing verified.
+        assert_eq!(
+            checked_template_of(&None, &None),
+            Some(dn_inference::CheckedTemplate::Absent)
+        );
+        assert_eq!(checked_template_of(&Some("t".into()), &None), None);
     }
 
     /// The chat chip follows this machine's memory (#219): one chat model at most, none
