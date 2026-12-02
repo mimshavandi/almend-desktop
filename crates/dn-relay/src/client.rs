@@ -94,7 +94,7 @@ impl HttpRelay {
     }
 
     fn sign(owner: &DeviceKeys, op: Op, body: &[u8]) -> Result<(MailboxId, String)> {
-        let id = MailboxId::of(&owner.public().x25519);
+        let id = MailboxId::of(&owner.public());
         let sig = SignedRequest::sign(owner, op, id, body, now()).map_err(refused)?;
         Ok((id, sig.to_header()))
     }

@@ -245,7 +245,7 @@ impl DeliveryGrant {
     }
 
     pub fn issue(owner: &DeviceKeys, sender_ed25519: [u8; 32], expires_at: u64) -> Self {
-        let mailbox = MailboxId::of(&owner.public().x25519);
+        let mailbox = MailboxId::of(&owner.public());
         let signature = owner.sign(&grant_bytes(&mailbox, &sender_ed25519, expires_at));
         Self {
             mailbox,
@@ -280,7 +280,7 @@ mod tests {
     #[test]
     fn a_signed_request_checks_once() {
         let k = keys();
-        let id = MailboxId::of(&k.public().x25519);
+        let id = MailboxId::of(&k.public());
         let mut n = NonceCache::default();
         let r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
         r.check(&k.public().ed25519, b"", 1010, &mut n).unwrap();
@@ -293,7 +293,7 @@ mod tests {
     #[test]
     fn another_key_body_or_time_fails() {
         let k = keys();
-        let id = MailboxId::of(&k.public().x25519);
+        let id = MailboxId::of(&k.public());
         let mut n = NonceCache::default();
         let r = SignedRequest::sign(&k, Op::Ack, id, b"ids", 1000).unwrap();
         assert!(matches!(
@@ -319,7 +319,7 @@ mod tests {
     #[test]
     fn a_request_does_not_move_to_another_operation_or_mailbox() {
         let k = keys();
-        let id = MailboxId::of(&k.public().x25519);
+        let id = MailboxId::of(&k.public());
         let mut n = NonceCache::default();
         let mut r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
         r.op = Op::Close;
@@ -352,7 +352,7 @@ mod tests {
     #[test]
     fn old_nonces_are_forgotten_after_the_window() {
         let k = keys();
-        let id = MailboxId::of(&k.public().x25519);
+        let id = MailboxId::of(&k.public());
         let mut n = NonceCache::default();
         let r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
         r.check(&k.public().ed25519, b"", 1000, &mut n).unwrap();
@@ -366,7 +366,7 @@ mod tests {
     fn a_grant_names_one_mailbox_sender_and_time() {
         let owner = keys();
         let sender = keys();
-        let id = MailboxId::of(&owner.public().x25519);
+        let id = MailboxId::of(&owner.public());
         let g = DeliveryGrant::issue(&owner, sender.public().ed25519, 5000);
         g.check(&owner.public().ed25519, &id, 4999).unwrap();
         assert!(g.check(&owner.public().ed25519, &id, 5000).is_err());
