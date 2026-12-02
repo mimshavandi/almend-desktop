@@ -60,6 +60,8 @@ pub struct Addons {
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
     /// and row until a run gets a model or the switch goes off.
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// Add-on views: who listens for redraws, and what each view last drew (#534).
+    views: Mutex<views::ViewState>,
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -200,6 +202,7 @@ impl Addons {
         }
         drop(db);
         *lock(&me.entries) = entries;
+        me.forget_drawn(None);
         me.sync_tools(state);
         me.jobs.rebuild(state);
     }
@@ -643,6 +646,9 @@ impl Addons {
         let db = state.db().map_err(|e| e.message)?;
         store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
         drop(db);
+        if !on {
+            self.forget_drawn(Some(manifest.id.as_str()));
+        }
         self.sync_tools(state);
         self.jobs.rebuild(state);
         Ok(())
@@ -655,6 +661,7 @@ impl Addons {
     pub async fn delete_all(&self, state: &Arc<AppState>) -> Vec<String> {
         let mut failed = Vec::new();
         self.jobs.stop_for_deletion(state);
+        self.forget_drawn(None);
         let loaded: Vec<(Arc<dyn Plugin>, PluginManifest)> = {
             let mut entries = lock(&self.entries);
             for e in entries.iter_mut() {
@@ -725,6 +732,7 @@ fn forget_origin(
         }
     }
     dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
+    store::remove_plugin_receipts(db, plugin, origin).map_err(|e| e.to_string())?;
     // The add-on's own database (#600): its rows of `origin` go here too, through
     // `crate::origins::FILE_REMOVERS`' add-on part (W-inference).
     Ok(())
@@ -892,3 +900,4 @@ pub struct ConsentRequest {
 
 #[cfg(test)]
 mod tests;
+pub mod views;
