@@ -51,6 +51,7 @@ pub use data::{
 };
 /// Types from `dn-core` that cross the boundary, re-exported so add-ons don't depend on
 /// other app crates.
+pub use dn_core::origin::{OriginId, Origins, Stamp};
 pub use dn_core::{Id, capability::RiskTier};
 pub use error::{ErrorKind, PluginError};
 pub use host::{
@@ -79,8 +80,9 @@ pub use view::{
 /// for, and the host refuses any other. Changing it needs an ADR.
 pub const API_MAJOR: u32 = 1;
 
-/// The minor version: additions since this major began.
-pub const API_MINOR: u32 = 3;
+/// The minor version: additions since this major began. 4: `ToolResult::origins` and
+/// [`ErrorKind::HoldsRuledContent`] (ADR-0022).
+pub const API_MINOR: u32 = 4;
 
 /// A boxed future, the return type of every asynchronous call across the boundary.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;

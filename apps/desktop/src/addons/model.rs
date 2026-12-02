@@ -163,14 +163,17 @@ fn reserve_budget(
 }
 
 /// Runs the add-on's prompt and returns the answer's text.
+/// `taint`: what the add-on's run has read (ADR-0022 Amendment A). Content of a ruled
+/// service goes to a cloud model only with that service's consent, as from a chat.
 pub async fn run(
     app: Arc<AppState>,
     caller: Caller,
     slot: ModelSlot,
     prompt: ModelPrompt,
+    taint: dn_core::origin::Origins,
 ) -> Result<String, PluginError> {
     let job = job_run(&app, &caller)?;
-    run_with(app, caller, slot, prompt, job).await
+    run_with(app, caller, slot, prompt, job, taint).await
 }
 
 /// Embeds `texts` (as documents) with the local Project search model, the knowledge index's.
@@ -281,8 +284,9 @@ pub async fn run_with(
     slot: ModelSlot,
     prompt: ModelPrompt,
     job: Option<JobRun>,
+    taint: dn_core::origin::Origins,
 ) -> Result<String, PluginError> {
-    run_model_of(app, caller, slot, prompt, job)
+    run_model_of(app, caller, slot, prompt, job, taint)
         .await
         .map(|(text, _)| text)
 }
@@ -295,14 +299,29 @@ pub async fn run_with_receipt(
     caller: Caller,
     slot: ModelSlot,
     prompt: ModelPrompt,
+    taint: dn_core::origin::Origins,
 ) -> Result<(String, dn_plugin_api::ReceiptId), PluginError> {
     let job = job_run(&app, &caller)?;
-    let (text, model) = run_model_of(Arc::clone(&app), caller.clone(), slot, prompt, job).await?;
+    let (text, model) = run_model_of(
+        Arc::clone(&app),
+        caller.clone(),
+        slot,
+        prompt,
+        job,
+        taint.clone(),
+    )
+    .await?;
     let receipt = dn_core::Id::new();
     let answer = text.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.db().map_err(|e| PluginError::failed(e.to_string()))?;
-        store::add_receipt(&db, &caller.plugin_id, receipt, &model, &answer)
+        // The receipt keeps what its run read (ADR-0022 Amendment A), as a held call does.
+        dn_store::retention::check_writable(&db, &taint).map_err(|_| {
+            PluginError::not_allowed(
+                "Access to a service this run read from ended, so the answer wasn't kept",
+            )
+        })?;
+        store::add_receipt(&db, &caller.plugin_id, receipt, &model, &answer, &taint)
             .map_err(|e| PluginError::failed(e.to_string()))
     })
     .await
@@ -319,6 +338,7 @@ async fn run_model_of(
     slot: ModelSlot,
     prompt: ModelPrompt,
     job: Option<JobRun>,
+    taint: dn_core::origin::Origins,
 ) -> Result<(String, ModelRef), PluginError> {
     let name = caller.plugin_name.clone();
     if prompt.instructions.trim().is_empty() && prompt.request.trim().is_empty() {
@@ -347,6 +367,16 @@ async fn run_model_of(
                 return Err(PluginError::new(
                     ErrorKind::NotAllowed,
                     super::cloud_refused_text(&caller.plugin_name),
+                ));
+            }
+            let settings = app
+                .settings()
+                .map_err(|e| PluginError::unavailable(e.message))?;
+            let locality = crate::origins::locality(&settings, &model);
+            if let Some(o) = crate::origins::missing_consent(&settings, &taint, locality) {
+                return Err(PluginError::new(
+                    ErrorKind::NotAllowed,
+                    crate::origins::consent_message(&settings, &o),
                 ));
             }
             let backend = app.models.get(&model, &app.keys).map_err(|e| {
@@ -592,9 +622,15 @@ mod tests {
     async fn a_local_chat_model_answers_with_only_what_the_add_on_passed() {
         let rec = Arc::new(Rec::default());
         let st = state("local:qwen3-8b-q4_k_m", rec.clone());
-        let answer = run(Arc::clone(&st), caller(), ModelSlot::Chat, prompt())
-            .await
-            .unwrap();
+        let answer = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(answer, "Summary: lunch moved");
         let reqs = rec.0.lock().unwrap();
         assert_eq!(reqs.len(), 1, "one step");
@@ -627,21 +663,93 @@ mod tests {
     async fn a_cloud_model_is_refused_while_local_models_only_is_on() {
         let rec = Arc::new(Rec::default());
         let st = state("remote:box:big-model", rec.clone());
-        let e = run(Arc::clone(&st), caller(), ModelSlot::Chat, prompt())
-            .await
-            .unwrap_err();
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
         assert_eq!(e.message, super::super::cloud_refused_text("Mailer"));
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
         store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
         // Whether the slot resolves here depends on the remote server being configured; the
         // switch itself no longer refuses.
-        let r = run(Arc::clone(&st), caller(), ModelSlot::Chat, prompt()).await;
+        let r = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        )
+        .await;
         assert!(
             r.as_ref()
                 .map_or_else(|e| e.kind != ErrorKind::NotAllowed, |_| true),
             "{r:?}"
         );
+    }
+
+    /// ADR-0022 Amendment A: a run that read Gmail goes to a cloud model only with Gmail's
+    /// cloud consent, as a chat does; a local model needs none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_holding_gmail_needs_gmails_consent_for_a_cloud_model() {
+        let rec = Arc::new(Rec::default());
+        let st = state("remote:box:big-model", rec.clone());
+        store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            taint.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
+        assert!(e.message.contains("cloud model"), "{}", e.message);
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+        // With the consent, it isn't refused for Gmail any more.
+        let mut settings = st.settings().unwrap();
+        settings.cloud_consent.insert("mcp:gmail".into());
+        st.save_settings(&settings).unwrap();
+        let r = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            taint.clone(),
+        )
+        .await;
+        assert!(
+            r.as_ref()
+                .map_or_else(|e| !e.message.contains("cloud model"), |_| true),
+            "{r:?}"
+        );
+        // A local model needs none.
+        let rec = Arc::new(Rec::default());
+        let local = state("local:qwen3-8b-q4_k_m", rec.clone());
+        let mut settings = local.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        local.save_settings(&settings).unwrap();
+        run(local, caller(), ModelSlot::Chat, prompt(), taint)
+            .await
+            .unwrap();
     }
 
     /// Streams part of an answer, then waits until the call is dropped.
@@ -714,6 +822,7 @@ mod tests {
             ModelSlot::Chat,
             prompt(),
             Some(job),
+            Default::default(),
         );
         // Stopped only once the 400 characters were counted (not after a fixed time, which a
         // slow runner can miss).
@@ -753,9 +862,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn background_isnt_offered_and_bad_prompts_are_refused() {
         let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
-        let e = run(Arc::clone(&st), caller(), ModelSlot::Background, prompt())
-            .await
-            .unwrap_err();
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Background,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.kind, ErrorKind::Unavailable);
         assert!(e.message.contains("Background"));
         for bad in [0, MAX_OUTPUT + 1] {
@@ -764,14 +879,21 @@ mod tests {
                 caller(),
                 ModelSlot::Chat,
                 prompt().with_max_output(bad),
+                Default::default(),
             )
             .await
             .unwrap_err();
             assert_eq!(e.kind, ErrorKind::InvalidInput);
         }
-        let e = run(st, caller(), ModelSlot::Chat, ModelPrompt::new(" ", " "))
-            .await
-            .unwrap_err();
+        let e = run(
+            st,
+            caller(),
+            ModelSlot::Chat,
+            ModelPrompt::new(" ", " "),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.kind, ErrorKind::InvalidInput);
     }
 
@@ -843,6 +965,7 @@ mod tests {
             ModelSlot::Chat,
             prompt(),
             Some(job.clone()),
+            Default::default(),
         )
         .await
         .unwrap_err();
@@ -855,9 +978,16 @@ mod tests {
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
         // Under the budget, it runs.
         dn_jobs::budget::set_daily_budget(&st.db().unwrap(), Some(1_000_000)).unwrap();
-        run_with(st, caller, ModelSlot::Chat, prompt(), Some(job))
-            .await
-            .unwrap();
+        run_with(
+            st,
+            caller,
+            ModelSlot::Chat,
+            prompt(),
+            Some(job),
+            Default::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(rec.0.lock().unwrap().len(), 1);
     }
 
@@ -935,7 +1065,7 @@ mod tests {
         let mut s = st.settings().unwrap();
         s.slots.remove("chat");
         st.save_settings(&s).unwrap();
-        let e = run(st, caller(), ModelSlot::Chat, prompt())
+        let e = run(st, caller(), ModelSlot::Chat, prompt(), Default::default())
             .await
             .unwrap_err();
         assert_eq!(e.kind, ErrorKind::Unavailable);

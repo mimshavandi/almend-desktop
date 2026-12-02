@@ -152,6 +152,7 @@ const COMMANDS: &[&str] = &[
     "addons_pending_consent",
     "addon_consent",
     "addon_set_permission",
+    "addon_set_origin_grant",
     "addon_set_enabled",
     "addon_set_models_local_only",
     "addon_cloud_consent_begin",

@@ -22,6 +22,7 @@
 
 use crate::{JobKey, JobsError, Result, parse_id, parse_plugin};
 use dn_core::Id;
+use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -83,6 +84,10 @@ ALTER TABLE held_approvals_v2 RENAME TO held_approvals;
 CREATE INDEX held_approvals_state ON held_approvals (state, created_at);
 CREATE INDEX held_approvals_replaces ON held_approvals (replaces);
 ";
+
+/// ADR-0022 §2: a held call inherits the origins of the run that queued it, so expiry and
+/// revocation reach it ([`remove_by_origin`]).
+pub(crate) const MIGRATION_ORIGINS: &str = "ALTER TABLE held_approvals ADD COLUMN origins TEXT;";
 
 /// Where a held call is in its life.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -157,6 +162,8 @@ pub struct HeldApproval {
     pub error: Option<String>,
     /// The call this one replaces (ADR-0013 §9.2): the review shows what changed.
     pub replaces: Option<Id>,
+    /// Where its arguments' content came from (ADR-0022): the run's origins.
+    pub origins: Origins,
 }
 
 /// A call to hold.
@@ -213,7 +220,8 @@ fn sha256_hex(text: &str) -> String {
 }
 
 const COLUMNS: &str = "id, plugin_id, job_id, run_id, tool, arguments, arguments_sha256, summary,
-                       created_at, expires_at, state, answered_by, answered_at, error, replaces";
+                       created_at, expires_at, state, answered_by, answered_at, error, replaces,
+                       origins";
 
 /// The columns as stored; [`RawRow::parse`] checks them.
 struct RawRow {
@@ -232,6 +240,7 @@ struct RawRow {
     answered_at: Option<i64>,
     error: Option<String>,
     replaces: Option<String>,
+    origins: Option<String>,
 }
 
 fn from_row(r: &Row<'_>) -> rusqlite::Result<RawRow> {
@@ -251,6 +260,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<RawRow> {
         answered_at: r.get(12)?,
         error: r.get(13)?,
         replaces: r.get(14)?,
+        origins: r.get(15)?,
     })
 }
 
@@ -271,6 +281,8 @@ impl RawRow {
             answered_at: self.answered_at,
             error: self.error,
             replaces: self.replaces.as_deref().map(parse_id).transpose()?,
+            origins: Origins::from_json(self.origins.as_deref())
+                .map_err(|e| JobsError::Damaged(e.to_string()))?,
         })
     }
 }
@@ -283,13 +295,27 @@ pub fn hold(
     expires_at: Option<i64>,
     now: i64,
 ) -> Result<HeldApproval> {
+    hold_tagged(conn, request, &Origins::new(), expires_at, now)
+}
+
+/// [`hold`] for a call queued by a run that read content with `origins` (ADR-0022 §2):
+/// the call keeps them, in the same write. The caller checks first that none of them is
+/// a revoked generation (`dn_store::retention::check_writable`).
+pub fn hold_tagged(
+    conn: &Connection,
+    request: &HoldRequest,
+    origins: &Origins,
+    expires_at: Option<i64>,
+    now: i64,
+) -> Result<HeldApproval> {
     let id = Id::new();
     let arguments =
         serde_json::to_string(&request.arguments).map_err(|e| JobsError::Damaged(e.to_string()))?;
     conn.execute(
         "INSERT INTO held_approvals (id, plugin_id, job_id, run_id, tool, arguments,
-                                     arguments_sha256, summary, created_at, expires_at, state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'held')",
+                                     arguments_sha256, summary, created_at, expires_at, state,
+                                     origins)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'held', ?11)",
         params![
             id.to_string(),
             request.job.plugin.as_str(),
@@ -300,7 +326,8 @@ pub fn hold(
             sha256_hex(&arguments),
             request.summary,
             now,
-            expires_at
+            expires_at,
+            origins.to_json()
         ],
     )?;
     get(conn, id)
@@ -483,6 +510,19 @@ pub fn replace(
     arguments: &serde_json::Value,
     now: i64,
 ) -> Result<HeldApproval> {
+    replace_tagged(conn, plugin, id, arguments, &Origins::new(), now)
+}
+
+/// [`replace`] by a run that read content with `origins`: the new call keeps the old
+/// one's origins and these.
+pub fn replace_tagged(
+    conn: &Connection,
+    plugin: &dn_plugin_api::PluginId,
+    id: Id,
+    arguments: &serde_json::Value,
+    origins: &Origins,
+    now: i64,
+) -> Result<HeldApproval> {
     let tx = conn.unchecked_transaction()?;
     let old = held_of(&tx, plugin, id, now)?;
     let changed = tx.execute(
@@ -497,8 +537,8 @@ pub fn replace(
     tx.execute(
         "INSERT INTO held_approvals (id, plugin_id, job_id, run_id, tool, arguments,
                                      arguments_sha256, summary, created_at, expires_at, state,
-                                     replaces)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'held', ?11)",
+                                     replaces, origins)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'held', ?11, ?12)",
         params![
             new_id.to_string(),
             old.job.plugin.as_str(),
@@ -510,7 +550,8 @@ pub fn replace(
             old.summary,
             now,
             old.expires_at,
-            id.to_string()
+            id.to_string(),
+            old.origins.union(origins).to_json()
         ],
     )?;
     let new = get(&tx, new_id)?;
@@ -615,6 +656,88 @@ pub fn recover(conn: &Connection) -> Result<usize> {
 }
 
 /// Deletes one add-on's held calls.
+/// Removes held calls whose content `removal` applies to (ADR-0022 §3): they're deleted,
+/// whatever their state, so a call of a revoked or expired origin never runs. One that is
+/// running now keeps its row (the runner finishes it) with its arguments and summary
+/// replaced by the removal's marker. Idempotent. Returns how many rows changed.
+pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String, Option<String>)> = conn
+        .prepare(
+            "SELECT id, state, origins FROM held_approvals WHERE origins IS NOT NULL AND EXISTS \
+             (SELECT 1 FROM json_each(held_approvals.origins) WHERE json_each.key = ?1)",
+        )?
+        .query_map([removal.origin().as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let marker = serde_json::Value::from(removal.marker()).to_string();
+    let mut changed = 0;
+    for (id, state, stored) in rows {
+        let o = Origins::from_json(stored.as_deref()).map_err(sql)?;
+        if !o.matches(removal) {
+            continue;
+        }
+        changed += if state == HeldState::Running.as_str() {
+            conn.execute(
+                "UPDATE held_approvals SET arguments = ?2, arguments_sha256 = ?3, summary = ?4, \
+                 origins = NULL WHERE id = ?1",
+                params![id, marker, sha256_hex(&marker), removal.marker()],
+            )?
+        } else {
+            conn.execute("DELETE FROM held_approvals WHERE id = ?1", [id])?
+        };
+    }
+    Ok(changed)
+}
+
+/// Removes `plugin`'s held calls holding content of `origin`, of any generation and time
+/// (ADR-0022 Amendment A: its grant for that origin was taken away). Like
+/// [`remove_by_origin`], a running one keeps its row without its content.
+pub fn remove_plugin_origin(
+    conn: &Connection,
+    plugin: &dn_plugin_api::PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<usize> {
+    let ids: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT id, state FROM held_approvals WHERE plugin_id = ?1 AND origins IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM json_each(held_approvals.origins) WHERE json_each.key = ?2)",
+        )?
+        .query_map(params![plugin.as_str(), origin.as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let marker = "Removed: this add-on may no longer read where this came from.";
+    let marker_json = serde_json::Value::from(marker).to_string();
+    let mut changed = 0;
+    for (id, state) in ids {
+        changed += if state == HeldState::Running.as_str() {
+            conn.execute(
+                "UPDATE held_approvals SET arguments = ?2, arguments_sha256 = ?3, summary = ?4, \
+                 origins = NULL WHERE id = ?1",
+                params![id, marker_json, sha256_hex(&marker_json), marker],
+            )?
+        } else {
+            conn.execute("DELETE FROM held_approvals WHERE id = ?1", [id])?
+        };
+    }
+    Ok(changed)
+}
+
+/// Origins in the held calls, with their oldest time and lowest generation.
+pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
+    let mut all = Origins::new();
+    let mut stmt = conn.prepare("SELECT origins FROM held_approvals WHERE origins IS NOT NULL")?;
+    for stored in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        all = all.union(&Origins::from_json(Some(&stored?)).map_err(sql)?);
+    }
+    Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
+}
+
+fn sql(e: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(e.to_string().into())
+}
+
 pub fn delete_plugin(conn: &Connection, plugin: &dn_plugin_api::PluginId) -> Result<()> {
     conn.execute(
         "DELETE FROM held_approvals WHERE plugin_id = ?1",
@@ -1001,9 +1124,11 @@ mod tests {
         conn.execute_batch(MIGRATION).unwrap();
         let h = hold_v1(&conn);
         conn.execute_batch(MIGRATION_WITHDRAW).unwrap();
+        conn.execute_batch(MIGRATION_ORIGINS).unwrap();
         let after = get(&conn, h).unwrap();
         assert_eq!(after.state, HeldState::Held);
         assert_eq!(after.replaces, None);
+        assert!(after.origins.is_empty());
     }
 
     /// Inserts a row the way the first schema did.
@@ -1017,5 +1142,78 @@ mod tests {
         )
         .unwrap();
         id
+    }
+
+    fn mail(generation: u32, at: i64) -> Origins {
+        Origins::one(
+            OriginId::new("mcp:gmail").unwrap(),
+            Stamp {
+                generation,
+                first_at_ms: at,
+            },
+        )
+    }
+
+    /// ADR-0022 §2 and §3: a held call keeps its run's origins, a replacement keeps them
+    /// too, and removal deletes it (a running one keeps its row, without its content).
+    #[test]
+    fn held_calls_keep_their_runs_origins_and_go_with_them() {
+        let conn = db();
+        let plugin = key("daily").plugin;
+        let tagged = hold_tagged(&conn, &request(), &mail(1, 100), None, 1).unwrap();
+        assert_eq!(tagged.origins, mail(1, 100));
+        let plain = hold(&conn, &request(), None, 1).unwrap();
+        assert!(plain.origins.is_empty());
+        let newer = replace_tagged(
+            &conn,
+            &plugin,
+            tagged.id,
+            &serde_json::json!({"to": "ann@example.com"}),
+            &Origins::new(),
+            2,
+        )
+        .unwrap();
+        assert_eq!(newer.origins, mail(1, 100), "the replacement keeps them");
+        let later = hold_tagged(&conn, &request(), &mail(2, 500), None, 3).unwrap();
+        // One that is running now (approved and taken by the runner).
+        let running = hold_tagged(&conn, &request(), &mail(1, 100), None, 4).unwrap();
+        conn.execute(
+            "UPDATE held_approvals SET state = 'running' WHERE id = ?1",
+            [running.id.to_string()],
+        )
+        .unwrap();
+        assert_eq!(origins_present(&conn).unwrap().len(), 1);
+
+        let revoke = Removal::Revoke {
+            origin: OriginId::new("mcp:gmail").unwrap(),
+            up_to_generation: 1,
+        };
+        assert_eq!(remove_by_origin(&conn, &revoke).unwrap(), 3);
+        assert!(matches!(
+            get(&conn, tagged.id),
+            Err(JobsError::UnknownApproval)
+        ));
+        assert!(matches!(
+            get(&conn, newer.id),
+            Err(JobsError::UnknownApproval)
+        ));
+        let r = get(&conn, running.id).unwrap();
+        assert_eq!(r.state, HeldState::Running);
+        assert!(!r.arguments.contains("example.com") && !r.summary.contains("example.com"));
+        assert!(r.origins.is_empty());
+        assert!(get(&conn, plain.id).is_ok(), "untagged stays");
+        assert!(get(&conn, later.id).is_ok(), "a later generation stays");
+        assert_eq!(remove_by_origin(&conn, &revoke).unwrap(), 0, "idempotent");
+        assert_eq!(
+            remove_by_origin(
+                &conn,
+                &Removal::Expire {
+                    origin: OriginId::new("mcp:gmail").unwrap(),
+                    before_ms: 500
+                }
+            )
+            .unwrap(),
+            1
+        );
     }
 }

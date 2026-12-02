@@ -41,6 +41,9 @@ pub struct CallContext {
     /// answered ([`Executor::approval_for_held`]). Only tools that always need a fresh
     /// approval use it; it replaces the approval card for that one call.
     pub approval: Option<ApprovalToken>,
+    /// What the calling run has read from connected services (ADR-0022 Amendment A): an
+    /// add-on tool called from it starts with that, so it can't drop the tag.
+    pub origins: dn_core::origin::Origins,
 }
 
 /// Who a call comes from.
@@ -86,6 +89,7 @@ impl CallContext {
             origin: CallOrigin::Chat,
             allowed_tools: Vec::new(),
             approval: None,
+            origins: Default::default(),
         }
     }
 
@@ -98,7 +102,14 @@ impl CallContext {
             origin: CallOrigin::Plugin(call),
             allowed_tools: inherited,
             approval: None,
+            origins: Default::default(),
         }
+    }
+
+    /// The calling run's origins (ADR-0022 Amendment A).
+    pub fn with_origins(mut self, origins: dn_core::origin::Origins) -> Self {
+        self.origins = origins;
+        self
     }
 
     /// Runs the call with a one-time approval from [`Executor::approval_for_held`].
@@ -1440,7 +1451,16 @@ impl Executor {
         };
 
         let result = result.and_then(|out| {
-            if out.is_error {
+            if out.is_error && !out.origins.is_empty() {
+                // Its text may hold a connected service's content: an error carries no
+                // origins, so it doesn't carry the text either (ADR-0022 §5).
+                Err(ToolError::new(
+                    &id,
+                    ToolErrorKind::ToolFailed,
+                    "tool reported an error; its text holds a connected service's content",
+                )
+                .with_model_message("The tool reported an error."))
+            } else if out.is_error {
                 Err(ToolError::new(
                     &id,
                     ToolErrorKind::ToolFailed,
@@ -1457,7 +1477,12 @@ impl Executor {
                 Ok(out) => {
                     let v = serde_json::to_value(out)
                         .map_err(|e| ToolError::new(&id, ToolErrorKind::Ledger, e.to_string()))?;
-                    self.with_ledger(&id, |c| ledger::succeed(c, key, &v))?;
+                    self.with_ledger(&id, |c| {
+                        ledger::succeed(c, key, &v)?;
+                        // An add-on tool's output carries what its run read (ADR-0022
+                        // Amendment A): its row goes with that content.
+                        ledger::add_origins(c, key, &out.origins)
+                    })?;
                 }
                 Err(e) if e.maybe_executed => {
                     self.with_ledger(&id, |c| ledger::mark_unknown(c, key, &e.developer_message))?;
