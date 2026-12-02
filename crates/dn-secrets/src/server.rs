@@ -97,16 +97,24 @@ pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
 /// Opens the store the Node was installed with. A store that can't be opened is an error
 /// that says why; nothing else is tried.
+///
+/// `installed_before`: the Node ran before (its database exists). Only then may a keychain
+/// store take its device keys from the desktop's service, where Nodes kept them before
+/// [`NODE_SERVICE`] (see [`KeychainServerStore`]). For a new Node it sets
+/// [`legacy_keys_off`] at once, so it never does, at this start or any later one: it would
+/// adopt a desktop's identity on the same user.
 pub fn open(
     choice: &ServerStoreChoice,
     data_dir: &Path,
     env: Env<'_>,
+    installed_before: bool,
 ) -> Result<Box<dyn ServerStore>, SecretError> {
     match choice {
-        ServerStoreChoice::Keychain => Ok(Box::new(KeychainServerStore {
-            current: Box::new(crate::KeyringStore::new(NODE_SERVICE)),
-            legacy: Box::new(crate::KeyringStore::default()),
-        })),
+        ServerStoreChoice::Keychain => Ok(Box::new(KeychainServerStore::new(
+            Box::new(crate::KeyringStore::new(NODE_SERVICE)),
+            Box::new(crate::KeyringStore::default()),
+            installed_before,
+        )?)),
         ServerStoreChoice::EncryptedFile(KeySource::Passphrase) => Ok(Box::new(
             EncryptedFileStore::locked(data_dir.join(ENCRYPTED_FILE)),
         )),
@@ -155,7 +163,21 @@ pub fn legacy_keys_off() -> SecretId {
 /// from the desktop's service, so the Node never picks up a desktop's tokens.
 struct KeychainServerStore {
     current: Box<dyn SecretStore>,
+    /// The desktop's service.
     legacy: Box<dyn SecretStore>,
+}
+
+impl KeychainServerStore {
+    fn new(
+        current: Box<dyn SecretStore>,
+        legacy: Box<dyn SecretStore>,
+        installed_before: bool,
+    ) -> Result<Self, SecretError> {
+        if !installed_before {
+            current.set(&legacy_keys_off(), &Secret::new("1"))?;
+        }
+        Ok(Self { current, legacy })
+    }
 }
 
 impl SecretStore for KeychainServerStore {
@@ -1038,7 +1060,7 @@ mod tests {
         let choice = ServerStoreChoice::EncryptedFile(KeySource::SystemdCredential {
             name: "demios-secrets".into(),
         });
-        let store = open(&choice, &dir.0, &env).unwrap();
+        let store = open(&choice, &dir.0, &env, false).unwrap();
         store.set(&id(), &"sk-test".into()).unwrap();
         assert_eq!(store.report().kind, "systemd_credential");
         assert_eq!(
@@ -1051,7 +1073,7 @@ mod tests {
         assert_eq!(direct.get(&id()).unwrap().unwrap().expose(), "sk-test");
 
         // Without systemd's directory, it fails and says how to start the Node.
-        let Err(SecretError::Unavailable(why)) = open(&choice, &dir.0, &no_env) else {
+        let Err(SecretError::Unavailable(why)) = open(&choice, &dir.0, &no_env, false) else {
             panic!("expected unavailable");
         };
         assert!(why.contains("systemd unit"));
@@ -1059,7 +1081,7 @@ mod tests {
             name: "../etc/passwd".into(),
         });
         assert!(matches!(
-            open(&traversal, &dir.0, &env),
+            open(&traversal, &dir.0, &env, false),
             Err(SecretError::InvalidId(_))
         ));
     }
@@ -1142,13 +1164,25 @@ mod tests {
     #[test]
     fn the_plaintext_store_works_only_when_chosen_and_says_it_is_unprotected() {
         let dir = TempDir::new();
-        let store = open(&ServerStoreChoice::InsecurePlaintext, &dir.0, &no_env).unwrap();
+        let store = open(
+            &ServerStoreChoice::InsecurePlaintext,
+            &dir.0,
+            &no_env,
+            false,
+        )
+        .unwrap();
         store.set(&id(), &"sk-test".into()).unwrap();
         let report = store.report();
         assert!(!report.protected_at_rest);
         assert_eq!(report.kind, "insecure_plaintext");
         drop(store);
-        let again = open(&ServerStoreChoice::InsecurePlaintext, &dir.0, &no_env).unwrap();
+        let again = open(
+            &ServerStoreChoice::InsecurePlaintext,
+            &dir.0,
+            &no_env,
+            false,
+        )
+        .unwrap();
         assert_eq!(again.get(&id()).unwrap().unwrap().expose(), "sk-test");
         // The encrypted choice never reads the plaintext file.
         assert!(!dir.0.join(ENCRYPTED_FILE).exists());
@@ -1160,7 +1194,7 @@ mod tests {
         let choice = ServerStoreChoice::EncryptedFile(KeySource::ContainerSecret {
             name: "missing-secret".into(),
         });
-        assert!(open(&choice, &dir.0, &no_env).is_err());
+        assert!(open(&choice, &dir.0, &no_env, false).is_err());
         assert!(
             fs::read_dir(&dir.0).unwrap().next().is_none(),
             "nothing written"
@@ -1261,10 +1295,12 @@ mod tests {
         assert_ne!(NODE_SERVICE, crate::DEFAULT_SERVICE);
         let keychain = Keychain::default();
         let desktop = Service(keychain.clone(), crate::DEFAULT_SERVICE);
-        let node = KeychainServerStore {
-            current: Box::new(Service(keychain.clone(), NODE_SERVICE)),
-            legacy: Box::new(Service(keychain.clone(), crate::DEFAULT_SERVICE)),
-        };
+        let node = KeychainServerStore::new(
+            Box::new(Service(keychain.clone(), NODE_SERVICE)),
+            Box::new(Service(keychain.clone(), crate::DEFAULT_SERVICE)),
+            true,
+        )
+        .unwrap();
         let identity = SecretId::device("identity");
         let token = SecretId::mcp("mcp.linear.oauth");
 
@@ -1314,5 +1350,24 @@ mod tests {
         );
         node.set(&legacy_keys_off(), &Secret::new("1")).unwrap();
         assert_eq!(node.get(&identity).unwrap(), None);
+
+        // A new Node on a user with a desktop takes nothing, at its first start or later
+        // ones: it makes its own identity.
+        let other = Keychain::default();
+        let desktop = Service(other.clone(), crate::DEFAULT_SERVICE);
+        desktop
+            .set(&identity, &Secret::new("desktop identity"))
+            .unwrap();
+        let open = |installed_before| {
+            KeychainServerStore::new(
+                Box::new(Service(other.clone(), NODE_SERVICE)),
+                Box::new(Service(other.clone(), crate::DEFAULT_SERVICE)),
+                installed_before,
+            )
+            .unwrap()
+        };
+        assert_eq!(open(false).get(&identity).unwrap(), None);
+        // Its database is there now, and its identity has gone from its own service.
+        assert_eq!(open(true).get(&identity).unwrap(), None);
     }
 }

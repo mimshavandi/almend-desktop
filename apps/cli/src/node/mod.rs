@@ -460,8 +460,14 @@ impl Node {
         config::check_private_dir(data_dir)?;
         let config = NodeConfig::load(data_dir)?;
         let store: Arc<dyn ServerStore> = Arc::from(
-            server::open(&config.secrets.choice(), data_dir, env)
-                .map_err(|e| format!("couldn't open the secret store: {e}"))?,
+            server::open(
+                &config.secrets.choice(),
+                data_dir,
+                env,
+                // Ran before: its database is there (it's made only after the keys load).
+                data_dir.join(config::DATABASE_FILE).exists(),
+            )
+            .map_err(|e| format!("couldn't open the secret store: {e}"))?,
         );
         let report = store.report();
         if report.locked {
