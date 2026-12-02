@@ -544,4 +544,89 @@ mod tests {
         // Clearing an artifact that doesn't exist is still nothing.
         assert_eq!(d.clear(Id::new()).unwrap(), 0);
     }
+
+    fn gmail_at(day: i64) -> Origins {
+        Origins::one(
+            OriginId::mcp("gmail").unwrap(),
+            Stamp {
+                generation: 0,
+                first_at_ms: day * 86_400_000,
+            },
+        )
+    }
+
+    /// An expiry removes the oldest mail value, not the newer one: the store still remembers
+    /// mail, so writing the newer one back from an untagged version keeps it tagged.
+    #[test]
+    fn a_partial_removal_keeps_the_origin_while_anything_still_carries_it() {
+        let c = db();
+        let id = artifact(&c, Id::new(), &[]);
+        let d = ArtifactData::new(&c);
+        // Two artifacts' worth of values, written at day 1 and at day 29 (each alone in its
+        // artifact's store, so each keeps its own stamp).
+        let other = artifact(&c, Id::new(), &[]);
+        d.set(id, "old", "day 1", &gmail_at(1)).unwrap();
+        d.set(other, "new", "day 29", &gmail_at(29)).unwrap();
+        let expire = |day: i64| Removal::Expire {
+            origin: OriginId::mcp("gmail").unwrap(),
+            before_ms: day * 86_400_000,
+        };
+        remove_by_origin(&c, &expire(1)).unwrap();
+        assert!(d.keys(id).unwrap().is_empty());
+        // `id`'s store has nothing from mail left: its writes are untagged again.
+        d.set(id, "fresh", "v", &Origins::new()).unwrap();
+        // `other` is untouched: read, delete, write back untagged, and it is still mail.
+        let held = d.get(other, "new").unwrap().unwrap();
+        d.delete(other, "new").unwrap();
+        d.set(other, "new", &held, &Origins::new()).unwrap();
+        remove_by_origin(&c, &expire(29)).unwrap();
+        assert!(d.keys(other).unwrap().is_empty());
+        assert_eq!(d.keys(id).unwrap(), ["fresh"]);
+
+        // In one store: B (day 29) is written first, then A (day 1). Expiring day 1 deletes A
+        // only, and the store keeps mail at B's stamp, so B written back untagged is still
+        // mail when day 29 expires.
+        let one = artifact(&c, Id::new(), &[]);
+        d.set(one, "b", "day 29", &gmail_at(29)).unwrap();
+        d.set(one, "a", "day 1", &gmail_at(1)).unwrap();
+        remove_by_origin(&c, &expire(1)).unwrap();
+        assert_eq!(d.keys(one).unwrap(), ["b"]);
+        let held = d.get(one, "b").unwrap().unwrap();
+        d.delete(one, "b").unwrap();
+        d.set(one, "b", &held, &Origins::new()).unwrap();
+        remove_by_origin(&c, &expire(29)).unwrap();
+        assert!(d.keys(one).unwrap().is_empty(), "written back, still mail");
+    }
+
+    /// The migration fills the store's origins from the values already there.
+    #[test]
+    fn the_migration_backfills_the_stores_origins() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let all = crate::store::migrations();
+        for m in &all[..all.len() - 1] {
+            c.execute_batch(m).unwrap();
+        }
+        let id = artifact(&c, Id::new(), &[]);
+        c.execute(
+            "INSERT INTO artifact_storage (artifact_id, key, value, origins, updated_at)
+             VALUES (?1, 'k', 'v', ?2, 't')",
+            params![id.to_string(), gmail_at(3).to_json()],
+        )
+        .unwrap();
+        c.execute_batch(all[all.len() - 1]).unwrap();
+        let d = ArtifactData::new(&c);
+        let held = d.get(id, "k").unwrap().unwrap();
+        d.delete(id, "k").unwrap();
+        d.set(id, "k", &held, &Origins::new()).unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Expire {
+                origin: OriginId::mcp("gmail").unwrap(),
+                before_ms: 3 * 86_400_000,
+            },
+        )
+        .unwrap();
+        assert!(d.keys(id).unwrap().is_empty());
+    }
 }

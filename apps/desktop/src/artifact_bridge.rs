@@ -184,6 +184,46 @@ fn store_error(e: ArtifactError) -> BridgeError {
     }
 }
 
+/// SHA-256 of a version's `content`, lower-case hex: what the host says it renders. A
+/// version's content never changes except when a removal replaces it with the marker (its
+/// files go then too), so a host whose copy is from before a removal is told apart.
+pub fn content_hash(content: &str) -> String {
+    <sha2::Sha256 as sha2::Digest>::digest(content.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a new render of `artifact` at `version` records: its chat and storage epoch. Refused
+/// ("stale") when the host's copy, by [`content_hash`], isn't the stored content: it is from
+/// before a removal, and must be fetched again, not run at the new epoch. Blocking.
+pub fn render_facts(
+    db: &rusqlite::Connection,
+    artifact: Id,
+    version: u32,
+    content_sha256: &str,
+) -> Result<(Id, i64), crate::error::IpcError> {
+    use crate::error::IpcError;
+    let a = ArtifactStore::new(db)
+        .get(artifact)
+        .map_err(|_| IpcError::new("not_found", "No such artifact"))?;
+    let stored = a
+        .versions
+        .iter()
+        .find(|v| v.n == version)
+        .ok_or_else(|| IpcError::new("not_found", "No such version"))?;
+    if content_hash(&stored.content) != content_sha256 {
+        return Err(IpcError::new(
+            "stale",
+            "Some of this artifact was removed: showing it again",
+        ));
+    }
+    let epoch = ArtifactData::new(db)
+        .epoch(artifact)
+        .map_err(|_| IpcError::new("storage", "Couldn't read this artifact"))?;
+    Ok((a.conversation_id, epoch))
+}
+
 /// One request from a render: every check, then the store. Blocking (the database).
 pub fn call(
     state: &AppState,
@@ -410,6 +450,62 @@ mod tests {
         });
     }
 
+    /// A host whose copy is from before a removal can't open a render for it: it must fetch
+    /// the version again (whose content is then the marker, which opens).
+    #[test]
+    fn a_render_of_content_from_before_a_removal_is_refused() {
+        use dn_core::origin::{OriginId, Origins, Removal, Stamp};
+        assert_eq!(
+            content_hash("abc"),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+        with_state(|st| {
+            let (id, conv) = artifact(st, false, &[ArtifactCapability::Storage]);
+            let db = st.db().unwrap();
+            let s = ArtifactStore::new(&db);
+            let gmail = Origins::one(
+                OriginId::mcp("gmail").unwrap(),
+                Stamp {
+                    generation: 0,
+                    first_at_ms: 1,
+                },
+            );
+            let v2 = s
+                .rewrite(
+                    conv,
+                    id,
+                    None,
+                    "lease ends May",
+                    None,
+                    &OpContext::model(None).with_origins(gmail),
+                )
+                .unwrap()
+                .version;
+            let cached = content_hash(&v2.content);
+            assert_eq!(render_facts(&db, id, v2.n, &cached).unwrap(), (conv, 0));
+            dn_artifacts::remove_by_origin(
+                &db,
+                &Removal::Revoke {
+                    origin: OriginId::mcp("gmail").unwrap(),
+                    up_to_generation: 0,
+                },
+            )
+            .unwrap();
+            assert_eq!(
+                render_facts(&db, id, v2.n, &cached).unwrap_err().code,
+                "stale"
+            );
+            let fresh = s.version(id, v2.n).unwrap();
+            assert_ne!(fresh.content, v2.content);
+            let (_, epoch) = render_facts(&db, id, v2.n, &content_hash(&fresh.content)).unwrap();
+            assert!(epoch > 0);
+            assert_eq!(
+                render_facts(&db, id, 9, &cached).unwrap_err().code,
+                "not_found"
+            );
+        });
+    }
+
     /// A revoke racing a live render: the frame still holds the mail data in memory, but its
     /// next autosave is refused, so it can't store it again untagged.
     #[test]
@@ -541,36 +637,28 @@ pub mod commands {
         }
     }
 
-    /// A new render of `artifact_id` at `version`: the host calls it for each frame it creates.
+    /// A new render of `artifact_id` at `version`: the host calls it for each frame it
+    /// creates, with [`super::content_hash`] of the content it is about to run.
     #[tauri::command]
     pub async fn artifact_render_open(
         state: AppStateRef<'_>,
         renders: tauri::State<'_, std::sync::Arc<Renders>>,
         artifact_id: Id,
         version: u32,
+        content_sha256: String,
         in_child: bool,
     ) -> IpcResult<RenderTicket> {
         let st = std::sync::Arc::clone(state.inner());
-        let (artifact, epoch) = tauri::async_runtime::spawn_blocking(move || {
-            let db = st.db()?;
-            let a = dn_artifacts::ArtifactStore::new(&db)
-                .get(artifact_id)
-                .map_err(|_| IpcError::new("not_found", "No such artifact"))?;
-            let epoch = dn_artifacts::ArtifactData::new(&db)
-                .epoch(artifact_id)
-                .map_err(|_| IpcError::new("storage", "Couldn't read this artifact"))?;
-            Ok::<_, IpcError>((a, epoch))
+        let (conversation, epoch) = tauri::async_runtime::spawn_blocking(move || {
+            super::render_facts(&*st.db()?, artifact_id, version, &content_sha256)
         })
         .await
         .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??;
-        if !artifact.versions.iter().any(|v| v.n == version) {
-            return Err(IpcError::new("not_found", "No such version"));
-        }
         Ok(renders.open(
             frame_webview(in_child),
             artifact_id,
             version,
-            artifact.conversation_id,
+            conversation,
             epoch,
         ))
     }

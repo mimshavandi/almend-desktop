@@ -12,6 +12,12 @@ import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
 import { Button, ICON, InlineMessage } from "./primitives";
 
+/** Lower-case hex SHA-256 of `text` (UTF-8), as the bridge's `content_hash` makes it. */
+export async function sha256Hex(text: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export interface ArtifactPaneProps {
   artifacts: ArtifactSummary[];
   /** The artifact shown, with every version; `null` while none is open (or loading). */
@@ -27,6 +33,8 @@ export interface ArtifactPaneProps {
   /** Content as rendered, with the AI-generated marker; stored versions stay unchanged. */
   mark?: (type: ArtifactType, version: ArtifactVersionView) => string;
   onClose: () => void;
+  /** The open artifact's copy is from before a removal: fetch it again. */
+  onStale: (id: Id) => void;
   /** Shown at the top of the pane, e.g. [`NO_ARTIFACT_TOOLS`] for a model without tool calling. */
   notice?: string | null;
 }
@@ -153,8 +161,16 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           },
           // The bridge (ADR-0024 §4): a render per frame, every request checked in Rust. On
           // Windows the artifact webview relays with the ticket itself.
+          // The ticket is for exactly the content shown: a copy from before a removal is
+          // refused ("stale"), and the pane fetches the artifact again instead of running it.
           bridge: async (a, v) => {
-            const ticket = await api.artifactRenderOpen(a.id, v.n, usesArtifactWebview);
+            let ticket;
+            try {
+              ticket = await api.artifactRenderOpen(a.id, v.n, await sha256Hex(v.content), usesArtifactWebview);
+            } catch (e) {
+              if ((e as { code?: unknown } | null)?.code === "stale") latest.current.onStale(a.id);
+              throw e;
+            }
             return {
               ticket,
               call: async (method, params) => {

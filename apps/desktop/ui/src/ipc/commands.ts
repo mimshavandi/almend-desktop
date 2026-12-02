@@ -234,7 +234,7 @@ interface Commands {
     ret: ArtifactDetail;
   };
   // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
-  artifact_render_open: { args: { artifactId: Id; version: number; inChild: boolean }; ret: { render: string; token: string } };
+  artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
   artifact_render_close: { args: { render: string; token: string; inChild: boolean }; ret: null };
   artifact_bridge_call: {
     args: { render: string; token: string; method: string; params: unknown };
@@ -508,8 +508,9 @@ export const api = {
     call("get_artifact", { conversationId, artifactId }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
-  artifactRenderOpen: (artifactId: Id, version: number, inChild: boolean) =>
-    call("artifact_render_open", { artifactId, version, inChild }),
+  /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
+  artifactRenderOpen: (artifactId: Id, version: number, contentSha256: string, inChild: boolean) =>
+    call("artifact_render_open", { artifactId, version, contentSha256, inChild }),
   artifactRenderClose: (render: string, token: string, inChild: boolean) =>
     call("artifact_render_close", { render, token, inChild }),
   artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>

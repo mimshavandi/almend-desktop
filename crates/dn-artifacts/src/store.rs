@@ -181,6 +181,18 @@ CREATE TABLE artifact_storage_state (
     origins     TEXT,
     epoch       INTEGER NOT NULL DEFAULT 0
 ) WITHOUT ROWID;
+-- What storage already holds: each origin at its oldest stamp.
+INSERT INTO artifact_storage_state (artifact_id, origins)
+SELECT artifact_id, json_group_object(origin, json_object('generation', g, 'first_at_ms', f))
+FROM (
+    SELECT s.artifact_id, j.key AS origin,
+           MIN(json_extract(j.value, '$.generation')) AS g,
+           MIN(json_extract(j.value, '$.first_at_ms')) AS f
+    FROM artifact_storage s, json_each(s.origins) j
+    WHERE s.origins IS NOT NULL
+    GROUP BY s.artifact_id, j.key
+)
+GROUP BY artifact_id;
 "#,
     ]
 }
@@ -1151,7 +1163,10 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                 touched.insert(id);
             }
         }
-        // The storage's sticky origins lose the removed one.
+        // The storage's sticky origins lose the removed one only when nothing left in that
+        // artifact (its values, or versions not redacted) carries it; otherwise it stays, at the
+        // oldest stamp that survives, so data written back later is still caught by the next
+        // removal that catches what it came from.
         let sticky: Vec<(String, Option<String>)> = conn
             .prepare(
                 "SELECT artifact_id, origins FROM artifact_storage_state \
@@ -1166,6 +1181,19 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                 let mut kept = Origins::new();
                 for (origin, stamp) in o.iter().filter(|(origin, _)| *origin != removal.origin()) {
                     kept.add(origin.clone(), *stamp);
+                }
+                for sql in [
+                    "SELECT origins FROM artifact_storage WHERE artifact_id = ?1 AND origins IS NOT NULL",
+                    "SELECT origins FROM artifact_versions \
+                     WHERE artifact_id = ?1 AND origins IS NOT NULL AND redacted_at IS NULL",
+                ] {
+                    let mut st = conn.prepare(sql)?;
+                    for left in st.query_map([&id], |r| r.get::<_, String>(0))? {
+                        let left = Origins::from_json(Some(&left?)).map_err(corrupt_sql)?;
+                        if let Some(stamp) = left.get(removal.origin()) {
+                            kept.add(removal.origin().clone(), stamp);
+                        }
+                    }
                 }
                 conn.execute(
                     "UPDATE artifact_storage_state SET origins = ?2 WHERE artifact_id = ?1",
