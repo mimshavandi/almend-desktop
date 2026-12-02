@@ -1,6 +1,6 @@
 # ADR-0022: Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes
 
-**Status:** Accepted (owner, 2026-11-29) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
+**Status:** Accepted (owner, 2026-11-29); Amendment A (§7, add-ons) proposed 2026-12-02 · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
 
 ## Context
 
@@ -106,6 +106,36 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
 - **W-artifacts:** dn-memory, dn-artifacts and the knowledge index.
 - **Sync** (the revocation collection, redaction of append-only records): the sync owner, against the shape in the design note.
 - **The contract both sides build against** is fixed in the design note (§2): the types, and one pair of functions per storing crate. The two sides can then work in parallel.
+
+### 7. Amendment A (proposed, 2026-12-02): add-ons read a ruled origin only with a grant, and what they keep from it carries its origin
+
+Until now an add-on never got content of a ruled origin: its tool calls to such a server were refused, and chat text holding it reached the add-on as a "Left out" marker. The meeting brief and mail triage add-ons need Gmail and Calendar, so this amendment says how an add-on gets them without the content escaping these rules.
+
+- **A grant per add-on and origin.** An add-on reads a ruled origin's content only after the person allows it, for that add-on and that service. Its consent screen asks when the add-on's permissions reach the origin: a listed tool of that server, or chats holding its content. The screen names the service and its rule (kept 30 days, removed when the service or the grant goes). Without the grant, nothing changes: the refusal and the marker stay. The grant doesn't include cloud consent (§4): that stays per origin, as for chats.
+- **The host tags the add-on's run.** Add-ons run in the app's process and can't be trusted to carry tags themselves. So the host keeps, for each add-on run (a tool call, a job run, a view drawn), the union of the origins of everything it handed the add-on in that run: tool results, chat text, memories, rows of the add-on's database. Each write through the host in that run carries them:
+  - its memories;
+  - its held calls;
+  - the result its own tool gives back to a chat, which then tags the chat's run as in §2;
+  - the rows its database statements write.
+
+  A write carrying an origin generation already revoked is refused (§3).
+- **The add-on's database holds tags it can't see.** The host keeps a tag per row the run writes, in a table of the same database file. The add-on can't read or change that table. A statement that reads tagged tables tags the run with their origins. Settings, secrets, files and network calls can't hold tags, so they're refused in a tagged run, with a message naming the service.
+- **A model run in a tagged run** needs the origin's cloud consent when the add-on's model is in the cloud, like a chat turn (§4).
+- **Removal reaches the add-on's copies:**
+  - expiry and revocation of the origin (§3) remove its tagged memories, held calls and database rows like any other store;
+  - taking the grant away, or removing the add-on, removes only that add-on's copies. Content elsewhere stays, and nothing is revoked.
+- **What the host can't see.** An add-on can keep content in its own process memory between runs, and the host can't reach it there. Two things limit this:
+  - only reviewed add-ons are offered a grant;
+  - an add-on is stopped and started again when a grant it used is taken away, or its service is revoked.
+- **Held approvals inherit their run's origins** (§2 already said so; this is now built with the rest). A held call of a revoked origin is removed, and an approved one of an origin without the grant is refused.
+- **Tests:**
+  - the no-leftovers test (test 6) also covers an add-on's memories, held calls and database rows, after a disconnect and after the grant is taken away;
+  - a tagged add-on run is refused a cloud model without consent;
+  - a settings write in a tagged run is refused;
+  - an add-on without the grant still gets the marker.
+- **Where it's built:**
+  - W-tools: the run's tag in the app's host, stamping, the removers, and the held approvals.
+  - W-inference: the host API (`ToolResult` carries origins), the grants table in dn-addons, the add-on database's tags and its removers.
 
 ## Tests that prove each rule
 
