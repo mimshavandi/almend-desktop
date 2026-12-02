@@ -3,6 +3,7 @@
 //! time, a random nonce and the hash of the body, so it can't be replayed on another
 //! mailbox or operation, or after a short window.
 
+use crate::rate::Hashed;
 use crate::{RelayError, Result};
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
@@ -105,6 +106,7 @@ impl SignedRequest {
         body: &[u8],
         now: u64,
         nonces: &mut NonceCache,
+        address: Hashed,
     ) -> Result<()> {
         if self.time.abs_diff(now) > SKEW_SECS {
             return Err(RelayError::BadTime);
@@ -123,7 +125,7 @@ impl SignedRequest {
             ),
             &self.signature,
         )?;
-        nonces.insert(*signer, self.nonce, now)
+        nonces.insert(*signer, self.nonce, address, now)
     }
 }
 
@@ -134,8 +136,12 @@ impl SignedRequest {
 pub struct NonceCache {
     seen: HashSet<([u8; 32], [u8; 16])>,
     /// In the order they were recorded, so old ones leave from the front.
-    order: VecDeque<(u64, [u8; 32], [u8; 16])>,
+    order: VecDeque<(u64, [u8; 32], [u8; 16], Hashed)>,
     per_signer: HashMap<[u8; 32], u32>,
+    /// Slots held per sender address, so no one address can use up everyone's share.
+    per_address: HashMap<Hashed, u32>,
+    /// How many one address may hold at once.
+    address_cap: Option<u32>,
 }
 
 impl NonceCache {
@@ -148,8 +154,22 @@ impl NonceCache {
         self.seen.is_empty()
     }
 
-    fn insert(&mut self, signer: [u8; 32], nonce: [u8; 16], now: u64) -> Result<()> {
-        while let Some(&(at, who, n)) = self.order.front() {
+    /// A cache that gives each sender address at most `cap` slots.
+    pub fn with_address_cap(cap: u32) -> Self {
+        Self {
+            address_cap: Some(cap),
+            ..Self::default()
+        }
+    }
+
+    fn insert(
+        &mut self,
+        signer: [u8; 32],
+        nonce: [u8; 16],
+        address: Hashed,
+        now: u64,
+    ) -> Result<()> {
+        while let Some(&(at, who, n, addr)) = self.order.front() {
             if at.saturating_add(2 * SKEW_SECS) >= now {
                 break;
             }
@@ -161,17 +181,28 @@ impl NonceCache {
                     self.per_signer.remove(&who);
                 }
             }
+            if let Some(c) = self.per_address.get_mut(&addr) {
+                *c -= 1;
+                if *c == 0 {
+                    self.per_address.remove(&addr);
+                }
+            }
         }
         if self.seen.contains(&(signer, nonce)) {
             return Err(RelayError::Replay);
         }
         let held = self.per_signer.get(&signer).copied().unwrap_or(0);
-        if held >= MAX_NONCES_PER_SIGNER || self.seen.len() >= MAX_NONCES {
+        let from_here = self.per_address.get(&address).copied().unwrap_or(0);
+        if held >= MAX_NONCES_PER_SIGNER
+            || self.address_cap.is_some_and(|cap| from_here >= cap)
+            || self.seen.len() >= MAX_NONCES
+        {
             return Err(RelayError::RateLimited);
         }
         self.seen.insert((signer, nonce));
-        self.order.push_back((now, signer, nonce));
+        self.order.push_back((now, signer, nonce, address));
         *self.per_signer.entry(signer).or_insert(0) += 1;
+        *self.per_address.entry(address).or_insert(0) += 1;
         Ok(())
     }
 }
@@ -225,6 +256,9 @@ impl DeliveryGrant {
 mod tests {
     use super::*;
 
+    /// A sender address, as the limiter hashes it.
+    const A: Hashed = [7; 16];
+
     fn keys() -> DeviceKeys {
         DeviceKeys::generate().unwrap()
     }
@@ -235,9 +269,9 @@ mod tests {
         let id = MailboxId::of(&k.public().x25519);
         let mut n = NonceCache::default();
         let r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
-        r.check(&k.public().ed25519, b"", 1010, &mut n).unwrap();
+        r.check(&k.public().ed25519, b"", 1010, &mut n, A).unwrap();
         assert!(matches!(
-            r.check(&k.public().ed25519, b"", 1011, &mut n),
+            r.check(&k.public().ed25519, b"", 1011, &mut n, A),
             Err(RelayError::Replay)
         ));
     }
@@ -249,23 +283,24 @@ mod tests {
         let mut n = NonceCache::default();
         let r = SignedRequest::sign(&k, Op::Ack, id, b"ids", 1000).unwrap();
         assert!(matches!(
-            r.check(&keys().public().ed25519, b"ids", 1000, &mut n),
+            r.check(&keys().public().ed25519, b"ids", 1000, &mut n, A),
             Err(RelayError::BadSignature)
         ));
         assert!(matches!(
-            r.check(&k.public().ed25519, b"other", 1000, &mut n),
+            r.check(&k.public().ed25519, b"other", 1000, &mut n, A),
             Err(RelayError::BadSignature)
         ));
         assert!(matches!(
-            r.check(&k.public().ed25519, b"ids", 1000 + SKEW_SECS + 1, &mut n),
+            r.check(&k.public().ed25519, b"ids", 1000 + SKEW_SECS + 1, &mut n, A),
             Err(RelayError::BadTime)
         ));
         assert!(matches!(
-            r.check(&k.public().ed25519, b"ids", 1000 - SKEW_SECS - 1, &mut n),
+            r.check(&k.public().ed25519, b"ids", 1000 - SKEW_SECS - 1, &mut n, A),
             Err(RelayError::BadTime)
         ));
         // None of the failures used the nonce up.
-        r.check(&k.public().ed25519, b"ids", 1000, &mut n).unwrap();
+        r.check(&k.public().ed25519, b"ids", 1000, &mut n, A)
+            .unwrap();
     }
 
     #[test]
@@ -275,10 +310,10 @@ mod tests {
         let mut n = NonceCache::default();
         let mut r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
         r.op = Op::Close;
-        assert!(r.check(&k.public().ed25519, b"", 1000, &mut n).is_err());
+        assert!(r.check(&k.public().ed25519, b"", 1000, &mut n, A).is_err());
         let mut r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
         r.mailbox = MailboxId([9; 32]);
-        assert!(r.check(&k.public().ed25519, b"", 1000, &mut n).is_err());
+        assert!(r.check(&k.public().ed25519, b"", 1000, &mut n, A).is_err());
     }
 
     #[test]
@@ -288,18 +323,38 @@ mod tests {
         for i in 0..MAX_NONCES_PER_SIGNER {
             let mut nonce = [0u8; 16];
             nonce[..4].copy_from_slice(&i.to_be_bytes());
-            n.insert(mine, nonce, 1000).unwrap();
+            n.insert(mine, nonce, A, 1000).unwrap();
         }
         assert!(matches!(
-            n.insert(mine, [200; 16], 1000),
+            n.insert(mine, [200; 16], A, 1000),
             Err(RelayError::RateLimited)
         ));
         // Another signer is unaffected, and mine can send again once the window has passed.
-        n.insert([2u8; 32], [0; 16], 1000).unwrap();
-        n.insert(mine, [200; 16], 1000 + 2 * SKEW_SECS + 1).unwrap();
+        n.insert([2u8; 32], [0; 16], A, 1000).unwrap();
+        n.insert(mine, [200; 16], A, 1000 + 2 * SKEW_SECS + 1)
+            .unwrap();
         assert_eq!(n.per_signer.get(&mine), Some(&1));
         // The same nonce under another key is not a replay.
-        n.insert([3u8; 32], [200; 16], 2000 + 2 * SKEW_SECS)
+        n.insert([3u8; 32], [200; 16], A, 2000 + 2 * SKEW_SECS)
+            .unwrap();
+    }
+
+    #[test]
+    fn one_address_can_not_use_up_everyones_share() {
+        let mut n = NonceCache::with_address_cap(3);
+        let (a, b) = ([1u8; 16], [2u8; 16]);
+        // Many throwaway keys behind one address stop at the address's share...
+        for i in 0..3u8 {
+            n.insert([i; 32], [i; 16], a, 1000).unwrap();
+        }
+        assert!(matches!(
+            n.insert([9; 32], [9; 16], a, 1000),
+            Err(RelayError::RateLimited)
+        ));
+        // ...and another address is untouched.
+        n.insert([9; 32], [9; 16], b, 1000).unwrap();
+        // The share comes back after the window.
+        n.insert([9; 32], [8; 16], a, 1000 + 2 * SKEW_SECS + 1)
             .unwrap();
     }
 
@@ -309,9 +364,11 @@ mod tests {
         let id = MailboxId::of(&k.public().x25519);
         let mut n = NonceCache::default();
         let r = SignedRequest::sign(&k, Op::Fetch, id, b"", 1000).unwrap();
-        r.check(&k.public().ed25519, b"", 1000, &mut n).unwrap();
+        r.check(&k.public().ed25519, b"", 1000, &mut n, A).unwrap();
         let later = SignedRequest::sign(&k, Op::Fetch, id, b"", 2000).unwrap();
-        later.check(&k.public().ed25519, b"", 2000, &mut n).unwrap();
+        later
+            .check(&k.public().ed25519, b"", 2000, &mut n, A)
+            .unwrap();
         assert_eq!(n.seen.len(), 1);
         assert_eq!(n.order.len(), 1);
     }
