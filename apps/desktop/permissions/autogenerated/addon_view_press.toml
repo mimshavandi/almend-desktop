@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-addon-view-press"
+description = "Enables the addon_view_press command without any pre-configured scope."
+commands.allow = ["addon_view_press"]
+
+[[permission]]
+identifier = "deny-addon-view-press"
+description = "Denies the addon_view_press command without any pre-configured scope."
+commands.deny = ["addon_view_press"]
