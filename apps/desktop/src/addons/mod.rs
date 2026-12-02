@@ -802,7 +802,9 @@ pub fn forget_origin_grants(
 /// The host's own part of "Delete all" for add-ons: their secrets, settings, consent,
 /// ownership, jobs and held calls. Blocking.
 pub fn wipe(state: &AppState) -> Vec<String> {
-    let mut failed = Vec::new();
+    // The add-on databases first, before the main database's lock is taken: an add-on
+    // database's lock is never taken while the main one is held (`db::Dbs`).
+    let mut failed = db::delete_every(state);
     let Ok(db) = state.db() else {
         return vec!["add-on data".into()];
     };
@@ -820,7 +822,6 @@ pub fn wipe(state: &AppState) -> Vec<String> {
             }
         }
     }
-    failed.extend(db::delete_every(state));
     if let Err(e) = store::delete_all(&db) {
         tracing::warn!("could not delete add-on settings: {e}");
         failed.push("add-on settings".into());

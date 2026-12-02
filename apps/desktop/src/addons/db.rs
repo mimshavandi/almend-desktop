@@ -32,6 +32,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 const FILE: &str = "db.sqlite";
 
 /// The open databases, by add-on id.
+///
+/// **Lock order:** an add-on database's lock may be held while the main database's lock is
+/// taken (a write checks its grants under its database's lock), never the other way round.
+/// Code holding `AppState::db()` releases it before it reaches an add-on database
+/// (`remove_origin`, the file removers, `delete_every`). Holding the main lock for a whole
+/// add-on statement instead would block every other use of the app's database for as long
+/// as the statement runs.
 #[derive(Default)]
 pub struct Dbs {
     open: Mutex<HashMap<String, Arc<Mutex<AddonDb>>>>,

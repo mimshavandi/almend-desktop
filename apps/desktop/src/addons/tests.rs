@@ -1833,3 +1833,60 @@ fn after_delete_all_no_add_on_db_is_made_again() {
         assert!(!path.exists());
     });
 }
+
+/// A tagged write while the sweep, a server's removal and "Delete all" run doesn't hang:
+/// an add-on database's lock is never taken under the main one (#664 review).
+#[test]
+fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
+    with_state(async |st| {
+        use dn_plugin_api::{HostBackend, SqlValue};
+        use std::time::Duration;
+        let (caller, gmail) = two_rows(&st, "brief").await;
+        let tagged = backend::AppBackend::new(&st);
+        tagged.add_taint(&dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        ));
+        let write = |i: usize| {
+            tagged.db_execute(
+                &caller,
+                "INSERT INTO notes (text) VALUES (?1)".into(),
+                vec![SqlValue::Text(format!("n{i}"))],
+            )
+        };
+        let sweeper = {
+            let st = Arc::clone(&st);
+            std::thread::spawn(move || {
+                for _ in 0..60 {
+                    let _ = st.sweep_expired();
+                    let _ = st.purge_server_content("gmail");
+                }
+            })
+        };
+        let writes = async {
+            for i in 0..60 {
+                let _ = write(i).await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(60), writes)
+            .await
+            .expect("a write hung against the sweep");
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = sweeper.join();
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(60))
+            .expect("the sweep hung against a write");
+        // "Delete all" with writes going on.
+        let more = async {
+            for i in 0..30 {
+                let _ = write(100 + i).await;
+            }
+        };
+        let both = async { tokio::join!(st.addons.delete_all(&st), more) };
+        tokio::time::timeout(Duration::from_secs(60), both)
+            .await
+            .expect("Delete all hung against a write");
+    });
+}
