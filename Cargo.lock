@@ -1725,6 +1725,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-relay"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "dn-store",
+ "dn-sync",
+ "rusqlite",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dn-runtime"
 version = "0.1.0"
 dependencies = [
