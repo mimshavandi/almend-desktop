@@ -288,6 +288,29 @@ pub fn succeed(
     finish(conn, key, RunStatus::Succeeded, Some(output), None)
 }
 
+/// Adds `origins` to a row's (ADR-0022): its stored output carries content from them.
+pub fn add_origins(conn: &Connection, key: &str, origins: &Origins) -> Result<(), LedgerError> {
+    if origins.is_empty() {
+        return Ok(());
+    }
+    let stored: Option<String> = conn
+        .query_row(
+            "SELECT origins FROM tool_ledger_runs WHERE idempotency_key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let all = Origins::from_json(stored.as_deref())
+        .map_err(|e| LedgerError::Corrupt(e.to_string()))?
+        .union(origins);
+    conn.execute(
+        "UPDATE tool_ledger_runs SET origins = ?2 WHERE idempotency_key = ?1",
+        params![key, all.to_json()],
+    )?;
+    Ok(())
+}
+
 /// Record a failure where the side effect did **not** happen; the key may be claimed again.
 pub fn fail(conn: &Connection, key: &str, error: &str) -> Result<(), LedgerError> {
     finish(conn, key, RunStatus::Failed, None, Some(error))

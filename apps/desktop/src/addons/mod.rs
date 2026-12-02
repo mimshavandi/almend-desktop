@@ -189,11 +189,50 @@ impl Addons {
             }
             e.registrations = Some(regs);
         }
+        // An add-on no longer in this build leaves nothing behind: its grants, choices,
+        // settings, secrets, jobs and memories. A later build under the same id asks again.
+        if let Some(db) = db.as_deref() {
+            let present: Vec<&str> = entries.iter().map(|e| e.manifest.id.as_str()).collect();
+            for gone in store::known_plugins(db).unwrap_or_default() {
+                if !present.contains(&gone.as_str()) {
+                    forget_plugin(state, db, &gone);
+                }
+            }
+        }
         drop(db);
         *lock(&me.entries) = entries;
         me.forget_drawn(None);
         me.sync_tools(state);
         me.jobs.rebuild(state);
+    }
+
+    /// Lets add-on `id` read content from the connected service `origin`, or takes that
+    /// away (ADR-0022 Amendment A). Taking it away removes what the add-on kept from it:
+    /// its memories and held calls holding that content. Blocking.
+    pub fn set_origin_grant(
+        &self,
+        state: &Arc<AppState>,
+        id: &str,
+        origin: &str,
+        allowed: bool,
+    ) -> Result<(), String> {
+        let (manifest, _, _) = self.find(id)?;
+        let origin = dn_core::origin::OriginId::new(origin).map_err(|e| e.to_string())?;
+        let settings = state.settings().map_err(|e| e.message)?;
+        if !settings.data_rules.contains_key(origin.as_str()) {
+            return Err(format!(
+                "{origin} isn't a connected service with data rules"
+            ));
+        }
+        let db = state.db().map_err(|e| e.message)?;
+        if allowed {
+            return store::grant_origin(&db, &manifest.id, &origin, dn_store::now_ms())
+                .map_err(|e| e.to_string());
+        }
+        if store::revoke_origin(&db, &manifest.id, &origin).map_err(|e| e.to_string())? {
+            forget_origin(&db, &manifest.id, &origin)?;
+        }
+        Ok(())
     }
 
     /// Puts the tools of every loaded, enabled add-on into the executor, and takes out the
@@ -643,6 +682,55 @@ impl Addons {
             Err(_) => failed.push("add-on data".into()),
         }
         failed
+    }
+}
+
+/// Removes what `plugin` kept from `origin` (its grant was taken away): its memories and
+/// held calls holding that content.
+fn forget_origin(
+    db: &rusqlite::Connection,
+    plugin: &PluginId,
+    origin: &dn_core::origin::OriginId,
+) -> Result<(), String> {
+    let items = dn_memory::addon_list(db, plugin.as_str()).map_err(|e| e.to_string())?;
+    for (it, _) in items {
+        if it.origins.get(origin).is_some() {
+            dn_memory::addon_delete(db, plugin.as_str(), &it.id).map_err(|e| e.to_string())?;
+        }
+    }
+    dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
+    store::remove_plugin_receipts(db, plugin, origin).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Removes everything of an add-on that's no longer in this build. Failures are logged and
+/// tried again at the next start (it's still known then).
+fn forget_plugin(state: &AppState, db: &rusqlite::Connection, plugin: &str) {
+    let Ok(id) = PluginId::new(plugin) else {
+        tracing::warn!("a stored add-on id is damaged: {plugin}");
+        return;
+    };
+    for key in store::owned(db, store::Owned::Secret, &id).unwrap_or_default() {
+        let name = key.rsplit('/').next().unwrap_or(&key);
+        if let Err(e) = state
+            .keys
+            .store
+            .delete(&dn_secrets::SecretId::addon(id.as_str(), name))
+        {
+            tracing::warn!("could not delete a secret of a removed add-on: {e}");
+            return;
+        }
+    }
+    let r = dn_memory::delete_addon(db, id.as_str())
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+        .and_then(|()| dn_jobs::held::delete_plugin(db, &id).map_err(|e| e.to_string()))
+        .and_then(|()| dn_jobs::store::delete_plugin(db, &id).map_err(|e| e.to_string()))
+        // Last: while anything else is left, the add-on stays known and this runs again.
+        .and_then(|()| store::delete_plugin(db, id.as_str()).map_err(|e| e.to_string()));
+    match r {
+        Ok(()) => tracing::info!("removed the data of add-on {plugin}, which isn't in this build"),
+        Err(e) => tracing::warn!("could not remove the data of add-on {plugin}: {e}"),
     }
 }
 
