@@ -8,7 +8,7 @@
 
 use crate::Result;
 use crate::limits::Limits;
-use crate::rate::{Hashed, RateLimiter};
+use crate::rate::{Hashed, RateLimiter, Seen};
 use crate::request::NonceCache;
 use dn_sync::pairing::MailboxId;
 
@@ -16,6 +16,7 @@ use dn_sync::pairing::MailboxId;
 #[derive(Debug)]
 pub struct Admitted {
     pub(crate) address: Hashed,
+    pub(crate) group: Hashed,
     pub(crate) mailbox: MailboxId,
     pub(crate) create: bool,
 }
@@ -28,7 +29,7 @@ pub struct Guard {
 impl Guard {
     pub fn new(limits: &Limits, now: u64) -> Result<Self> {
         Ok(Self {
-            nonces: NonceCache::with_address_cap(limits.nonces_per_address),
+            nonces: NonceCache::with_caps(limits),
             limiter: RateLimiter::new(limits.clone(), now)?,
         })
     }
@@ -42,9 +43,10 @@ impl Guard {
         open: bool,
         now: u64,
     ) -> Result<Admitted> {
-        let address = self.limiter.allow(address, mailbox, open, now)?;
+        let Seen { address, group } = self.limiter.allow(address, mailbox, open, now)?;
         Ok(Admitted {
             address,
+            group,
             mailbox,
             create: false,
         })
@@ -57,9 +59,10 @@ impl Guard {
         mailbox: MailboxId,
         now: u64,
     ) -> Result<Admitted> {
-        let address = self.limiter.allow_create(address, mailbox, now)?;
+        let Seen { address, group } = self.limiter.allow_create(address, mailbox, now)?;
         Ok(Admitted {
             address,
+            group,
             mailbox,
             create: true,
         })
