@@ -73,8 +73,26 @@ fn text(s: &str) -> SqlValue {
     SqlValue::Text(s.into())
 }
 
+/// `query`, with the read origins inside the result.
+fn q(db: &mut AddonDb, sql: &str, p: &[SqlValue]) -> Result<(Vec<Row>, Origins), PluginError> {
+    let (r, read) = db.query(sql, p);
+    r.map(|rows| (rows, read))
+}
+
+/// `execute`, with the read origins inside the result.
+fn x(
+    db: &mut AddonDb,
+    sql: &str,
+    p: &[SqlValue],
+    access: Access,
+    taint: &Origins,
+) -> Result<(u64, Origins), PluginError> {
+    let (r, read) = db.execute(sql, p, access, taint);
+    r.map(|n| (n, read))
+}
+
 fn write(db: &mut AddonDb, sql: &str, p: &[SqlValue], taint: &Origins) -> Result<u64, PluginError> {
-    db.execute(sql, p, Access::LowWrite, taint).map(|(n, _)| n)
+    x(db, sql, p, Access::LowWrite, taint).map(|(n, _)| n)
 }
 
 #[test]
@@ -100,7 +118,7 @@ fn the_file_is_encrypted_and_opens_only_with_its_key() {
     );
     // Reopened with its key, the data is there; migrations don't run again.
     let mut db = f.open();
-    let (rows, _) = db.query("SELECT text FROM items", &[]).unwrap();
+    let (rows, _) = q(&mut db, "SELECT text FROM items", &[]).unwrap();
     assert_eq!(rows, [[text("a secret plan")]]);
     // Another key can't open it, and plain SQLite can't read it.
     let other = DbKey(Zeroizing::new([7u8; 32]));
@@ -190,17 +208,18 @@ fn the_add_on_stays_inside_its_own_tables() {
     // A refused CREATE left nothing behind.
     assert!(!db.table_exists("w").unwrap() && !db.table_exists("t").unwrap());
     // Reads of its own schema and the allowed pragmas work.
-    db.query("SELECT name FROM sqlite_master", &[]).unwrap();
-    db.query("PRAGMA table_info(items)", &[]).unwrap();
+    q(&mut db, "SELECT name FROM sqlite_master", &[]).unwrap();
+    q(&mut db, "PRAGMA table_info(items)", &[]).unwrap();
     // A query can't write, and a read-only handler can't execute.
     assert!(
-        db.query("INSERT INTO items (text) VALUES ('x') RETURNING id", &[])
-            .is_err()
+        q(
+            &mut db,
+            "INSERT INTO items (text) VALUES ('x') RETURNING id",
+            &[]
+        )
+        .is_err()
     );
-    assert!(
-        db.execute("DELETE FROM items", &[], Access::ReadOnly, &none)
-            .is_err()
-    );
+    assert!(x(&mut db, "DELETE FROM items", &[], Access::ReadOnly, &none).is_err());
 }
 
 #[test]
@@ -209,7 +228,7 @@ fn delete_only_access_can_only_delete() {
     let mut db = f.open();
     let none = Origins::new();
     write(&mut db, "INSERT INTO items (text) VALUES ('x')", &[], &none).unwrap();
-    let del = |db: &mut AddonDb, sql: &str| db.execute(sql, &[], Access::DeleteOnly, &none);
+    let del = |db: &mut AddonDb, sql: &str| x(db, sql, &[], Access::DeleteOnly, &none);
     assert!(del(&mut db, "INSERT INTO items (text) VALUES ('y')").is_err());
     assert!(del(&mut db, "UPDATE items SET text = 'z'").is_err());
     assert_eq!(del(&mut db, "DELETE FROM items").unwrap().0, 1);
@@ -228,7 +247,7 @@ fn writes_take_the_runs_taint_and_reads_report_it() {
         &none,
     )
     .unwrap();
-    let (_, read) = db.query("SELECT * FROM items", &[]).unwrap();
+    let (_, read) = q(&mut db, "SELECT * FROM items", &[]).unwrap();
     assert!(read.is_empty());
     write(
         &mut db,
@@ -237,22 +256,22 @@ fn writes_take_the_runs_taint_and_reads_report_it() {
         &gmail(1, 50),
     )
     .unwrap();
-    let (_, read) = db.query("SELECT count(*) FROM items", &[]).unwrap();
+    let (_, read) = q(&mut db, "SELECT count(*) FROM items", &[]).unwrap();
     assert_eq!(read, gmail(1, 50));
     // A table no tagged row is in reads clean.
-    let (_, read) = db.query("SELECT * FROM notes", &[]).unwrap();
+    let (_, read) = q(&mut db, "SELECT * FROM notes", &[]).unwrap();
     assert!(read.is_empty());
     // INSERT … SELECT from the tagged table, in an untainted run: the new row is tagged.
-    let (_, read) = db
-        .execute(
-            "INSERT INTO notes (body) SELECT text FROM items",
-            &[],
-            Access::LowWrite,
-            &none,
-        )
-        .unwrap();
+    let (_, read) = x(
+        &mut db,
+        "INSERT INTO notes (body) SELECT text FROM items",
+        &[],
+        Access::LowWrite,
+        &none,
+    )
+    .unwrap();
     assert_eq!(read, gmail(1, 50));
-    let (_, read) = db.query("SELECT * FROM notes", &[]).unwrap();
+    let (_, read) = q(&mut db, "SELECT * FROM notes", &[]).unwrap();
     assert_eq!(read, gmail(1, 50));
 }
 
@@ -294,7 +313,7 @@ fn an_update_keeps_its_tag_and_a_reused_rowid_starts_clean() {
         &none,
     )
     .unwrap();
-    let (_, read) = db.query("SELECT * FROM items", &[]).unwrap();
+    let (_, read) = q(&mut db, "SELECT * FROM items", &[]).unwrap();
     assert!(
         read.is_empty(),
         "the reused rowid inherited a tag: {read:?}"
@@ -371,7 +390,7 @@ fn removal_deletes_tagged_rows_only() {
         })
         .unwrap();
     assert_eq!(n, 1);
-    let (rows, _) = db.query("SELECT text FROM items ORDER BY id", &[]).unwrap();
+    let (rows, _) = q(&mut db, "SELECT text FROM items ORDER BY id", &[]).unwrap();
     assert_eq!(rows, [[text("mine")], [text("new mail")]]);
     assert_eq!(
         db.origins_present().unwrap(),
@@ -384,7 +403,7 @@ fn removal_deletes_tagged_rows_only() {
         )]
     );
     assert_eq!(db.remove_origin(&origin).unwrap(), 1);
-    let (rows, read) = db.query("SELECT text FROM items", &[]).unwrap();
+    let (rows, read) = q(&mut db, "SELECT text FROM items", &[]).unwrap();
     assert_eq!(rows, [[text("mine")]]);
     assert!(read.is_empty());
 }
@@ -394,17 +413,20 @@ fn limits_apply() {
     let f = Fixture::new();
     let mut db = f.open();
     let long = format!("SELECT '{}'", "x".repeat(MAX_SQL_CHARS));
-    assert!(db.query(&long, &[]).is_err());
-    let e = db
-        .query(
-            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
-            &[],
-        )
-        .unwrap_err();
+    assert!(q(&mut db, &long, &[]).is_err());
+    let e = q(
+        &mut db,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT i FROM n",
+        &[],
+    )
+    .unwrap_err();
     assert!(e.message.contains("more than"), "{}", e.message);
-    let e = db
-        .query("WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n", &[])
-        .unwrap_err();
+    let e = q(
+        &mut db,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n) SELECT count(*) FROM n",
+        &[],
+    )
+    .unwrap_err();
     assert_eq!(e.kind, dn_plugin_api::ErrorKind::Cancelled, "{}", e.message);
 }
 
@@ -427,7 +449,171 @@ fn reading_through_a_view_reports_the_tables_tags() {
         &gmail(1, 50),
     )
     .unwrap();
-    let (rows, read) = db.query("SELECT * FROM recent", &[]).unwrap();
+    let (rows, read) = q(&mut db, "SELECT * FROM recent", &[]).unwrap();
     assert_eq!(rows, [[text("from mail")]]);
     assert_eq!(read, gmail(1, 50));
+}
+
+// Probes from the security review of #600: each was a way to escape tagging or removal.
+
+#[test]
+fn a_column_named_like_the_rowid_is_refused() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    for col in ["rowid", "OID", "_rowid_"] {
+        let sql = format!("CREATE TABLE r (id INTEGER PRIMARY KEY, {col} INTEGER)");
+        let e = write(&mut db, &sql, &[], &Origins::new()).unwrap_err();
+        assert!(
+            e.message.contains("name for a row's id"),
+            "{col}: {}",
+            e.message
+        );
+    }
+    assert!(!db.table_exists("r").unwrap());
+}
+
+#[test]
+fn a_rows_primary_key_can_t_be_changed() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let none = Origins::new();
+    write(
+        &mut db,
+        "INSERT INTO items (id, text) VALUES (1, 'from mail')",
+        &[],
+        &gmail(1, 50),
+    )
+    .unwrap();
+    for sql in [
+        "UPDATE items SET id = 1000",
+        "UPDATE items SET rowid = 1000",
+        "UPDATE items SET _rowid_ = 1000",
+        "INSERT INTO items (id, text) VALUES (1, 'x') ON CONFLICT (id) DO UPDATE SET id = 1000",
+    ] {
+        let e = write(&mut db, sql, &[], &none).unwrap_err();
+        assert!(
+            e.message.contains("can't be changed"),
+            "{sql}: {}",
+            e.message
+        );
+    }
+    // The row and its tag are where they were, and removal still finds it.
+    assert_eq!(
+        db.remove_origin(&OriginId::mcp("google-gmail").unwrap())
+            .unwrap(),
+        1
+    );
+    // After a migration renames nothing, a new table's key is known too.
+    write(
+        &mut db,
+        "CREATE TABLE later (k INTEGER PRIMARY KEY, v TEXT)",
+        &[],
+        &none,
+    )
+    .unwrap();
+    write(&mut db, "INSERT INTO later (v) VALUES ('a')", &[], &none).unwrap();
+    assert!(write(&mut db, "UPDATE later SET k = 9", &[], &none).is_err());
+}
+
+#[test]
+fn statistics_can_t_copy_rows_untagged() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let none = Origins::new();
+    write(
+        &mut db,
+        "INSERT INTO notes (body) VALUES ('from mail')",
+        &[],
+        &gmail(1, 50),
+    )
+    .unwrap();
+    let e = write(&mut db, "ANALYZE", &[], &none).unwrap_err();
+    assert!(e.message.contains("ANALYZE"), "{}", e.message);
+    for sql in [
+        "SELECT * FROM sqlite_stat1",
+        "SELECT * FROM sqlite_stat4",
+        "SELECT * FROM dbstat",
+    ] {
+        assert!(q(&mut db, sql, &[]).is_err(), "{sql}");
+    }
+}
+
+#[test]
+fn a_reference_to_a_tagged_row_doesn_t_stop_its_removal() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let none = Origins::new();
+    write(
+        &mut db,
+        "CREATE TABLE refs (id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES items (id))",
+        &[],
+        &none,
+    )
+    .unwrap();
+    // The row that's referenced isn't tagged when the reference is made (a tagged one would
+    // tag the reference too: the insert reads it); it gets mail content later.
+    write(
+        &mut db,
+        "INSERT INTO items (id, text) VALUES (1, 'mine')",
+        &[],
+        &none,
+    )
+    .unwrap();
+    write(&mut db, "INSERT INTO refs (item) VALUES (1)", &[], &none).unwrap();
+    write(
+        &mut db,
+        "UPDATE items SET text = 'from mail' WHERE id = 1",
+        &[],
+        &gmail(1, 50),
+    )
+    .unwrap();
+    assert_eq!(
+        db.remove_origin(&OriginId::mcp("google-gmail").unwrap())
+            .unwrap(),
+        1
+    );
+    let (rows, _) = q(&mut db, "SELECT count(*) FROM items", &[]).unwrap();
+    assert_eq!(rows, [[SqlValue::Integer(0)]]);
+    // Foreign keys are back on for the add-on afterwards.
+    assert!(write(&mut db, "INSERT INTO refs (item) VALUES (42)", &[], &none).is_err());
+}
+
+#[test]
+fn a_failed_statement_still_reports_its_reads_and_never_the_data() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    write(
+        &mut db,
+        "INSERT INTO items (text) VALUES ('secret-figures')",
+        &[],
+        &gmail(1, 50),
+    )
+    .unwrap();
+    // SQLite's own message would quote the value as a bad JSON path.
+    let (r, read) = db.query("SELECT json_extract('{}', text) FROM items", &[]);
+    let e = r.unwrap_err();
+    assert!(!e.message.contains("secret"), "{}", e.message);
+    assert_eq!(read, gmail(1, 50));
+    let (r, read) = db.execute(
+        "INSERT INTO notes (body) SELECT json_extract('{}', text) FROM items",
+        &[],
+        Access::LowWrite,
+        &Origins::new(),
+    );
+    assert!(!r.unwrap_err().message.contains("secret"));
+    assert_eq!(read, gmail(1, 50));
+}
+
+#[test]
+fn huge_values_are_refused_before_they_are_built() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let started = Instant::now();
+    assert!(q(&mut db, "SELECT randomblob(900000000)", &[]).is_err());
+    assert!(q(&mut db, "SELECT zeroblob(9000000)", &[]).is_err());
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "{:?}",
+        started.elapsed()
+    );
 }

@@ -11,15 +11,22 @@
 //! - **Only the add-on's own tables.** An authorizer refuses `ATTACH`, other schemas, temp
 //!   tables, triggers, virtual tables, transactions the add-on opens itself, `PRAGMA` beyond
 //!   a short read-only list, `load_extension`, and any use of the host's `host_*` tables.
-//!   Every table must have an `INTEGER PRIMARY KEY`, so a row keeps its rowid (and its tag).
+//!   Every table must have an `INTEGER PRIMARY KEY`, which can't be changed, and no column
+//!   may be named like the rowid (`rowid`, `oid`, `_rowid_`), so a row keeps its id (and its
+//!   tag). `ANALYZE` and SQLite's statistics and page views are refused: they'd copy rows
+//!   untagged.
 //! - **Where content came from (ADR-0022).** The host keeps a tag per row in `host_row_origins`.
 //!   A statement's writes take the run's taint; its reads report the origins tagged in every
 //!   table it read ([`AddonDb::execute`], [`AddonDb::query`]). [`AddonDb::remove_by_origin`]
 //!   and [`AddonDb::remove_origin`] delete tagged rows when the content must go.
 //! - **Migrations** (`Plugin::migrations`) run once each, in order, recorded with their hash
 //!   in `host_migrations`. An edited or missing migration is refused, never re-run.
-//! - **Limits** on a statement's length, the rows a query returns, the bytes they hold and
-//!   the time a statement runs.
+//! - **A failure says little:** a statement that fails while it runs reports only the kind of
+//!   failure, never SQLite's text (which can quote data), and the origins of the tables it
+//!   read are reported either way.
+//! - **Limits** on a statement's length, a value's size (SQLite's own limit, so it isn't
+//!   built), the file's size, the rows a query returns, the bytes they hold (counted before
+//!   they're copied) and the time a statement runs.
 
 use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use dn_plugin_api::{Access, PluginError, PluginId, Row, SqlValue};
@@ -40,6 +47,10 @@ pub const MAX_SQL_CHARS: usize = 100_000;
 pub const MAX_ROWS: usize = 10_000;
 /// The most bytes of text and blobs one query returns.
 pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
+/// The largest text or blob value SQLite builds.
+pub const MAX_VALUE_BYTES: usize = 8 * 1024 * 1024;
+/// The most pages in one add-on's database (4 KiB each: 1 GiB).
+const MAX_PAGES: u32 = 262_144;
 /// The longest one statement may run.
 pub const MAX_STATEMENT_TIME: Duration = Duration::from_secs(5);
 
@@ -193,6 +204,9 @@ struct Watch {
     /// The statement changes the schema, so the tables are checked after it.
     ddl: bool,
     deadline: Option<Instant>,
+    /// Each add-on table's INTEGER PRIMARY KEY column, lowercase: it can't be changed, so a
+    /// row keeps its tag.
+    keys: BTreeMap<String, String>,
 }
 
 impl Watch {
@@ -213,6 +227,19 @@ fn lock(w: &Mutex<Watch>) -> std::sync::MutexGuard<'_, Watch> {
 
 fn is_host(table: &str) -> bool {
     table.len() >= 5 && table[..5].eq_ignore_ascii_case("host_")
+}
+
+/// The names SQLite gives a table's rowid.
+fn is_rowid_name(c: &str) -> bool {
+    ["rowid", "oid", "_rowid_"]
+        .iter()
+        .any(|r| c.eq_ignore_ascii_case(r))
+}
+
+/// SQLite's statistics and page views, which can hold copies of rows untagged.
+fn is_stats(t: &str) -> bool {
+    let l = t.to_ascii_lowercase();
+    l.starts_with("sqlite_stat") || l == "dbstat" || l == "sqlite_dbpage"
 }
 
 /// The authorizer's decision for an add-on's statement.
@@ -250,6 +277,26 @@ fn decide(w: &mut Watch, ctx: &AuthContext<'_>) -> Result<(), String> {
         }
     };
     let write = mode == Mode::Write;
+    if let A::Read { table_name, .. }
+    | A::Insert { table_name }
+    | A::Update { table_name, .. }
+    | A::Delete { table_name } = ctx.action
+        && is_stats(table_name)
+    {
+        return Err(format!("`{table_name}` isn't available to add-ons"));
+    }
+    if let A::Update {
+        table_name,
+        column_name,
+    } = ctx.action
+        && (is_rowid_name(column_name)
+            || w.keys.get(&table_name.to_ascii_lowercase())
+                == Some(&column_name.to_ascii_lowercase()))
+    {
+        return Err(format!(
+            "a row's INTEGER PRIMARY KEY can't be changed (`{table_name}.{column_name}`); insert a new row instead"
+        ));
+    }
     match ctx.action {
         A::Select | A::Recursive => Ok(()),
         A::Read { table_name, .. } => {
@@ -290,7 +337,10 @@ fn decide(w: &mut Watch, ctx: &AuthContext<'_>) -> Result<(), String> {
             w.ddl = true;
             own(table_name)
         }
-        A::Analyze { table_name } | A::CreateIndex { table_name, .. } if write => own(table_name),
+        A::CreateIndex { table_name, .. } if write => own(table_name),
+        A::Analyze { .. } => {
+            Err("`ANALYZE` isn't allowed: its statistics would copy rows untagged".into())
+        }
         A::CreateView { view_name } | A::DropView { view_name } if write => own(view_name),
         A::Reindex { .. } if write => Ok(()),
         A::CreateTrigger { .. } | A::CreateTempTrigger { .. } => {
@@ -320,8 +370,21 @@ pub struct AddonDb {
     watch: Arc<Mutex<Watch>>,
 }
 
+/// A statement that didn't compile: SQLite's message names only what the add-on wrote.
 fn sql_err(e: rusqlite::Error) -> PluginError {
     PluginError::invalid(format!("the database refused the statement: {e}"))
+}
+
+/// A statement that failed while it ran: only the kind of failure, never SQLite's text,
+/// which can quote the data (a JSON path, a value in a cast).
+fn run_err(e: rusqlite::Error) -> PluginError {
+    match e {
+        rusqlite::Error::SqliteFailure(f, _) => PluginError::invalid(format!(
+            "the database refused the statement while it ran ({:?}, code {})",
+            f.code, f.extended_code
+        )),
+        _ => PluginError::invalid("the database refused the statement while it ran"),
+    }
 }
 
 fn host_err(e: rusqlite::Error) -> PluginError {
@@ -338,8 +401,12 @@ impl AddonDb {
         )
         .map_err(host_err)?;
         // The key is hex digits only, so it can't break out of the literal.
-        conn.execute_batch(&format!("PRAGMA key = \"x'{}'\";", key.hex().as_str()))
-            .map_err(host_err)?;
+        let mut pragma = Zeroizing::new(String::with_capacity(80));
+        pragma.push_str("PRAGMA key = \"x'");
+        pragma.push_str(key.hex().as_str());
+        pragma.push_str("'\";");
+        conn.execute_batch(pragma.as_str()).map_err(host_err)?;
+        drop(pragma);
         let cipher: String = conn
             .query_row("PRAGMA cipher_version", [], |r| r.get(0))
             .map_err(|_| PluginError::failed("this build can't encrypt add-on databases"))?;
@@ -357,6 +424,20 @@ impl AddonDb {
             )
         })?;
         conn.execute_batch(HOST_TABLES).map_err(host_err)?;
+        // Bounds SQLite keeps itself, so a statement can't build a huge value or file.
+        use rusqlite::limits::Limit;
+        for (limit, value) in [
+            (Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE_BYTES as i32),
+            (Limit::SQLITE_LIMIT_SQL_LENGTH, (4 * MAX_SQL_CHARS) as i32),
+            (Limit::SQLITE_LIMIT_COLUMN, 500),
+            (Limit::SQLITE_LIMIT_VARIABLE_NUMBER, 999),
+        ] {
+            conn.set_limit(limit, value).map_err(host_err)?;
+        }
+        conn.query_row(&format!("PRAGMA max_page_count = {MAX_PAGES}"), [], |_| {
+            Ok(())
+        })
+        .map_err(host_err)?;
         let mut db = AddonDb {
             conn,
             watch: Arc::new(Mutex::new(Watch {
@@ -367,9 +448,11 @@ impl AddonDb {
                 refused: None,
                 ddl: false,
                 deadline: None,
+                keys: BTreeMap::new(),
             })),
         };
         db.install_hooks()?;
+        db.load_keys()?;
         db.migrate(migrations)?;
         Ok(db)
     }
@@ -448,18 +531,21 @@ impl AddonDb {
                 }
                 None => {}
             }
-            self.in_call(Mode::Write, &Origins::new(), |c| {
-                c.execute_batch(sql).map_err(sql_err)?;
-                Ok(())
-            })
-            .map_err(|e| {
+            let (done, _) = self.in_call(
+                Mode::Write,
+                &Origins::new(),
+                |c| c.execute_batch(sql).map_err(sql_err),
+                // Recorded in the same savepoint, so a migration never runs twice.
+                |c| {
+                    c.execute(
+                        "INSERT INTO host_migrations (n, sha256) VALUES (?1, ?2)",
+                        params![n, sha],
+                    )
+                    .map(drop)
+                },
+            );
+            done.map_err(|e| {
                 PluginError::new(e.kind, format!("migration {} failed: {}", i + 1, e.message))
-            })?;
-            self.host(|c| {
-                c.execute(
-                    "INSERT INTO host_migrations (n, sha256) VALUES (?1, ?2)",
-                    params![n, sha],
-                )
             })?;
         }
         Ok(())
@@ -475,50 +561,83 @@ impl AddonDb {
     }
 
     /// Runs one add-on call in a savepoint: `f` runs as the add-on in `mode`, then the host
-    /// writes the tags and checks the tables, and commits both together or neither.
+    /// writes the tags, checks the tables and runs `finish`, and commits all of it together
+    /// or none of it. The origins tagged in the tables the statement read are returned
+    /// whether it worked or not: a failure can still tell the add-on something about them.
     fn in_call<T>(
         &mut self,
         mode: Mode,
         taint: &Origins,
         f: impl FnOnce(&Connection) -> Result<T, PluginError>,
-    ) -> Result<(T, Origins), PluginError> {
-        self.host(|c| c.execute_batch("SAVEPOINT host_call"))?;
+        finish: impl FnOnce(&Connection) -> rusqlite::Result<()>,
+    ) -> (Result<T, PluginError>, Origins) {
+        if let Err(e) = self.host(|c| c.execute_batch("SAVEPOINT host_call")) {
+            return (Err(e), Origins::new());
+        }
+        lock(&self.watch).start(mode);
+        let ran = f(&self.conn).map_err(|e| self.refusal(e));
+        let (read, dropped, changed, ddl) = {
+            let mut w = lock(&self.watch);
+            w.mode = Mode::Host;
+            w.deadline = None;
+            (
+                std::mem::take(&mut w.read),
+                std::mem::take(&mut w.dropped),
+                std::mem::take(&mut w.changed),
+                w.ddl,
+            )
+        };
+        let read_origins = self.tagged_in(&read);
         let out = (|| {
-            lock(&self.watch).start(mode);
-            let value = f(&self.conn).map_err(|e| self.refusal(e))?;
-            let (read, dropped, changed, ddl) = {
-                let mut w = lock(&self.watch);
-                w.mode = Mode::Host;
-                w.deadline = None;
-                (
-                    std::mem::take(&mut w.read),
-                    std::mem::take(&mut w.dropped),
-                    std::mem::take(&mut w.changed),
-                    w.ddl,
-                )
-            };
+            let value = ran?;
+            let read_origins = read_origins.clone()?;
+            if ddl {
+                self.check_tables(&dropped)?;
+            }
             // What the statement read counts for what it wrote: `INSERT … SELECT` from a
             // tagged table tags the new rows, tainted run or not.
-            let read_origins = self.tagged_in(&read)?;
             self.write_tags(&taint.union(&read_origins), &dropped, &changed)?;
+            finish(&self.conn).map_err(host_err)?;
             if ddl {
-                self.check_tables()?;
+                self.load_keys()?;
             }
-            Ok((value, read_origins))
+            Ok(value)
         })();
         lock(&self.watch).start(Mode::Host);
-        match out {
-            Ok(v) => {
-                self.host(|c| c.execute_batch("RELEASE host_call"))?;
-                Ok(v)
-            }
+        let out = match out {
+            Ok(v) => self
+                .host(|c| c.execute_batch("RELEASE host_call"))
+                .map(|()| v),
             Err(e) => {
                 let _ = self
                     .conn
                     .execute_batch("ROLLBACK TO host_call; RELEASE host_call");
+                if ddl {
+                    let _ = self.load_keys();
+                }
                 Err(e)
             }
-        }
+        };
+        (out, read_origins.unwrap_or_default())
+    }
+
+    /// Reads each add-on table's INTEGER PRIMARY KEY column for the authorizer.
+    fn load_keys(&self) -> Result<(), PluginError> {
+        let keys = self.host(|c| {
+            let mut st = c.prepare(
+                "SELECT t.name, p.name FROM pragma_table_list t, pragma_table_info(t.name) p
+                 WHERE t.schema = 'main' AND t.type = 'table' AND p.pk > 0",
+            )?;
+            st.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?.to_ascii_lowercase(),
+                    r.get::<_, String>(1)?.to_ascii_lowercase(),
+                ))
+            })?
+            .collect::<rusqlite::Result<BTreeMap<_, _>>>()
+        })?;
+        lock(&self.watch).keys = keys;
+        Ok(())
     }
 
     /// The authorizer's reason, when it refused, in place of SQLite's "not authorized".
@@ -641,7 +760,7 @@ impl AddonDb {
 
     /// Every add-on table keeps a stable rowid, and no table holding tagged rows vanished
     /// without being dropped (a rename would orphan its tags).
-    fn check_tables(&self) -> Result<(), PluginError> {
+    fn check_tables(&self, dropped: &BTreeSet<String>) -> Result<(), PluginError> {
         let c = &self.conn;
         let mut st = c
             .prepare(
@@ -664,17 +783,22 @@ impl AddonDb {
             }
             let mut pk = c
                 .prepare(&format!(
-                    "SELECT type, pk FROM pragma_table_info({})",
+                    "SELECT name, type, pk FROM pragma_table_info({})",
                     lit(t)
                 ))
                 .map_err(host_err)?;
-            let keys: Vec<(String, i64)> = pk
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            let cols: Vec<(String, String, i64)> = pk
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
                 .map_err(host_err)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(host_err)?;
-            let pks: Vec<&(String, i64)> = keys.iter().filter(|(_, p)| *p > 0).collect();
-            if pks.len() != 1 || !pks[0].0.eq_ignore_ascii_case("INTEGER") {
+            if let Some((name, _, _)) = cols.iter().find(|(n, _, _)| is_rowid_name(n)) {
+                return Err(PluginError::not_allowed(format!(
+                    "the table `{t}` has a column named `{name}`, which is SQLite's name for a row's id"
+                )));
+            }
+            let pks: Vec<&(String, String, i64)> = cols.iter().filter(|(_, _, p)| *p > 0).collect();
+            if pks.len() != 1 || !pks[0].1.eq_ignore_ascii_case("INTEGER") {
                 return Err(PluginError::not_allowed(format!(
                     "the table `{t}` needs an INTEGER PRIMARY KEY, so its rows keep their ids"
                 )));
@@ -689,7 +813,7 @@ impl AddonDb {
             .map_err(host_err)?
         {
             let t = t.map_err(host_err)?;
-            if !names.contains(t.as_str()) {
+            if !names.contains(t.as_str()) && !dropped.contains(&t) {
                 return Err(PluginError::not_allowed(format!(
                     "the table `{t}` holds content the host tracks and can't be renamed"
                 )));
@@ -706,34 +830,46 @@ impl AddonDb {
         params: &[SqlValue],
         access: Access,
         taint: &Origins,
-    ) -> Result<(u64, Origins), PluginError> {
-        check_sql(sql)?;
+    ) -> (Result<u64, PluginError>, Origins) {
+        if let Err(e) = check_sql(sql) {
+            return (Err(e), Origins::new());
+        }
         let mode = match access {
             Access::DeleteOnly => Mode::DeleteOnly,
             Access::ReadOnly => {
-                return Err(PluginError::not_allowed(
-                    "a read-only handler can't change the add-on's database",
-                ));
+                return (
+                    Err(PluginError::not_allowed(
+                        "a read-only handler can't change the add-on's database",
+                    )),
+                    Origins::new(),
+                );
             }
             _ => Mode::Write,
         };
-        self.in_call(mode, taint, |c| {
-            let mut st = c.prepare(sql).map_err(sql_err)?;
-            let n = st
-                .execute(rusqlite::params_from_iter(to_sql(params)?))
-                .map_err(sql_err)?;
-            Ok(n as u64)
-        })
+        self.in_call(
+            mode,
+            taint,
+            |c| {
+                let mut st = c.prepare(sql).map_err(sql_err)?;
+                let n = st
+                    .execute(rusqlite::params_from_iter(to_sql(params)?))
+                    .map_err(run_err)?;
+                Ok(n as u64)
+            },
+            |_| Ok(()),
+        )
     }
 
-    /// Runs one read-only query for the add-on. Returns its rows and the origins tagged in
-    /// the tables it read.
+    /// Runs one read-only query for the add-on. Returns its rows, and the origins tagged in
+    /// the tables it read, which the caller adds to the run's taint even when it failed.
     pub fn query(
         &mut self,
         sql: &str,
         params: &[SqlValue],
-    ) -> Result<(Vec<Row>, Origins), PluginError> {
-        check_sql(sql)?;
+    ) -> (Result<Vec<Row>, PluginError>, Origins) {
+        if let Err(e) = check_sql(sql) {
+            return (Err(e), Origins::new());
+        }
         self.in_call(Mode::Read, &Origins::new(), |c| {
             let mut st = c.prepare(sql).map_err(sql_err)?;
             if !st.readonly() {
@@ -742,9 +878,9 @@ impl AddonDb {
             let cols = st.column_count();
             let mut rows = st
                 .query(rusqlite::params_from_iter(to_sql(params)?))
-                .map_err(sql_err)?;
+                .map_err(run_err)?;
             let (mut out, mut bytes) = (Vec::new(), 0usize);
-            while let Some(r) = rows.next().map_err(sql_err)? {
+            while let Some(r) = rows.next().map_err(run_err)? {
                 if out.len() == MAX_ROWS {
                     return Err(PluginError::invalid(format!(
                         "the query returns more than {MAX_ROWS} rows; ask for fewer"
@@ -752,23 +888,23 @@ impl AddonDb {
                 }
                 let mut row = Vec::with_capacity(cols);
                 for i in 0..cols {
-                    let v = from_sql(r.get_ref(i).map_err(sql_err)?);
-                    bytes += match &v {
-                        SqlValue::Text(s) => s.len(),
-                        SqlValue::Blob(b) => b.len(),
+                    let v = r.get_ref(i).map_err(run_err)?;
+                    // Counted before it's copied.
+                    bytes += match v {
+                        ValueRef::Text(t) | ValueRef::Blob(t) => t.len(),
                         _ => 8,
                     };
-                    row.push(v);
-                }
-                if bytes > MAX_RESULT_BYTES {
-                    return Err(PluginError::invalid(format!(
-                        "the query returns more than {MAX_RESULT_BYTES} bytes; ask for fewer"
-                    )));
+                    if bytes > MAX_RESULT_BYTES {
+                        return Err(PluginError::invalid(format!(
+                            "the query returns more than {MAX_RESULT_BYTES} bytes; ask for fewer"
+                        )));
+                    }
+                    row.push(from_sql(v));
                 }
                 out.push(row);
             }
             Ok(out)
-        })
+        }, |_| Ok(()))
     }
 
     /// Deletes the rows whose content `removal` covers, and their tags (ADR-0022).
@@ -783,7 +919,11 @@ impl AddonDb {
     }
 
     fn remove_where(&mut self, hit: impl Fn(&Origins) -> bool) -> Result<usize, PluginError> {
-        self.host(|c| {
+        // A row elsewhere that references a tagged row must not stop its removal: foreign
+        // keys are off while the host removes (a pragma that has no effect inside a
+        // transaction, so it's set before), and back on after.
+        self.host(|c| c.execute_batch("PRAGMA foreign_keys = OFF"))?;
+        let out = self.host(|c| {
             let tx = c.unchecked_transaction()?;
             let rows: Vec<(String, i64, String)> = {
                 let mut st = tx.prepare("SELECT tbl, rid, origins FROM host_row_origins")?;
@@ -808,7 +948,9 @@ impl AddonDb {
             }
             tx.commit()?;
             Ok(n)
-        })
+        });
+        self.host(|c| c.execute_batch("PRAGMA foreign_keys = ON"))?;
+        out
     }
 
     /// The origins in the database, each with its lowest generation and oldest content.
