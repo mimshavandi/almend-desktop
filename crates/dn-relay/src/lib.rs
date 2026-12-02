@@ -7,6 +7,7 @@
 
 #[cfg(feature = "client")]
 pub mod client;
+pub mod guard;
 pub mod limits;
 pub mod rate;
 pub mod request;
