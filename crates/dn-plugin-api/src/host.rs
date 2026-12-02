@@ -29,6 +29,7 @@ use crate::error::{ErrorKind, PluginError};
 use crate::id::{PluginId, check_name};
 use crate::manifest::{Permission, PluginManifest, check_host};
 use crate::pattern::matches_any;
+use crate::view::ReceiptId;
 use crate::{BoxFuture, Id, Quoted, RiskTier, Untrusted};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
@@ -139,6 +140,11 @@ pub enum Origin {
         /// The job's id.
         job_id: String,
     },
+    /// A view's render handler (ADR-0013 §9.3).
+    View {
+        /// The view's id.
+        view_id: String,
+    },
     /// `Plugin::forget_conversation` or `Plugin::delete_all`.
     Deletion,
 }
@@ -221,6 +227,22 @@ impl Caller {
             },
             access,
             max_tool_tier,
+            allowed_tools: Vec::new(),
+        }
+    }
+
+    /// The caller for a view's render handler: always the `read` tier (ADR-0013 §9.3), so it
+    /// reads the add-on's own data and runs its models, and changes nothing.
+    pub fn for_view(manifest: &PluginManifest, view_id: impl Into<String>, run: Id) -> Self {
+        Self {
+            plugin_id: manifest.id.clone(),
+            plugin_name: manifest.name.clone(),
+            run,
+            origin: Origin::View {
+                view_id: view_id.into(),
+            },
+            access: Access::ReadOnly,
+            max_tool_tier: RiskTier::Read,
             allowed_tools: Vec::new(),
         }
     }
@@ -556,6 +578,39 @@ pub trait HostBackend: Send + Sync {
         arguments: serde_json::Value,
     ) -> BoxFuture<'a, Result<ToolResult, PluginError>>;
 
+    /// Like [`HostBackend::run_model`], and records the run: the backend keeps the model and
+    /// where it ran under the returned receipt, owned by `caller`'s add-on, for as long as
+    /// the add-on's data is kept (ADR-0013 §10.3). Backends that don't draw add-on views keep
+    /// this default, which says so.
+    fn run_model_with_receipt<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> BoxFuture<'a, Result<(String, ReceiptId), PluginError>> {
+        let _ = (slot, prompt);
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{} can't record model runs: this version doesn't draw add-on views",
+            caller.plugin_name
+        )))))
+    }
+
+    /// Asks for `view` of `caller`'s add-on to be drawn again (ADR-0013 §10.5). [`Views::changed`]
+    /// has already checked that the add-on registered it; the backend coalesces calls to at
+    /// most one redraw every [`CHANGED_MIN_INTERVAL_SECS`](crate::view::CHANGED_MIN_INTERVAL_SECS) per view. Backends that don't draw
+    /// add-on views keep this default, which says so.
+    fn view_changed<'a>(
+        &'a self,
+        caller: &'a Caller,
+        view: String,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = view;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{}'s views aren't drawn by this version",
+            caller.plugin_name
+        )))))
+    }
+
     /// Shows an OS notification (on a Node, on the user's paired devices).
     fn notify<'a>(
         &'a self,
@@ -834,6 +889,11 @@ impl Host {
         Model(self)
     }
 
+    /// The add-on's views (ADR-0013 §10.5).
+    pub fn views(&self) -> Views<'_> {
+        Views(self)
+    }
+
     /// Tool calls through the executor.
     pub fn tools(&self) -> Tools<'_> {
         Tools(self)
@@ -993,6 +1053,21 @@ impl Knowledge<'_> {
     }
 }
 
+/// See [`Host::views`].
+pub struct Views<'h>(&'h Host);
+
+impl Views<'_> {
+    /// Asks for `view` to be drawn again, because what it shows changed. At most one redraw
+    /// every [`CHANGED_MIN_INTERVAL_SECS`](crate::view::CHANGED_MIN_INTERVAL_SECS) per view; calls in between are coalesced. Needs no
+    /// permission; the host refuses a view the add-on didn't register.
+    pub async fn changed(&self, view: &str) -> Result<(), PluginError> {
+        let h = self.0;
+        h.gate(None, Op::ReadOwn)?;
+        check_name("view id", view)?;
+        h.backend.view_changed(&h.caller, view.to_owned()).await
+    }
+}
+
 /// See [`Host::model`].
 pub struct Model<'h>(&'h Host);
 
@@ -1010,6 +1085,26 @@ impl Model<'_> {
             .run_model(&h.caller, slot, prompt)
             .await
             .map(Untrusted::new)
+    }
+
+    /// Like [`Model::run`], and returns a receipt for the run, which a view's
+    /// [`Block::ModelText`](crate::view::Block::ModelText) names so the host can draw the
+    /// model's badge (ADR-0013 §10.3). The host keeps the receipt and the answer for as long
+    /// as the add-on's data is kept. A receipt badges one block per document, and only lines
+    /// whose text is part of this answer: the add-on may split the answer into lines, not
+    /// change it.
+    pub async fn run_with_receipt(
+        &self,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> Result<(Untrusted<String>, ReceiptId), PluginError> {
+        let h = self.0;
+        h.gate(Some(Permission::Models), Op::Reach)?;
+        let (text, receipt) = h
+            .backend
+            .run_model_with_receipt(&h.caller, slot, prompt)
+            .await?;
+        Ok((Untrusted::new(text), receipt))
     }
 
     /// Whether the model the user chose for `slot` runs on this computer, so an add-on can
