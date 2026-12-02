@@ -142,6 +142,7 @@ async fn a_result_returned_after_its_origin_was_revoked_is_refused() {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
+        origins: Default::default(),
     };
 
     // Not revoked: the result carries the origin.

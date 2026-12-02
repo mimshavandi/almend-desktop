@@ -78,6 +78,7 @@ fn ctx(conv: Option<Id>, run: Id, incognito: bool) -> ToolContext {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito,
+        origins: Default::default(),
     }
 }
 
