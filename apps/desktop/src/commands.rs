@@ -1042,11 +1042,12 @@ pub async fn sign_out_mcp_server(
     state: AppStateRef<'_>,
     server_id: String,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let id = server_id.clone();
-    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
+    // Stopped first: a call still running would otherwise return after the purge.
     if let Some(exec) = &state.executor {
         exec.remove_server(&server_id).await;
     }
+    let id = server_id.clone();
+    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
     state.set_mcp_status(crate::state::McpServerStatus {
         server_id: cfg.id.clone(),
         name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),

@@ -2270,18 +2270,9 @@ mod tests {
         let texts = |msgs: Vec<dn_plugin_api::ChatMessage>| -> Vec<String> {
             msgs.into_iter().map(|m| m.text).collect()
         };
-        // A Gmail server without a rule yet: nothing to leave out (one that's gone keeps
-        // the strictest rule).
-        {
-            let db = st.db().unwrap();
-            let mut s = crate::settings::load(&db).unwrap();
-            s.mcp_servers
-                .push(dn_tools::McpServerConfig::stdio("gmail", "x", vec![]));
-            crate::settings::save(&db, &s).unwrap();
-        }
-        // No rule for Gmail yet: nothing to leave out.
+        // Tagged content is left out even before its rule is saved (review of #650).
         let before = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
-        assert!(before.iter().any(|t| t.contains("invoice")));
+        assert!(before.iter().all(|t| !t.contains("invoice")));
 
         let mut settings = st.settings().unwrap();
         settings
