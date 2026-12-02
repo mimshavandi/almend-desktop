@@ -220,9 +220,9 @@ fn sig_header(h: &HeaderMap) -> Result<&str> {
         .ok_or(RelayError::BadSignature)
 }
 
-fn sender_address(state: &AppState, peer: SocketAddr, h: &HeaderMap) -> Vec<u8> {
+fn sender_address(state: &AppState, peer: SocketAddr, h: &HeaderMap) -> IpAddr {
     let forwarded = h.get("x-forwarded-for").and_then(|v| v.to_str().ok());
-    address_bytes(client_ip(state.behind_proxy, peer.ip(), forwarded))
+    client_ip(state.behind_proxy, peer.ip(), forwarded)
 }
 
 /// Who sent the request: the connection's own address, or, from the reverse proxy on this
@@ -241,15 +241,6 @@ fn client_ip(behind_proxy: bool, peer: IpAddr, forwarded: Option<&str>) -> IpAdd
     }
 }
 
-/// What the limits count by: an IPv4 address, or an IPv6 /64 (one household, not 2^64
-/// senders). Rate limits by address can't stop a large pool of different IPv4 addresses.
-fn address_bytes(ip: IpAddr) -> Vec<u8> {
-    match ip.to_canonical() {
-        IpAddr::V4(a) => a.octets().to_vec(),
-        IpAddr::V6(a) => a.octets()[..8].to_vec(),
-    }
-}
-
 /// Counts an owner's request against the sender's address, before anything of it is read
 /// (ADR-0016 §5). The store takes this proof and nothing else makes one.
 fn admit_owner(
@@ -263,9 +254,9 @@ fn admit_owner(
     let now = (st.clock)();
     let mut g = st.lock();
     if create {
-        g.guard.admit_create(&address, id, now)
+        g.guard.admit_create(address, id, now)
     } else {
-        g.guard.admit(&address, id, false, now)
+        g.guard.admit(address, id, false, now)
     }
 }
 
@@ -359,7 +350,7 @@ async fn deliver(
         let inner = &mut *g;
         let store = Store::new(&inner.conn, &st.limits);
         let open = store.is_open(&id, now)?;
-        let adm = inner.guard.admit(&address, id, open, now)?;
+        let adm = inner.guard.admit(address, id, open, now)?;
         let max = if open {
             st.limits.open_message_bytes
         } else {
@@ -528,24 +519,6 @@ mod tests {
 
     fn ip(t: &str) -> IpAddr {
         t.parse().unwrap()
-    }
-
-    #[test]
-    fn an_ipv4_client_on_a_dual_stack_listener_is_still_its_own_sender() {
-        let a = address_bytes(client_ip(false, ip("::ffff:203.0.113.7"), None));
-        let b = address_bytes(client_ip(false, ip("::ffff:198.51.100.2"), None));
-        assert_eq!(a, vec![203, 0, 113, 7]);
-        assert_ne!(a, b);
-        // The same address is the same sender, mapped or not.
-        assert_eq!(a, address_bytes(ip("203.0.113.7")));
-    }
-
-    #[test]
-    fn ipv6_counts_by_its_64() {
-        let a = address_bytes(ip("2001:db8:1:2:aaaa::1"));
-        let b = address_bytes(ip("2001:db8:1:2:bbbb::9"));
-        let c = address_bytes(ip("2001:db8:1:3::1"));
-        assert_eq!((a.len(), a == b, a == c), (8, true, false));
     }
 
     #[test]
