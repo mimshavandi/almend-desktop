@@ -93,12 +93,9 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 allowed_navigation(url)
             };
             if !ok {
-                // The address only: its path or query may carry what an artifact read.
-                tracing::warn!(
-                    "blocked navigation to {}://{}",
-                    url.scheme(),
-                    url.host_str().unwrap_or("")
-                );
+                // Not the address: any part of it, the host too, can carry what an artifact
+                // read (ADR-0022 §5).
+                tracing::warn!("blocked an external address ({})", url.scheme());
             }
             ok
         })
