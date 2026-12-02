@@ -29,6 +29,80 @@ pub const PRESENT: &[PresentFn] = &[
     dn_store::retention::origins_present,
 ];
 
+/// The last check before a request leaves for a model (ADR-0022 §4, the backstop): every
+/// request of a chat run, compaction's summary included, goes through it. A request on a
+/// cloud model while the run holds content that needs consent it doesn't have is refused,
+/// and nothing is sent. The per-result gate (`artifacts::OriginGate::admit`) and the
+/// check before a turn (`chat::check_consent`) come first; this catches what they can't
+/// see (the running summary, a model switched mid-chat, a result admitted by mistake).
+pub struct ConsentGuard {
+    pub inner: std::sync::Arc<dyn dn_core::chat::ChatModel>,
+    pub state: std::sync::Arc<crate::state::AppState>,
+    pub locality: Locality,
+    /// What the run has read so far (the chat's stored content and this run's results).
+    pub read: std::sync::Arc<std::sync::Mutex<Origins>>,
+    /// Content in the request the run's set doesn't cover: the running summary's.
+    pub also: Origins,
+}
+
+impl ConsentGuard {
+    fn refusal(&self) -> Option<String> {
+        if !self.locality.needs_consent() {
+            return None;
+        }
+        let read = self.read.lock().map(|o| o.clone()).unwrap_or_default();
+        let all = read.union(&self.also);
+        if all.is_empty() {
+            return None;
+        }
+        // Settings that can't be read refuse: nothing goes out unchecked.
+        let Ok(settings) = self.state.settings() else {
+            return Some("This chat's content couldn't be checked, so nothing was sent.".into());
+        };
+        missing_consent(&settings, &all, self.locality).map(|o| consent_message(&settings, &o))
+    }
+}
+
+impl dn_core::chat::ChatModel for ConsentGuard {
+    fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+        match self.refusal() {
+            None => self.inner.chat(req),
+            Some(message) => Box::pin(Refused(Some(dn_core::CoreError::ModelUnavailable {
+                user_message: message,
+                developer_message: "refused: content that needs consent for a cloud model".into(),
+                recovery: Vec::new(),
+            }))),
+        }
+    }
+
+    fn limits<'a>(
+        &'a self,
+        model: &'a ModelRef,
+    ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+        self.inner.limits(model)
+    }
+
+    fn count_tokens(
+        &self,
+        req: &dn_core::chat::ChatRequest,
+    ) -> Option<Result<u32, dn_core::CoreError>> {
+        self.inner.count_tokens(req)
+    }
+}
+
+/// A stream with one error, then its end.
+struct Refused(Option<dn_core::CoreError>);
+
+impl futures_core::Stream for Refused {
+    type Item = Result<dn_core::chat::StreamEvent, dn_core::CoreError>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(self.0.take().map(Err))
+    }
+}
+
 /// How often the age sweep runs while the app is open (it also runs at start-up).
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
@@ -624,5 +698,55 @@ mod tests {
             &tag,
         )
         .unwrap();
+    }
+
+    /// ADR-0022 §4, the backstop: a request on a cloud model that holds content needing
+    /// consent isn't sent, whether it came with the run (a result, the chat's content) or
+    /// in the summary; a local model, or consent, lets it through.
+    #[test]
+    fn the_backstop_refuses_a_cloud_request_holding_content_without_consent() {
+        use dn_core::chat::ChatModel;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Count(AtomicUsize);
+        impl ChatModel for Count {
+            fn chat(&self, _: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(Refused(None))
+            }
+        }
+        let st = app();
+        server(&st, "gmail");
+        ruled(&st, "gmail");
+        let gmail = tagged("mcp:gmail");
+        let inner = std::sync::Arc::new(Count(AtomicUsize::new(0)));
+        let read = std::sync::Arc::new(std::sync::Mutex::new(Origins::new()));
+        let guard = |locality, also: Origins| ConsentGuard {
+            inner: inner.clone(),
+            state: std::sync::Arc::clone(&st),
+            locality,
+            read: std::sync::Arc::clone(&read),
+            also,
+        };
+        let sent = || inner.0.load(Ordering::SeqCst);
+        let req = crate::fake::test_support::request("hi");
+
+        // Only the summary holds Gmail: refused on a cloud model, nothing sent.
+        let g = guard(Locality::Cloud, gmail.clone());
+        assert!(g.refusal().unwrap().contains("gmail"));
+        let _ = g.chat(req.clone());
+        assert_eq!(sent(), 0);
+        // The same on this computer: sent.
+        let _ = guard(Locality::OnDevice, gmail.clone()).chat(req.clone());
+        assert_eq!(sent(), 1);
+        // A result this run read: refused too.
+        *read.lock().unwrap() = gmail.clone();
+        let _ = guard(Locality::Cloud, Origins::new()).chat(req.clone());
+        assert_eq!(sent(), 1);
+        // With Gmail's consent: sent.
+        let mut s = st.settings().unwrap();
+        s.cloud_consent.insert("mcp:gmail".into());
+        st.save_settings(&s).unwrap();
+        let _ = guard(Locality::Cloud, gmail).chat(req);
+        assert_eq!(sent(), 2);
     }
 }
