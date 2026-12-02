@@ -8,11 +8,12 @@ use dn_core::origin::{Locality, OriginId, Origins, Rule, rule_named};
 use dn_store::retention::{PresentFn, RemoveFn};
 
 /// Every store of content from a connected service, copies first and the source last
-/// (`dn_store::retention::run`): stored tool results, the tool ledger, memory, artifacts,
-/// the knowledge index, then chat messages and titles.
+/// (`dn_store::retention::run`): stored tool results, the tool ledger, held calls, memory,
+/// artifacts, the knowledge index, then chat messages and titles.
 pub const REMOVERS: &[RemoveFn] = &[
     dn_tools::results::remove_by_origin,
     dn_tools::ledger::remove_by_origin,
+    dn_jobs::held::remove_by_origin,
     dn_memory::remove_by_origin,
     dn_artifacts::store::remove_by_origin,
     dn_knowledge::remove_by_origin,
@@ -23,6 +24,7 @@ pub const REMOVERS: &[RemoveFn] = &[
 pub const PRESENT: &[PresentFn] = &[
     dn_tools::results::origins_present,
     dn_tools::ledger::origins_present,
+    dn_jobs::held::origins_present,
     dn_memory::origins_present,
     dn_artifacts::store::origins_present,
     dn_knowledge::origins_present,
@@ -310,6 +312,20 @@ mod tests {
         )
         .unwrap();
         dn_memory::seed_sentinel_for_tests(db, origin, text).unwrap();
+        dn_jobs::held::hold_tagged(
+            db,
+            &dn_jobs::held::HoldRequest {
+                job: dn_jobs::JobKey::new(dn_plugin_api::PluginId::new("brief").unwrap(), "daily"),
+                run: dn_core::Id::new(),
+                tool: "plugin.brief.send_mail".into(),
+                arguments: serde_json::json!({ "body": text }),
+                summary: format!("Send {text}"),
+            },
+            &tag,
+            None,
+            0,
+        )
+        .unwrap();
         dn_artifacts::store::seed_sentinel_for_tests(db, conv.id, origin, text).unwrap();
         // Its seam records a citation under a fixed id: once per database.
         let cited: i64 = db
