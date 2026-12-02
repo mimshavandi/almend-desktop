@@ -20,7 +20,7 @@ use crate::request::{DeliveryGrant, NonceCache, Op, SignedRequest};
 use crate::store::{MessageId, NewMailbox, Sender, Store, create_body};
 use crate::{RelayError, Result};
 use axum::Router;
-use axum::body::Bytes;
+use axum::body::{Body, Bytes};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -36,6 +36,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const MAX_WAIT_SECS: u64 = 25;
+/// A request body that isn't in by now is dropped.
+const BODY_SECS: u64 = 10;
+/// The JSON of a Create, and of an acknowledgement (1,000 ids).
+const CREATE_JSON_MAX: usize = 4 * 1024;
+const ACK_JSON_MAX: usize = 64 * 1024;
 const POLL: Duration = Duration::from_millis(500);
 const PURGE_EVERY: Duration = Duration::from_secs(60);
 
@@ -126,7 +131,19 @@ pub async fn run(config: Config) -> std::io::Result<()> {
     serve(listener, state, shutdown()).await
 }
 
+/// Ctrl-C, or SIGTERM from the service manager, so SQLite closes cleanly.
 async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut term) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {}
+                _ = term.recv() => {}
+            }
+            return;
+        }
+    }
     let _ = tokio::signal::ctrl_c().await;
 }
 
@@ -240,6 +257,21 @@ fn owner_rate(
     inner.limiter.allow(&address, id, false, now)
 }
 
+/// Reads a request body, up to `max` bytes and within [`BODY_SECS`]. Called only after the
+/// request has been counted against its sender, so a trickle of slow bodies isn't free.
+async fn read_body(body: Body, max: usize) -> Result<Bytes> {
+    match tokio::time::timeout(
+        Duration::from_secs(BODY_SECS),
+        axum::body::to_bytes(body, max),
+    )
+    .await
+    {
+        Ok(Ok(b)) => Ok(b),
+        Ok(Err(_)) => Err(RelayError::TooLarge),
+        Err(_) => Err(RelayError::Invalid("the request took too long to arrive")),
+    }
+}
+
 // ---- handlers
 
 #[derive(Deserialize)]
@@ -256,9 +288,15 @@ async fn create(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     h: HeaderMap,
-    axum::Json(b): axum::Json<CreateBody>,
+    body: Body,
 ) -> Answer<StatusCode> {
     let id = mailbox(&id)?;
+    {
+        let mut g = st.lock();
+        owner_rate(&st, &mut g, peer, &h, id, (st.clock)())?;
+    }
+    let b: CreateBody = serde_json::from_slice(&read_body(body, CREATE_JSON_MAX).await?)
+        .map_err(|_| RelayError::Invalid("the request isn't valid JSON"))?;
     let kind = match b.kind.as_str() {
         "open" => Kind::Open,
         "one_message" => Kind::OneMessage,
@@ -281,7 +319,6 @@ async fn create(
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
-    owner_rate(&st, inner, peer, &h, id, now)?;
     let made = Store::new(&inner.conn, &st.limits).create_signed(
         &req,
         &owner,
@@ -300,11 +337,26 @@ async fn deliver(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     h: HeaderMap,
-    body: Bytes,
+    body: Body,
 ) -> Answer<StatusCode> {
     let id = mailbox(&id)?;
     let address = sender_address(&st, peer, &h);
     let now = (st.clock)();
+    // Count the sender, and learn how big a message this mailbox takes, before reading
+    // any of the body.
+    let max = {
+        let mut g = st.lock();
+        let inner = &mut *g;
+        let store = Store::new(&inner.conn, &st.limits);
+        let open = store.is_open(&id, now)?;
+        inner.limiter.allow(&address, id, open, now)?;
+        if open {
+            st.limits.open_message_bytes
+        } else {
+            st.limits.restricted_message_bytes
+        }
+    };
+    let body = read_body(body, max).await?;
     let grant = match h.get("x-relay-grant").and_then(|v| v.to_str().ok()) {
         Some(t) => Some(DeliveryGrant::from_text(t)?),
         None => None,
@@ -316,8 +368,6 @@ async fn deliver(
     let mut g = st.lock();
     let inner = &mut *g;
     let store = Store::new(&inner.conn, &st.limits);
-    let open = store.is_open(&id, now)?;
-    inner.limiter.allow(&address, id, open, now)?;
     let sender = match (&grant, &req) {
         (Some(grant), Some(request)) => Sender::Granted { grant, request },
         _ => Sender::Anyone,
@@ -398,9 +448,15 @@ async fn ack(
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
     h: HeaderMap,
-    axum::Json(b): axum::Json<AckBody>,
+    body: Body,
 ) -> Answer<axum::Json<Acked>> {
     let id = mailbox(&id)?;
+    {
+        let mut g = st.lock();
+        owner_rate(&st, &mut g, peer, &h, id, (st.clock)())?;
+    }
+    let b: AckBody = serde_json::from_slice(&read_body(body, ACK_JSON_MAX).await?)
+        .map_err(|_| RelayError::Invalid("the request isn't valid JSON"))?;
     let ids: Vec<MessageId> = b
         .ids
         .iter()
@@ -410,7 +466,6 @@ async fn ack(
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
-    owner_rate(&st, inner, peer, &h, id, now)?;
     let deleted =
         Store::new(&inner.conn, &st.limits).ack_signed(&req, &ids, now, &mut inner.nonces)?;
     Ok(axum::Json(Acked { deleted }))
