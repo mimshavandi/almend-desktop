@@ -209,7 +209,7 @@ impl Addons {
 
     /// Lets add-on `id` read content from the connected service `origin`, or takes that
     /// away (ADR-0022 Amendment A). Taking it away removes what the add-on kept from it:
-    /// its memories and held calls holding that content. Blocking.
+    /// its memories, held calls and model receipts holding that content. Blocking.
     pub fn set_origin_grant(
         &self,
         state: &Arc<AppState>,
