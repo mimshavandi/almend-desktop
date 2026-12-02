@@ -50,6 +50,8 @@ pub async fn add_remote_server(
         base_url: url.to_string(),
         family,
         models,
+        // Not answered yet: it counts as cloud until the person says (ADR-0022 §4a).
+        forwards: None,
     };
     blocking(&state, move |s| save_new_server(s, server, key)).await
 }
@@ -414,6 +416,7 @@ mod tests {
             base_url: "http://localhost:11434/v1".into(),
             family: ServerFamily::Unknown,
             models: vec![],
+            forwards: None,
         }
     }
 
