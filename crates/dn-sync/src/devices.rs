@@ -37,6 +37,24 @@ CREATE TABLE sync_node_link (
 );
 ";
 
+pub(crate) const MIGRATION_NODE_LINK_RELAY: &str = "
+-- A Node may be reached only through a Relay (ADR-0014 §4a): the direct address is optional,
+-- and the Relay's address is kept.
+CREATE TABLE sync_node_link_v2 (
+    id              INTEGER PRIMARY KEY CHECK (id = 1),
+    node_id         TEXT    NOT NULL,
+    address         TEXT,
+    relay_url       TEXT,
+    paired_at       INTEGER NOT NULL,
+    last_reached_at INTEGER,
+    CHECK (address IS NOT NULL OR relay_url IS NOT NULL)
+);
+INSERT INTO sync_node_link_v2 (id, node_id, address, paired_at, last_reached_at)
+    SELECT id, node_id, address, paired_at, last_reached_at FROM sync_node_link;
+DROP TABLE sync_node_link;
+ALTER TABLE sync_node_link_v2 RENAME TO sync_node_link;
+";
+
 /// Longest device name, in characters.
 pub const NAME_MAX: usize = 64;
 
