@@ -14,8 +14,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 /// How far a request's time may differ from the Relay's clock.
 pub const SKEW_SECS: u64 = 120;
 const MAX_NONCES: usize = 200_000;
-/// Requests one key can have in flight inside the replay window.
-const MAX_NONCES_PER_SIGNER: u32 = 64;
+/// Requests one key can have in flight inside the replay window (240 s): about 2 a second,
+/// enough for a device sending a chunked sync (ADR-0016 §4.3) and fetching meanwhile.
+/// Requests that can't work are refused before they take a slot.
+const MAX_NONCES_PER_SIGNER: u32 = 512;
 const REQUEST_LABEL: &[u8] = b"almend-relay-request-v1";
 const GRANT_LABEL: &[u8] = b"almend-relay-grant-v1";
 
@@ -137,6 +139,15 @@ pub struct NonceCache {
 }
 
 impl NonceCache {
+    /// How many nonces are remembered.
+    pub fn len(&self) -> usize {
+        self.seen.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.seen.is_empty()
+    }
+
     fn insert(&mut self, signer: [u8; 32], nonce: [u8; 16], now: u64) -> Result<()> {
         while let Some(&(at, who, n)) = self.order.front() {
             if at.saturating_add(2 * SKEW_SECS) >= now {
@@ -275,7 +286,9 @@ mod tests {
         let mut n = NonceCache::default();
         let mine = [1u8; 32];
         for i in 0..MAX_NONCES_PER_SIGNER {
-            n.insert(mine, [i as u8; 16], 1000).unwrap();
+            let mut nonce = [0u8; 16];
+            nonce[..4].copy_from_slice(&i.to_be_bytes());
+            n.insert(mine, nonce, 1000).unwrap();
         }
         assert!(matches!(
             n.insert(mine, [200; 16], 1000),

@@ -15,6 +15,7 @@ const MINUTE: u64 = 60;
 /// Distinct senders tracked at once. Past it, senders with nothing from the last hour are
 /// dropped; only if every one is still active are new senders refused.
 const MAX_TRACKED: usize = 200_000;
+const SWEEP_EVERY: u64 = 60;
 
 type Hashed = [u8; 16];
 
@@ -22,6 +23,8 @@ pub struct RateLimiter {
     limits: Limits,
     salt: [u8; 16],
     day: u64,
+    /// When the table was last swept, so a full table isn't swept again on every request.
+    swept_at: u64,
     per_mailbox: HashMap<(Hashed, MailboxId), VecDeque<u64>>,
     per_address: HashMap<Hashed, VecDeque<u64>>,
 }
@@ -42,6 +45,7 @@ impl RateLimiter {
             limits,
             salt: new_salt()?,
             day: now / DAY,
+            swept_at: now,
             per_mailbox: HashMap::new(),
             per_address: HashMap::new(),
         })
@@ -74,7 +78,11 @@ impl RateLimiter {
         }
         let who = self.hashed(address);
         if self.per_address.len() >= MAX_TRACKED && !self.per_address.contains_key(&who) {
-            self.sweep(now);
+            // Sweeping goes through every sender, so it runs at most once a minute.
+            if now >= self.swept_at + SWEEP_EVERY {
+                self.swept_at = now;
+                self.sweep(now);
+            }
             if self.per_address.len() >= MAX_TRACKED {
                 return Err(RelayError::RateLimited);
             }
