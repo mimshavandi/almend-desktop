@@ -11,6 +11,7 @@
 
 use super::{Addons, not_offered, store};
 use crate::state::AppState;
+pub use dn_addons::guarded;
 use dn_core::chat::{Role as CoreRole, ToolCall};
 use dn_plugin_api::{
     BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, Embedding, ErrorKind, Grants,
@@ -20,27 +21,7 @@ use dn_plugin_api::{
 };
 use dn_tools::error::{ToolError, ToolErrorKind};
 use dn_tools::{CallContext, JobCall, McpCallOutput, PluginCall};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Weak};
-use std::task::{Context, Poll};
-
-/// Runs `fut`; `None` when it panicked, instead of unwinding into the app.
-pub async fn guarded<T>(fut: impl Future<Output = T> + Send) -> Option<T> {
-    struct CatchUnwind<F>(Pin<Box<F>>);
-    impl<F: Future> Future for CatchUnwind<F> {
-        type Output = std::thread::Result<F::Output>;
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            let inner = self.0.as_mut();
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.poll(cx))) {
-                Ok(Poll::Pending) => Poll::Pending,
-                Ok(Poll::Ready(v)) => Poll::Ready(Ok(v)),
-                Err(p) => Poll::Ready(Err(p)),
-            }
-        }
-    }
-    CatchUnwind(Box::pin(fut)).await.ok()
-}
 
 /// The `HostBackend` of one add-on.
 pub struct AppBackend {
