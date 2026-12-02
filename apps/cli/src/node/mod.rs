@@ -744,10 +744,18 @@ pub(super) fn legacy_identity(
     if store.get(&id).map_err(read)?.is_some() {
         return Ok(());
     }
+    let devices = |e: SyncError| format!("couldn't read the device list: {e}");
+    // A database listing no Node is a new one: the desktop's service isn't read at all.
+    if !DeviceList::members(conn)
+        .map_err(devices)?
+        .iter()
+        .any(|d| d.kind == DeviceKind::Node)
+    {
+        return Ok(());
+    }
     let Some(old) = legacy.get(&id).map_err(read)? else {
         return Ok(());
     };
-    let devices = |e: SyncError| format!("couldn't read the device list: {e}");
     // Read from a copy in memory: nothing is written to the desktop's service.
     let ours = match DeviceKeys::load_or_create(&dn_secrets::MemoryStore::with([(
         id.clone(),
@@ -766,11 +774,7 @@ pub(super) fn legacy_identity(
             .set(&server::legacy_keys_on(), &dn_secrets::Secret::new("1"))
             .map_err(moved)?;
         store.set(&id, &old).map_err(moved)?;
-    } else if DeviceList::members(conn)
-        .map_err(devices)?
-        .iter()
-        .any(|d| d.kind == DeviceKind::Node)
-    {
+    } else {
         // The database lists a Node, but not with this identity: it was copied or restored.
         eprintln!(
             "dn node: the keychain item device/identity under {} isn't this Node's, so it \
@@ -1199,6 +1203,28 @@ mod tests {
         let db = || {
             dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap()
         };
+
+        // A new Node (no Node in its database) doesn't read the desktop's service at all.
+        struct NoReads;
+        impl SecretStore for NoReads {
+            fn get(
+                &self,
+                _: &dn_secrets::SecretId,
+            ) -> Result<Option<dn_secrets::Secret>, dn_secrets::SecretError> {
+                panic!("the desktop's service was read")
+            }
+            fn set(
+                &self,
+                _: &dn_secrets::SecretId,
+                _: &dn_secrets::Secret,
+            ) -> Result<(), dn_secrets::SecretError> {
+                panic!("the desktop's service was written")
+            }
+            fn delete(&self, _: &dn_secrets::SecretId) -> Result<bool, dn_secrets::SecretError> {
+                panic!("the desktop's service was written")
+            }
+        }
+        legacy_identity(&MemoryStore::new(), &NoReads, &db()).unwrap();
 
         // A restored or copied database, with the desktop's identity under the old service:
         // the Node doesn't become the desktop.
