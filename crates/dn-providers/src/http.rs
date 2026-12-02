@@ -306,10 +306,30 @@ pub(crate) fn http_error(
     }
 }
 
+/// The developer message names what failed and the host, never the full address: an
+/// endpoint the person typed can carry `?key=…` or `user:password@` (#484).
 pub(crate) fn network_error(provider_id: &str, e: &reqwest::Error) -> CoreError {
+    let kind = if e.is_timeout() {
+        "timed out"
+    } else if e.is_connect() {
+        "couldn't connect"
+    } else if e.is_redirect() {
+        "redirect failed"
+    } else if e.is_body() || e.is_decode() {
+        "the response broke off"
+    } else if e.is_request() {
+        "the request failed"
+    } else {
+        "network error"
+    };
+    let host = e
+        .url()
+        .and_then(|u| u.host_str())
+        .map(|h| format!(" ({h})"))
+        .unwrap_or_default();
     unavailable(
         format!("Couldn't reach {provider_id}. Check your connection or the endpoint URL."),
-        format!("{provider_id}: {e}"),
+        format!("{provider_id}: {kind}{host}"),
         vec![RecoveryAction::Retry {
             after_seconds: None,
         }],
@@ -471,6 +491,23 @@ mod tests {
         ));
         assert_eq!(g, json!({"generationConfig": {"temperature": 1}}));
         assert!(!drop_unsupported(&mut g, &opt, "messages: field required"));
+    }
+
+    /// #484: an endpoint's key in the query, or a password in the address, never reaches
+    /// the error (it would reach logs); the host does.
+    #[tokio::test]
+    async fn a_network_error_names_the_host_not_the_address() {
+        // Nothing listens on port 9 of this address, so the connection fails.
+        let url = "http://alice:PASSWORD-SENTINEL@127.0.0.1:9/v1/chat?key=KEY-SENTINEL";
+        let e = reqwest::Client::new()
+            .get(url)
+            .send()
+            .await
+            .expect_err("nothing listens there");
+        let err = network_error("acme", &e);
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("SENTINEL"), "{shown}");
+        assert!(shown.contains("127.0.0.1"), "{shown}");
     }
 
     /// ADR-0022 §5 (#484): an error carries the status, the provider's error type and code
