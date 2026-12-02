@@ -8,6 +8,7 @@ use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use dn_sync::pairing::MailboxId;
 use std::collections::{HashMap, VecDeque};
+use std::net::IpAddr;
 
 const DAY: u64 = 86_400;
 const HOUR: u64 = 3_600;
@@ -28,13 +29,14 @@ pub struct Seen {
     pub group: Hashed,
 }
 
-/// The network block of an address as the server hands it over: 8 bytes is an IPv6 /64
-/// (its /48 is the first 6), 4 bytes an IPv4 address (its /24 is the first 3).
-fn group_of(address: &[u8]) -> &[u8] {
-    match address.len() {
-        8 => &address[..6],
-        4 => &address[..3],
-        _ => address,
+/// What the limits count by: a sender (an IPv4 address, or an IPv6 /64, one household
+/// rather than 2^64 senders) and its network block (an IPv4 /24, an IPv6 /48). An IPv4
+/// address written as IPv6 (`::ffff:a.b.c.d`) is counted as IPv4. Taking the address itself
+/// leaves no way to hand over a form the limits don't know.
+pub fn prefixes(ip: IpAddr) -> (Vec<u8>, Vec<u8>) {
+    match ip.to_canonical() {
+        IpAddr::V4(a) => (a.octets().to_vec(), a.octets()[..3].to_vec()),
+        IpAddr::V6(a) => (a.octets()[..8].to_vec(), a.octets()[..6].to_vec()),
     }
 }
 
@@ -84,13 +86,7 @@ impl RateLimiter {
     /// Counts one request from `address` to `mailbox`, or refuses it. `open` mailboxes
     /// have the per-mailbox limits too; every request counts toward the per-address one.
     /// A refused request isn't counted, and nothing is remembered for it.
-    pub fn allow(
-        &mut self,
-        address: &[u8],
-        mailbox: MailboxId,
-        open: bool,
-        now: u64,
-    ) -> Result<Seen> {
+    pub fn allow(&mut self, ip: IpAddr, mailbox: MailboxId, open: bool, now: u64) -> Result<Seen> {
         if now / DAY != self.day {
             self.day = now / DAY;
             self.salt = new_salt()?;
@@ -98,7 +94,8 @@ impl RateLimiter {
             self.per_address.clear();
             self.creates.clear();
         }
-        let who = self.hashed(address);
+        let (address, block) = prefixes(ip);
+        let who = self.hashed(&address);
         if self.per_address.len() >= MAX_TRACKED && !self.per_address.contains_key(&who) {
             // Sweeping goes through every sender, so it runs at most once a minute.
             if now >= self.swept_at + SWEEP_EVERY {
@@ -134,19 +131,19 @@ impl RateLimiter {
         q.push_back(now);
         Ok(Seen {
             address: who,
-            group: self.hashed(group_of(address)),
+            group: self.hashed(&block),
         })
     }
 
     /// Counts a Create: it is a request like any other, and the sender may make only a few
     /// mailboxes an hour.
-    pub fn allow_create(&mut self, address: &[u8], mailbox: MailboxId, now: u64) -> Result<Seen> {
-        let who = self.hashed(address);
+    pub fn allow_create(&mut self, ip: IpAddr, mailbox: MailboxId, now: u64) -> Result<Seen> {
+        let who = self.hashed(&prefixes(ip).0);
         let made = self.creates.get(&who).map_or(0, |q| within(q, now, HOUR));
         if made >= self.limits.creates_per_hour {
             return Err(RelayError::RateLimited);
         }
-        let seen = self.allow(address, mailbox, false, now)?;
+        let seen = self.allow(ip, mailbox, false, now)?;
         let q = self.creates.entry(seen.address).or_default();
         trim(q, now);
         q.push_back(now);
@@ -182,7 +179,11 @@ fn new_salt() -> Result<[u8; 16]> {
 mod tests {
     use super::*;
 
-    const A: &[u8] = b"203.0.113.7";
+    fn ip(t: &str) -> IpAddr {
+        t.parse().unwrap()
+    }
+
+    const A: IpAddr = IpAddr::V4(std::net::Ipv4Addr::new(203, 0, 113, 7));
     const M: MailboxId = MailboxId([1; 32]);
 
     #[test]
@@ -201,7 +202,7 @@ mod tests {
         assert!(r.allow(A, M, true, 100).is_err());
         // Another mailbox, or another sender, has its own count.
         r.allow(A, MailboxId([2; 32]), true, 100).unwrap();
-        r.allow(b"198.51.100.1", M, true, 100).unwrap();
+        r.allow(ip("198.51.100.1"), M, true, 100).unwrap();
         // A minute later the minute count has gone; the hour's third is the last.
         r.allow(A, M, true, 161).unwrap();
         assert!(r.allow(A, M, true, 162).is_err());
@@ -222,7 +223,7 @@ mod tests {
             r.allow(A, M, false, 10).unwrap();
         }
         assert!(r.allow(A, M, false, 10).is_err());
-        r.allow(b"198.51.100.1", M, false, 10).unwrap();
+        r.allow(ip("198.51.100.1"), M, false, 10).unwrap();
         // An hour later the count has gone.
         r.allow(A, M, false, 10 + HOUR).unwrap();
     }
@@ -231,12 +232,18 @@ mod tests {
     fn many_made_up_senders_do_not_lock_out_the_next_hour() {
         let mut r = RateLimiter::new(Limits::default(), 0).unwrap();
         for i in 0..MAX_TRACKED as u64 {
-            r.allow(&i.to_be_bytes(), M, false, 10).unwrap();
+            r.allow(
+                IpAddr::V6(std::net::Ipv6Addr::from(u128::from(i) << 64)),
+                M,
+                false,
+                10,
+            )
+            .unwrap();
         }
         // The table is full of senders from this hour: a new one waits.
-        assert!(r.allow(b"newcomer", M, false, 11).is_err());
+        assert!(r.allow(ip("192.0.2.200"), M, false, 11).is_err());
         // An hour later they have all gone quiet, so a new sender gets in.
-        r.allow(b"newcomer", M, false, 10 + HOUR + 1).unwrap();
+        r.allow(ip("192.0.2.200"), M, false, 10 + HOUR + 1).unwrap();
         assert_eq!(r.per_address.len(), 1);
     }
 
@@ -257,10 +264,31 @@ mod tests {
     #[test]
     fn a_new_day_forgets_everything_and_changes_the_salt() {
         let mut r = RateLimiter::new(Limits::default(), 0).unwrap();
-        let before = r.hashed(A);
+        let before = r.hashed(&prefixes(A).0);
         r.allow(A, M, true, 10).unwrap();
         r.allow(A, M, true, DAY + 1).unwrap();
-        assert_ne!(before, r.hashed(A));
+        assert_ne!(before, r.hashed(&prefixes(A).0));
         assert_eq!(r.per_address.len(), 1);
+    }
+
+    #[test]
+    fn an_ipv4_client_written_as_ipv6_is_still_its_own_sender() {
+        let (a, _) = prefixes(ip("::ffff:203.0.113.7"));
+        let (b, _) = prefixes(ip("::ffff:198.51.100.2"));
+        assert_eq!(a, vec![203, 0, 113, 7]);
+        assert_ne!(a, b);
+        assert_eq!(a, prefixes(ip("203.0.113.7")).0);
+    }
+
+    #[test]
+    fn ipv6_counts_by_its_64_and_its_block_by_its_48() {
+        let (a, ga) = prefixes(ip("2001:db8:1:2:aaaa::1"));
+        let (b, gb) = prefixes(ip("2001:db8:1:2:bbbb::9"));
+        let (c, gc) = prefixes(ip("2001:db8:1:3::1"));
+        let (_, gd) = prefixes(ip("2001:db8:2::1"));
+        assert_eq!((a.len(), a == b, a == c), (8, true, false));
+        assert!(ga == gb && gb == gc && gc != gd);
+        let (_, g4) = prefixes(ip("203.0.113.7"));
+        assert_eq!(g4, vec![203, 0, 113]);
     }
 }
