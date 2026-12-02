@@ -27,6 +27,7 @@ impl InProcessTool for Long {
                 content: serde_json::json!([{"type": "text", "text": text}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }
@@ -77,6 +78,7 @@ fn ctx(conv: Option<Id>, run: Id, incognito: bool) -> ToolContext {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito,
+        origins: Default::default(),
     }
 }
 

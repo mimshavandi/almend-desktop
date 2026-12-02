@@ -30,6 +30,11 @@ pub enum ErrorKind {
     Held,
     /// The add-on's own code failed.
     Failed,
+    /// A write was refused because this run holds content from a service with its own rules
+    /// (Gmail, Google Calendar; ADR-0022), and where it was going can't carry where that
+    /// content came from (settings, secrets, files, the internet). The content isn't lost:
+    /// the add-on can keep it where the host tags it (its memory, its database).
+    HoldsRuledContent,
 }
 
 /// An error from the host or from an add-on, with a message a person can read.
@@ -71,6 +76,11 @@ impl PluginError {
     /// [`ErrorKind::Unavailable`].
     pub fn unavailable(message: impl Into<String>) -> Self {
         Self::new(ErrorKind::Unavailable, message)
+    }
+
+    /// [`ErrorKind::HoldsRuledContent`].
+    pub fn holds_ruled_content(message: impl Into<String>) -> Self {
+        Self::new(ErrorKind::HoldsRuledContent, message)
     }
 
     /// [`ErrorKind::Cancelled`].

@@ -6,6 +6,7 @@
 //! second claim is refused.
 
 use dn_core::Id;
+use dn_core::origin::OriginId;
 use dn_plugin_api::{ChatScope, Consent, Permission, PluginId, PluginManifest};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -47,7 +48,81 @@ pub fn migrations() -> &'static [&'static str] {
         // Using a cloud model needs the person's consent, which this version can't ask for
         // yet: an "off" stored before that rule is put back on.
         "UPDATE app_addon_state SET models_local_only = 1;",
+        // Which services with their own rules (Gmail, Google Calendar; ADR-0022) the person let
+        // each add-on read, asked on its consent screen. None means the add-on gets none of
+        // their content.
+        "CREATE TABLE app_addon_origin_grants (
+            plugin_id  TEXT    NOT NULL,
+            origin     TEXT    NOT NULL,
+            granted_at INTEGER NOT NULL,
+            PRIMARY KEY (plugin_id, origin)
+        );",
     ]
+}
+
+/// Lets `plugin` read content from `origin`, recorded at `at_ms`. A grant already there
+/// keeps its first time.
+pub fn grant_origin(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+    at_ms: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_addon_origin_grants (plugin_id, origin, granted_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (plugin_id, origin) DO NOTHING",
+        params![plugin.as_str(), origin.as_str(), at_ms],
+    )?;
+    Ok(())
+}
+
+/// Takes the grant away. Returns whether there was one (the host then removes the add-on's
+/// copies of that origin's content).
+pub fn revoke_origin(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM app_addon_origin_grants WHERE plugin_id = ?1 AND origin = ?2",
+        params![plugin.as_str(), origin.as_str()],
+    )? > 0)
+}
+
+/// Whether `plugin` may read content from `origin`.
+pub fn has_origin_grant(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM app_addon_origin_grants WHERE plugin_id = ?1 AND origin = ?2)",
+        params![plugin.as_str(), origin.as_str()],
+        |r| r.get(0),
+    )
+}
+
+/// The origins `plugin` may read, with when each was granted (ms), by origin. A stored value
+/// that isn't a valid origin id is an error, never skipped.
+pub fn origin_grants(conn: &Connection, plugin: &PluginId) -> Result<Vec<(OriginId, i64)>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT origin, granted_at FROM app_addon_origin_grants WHERE plugin_id = ?1
+             ORDER BY origin",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([plugin.as_str()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (o, at) = row.map_err(|e| e.to_string())?;
+        let id = OriginId::new(&o).map_err(|e| format!("a stored origin grant `{o}`: {e}"))?;
+        out.push((id, at));
+    }
+    Ok(out)
 }
 
 /// "Local models only" for `plugin`: on unless the person turned it off.
@@ -393,6 +468,7 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
         "app_addon_state",
         "app_addon_permissions",
         "app_addon_settings",
+        "app_addon_origin_grants",
     ] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE plugin_id = ?1"),
@@ -402,11 +478,31 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Forgets what the person allowed `plugin`: its consent, scopes, "local models only"
+/// choice and grants. Its data stays. A later version under the same id asks again.
+pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    for table in ["app_addon_permissions", "app_addon_origin_grants"] {
+        tx.execute(
+            &format!("DELETE FROM {table} WHERE plugin_id = ?1"),
+            [plugin],
+        )?;
+    }
+    tx.execute(
+        "UPDATE app_addon_state SET asked = '[]', asked_version = NULL, chats_all = 0,
+            chats_projects = '[]', knowledge = '[]', models_local_only = 1
+         WHERE plugin_id = ?1",
+        [plugin],
+    )?;
+    tx.commit()
+}
+
 /// "Delete all local data".
 pub fn delete_all(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
-         DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;",
+         DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;
+         DELETE FROM app_addon_origin_grants;",
     )
 }
 
@@ -494,5 +590,31 @@ mod tests {
         assert!(setting_get(&c, &id("b"), "tone").unwrap().is_some());
         delete_all(&c).unwrap();
         assert_eq!(setting_get(&c, &id("b"), "tone").unwrap(), None);
+    }
+
+    #[test]
+    fn origin_grants_are_per_add_on_and_go_with_it() {
+        let c = db();
+        let gmail = OriginId::mcp("google-gmail").unwrap();
+        let cal = OriginId::mcp("google-calendar").unwrap();
+        assert!(!has_origin_grant(&c, &id("a"), &gmail).unwrap());
+        grant_origin(&c, &id("a"), &gmail, 10).unwrap();
+        // A second grant keeps the first time.
+        grant_origin(&c, &id("a"), &gmail, 99).unwrap();
+        grant_origin(&c, &id("a"), &cal, 20).unwrap();
+        assert!(has_origin_grant(&c, &id("a"), &gmail).unwrap());
+        assert!(!has_origin_grant(&c, &id("b"), &gmail).unwrap());
+        assert_eq!(
+            origin_grants(&c, &id("a")).unwrap(),
+            [(cal.clone(), 20), (gmail.clone(), 10)]
+        );
+        assert!(revoke_origin(&c, &id("a"), &cal).unwrap());
+        assert!(!revoke_origin(&c, &id("a"), &cal).unwrap());
+        grant_origin(&c, &id("b"), &gmail, 30).unwrap();
+        delete_plugin(&c, "a").unwrap();
+        assert!(origin_grants(&c, &id("a")).unwrap().is_empty());
+        assert!(has_origin_grant(&c, &id("b"), &gmail).unwrap());
+        delete_all(&c).unwrap();
+        assert!(!has_origin_grant(&c, &id("b"), &gmail).unwrap());
     }
 }

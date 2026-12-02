@@ -2185,6 +2185,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = |args: serde_json::Value| dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -2813,9 +2814,10 @@ mod tests {
         .unwrap();
         let cloud: ModelRef = "byok:openai:gpt".parse().unwrap();
         let local: ModelRef = "local:qwen".parse().unwrap();
-        assert!(
-            check_consent(&db, conv.id, &cloud).is_ok(),
-            "no rule: nothing to ask"
+        // Tagged content without a saved rule keeps the strictest one (review of #650).
+        assert_eq!(
+            check_consent(&db, conv.id, &cloud).unwrap_err().code,
+            "consent_needed"
         );
         // Settings are in this database: read and write them on the connection held here.
         let mut s = crate::settings::load(&db).unwrap();

@@ -146,6 +146,7 @@
     "allow-addons-pending-consent",
     "allow-addon-consent",
     "allow-addon-set-permission",
+    "allow-addon-set-origin-grant",
     "allow-addon-set-enabled",
     "allow-addon-set-models-local-only",
     "allow-addon-cloud-consent-begin",
