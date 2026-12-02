@@ -704,3 +704,56 @@ fn a_sort_can_t_take_unbounded_memory() {
     // The database still works afterwards.
     q(&mut db, "SELECT count(*) FROM items", &[]).unwrap();
 }
+
+#[test]
+fn the_apps_own_store_recovers_after_the_shared_heap_limit() {
+    // SQLite's heap limit is process-wide (#662): the app's databases share it once an
+    // add-on database is open. A call that hits it fails with a clear error, rolls back, and
+    // the store goes on working.
+    let f = Fixture::new();
+    let app_path = f.path.with_file_name("app.db");
+    let app = dn_store::open(
+        &app_path,
+        &[dn_store::MigrationSet::new(
+            "app",
+            &["CREATE TABLE app_notes (id INTEGER PRIMARY KEY, body TEXT);"],
+        )],
+    )
+    .unwrap();
+    app.execute("INSERT INTO app_notes (body) VALUES ('kept')", [])
+        .unwrap();
+    let mut db = f.open();
+    let (r, _) = db.query(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+         SELECT zeroblob(2000000) FROM n ORDER BY random()",
+        &[],
+    );
+    assert!(r.unwrap_err().message.contains("OutOfMemory"));
+    // The app's store reads and writes as before.
+    let count = |c: &Connection| {
+        c.query_row("SELECT count(*) FROM app_notes", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(count(&app), 1);
+    app.execute("INSERT INTO app_notes (body) VALUES ('after')", [])
+        .unwrap();
+    // One of the app's own calls over the limit fails clearly and changes nothing.
+    let e = app
+        .execute(
+            "INSERT INTO app_notes (body) VALUES (randomblob(600000000))",
+            [],
+        )
+        .unwrap_err();
+    assert!(
+        e.to_string().to_lowercase().contains("out of memory"),
+        "{e}"
+    );
+    assert_eq!(count(&app), 2);
+    let ok: String = app
+        .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(ok, "ok");
+    app.execute("INSERT INTO app_notes (body) VALUES ('still')", [])
+        .unwrap();
+    assert_eq!(count(&app), 3);
+}
