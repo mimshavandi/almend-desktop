@@ -97,24 +97,16 @@ pub type Env<'a> = &'a dyn Fn(&str) -> Option<OsString>;
 
 /// Opens the store the Node was installed with. A store that can't be opened is an error
 /// that says why; nothing else is tried.
-///
-/// `installed_before`: the Node ran before (its database exists). Only then may a keychain
-/// store take its device keys from the desktop's service, where Nodes kept them before
-/// [`NODE_SERVICE`] (see [`KeychainServerStore`]). For a new Node it sets
-/// [`legacy_keys_off`] at once, so it never does, at this start or any later one: it would
-/// adopt a desktop's identity on the same user.
 pub fn open(
     choice: &ServerStoreChoice,
     data_dir: &Path,
     env: Env<'_>,
-    installed_before: bool,
 ) -> Result<Box<dyn ServerStore>, SecretError> {
     match choice {
-        ServerStoreChoice::Keychain => Ok(Box::new(KeychainServerStore::new(
-            Box::new(crate::KeyringStore::new(NODE_SERVICE)),
-            Box::new(crate::KeyringStore::default()),
-            installed_before,
-        )?)),
+        ServerStoreChoice::Keychain => Ok(Box::new(KeychainServerStore {
+            current: Box::new(crate::KeyringStore::new(NODE_SERVICE)),
+            legacy: Box::new(crate::KeyringStore::default()),
+        })),
         ServerStoreChoice::EncryptedFile(KeySource::Passphrase) => Ok(Box::new(
             EncryptedFileStore::locked(data_dir.join(ENCRYPTED_FILE)),
         )),
@@ -147,42 +139,30 @@ pub trait ServerStore: SecretStore {
 /// desktop the Node's.
 pub const NODE_SERVICE: &str = "ai.almend.node";
 
-/// Kept in [`NODE_SERVICE`]: nothing is taken from, or deleted in, the desktop's service.
-/// Written when a new Node opens its store, and by `dn node delete-all` as its last step,
-/// so a deleted Node doesn't get its old keys back at the next start.
-pub fn legacy_keys_off() -> SecretId {
-    SecretId::device("legacy-keys-off")
+/// Kept in [`NODE_SERVICE`] by a Node from before it, once `dn node run` has checked that
+/// the identity under the desktop's service is this Node's: only then do its other device
+/// keys move from there (see [`KeychainServerStore`]). A new Node, or one whose database was
+/// copied or restored, never has it.
+pub fn legacy_keys_on() -> SecretId {
+    SecretId::device("legacy-keys-on")
 }
 
 /// The platform keychain under the Node's service account, [`NODE_SERVICE`].
 ///
 /// Migration: a Node installed before keeps its device keys (`device/…`) under the
-/// desktop's service. Its group and records keys are the Node's alone (their names carry
-/// the Node's own group, and a desktop keeps no records keys), so they move: one missing
-/// here is copied from there when it's read, and deleting one deletes both copies. A key
-/// rotation or `delete-all` leaves no old key behind.
+/// desktop's service. Its identity, `device/identity`, is never taken from there by the
+/// store: the desktop on the same user uses the same name. `dn node run` copies it once it
+/// has checked that it's this Node's, and then sets [`legacy_keys_on`].
 ///
-/// Its identity, `device/identity`, is never taken from there: the desktop on the same
-/// user uses the same name. `dn node run` copies it only once it has checked that it's
-/// the Node's own (`legacy_identity` in the CLI). Nothing outside `device/…` is ever read
-/// from the desktop's service, so the Node never picks up a desktop's tokens.
+/// With that marker, the Node's group and records keys move: one missing here is copied
+/// from there when it's read, and deleting one deletes both copies, so a key rotation or
+/// `delete-all` leaves no old key behind. Without it, nothing is read from or deleted in
+/// the desktop's service. Nothing outside `device/…` ever is, so the Node never picks up a
+/// desktop's tokens.
 struct KeychainServerStore {
     current: Box<dyn SecretStore>,
     /// The desktop's service.
     legacy: Box<dyn SecretStore>,
-}
-
-impl KeychainServerStore {
-    fn new(
-        current: Box<dyn SecretStore>,
-        legacy: Box<dyn SecretStore>,
-        installed_before: bool,
-    ) -> Result<Self, SecretError> {
-        if !installed_before {
-            current.set(&legacy_keys_off(), &Secret::new("1"))?;
-        }
-        Ok(Self { current, legacy })
-    }
 }
 
 impl SecretStore for KeychainServerStore {
@@ -216,7 +196,7 @@ impl KeychainServerStore {
     fn moves(&self, id: &SecretId) -> Result<bool, SecretError> {
         Ok(id.account().starts_with("device/")
             && *id != crate::SecretId::device("identity")
-            && self.current.get(&legacy_keys_off())?.is_none())
+            && self.current.get(&legacy_keys_on())?.is_some())
     }
 }
 
@@ -1076,7 +1056,7 @@ mod tests {
         let choice = ServerStoreChoice::EncryptedFile(KeySource::SystemdCredential {
             name: "demios-secrets".into(),
         });
-        let store = open(&choice, &dir.0, &env, false).unwrap();
+        let store = open(&choice, &dir.0, &env).unwrap();
         store.set(&id(), &"sk-test".into()).unwrap();
         assert_eq!(store.report().kind, "systemd_credential");
         assert_eq!(
@@ -1089,7 +1069,7 @@ mod tests {
         assert_eq!(direct.get(&id()).unwrap().unwrap().expose(), "sk-test");
 
         // Without systemd's directory, it fails and says how to start the Node.
-        let Err(SecretError::Unavailable(why)) = open(&choice, &dir.0, &no_env, false) else {
+        let Err(SecretError::Unavailable(why)) = open(&choice, &dir.0, &no_env) else {
             panic!("expected unavailable");
         };
         assert!(why.contains("systemd unit"));
@@ -1097,7 +1077,7 @@ mod tests {
             name: "../etc/passwd".into(),
         });
         assert!(matches!(
-            open(&traversal, &dir.0, &env, false),
+            open(&traversal, &dir.0, &env),
             Err(SecretError::InvalidId(_))
         ));
     }
@@ -1180,25 +1160,13 @@ mod tests {
     #[test]
     fn the_plaintext_store_works_only_when_chosen_and_says_it_is_unprotected() {
         let dir = TempDir::new();
-        let store = open(
-            &ServerStoreChoice::InsecurePlaintext,
-            &dir.0,
-            &no_env,
-            false,
-        )
-        .unwrap();
+        let store = open(&ServerStoreChoice::InsecurePlaintext, &dir.0, &no_env).unwrap();
         store.set(&id(), &"sk-test".into()).unwrap();
         let report = store.report();
         assert!(!report.protected_at_rest);
         assert_eq!(report.kind, "insecure_plaintext");
         drop(store);
-        let again = open(
-            &ServerStoreChoice::InsecurePlaintext,
-            &dir.0,
-            &no_env,
-            false,
-        )
-        .unwrap();
+        let again = open(&ServerStoreChoice::InsecurePlaintext, &dir.0, &no_env).unwrap();
         assert_eq!(again.get(&id()).unwrap().unwrap().expose(), "sk-test");
         // The encrypted choice never reads the plaintext file.
         assert!(!dir.0.join(ENCRYPTED_FILE).exists());
@@ -1210,7 +1178,7 @@ mod tests {
         let choice = ServerStoreChoice::EncryptedFile(KeySource::ContainerSecret {
             name: "missing-secret".into(),
         });
-        assert!(open(&choice, &dir.0, &no_env, false).is_err());
+        assert!(open(&choice, &dir.0, &no_env).is_err());
         assert!(
             fs::read_dir(&dir.0).unwrap().next().is_none(),
             "nothing written"
@@ -1311,12 +1279,10 @@ mod tests {
         assert_ne!(NODE_SERVICE, crate::DEFAULT_SERVICE);
         let keychain = Keychain::default();
         let desktop = Service(keychain.clone(), crate::DEFAULT_SERVICE);
-        let node = KeychainServerStore::new(
-            Box::new(Service(keychain.clone(), NODE_SERVICE)),
-            Box::new(Service(keychain.clone(), crate::DEFAULT_SERVICE)),
-            true,
-        )
-        .unwrap();
+        let node = KeychainServerStore {
+            current: Box::new(Service(keychain.clone(), NODE_SERVICE)),
+            legacy: Box::new(Service(keychain.clone(), crate::DEFAULT_SERVICE)),
+        };
         let identity = SecretId::device("identity");
         let token = SecretId::mcp("mcp.linear.oauth");
 
@@ -1352,15 +1318,22 @@ mod tests {
             "old-identity"
         );
 
-        // A Node from before: its records and group keys move. One is copied when read,
-        // and deleting it (a rotation's end, `delete-all`) deletes both copies, so no old
-        // key is left to open a backup.
+        // Without the marker (a new Node, or a copied or restored database), nothing is
+        // read from or deleted in the desktop's service: these may be the desktop's.
         let old_records = SecretId::device("records.2");
         let old_group = SecretId::device("group.g1.0");
         desktop
             .set(&old_records, &Secret::new("old-records"))
             .unwrap();
         desktop.set(&old_group, &Secret::new("old-group")).unwrap();
+        assert_eq!(node.get(&old_group).unwrap(), None);
+        assert!(!node.delete(&old_group).unwrap());
+        assert!(desktop.get(&old_group).unwrap().is_some());
+
+        // A Node from before, its identity checked (the marker): its records and group keys
+        // move. One is copied when read, and deleting it (a rotation's end, `delete-all`)
+        // deletes both copies, so no old key is left to open a backup.
+        node.set(&legacy_keys_on(), &Secret::new("1")).unwrap();
         assert_eq!(
             node.get(&old_records).unwrap().unwrap().expose(),
             "old-records"
@@ -1371,33 +1344,8 @@ mod tests {
         // One never read is deleted there too.
         assert!(node.delete(&old_group).unwrap());
         assert_eq!(desktop.get(&old_group).unwrap(), None);
-
-        // After `delete-all` (the marker) nothing is taken from there again.
-        desktop.set(&old_group, &Secret::new("old-group")).unwrap();
-        node.set(&legacy_keys_off(), &Secret::new("1")).unwrap();
-        assert_eq!(node.get(&old_group).unwrap(), None);
-
-        // A new Node on a user with a desktop takes nothing, at its first start or later
-        // ones, and deletes nothing there.
-        let other = Keychain::default();
-        let desktop = Service(other.clone(), crate::DEFAULT_SERVICE);
-        let desktops_group = SecretId::device("group.d1.0");
-        desktop
-            .set(&desktops_group, &Secret::new("desktop group key"))
-            .unwrap();
-        let open = |installed_before| {
-            KeychainServerStore::new(
-                Box::new(Service(other.clone(), NODE_SERVICE)),
-                Box::new(Service(other.clone(), crate::DEFAULT_SERVICE)),
-                installed_before,
-            )
-            .unwrap()
-        };
-        assert_eq!(open(false).get(&desktops_group).unwrap(), None);
-        // Its database is there now (a later start, or a restored one).
-        let later = open(true);
-        assert_eq!(later.get(&desktops_group).unwrap(), None);
-        assert!(!later.delete(&desktops_group).unwrap());
-        assert!(desktop.get(&desktops_group).unwrap().is_some());
+        // The identity still never is.
+        assert_eq!(node.get(&identity).unwrap(), None);
+        assert!(desktop.get(&identity).unwrap().is_some());
     }
 }

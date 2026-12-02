@@ -113,10 +113,7 @@ fn delete_keys(
     config: &NodeConfig,
     env: server::Env<'_>,
 ) -> Result<usize, String> {
-    // A Node from before still has keys under the desktop's service: the store deletes
-    // those of its records and group keys there too.
-    let installed_before = data_dir.join(DATABASE_FILE).exists();
-    let store = match server::open(&config.secrets.choice(), data_dir, env, installed_before) {
+    let store = match server::open(&config.secrets.choice(), data_dir, env) {
         Ok(s) => s,
         Err(e) if config.secrets != SecretsConfig::Keychain => {
             eprintln!(
@@ -145,14 +142,13 @@ fn delete_keys(
     }
     if data_dir.join(DATABASE_FILE).exists() {
         let conn = open_db(data_dir)?;
+        if config.secrets == SecretsConfig::Keychain {
+            // A Node from before that hasn't run since: checked as at a start, so the store
+            // deletes its records and group keys under the desktop's service too.
+            super::legacy_identity(store, &dn_secrets::KeyringStore::default(), &conn)?;
+        }
         deleted += dn_sync::at_rest::delete_keys(&conn, store)
             .map_err(|e| format!("couldn't delete the synced records' keys: {e}"))?;
-        if config.secrets == SecretsConfig::Keychain {
-            let own = store
-                .get(&dn_sync::identity::secret_id())
-                .map_err(|e| format!("couldn't read the Node's keys: {e}"))?;
-            name_legacy_identity(&dn_secrets::KeyringStore::default(), own.as_ref())?;
-        }
         let node = DeviceList::members(&conn)
             .map_err(|e| format!("couldn't read the device list: {e}"))?
             .into_iter()
@@ -174,27 +170,12 @@ fn delete_keys(
     {
         deleted += 1;
     }
-    if config.secrets == SecretsConfig::Keychain {
-        // The marker stops the Node taking keys from the desktop's service again.
-        store
-            .set(&server::legacy_keys_off(), &dn_secrets::Secret::new("1"))
-            .map_err(|e| format!("couldn't finish deleting the Node's keys: {e}"))?;
-    }
-    Ok(deleted)
-}
-
-/// A Node from before `ai.almend.node` kept its identity under the desktop's service,
-/// `ai.almend.app`, where the desktop on the same user uses the same name: it's left there,
-/// and named when it's this Node's (the same identity as `own`, or `own` is missing: it
-/// hasn't run since).
-fn name_legacy_identity(
-    legacy: &dyn SecretStore,
-    own: Option<&dn_secrets::Secret>,
-) -> Result<(), String> {
-    let old = legacy
-        .get(&dn_sync::identity::secret_id())
-        .map_err(|e| format!("couldn't read the keychain: {e}"))?;
-    if old.is_some() && (own.is_none() || own == old.as_ref()) {
+    if config.secrets == SecretsConfig::Keychain
+        && store
+            .delete(&server::legacy_keys_on())
+            .map_err(|e| format!("couldn't finish deleting the Node's keys: {e}"))?
+    {
+        // Its old identity stays: the desktop on this user may use the same item.
         eprintln!(
             "dn node: the keychain item device/identity under {} was left: this Node kept \
              it there before it had its own, and the desktop app on this user uses the same \
@@ -202,7 +183,7 @@ fn name_legacy_identity(
             dn_secrets::DEFAULT_SERVICE
         );
     }
-    Ok(())
+    Ok(deleted)
 }
 
 /// Deletes everything. The caller has checked that the Node is stopped and that the person
@@ -264,13 +245,8 @@ mod tests {
     fn delete_all_removes_the_keys_the_files_and_the_folder() {
         let dir = node_dir("all");
         // What `dn node run` leaves: keys in the store, a group, the database.
-        let store = server::open(
-            &SecretsConfig::InsecurePlaintext.choice(),
-            &dir,
-            &no_env,
-            false,
-        )
-        .unwrap();
+        let store =
+            server::open(&SecretsConfig::InsecurePlaintext.choice(), &dir, &no_env).unwrap();
         let keys = dn_sync::identity::DeviceKeys::load_or_create(&*store).unwrap();
         let conn = open_db(&dir).unwrap();
         DeviceList::add(

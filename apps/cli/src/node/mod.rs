@@ -460,15 +460,8 @@ impl Node {
         config::check_private_dir(data_dir)?;
         let config = NodeConfig::load(data_dir)?;
         let store: Arc<dyn ServerStore> = Arc::from(
-            server::open(
-                &config.secrets.choice(),
-                data_dir,
-                env,
-                // Ran before: its database is there. Checked before it's opened, which
-                // makes it.
-                data_dir.join(config::DATABASE_FILE).exists(),
-            )
-            .map_err(|e| format!("couldn't open the secret store: {e}"))?,
+            server::open(&config.secrets.choice(), data_dir, env)
+                .map_err(|e| format!("couldn't open the secret store: {e}"))?,
         );
         let report = store.report();
         if report.locked {
@@ -702,52 +695,6 @@ struct Shared {
 /// Loads the group (creating it on first start), and brings it in line with the device
 /// list: devices paired before sync came are added, devices removed are removed (which
 /// rotates the key).
-/// A Node from before [`server::NODE_SERVICE`] kept its identity under the desktop's
-/// service, `legacy`, where a desktop on the same user keeps its own under the same name.
-/// It's copied to the Node's store only when the database lists it as this Node; otherwise
-/// the Node makes its own. A restored database alone never makes the Node a desktop.
-fn legacy_identity(
-    store: &dyn SecretStore,
-    legacy: &dyn SecretStore,
-    conn: &Connection,
-) -> Result<(), String> {
-    let id = dn_sync::identity::secret_id();
-    let read = |e: dn_secrets::SecretError| format!("couldn't read the keychain: {e}");
-    if store.get(&id).map_err(read)?.is_some()
-        || store
-            .get(&server::legacy_keys_off())
-            .map_err(read)?
-            .is_some()
-    {
-        return Ok(());
-    }
-    let Some(old) = legacy.get(&id).map_err(read)? else {
-        return Ok(());
-    };
-    // Read from a copy in memory: nothing is written to the desktop's service.
-    let ours = match DeviceKeys::load_or_create(&dn_secrets::MemoryStore::with([(
-        id.clone(),
-        old.clone(),
-    )])) {
-        Ok(keys) => DeviceList::by_signing_key(conn, &keys.public().ed25519)
-            .map_err(|e| format!("couldn't read the device list: {e}"))?
-            .is_some_and(|d| d.kind == DeviceKind::Node && d.is_member()),
-        Err(_) => false,
-    };
-    if ours {
-        store
-            .set(&id, &old)
-            .map_err(|e| format!("couldn't move this Node's keys: {e}"))?;
-    } else {
-        eprintln!(
-            "dn node: the keychain item device/identity under {} isn't this Node's (it's \
-             the desktop app's), so it isn't used",
-            dn_secrets::DEFAULT_SERVICE
-        );
-    }
-    Ok(())
-}
-
 fn node_group(
     conn: &Connection,
     store: &dyn SecretStore,
@@ -779,6 +726,59 @@ fn node_group(
         }
     }
     Ok(group)
+}
+
+/// A Node from before [`server::NODE_SERVICE`] kept its identity under the desktop's
+/// service, `legacy`, where a desktop on the same user keeps its own under the same name.
+/// Only when the database lists it as this Node is it copied to the Node's store, and
+/// [`server::legacy_keys_on`] set so the Node's other keys move too. Otherwise the Node
+/// makes its own identity and takes nothing: a copied or restored database alone never
+/// makes the Node a desktop, nor lets it touch the desktop's keys.
+pub(super) fn legacy_identity(
+    store: &dyn SecretStore,
+    legacy: &dyn SecretStore,
+    conn: &Connection,
+) -> Result<(), String> {
+    let id = dn_sync::identity::secret_id();
+    let read = |e: dn_secrets::SecretError| format!("couldn't read the keychain: {e}");
+    if store.get(&id).map_err(read)?.is_some() {
+        return Ok(());
+    }
+    let Some(old) = legacy.get(&id).map_err(read)? else {
+        return Ok(());
+    };
+    let devices = |e: SyncError| format!("couldn't read the device list: {e}");
+    // Read from a copy in memory: nothing is written to the desktop's service.
+    let ours = match DeviceKeys::load_or_create(&dn_secrets::MemoryStore::with([(
+        id.clone(),
+        old.clone(),
+    )])) {
+        Ok(keys) => DeviceList::by_signing_key(conn, &keys.public().ed25519)
+            .map_err(devices)?
+            .is_some_and(|d| d.kind == DeviceKind::Node && d.is_member()),
+        Err(_) => false,
+    };
+    let moved = |e: dn_secrets::SecretError| format!("couldn't move this Node's keys: {e}");
+    if ours {
+        // The marker first: a start that stops between the two finds the identity missing
+        // and checks again.
+        store
+            .set(&server::legacy_keys_on(), &dn_secrets::Secret::new("1"))
+            .map_err(moved)?;
+        store.set(&id, &old).map_err(moved)?;
+    } else if DeviceList::members(conn)
+        .map_err(devices)?
+        .iter()
+        .any(|d| d.kind == DeviceKind::Node)
+    {
+        // The database lists a Node, but not with this identity: it was copied or restored.
+        eprintln!(
+            "dn node: the keychain item device/identity under {} isn't this Node's, so it \
+             isn't used",
+            dn_secrets::DEFAULT_SERVICE
+        );
+    }
+    Ok(())
 }
 
 fn lock_group(group: &Mutex<NodeGroup>) -> std::sync::MutexGuard<'_, NodeGroup> {
@@ -1210,6 +1210,11 @@ mod tests {
         let store = MemoryStore::new();
         legacy_identity(&store, &desktop, &conn).unwrap();
         assert_eq!(store.get(&id).unwrap(), None);
+        assert_eq!(
+            store.get(&server::legacy_keys_on()).unwrap(),
+            None,
+            "nothing moves"
+        );
         // Nor when the database lists that identity as a desktop.
         let as_desktop = DeviceKeys::load_or_create(&desktop).unwrap();
         DeviceList::add(
@@ -1237,13 +1242,8 @@ mod tests {
             "the same device"
         );
 
-        // A new Node (the marker) takes nothing.
-        let fresh = MemoryStore::new();
-        fresh
-            .set(&server::legacy_keys_off(), &dn_secrets::Secret::new("1"))
-            .unwrap();
-        legacy_identity(&fresh, &old, &conn).unwrap();
-        assert_eq!(fresh.get(&id).unwrap(), None);
+        // With it, the Node's other keys move.
+        assert!(store.get(&server::legacy_keys_on()).unwrap().is_some());
     }
 
     struct TempDir(PathBuf);
