@@ -28,9 +28,13 @@ impl Loaded {
     }
 }
 
-/// Loads `plugins` against the runtime's database `db` (`None` when it can't be opened:
-/// every add-on then fails to start, with that reason).
-pub fn load(db: Option<&Connection>, plugins: Vec<Arc<dyn Plugin>>) -> Vec<Loaded> {
+/// Loads `plugins` against the runtime's database, which `db` opens (`None` when it can't
+/// be: every add-on then fails to start, with that reason). Every add-on's `register` runs
+/// before `db` is called, so no lock is held while add-on code runs.
+pub fn load<D: std::ops::Deref<Target = Connection>>(
+    db: impl FnOnce() -> Option<D>,
+    plugins: Vec<Arc<dyn Plugin>>,
+) -> Vec<Loaded> {
     let mut entries: Vec<Loaded> = plugins
         .into_iter()
         .map(|plugin| {
@@ -75,18 +79,27 @@ pub fn load(db: Option<&Connection>, plugins: Vec<Arc<dyn Plugin>>) -> Vec<Loade
             }
         }
     }
-    for e in &mut entries {
-        if e.not_running.is_some() {
-            continue;
-        }
-        let regs = match register(&e.plugin, &e.manifest) {
-            Ok(r) => r,
-            Err(message) => {
-                e.not_running = Some(NotRunning::FailedToStart { message });
-                continue;
+    let registered: Vec<Option<Registrations>> = entries
+        .iter_mut()
+        .map(|e| {
+            if e.not_running.is_some() {
+                return None;
             }
+            match register(&e.plugin, &e.manifest) {
+                Ok(r) => Some(r),
+                Err(message) => {
+                    e.not_running = Some(NotRunning::FailedToStart { message });
+                    None
+                }
+            }
+        })
+        .collect();
+    let db = db();
+    for (e, regs) in entries.iter_mut().zip(registered) {
+        let Some(regs) = regs else {
+            continue;
         };
-        let Some(db) = db else {
+        let Some(db) = db.as_deref() else {
             e.not_running = Some(NotRunning::FailedToStart {
                 message: "the local database is unavailable".into(),
             });
@@ -177,7 +190,7 @@ mod tests {
     #[test]
     fn an_add_on_loads_with_nothing_allowed_until_the_person_allows_it() {
         let c = db();
-        let l = load(Some(&c), vec![addon("twin", false)]);
+        let l = load(|| Some(&c), vec![addon("twin", false)]);
         assert!(l[0].loaded(), "{:?}", l[0].not_running);
     }
 
@@ -185,7 +198,7 @@ mod tests {
     fn overlapping_ids_a_panic_and_no_database_each_say_why() {
         let c = db();
         let l = load(
-            Some(&c),
+            || Some(&c),
             vec![
                 addon("twin", false),
                 addon("twin.extra", false),
@@ -201,9 +214,58 @@ mod tests {
         assert!(
             matches!(&l[2].not_running, Some(NotRunning::FailedToStart { message }) if message.contains("internal error"))
         );
-        let l = load(None, vec![addon("twin", false)]);
+        let l = load(|| None::<&Connection>, vec![addon("twin", false)]);
         assert!(
             matches!(&l[0].not_running, Some(NotRunning::FailedToStart { message }) if message.contains("database"))
         );
+    }
+
+    #[test]
+    fn every_register_runs_before_the_database_is_opened() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static REGISTERED: AtomicUsize = AtomicUsize::new(0);
+        struct Counting(PluginManifest);
+        impl Plugin for Counting {
+            fn manifest(&self) -> &PluginManifest {
+                &self.0
+            }
+            fn register(&self, _: &mut Registrar) -> Result<(), PluginError> {
+                REGISTERED.fetch_add(1, Ordering::SeqCst);
+                Ok(())
+            }
+            fn forget_conversation<'a>(
+                &'a self,
+                _: &'a Host,
+                _: Id,
+            ) -> BoxFuture<'a, Result<(), PluginError>> {
+                Box::pin(async { Ok(()) })
+            }
+            fn delete_all<'a>(&'a self, _: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
+                Box::pin(async { Ok(()) })
+            }
+        }
+        let c = db();
+        let plugins: Vec<Arc<dyn Plugin>> = ["one", "two"]
+            .into_iter()
+            .map(|id| {
+                Arc::new(Counting(PluginManifest::new(
+                    PluginId::new(id).unwrap(),
+                    id,
+                    "1.0.0",
+                ))) as Arc<dyn Plugin>
+            })
+            .collect();
+        let l = load(
+            || {
+                assert_eq!(
+                    REGISTERED.load(Ordering::SeqCst),
+                    2,
+                    "a register ran with the database open"
+                );
+                Some(&c)
+            },
+            plugins,
+        );
+        assert!(l.iter().all(Loaded::loaded));
     }
 }
