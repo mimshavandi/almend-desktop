@@ -36,6 +36,7 @@ dn-store.workspace = true
 dn-sync.workspace = true
 dn-jobs.workspace = true
 dn-plugin-api.workspace = true
+dn-addons.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

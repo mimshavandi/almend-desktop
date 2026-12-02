@@ -28,7 +28,7 @@ use clap::Subcommand;
 use config::{NodeConfig, Reach, SecretsConfig, secret_env_vars};
 use dn_jobs::JobKey;
 use dn_jobs::scheduler::{Clock, Event, JobHost, Scheduler};
-use dn_plugin_api::{BoxFuture, JobContext, PluginError};
+use dn_plugin_api::{BoxFuture, JobContext, Plugin, PluginError};
 use dn_secrets::SecretStore;
 use dn_secrets::server::{self, ServerStore, StoreReport};
 use dn_store::{Connection, MigrationSet};
@@ -131,9 +131,32 @@ pub enum NodeCmd {
         #[arg(long)]
         data_dir: PathBuf,
     },
+    /// Choose the model add-ons use on this Node (a catalogue id or a GGUF path, as for
+    /// `dn run --model`). Takes effect when the Node starts.
+    Model {
+        #[arg(long)]
+        data_dir: PathBuf,
+        #[command(subcommand)]
+        slot: ModelSlotCmd,
+    },
 }
 
-pub async fn command(cmd: NodeCmd) -> Result<(), String> {
+/// The add-on model slots a Node has (#641).
+#[derive(Subcommand)]
+pub enum ModelSlotCmd {
+    /// The Background model: background jobs such as a morning brief.
+    Background {
+        /// A downloaded catalogue id or a GGUF path. Left out, shows the one set.
+        model: Option<String>,
+        /// Remove it: add-ons asking for it then fail with that reason.
+        #[arg(long, conflicts_with = "model")]
+        clear: bool,
+        #[command(flatten)]
+        accept: crate::Accept,
+    },
+}
+
+pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), String> {
     match cmd {
         NodeCmd::Init {
             data_dir,
@@ -166,8 +189,13 @@ pub async fn command(cmd: NodeCmd) -> Result<(), String> {
             Ok(())
         }
         NodeCmd::Run { data_dir } => {
-            let node =
-                Node::start(&data_dir, std::env::vars_os(), &|k| std::env::var_os(k)).await?;
+            let node = Node::start_with_addons(
+                &data_dir,
+                std::env::vars_os(),
+                &|k| std::env::var_os(k),
+                addons,
+            )
+            .await?;
             let stop = Arc::new(Notify::new());
             let on_signal = {
                 let stop = stop.clone();
@@ -185,6 +213,40 @@ pub async fn command(cmd: NodeCmd) -> Result<(), String> {
         NodeCmd::RemoveDevice { data_dir, id } => remove_command(&data_dir, &id).await,
         NodeCmd::DeleteAll { data_dir, confirm } => delete_all_command(&data_dir, confirm).await,
         #[cfg(unix)]
+        NodeCmd::Model {
+            data_dir,
+            slot:
+                ModelSlotCmd::Background {
+                    model,
+                    clear,
+                    accept,
+                },
+        } => {
+            let mut config = NodeConfig::load(&data_dir)?;
+            if clear {
+                config.addon_models.background = None;
+                config.replace(&data_dir)?;
+                eprintln!(
+                    "No Background model now: add-ons asking for it fail with that reason \
+                     when the Node starts again."
+                );
+            } else if let Some(m) = model {
+                // Checked like `dn run`: it's there, and the model check passes.
+                let path = crate::resolve_model(&m)?;
+                crate::check_model(&path, &accept).await?;
+                config.addon_models.background = Some(m.clone());
+                config.replace(&data_dir)?;
+                eprintln!(
+                    "Add-ons on this Node use {m} as their Background model once it starts again."
+                );
+            } else {
+                match &config.addon_models.background {
+                    Some(m) => println!("{m}"),
+                    None => eprintln!("This Node has no Background model."),
+                }
+            }
+            Ok(())
+        }
         NodeCmd::RotateRecordsKey { data_dir } => {
             let key = control::client_rotate(&data_dir, |text| eprintln!("{text}")).await?;
             eprintln!(
@@ -444,10 +506,23 @@ fn lock(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
 impl Node {
     /// Everything up to listening. Fails with the reason, and nothing is replaced or
     /// fallen back to.
+    #[cfg(test)]
     pub async fn start(
         data_dir: &Path,
         vars: impl IntoIterator<Item = (OsString, OsString)>,
         env: server::Env<'_>,
+    ) -> Result<Self, String> {
+        Self::start_with_addons(data_dir, vars, env, Vec::new()).await
+    }
+
+    /// [`Node::start`] with the add-ons of this build, loaded with the same checks as in the
+    /// app (`dn_addons::load`). Their tools and jobs don't run on a Node yet (#349): each is
+    /// listed at start with that, or with why it didn't load.
+    pub async fn start_with_addons(
+        data_dir: &Path,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+        env: server::Env<'_>,
+        addons: Vec<Arc<dyn Plugin>>,
     ) -> Result<Self, String> {
         let found = secret_env_vars(vars);
         if !found.is_empty() {
@@ -485,9 +560,23 @@ impl Node {
             &[
                 MigrationSet::new("sync", dn_sync::migrations()),
                 MigrationSet::new("jobs", dn_jobs::migrations()),
+                MigrationSet::new("app_addons", dn_addons::store::migrations()),
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
+        for a in &dn_addons::load::load(Some(&conn), addons) {
+            let (name, version) = (&a.manifest.name, &a.manifest.version);
+            match &a.not_running {
+                None => eprintln!(
+                    "dn node: add-on {name} {version} is loaded. Its tools and jobs don't run \
+                     on a Node yet."
+                ),
+                Some(why) => eprintln!(
+                    "dn node: add-on {name} {version} isn't running: {}",
+                    why.message(name)
+                ),
+            }
+        }
         match DeviceList::by_signing_key(&conn, &keys.public().ed25519) {
             Ok(Some(me)) if me.is_member() => {}
             Ok(Some(_)) => return Err("this Node's own keys are marked removed".into()),
@@ -1173,6 +1262,92 @@ mod tests {
         .unwrap()
         .create(dir)
         .unwrap();
+    }
+
+    struct Tool;
+
+    impl dn_plugin_api::ToolHandler for Tool {
+        fn call<'a>(
+            &'a self,
+            _: &'a dn_plugin_api::Host,
+            _: dn_plugin_api::ToolInput,
+        ) -> BoxFuture<'a, Result<dn_plugin_api::ToolResult, PluginError>> {
+            Box::pin(async { Ok(dn_plugin_api::ToolResult::text("ok")) })
+        }
+    }
+
+    /// An add-on with one tool, `look`.
+    struct Addon(dn_plugin_api::PluginManifest);
+
+    impl Plugin for Addon {
+        fn manifest(&self) -> &dn_plugin_api::PluginManifest {
+            &self.0
+        }
+        fn register(&self, r: &mut dn_plugin_api::Registrar) -> Result<(), PluginError> {
+            r.tool(
+                dn_plugin_api::ToolDecl::new(
+                    "look",
+                    "Look",
+                    "Looks",
+                    serde_json::json!({"type": "object"}),
+                    dn_plugin_api::RiskTier::Read,
+                ),
+                Arc::new(Tool),
+            )?;
+            Ok(())
+        }
+        fn forget_conversation<'a>(
+            &'a self,
+            _: &'a dn_plugin_api::Host,
+            _: dn_core::Id,
+        ) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn delete_all<'a>(
+            &'a self,
+            _: &'a dn_plugin_api::Host,
+        ) -> BoxFuture<'a, Result<(), PluginError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn addon(id: &str) -> Arc<dyn Plugin> {
+        Arc::new(Addon(dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new(id).unwrap(),
+            id,
+            "1.0.0",
+        )))
+    }
+
+    /// `dn node run` loads its build's add-ons with the app's checks (`dn_addons::load`):
+    /// a loaded one's tool is claimed in the Node's database; one whose id overlaps is
+    /// refused, and the Node starts anyway.
+    #[tokio::test]
+    async fn the_node_loads_its_builds_add_ons_with_the_apps_checks() {
+        let dir = TempDir::new("addons");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let node = Node::start_with_addons(&dir.0, Vec::new(), &no_env, vec![addon("twin")])
+            .await
+            .unwrap();
+        {
+            let conn = lock(&node.db);
+            assert_eq!(
+                dn_addons::store::owner(&conn, dn_addons::store::Owned::Tool, "plugin.twin.look")
+                    .unwrap()
+                    .as_deref(),
+                Some("twin")
+            );
+        }
+        drop(node);
+        let node = Node::start_with_addons(
+            &dir.0,
+            Vec::new(),
+            &no_env,
+            vec![addon("twin"), addon("twin.more")],
+        )
+        .await
+        .unwrap();
+        drop(node);
     }
 
     async fn started(dir: &Path) -> Node {
