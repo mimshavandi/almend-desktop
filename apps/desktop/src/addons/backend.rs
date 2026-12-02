@@ -46,31 +46,6 @@ impl AppBackend {
         self.taint.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 
-    /// Refuses when `origins` holds a ruled service this add-on has no grant for (any
-    /// more): a write from such a run would keep content past the grant (ADR-0022 A).
-    pub(crate) fn check_granted(
-        &self,
-        caller: &Caller,
-        origins: &Origins,
-    ) -> Result<(), PluginError> {
-        if origins.is_empty() {
-            return Ok(());
-        }
-        let app = self.app()?;
-        let settings = app
-            .settings()
-            .map_err(|e| PluginError::unavailable(e.message))?;
-        let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
-        match missing_grant(&db, &settings, &caller.plugin_id, origins) {
-            Some(o) => Err(PluginError::not_allowed(format!(
-                "{} may no longer read {}, so this wasn't saved",
-                caller.plugin_name,
-                crate::origins::service_name(&settings, &o)
-            ))),
-            None => Ok(()),
-        }
-    }
-
     /// `e` as the add-on and the person see it: in a run holding a ruled service's content
     /// its message may quote that content, and an error carries no origins.
     pub(crate) fn masked(&self, caller: &Caller, e: PluginError) -> PluginError {
@@ -307,10 +282,20 @@ impl HostBackend for AppBackend {
         chats: Option<&'a ChatScope>,
         item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>> {
-        if let Err(e) = self.check_granted(caller, &self.taint()) {
-            return ready(Err(e));
-        }
         ready(self.memory(caller, |db, addon| {
+            // Under the lock of the write: a grant taken away meanwhile can't slip between.
+            let taint = self.taint();
+            if !taint.is_empty() {
+                let settings = crate::settings::load(db)
+                    .map_err(|e| PluginError::failed(e.to_string()))?;
+                if let Some(o) = missing_grant(db, &settings, &caller.plugin_id, &taint) {
+                    return Err(PluginError::not_allowed(format!(
+                        "{} may no longer read {}, so this wasn't saved",
+                        caller.plugin_name,
+                        crate::origins::service_name(&settings, &o)
+                    )));
+                }
+            }
             // Only chats the add-on may read, and that still exist, can be sources.
             if !item.sources.is_empty() {
                 let Some(scope) = chats else {
@@ -342,7 +327,7 @@ impl HostBackend for AppBackend {
                 &item.text,
                 &chats,
                 // And what the run read: the memory goes with that content too.
-                Origins::one(origin, stamp).union(&self.taint()),
+                Origins::one(origin, stamp).union(&taint),
             )
             .map_err(memory_err)?;
             parse_id(&it.id)
@@ -402,6 +387,29 @@ impl HostBackend for AppBackend {
         Box::pin(async move {
             let app = self.app()?;
             super::model::run(app, caller.clone(), slot, prompt, self.taint()).await
+        })
+    }
+
+    fn run_model_with_receipt<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> BoxFuture<'a, Result<(String, dn_plugin_api::ReceiptId), PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::run_with_receipt(app, caller.clone(), slot, prompt, self.taint()).await
+        })
+    }
+
+    fn view_changed<'a>(
+        &'a self,
+        caller: &'a Caller,
+        view: String,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::Addons::view_changed(&app, &caller.plugin_id, &view)
         })
     }
 
@@ -508,7 +516,6 @@ impl HostBackend for AppBackend {
                         ),
                     ));
                 }
-                self.check_granted(caller, &self.taint())?;
                 super::jobs::hold_tool(
                     &app,
                     caller,
@@ -761,8 +768,7 @@ impl HostBackend for AppBackend {
         arguments: serde_json::Value,
     ) -> BoxFuture<'a, Result<dn_plugin_api::HeldCall, PluginError>> {
         let r = self
-            .check_granted(caller, &self.taint())
-            .and_then(|()| self.app())
+            .app()
             .and_then(|app| super::jobs::replace_held(&app, caller, id, arguments, &self.taint()));
         ready(r)
     }
@@ -838,17 +844,39 @@ impl HostBackend for AppBackend {
         Box::pin(async move {
             let app = self.app()?;
             let c = caller.clone();
-            let (out, read) = tauri::async_runtime::spawn_blocking(move || {
-                super::db::query(&app, &c, &sql, &params)
+            let (out, read, granted) = tauri::async_runtime::spawn_blocking(move || {
+                let (out, read) = super::db::query(&app, &c, &sql, &params);
+                let granted = read_allowed(&app, &c, &read);
+                (out, read, granted)
             })
             .await
             .map_err(|e| PluginError::failed(e.to_string()))?;
             // Rows from a service the add-on may no longer read aren't handed over, even if
             // its database still holds some (a removal still pending).
-            self.check_granted(caller, &read)?;
+            granted?;
             self.add_taint(&read);
             out.map_err(|e| self.masked(caller, e))
         })
+    }
+}
+
+/// Whether `caller` may read content from every ruled service in `read` (it has the grant).
+/// Blocking.
+fn read_allowed(app: &AppState, caller: &Caller, read: &Origins) -> Result<(), PluginError> {
+    if read.is_empty() {
+        return Ok(());
+    }
+    let settings = app
+        .settings()
+        .map_err(|e| PluginError::unavailable(e.message))?;
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    match missing_grant(&db, &settings, &caller.plugin_id, read) {
+        Some(o) => Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        ))),
+        None => Ok(()),
     }
 }
 
