@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "serial": 2,
-  "published": "2026-11-29",
+  "serial": 3,
+  "published": "2026-12-02",
   "entries": [
     {
       "id": "linear",
@@ -162,6 +162,7 @@
       "only_listed_tools": true,
       "terms_url": "https://developers.google.com/terms",
       "data": "Goes between Google and this app, with your own Google app; Almend's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
+      "data_rules": "provider_mail",
       "review": {
         "date": "2026-11-29",
         "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
@@ -211,6 +212,7 @@
       "only_listed_tools": true,
       "terms_url": "https://developers.google.com/terms",
       "data": "Goes between Google and this app, with your own Google app; Almend's servers never see it. If you chat with a cloud model, what the tools read goes to that provider too.",
+      "data_rules": "provider_mail",
       "review": {
         "date": "2026-11-29",
         "source": "https://developers.google.com/workspace/guides/configure-mcp-servers",
