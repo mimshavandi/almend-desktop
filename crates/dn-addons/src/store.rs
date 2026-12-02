@@ -479,22 +479,22 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
 }
 
 /// Forgets what the person allowed `plugin`: its consent, scopes, "local models only"
-/// choice and grants. Its data stays. A later version under the same id asks again.
+/// choice and grants. Its data stays. A later version under the same id asks again. Run it
+/// in a transaction (the host removes what came with the grants in the same one).
 pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
-    let tx = conn.unchecked_transaction()?;
     for table in ["app_addon_permissions", "app_addon_origin_grants"] {
-        tx.execute(
+        conn.execute(
             &format!("DELETE FROM {table} WHERE plugin_id = ?1"),
             [plugin],
         )?;
     }
-    tx.execute(
+    conn.execute(
         "UPDATE app_addon_state SET asked = '[]', asked_version = NULL, chats_all = 0,
             chats_projects = '[]', knowledge = '[]', models_local_only = 1
          WHERE plugin_id = ?1",
         [plugin],
     )?;
-    tx.commit()
+    Ok(())
 }
 
 /// "Delete all local data".
