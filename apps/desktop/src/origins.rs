@@ -158,9 +158,11 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
     }
 }
 
-/// A model Ollama runs on its own cloud: `gpt-oss:120b-cloud`, `qwen3-coder:cloud`.
+/// A model Ollama runs on its own cloud: `gpt-oss:120b-cloud`, `qwen3-coder:cloud`, in any
+/// case, with spaces around or a `:latest` tag after.
 pub fn is_ollama_cloud(model_id: &str) -> bool {
-    let id = model_id.to_ascii_lowercase();
+    let id = model_id.trim().to_ascii_lowercase();
+    let id = id.strip_suffix(":latest").unwrap_or(&id);
     id.ends_with("-cloud") || id.ends_with(":cloud")
 }
 
@@ -309,6 +311,10 @@ mod tests {
         for cloud in [
             "remote:ollama:gpt-oss:120b-cloud",
             "remote:ollama:qwen3-coder:cloud",
+            "remote:ollama:model-cloud:latest",
+            "remote:ollama:x:cloud ",
+            "remote:ollama:X:CLOUD",
+            "remote:ollama:a:b-cloud:latest",
             "remote:unasked:llama",
             "remote:proxy:llama",
             "remote:hosted:llama",

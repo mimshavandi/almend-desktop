@@ -50,7 +50,8 @@ pub async fn add_remote_server(
         base_url: url.to_string(),
         family,
         models,
-        // Not answered yet: it counts as cloud until the person says (ADR-0022 §4a).
+        // Not answered yet: it counts as cloud until the person says (ADR-0022 §4a). The
+        // answer is about this address: a future "edit address" must reset it to None.
         forwards: None,
     };
     blocking(&state, move |s| save_new_server(s, server, key)).await
