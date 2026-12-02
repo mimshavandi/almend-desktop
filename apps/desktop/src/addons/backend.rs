@@ -390,6 +390,29 @@ impl HostBackend for AppBackend {
         })
     }
 
+    fn run_model_with_receipt<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> BoxFuture<'a, Result<(String, dn_plugin_api::ReceiptId), PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::run_with_receipt(app, caller.clone(), slot, prompt, self.taint()).await
+        })
+    }
+
+    fn view_changed<'a>(
+        &'a self,
+        caller: &'a Caller,
+        view: String,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::Addons::view_changed(&app, &caller.plugin_id, &view)
+        })
+    }
+
     fn model_is_local<'a>(
         &'a self,
         caller: &'a Caller,

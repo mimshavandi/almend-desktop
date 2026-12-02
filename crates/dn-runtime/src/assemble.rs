@@ -33,10 +33,10 @@ pub struct Item {
 #[derive(Clone, Debug, Default)]
 pub struct Parts {
     /// The system slot: the agent prompt, shared rules, the chat's project instructions and
-    /// skill, in order. Written by Demios or the person, so not quoted.
+    /// skill, in order. Written by Almend or the person, so not quoted.
     pub system: Vec<String>,
     pub tools: Vec<ToolSpec>,
-    /// The skills index. Not quoted, so only skills the person installed or Demios ships;
+    /// The skills index. Not quoted, so only skills the person installed or Almend ships;
     /// an add-on's skill text goes in as an [`Item`].
     pub skills: Option<String>,
     /// The core profile (memory). Not quoted, so only items the person stated or
