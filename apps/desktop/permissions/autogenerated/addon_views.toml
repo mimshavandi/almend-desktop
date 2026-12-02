@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-addon-views"
+description = "Enables the addon_views command without any pre-configured scope."
+commands.allow = ["addon_views"]
+
+[[permission]]
+identifier = "deny-addon-views"
+description = "Denies the addon_views command without any pre-configured scope."
+commands.deny = ["addon_views"]
