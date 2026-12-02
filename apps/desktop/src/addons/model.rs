@@ -274,9 +274,7 @@ fn tokens_so_far(result: &dn_core::run::RunResult, streamed_chars: u64) -> u64 {
     prompt + streamed_chars.div_ceil(4)
 }
 
-/// [`run`] with the job's day and cancel token given. The model call runs as its own task:
-/// when the job is stopped (its time budget ends, pause-all), the job's future is dropped,
-/// the token stops the call, and the task still records what it used.
+/// [`run`] with the job's day and cancel token given.
 pub async fn run_with(
     app: Arc<AppState>,
     caller: Caller,
@@ -284,6 +282,44 @@ pub async fn run_with(
     prompt: ModelPrompt,
     job: Option<JobRun>,
 ) -> Result<String, PluginError> {
+    run_model_of(app, caller, slot, prompt, job)
+        .await
+        .map(|(text, _)| text)
+}
+
+/// Runs the add-on's prompt, records the run as a receipt the add-on's views can name, and
+/// returns the answer with the receipt (ADR-0013 §10.3). The receipt keeps the model that ran,
+/// so the host draws its badge; the add-on never sees or writes it.
+pub async fn run_with_receipt(
+    app: Arc<AppState>,
+    caller: Caller,
+    slot: ModelSlot,
+    prompt: ModelPrompt,
+) -> Result<(String, dn_plugin_api::ReceiptId), PluginError> {
+    let job = job_run(&app, &caller)?;
+    let (text, model) = run_model_of(Arc::clone(&app), caller.clone(), slot, prompt, job).await?;
+    let receipt = dn_core::Id::new();
+    let answer = text.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.db().map_err(|e| PluginError::failed(e.to_string()))?;
+        store::add_receipt(&db, &caller.plugin_id, receipt, &model, &answer)
+            .map_err(|e| PluginError::failed(e.to_string()))
+    })
+    .await
+    .map_err(|e| PluginError::failed(e.to_string()))??;
+    Ok((text, dn_plugin_api::ReceiptId(receipt)))
+}
+
+/// The model call runs as its own task: when the job is stopped (its time budget ends,
+/// pause-all), the job's future is dropped, the token stops the call, and the task still
+/// records what it used. Returns the answer and the model that wrote it.
+async fn run_model_of(
+    app: Arc<AppState>,
+    caller: Caller,
+    slot: ModelSlot,
+    prompt: ModelPrompt,
+    job: Option<JobRun>,
+) -> Result<(String, ModelRef), PluginError> {
     let name = caller.plugin_name.clone();
     if prompt.instructions.trim().is_empty() && prompt.request.trim().is_empty() {
         return Err(PluginError::new(
@@ -357,6 +393,7 @@ pub async fn run_with(
         Arc::clone(&app.estimator),
         &model,
     );
+    let ran_on = model.clone();
     let mut cfg = LoopConfig::new(format!("addon.{}", caller.plugin_id.as_str()), model);
     cfg.caller = "addon.run".into();
     cfg.max_steps = 1;
@@ -448,7 +485,7 @@ pub async fn run_with(
             format!("{name}'s model run was stopped"),
         ));
     }
-    Ok(outcome.final_text)
+    Ok((outcome.final_text, ran_on))
 }
 
 #[cfg(test)]
