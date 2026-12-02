@@ -242,10 +242,11 @@ fn is_rowid_name(c: &str) -> bool {
         .any(|r| c.eq_ignore_ascii_case(r))
 }
 
-/// SQLite's statistics and page views, which can hold copies of rows untagged.
+/// SQLite's statistics, page views and AUTOINCREMENT counters, which can keep something of
+/// a row after it's gone, untagged.
 fn is_stats(t: &str) -> bool {
     let l = t.to_ascii_lowercase();
-    l.starts_with("sqlite_stat") || l == "dbstat" || l == "sqlite_dbpage"
+    l.starts_with("sqlite_stat") || l == "dbstat" || l == "sqlite_dbpage" || l == "sqlite_sequence"
 }
 
 /// The authorizer's decision for an add-on's statement.
@@ -562,7 +563,17 @@ impl AddonDb {
             let (done, _) = self.in_call(
                 Mode::Migrate,
                 &Origins::new(),
-                |c| c.execute_batch(sql).map_err(sql_err),
+                // One statement at a time: a statement that doesn't compile gets SQLite's
+                // message (it quotes only the add-on's own SQL), one that fails while it
+                // runs only the kind of failure, which never quotes data.
+                |c| {
+                    use rusqlite::fallible_iterator::FallibleIterator as _;
+                    let mut batch = rusqlite::Batch::new(c, sql);
+                    while let Some(mut st) = batch.next().map_err(sql_err)? {
+                        st.execute([]).map_err(run_err)?;
+                    }
+                    Ok(())
+                },
                 // Recorded in the same savepoint, so a migration never runs twice.
                 |c| {
                     c.execute(
@@ -800,6 +811,17 @@ impl AddonDb {
             .map_err(host_err)?
             .collect::<rusqlite::Result<_>>()
             .map_err(host_err)?;
+        // SQLite makes `sqlite_sequence` for the first AUTOINCREMENT table. Its counters
+        // outlive the rows they counted, and their writes skip the update hook.
+        if tables
+            .iter()
+            .any(|(t, _)| t.eq_ignore_ascii_case("sqlite_sequence"))
+        {
+            return Err(PluginError::not_allowed(
+                "AUTOINCREMENT isn't allowed in an add-on's tables; an INTEGER PRIMARY KEY \
+                 already gives each new row an id",
+            ));
+        }
         for (t, without_rowid) in &tables {
             if is_host(t) || t.starts_with("sqlite_") {
                 continue;

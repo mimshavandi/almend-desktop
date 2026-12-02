@@ -757,3 +757,72 @@ fn the_apps_own_store_recovers_after_the_shared_heap_limit() {
         .unwrap();
     assert_eq!(count(&app), 3);
 }
+
+#[test]
+fn a_failing_migration_quotes_no_data() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    write(
+        &mut db,
+        "INSERT INTO items (text) VALUES ('secret-mail')",
+        &[],
+        &gmail(1, 50),
+    )
+    .unwrap();
+    drop(db);
+    // A migration that fails while it runs, on a value: SQLite's text would quote it.
+    let e = f
+        .open_with(
+            &[
+                MIGRATIONS,
+                &["UPDATE items SET text = json_extract('{}', text);"],
+            ]
+            .concat(),
+        )
+        .err()
+        .unwrap();
+    assert!(e.message.starts_with("migration 3 failed"), "{}", e.message);
+    assert!(!e.message.contains("secret"), "{}", e.message);
+    // One that doesn't compile still says why.
+    let e = f
+        .open_with(&[MIGRATIONS, &["CREATE TABLE x (id INTEGER PRIMARY KEY,);"]].concat())
+        .err()
+        .unwrap();
+    assert!(e.message.contains("syntax"), "{}", e.message);
+    // A migration that copies tagged rows tags the copies.
+    let mut db = f
+        .open_with(
+            &[
+                MIGRATIONS,
+                &["CREATE TABLE copy (id INTEGER PRIMARY KEY, text TEXT);
+                   INSERT INTO copy (text) SELECT text FROM items;"],
+            ]
+            .concat(),
+        )
+        .unwrap();
+    let (_, read) = q(&mut db, "SELECT * FROM copy", &[]).unwrap();
+    assert_eq!(read, gmail(1, 50));
+}
+
+#[test]
+fn autoincrement_and_its_counters_are_refused() {
+    let f = Fixture::new();
+    let e = f
+        .open_with(
+            &[
+                MIGRATIONS,
+                &["CREATE TABLE a (id INTEGER PRIMARY KEY AUTOINCREMENT, v TEXT);"],
+            ]
+            .concat(),
+        )
+        .err()
+        .unwrap();
+    assert!(e.message.contains("AUTOINCREMENT"), "{}", e.message);
+    let mut db = f.open();
+    let e = q(&mut db, "SELECT * FROM sqlite_sequence", &[]).unwrap_err();
+    assert!(
+        e.message.contains("isn't available") || e.message.contains("no such table"),
+        "{}",
+        e.message
+    );
+}
