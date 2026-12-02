@@ -233,6 +233,13 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
   };
+  // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
+  artifact_render_open: { args: { artifactId: Id; version: number; inChild: boolean }; ret: { render: string; token: string } };
+  artifact_render_close: { args: { render: string; token: string; inChild: boolean }; ret: null };
+  artifact_bridge_call: {
+    args: { render: string; token: string; method: string; params: unknown };
+    ret: { Ok: unknown } | { Err: { code: string; message: string } };
+  };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -242,7 +249,10 @@ interface Commands {
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
   artifact_child_open: { args: { token: string; background: string | null; events: Channel<ChildEvent> }; ret: null };
-  artifact_child_render: { args: { seq: number; html: string; nonce: string; net: boolean; title: string }; ret: null };
+  artifact_child_render: {
+    args: { seq: number; html: string; nonce: string; net: boolean; title: string; bridge: { render: string; token: string } | null };
+    ret: null;
+  };
   artifact_child_bounds: { args: { bounds: ChildBounds | null }; ret: null };
   artifact_child_focus: { args: Record<string, never>; ret: null };
   artifact_child_close: { args: Record<string, never>; ret: null };
@@ -498,6 +508,12 @@ export const api = {
     call("get_artifact", { conversationId, artifactId }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
+  artifactRenderOpen: (artifactId: Id, version: number, inChild: boolean) =>
+    call("artifact_render_open", { artifactId, version, inChild }),
+  artifactRenderClose: (render: string, token: string, inChild: boolean) =>
+    call("artifact_render_close", { render, token, inChild }),
+  artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
+    call("artifact_bridge_call", { render, token, method, params }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),

@@ -7,6 +7,7 @@ import { Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucid
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
+import { api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
 import { Button, ICON, InlineMessage } from "./primitives";
@@ -149,6 +150,19 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true }),
               );
             }
+          },
+          // The bridge (ADR-0024 §4): a render per frame, every request checked in Rust. On
+          // Windows the artifact webview relays with the ticket itself.
+          bridge: async (a, v) => {
+            const ticket = await api.artifactRenderOpen(a.id, v.n, usesArtifactWebview);
+            return {
+              ticket,
+              call: async (method, params) => {
+                const r = await api.artifactBridgeCall(ticket.render, ticket.token, method, params);
+                return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
+              },
+              close: () => void api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {}),
+            };
           },
           // Windows: the frame is in a separate webview (ADR-0012).
           ...(usesArtifactWebview && { createFrame: (container, opts) => new ArtifactWebviewFrame(m, container, opts) }),

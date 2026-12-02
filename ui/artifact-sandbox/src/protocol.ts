@@ -89,3 +89,22 @@ export function parseFrameMessage(data: unknown, nonce: string): FrameMessage | 
 function clamp(px: number): number {
   return Math.min(MAX_PX, Math.max(0, Math.round(px)));
 }
+
+/** The largest request the host relays (bytes of JSON). */
+export const MAX_BRIDGE_REQUEST = 5 * 1024 * 1024 + 8192;
+
+/** A request from the frame's port, or null if it isn't one. Untrusted: shape and size only. */
+export function parseBridgeRequest(data: unknown): { id: number; method: string; params: unknown } | null {
+  if (!data || typeof data !== "object") return null;
+  const d = data as { id?: unknown; method?: unknown; params?: unknown };
+  if (typeof d.id !== "number" || !Number.isSafeInteger(d.id) || typeof d.method !== "string" || d.method.length > 64) return null;
+  if (d.params === null || typeof d.params !== "object" || Array.isArray(d.params)) return null;
+  let size: number;
+  try {
+    size = JSON.stringify(d.params).length;
+  } catch {
+    return null;
+  }
+  if (size > MAX_BRIDGE_REQUEST) return null;
+  return { id: d.id, method: d.method, params: d.params };
+}
