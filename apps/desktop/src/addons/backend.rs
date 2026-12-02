@@ -812,20 +812,14 @@ impl HostBackend for AppBackend {
     ) -> BoxFuture<'a, Result<u64, PluginError>> {
         Box::pin(async move {
             let app = self.app()?;
-            // A write keeps what this run read: it needs every grant still, and none of its
-            // services revoked meanwhile (ADR-0022 Amendment A).
             let taint = self.taint();
-            self.check_granted(caller, &taint)?;
-            self.db(|db| dn_store::retention::check_writable(db, &taint))
-                .map_err(|_| {
-                    PluginError::not_allowed(format!(
-                        "{} can't save this: access to a service it read ended",
-                        caller.plugin_name
-                    ))
-                })?;
             let c = caller.clone();
             let (out, read) = tauri::async_runtime::spawn_blocking(move || {
-                super::db::execute(&app, &c, &sql, &params, &taint)
+                // A write keeps what this run read: it needs every grant still, and none of
+                // its services revoked (ADR-0022 Amendment A). Checked under the database's
+                // lock, so a grant taken away meanwhile has its removal run after this write.
+                let allowed = || write_allowed(&app, &c, &taint);
+                super::db::execute(&app, &c, &sql, &params, &taint, allowed)
             })
             .await
             .map_err(|e| PluginError::failed(e.to_string()))?;
@@ -849,10 +843,38 @@ impl HostBackend for AppBackend {
             })
             .await
             .map_err(|e| PluginError::failed(e.to_string()))?;
+            // Rows from a service the add-on may no longer read aren't handed over, even if
+            // its database still holds some (a removal still pending).
+            self.check_granted(caller, &read)?;
             self.add_taint(&read);
             out.map_err(|e| self.masked(caller, e))
         })
     }
+}
+
+/// Whether `caller`'s run, holding `taint`, may write: every ruled service it read is still
+/// granted, and none was revoked meanwhile. Blocking.
+fn write_allowed(app: &AppState, caller: &Caller, taint: &Origins) -> Result<(), PluginError> {
+    if taint.is_empty() {
+        return Ok(());
+    }
+    let settings = app
+        .settings()
+        .map_err(|e| PluginError::unavailable(e.message))?;
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    if let Some(o) = missing_grant(&db, &settings, &caller.plugin_id, taint) {
+        return Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}, so this wasn't saved",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        )));
+    }
+    dn_store::retention::check_writable(&db, taint).map_err(|_| {
+        PluginError::not_allowed(format!(
+            "{} can't save this: access to a service it read ended",
+            caller.plugin_name
+        ))
+    })
 }
 
 /// MCP-shaped output → what the add-on sees.

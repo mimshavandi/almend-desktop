@@ -202,6 +202,9 @@ impl Addons {
             }
         }
         drop(db);
+        // What add-ons' own databases still hold from services they may no longer read:
+        // a removal left from before, or the ones just recorded for add-ons that left.
+        db::retry_pending(state);
         *lock(&me.entries) = entries;
         me.sync_tools(state);
         me.jobs.rebuild(state);
@@ -238,6 +241,9 @@ impl Addons {
             store::revoke_origin(&tx, &manifest.id, &origin).map_err(|e| e.to_string())?;
         if revoked {
             forget_origin(&tx, &manifest.id, &origin)?;
+            // Its own database is a file outside this transaction: recorded here, done
+            // right after, and retried until it's done (`db::retry_pending`).
+            store::add_pending_removal(&tx, &manifest.id, &origin).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
             drop(db);
             self.restart_host(state, &manifest.id)?;
@@ -245,13 +251,12 @@ impl Addons {
             drop(tx);
             drop(db);
         }
-        // Its own database is a file of its own, outside that transaction. It runs on every
-        // "take it away", granted or not, so taking it away again retries a removal that
-        // failed (a missing key, say).
+        // It runs on every "take it away", granted or not, so taking it away again retries
+        // a removal that failed (a missing key, say), as do the next start and the sweep.
         db::remove_origin(state, &manifest.id, &origin).map_err(|e| {
             format!(
                 "{} can no longer read {origin}, but what it kept from it in its database \
-                 couldn't be removed yet ({e}). Take it away again to retry.",
+                 couldn't be removed yet ({e}). It's tried again later, or take it away again.",
                 manifest.name
             )
         })?;
@@ -766,6 +771,8 @@ fn forget_plugin(db: &rusqlite::Connection, plugin: &str) {
         let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
         for (origin, _) in store::origin_grants(&tx, &id)? {
             forget_origin(&tx, &id, &origin)?;
+            // Its own database's rows go too, right after (`db::retry_pending`).
+            store::add_pending_removal(&tx, &id, &origin).map_err(|e| e.to_string())?;
         }
         store::forget_consent(&tx, plugin).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
