@@ -228,7 +228,31 @@ impl Addons {
         }
         if store::revoke_origin(&db, &manifest.id, &origin).map_err(|e| e.to_string())? {
             forget_origin(&db, &manifest.id, &origin)?;
+            drop(db);
+            self.restart_host(state, &manifest.id)?;
         }
+        Ok(())
+    }
+
+    /// Starts the host side of an add-on again (ADR-0022 Amendment A, after a grant it used
+    /// was taken away): every `Host` made before, by a run still going or kept by the
+    /// add-on, is closed, so nothing it read before can be written through it afterwards.
+    /// Its tools and jobs get a new handle. What the add-on keeps in its own memory the host
+    /// can't reach (Amendment A says so).
+    fn restart_host(&self, state: &Arc<AppState>, plugin: &PluginId) -> Result<(), String> {
+        let st = store::state(&*state.db().map_err(|e| e.message)?, plugin)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut entries = lock(&self.entries);
+            let e = entries
+                .iter_mut()
+                .find(|e| &e.manifest.id == plugin)
+                .ok_or_else(|| format!("There is no add-on `{plugin}`."))?;
+            e.grants.close();
+            e.grants = GrantsHandle::new(grants_for(&e.manifest, &st));
+        }
+        self.sync_tools(state);
+        self.jobs.rebuild(state);
         Ok(())
     }
 

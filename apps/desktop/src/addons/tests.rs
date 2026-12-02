@@ -524,6 +524,7 @@ fn an_add_on_tools_result_carries_what_its_run_read() {
             cancel: dn_agent::CancelToken::new(),
             allowed_tools: Vec::new(),
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -567,6 +568,7 @@ fn chat_ctx() -> dn_agent::ToolContext {
         cancel: dn_agent::CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
+        origins: Default::default(),
     }
 }
 
@@ -702,6 +704,92 @@ fn held_calls_and_error_messages_keep_the_tag() {
         assert!(out.is_error);
         let text = format!("{:?}", out.content);
         assert!(!text.contains("invoice"), "{text}");
+    });
+}
+
+/// The lead's follow-up (a): an add-on tool called from a chat run that read Gmail needs
+/// its own grant for Gmail; with it, its run starts tagged.
+#[test]
+fn an_add_on_tool_called_from_a_chat_that_read_gmail_needs_the_grant() {
+    with_state(async |st| {
+        use dn_agent::ToolExecutor;
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        mail_chat(&st, "x");
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let read = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let exec = st.executor.clone().unwrap();
+        let ctx = || dn_agent::ToolContext {
+            origins: read.clone(),
+            ..chat_ctx()
+        };
+        let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &ctx())
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        let text = format!("{:?}", out.content);
+        assert!(text.contains("haven't allowed"), "{text}");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &ctx())
+            .await
+            .unwrap();
+        assert!(!out.is_error, "{:?}", out.content);
+        assert!(
+            out.origins.get(&gmail).is_some(),
+            "its result carries what it was given"
+        );
+    });
+}
+
+/// The lead's follow-up (b): taking a grant away starts the add-on's host side again, so
+/// a host it was given before (a run still going, or one it kept) can't write afterwards.
+#[test]
+fn a_host_from_before_a_revoked_grant_cant_write_afterwards() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        mail_chat(&st, "x");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let (_, grants, _) = st.addons.find("brief").unwrap();
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let before = Host::new(backend::AppBackend::new(&st), grants, caller.clone());
+        before
+            .settings()
+            .set("k", serde_json::json!("before"))
+            .await
+            .unwrap();
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", false)
+            .unwrap();
+        assert!(
+            before
+                .settings()
+                .set("k", serde_json::json!("kept from before"))
+                .await
+                .is_err(),
+            "closed"
+        );
+        let id = PluginId::new("brief").unwrap();
+        assert_eq!(
+            store::setting_get(&st.db().unwrap(), &id, "k").unwrap(),
+            Some(serde_json::json!("before"))
+        );
+        // Its tools run again, on the new handle.
+        let (_, grants, _) = st.addons.find("brief").unwrap();
+        Host::new(backend::AppBackend::new(&st), grants, caller)
+            .settings()
+            .set("k", serde_json::json!("after"))
+            .await
+            .unwrap();
+        run_tool(&st, "plugin.brief.look").await.unwrap();
     });
 }
 

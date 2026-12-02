@@ -839,9 +839,38 @@ impl dn_tools::InProcessTool for ToolBridge {
                 ctx.run_id,
                 ctx.allowed_tools.clone(),
             );
+            // Called from a run that read a ruled service's content (a chat's, another
+            // add-on's, a held call's): its arguments may hold it, so this add-on needs its
+            // own grant for it (ADR-0022 Amendment A), and its run starts with it.
+            if !ctx.origins.is_empty() {
+                let settings = state
+                    .settings()
+                    .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.message))?;
+                let db = state
+                    .db()
+                    .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.message))?;
+                for (o, _) in ctx.origins.iter() {
+                    if crate::origins::rule_for(&settings, o).is_none() {
+                        continue;
+                    }
+                    if !store::has_origin_grant(&db, &self.manifest.id, o).unwrap_or(false) {
+                        let service = crate::origins::service_name(&settings, o);
+                        let why = format!(
+                            "{} can't be used here: this chat has content from {service}, \
+                             which you haven't allowed {} to read.",
+                            self.manifest.name, self.manifest.name
+                        );
+                        return Err(ToolError::new(
+                            id,
+                            ToolErrorKind::Blocked,
+                            format!("the run holds {o}, which this add-on may not read"),
+                        )
+                        .with_person_message(why.clone())
+                        .with_model_message(why));
+                    }
+                }
+            }
             let backend = AppBackend::new(&state);
-            // Called from a run that read a service's content (another add-on's, or a held
-            // call's): this run starts with it.
             backend.add_taint(&ctx.origins);
             let host = Host::new(
                 Arc::clone(&backend) as Arc<dyn HostBackend>,
