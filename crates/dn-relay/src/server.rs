@@ -221,19 +221,31 @@ fn sig_header(h: &HeaderMap) -> Result<&str> {
 }
 
 fn sender_address(state: &AppState, peer: SocketAddr, h: &HeaderMap) -> Vec<u8> {
-    let ip: IpAddr = if state.behind_proxy && peer.ip().is_loopback() {
+    let forwarded = h.get("x-forwarded-for").and_then(|v| v.to_str().ok());
+    address_bytes(client_ip(state.behind_proxy, peer.ip(), forwarded))
+}
+
+/// Who sent the request: the connection's own address, or, from the reverse proxy on this
+/// machine, the address it names in `X-Forwarded-For`.
+fn client_ip(behind_proxy: bool, peer: IpAddr, forwarded: Option<&str>) -> IpAddr {
+    // On a dual-stack listener an IPv4 client arrives as `::ffff:a.b.c.d`.
+    let peer = peer.to_canonical();
+    if behind_proxy && peer.is_loopback() {
         // Caddy sets this header itself; the last entry is the one the proxy saw.
-        h.get("x-forwarded-for")
-            .and_then(|v| v.to_str().ok())
+        forwarded
             .and_then(|v| v.rsplit(',').next())
-            .and_then(|v| v.trim().parse().ok())
-            .unwrap_or(peer.ip())
+            .and_then(|v| v.trim().parse::<IpAddr>().ok())
+            .map_or(peer, |ip| ip.to_canonical())
     } else {
-        peer.ip()
-    };
-    match ip {
+        peer
+    }
+}
+
+/// What the limits count by: an IPv4 address, or an IPv6 /64 (one household, not 2^64
+/// senders). Rate limits by address can't stop a large pool of different IPv4 addresses.
+fn address_bytes(ip: IpAddr) -> Vec<u8> {
+    match ip.to_canonical() {
         IpAddr::V4(a) => a.octets().to_vec(),
-        // One IPv6 /64 is one household, not 2^64 senders.
         IpAddr::V6(a) => a.octets()[..8].to_vec(),
     }
 }
@@ -508,4 +520,56 @@ async fn close(
     let inner = &mut *g;
     Store::new(&inner.conn, &st.limits).close_signed(&req, now, adm, &mut inner.guard)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ip(t: &str) -> IpAddr {
+        t.parse().unwrap()
+    }
+
+    #[test]
+    fn an_ipv4_client_on_a_dual_stack_listener_is_still_its_own_sender() {
+        let a = address_bytes(client_ip(false, ip("::ffff:203.0.113.7"), None));
+        let b = address_bytes(client_ip(false, ip("::ffff:198.51.100.2"), None));
+        assert_eq!(a, vec![203, 0, 113, 7]);
+        assert_ne!(a, b);
+        // The same address is the same sender, mapped or not.
+        assert_eq!(a, address_bytes(ip("203.0.113.7")));
+    }
+
+    #[test]
+    fn ipv6_counts_by_its_64() {
+        let a = address_bytes(ip("2001:db8:1:2:aaaa::1"));
+        let b = address_bytes(ip("2001:db8:1:2:bbbb::9"));
+        let c = address_bytes(ip("2001:db8:1:3::1"));
+        assert_eq!((a.len(), a == b, a == c), (8, true, false));
+    }
+
+    #[test]
+    fn the_proxy_header_is_read_only_from_this_machine_in_either_notation() {
+        for local in ["127.0.0.1", "::1", "::ffff:127.0.0.1"] {
+            assert_eq!(
+                client_ip(true, ip(local), Some("1.1.1.1, 203.0.113.9")),
+                ip("203.0.113.9"),
+                "{local}"
+            );
+        }
+        // From anywhere else it means nothing; and a mapped address in it is unmapped.
+        assert_eq!(
+            client_ip(true, ip("198.51.100.5"), Some("203.0.113.9")),
+            ip("198.51.100.5")
+        );
+        assert_eq!(
+            client_ip(true, ip("::1"), Some("::ffff:203.0.113.9")),
+            ip("203.0.113.9")
+        );
+        assert_eq!(
+            client_ip(false, ip("::1"), Some("203.0.113.9")),
+            ip("::1"),
+            "without a proxy the header is ignored"
+        );
+    }
 }
