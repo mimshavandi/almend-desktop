@@ -153,7 +153,9 @@ pub struct NodeConfig {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AddonModels {
-    /// `ModelSlot::Background`: background jobs such as a morning brief.
+    /// `ModelSlot::Background`: background jobs such as a morning brief. A catalogue id, or
+    /// a GGUF file's absolute path. Whatever uses it (the Node's `run_model`, #349) resolves
+    /// and checks it again when it loads the model: the file may have changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
 }
@@ -234,15 +236,36 @@ impl NodeConfig {
         Ok(config)
     }
 
-    /// Replaces `node.json` with this one: written owner-only next to it, then moved over it,
-    /// so a crash leaves the old file or the new one, never half of one.
+    /// Replaces `node.json` with this one: written owner-only to a new file next to it, then
+    /// moved over it, so a crash leaves the old file or the new one, never half of one. The
+    /// new file's name is unique and it's created with `create_new` (O_EXCL), which never
+    /// follows a link already at that name. Leftovers of an earlier crash are removed first.
     pub fn replace(&self, data_dir: &Path) -> Result<(), String> {
         self.check()?;
+        check_private_dir(data_dir)?;
         let path = Self::path(data_dir);
-        let tmp = data_dir.join(format!("{CONFIG_FILE}.new"));
+        let prefix = format!("{CONFIG_FILE}.");
+        if let Ok(dir) = std::fs::read_dir(data_dir) {
+            for e in dir.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with(&prefix) && name.ends_with(".new") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        // Unique enough with `create_new` behind it: a name already there is refused.
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let tmp = data_dir.join(format!("{prefix}{unique}.new"));
         let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
         let mut options = std::fs::OpenOptions::new();
-        options.write(true).create(true).truncate(true);
+        options.write(true).create_new(true);
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -251,11 +274,23 @@ impl NodeConfig {
         let mut file = options
             .open(&tmp)
             .map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
-        std::io::Write::write_all(&mut file, text.as_bytes())
+        let written = std::io::Write::write_all(&mut file, text.as_bytes())
             .and_then(|()| file.sync_all())
-            .map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
-        std::fs::rename(&tmp, &path)
-            .map_err(|e| format!("couldn't replace {}: {e}", path.display()))
+            .map_err(|e| format!("couldn't write {}: {e}", tmp.display()))
+            .and_then(|()| {
+                std::fs::rename(&tmp, &path)
+                    .map_err(|e| format!("couldn't replace {}: {e}", path.display()))
+            });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
+        // The rename itself, on disk.
+        #[cfg(unix)]
+        std::fs::File::open(data_dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| format!("couldn't save {}: {e}", data_dir.display()))?;
+        Ok(())
     }
 
     /// Writes `node.json`. Refuses to replace an existing one.
@@ -538,7 +573,16 @@ mod tests {
             (back.name.as_str(), back.time_zone.as_str()),
             ("Home", "Europe/Berlin")
         );
-        assert!(!dir.join("node.json.new").exists());
+        // A leftover of an earlier crash goes with the next replace; none is left after.
+        std::fs::write(dir.join("node.json.123-456.new"), "stale").unwrap();
+        back.replace(&dir).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".new"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
         #[cfg(unix)]
         {
             use std::os::unix::fs::MetadataExt;

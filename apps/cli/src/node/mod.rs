@@ -212,7 +212,6 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
         NodeCmd::Devices { data_dir } => devices_command(&data_dir).await,
         NodeCmd::RemoveDevice { data_dir, id } => remove_command(&data_dir, &id).await,
         NodeCmd::DeleteAll { data_dir, confirm } => delete_all_command(&data_dir, confirm).await,
-        #[cfg(unix)]
         NodeCmd::Model {
             data_dir,
             slot:
@@ -224,6 +223,7 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
         } => {
             let mut config = NodeConfig::load(&data_dir)?;
             if clear {
+                config::check_private_dir(&data_dir)?;
                 config.addon_models.background = None;
                 config.replace(&data_dir)?;
                 eprintln!(
@@ -231,9 +231,23 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
                      when the Node starts again."
                 );
             } else if let Some(m) = model {
-                // Checked like `dn run`: it's there, and the model check passes.
+                config::check_private_dir(&data_dir)?;
+                // Checked like `dn run`: it's there, and the model check passes. Kept as the
+                // catalogue id it matched, or as the file's absolute path, so it doesn't
+                // depend on the folder the command ran in.
                 let path = crate::resolve_model(&m)?;
                 crate::check_model(&path, &accept).await?;
+                let stored = if !std::path::Path::new(&m).is_file()
+                    && dn_models::Catalog::builtin().get(&m).is_some()
+                {
+                    m.clone()
+                } else {
+                    std::fs::canonicalize(&path)
+                        .map_err(|e| format!("couldn't read {}: {e}", path.display()))?
+                        .to_string_lossy()
+                        .into_owned()
+                };
+                let m = stored;
                 config.addon_models.background = Some(m.clone());
                 config.replace(&data_dir)?;
                 eprintln!(
@@ -247,6 +261,7 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
             }
             Ok(())
         }
+        #[cfg(unix)]
         NodeCmd::RotateRecordsKey { data_dir } => {
             let key = control::client_rotate(&data_dir, |text| eprintln!("{text}")).await?;
             eprintln!(
@@ -564,19 +579,6 @@ impl Node {
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
-        for a in &dn_addons::load::load(|| Some(&conn), addons) {
-            let (name, version) = (&a.manifest.name, &a.manifest.version);
-            match &a.not_running {
-                None => eprintln!(
-                    "dn node: add-on {name} {version} is loaded. Its tools and jobs don't run \
-                     on a Node yet."
-                ),
-                Some(why) => eprintln!(
-                    "dn node: add-on {name} {version} isn't running: {}",
-                    why.message(name)
-                ),
-            }
-        }
         match DeviceList::by_signing_key(&conn, &keys.public().ed25519) {
             Ok(Some(me)) if me.is_member() => {}
             Ok(Some(_)) => return Err("this Node's own keys are marked removed".into()),
@@ -592,6 +594,22 @@ impl Node {
                 .map_err(|e| format!("couldn't list this Node as a device: {e}"))?;
             }
             Err(e) => return Err(format!("couldn't read the device list: {e}")),
+        }
+        // After the Node's own keys are checked, so a Node that won't start writes no
+        // ownership claims. On a Node nothing is allowed until consent comes from a paired
+        // desktop (ADR-0014 §6a): rows already in node.db don't become grants.
+        for a in &dn_addons::load::load(|| Some(&conn), addons, dn_addons::load::Consent::NotYet) {
+            let (name, version) = (&a.manifest.name, &a.manifest.version);
+            match &a.not_running {
+                None => eprintln!(
+                    "dn node: add-on {name} {version} is loaded. Its tools and jobs don't run \
+                     on a Node yet."
+                ),
+                Some(why) => eprintln!(
+                    "dn node: add-on {name} {version} isn't running: {}",
+                    why.message(name)
+                ),
+            }
         }
         let records = Arc::new(NodeRecords::new(Arc::new(
             RecordsKeys::load(&conn, store_ref)

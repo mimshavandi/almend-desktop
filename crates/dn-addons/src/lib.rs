@@ -57,8 +57,13 @@ impl NotRunning {
 }
 
 /// Grants from what was stored, limited to what this version asks for (a permission the
-/// add-on no longer asks for is dropped, never carried over).
+/// add-on no longer asks for is dropped, never carried over); none for an add-on that's
+/// turned off.
 pub fn grants_for(manifest: &PluginManifest, st: &store::AddonState) -> Grants {
+    // An add-on the person turned off may do nothing.
+    if !st.enabled {
+        return Grants::none();
+    }
     let allowed: Vec<Permission> = st
         .allowed
         .iter()
