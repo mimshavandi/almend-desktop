@@ -2,8 +2,9 @@
 //! random message id, its size and when it arrived, and per-mailbox limits. Nothing else:
 //! no sender, no address.
 
+use crate::guard::{Admitted, Guard};
 use crate::limits::{Kind, Limits};
-use crate::request::{DeliveryGrant, NonceCache, Op, SignedRequest};
+use crate::request::{DeliveryGrant, Op, SignedRequest};
 use crate::{RelayError, Result};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use dn_sync::PublicIdentity;
@@ -40,6 +41,8 @@ const CLOSED_KEEP_SECS: u64 = 30 * 86_400;
 /// What a `Create` request asks for. Its signature covers all of it.
 #[derive(Clone, Copy, Debug)]
 pub struct NewMailbox {
+    /// The owner's public keys; the mailbox's id is made from them.
+    pub owner: PublicIdentity,
     pub kind: Kind,
     /// Seconds a message is kept; the Relay's default when `None`.
     pub ttl: Option<u64>,
@@ -63,6 +66,16 @@ pub struct FetchTicket(MailboxId);
 
 /// Most message ids one acknowledgement may name.
 pub const MAX_ACK_IDS: usize = 1_000;
+
+/// The request was counted for this mailbox, and as a Create or not.
+fn counted(adm: &Admitted, mailbox: &MailboxId, create: bool) -> Result<()> {
+    if adm.mailbox != *mailbox || adm.create != create {
+        return Err(RelayError::Invalid(
+            "the request wasn't counted for this mailbox",
+        ));
+    }
+    Ok(())
+}
 
 pub type MessageId = [u8; 16];
 
@@ -273,39 +286,49 @@ impl<'a> Store<'a> {
         &self,
         req: &SignedRequest,
         op: Op,
-        id: &MailboxId,
         body: &[u8],
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<()> {
-        if req.op != op || req.mailbox != *id {
+        let id = &req.mailbox;
+        if req.op != op {
             return Err(RelayError::BadSignature);
         }
+        counted(&adm, id, false)?;
         let owner = self.owner_key(id, now)?;
-        req.check(&owner, body, now, nonces)
+        req.check(&owner, body, now, &mut guard.nonces, adm.address)
     }
 
-    /// Creates a mailbox for `owner` on a `Create` request signed by `owner`'s Ed25519 key
-    /// over exactly these settings.
+    /// Creates a mailbox for `new.owner` on a `Create` request signed by the owner's Ed25519
+    /// key over exactly these settings.
     pub fn create_signed(
         &self,
         req: &SignedRequest,
-        owner: &PublicIdentity,
         new: &NewMailbox,
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<MailboxId> {
+        let owner = &new.owner;
         let id = MailboxId::of(&owner.x25519);
         if req.op != Op::Create || req.mailbox != id {
             return Err(RelayError::BadSignature);
         }
+        counted(&adm, &id, true)?;
         // Everything that can be refused without the signature is refused first, so a Create
         // that was never going to work doesn't use up a slot in the replay cache.
         self.validate_new(new.kind, new.ttl, new.expires_at, now)?;
         if self.taken(&id)? {
             return Err(RelayError::Exists);
         }
-        req.check(&owner.ed25519, &create_body(new), now, nonces)?;
+        req.check(
+            &owner.ed25519,
+            &create_body(new),
+            now,
+            &mut guard.nonces,
+            adm.address,
+        )?;
         self.create(owner, new.kind, new.ttl, new.expires_at, now)
     }
 
@@ -313,9 +336,10 @@ impl<'a> Store<'a> {
         &self,
         req: &SignedRequest,
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<Vec<Message>> {
-        let ticket = self.authorize_fetch(req, now, nonces)?;
+        let ticket = self.authorize_fetch(req, now, adm, guard)?;
         self.fetch_ticket(&ticket, now)
     }
 
@@ -325,9 +349,10 @@ impl<'a> Store<'a> {
         &self,
         req: &SignedRequest,
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<FetchTicket> {
-        self.owner_request(req, Op::Fetch, &req.mailbox, b"", now, nonces)?;
+        self.owner_request(req, Op::Fetch, b"", now, adm, guard)?;
         Ok(FetchTicket(req.mailbox))
     }
 
@@ -346,12 +371,13 @@ impl<'a> Store<'a> {
         req: &SignedRequest,
         ids: &[MessageId],
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<usize> {
         if ids.len() > MAX_ACK_IDS {
             return Err(RelayError::Invalid("too many message ids in one request"));
         }
-        self.owner_request(req, Op::Ack, &req.mailbox, &ids.concat(), now, nonces)?;
+        self.owner_request(req, Op::Ack, &ids.concat(), now, adm, guard)?;
         self.ack(&req.mailbox, ids, now)
     }
 
@@ -359,14 +385,16 @@ impl<'a> Store<'a> {
         &self,
         req: &SignedRequest,
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<()> {
         // Closing twice is fine, so a closed mailbox still answers its owner.
         let owner = self.row(&req.mailbox, now)?.owner;
         if req.op != Op::Close {
             return Err(RelayError::BadSignature);
         }
-        req.check(&owner, b"", now, nonces)?;
+        counted(&adm, &req.mailbox, false)?;
+        req.check(&owner, b"", now, &mut guard.nonces, adm.address)?;
         self.close(&req.mailbox, now)
     }
 
@@ -374,25 +402,29 @@ impl<'a> Store<'a> {
         &self,
         req: &SignedRequest,
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<Stats> {
         let owner = self.row(&req.mailbox, now)?.owner;
         if req.op != Op::Stats {
             return Err(RelayError::BadSignature);
         }
-        req.check(&owner, b"", now, nonces)?;
+        counted(&adm, &req.mailbox, false)?;
+        req.check(&owner, b"", now, &mut guard.nonces, adm.address)?;
         self.stats(&req.mailbox, now)
     }
 
-    /// Delivers `body`. The caller has already counted the sender's rate (`RateLimiter`).
+    /// Delivers `body`, for a request that has been counted against its sender.
     pub fn deliver(
         &self,
         id: &MailboxId,
         body: &[u8],
         sender: Sender<'_>,
         now: u64,
-        nonces: &mut NonceCache,
+        adm: Admitted,
+        guard: &mut Guard,
     ) -> Result<()> {
+        counted(&adm, id, false)?;
         let row = self.row(id, now)?;
         if row.closed {
             return Err(RelayError::Closed);
@@ -420,7 +452,7 @@ impl<'a> Store<'a> {
             if request.op != Op::Deliver || request.mailbox != *id {
                 return Err(RelayError::BadSignature);
             }
-            request.check(&grant.sender, body, now, nonces)?;
+            request.check(&grant.sender, body, now, &mut guard.nonces, adm.address)?;
         }
         self.conn.execute(
             "INSERT INTO relay_message (id, mailbox, body, size, arrived_at)
@@ -576,6 +608,74 @@ mod tests {
     use super::*;
     use dn_sync::DeviceKeys;
 
+    /// The test's sender address.
+    const ME: &[u8] = b"203.0.113.9";
+
+    fn dt(
+        s: &Store<'_>,
+        id: &MailboxId,
+        body: &[u8],
+        sender: Sender<'_>,
+        now: u64,
+        g: &mut Guard,
+    ) -> Result<()> {
+        let open = s.is_open(id, now)?;
+        let adm = g.admit(ME, *id, open, now)?;
+        s.deliver(id, body, sender, now, adm, g)
+    }
+
+    fn cs(
+        s: &Store<'_>,
+        req: &SignedRequest,
+        owner: &PublicIdentity,
+        new: &NewMailbox,
+        now: u64,
+        g: &mut Guard,
+    ) -> Result<MailboxId> {
+        let adm = g.admit_create(ME, req.mailbox, now)?;
+        s.create_signed(
+            req,
+            &NewMailbox {
+                owner: *owner,
+                ..*new
+            },
+            now,
+            adm,
+            g,
+        )
+    }
+
+    fn fetch_t(
+        s: &Store<'_>,
+        req: &SignedRequest,
+        now: u64,
+        g: &mut Guard,
+    ) -> Result<Vec<Message>> {
+        let adm = g.admit(ME, req.mailbox, false, now)?;
+        s.fetch_signed(req, now, adm, g)
+    }
+
+    fn ack_t(
+        s: &Store<'_>,
+        req: &SignedRequest,
+        ids: &[MessageId],
+        now: u64,
+        g: &mut Guard,
+    ) -> Result<usize> {
+        let adm = g.admit(ME, req.mailbox, false, now)?;
+        s.ack_signed(req, ids, now, adm, g)
+    }
+
+    fn close_t(s: &Store<'_>, req: &SignedRequest, now: u64, g: &mut Guard) -> Result<()> {
+        let adm = g.admit(ME, req.mailbox, false, now)?;
+        s.close_signed(req, now, adm, g)
+    }
+
+    fn stats_t(s: &Store<'_>, req: &SignedRequest, now: u64, g: &mut Guard) -> Result<Stats> {
+        let adm = g.admit(ME, req.mailbox, false, now)?;
+        s.stats_signed(req, now, adm, g)
+    }
+
     fn db() -> Connection {
         let mut c = Connection::open_in_memory().unwrap();
         dn_store::migrate::run_migrations(&mut c, &[crate::migration_set()]).unwrap();
@@ -594,9 +694,9 @@ mod tests {
         let id = s
             .create(&owner.public(), Kind::Open, None, None, 100)
             .unwrap();
-        let mut n = NonceCache::default();
-        s.deliver(&id, b"one", Sender::Anyone, 110, &mut n).unwrap();
-        s.deliver(&id, b"two", Sender::Anyone, 120, &mut n).unwrap();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
+        dt(&s, &id, b"one", Sender::Anyone, 110, &mut n).unwrap();
+        dt(&s, &id, b"two", Sender::Anyone, 120, &mut n).unwrap();
         let got = s.fetch(&id, 130).unwrap();
         assert_eq!(
             got.iter().map(|m| m.body.clone()).collect::<Vec<_>>(),
@@ -639,11 +739,10 @@ mod tests {
         let id = s
             .create(&keys().public(), Kind::OneMessage, None, Some(700), 100)
             .unwrap();
-        let mut n = NonceCache::default();
-        s.deliver(&id, b"hello", Sender::Anyone, 110, &mut n)
-            .unwrap();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
+        dt(&s, &id, b"hello", Sender::Anyone, 110, &mut n).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"again", Sender::Anyone, 111, &mut n),
+            dt(&s, &id, b"again", Sender::Anyone, 111, &mut n),
             Err(RelayError::Full)
         ));
         assert_eq!(s.fetch(&id, 112).unwrap().len(), 1);
@@ -667,8 +766,8 @@ mod tests {
         let id = s
             .create(&keys().public(), Kind::Open, None, None, 100)
             .unwrap();
-        let mut n = NonceCache::default();
-        s.deliver(&id, b"x", Sender::Anyone, 101, &mut n).unwrap();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
+        dt(&s, &id, b"x", Sender::Anyone, 101, &mut n).unwrap();
         s.close(&id, 102).unwrap();
         s.close(&id, 103).unwrap();
         let left: i64 = c
@@ -676,7 +775,7 @@ mod tests {
             .unwrap();
         assert_eq!(left, 0);
         for r in [
-            s.deliver(&id, b"y", Sender::Anyone, 104, &mut n),
+            dt(&s, &id, b"y", Sender::Anyone, 104, &mut n),
             s.fetch(&id, 104).map(|_| ()),
         ] {
             assert!(matches!(r, Err(RelayError::Closed)));
@@ -700,27 +799,26 @@ mod tests {
         let id = s
             .create(&keys().public(), Kind::Open, None, None, 100)
             .unwrap();
-        let mut n = NonceCache::default();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"123456789", Sender::Anyone, 101, &mut n),
+            dt(&s, &id, b"123456789", Sender::Anyone, 101, &mut n),
             Err(RelayError::TooLarge)
         ));
         assert!(matches!(
-            s.deliver(&id, b"", Sender::Anyone, 101, &mut n),
+            dt(&s, &id, b"", Sender::Anyone, 101, &mut n),
             Err(RelayError::TooLarge)
         ));
-        s.deliver(&id, b"12345678", Sender::Anyone, 101, &mut n)
-            .unwrap();
+        dt(&s, &id, b"12345678", Sender::Anyone, 101, &mut n).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"123", Sender::Anyone, 102, &mut n),
+            dt(&s, &id, b"123", Sender::Anyone, 102, &mut n),
             Err(RelayError::Full)
         ));
         let one = s.fetch(&id, 103).unwrap();
         s.ack(&id, &[one[0].id], 103).unwrap();
-        s.deliver(&id, b"123", Sender::Anyone, 104, &mut n).unwrap();
-        s.deliver(&id, b"456", Sender::Anyone, 105, &mut n).unwrap();
+        dt(&s, &id, b"123", Sender::Anyone, 104, &mut n).unwrap();
+        dt(&s, &id, b"456", Sender::Anyone, 105, &mut n).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"7", Sender::Anyone, 106, &mut n),
+            dt(&s, &id, b"7", Sender::Anyone, 106, &mut n),
             Err(RelayError::Full)
         ));
         assert!(s.stats(&id, 107).unwrap().refusing);
@@ -733,8 +831,8 @@ mod tests {
         let id = s
             .create(&keys().public(), Kind::Open, Some(86_400), None, 0)
             .unwrap();
-        let mut n = NonceCache::default();
-        s.deliver(&id, b"x", Sender::Anyone, 10, &mut n).unwrap();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
+        dt(&s, &id, b"x", Sender::Anyone, 10, &mut n).unwrap();
         assert_eq!(s.fetch(&id, 86_409).unwrap().len(), 1);
         assert_eq!(s.fetch(&id, 86_410).unwrap().len(), 0);
         assert_eq!(s.purge(86_410).unwrap().messages, 1);
@@ -755,9 +853,9 @@ mod tests {
         let id = s
             .create(&owner.public(), Kind::Restricted, None, None, 1000)
             .unwrap();
-        let mut n = NonceCache::default();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"hi", Sender::Anyone, 1001, &mut n),
+            dt(&s, &id, b"hi", Sender::Anyone, 1001, &mut n),
             Err(RelayError::NoGrant)
         ));
         let grant = DeliveryGrant::issue(&owner, sender.public().ed25519, 5000);
@@ -766,45 +864,38 @@ mod tests {
             grant: g,
             request: r,
         };
-        s.deliver(&id, b"hi", by(&grant, &req), 1001, &mut n)
-            .unwrap();
+        dt(&s, &id, b"hi", by(&grant, &req), 1001, &mut n).unwrap();
         // The same signed request is not accepted twice.
         assert!(matches!(
-            s.deliver(&id, b"hi", by(&grant, &req), 1002, &mut n),
+            dt(&s, &id, b"hi", by(&grant, &req), 1002, &mut n),
             Err(RelayError::Replay)
         ));
         // Another body under the same signature fails.
         let req2 = SignedRequest::sign(&sender, Op::Deliver, id, b"hi", 1003).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"other", by(&grant, &req2), 1003, &mut n),
+            dt(&s, &id, b"other", by(&grant, &req2), 1003, &mut n),
             Err(RelayError::BadSignature)
         ));
         // A grant for someone else's key, an expired grant and a stranger's request fail.
         let stranger = keys();
         let req3 = SignedRequest::sign(&stranger, Op::Deliver, id, b"hi", 1004).unwrap();
-        assert!(
-            s.deliver(&id, b"hi", by(&grant, &req3), 1004, &mut n)
-                .is_err()
-        );
+        assert!(dt(&s, &id, b"hi", by(&grant, &req3), 1004, &mut n).is_err());
         let late = DeliveryGrant::issue(&owner, sender.public().ed25519, 1005);
         let req4 = SignedRequest::sign(&sender, Op::Deliver, id, b"hi", 1005).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"hi", by(&late, &req4), 1005, &mut n),
+            dt(&s, &id, b"hi", by(&late, &req4), 1005, &mut n),
             Err(RelayError::BadGrant)
         ));
         // A grant the sender made for itself doesn't count.
         let own = DeliveryGrant::issue(&sender, sender.public().ed25519, 5000);
         let req5 = SignedRequest::sign(&sender, Op::Deliver, id, b"hi", 1006).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"hi", by(&own, &req5), 1006, &mut n),
+            dt(&s, &id, b"hi", by(&own, &req5), 1006, &mut n),
             Err(RelayError::BadGrant)
         ));
         // A fetch request can't be used as a delivery.
         let fetch = SignedRequest::sign(&sender, Op::Fetch, id, b"hi", 1007).unwrap();
-        assert!(
-            s.deliver(&id, b"hi", by(&grant, &fetch), 1007, &mut n)
-                .is_err()
-        );
+        assert!(dt(&s, &id, b"hi", by(&grant, &fetch), 1007, &mut n).is_err());
         assert_eq!(s.fetch(&id, 1008).unwrap().len(), 1);
     }
 
@@ -819,13 +910,12 @@ mod tests {
             s.create(&keys().public(), Kind::OneMessage, None, None, 100),
             Err(RelayError::Invalid(_))
         ));
-        let mut n = NonceCache::default();
-        s.deliver(&id, b"first", Sender::Anyone, 110, &mut n)
-            .unwrap();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
+        dt(&s, &id, b"first", Sender::Anyone, 110, &mut n).unwrap();
         let m = s.fetch(&id, 111).unwrap();
         s.ack(&id, &[m[0].id], 112).unwrap();
         assert!(matches!(
-            s.deliver(&id, b"second", Sender::Anyone, 113, &mut n),
+            dt(&s, &id, b"second", Sender::Anyone, 113, &mut n),
             Err(RelayError::Full)
         ));
         assert!(s.stats(&id, 114).unwrap().refusing);
@@ -857,8 +947,9 @@ mod tests {
         let s = Store::new(&c, &l);
         let owner = keys();
         let id = MailboxId::of(&owner.public().x25519);
-        let mut n = NonceCache::default();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
         let open = NewMailbox {
+            owner: owner.public(),
             kind: Kind::Open,
             ttl: None,
             expires_at: None,
@@ -866,10 +957,12 @@ mod tests {
         let create = SignedRequest::sign(&owner, Op::Create, id, &create_body(&open), 100).unwrap();
         // The signature covers the settings: another kind under it fails.
         assert!(
-            s.create_signed(
+            cs(
+                &s,
                 &create,
                 &owner.public(),
                 &NewMailbox {
+                    owner: owner.public(),
                     kind: Kind::Restricted,
                     ..open
                 },
@@ -878,43 +971,34 @@ mod tests {
             )
             .is_err()
         );
-        s.create_signed(&create, &owner.public(), &open, 100, &mut n)
-            .unwrap();
-        s.deliver(&id, b"a", Sender::Anyone, 101, &mut n).unwrap();
+        cs(&s, &create, &owner.public(), &open, 100, &mut n).unwrap();
+        dt(&s, &id, b"a", Sender::Anyone, 101, &mut n).unwrap();
 
         let fetch = |t, who: &DeviceKeys, op| SignedRequest::sign(who, op, id, b"", t).unwrap();
         // A fetch can't be used as a close or a stats request, and a stranger can't fetch.
         let f = fetch(102, &owner, Op::Fetch);
-        assert!(s.close_signed(&f, 102, &mut n).is_err());
-        assert!(s.stats_signed(&f, 102, &mut n).is_err());
-        assert!(
-            s.fetch_signed(&fetch(102, &keys(), Op::Fetch), 102, &mut n)
-                .is_err()
-        );
+        assert!(close_t(&s, &f, 102, &mut n).is_err());
+        assert!(stats_t(&s, &f, 102, &mut n).is_err());
+        assert!(fetch_t(&s, &fetch(102, &keys(), Op::Fetch), 102, &mut n).is_err());
         // The mailbox in the request is the one the owner key is looked up for.
         let mut other = fetch(102, &owner, Op::Fetch);
         other.mailbox = MailboxId([7; 32]);
-        assert!(s.fetch_signed(&other, 102, &mut n).is_err());
-        let got = s.fetch_signed(&f, 102, &mut n).unwrap();
+        assert!(fetch_t(&s, &other, 102, &mut n).is_err());
+        let got = fetch_t(&s, &f, 102, &mut n).unwrap();
         assert_eq!(got.len(), 1);
         // The ack's signature covers the ids.
         let ack = SignedRequest::sign(&owner, Op::Ack, id, &got[0].id, 103).unwrap();
-        assert!(s.ack_signed(&ack, &[[0; 16]], 103, &mut n).is_err());
-        assert_eq!(s.ack_signed(&ack, &[got[0].id], 103, &mut n).unwrap(), 1);
+        assert!(ack_t(&s, &ack, &[[0; 16]], 103, &mut n).is_err());
+        assert_eq!(ack_t(&s, &ack, &[got[0].id], 103, &mut n).unwrap(), 1);
         assert!(
-            !s.stats_signed(&fetch(104, &owner, Op::Stats), 104, &mut n)
+            !stats_t(&s, &fetch(104, &owner, Op::Stats), 104, &mut n)
                 .unwrap()
                 .refusing
         );
-        s.close_signed(&fetch(105, &owner, Op::Close), 105, &mut n)
-            .unwrap();
+        close_t(&s, &fetch(105, &owner, Op::Close), 105, &mut n).unwrap();
         // A stranger can't close or reopen it, and the owner can close it again.
-        s.close_signed(&fetch(106, &owner, Op::Close), 106, &mut n)
-            .unwrap();
-        assert!(
-            s.close_signed(&fetch(107, &keys(), Op::Close), 107, &mut n)
-                .is_err()
-        );
+        close_t(&s, &fetch(106, &owner, Op::Close), 106, &mut n).unwrap();
+        assert!(close_t(&s, &fetch(107, &keys(), Op::Close), 107, &mut n).is_err());
     }
 
     #[test]
@@ -923,32 +1007,34 @@ mod tests {
         let s = Store::new(&c, &l);
         let owner = keys();
         let id = MailboxId::of(&owner.public().x25519);
-        let mut n = NonceCache::default();
+        let mut n = Guard::new(&Limits::default(), 0).unwrap();
         // A Create with a lifetime out of range, and one for an id that exists.
         let bad = NewMailbox {
+            owner: owner.public(),
             kind: Kind::Open,
             ttl: Some(5),
             expires_at: None,
         };
         let req = SignedRequest::sign(&owner, Op::Create, id, &create_body(&bad), 100).unwrap();
-        assert!(
-            s.create_signed(&req, &owner.public(), &bad, 100, &mut n)
-                .is_err()
-        );
+        assert!(cs(&s, &req, &owner.public(), &bad, 100, &mut n).is_err());
         let ok = NewMailbox {
+            owner: owner.public(),
             kind: Kind::Open,
             ttl: None,
             expires_at: None,
         };
         let req = SignedRequest::sign(&owner, Op::Create, id, &create_body(&ok), 100).unwrap();
-        s.create_signed(&req, &owner.public(), &ok, 100, &mut n)
-            .unwrap();
+        cs(&s, &req, &owner.public(), &ok, 100, &mut n).unwrap();
         let again = SignedRequest::sign(&owner, Op::Create, id, &create_body(&ok), 101).unwrap();
         assert!(matches!(
-            s.create_signed(&again, &owner.public(), &ok, 101, &mut n),
+            cs(&s, &again, &owner.public(), &ok, 101, &mut n),
             Err(RelayError::Exists)
         ));
-        assert_eq!(n.len(), 1, "only the Create that worked is remembered");
+        assert_eq!(
+            n.nonces.len(),
+            1,
+            "only the Create that worked is remembered"
+        );
 
         // A grant holder's delivery that is refused for size or room uses none either.
         let sender = keys();
@@ -960,7 +1046,8 @@ mod tests {
         let big = vec![0u8; l.restricted_message_bytes + 1];
         let req = SignedRequest::sign(&sender, Op::Deliver, rid, &big, 101).unwrap();
         assert!(matches!(
-            s.deliver(
+            dt(
+                &s,
                 &rid,
                 &big,
                 Sender::Granted {
@@ -972,7 +1059,74 @@ mod tests {
             ),
             Err(RelayError::TooLarge)
         ));
-        assert_eq!(n.len(), 1);
+        assert_eq!(n.nonces.len(), 1);
+    }
+
+    #[test]
+    fn one_address_makes_few_mailboxes_and_holds_a_fixed_share_of_the_replay_cache() {
+        let c = db();
+        let l = Limits {
+            creates_per_hour: 3,
+            nonces_per_address: 5,
+            ..Limits::default()
+        };
+        let s = Store::new(&c, &l);
+        let mut g = Guard::new(&l, 100).unwrap();
+        let new = |k: &DeviceKeys| NewMailbox {
+            owner: k.public(),
+            kind: Kind::Open,
+            ttl: None,
+            expires_at: None,
+        };
+        let make = |g: &mut Guard, who: &[u8], k: &DeviceKeys| {
+            let id = MailboxId::of(&k.public().x25519);
+            let req = SignedRequest::sign(k, Op::Create, id, &create_body(&new(k)), 100).unwrap();
+            let adm = g.admit_create(who, id, 100)?;
+            s.create_signed(&req, &new(k), 100, adm, g)
+        };
+        // Throwaway keys behind one address: three mailboxes, then no more this hour.
+        let keys3: Vec<_> = (0..3).map(|_| keys()).collect();
+        for k in &keys3 {
+            make(&mut g, b"203.0.113.1", k).unwrap();
+        }
+        assert!(matches!(
+            make(&mut g, b"203.0.113.1", &keys()),
+            Err(RelayError::RateLimited)
+        ));
+        // Another address is unaffected.
+        make(&mut g, b"203.0.113.2", &keys()).unwrap();
+        // The creates above hold slots in the cache: 3 for the first address (its cap is 5),
+        // and what is left for it is what two more owner requests can use.
+        let id = MailboxId::of(&keys3[0].public().x25519);
+        let mut ok = 0;
+        for _ in 0..4 {
+            let req = SignedRequest::sign(&keys3[0], Op::Stats, id, b"", 100).unwrap();
+            let adm = g.admit(b"203.0.113.1", id, false, 100).unwrap();
+            if s.stats_signed(&req, 100, adm, &mut g).is_ok() {
+                ok += 1;
+            }
+        }
+        assert_eq!(ok, 2, "5 slots per address, 3 already used");
+        // Other addresses still get their requests through.
+        let req = SignedRequest::sign(&keys3[0], Op::Stats, id, b"", 100).unwrap();
+        let adm = g.admit(b"198.51.100.5", id, false, 100).unwrap();
+        s.stats_signed(&req, 100, adm, &mut g).unwrap();
+    }
+
+    #[test]
+    fn a_request_counted_for_one_mailbox_does_not_open_another() {
+        let (c, l) = (db(), Limits::default());
+        let s = Store::new(&c, &l);
+        let mut g = Guard::new(&l, 100).unwrap();
+        let (a, b) = (keys(), keys());
+        let ida = s.create(&a.public(), Kind::Open, None, None, 100).unwrap();
+        let idb = s.create(&b.public(), Kind::Open, None, None, 100).unwrap();
+        let req = SignedRequest::sign(&a, Op::Stats, ida, b"", 100).unwrap();
+        let adm = g.admit(ME, idb, false, 100).unwrap();
+        assert!(matches!(
+            s.stats_signed(&req, 100, adm, &mut g),
+            Err(RelayError::Invalid(_))
+        ));
     }
 
     #[test]

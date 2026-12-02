@@ -49,6 +49,7 @@ impl Relay {
     async fn create(&self, owner: &DeviceKeys, kind: Kind, expires_at: Option<u64>) -> StatusCode {
         let id = id_of(owner);
         let new = NewMailbox {
+            owner: owner.public(),
             kind,
             ttl: None,
             expires_at,
@@ -429,4 +430,28 @@ async fn a_body_that_never_arrives_is_dropped_and_counted_against_its_sender() {
     assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
     // The slow request used up this sender's minute, before its body was read.
     assert_eq!(relay.deliver(id, b"x").await, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn one_address_can_make_only_a_few_mailboxes_an_hour() {
+    let relay = start(
+        Limits {
+            creates_per_hour: 2,
+            ..Limits::default()
+        },
+        false,
+    )
+    .await;
+    for _ in 0..2 {
+        let k = DeviceKeys::generate().unwrap();
+        assert_eq!(
+            relay.create(&k, Kind::Open, None).await,
+            StatusCode::CREATED
+        );
+    }
+    let k = DeviceKeys::generate().unwrap();
+    assert_eq!(
+        relay.create(&k, Kind::Open, None).await,
+        StatusCode::TOO_MANY_REQUESTS
+    );
 }
