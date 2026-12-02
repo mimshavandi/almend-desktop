@@ -853,6 +853,13 @@ impl crate::state::AppState {
         settings
             .connect_tools
             .insert(cfg.id.clone(), entry.tool_rules());
+        // Its data rule with it, as `connect_entry` does: before the server's first result
+        // (ADR-0022).
+        if let Some(rule) = &entry.data_rules {
+            settings
+                .data_rules
+                .insert(format!("mcp:{}", cfg.id), rule.clone());
+        }
         self.save_settings(&settings)?;
         Ok(cfg)
     }
@@ -1254,6 +1261,15 @@ mod tests {
             app_in(&format!("  {good} "), Some("GOCSPX-secret")),
         )
         .unwrap();
+        // Its data rule is saved with it, before any result (ADR-0022).
+        assert_eq!(
+            st.settings()
+                .unwrap()
+                .data_rules
+                .get("mcp:gmail")
+                .map(String::as_str),
+            Some("provider_mail")
+        );
         let dn_tools::McpTransport::StreamableHttp { oauth: Some(o), .. } = &cfg.transport else {
             panic!("{cfg:?}")
         };
