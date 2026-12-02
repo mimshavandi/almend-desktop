@@ -419,6 +419,40 @@ mod tests {
         );
     }
 
+    /// Security review: moving a ruled server to another address ends the access its
+    /// content was read with (its sign-in goes too); renaming it doesn't.
+    #[test]
+    fn moving_a_ruled_server_removes_its_content_and_renaming_it_keeps_it() {
+        let st = app();
+        server(&st, "gmail");
+        ruled(&st, "gmail");
+        tagged_message(&st.db().unwrap(), &OriginId::mcp("gmail").unwrap(), MAIL);
+        let edit = |name: Option<&str>, host: &str| crate::mcp::ServerInput {
+            id: "gmail".into(),
+            name: name.map(str::to_owned),
+            transport: crate::mcp::TransportInput::StreamableHttp {
+                url: format!("https://{host}/mcp"),
+                headers: vec![],
+                oauth: true,
+                scopes: vec![],
+                client_id: None,
+                client_secret: None,
+            },
+        };
+        st.save_mcp_server(&edit(Some("Mail"), "gmail.example.test"), Some("gmail"))
+            .unwrap();
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            vec!["store_messages".to_owned()]
+        );
+        st.save_mcp_server(&edit(Some("Mail"), "elsewhere.example.test"), Some("gmail"))
+            .unwrap();
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            Vec::<String>::new()
+        );
+    }
+
     /// A ruled server whose sign-in is gone or refused at connect (needs_auth) loses its
     /// content: the service's access ended.
     #[tokio::test(flavor = "multi_thread")]
