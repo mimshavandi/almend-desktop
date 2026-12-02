@@ -53,16 +53,24 @@ impl Entry {
 /// The add-ons of this build.
 ///
 /// **Lock order**, for everything that reaches add-ons, in this order only:
-/// 1. an add-on's own database (`db::Dbs`);
-/// 2. the app's main database (`AppState::db`);
-/// 3. this registry's `entries`.
+/// 1. `tool_sync`: one whole sync of the executor's add-on tools, with the switch that
+///    changed it;
+/// 2. an add-on's own database (`db::Dbs`);
+/// 3. the app's main database (`AppState::db`);
+/// 4. the jobs database (`jobs::Jobs`);
+/// 5. this registry's `entries`.
 ///
 /// A lock may be taken while holding one above it in the list, never one below: code that
-/// holds `entries` reads nothing from the main database, and code that holds the main
-/// database reaches no add-on database. The small locks here (`cloud_consents`,
-/// `cloud_refused`, the jobs' own) take nothing else while held.
+/// holds `entries` reads nothing from the databases, and code that holds the main database
+/// reaches no add-on database. No lock is held while add-on code runs (`register`, a
+/// handler). The small locks here (`cloud_consents`, `cloud_refused`) take nothing else
+/// while held.
 #[derive(Default)]
 pub struct Addons {
+    /// Held for one whole [`Addons::sync_tools`], and with the switch that changed which
+    /// add-ons are on: two syncs can't interleave, so the executor ends up with what was
+    /// last switched (the lock order above).
+    tool_sync: Mutex<()>,
     entries: Mutex<Vec<Entry>>,
     pub(crate) jobs: jobs::Jobs,
     state: Mutex<Weak<AppState>>,
@@ -150,17 +158,26 @@ impl Addons {
                 }
             }
         }
-        let db = state.db().ok();
-        for e in &mut entries {
-            if e.not_running.is_some() {
-                continue;
-            }
-            let regs = match register(&e.plugin, &e.manifest) {
-                Ok(r) => r,
-                Err(message) => {
-                    e.not_running = Some(NotRunning::FailedToStart { message });
-                    continue;
+        // Every add-on's `register` runs before any lock is taken (the lock order).
+        let registered: Vec<Option<Registrations>> = entries
+            .iter_mut()
+            .map(|e| {
+                if e.not_running.is_some() {
+                    return None;
                 }
+                match register(&e.plugin, &e.manifest) {
+                    Ok(r) => Some(r),
+                    Err(message) => {
+                        e.not_running = Some(NotRunning::FailedToStart { message });
+                        None
+                    }
+                }
+            })
+            .collect();
+        let db = state.db().ok();
+        for (e, regs) in entries.iter_mut().zip(registered) {
+            let Some(regs) = regs else {
+                continue;
             };
             let Some(db) = db.as_deref() else {
                 e.not_running = Some(NotRunning::FailedToStart {
@@ -301,6 +318,12 @@ impl Addons {
     /// Puts the tools of every loaded, enabled add-on into the executor, and takes out the
     /// rest.
     fn sync_tools(&self, state: &Arc<AppState>) {
+        let _sync = lock(&self.tool_sync);
+        self.sync_tools_held(state);
+    }
+
+    /// [`Self::sync_tools`] with `tool_sync` already held.
+    fn sync_tools_held(&self, state: &Arc<AppState>) {
         let Some(exec) = state.executor.clone() else {
             return;
         };
@@ -686,10 +709,15 @@ impl Addons {
     /// data stays.
     pub fn set_enabled(&self, state: &Arc<AppState>, id: &str, on: bool) -> Result<(), String> {
         let (manifest, _, _) = self.find(id)?;
-        let db = state.db().map_err(|e| e.message)?;
-        store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
-        drop(db);
-        self.sync_tools(state);
+        {
+            // The switch and the sync it needs, as one: a sync running meanwhile can't put
+            // back tools this one takes out.
+            let _sync = lock(&self.tool_sync);
+            let db = state.db().map_err(|e| e.message)?;
+            store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
+            drop(db);
+            self.sync_tools_held(state);
+        }
         self.jobs.rebuild(state);
         Ok(())
     }
