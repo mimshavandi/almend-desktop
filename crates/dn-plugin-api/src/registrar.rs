@@ -494,9 +494,13 @@ impl Registrar {
                 decl.id
             )));
         }
-        if decl.title.trim().is_empty() || decl.title.chars().count() > 60 {
+        if decl.title.trim().is_empty()
+            || decl.title.chars().count() > 60
+            || decl.title.chars().any(crate::view::hidden)
+        {
             return Err(PluginError::invalid(format!(
-                "The view `{}` needs a title of 1 to 60 characters",
+                "The view `{}` needs a title of 1 to 60 characters, with no control or \
+                 text-direction characters",
                 decl.id
             )));
         }

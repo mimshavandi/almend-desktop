@@ -53,6 +53,27 @@ pub const MAX_SETTING_LABEL: usize = 24;
 pub const MAX_ACTION_LABEL: usize = 40;
 /// The longest thread id of `open_mail_thread`.
 pub const MAX_THREAD_ID: usize = 256;
+/// The most entries in one item list or key-value block.
+pub const MAX_LIST_ENTRIES: usize = 50;
+/// The most fields in one draft.
+pub const MAX_DRAFT_FIELDS: usize = 20;
+/// The longest label of a model text line ("Ruben Osei, you're waiting for").
+pub const MAX_MODEL_LABEL: usize = 60;
+/// The most characters of text in one whole document, all blocks together.
+pub const MAX_DOCUMENT_CHARS: usize = 100_000;
+/// The largest arguments of a tool action, as JSON bytes.
+pub const MAX_TOOL_ARGUMENTS: usize = 4_096;
+/// Words a badge may not hold (any case): the host's own marks, such as the model badge
+/// "On this device · Qwen3 8B", are drawn only by the host.
+pub const RESERVED_BADGE_WORDS: &[&str] = &[
+    "on this device",
+    "cloud",
+    "model",
+    "almend",
+    "demios",
+    "verified",
+    "·",
+];
 /// A view may ask to be drawn again at most once in this many seconds; more often is
 /// coalesced into one redraw (ADR-0013 §10.5).
 pub const CHANGED_MIN_INTERVAL_SECS: u64 = 5;
@@ -183,7 +204,11 @@ pub enum Block {
         blocks: Vec<Block>,
     },
     /// Lines a model wrote (§10.3). The host draws the model's badge from `receipt` and its
-    /// own note under it, which the add-on can't turn off.
+    /// own note under it, which the add-on can't turn off. The lines' texts must come from
+    /// that run's answer ([`lines_from_answer`]), and a receipt badges one block per
+    /// document; otherwise the host draws "the model that wrote it isn't known" in its
+    /// place. The badge says a model wrote the text, from the add-on's prompt: it doesn't
+    /// say the add-on couldn't have asked for those words.
     ModelText {
         /// The run that wrote it.
         receipt: ReceiptId,
@@ -393,10 +418,92 @@ fn chars(s: &str) -> usize {
     s.chars().count()
 }
 
-fn too_long(what: &str, s: &str, max: usize) -> Result<(), PluginError> {
+/// Control characters (but line breaks and tabs) and the bidirectional controls, which could
+/// reorder or hide what the user reads.
+pub(crate) fn hidden(c: char) -> bool {
+    (c.is_control() && c != '\n' && c != '\t')
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{2028}'..='\u{202E}'
+                | '\u{2060}'..='\u{2069}'
+                | '\u{FEFF}'
+        )
+}
+
+/// A badge as compared with [`RESERVED_BADGE_WORDS`]: lower case, every kind of space as one
+/// space, and the dots that look like "·" as "·".
+fn badge_skeleton(badge: &str) -> String {
+    badge
+        .to_lowercase()
+        .chars()
+        .map(|c| match c {
+            c if c.is_whitespace() => ' ',
+            '•' | '⋅' | '∙' | '・' | '･' | '‧' | '⸱' | '.' => '·',
+            c => c,
+        })
+        .collect()
+}
+
+/// Whether the model text lines `texts` come from `answer`, in its order: each is one whole
+/// line of the answer, or what follows the first ": " or a leading "- " or "* " of one, so
+/// an add-on can split the answer into labelled lines but not pick words out of it. An
+/// empty line never does.
+pub fn lines_from_answer<'a>(answer: &str, texts: impl IntoIterator<Item = &'a str>) -> bool {
+    let mut rest = answer.lines().map(str::trim).filter(|l| !l.is_empty());
+    texts.into_iter().all(|t| {
+        let t = t.trim();
+        !t.is_empty()
+            && rest.any(|l| {
+                let bullet = l.strip_prefix("- ").or_else(|| l.strip_prefix("* "));
+                let after = l.split_once(": ").map(|(_, r)| r.trim());
+                l == t || bullet.map(str::trim) == Some(t) || after == Some(t)
+            })
+    })
+}
+
+/// One string's form: at most `max` characters, none of them [`hidden`].
+fn text_ok(what: &str, s: &str, max: usize) -> Result<(), PluginError> {
     if chars(s) > max {
         return Err(PluginError::invalid(format!(
             "{what} is longer than {max} characters"
+        )));
+    }
+    if s.chars().any(hidden) {
+        return Err(PluginError::invalid(format!(
+            "{what} has a control or text-direction character"
+        )));
+    }
+    Ok(())
+}
+
+/// The running totals of one document's check.
+struct Check<'a> {
+    known: Known<'a>,
+    blocks: usize,
+    chars: usize,
+}
+
+impl Check<'_> {
+    /// [`text_ok`], counted against [`MAX_DOCUMENT_CHARS`].
+    fn text(&mut self, what: &str, s: &str, max: usize) -> Result<(), PluginError> {
+        text_ok(what, s, max)?;
+        self.chars += chars(s);
+        if self.chars > MAX_DOCUMENT_CHARS {
+            return Err(PluginError::invalid(format!(
+                "A view has more than {MAX_DOCUMENT_CHARS} characters of text"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn at_most(what: &str, n: usize, max: usize) -> Result<(), PluginError> {
+    if n > max {
+        return Err(PluginError::invalid(format!(
+            "{what} has more than {max} entries"
         )));
     }
     Ok(())
@@ -421,21 +528,21 @@ impl ViewDocument {
     }
 
     /// Checks the document against the limits and against what the add-on registered: at most
-    /// [`MAX_BLOCKS`] blocks and [`MAX_DEPTH`] levels, the text limits, and actions naming
-    /// only its own tools, views and settings, with verb arguments in their form. A
-    /// document that fails is not drawn at all.
+    /// [`MAX_BLOCKS`] blocks, [`MAX_DEPTH`] levels and [`MAX_DOCUMENT_CHARS`] of text, the
+    /// per-block limits, no control or text-direction characters, no badge that imitates the
+    /// host's marks, and actions naming only its own tools, views and settings, with verb
+    /// arguments in their form. A document that fails is not drawn at all.
     pub fn validate(&self, known: Known<'_>) -> Result<(), PluginError> {
-        let mut count = 0;
-        check_blocks(&self.blocks, 1, &mut count, known)
+        let mut c = Check {
+            known,
+            blocks: 0,
+            chars: 0,
+        };
+        check_blocks(&self.blocks, 1, &mut c)
     }
 }
 
-fn check_blocks(
-    blocks: &[Block],
-    depth: usize,
-    count: &mut usize,
-    known: Known<'_>,
-) -> Result<(), PluginError> {
+fn check_blocks(blocks: &[Block], depth: usize, c: &mut Check<'_>) -> Result<(), PluginError> {
     if blocks.is_empty() {
         return Ok(());
     }
@@ -445,79 +552,87 @@ fn check_blocks(
         )));
     }
     for b in blocks {
-        *count += 1;
-        if *count > MAX_BLOCKS {
+        c.blocks += 1;
+        if c.blocks > MAX_BLOCKS {
             return Err(PluginError::invalid(format!(
                 "A view has more than {MAX_BLOCKS} blocks"
             )));
         }
-        check_block(b, depth, count, known)?;
+        check_block(b, depth, c)?;
     }
     Ok(())
 }
 
-fn check_block(
-    b: &Block,
-    depth: usize,
-    count: &mut usize,
-    known: Known<'_>,
-) -> Result<(), PluginError> {
+fn check_block(b: &Block, depth: usize, c: &mut Check<'_>) -> Result<(), PluginError> {
     match b {
-        Block::Heading { text } | Block::Text { text } => too_long("A text block", text, MAX_TEXT),
+        Block::Heading { text } | Block::Text { text } => c.text("A text block", text, MAX_TEXT),
         Block::Notice { text, actions, .. } => {
-            too_long("A notice", text, MAX_TEXT)?;
+            c.text("A notice", text, MAX_TEXT)?;
             if actions.len() > MAX_NOTICE_ACTIONS {
                 return Err(PluginError::invalid(format!(
                     "A notice has more than {MAX_NOTICE_ACTIONS} actions"
                 )));
             }
-            actions.iter().try_for_each(|a| check_action(a, known))
+            actions.iter().try_for_each(|a| check_action(a, c))
         }
-        Block::KeyValue { entries } => entries.iter().try_for_each(|e| {
-            too_long("A key", &e.key, MAX_TEXT)?;
-            too_long("A value", &e.value, MAX_TEXT)
-        }),
-        Block::Items { items } => items.iter().try_for_each(|i| {
-            too_long("An item title", &i.title, MAX_TEXT)?;
-            for t in [&i.subtitle, &i.reason].into_iter().flatten() {
-                too_long("An item's text", t, MAX_TEXT)?;
-            }
-            if i.badges.len() > MAX_BADGES {
-                return Err(PluginError::invalid(format!(
-                    "An item has more than {MAX_BADGES} badges"
-                )));
-            }
-            for badge in &i.badges {
-                if badge.trim().is_empty() {
-                    return Err(PluginError::invalid("A badge is empty"));
+        Block::KeyValue { entries } => {
+            at_most("A key-value block", entries.len(), MAX_LIST_ENTRIES)?;
+            entries.iter().try_for_each(|e| {
+                c.text("A key", &e.key, MAX_TEXT)?;
+                c.text("A value", &e.value, MAX_TEXT)
+            })
+        }
+        Block::Items { items } => {
+            at_most("An item list", items.len(), MAX_LIST_ENTRIES)?;
+            items.iter().try_for_each(|i| {
+                c.text("An item title", &i.title, MAX_TEXT)?;
+                for t in [&i.subtitle, &i.reason].into_iter().flatten() {
+                    c.text("An item's text", t, MAX_TEXT)?;
                 }
-                too_long("A badge", badge, MAX_BADGE_CHARS)?;
-            }
-            if i.actions.len() > MAX_ITEM_ACTIONS {
-                return Err(PluginError::invalid(format!(
-                    "An item has more than {MAX_ITEM_ACTIONS} actions"
-                )));
-            }
-            i.actions.iter().try_for_each(|a| check_action(a, known))
-        }),
+                if i.badges.len() > MAX_BADGES {
+                    return Err(PluginError::invalid(format!(
+                        "An item has more than {MAX_BADGES} badges"
+                    )));
+                }
+                for badge in &i.badges {
+                    if badge.trim().is_empty() {
+                        return Err(PluginError::invalid("A badge is empty"));
+                    }
+                    c.text("A badge", badge, MAX_BADGE_CHARS)?;
+                    let lower = badge_skeleton(badge);
+                    if let Some(w) = RESERVED_BADGE_WORDS.iter().find(|w| lower.contains(*w)) {
+                        return Err(PluginError::invalid(format!(
+                            "A badge says \"{w}\", which only the app's own marks say"
+                        )));
+                    }
+                }
+                if i.actions.len() > MAX_ITEM_ACTIONS {
+                    return Err(PluginError::invalid(format!(
+                        "An item has more than {MAX_ITEM_ACTIONS} actions"
+                    )));
+                }
+                i.actions.iter().try_for_each(|a| check_action(a, c))
+            })
+        }
         Block::Draft {
             fields,
             body,
             previous_body,
         } => {
+            at_most("A draft", fields.len(), MAX_DRAFT_FIELDS)?;
             fields.iter().try_for_each(|e| {
-                too_long("A draft field", &e.key, MAX_TEXT)?;
-                too_long("A draft field", &e.value, MAX_TEXT)
+                c.text("A draft field", &e.key, MAX_TEXT)?;
+                c.text("A draft field", &e.value, MAX_TEXT)
             })?;
-            too_long("A draft body", body, MAX_DRAFT_BODY)?;
+            c.text("A draft body", body, MAX_DRAFT_BODY)?;
             previous_body
                 .iter()
-                .try_for_each(|p| too_long("An earlier draft body", p, MAX_DRAFT_BODY))
+                .try_for_each(|p| c.text("An earlier draft body", p, MAX_DRAFT_BODY))
         }
         Block::Empty { title, text } => {
-            too_long("An empty state's title", title, MAX_TEXT)?;
+            c.text("An empty state's title", title, MAX_TEXT)?;
             text.iter()
-                .try_for_each(|t| too_long("An empty state's text", t, MAX_TEXT))
+                .try_for_each(|t| c.text("An empty state's text", t, MAX_TEXT))
         }
         Block::Section {
             title,
@@ -527,11 +642,11 @@ fn check_block(
             if title.trim().is_empty() {
                 return Err(PluginError::invalid("A section needs a title"));
             }
-            too_long("A section title", title, MAX_SECTION_TITLE)?;
+            c.text("A section title", title, MAX_SECTION_TITLE)?;
             subtitle
                 .iter()
-                .try_for_each(|s| too_long("A section subtitle", s, MAX_SECTION_SUBTITLE))?;
-            check_blocks(blocks, depth + 1, count, known)
+                .try_for_each(|s| c.text("A section subtitle", s, MAX_SECTION_SUBTITLE))?;
+            check_blocks(blocks, depth + 1, c)
         }
         Block::ModelText { source, lines, .. } => {
             if source.trim().is_empty() {
@@ -539,22 +654,25 @@ fn check_block(
                     "Model text needs a source (\"your mail\")",
                 ));
             }
-            too_long("A model text source", source, MAX_SOURCE_CHARS)?;
+            c.text("A model text source", source, MAX_SOURCE_CHARS)?;
             if lines.is_empty() || lines.len() > MAX_MODEL_LINES {
                 return Err(PluginError::invalid(format!(
                     "Model text has 1 to {MAX_MODEL_LINES} lines"
                 )));
             }
             lines.iter().try_for_each(|l| {
-                too_long("A model text label", &l.label, MAX_TEXT)?;
-                too_long("A model text line", &l.text, MAX_MODEL_LINE_CHARS)
+                c.text("A model text label", &l.label, MAX_MODEL_LABEL)?;
+                if l.text.trim().is_empty() {
+                    return Err(PluginError::invalid("A model text line is empty"));
+                }
+                c.text("A model text line", &l.text, MAX_MODEL_LINE_CHARS)
             })
         }
         Block::Loading { label, size } => {
             if label.trim().is_empty() {
                 return Err(PluginError::invalid("A loading block needs a label"));
             }
-            too_long("A loading label", label, MAX_TEXT)?;
+            c.text("A loading label", label, MAX_TEXT)?;
             match size {
                 LoadingSize::Lines(n) if !(1..=6).contains(n) => Err(PluginError::invalid(
                     "A loading block is 1 to 6 lines, or a section",
@@ -567,13 +685,23 @@ fn check_block(
     }
 }
 
-fn check_action(a: &Action, known: Known<'_>) -> Result<(), PluginError> {
+fn check_action(a: &Action, c: &mut Check<'_>) -> Result<(), PluginError> {
+    let known = c.known;
     match a {
-        Action::Tool { tool, label, .. } => {
+        Action::Tool {
+            tool,
+            label,
+            arguments,
+        } => {
             check_name("tool name", tool)?;
             if !known.tools.contains(&tool.as_str()) {
                 return Err(PluginError::invalid(format!(
                     "An action names the tool `{tool}`, which this add-on doesn't have"
+                )));
+            }
+            if arguments.to_string().len() > MAX_TOOL_ARGUMENTS {
+                return Err(PluginError::invalid(format!(
+                    "A tool action's arguments are larger than {MAX_TOOL_ARGUMENTS} bytes"
                 )));
             }
             check_label(label)
@@ -594,7 +722,7 @@ fn check_label(label: &str) -> Result<(), PluginError> {
     if label.trim().is_empty() {
         return Err(PluginError::invalid("An action needs a label"));
     }
-    too_long("An action's label", label, MAX_ACTION_LABEL)
+    text_ok("An action's label", label, MAX_ACTION_LABEL)
 }
 
 /// A verb's arguments in their form (§10.4). The host also checks, before drawing and on
@@ -603,7 +731,7 @@ fn check_label(label: &str) -> Result<(), PluginError> {
 pub fn check_verb(verb: &HostVerb, known: Known<'_>) -> Result<(), PluginError> {
     match verb {
         HostVerb::OpenMailThread { server, thread } => {
-            if server.is_empty() || server.len() > 128 {
+            if server.is_empty() || server.len() > 128 || server.chars().any(hidden) {
                 return Err(PluginError::invalid("open_mail_thread needs a server id"));
             }
             if thread.is_empty()
@@ -629,9 +757,141 @@ pub fn check_verb(verb: &HostVerb, known: Known<'_>) -> Result<(), PluginError> 
             if label.trim().is_empty() {
                 return Err(PluginError::invalid("open_addon_setting needs a label"));
             }
-            too_long("open_addon_setting's label", label, MAX_SETTING_LABEL)
+            text_ok("open_addon_setting's label", label, MAX_SETTING_LABEL)
         }
         // Drawn as "Update Demios to use this".
         HostVerb::Unsupported => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KNOWN: Known<'static> = Known {
+        tools: &["archive"],
+        views: &[],
+        settings: &[],
+    };
+
+    fn check(blocks: Vec<Block>) -> Result<(), PluginError> {
+        ViewDocument::new(blocks).validate(KNOWN)
+    }
+
+    fn text(t: &str) -> Block {
+        Block::Text { text: t.into() }
+    }
+
+    #[test]
+    fn hidden_characters_are_refused_but_line_breaks_are_not() {
+        assert!(check(vec![text("two\nlines\tand a tab")]).is_ok());
+        for bad in [
+            "bell\u{7}",
+            "evil\u{202E}txt.exe",
+            "a\u{2066}b",
+            "a\u{200F}b",
+            "Cl\u{200B}oud",
+            "a\u{2028}b",
+        ] {
+            let e = check(vec![text(bad)]).unwrap_err();
+            assert!(
+                e.message.contains("text-direction"),
+                "{bad:?}: {}",
+                e.message
+            );
+        }
+    }
+
+    #[test]
+    fn badges_cannot_imitate_the_hosts_marks() {
+        for bad in [
+            "On this device",
+            "On\u{00A0}this device",
+            "Cloud",
+            "Qwen3 8B · local",
+            "Qwen3 8B • x",
+            "Verified",
+        ] {
+            let mut i = Item::new("Ruben");
+            i.badges = vec![bad.into()];
+            assert!(
+                check(vec![Block::Items { items: vec![i] }]).is_err(),
+                "{bad}"
+            );
+        }
+        let mut i = Item::new("Ruben");
+        i.badges = vec!["Accepted".into()];
+        assert!(check(vec![Block::Items { items: vec![i] }]).is_ok());
+    }
+
+    #[test]
+    fn lists_a_whole_document_and_tool_arguments_have_limits() {
+        let items = (0..=MAX_LIST_ENTRIES).map(|_| Item::new("x")).collect();
+        assert!(check(vec![Block::Items { items }]).is_err());
+        let entries = (0..=MAX_LIST_ENTRIES)
+            .map(|_| KeyValue::new("k", "v"))
+            .collect();
+        assert!(check(vec![Block::KeyValue { entries }]).is_err());
+        let fields = (0..=MAX_DRAFT_FIELDS)
+            .map(|_| KeyValue::new("k", "v"))
+            .collect();
+        let draft = Block::Draft {
+            fields,
+            body: "b".into(),
+            previous_body: None,
+        };
+        assert!(check(vec![draft]).is_err());
+
+        // Each block within its limit, but too much text all together.
+        let big = "x".repeat(MAX_TEXT);
+        let blocks = (0..=MAX_DOCUMENT_CHARS / MAX_TEXT)
+            .map(|_| text(&big))
+            .collect();
+        let e = check(blocks).unwrap_err();
+        assert!(e.message.contains("characters of text"), "{}", e.message);
+
+        let tool = |arguments| {
+            let mut i = Item::new("Mail");
+            i.actions = vec![Action::Tool {
+                tool: "archive".into(),
+                arguments,
+                label: "Archive".into(),
+            }];
+            vec![Block::Items { items: vec![i] }]
+        };
+        assert!(check(tool(serde_json::json!({ "id": "m1" }))).is_ok());
+        let huge = serde_json::json!({ "id": "x".repeat(MAX_TOOL_ARGUMENTS) });
+        assert!(check(tool(huge)).is_err());
+    }
+
+    #[test]
+    fn a_model_lines_label_is_short() {
+        let block = |label: &str| Block::ModelText {
+            receipt: ReceiptId(Id::new()),
+            source: "your mail".into(),
+            completeness: Completeness::MayBeIncomplete,
+            lines: vec![ModelLine::new(label, "access")],
+        };
+        assert!(check(vec![block("Ruben Osei, you're waiting for")]).is_ok());
+        assert!(check(vec![block(&"x".repeat(MAX_MODEL_LABEL + 1))]).is_err());
+    }
+
+    #[test]
+    fn model_lines_are_whole_lines_of_the_answer_in_order() {
+        let answer =
+            "Ruben Osei: access to staging, by Thursday\n- the legal changes\nRuben is not waiting";
+        assert!(lines_from_answer(
+            answer,
+            ["access to staging, by Thursday", "the legal changes"]
+        ));
+        assert!(lines_from_answer(answer, ["Ruben is not waiting"]));
+        // Out of order, picked out of a line, or empty: no.
+        assert!(!lines_from_answer(
+            answer,
+            ["the legal changes", "access to staging, by Thursday"]
+        ));
+        assert!(!lines_from_answer(answer, ["Ruben is"]));
+        assert!(!lines_from_answer(answer, ["waiting"]));
+        assert!(!lines_from_answer(answer, [""]));
     }
 }

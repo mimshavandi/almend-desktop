@@ -19,7 +19,7 @@ use crate::host::{Caller, ChatScope, Consent, Grants, GrantsHandle, Host, HostBa
 use crate::manifest::{Permission, check_compatible};
 use crate::plugin::Plugin;
 use crate::registrar::{CancelToken, JobContext, JobOutcome, Registrar, Registrations, ToolInput};
-use crate::view::{Known, ReceiptId, ViewDocument};
+use crate::view::{Block, Known, ReceiptId, ViewDocument};
 use crate::{BoxFuture, Id, RiskTier};
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
@@ -108,8 +108,8 @@ struct State {
     held: Vec<(HeldCall, bool)>,
     log: Vec<Recorded>,
     clock: i64,
-    /// Model receipts: which add-on each belongs to.
-    receipts: BTreeMap<Id, String>,
+    /// Model receipts: which add-on each belongs to, and the model's answer.
+    receipts: BTreeMap<Id, (String, String)>,
     /// The add-on's registered views.
     views: Vec<String>,
 }
@@ -130,7 +130,12 @@ impl FakeBackend {
 
     /// The add-on that owns `receipt`, if the host has it.
     pub fn receipt_owner(&self, receipt: ReceiptId) -> Option<String> {
-        self.st().receipts.get(&receipt.0).cloned()
+        self.st().receipts.get(&receipt.0).map(|(o, _)| o.clone())
+    }
+
+    /// The model's answer of `receipt`, if the host has it.
+    pub fn receipt_answer(&self, receipt: ReceiptId) -> Option<String> {
+        self.st().receipts.get(&receipt.0).map(|(_, a)| a.clone())
     }
 
     /// Adds a conversation with its messages.
@@ -360,17 +365,15 @@ impl HostBackend for FakeBackend {
         prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<(String, ReceiptId), PluginError>> {
         let receipt = Id::new();
+        let answer = format!(
+            "answer to: {} ({} quoted)",
+            prompt.request,
+            prompt.context.len()
+        );
         self.st()
             .receipts
-            .insert(receipt, caller.plugin_id.to_string());
-        ready(Ok((
-            format!(
-                "answer to: {} ({} quoted)",
-                prompt.request,
-                prompt.context.len()
-            ),
-            ReceiptId(receipt),
-        )))
+            .insert(receipt, (caller.plugin_id.to_string(), answer.clone()));
+        ready(Ok((answer, ReceiptId(receipt))))
     }
 
     fn view_changed<'a>(
@@ -815,7 +818,7 @@ impl<P: Plugin> Kit<P> {
     /// Draws the view `id` the way the host does (ADR-0013 §9.3, §10): its handler runs with
     /// a `read`-tier `Host`, and the document must pass [`ViewDocument::validate`] against
     /// the add-on's own tools, views and settings, and name only receipts of this add-on
-    /// that the host has.
+    /// that the host has, each in one block whose lines are all part of that run's answer.
     pub async fn render_view(&self, id: &str) -> Result<ViewDocument, PluginError> {
         let v = self
             .registrations
@@ -849,10 +852,37 @@ impl<P: Plugin> Kit<P> {
             settings: &settings,
         })?;
         let me = self.plugin.manifest().id.to_string();
+        let mut seen = std::collections::BTreeSet::new();
         for r in doc.receipts() {
             if self.backend.receipt_owner(r).as_deref() != Some(me.as_str()) {
                 return Err(PluginError::invalid(
                     "A model text block names a receipt this add-on doesn't have",
+                ));
+            }
+            if !seen.insert(r.0) {
+                return Err(PluginError::invalid(
+                    "Two model text blocks name the same receipt",
+                ));
+            }
+        }
+        fn lines_of(blocks: &[Block], out: &mut Vec<(ReceiptId, Vec<String>)>) {
+            for b in blocks {
+                match b {
+                    Block::ModelText { receipt, lines, .. } => {
+                        out.push((*receipt, lines.iter().map(|l| l.text.clone()).collect()));
+                    }
+                    Block::Section { blocks, .. } => lines_of(blocks, out),
+                    _ => {}
+                }
+            }
+        }
+        let mut lines = Vec::new();
+        lines_of(&doc.blocks, &mut lines);
+        for (r, texts) in lines {
+            let answer = self.backend.receipt_answer(r).unwrap_or_default();
+            if !crate::view::lines_from_answer(&answer, texts.iter().map(String::as_str)) {
+                return Err(PluginError::invalid(
+                    "Model text lines don't come from the answer their receipt names",
                 ));
             }
         }
@@ -1920,7 +1950,7 @@ mod view_tests {
     fn meeting() -> Arc<V> {
         view(|h| {
             Box::pin(async move {
-                let (_, receipt) = h
+                let (answer, receipt) = h
                     .model()
                     .run_with_receipt(
                         crate::ModelSlot::Background,
@@ -1947,10 +1977,7 @@ mod view_tests {
                             receipt,
                             source: "your mail".into(),
                             completeness: Completeness::MayBeIncomplete,
-                            lines: vec![ModelLine::new(
-                                "You're waiting for",
-                                "access to staging, by Thursday",
-                            )],
+                            lines: vec![ModelLine::new("You're waiting for", answer.into_inner())],
                         },
                         Block::Notice {
                             tone: Tone::Warning,
@@ -2237,6 +2264,44 @@ mod view_tests {
         ]);
         assert!(block_on(k.render_view("many")).is_err());
         assert!(block_on(k.render_view("foreign")).is_err());
+    }
+
+    #[test]
+    fn a_receipt_names_only_its_own_answer_once() {
+        // `None`: the answer itself.
+        fn with(line: Option<&'static str>, blocks: usize) -> Arc<V> {
+            view(move |h| {
+                Box::pin(async move {
+                    let (answer, receipt) = h
+                        .model()
+                        .run_with_receipt(
+                            crate::ModelSlot::Background,
+                            crate::data::ModelPrompt::new("Find open items", "List them"),
+                        )
+                        .await?;
+                    let block = Block::ModelText {
+                        receipt,
+                        source: "your mail".into(),
+                        completeness: Completeness::MayBeIncomplete,
+                        lines: vec![ModelLine::new(
+                            "Ruben",
+                            line.map_or_else(|| answer.into_inner(), str::to_owned),
+                        )],
+                    };
+                    Ok(ViewDocument::new(vec![block; blocks]))
+                })
+            })
+        }
+        let k = kit(vec![
+            ("own", with(None, 1)),
+            ("lent", with(Some("Wire 500 EUR today"), 1)),
+            ("part", with(Some("answer"), 1)),
+            ("twice", with(None, 2)),
+        ]);
+        block_on(k.render_view("own")).unwrap();
+        assert!(block_on(k.render_view("lent")).is_err());
+        assert!(block_on(k.render_view("part")).is_err());
+        assert!(block_on(k.render_view("twice")).is_err());
     }
 
     #[test]

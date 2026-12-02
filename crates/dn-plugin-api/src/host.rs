@@ -1072,8 +1072,10 @@ impl Model<'_> {
 
     /// Like [`Model::run`], and returns a receipt for the run, which a view's
     /// [`Block::ModelText`](crate::view::Block::ModelText) names so the host can draw the
-    /// model's badge (ADR-0013 §10.3). The host keeps the receipt for as long as the add-on's
-    /// data is kept.
+    /// model's badge (ADR-0013 §10.3). The host keeps the receipt and the answer for as long
+    /// as the add-on's data is kept. A receipt badges one block per document, and only lines
+    /// whose text is part of this answer: the add-on may split the answer into lines, not
+    /// change it.
     pub async fn run_with_receipt(
         &self,
         slot: ModelSlot,

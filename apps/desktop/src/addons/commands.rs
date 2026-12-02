@@ -203,7 +203,7 @@ pub async fn addons_watch(
 /// The add-ons' views, for the sidebar and Settings (ADR-0013 §9.3, #534).
 #[tauri::command]
 pub async fn addon_views(state: AppStateRef<'_>) -> IpcResult<Vec<super::views::ViewSummary>> {
-    Ok(state.addons.views())
+    Ok(state.addons.views(&state))
 }
 
 /// Draws one view: its handler runs at the `read` tier, and the document is checked and
@@ -232,7 +232,7 @@ pub async fn addon_view_press(
 ) -> IpcResult<super::views::VerbTarget> {
     state
         .addons
-        .press_verb(&addon, &view, &verb)
+        .press_verb(&state, &addon, &view, &verb)
         .map_err(|m| IpcError::new("not_allowed", m))
 }
 

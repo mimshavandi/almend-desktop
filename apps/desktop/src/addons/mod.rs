@@ -246,6 +246,7 @@ impl Addons {
         }
         drop(db);
         *lock(&me.entries) = entries;
+        me.forget_drawn(None);
         me.sync_tools(state);
         me.jobs.rebuild(state);
     }
@@ -628,6 +629,9 @@ impl Addons {
         let db = state.db().map_err(|e| e.message)?;
         store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
         drop(db);
+        if !on {
+            self.forget_drawn(Some(manifest.id.as_str()));
+        }
         self.sync_tools(state);
         self.jobs.rebuild(state);
         Ok(())
@@ -640,6 +644,7 @@ impl Addons {
     pub async fn delete_all(&self, state: &Arc<AppState>) -> Vec<String> {
         let mut failed = Vec::new();
         self.jobs.stop_for_deletion(state);
+        self.forget_drawn(None);
         let loaded: Vec<(Arc<dyn Plugin>, PluginManifest)> = {
             let mut entries = lock(&self.entries);
             for e in entries.iter_mut() {

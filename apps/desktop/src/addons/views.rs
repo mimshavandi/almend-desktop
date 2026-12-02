@@ -4,11 +4,16 @@
 //!   the document it returns is checked ([`ViewDocument::validate`]) against the add-on's own
 //!   tools, views and settings before anything is drawn. A document that fails isn't drawn.
 //! - **What the UI gets** is a [`Drawn`] tree: plain text only, model text with its model
-//!   resolved from the receipt (only this add-on's receipts; another add-on's, or one the host
-//!   no longer has, becomes "the model that wrote it isn't known", never text without a
-//!   badge), and each host verb with the host's own label and whether it can be used here.
+//!   resolved from the receipt, and each host verb with the host's own label and whether it
+//!   can be used here. Model text is drawn under the model's badge only when the receipt is
+//!   this add-on's, every line's text is part of that run's answer, and no other block of the
+//!   document used the receipt; anything else becomes "the model that wrote it isn't known",
+//!   never text under a badge it didn't earn.
 //! - **Press:** a verb is accepted only if it is in the document last drawn for that view,
-//!   and is checked again; it only names one of the host's own screens for the UI to open.
+//!   the add-on is still running and turned on, and the verb is checked again against what
+//!   it registers now; it only names one of the host's own screens for the UI to open. A
+//!   drawn document is forgotten when a later render fails and when the add-on is turned off
+//!   or its data deleted.
 //! - **Redraw:** `Host::views().changed` is coalesced to one notice every
 //!   [`CHANGED_MIN_INTERVAL_SECS`] per view.
 
@@ -148,6 +153,8 @@ pub(crate) struct ViewState {
     last: HashMap<(String, String), Instant>,
     pending: std::collections::HashSet<(String, String)>,
     drawn: HashMap<(String, String), ViewDocument>,
+    /// Counts [`Addons::forget_drawn`], so a render that was running meanwhile isn't kept.
+    forgotten: u64,
 }
 
 fn label(verb: &HostVerb) -> String {
@@ -201,8 +208,17 @@ fn draw_action(a: &Action, plugin: &str) -> DrawnAction {
     }
 }
 
-/// The document → what the UI draws. `model_of` resolves a receipt of this add-on.
-fn draw(blocks: &[Block], plugin: &str, model_of: &dyn Fn(Id) -> Option<String>) -> Vec<Drawn> {
+/// A kept receipt of this add-on: the model and the answer it wrote.
+type Receipt = (String, String);
+
+/// The document → what the UI draws. `receipt_of` resolves a receipt of this add-on; `used`
+/// holds the receipts already drawn, so each is drawn under its badge once per document.
+fn draw(
+    blocks: &[Block],
+    plugin: &str,
+    receipt_of: &dyn Fn(Id) -> Option<Receipt>,
+    used: &mut std::collections::HashSet<Id>,
+) -> Vec<Drawn> {
     blocks
         .iter()
         .map(|b| match b {
@@ -258,25 +274,39 @@ fn draw(blocks: &[Block], plugin: &str, model_of: &dyn Fn(Id) -> Option<String>)
             } => Drawn::Section {
                 title: title.clone(),
                 subtitle: subtitle.clone(),
-                blocks: draw(blocks, plugin, model_of),
+                blocks: draw(blocks, plugin, receipt_of, used),
             },
             Block::ModelText {
                 receipt,
                 source,
                 completeness,
                 lines,
-            } => match model_of(receipt.0) {
-                Some(model) => Drawn::ModelText {
-                    local: model.starts_with("local:"),
-                    model,
-                    source: source.clone(),
-                    complete: *completeness == Completeness::Complete,
-                    lines: lines
-                        .iter()
-                        .map(|l| (l.label.clone(), l.text.clone()))
-                        .collect(),
-                },
-                None => Drawn::ModelUnknown,
+            } => match receipt_of(receipt.0) {
+                Some((model, answer))
+                    if used.insert(receipt.0)
+                        && dn_plugin_api::view::lines_from_answer(
+                            &answer,
+                            lines.iter().map(|l| l.text.as_str()),
+                        ) =>
+                {
+                    Drawn::ModelText {
+                        local: model.starts_with("local:"),
+                        model,
+                        source: source.clone(),
+                        complete: *completeness == Completeness::Complete,
+                        lines: lines
+                            .iter()
+                            .map(|l| (l.label.clone(), l.text.clone()))
+                            .collect(),
+                    }
+                }
+                _ => {
+                    tracing::info!(
+                        addon = plugin,
+                        "model text isn't drawn under a badge: unknown, reused or not its answer"
+                    );
+                    Drawn::ModelUnknown
+                }
             },
             Block::Loading { label, size } => Drawn::Loading {
                 label: label.clone(),
@@ -312,12 +342,35 @@ fn verbs_in(blocks: &[Block]) -> Vec<HostVerb> {
     out
 }
 
+/// Whether the person has the add-on turned on ("Use ‹add-on›"). Blocking.
+fn enabled(state: &AppState, plugin: &PluginId) -> bool {
+    state
+        .db()
+        .ok()
+        .and_then(|db| store::state(&db, plugin).ok())
+        .is_some_and(|s| s.enabled)
+}
+
 impl Addons {
-    /// The views of the add-ons that are running.
-    pub fn views(&self) -> Vec<ViewSummary> {
+    /// Forgets the documents drawn for `plugin`'s views, or for every add-on's.
+    pub(crate) fn forget_drawn(&self, plugin: Option<&str>) {
+        let mut st = lock(&self.views);
+        st.forgotten += 1;
+        st.drawn
+            .retain(|(addon, _), _| plugin.is_some_and(|p| p != addon));
+    }
+
+    /// The views of the add-ons that are running and turned on.
+    pub fn views(&self, state: &AppState) -> Vec<ViewSummary> {
+        // Not under the entries lock: elsewhere the database is locked first.
+        let ids: Vec<PluginId> = lock(&self.entries)
+            .iter()
+            .map(|e| e.manifest.id.clone())
+            .collect();
+        let on: Vec<PluginId> = ids.into_iter().filter(|id| enabled(state, id)).collect();
         lock(&self.entries)
             .iter()
-            .filter(|e| e.loaded())
+            .filter(|e| e.loaded() && on.contains(&e.manifest.id))
             .flat_map(|e| {
                 e.registrations
                     .iter()
@@ -345,14 +398,45 @@ impl Addons {
     }
 
     /// Draws `view` of `addon`: runs its handler at the `read` tier, checks the document and
-    /// fills in the host's parts. Errors are worded for the view's place in the UI.
+    /// fills in the host's parts. Errors are worded for the view's place in the UI; after
+    /// one, nothing drawn earlier for this view can be pressed.
     pub async fn render_view(
         &self,
         state: &Arc<AppState>,
         addon: &str,
         view: &str,
     ) -> Result<RenderedView, String> {
+        let forgotten = lock(&self.views).forgotten;
+        let drawn = self.render_and_check(state, addon, view).await;
+        let mut st = lock(&self.views);
+        let key = (addon.to_owned(), view.to_owned());
+        match drawn {
+            // Turned off or deleted while it ran: not drawn.
+            Ok(_) if st.forgotten != forgotten => {
+                st.drawn.remove(&key);
+                Err(format!("{addon} was turned off"))
+            }
+            Ok((doc, rendered)) => {
+                st.drawn.insert(key, doc);
+                Ok(rendered)
+            }
+            Err(e) => {
+                st.drawn.remove(&key);
+                Err(e)
+            }
+        }
+    }
+
+    async fn render_and_check(
+        &self,
+        state: &Arc<AppState>,
+        addon: &str,
+        view: &str,
+    ) -> Result<(ViewDocument, RenderedView), String> {
         let id = PluginId::new(addon).map_err(|e| e.message)?;
+        if !enabled(state, &id) {
+            return Err(format!("{addon} is turned off"));
+        }
         let (manifest, grants, handler, title, known) = {
             let entries = lock(&self.entries);
             let e = entries
@@ -414,13 +498,11 @@ impl Addons {
             let state = Arc::clone(state);
             let id = id.clone();
             let receipts = doc.receipts();
-            tauri::async_runtime::spawn_blocking(move || -> Result<HashMap<Id, String>, String> {
+            tauri::async_runtime::spawn_blocking(move || -> Result<HashMap<Id, Receipt>, String> {
                 let db = state.db().map_err(|e| e.to_string())?;
                 let mut out = HashMap::new();
                 for r in receipts {
-                    if let Some(m) =
-                        store::receipt_model(&db, &id, r.0).map_err(|e| e.to_string())?
-                    {
+                    if let Some(m) = store::receipt(&db, &id, r.0).map_err(|e| e.to_string())? {
                         out.insert(r.0, m);
                     }
                 }
@@ -429,28 +511,56 @@ impl Addons {
             .await
             .map_err(|e| e.to_string())??
         };
-        let blocks = draw(&doc.blocks, addon, &|r| models.get(&r).cloned());
-        lock(&self.views)
-            .drawn
-            .insert((addon.to_owned(), view.to_owned()), doc);
-        Ok(RenderedView { title, blocks })
+        let blocks = draw(
+            &doc.blocks,
+            addon,
+            &|r| models.get(&r).cloned(),
+            &mut Default::default(),
+        );
+        Ok((doc, RenderedView { title, blocks }))
     }
 
-    /// A pressed verb: accepted only if the document last drawn for this view has it, and
-    /// checked again. Returns the host screen for the UI to open.
+    /// A pressed verb: accepted only if the document last drawn for this view has it, the
+    /// add-on is still running and turned on, and the verb passes its checks again against
+    /// what the add-on registers now. Returns the host screen for the UI to open.
     pub fn press_verb(
         &self,
+        state: &AppState,
         addon: &str,
         view: &str,
         verb: &HostVerb,
     ) -> Result<VerbTarget, String> {
+        let gone = || "This button isn't in the view anymore: draw it again".to_owned();
+        let id = PluginId::new(addon).map_err(|e| e.message)?;
+        if !self.has_view(&id, view) || !enabled(state, &id) {
+            self.forget_drawn(Some(addon));
+            return Err(gone());
+        }
+        let settings: Vec<String> = lock(&self.entries)
+            .iter()
+            .filter(|e| e.manifest.id == id)
+            .flat_map(|e| e.registrations.iter())
+            .flat_map(|r| r.settings.iter())
+            .flat_map(|p| p.fields.iter().map(|f| f.key.clone()))
+            .collect();
+        let settings: Vec<&str> = settings.iter().map(String::as_str).collect();
+        // Tools and views don't matter to a verb's check.
+        dn_plugin_api::view::check_verb(
+            verb,
+            Known {
+                tools: &[],
+                views: &[],
+                settings: &settings,
+            },
+        )
+        .map_err(|_| gone())?;
         let drawn = lock(&self.views)
             .drawn
             .get(&(addon.to_owned(), view.to_owned()))
             .map(|d| verbs_in(&d.blocks).contains(verb))
             .unwrap_or(false);
         if !drawn {
-            return Err("This button isn't in the view anymore: draw it again".into());
+            return Err(gone());
         }
         verb_available(verb).map_err(|why| {
             tracing::info!(addon, view, "a view's button was refused: {why}");
@@ -581,9 +691,12 @@ mod tests {
                 Block::Unsupported,
             ],
         }];
-        let drawn = draw(&blocks, "brief", &|r| {
-            (r == mine).then(|| "local:qwen3-8b".into())
-        });
+        let drawn = draw(
+            &blocks,
+            "brief",
+            &|r| (r == mine).then(|| ("local:qwen3-8b".into(), "Ruben: access".into())),
+            &mut Default::default(),
+        );
         let Drawn::Section { blocks: inner, .. } = &drawn[0] else {
             panic!("{drawn:?}")
         };
@@ -622,6 +735,37 @@ mod tests {
         );
         assert_eq!(actions[1], DrawnAction::Unsupported);
         assert_eq!(inner[4], Drawn::Unsupported);
+    }
+
+    #[test]
+    fn a_receipt_badges_only_its_own_answer_and_only_once() {
+        let r = Id::new();
+        let text = |t: &str| Block::ModelText {
+            receipt: ReceiptId(r),
+            source: "your mail".into(),
+            completeness: Completeness::MayBeIncomplete,
+            lines: vec![ModelLine::new("Ruben", t)],
+        };
+        let receipt_of = |id: Id| {
+            (id == r).then(|| ("local:qwen3-8b".to_owned(), "access by Thursday".to_owned()))
+        };
+        // Text the model didn't write is never drawn under its badge.
+        let lent = draw(
+            &[text("wire 500 EUR")],
+            "brief",
+            &receipt_of,
+            &mut Default::default(),
+        );
+        assert_eq!(lent, vec![Drawn::ModelUnknown]);
+        // The model's own words are, but only in the first block that uses the receipt.
+        let twice = draw(
+            &[text("access by Thursday"), text("access")],
+            "brief",
+            &receipt_of,
+            &mut Default::default(),
+        );
+        assert!(matches!(twice[0], Drawn::ModelText { .. }), "{twice:?}");
+        assert_eq!(twice[1], Drawn::ModelUnknown);
     }
 
     #[test]

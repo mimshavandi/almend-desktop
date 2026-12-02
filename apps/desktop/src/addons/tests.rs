@@ -956,7 +956,10 @@ impl dn_plugin_api::ViewHandler for BriefView {
                 receipt: ReceiptId(r),
                 source: "your mail".into(),
                 completeness: Completeness::MayBeIncomplete,
-                lines: vec![ModelLine::new("You're waiting for", "access to staging")],
+                lines: vec![ModelLine::new(
+                    "You're waiting for",
+                    "access to staging, by Thursday",
+                )],
             };
             Ok(dn_plugin_api::ViewDocument::new(vec![Block::Section {
                 title: "H2 roadmap workshop".into(),
@@ -1054,7 +1057,7 @@ fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
             receipts: Arc::clone(&receipts),
         };
         Addons::install(&st, vec![Arc::new(a)]);
-        let views = st.addons.views();
+        let views = st.addons.views(&st);
         assert_eq!(
             views.iter().map(|v| v.view.as_str()).collect::<Vec<_>>(),
             ["brief", "bad"]
@@ -1064,8 +1067,17 @@ fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
         {
             let db = st.db().unwrap();
             let model: dn_core::model::ModelRef = "local:qwen3-8b".parse().unwrap();
-            store::add_receipt(&db, &PluginId::new("brief").unwrap(), mine, &model).unwrap();
-            store::add_receipt(&db, &PluginId::new("other").unwrap(), theirs, &model).unwrap();
+            let answer = "Ruben Osei: access to staging, by Thursday";
+            store::add_receipt(&db, &PluginId::new("brief").unwrap(), mine, &model, answer)
+                .unwrap();
+            store::add_receipt(
+                &db,
+                &PluginId::new("other").unwrap(),
+                theirs,
+                &model,
+                answer,
+            )
+            .unwrap();
         }
         *receipts.lock().unwrap() = vec![mine, theirs];
 
@@ -1089,7 +1101,7 @@ fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
             label: "Raise budget".into(),
         };
         assert_eq!(
-            st.addons.press_verb("brief", "brief", &raise).unwrap(),
+            st.addons.press_verb(&st, "brief", "brief", &raise).unwrap(),
             views::VerbTarget::AddonSetting {
                 addon: "brief".into(),
                 key: "budget".into()
@@ -1099,16 +1111,35 @@ fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
             key: "token".into(),
             label: "Key".into(),
         };
-        assert!(st.addons.press_verb("brief", "brief", &other_key).is_err());
+        assert!(
+            st.addons
+                .press_verb(&st, "brief", "brief", &other_key)
+                .is_err()
+        );
         let thread = dn_plugin_api::HostVerb::OpenMailThread {
             server: "gmail".into(),
             thread: "t1".into(),
         };
-        assert!(st.addons.press_verb("brief", "brief", &thread).is_err());
         assert!(
-            st.addons.press_verb("brief", "bad", &raise).is_err(),
+            st.addons
+                .press_verb(&st, "brief", "brief", &thread)
+                .is_err()
+        );
+        assert!(
+            st.addons.press_verb(&st, "brief", "bad", &raise).is_err(),
             "not drawn in that view"
         );
+
+        // Turned off: no views, and nothing drawn earlier can be pressed, even once it is
+        // turned on again, until the view is drawn again.
+        st.addons.set_enabled(&st, "brief", false).unwrap();
+        assert!(st.addons.views(&st).is_empty());
+        assert!(st.addons.press_verb(&st, "brief", "brief", &raise).is_err());
+        assert!(st.addons.render_view(&st, "brief", "brief").await.is_err());
+        st.addons.set_enabled(&st, "brief", true).unwrap();
+        assert!(st.addons.press_verb(&st, "brief", "brief", &raise).is_err());
+        st.addons.render_view(&st, "brief", "brief").await.unwrap();
+        assert!(st.addons.press_verb(&st, "brief", "brief", &raise).is_ok());
 
         // A document over the limits isn't drawn at all.
         let e = st

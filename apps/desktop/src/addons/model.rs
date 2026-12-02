@@ -299,9 +299,10 @@ pub async fn run_with_receipt(
     let job = job_run(&app, &caller)?;
     let (text, model) = run_model_of(Arc::clone(&app), caller.clone(), slot, prompt, job).await?;
     let receipt = dn_core::Id::new();
+    let answer = text.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.db().map_err(|e| PluginError::failed(e.to_string()))?;
-        store::add_receipt(&db, &caller.plugin_id, receipt, &model)
+        store::add_receipt(&db, &caller.plugin_id, receipt, &model, &answer)
             .map_err(|e| PluginError::failed(e.to_string()))
     })
     .await
