@@ -51,6 +51,16 @@ impl Entry {
 }
 
 /// The add-ons of this build.
+///
+/// **Lock order**, for everything that reaches add-ons, in this order only:
+/// 1. an add-on's own database (`db::Dbs`);
+/// 2. the app's main database (`AppState::db`);
+/// 3. this registry's `entries`.
+///
+/// A lock may be taken while holding one above it in the list, never one below: code that
+/// holds `entries` reads nothing from the main database, and code that holds the main
+/// database reaches no add-on database. The small locks here (`cloud_consents`,
+/// `cloud_refused`, the jobs' own) take nothing else while held.
 #[derive(Default)]
 pub struct Addons {
     entries: Mutex<Vec<Entry>>,
@@ -294,17 +304,22 @@ impl Addons {
         let Some(exec) = state.executor.clone() else {
             return;
         };
-        let enabled = |id: &PluginId| {
-            state
-                .db()
-                .ok()
-                .and_then(|db| store::state(&db, id).ok())
-                .is_some_and(|s| s.enabled)
+        // Which are on, read before the registry is locked (the lock order on `Addons`).
+        let ids: Vec<PluginId> = lock(&self.entries)
+            .iter()
+            .map(|e| e.manifest.id.clone())
+            .collect();
+        let enabled: BTreeSet<PluginId> = match state.db() {
+            Ok(db) => ids
+                .into_iter()
+                .filter(|id| store::state(&db, id).is_ok_and(|s| s.enabled))
+                .collect(),
+            Err(_) => BTreeSet::new(),
         };
         let entries = lock(&self.entries);
         for e in entries.iter() {
             exec.remove_plugin(e.manifest.id.as_str());
-            if !e.loaded() || !enabled(&e.manifest.id) {
+            if !e.loaded() || !enabled.contains(&e.manifest.id) {
                 continue;
             }
             let Some(regs) = &e.registrations else {

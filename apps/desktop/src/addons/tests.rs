@@ -1903,3 +1903,30 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
         all_finish("writes against Delete all", vec![writes(200), wipe_job]);
     });
 }
+
+/// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
+/// add-ons doesn't deadlock: the registry is locked only after the main database is read
+/// (the lock order on `Addons`; a bug W-artifacts found).
+#[test]
+fn listing_add_ons_while_one_is_switched_does_not_hang() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        for _ in 0..3 {
+            let (st1, st2) = (Arc::clone(&st), Arc::clone(&st));
+            jobs.push(Box::new(move || {
+                for i in 0..500 {
+                    let _ = st1.addons.set_enabled(&st1, "brief", i % 2 == 0);
+                }
+            }));
+            jobs.push(Box::new(move || {
+                for _ in 0..500 {
+                    let _ = st2.addons.list(&st2);
+                    let _ = st2.addons.pending_consent(&st2);
+                }
+            }));
+        }
+        all_finish("switching against the list", jobs);
+    });
+}
