@@ -12,7 +12,8 @@ use std::collections::{HashMap, VecDeque};
 const DAY: u64 = 86_400;
 const HOUR: u64 = 3_600;
 const MINUTE: u64 = 60;
-/// Distinct senders tracked before new ones are refused for the rest of the hour.
+/// Distinct senders tracked at once. Past it, senders with nothing from the last hour are
+/// dropped; only if every one is still active are new senders refused.
 const MAX_TRACKED: usize = 200_000;
 
 type Hashed = [u8; 16];
@@ -55,9 +56,9 @@ impl RateLimiter {
         out
     }
 
-    /// Counts one delivery from `address` to `mailbox`, or refuses it. `open` mailboxes
-    /// have the per-mailbox limits too; every delivery counts toward the per-address one.
-    /// A refused request isn't counted.
+    /// Counts one request from `address` to `mailbox`, or refuses it. `open` mailboxes
+    /// have the per-mailbox limits too; every request counts toward the per-address one.
+    /// A refused request isn't counted, and nothing is remembered for it.
     pub fn allow(
         &mut self,
         address: &[u8],
@@ -73,26 +74,47 @@ impl RateLimiter {
         }
         let who = self.hashed(address);
         if self.per_address.len() >= MAX_TRACKED && !self.per_address.contains_key(&who) {
-            return Err(RelayError::RateLimited);
+            self.sweep(now);
+            if self.per_address.len() >= MAX_TRACKED {
+                return Err(RelayError::RateLimited);
+            }
         }
-        let addr_q = self.per_address.entry(who).or_default();
-        trim(addr_q, now);
-        if within(addr_q, now, HOUR) >= self.limits.address_per_hour {
+        // Look first, record only when every check has passed.
+        let address_count = self
+            .per_address
+            .get(&who)
+            .map_or(0, |q| within(q, now, HOUR));
+        if address_count >= self.limits.address_per_hour {
             return Err(RelayError::RateLimited);
         }
         if open {
-            let q = self.per_mailbox.entry((who, mailbox)).or_default();
-            trim(q, now);
-            if within(q, now, MINUTE) >= self.limits.open_per_minute
-                || within(q, now, HOUR) >= self.limits.open_per_hour
-            {
+            let (minute, hour) = self
+                .per_mailbox
+                .get(&(who, mailbox))
+                .map_or((0, 0), |q| (within(q, now, MINUTE), within(q, now, HOUR)));
+            if minute >= self.limits.open_per_minute || hour >= self.limits.open_per_hour {
                 return Err(RelayError::RateLimited);
             }
+            let q = self.per_mailbox.entry((who, mailbox)).or_default();
+            trim(q, now);
             q.push_back(now);
         }
-        // Re-borrow: the map entry above borrowed `self` mutably.
-        self.per_address.entry(who).or_default().push_back(now);
+        let q = self.per_address.entry(who).or_default();
+        trim(q, now);
+        q.push_back(now);
         Ok(())
+    }
+
+    /// Forgets everything older than an hour, and the senders left with nothing.
+    fn sweep(&mut self, now: u64) {
+        self.per_address.retain(|_, q| {
+            trim(q, now);
+            !q.is_empty()
+        });
+        self.per_mailbox.retain(|_, q| {
+            trim(q, now);
+            !q.is_empty()
+        });
     }
 }
 
@@ -151,6 +173,33 @@ mod tests {
         r.allow(b"198.51.100.1", M, false, 10).unwrap();
         // An hour later the count has gone.
         r.allow(A, M, false, 10 + HOUR).unwrap();
+    }
+
+    #[test]
+    fn many_made_up_senders_do_not_lock_out_the_next_hour() {
+        let mut r = RateLimiter::new(Limits::default(), 0).unwrap();
+        for i in 0..MAX_TRACKED as u64 {
+            r.allow(&i.to_be_bytes(), M, false, 10).unwrap();
+        }
+        // The table is full of senders from this hour: a new one waits.
+        assert!(r.allow(b"newcomer", M, false, 11).is_err());
+        // An hour later they have all gone quiet, so a new sender gets in.
+        r.allow(b"newcomer", M, false, 10 + HOUR + 1).unwrap();
+        assert_eq!(r.per_address.len(), 1);
+    }
+
+    #[test]
+    fn a_refused_request_leaves_nothing_behind() {
+        let mut r = RateLimiter::new(
+            Limits {
+                open_per_minute: 0,
+                ..Limits::default()
+            },
+            0,
+        )
+        .unwrap();
+        assert!(r.allow(A, M, true, 10).is_err());
+        assert!(r.per_address.is_empty() && r.per_mailbox.is_empty());
     }
 
     #[test]

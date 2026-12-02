@@ -57,6 +57,9 @@ pub fn create_body(m: &NewMailbox) -> Vec<u8> {
     v
 }
 
+/// Most message ids one acknowledgement may name.
+pub const MAX_ACK_IDS: usize = 1_000;
+
 pub type MessageId = [u8; 16];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -288,6 +291,9 @@ impl<'a> Store<'a> {
         now: u64,
         nonces: &mut NonceCache,
     ) -> Result<usize> {
+        if ids.len() > MAX_ACK_IDS {
+            return Err(RelayError::Invalid("too many message ids in one request"));
+        }
         self.owner_request(req, Op::Ack, &req.mailbox, &ids.concat(), now, nonces)?;
         self.ack(&req.mailbox, ids, now)
     }
@@ -339,6 +345,10 @@ impl<'a> Store<'a> {
                 return Err(RelayError::NoGrant);
             };
             grant.check(&row.owner, id, now)?;
+            // Check the size before hashing the body for the signature.
+            if body.len() > self.limits.message_bytes(row.kind) {
+                return Err(RelayError::TooLarge);
+            }
             if request.op != Op::Deliver || request.mailbox != *id {
                 return Err(RelayError::BadSignature);
             }
