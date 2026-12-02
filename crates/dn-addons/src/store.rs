@@ -6,7 +6,7 @@
 //! second claim is refused.
 
 use dn_core::Id;
-use dn_core::origin::OriginId;
+use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use dn_plugin_api::{ChatScope, Consent, Permission, PluginId, PluginManifest};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -68,6 +68,9 @@ pub fn migrations() -> &'static [&'static str] {
             granted_at INTEGER NOT NULL,
             PRIMARY KEY (plugin_id, origin)
         );",
+        // What a receipt's run had read (ADR-0022 Amendment A): its answer is a copy of that
+        // content, and goes with it.
+        "ALTER TABLE app_addon_receipts ADD COLUMN origins TEXT;",
     ]
 }
 
@@ -472,25 +475,81 @@ pub fn setting_remove(conn: &Connection, plugin: &PluginId, key: &str) -> rusqli
     Ok(())
 }
 
-/// Records a model run of `plugin` under `receipt`: the model and its answer.
+/// Records a model run of `plugin` under `receipt`: the model, its answer, and `origins`,
+/// what the run had read (ADR-0022 Amendment A). The answer is a copy of that content: a
+/// revocation, the age rule or the grant taken away removes the receipt, and its block then
+/// draws as "the model that wrote it isn't known".
 pub fn add_receipt(
     conn: &Connection,
     plugin: &PluginId,
     receipt: Id,
     model: &dn_core::model::ModelRef,
     answer: &str,
+    origins: &Origins,
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO app_addon_receipts (receipt_id, plugin_id, model, answer)
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO app_addon_receipts (receipt_id, plugin_id, model, answer, origins)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
         params![
             receipt.to_string(),
             plugin.as_str(),
             model.to_string(),
-            answer
+            answer,
+            origins.to_json()
         ],
     )?;
     Ok(())
+}
+
+/// Removes the receipts holding content of the removed origin (ADR-0022 §3).
+pub fn remove_receipts_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT receipt_id, origins FROM app_addon_receipts WHERE origins IS NOT NULL AND \
+             EXISTS (SELECT 1 FROM json_each(app_addon_receipts.origins) WHERE json_each.key = ?1)",
+        )?
+        .query_map([removal.origin().as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut removed = 0;
+    for (id, stored) in rows {
+        if Origins::from_json(Some(&stored))
+            .map_err(sql)?
+            .matches(removal)
+        {
+            removed +=
+                conn.execute("DELETE FROM app_addon_receipts WHERE receipt_id = ?1", [id])?;
+        }
+    }
+    Ok(removed)
+}
+
+/// Removes `plugin`'s receipts holding content of `origin`, of any generation and time: its
+/// grant for that origin was taken away (ADR-0022 Amendment A).
+pub fn remove_plugin_receipts(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM app_addon_receipts WHERE plugin_id = ?1 AND origins IS NOT NULL AND \
+         EXISTS (SELECT 1 FROM json_each(app_addon_receipts.origins) WHERE json_each.key = ?2)",
+        params![plugin.as_str(), origin.as_str()],
+    )
+}
+
+/// Origins in the receipts, with their oldest time and lowest generation.
+pub fn receipts_origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
+    let mut all = Origins::new();
+    let mut stmt =
+        conn.prepare("SELECT origins FROM app_addon_receipts WHERE origins IS NOT NULL")?;
+    for stored in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        all = all.union(&Origins::from_json(Some(&stored?)).map_err(sql)?);
+    }
+    Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
+}
+
+fn sql(e: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(e.to_string().into())
 }
 
 /// The model and answer of `receipt`, if it belongs to `plugin` and is still kept. Another

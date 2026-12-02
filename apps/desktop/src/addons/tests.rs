@@ -1479,14 +1479,23 @@ fn a_view_is_drawn_with_its_own_receipts_and_only_its_drawn_verbs_open() {
             let db = st.db().unwrap();
             let model: dn_core::model::ModelRef = "local:qwen3-8b".parse().unwrap();
             let answer = "Ruben Osei: access to staging, by Thursday";
-            store::add_receipt(&db, &PluginId::new("brief").unwrap(), mine, &model, answer)
-                .unwrap();
+            let none = dn_core::origin::Origins::new();
+            store::add_receipt(
+                &db,
+                &PluginId::new("brief").unwrap(),
+                mine,
+                &model,
+                answer,
+                &none,
+            )
+            .unwrap();
             store::add_receipt(
                 &db,
                 &PluginId::new("other").unwrap(),
                 theirs,
                 &model,
                 answer,
+                &none,
             )
             .unwrap();
         }
