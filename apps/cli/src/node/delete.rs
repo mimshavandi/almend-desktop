@@ -113,8 +113,10 @@ fn delete_keys(
     config: &NodeConfig,
     env: server::Env<'_>,
 ) -> Result<usize, String> {
-    // Never through the desktop's service: what's there is dealt with below.
-    let store = match server::open(&config.secrets.choice(), data_dir, env, false) {
+    // A Node from before still has keys under the desktop's service: the store deletes
+    // those of its records and group keys there too.
+    let installed_before = data_dir.join(DATABASE_FILE).exists();
+    let store = match server::open(&config.secrets.choice(), data_dir, env, installed_before) {
         Ok(s) => s,
         Err(e) if config.secrets != SecretsConfig::Keychain => {
             eprintln!(
@@ -149,8 +151,7 @@ fn delete_keys(
             let own = store
                 .get(&dn_sync::identity::secret_id())
                 .map_err(|e| format!("couldn't read the Node's keys: {e}"))?;
-            deleted +=
-                delete_legacy_keys(&conn, &dn_secrets::KeyringStore::default(), own.as_ref())?;
+            name_legacy_identity(&dn_secrets::KeyringStore::default(), own.as_ref())?;
         }
         let node = DeviceList::members(&conn)
             .map_err(|e| format!("couldn't read the device list: {e}"))?
@@ -182,31 +183,26 @@ fn delete_keys(
     Ok(deleted)
 }
 
-/// A Node from before `ai.almend.node` kept its device keys under the desktop's service,
-/// `ai.almend.app`. The synced records' keys there are the Node's alone, so they're deleted.
-/// Its identity and group keys may be a desktop's on the same user too (they shared them),
-/// so they're left, and named when they're this Node's: the same identity as `own`, the
-/// Node's under its own service, or `own` is missing (it hasn't run since).
-fn delete_legacy_keys(
-    conn: &dn_store::Connection,
+/// A Node from before `ai.almend.node` kept its identity under the desktop's service,
+/// `ai.almend.app`, where the desktop on the same user uses the same name: it's left there,
+/// and named when it's this Node's (the same identity as `own`, or `own` is missing: it
+/// hasn't run since).
+fn name_legacy_identity(
     legacy: &dyn SecretStore,
     own: Option<&dn_secrets::Secret>,
-) -> Result<usize, String> {
-    let deleted = dn_sync::at_rest::delete_keys(conn, legacy)
-        .map_err(|e| format!("couldn't delete the synced records' keys: {e}"))?;
+) -> Result<(), String> {
     let old = legacy
         .get(&dn_sync::identity::secret_id())
         .map_err(|e| format!("couldn't read the keychain: {e}"))?;
     if old.is_some() && (own.is_none() || own == old.as_ref()) {
         eprintln!(
-            "dn node: the keychain items device/identity and device/group.* under \
-             {service} were left: this Node kept them there before it had its own, and the \
-             desktop app on this user uses the same names. If the desktop app isn't used on \
-             this user, remove them by hand",
-            service = dn_secrets::DEFAULT_SERVICE
+            "dn node: the keychain item device/identity under {} was left: this Node kept \
+             it there before it had its own, and the desktop app on this user uses the same \
+             name. If the desktop app isn't used on this user, remove it by hand",
+            dn_secrets::DEFAULT_SERVICE
         );
     }
-    Ok(deleted)
+    Ok(())
 }
 
 /// Deletes everything. The caller has checked that the Node is stopped and that the person
@@ -310,30 +306,6 @@ mod tests {
         assert!(report.files_deleted.contains(&PLAINTEXT_FILE.to_owned()));
         assert!(report.folder_removed);
         assert!(!dir.exists());
-    }
-
-    #[test]
-    fn a_node_from_before_loses_its_records_keys_under_the_desktops_service() {
-        let dir = node_dir("legacy");
-        // The keys as a Node from before kept them, under the desktop's service.
-        let legacy = dn_secrets::MemoryStore::default();
-        let keys = dn_sync::identity::DeviceKeys::load_or_create(&legacy).unwrap();
-        let conn = open_db(&dir).unwrap();
-        dn_sync::at_rest::RecordsKeys::load(&conn, &legacy).unwrap();
-        let records = SecretId::device("records.1");
-        assert!(legacy.get(&records).unwrap().is_some());
-
-        assert_eq!(delete_legacy_keys(&conn, &legacy, None).unwrap(), 1);
-        assert_eq!(legacy.get(&records).unwrap(), None);
-        // The identity may be a desktop's too: it's left, and named.
-        assert!(
-            legacy
-                .get(&dn_sync::identity::secret_id())
-                .unwrap()
-                .is_some()
-        );
-        drop(keys);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

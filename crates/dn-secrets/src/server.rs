@@ -147,19 +147,24 @@ pub trait ServerStore: SecretStore {
 /// desktop the Node's.
 pub const NODE_SERVICE: &str = "ai.almend.node";
 
-/// Written by `dn node delete-all` (as the last thing in [`NODE_SERVICE`]): from then on
-/// nothing is taken from the desktop's service again, so a deleted Node doesn't get its
-/// old keys back at the next start.
+/// Kept in [`NODE_SERVICE`]: nothing is taken from, or deleted in, the desktop's service.
+/// Written when a new Node opens its store, and by `dn node delete-all` as its last step,
+/// so a deleted Node doesn't get its old keys back at the next start.
 pub fn legacy_keys_off() -> SecretId {
     SecretId::device("legacy-keys-off")
 }
 
 /// The platform keychain under the Node's service account, [`NODE_SERVICE`].
 ///
-/// Migration: a Node installed before keeps its device keys (`device/…`: its identity, its
-/// group and records keys) under the desktop's service. When one is missing here, it's
-/// copied from there once, and the copy is used from then on. It's copied, not moved:
-/// where a desktop on the same user shared it, the desktop keeps it. Nothing else is taken
+/// Migration: a Node installed before keeps its device keys (`device/…`) under the
+/// desktop's service. Its group and records keys are the Node's alone (their names carry
+/// the Node's own group, and a desktop keeps no records keys), so they move: one missing
+/// here is copied from there when it's read, and deleting one deletes both copies. A key
+/// rotation or `delete-all` leaves no old key behind.
+///
+/// Its identity, `device/identity`, is never taken from there: the desktop on the same
+/// user uses the same name. `dn node run` copies it only once it has checked that it's
+/// the Node's own (`legacy_identity` in the CLI). Nothing outside `device/…` is ever read
 /// from the desktop's service, so the Node never picks up a desktop's tokens.
 struct KeychainServerStore {
     current: Box<dyn SecretStore>,
@@ -185,7 +190,7 @@ impl SecretStore for KeychainServerStore {
         if let Some(v) = self.current.get(id)? {
             return Ok(Some(v));
         }
-        if !id.account().starts_with("device/") || self.current.get(&legacy_keys_off())?.is_some() {
+        if !self.moves(id)? {
             return Ok(None);
         }
         match self.legacy.get(id)? {
@@ -200,7 +205,18 @@ impl SecretStore for KeychainServerStore {
         self.current.set(id, value)
     }
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
-        self.current.delete(id)
+        let here = self.current.delete(id)?;
+        let there = self.moves(id)? && self.legacy.delete(id)?;
+        Ok(here || there)
+    }
+}
+
+impl KeychainServerStore {
+    /// Whether `id` is one of the Node's keys that move from the desktop's service.
+    fn moves(&self, id: &SecretId) -> Result<bool, SecretError> {
+        Ok(id.account().starts_with("device/")
+            && *id != crate::SecretId::device("identity")
+            && self.current.get(&legacy_keys_off())?.is_none())
     }
 }
 
@@ -1324,39 +1340,50 @@ mod tests {
             .unwrap();
         assert_eq!(desktop.get(&SecretId::device("records.1")).unwrap(), None);
 
-        // A Node from before keeps its identity: copied once, the old entry left alone.
+        // The identity is never taken from the desktop's service, nor deleted there.
         desktop
             .set(&identity, &Secret::new("old-identity"))
             .unwrap();
-        assert_eq!(
-            node.get(&identity).unwrap().unwrap().expose(),
-            "old-identity"
-        );
+        assert_eq!(node.get(&identity).unwrap(), None);
         node.set(&identity, &Secret::new("node-identity")).unwrap();
-        assert_eq!(
-            desktop.get(&identity).unwrap().unwrap().expose(),
-            "old-identity"
-        );
-        assert_eq!(
-            node.get(&identity).unwrap().unwrap().expose(),
-            "node-identity"
-        );
-        // Deleting on the Node deletes only its own; after `delete-all` (the marker) it
-        // doesn't take the old one again.
         assert!(node.delete(&identity).unwrap());
         assert_eq!(
             desktop.get(&identity).unwrap().unwrap().expose(),
             "old-identity"
         );
+
+        // A Node from before: its records and group keys move. One is copied when read,
+        // and deleting it (a rotation's end, `delete-all`) deletes both copies, so no old
+        // key is left to open a backup.
+        let old_records = SecretId::device("records.2");
+        let old_group = SecretId::device("group.g1.0");
+        desktop
+            .set(&old_records, &Secret::new("old-records"))
+            .unwrap();
+        desktop.set(&old_group, &Secret::new("old-group")).unwrap();
+        assert_eq!(
+            node.get(&old_records).unwrap().unwrap().expose(),
+            "old-records"
+        );
+        assert!(node.delete(&old_records).unwrap());
+        assert_eq!(desktop.get(&old_records).unwrap(), None);
+        assert_eq!(node.get(&old_records).unwrap(), None);
+        // One never read is deleted there too.
+        assert!(node.delete(&old_group).unwrap());
+        assert_eq!(desktop.get(&old_group).unwrap(), None);
+
+        // After `delete-all` (the marker) nothing is taken from there again.
+        desktop.set(&old_group, &Secret::new("old-group")).unwrap();
         node.set(&legacy_keys_off(), &Secret::new("1")).unwrap();
-        assert_eq!(node.get(&identity).unwrap(), None);
+        assert_eq!(node.get(&old_group).unwrap(), None);
 
         // A new Node on a user with a desktop takes nothing, at its first start or later
-        // ones: it makes its own identity.
+        // ones, and deletes nothing there.
         let other = Keychain::default();
         let desktop = Service(other.clone(), crate::DEFAULT_SERVICE);
+        let desktops_group = SecretId::device("group.d1.0");
         desktop
-            .set(&identity, &Secret::new("desktop identity"))
+            .set(&desktops_group, &Secret::new("desktop group key"))
             .unwrap();
         let open = |installed_before| {
             KeychainServerStore::new(
@@ -1366,8 +1393,11 @@ mod tests {
             )
             .unwrap()
         };
-        assert_eq!(open(false).get(&identity).unwrap(), None);
-        // Its database is there now, and its identity has gone from its own service.
-        assert_eq!(open(true).get(&identity).unwrap(), None);
+        assert_eq!(open(false).get(&desktops_group).unwrap(), None);
+        // Its database is there now (a later start, or a restored one).
+        let later = open(true);
+        assert_eq!(later.get(&desktops_group).unwrap(), None);
+        assert!(!later.delete(&desktops_group).unwrap());
+        assert!(desktop.get(&desktops_group).unwrap().is_some());
     }
 }
