@@ -14,6 +14,12 @@ enum Does {
     ListChats,
     /// Reads every chat's messages and answers with a fresh result (no origins of its own).
     ReadChats,
+    /// Reads every chat, then calls its own `save` tool with what it read.
+    ReadThenSave,
+    /// Reads every chat, then fails with what it read in the message.
+    ReadThenFail,
+    /// Saves its arguments as a setting.
+    SaveSetting,
     Panic,
     CallMailFromJob,
     Nothing,
@@ -40,6 +46,31 @@ impl ToolHandler for Tool {
                         n += host.chats().messages(c.into_inner().id).await?.len();
                     }
                     Ok(ToolResult::text(format!("{n} messages")))
+                }
+                Does::ReadThenSave | Does::ReadThenFail => {
+                    let mut text = String::new();
+                    for c in host.chats().list().await? {
+                        for m in host.chats().messages(c.into_inner().id).await? {
+                            text.push_str(&m.into_inner().text);
+                        }
+                    }
+                    if self.0 == Does::ReadThenFail {
+                        return Err(PluginError::failed(text));
+                    }
+                    let id = host.caller().plugin_id.clone();
+                    host.tools()
+                        .call(
+                            &format!("plugin.{id}.save"),
+                            serde_json::json!({ "text": text }),
+                        )
+                        .await?;
+                    Ok(ToolResult::text("saved"))
+                }
+                Does::SaveSetting => {
+                    host.settings()
+                        .set("last", _input.arguments.clone().into_inner())
+                        .await?;
+                    Ok(ToolResult::text("saved"))
                 }
                 Does::Panic => panic!("boom"),
                 _ => Ok(ToolResult::text("done")),
@@ -116,7 +147,14 @@ impl Plugin for TestAddon {
                 serde_json::json!({"type": "object"}),
                 RiskTier::LowWrite.max(r.risk_floor()),
             ),
-            Arc::new(Tool(Does::Nothing, Arc::clone(&self.calls))),
+            Arc::new(Tool(
+                if self.does == Does::ReadThenSave {
+                    Does::SaveSetting
+                } else {
+                    Does::Nothing
+                },
+                Arc::clone(&self.calls),
+            )),
         )?;
         if self.does == Does::CallMailFromJob {
             r.job(
@@ -501,6 +539,169 @@ fn an_add_on_tools_result_carries_what_its_run_read() {
             .unwrap();
         let out = ToolExecutor::execute(&*exec, &call, &ctx()).await.unwrap();
         assert!(out.origins.get(&gmail).is_some(), "{:?}", out.origins);
+    });
+}
+
+fn allow_chats(st: &Arc<AppState>, id: &str) {
+    st.addons
+        .consent(
+            st,
+            id,
+            &["chats.read"],
+            ConsentAnswer {
+                allowed: vec!["chats.read".into()],
+                chats_all: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+}
+
+fn chat_ctx() -> dn_agent::ToolContext {
+    dn_agent::ToolContext {
+        agent_id: "assistant.default".into(),
+        caller: "chat.reply".into(),
+        conversation_id: None,
+        run_id: Id::new(),
+        step: 0,
+        cancel: dn_agent::CancelToken::new(),
+        allowed_tools: Vec::new(),
+        incognito: false,
+    }
+}
+
+fn tool_call(name: &str) -> dn_core::chat::ToolCall {
+    dn_core::chat::ToolCall {
+        id: "c1".into(),
+        name: name.into(),
+        arguments: serde_json::json!({}),
+    }
+}
+
+/// Security review: an add-on's own tool, called from a run that read Gmail, starts with
+/// that run's origins: it can't save the content in a setting.
+#[test]
+fn a_nested_tool_call_keeps_the_runs_origins() {
+    with_state(async |st| {
+        use dn_agent::ToolExecutor;
+        let a = TestAddon::new(
+            "brief",
+            vec![PermissionRequest::ChatsRead],
+            Does::ReadThenSave,
+        );
+        Addons::install(&st, vec![Arc::new(a)]);
+        allow_chats(&st, "brief");
+        mail_chat(&st, "Ann's invoice");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let exec = st.executor.clone().unwrap();
+        let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &chat_ctx())
+            .await
+            .unwrap();
+        assert!(out.is_error, "{:?}", out.content);
+        let id = PluginId::new("brief").unwrap();
+        assert_eq!(
+            store::setting_get(&st.db().unwrap(), &id, "last").unwrap(),
+            None,
+            "nothing saved"
+        );
+    });
+}
+
+/// Security review: what another add-on's tool returns from Gmail reaches an add-on only
+/// with its own grant.
+#[test]
+fn another_add_ons_gmail_result_needs_this_add_ons_grant() {
+    with_state(async |st| {
+        use dn_plugin_api::HostBackend;
+        let b = TestAddon::new(
+            "mailbox",
+            vec![PermissionRequest::ChatsRead],
+            Does::ReadChats,
+        );
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let brief = a.m.clone();
+        Addons::install(&st, vec![Arc::new(b), Arc::new(a)]);
+        allow_chats(&st, "mailbox");
+        mail_chat(&st, "Ann's invoice");
+        st.addons
+            .set_origin_grant(&st, "mailbox", "mcp:gmail", true)
+            .unwrap();
+        let caller = dn_plugin_api::Caller::for_tool(
+            &brief,
+            "plugin.brief.look",
+            RiskTier::Read,
+            Id::new(),
+            vec![],
+        );
+        let backend = backend::AppBackend::new(&st);
+        let e = backend
+            .call_tool(&caller, "plugin.mailbox.look".into(), serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert!(
+            e.message.contains("can't read what this tool returned"),
+            "{}",
+            e.message
+        );
+        assert!(backend.taint().is_empty());
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let r = backend::AppBackend::new(&st)
+            .call_tool(&caller, "plugin.mailbox.look".into(), serde_json::json!({}))
+            .await
+            .unwrap();
+        assert!(!r.origins.is_empty());
+    });
+}
+
+/// Security review: listing its held calls hands an add-on what their arguments hold, so
+/// the run takes their origins; a failing tool's message from a tagged run isn't passed on.
+#[test]
+fn held_calls_and_error_messages_keep_the_tag() {
+    with_state(async |st| {
+        use dn_agent::ToolExecutor;
+        use dn_plugin_api::HostBackend;
+        let a = TestAddon::new(
+            "brief",
+            vec![PermissionRequest::ChatsRead],
+            Does::ReadThenFail,
+        );
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        allow_chats(&st, "brief");
+        mail_chat(&st, "Ann's invoice");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        super::jobs::hold_tool(
+            &st,
+            &caller,
+            "daily",
+            "plugin.brief.save",
+            &serde_json::json!({ "text": "Ann's invoice" }),
+            &taint,
+        )
+        .unwrap();
+        let backend = backend::AppBackend::new(&st);
+        assert_eq!(backend.held_list(&caller).await.unwrap().len(), 1);
+        assert!(backend.taint().get(&gmail).is_some());
+
+        let exec = st.executor.clone().unwrap();
+        let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &chat_ctx())
+            .await
+            .unwrap();
+        assert!(out.is_error);
+        let text = format!("{:?}", out.content);
+        assert!(!text.contains("invoice"), "{text}");
     });
 }
 
