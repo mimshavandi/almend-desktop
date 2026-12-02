@@ -1834,59 +1834,72 @@ fn after_delete_all_no_add_on_db_is_made_again() {
     });
 }
 
+/// Runs `jobs` each on its own thread, released together by a barrier, and panics if they
+/// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
+/// are left behind; nothing waits for them).
+fn all_finish(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>) {
+    let start = Arc::new(std::sync::Barrier::new(jobs.len()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let n = jobs.len();
+    for job in jobs {
+        let (start, tx) = (Arc::clone(&start), tx.clone());
+        std::thread::spawn(move || {
+            start.wait();
+            job();
+            let _ = tx.send(());
+        });
+    }
+    for _ in 0..n {
+        rx.recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{what}: a thread hung"));
+    }
+}
+
 /// A tagged write while the sweep, a server's removal and "Delete all" run doesn't hang:
 /// an add-on database's lock is never taken under the main one (#664 review).
 #[test]
 fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
     with_state(async |st| {
-        use dn_plugin_api::{HostBackend, SqlValue};
-        use std::time::Duration;
+        use dn_plugin_api::SqlValue;
         let (caller, gmail) = two_rows(&st, "brief").await;
-        let tagged = backend::AppBackend::new(&st);
-        tagged.add_taint(&dn_core::origin::Origins::one(
+        let taint = dn_core::origin::Origins::one(
             gmail.clone(),
             dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
-        ));
-        let write = |i: usize| {
-            tagged.db_execute(
-                &caller,
-                "INSERT INTO notes (text) VALUES (?1)".into(),
-                vec![SqlValue::Text(format!("n{i}"))],
-            )
+        );
+        // Tagged writes as `db_execute` makes them, on a plain thread.
+        let writes = |n: usize| -> Box<dyn FnOnce() + Send> {
+            let (st, caller, taint) = (Arc::clone(&st), caller.clone(), taint.clone());
+            Box::new(move || {
+                for i in 0..n {
+                    let allowed = || backend::write_allowed(&st, &caller, &taint);
+                    let _ = super::db::execute(
+                        &st,
+                        &caller,
+                        "INSERT INTO notes (text) VALUES (?1)",
+                        &[SqlValue::Text(format!("n{i}"))],
+                        &taint,
+                        allowed,
+                    );
+                }
+            })
         };
-        let sweeper = {
+        let sweeps: Box<dyn FnOnce() + Send> = {
             let st = Arc::clone(&st);
-            std::thread::spawn(move || {
+            Box::new(move || {
                 for _ in 0..60 {
                     let _ = st.sweep_expired();
                     let _ = st.purge_server_content("gmail");
                 }
             })
         };
-        let writes = async {
-            for i in 0..60 {
-                let _ = write(i).await;
-            }
+        all_finish("writes against the sweep", vec![writes(60), sweeps]);
+        // The host's part of "Delete all" (`wipe`), with writes in flight.
+        let wipe_job: Box<dyn FnOnce() + Send> = {
+            let st = Arc::clone(&st);
+            Box::new(move || {
+                wipe(&st);
+            })
         };
-        tokio::time::timeout(Duration::from_secs(60), writes)
-            .await
-            .expect("a write hung against the sweep");
-        let (tx, rx) = std::sync::mpsc::channel();
-        std::thread::spawn(move || {
-            let _ = sweeper.join();
-            let _ = tx.send(());
-        });
-        rx.recv_timeout(Duration::from_secs(60))
-            .expect("the sweep hung against a write");
-        // "Delete all" with writes going on.
-        let more = async {
-            for i in 0..30 {
-                let _ = write(100 + i).await;
-            }
-        };
-        let both = async { tokio::join!(st.addons.delete_all(&st), more) };
-        tokio::time::timeout(Duration::from_secs(60), both)
-            .await
-            .expect("Delete all hung against a write");
+        all_finish("writes against Delete all", vec![writes(200), wipe_job]);
     });
 }

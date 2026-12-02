@@ -854,7 +854,11 @@ impl HostBackend for AppBackend {
 
 /// Whether `caller`'s run, holding `taint`, may write: every ruled service it read is still
 /// granted, and none was revoked meanwhile. Blocking.
-fn write_allowed(app: &AppState, caller: &Caller, taint: &Origins) -> Result<(), PluginError> {
+pub(super) fn write_allowed(
+    app: &AppState,
+    caller: &Caller,
+    taint: &Origins,
+) -> Result<(), PluginError> {
     if taint.is_empty() {
         return Ok(());
     }
