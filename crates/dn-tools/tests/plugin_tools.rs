@@ -39,6 +39,7 @@ impl InProcessTool for Recorder {
                 content: serde_json::json!([{"type": "text", "text": "done"}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }
