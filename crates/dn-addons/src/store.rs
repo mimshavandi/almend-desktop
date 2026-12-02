@@ -47,6 +47,17 @@ pub fn migrations() -> &'static [&'static str] {
         // Using a cloud model needs the person's consent, which this version can't ask for
         // yet: an "off" stored before that rule is put back on.
         "UPDATE app_addon_state SET models_local_only = 1;",
+        // Model receipts (ADR-0013 §10.3): which model wrote text an add-on's view shows, and
+        // what it wrote, so a view can show under the model's badge only text from that run.
+        // Kept for as long as the add-on's data, and only ever resolved for its own add-on.
+        "CREATE TABLE app_addon_receipts (
+            receipt_id TEXT PRIMARY KEY,
+            plugin_id  TEXT NOT NULL,
+            model      TEXT NOT NULL,
+            answer     TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE INDEX app_addon_receipts_plugin ON app_addon_receipts (plugin_id);",
     ]
 }
 
@@ -386,6 +397,42 @@ pub fn setting_remove(conn: &Connection, plugin: &PluginId, key: &str) -> rusqli
     Ok(())
 }
 
+/// Records a model run of `plugin` under `receipt`: the model and its answer.
+pub fn add_receipt(
+    conn: &Connection,
+    plugin: &PluginId,
+    receipt: Id,
+    model: &dn_core::model::ModelRef,
+    answer: &str,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_addon_receipts (receipt_id, plugin_id, model, answer)
+         VALUES (?1, ?2, ?3, ?4)",
+        params![
+            receipt.to_string(),
+            plugin.as_str(),
+            model.to_string(),
+            answer
+        ],
+    )?;
+    Ok(())
+}
+
+/// The model and answer of `receipt`, if it belongs to `plugin` and is still kept. Another
+/// add-on's receipt is `None`, exactly like one that doesn't exist.
+pub fn receipt(
+    conn: &Connection,
+    plugin: &PluginId,
+    receipt: Id,
+) -> rusqlite::Result<Option<(String, String)>> {
+    conn.query_row(
+        "SELECT model, answer FROM app_addon_receipts WHERE receipt_id = ?1 AND plugin_id = ?2",
+        params![receipt.to_string(), plugin.as_str()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
 /// Removes everything stored for one add-on: ownership, state, consent and settings.
 pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     for table in [
@@ -393,6 +440,7 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
         "app_addon_state",
         "app_addon_permissions",
         "app_addon_settings",
+        "app_addon_receipts",
     ] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE plugin_id = ?1"),
@@ -406,7 +454,8 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
 pub fn delete_all(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
-         DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;",
+         DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;
+         DELETE FROM app_addon_receipts;",
     )
 }
 
