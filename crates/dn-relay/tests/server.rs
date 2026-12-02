@@ -396,3 +396,37 @@ async fn owner_requests_count_against_the_senders_address_too() {
         StatusCode::TOO_MANY_REQUESTS
     );
 }
+
+#[tokio::test]
+async fn a_body_that_never_arrives_is_dropped_and_counted_against_its_sender() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let relay = start(
+        Limits {
+            open_per_minute: 1,
+            ..Limits::default()
+        },
+        false,
+    )
+    .await;
+    let owner = DeviceKeys::generate().unwrap();
+    let id = id_of(&owner);
+    relay.create(&owner, Kind::Open, None).await;
+    let addr = relay.url.trim_start_matches("http://").to_owned();
+    let mut slow = tokio::net::TcpStream::connect(&addr).await.unwrap();
+    // Promises 100 bytes and sends none of them.
+    let head = format!(
+        "POST /v1/mailboxes/{}/messages HTTP/1.1\r\nhost: x\r\ncontent-length: 100\r\n\r\n",
+        id.to_b64()
+    );
+    slow.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = String::new();
+    let mut buf = [0u8; 512];
+    let n = tokio::time::timeout(std::time::Duration::from_secs(15), slow.read(&mut buf))
+        .await
+        .expect("the Relay answers within its body time")
+        .unwrap();
+    answer.push_str(&String::from_utf8_lossy(&buf[..n]));
+    assert!(answer.starts_with("HTTP/1.1 400"), "{answer}");
+    // The slow request used up this sender's minute, before its body was read.
+    assert_eq!(relay.deliver(id, b"x").await, StatusCode::TOO_MANY_REQUESTS);
+}
