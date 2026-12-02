@@ -10,6 +10,8 @@ rust-version.workspace = true
 [features]
 # The HTTP server (`almend-relay`, #315). The desktop app and the Node don't turn it on.
 server = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json"]
+# The HTTP client: `HttpRelay`, the pairing Relay over HTTPS (#315).
+client = ["dep:reqwest", "dep:serde_json"]
 
 [[bin]]
 name = "almend-relay"
@@ -21,6 +23,7 @@ aws-lc-rs.workspace = true
 axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"], optional = true }
 dn-store.workspace = true
 dn-sync.workspace = true
+reqwest = { workspace = true, optional = true }
 rusqlite.workspace = true
 serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }

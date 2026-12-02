@@ -5,6 +5,8 @@
 //! holds only ciphertext and per-mailbox limits: it never decrypts, and keeps no network
 //! addresses (the rate limiter holds salted hashes in memory only).
 
+#[cfg(feature = "client")]
+pub mod client;
 pub mod limits;
 pub mod rate;
 pub mod request;
