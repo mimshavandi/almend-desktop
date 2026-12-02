@@ -352,7 +352,7 @@ impl HostBackend for AppBackend {
     ) -> BoxFuture<'a, Result<(String, dn_plugin_api::ReceiptId), PluginError>> {
         Box::pin(async move {
             let app = self.app()?;
-            super::model::run_with_receipt(app, caller.clone(), slot, prompt).await
+            super::model::run_with_receipt(app, caller.clone(), slot, prompt, self.taint()).await
         })
     }
 

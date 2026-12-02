@@ -286,7 +286,7 @@ pub async fn run_with(
     job: Option<JobRun>,
     taint: dn_core::origin::Origins,
 ) -> Result<String, PluginError> {
-    run_model_of(app, caller, slot, prompt, job)
+    run_model_of(app, caller, slot, prompt, job, taint)
         .await
         .map(|(text, _)| text)
 }
@@ -299,9 +299,23 @@ pub async fn run_with_receipt(
     caller: Caller,
     slot: ModelSlot,
     prompt: ModelPrompt,
+    taint: dn_core::origin::Origins,
 ) -> Result<(String, dn_plugin_api::ReceiptId), PluginError> {
+    // A receipt keeps the answer for a view to show, with no origin: an answer written from
+    // a ruled service's content would outlive the rule (ADR-0022 Amendment A).
+    if !taint.is_empty() {
+        return Err(PluginError::new(
+            ErrorKind::NotAllowed,
+            format!(
+                "{} read content from a connected service in this run, so its model answer \
+                 can't be kept for a view",
+                caller.plugin_name
+            ),
+        ));
+    }
     let job = job_run(&app, &caller)?;
-    let (text, model) = run_model_of(Arc::clone(&app), caller.clone(), slot, prompt, job).await?;
+    let (text, model) =
+        run_model_of(Arc::clone(&app), caller.clone(), slot, prompt, job, taint).await?;
     let receipt = dn_core::Id::new();
     let answer = text.clone();
     tauri::async_runtime::spawn_blocking(move || {
@@ -323,6 +337,7 @@ async fn run_model_of(
     slot: ModelSlot,
     prompt: ModelPrompt,
     job: Option<JobRun>,
+    taint: dn_core::origin::Origins,
 ) -> Result<(String, ModelRef), PluginError> {
     let name = caller.plugin_name.clone();
     if prompt.instructions.trim().is_empty() && prompt.request.trim().is_empty() {
