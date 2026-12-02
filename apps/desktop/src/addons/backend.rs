@@ -473,7 +473,9 @@ impl HostBackend for AppBackend {
                     }),
                 },
                 caller.allowed_tools.clone(),
-            );
+            )
+            // An add-on tool called from here starts with what this run read.
+            .with_origins(self.taint());
             let call = ToolCall {
                 id: Id::new().to_string(),
                 name: capability_id,
@@ -496,6 +498,28 @@ impl HostBackend for AppBackend {
                                     "Access to this service ended while the tool ran",
                                 )
                             })?;
+                    }
+                    // What another add-on's tool returns may hold a ruled service's content:
+                    // this add-on needs its own grant for each (ADR-0022 Amendment A).
+                    if !out.output.origins.is_empty() {
+                        let settings = app
+                            .settings()
+                            .map_err(|e| PluginError::unavailable(e.message))?;
+                        for (o, _) in out.output.origins.iter() {
+                            if crate::origins::rule_for(&settings, o).is_none() {
+                                continue;
+                            }
+                            let granted =
+                                self.db(|db| store::has_origin_grant(db, &caller.plugin_id, o))?;
+                            if !granted {
+                                return Err(PluginError::not_allowed(format!(
+                                    "{} can't read what this tool returned: it holds content \
+                                     from {}, which you haven't allowed it to read",
+                                    caller.plugin_name,
+                                    crate::origins::service_name(&settings, o)
+                                )));
+                            }
+                        }
                     }
                     self.add_taint(&stamped);
                     self.add_taint(&out.output.origins);
@@ -639,7 +663,12 @@ impl HostBackend for AppBackend {
     ) -> BoxFuture<'a, Result<Vec<dn_plugin_api::HeldCall>, PluginError>> {
         let r = self
             .app()
-            .and_then(|app| super::jobs::held_of_addon(&app, &caller.plugin_id));
+            .and_then(|app| super::jobs::held_of_addon(&app, &caller.plugin_id))
+            .map(|(calls, origins)| {
+                // Their arguments hold what the runs that queued them read.
+                self.add_taint(&origins);
+                calls
+            });
         ready(r)
     }
 
@@ -811,6 +840,9 @@ impl dn_tools::InProcessTool for ToolBridge {
                 ctx.allowed_tools.clone(),
             );
             let backend = AppBackend::new(&state);
+            // Called from a run that read a service's content (another add-on's, or a held
+            // call's): this run starts with it.
+            backend.add_taint(&ctx.origins);
             let host = Host::new(
                 Arc::clone(&backend) as Arc<dyn HostBackend>,
                 self.grants.clone(),
@@ -821,6 +853,14 @@ impl dn_tools::InProcessTool for ToolBridge {
             let input = ToolInput::new(arguments, cancel);
             match guarded(self.handler.call(&host, input)).await {
                 Some(Ok(r)) => Ok(mcp_output(r, &backend.taint())),
+                // The message may quote what the run read: a tagged run's isn't passed on
+                // (an error carries no origins).
+                Some(Err(_)) if !backend.taint().is_empty() => Err(ToolError::new(
+                    id,
+                    ToolErrorKind::ToolFailed,
+                    "the handler failed in a run that holds a connected service's content",
+                )
+                .with_model_message(format!("{} reported an error.", self.manifest.name))),
                 Some(Err(e)) => Err(ToolError::new(id, ToolErrorKind::ToolFailed, &e.message)
                     .with_model_message(e.message)),
                 None => {

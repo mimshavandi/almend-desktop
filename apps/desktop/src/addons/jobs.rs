@@ -495,7 +495,9 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         },
         Vec::new(),
     )
-    .with_approval(token);
+    .with_approval(token)
+    // An add-on tool it calls starts with what the run that queued it read.
+    .with_origins(call.origins.clone());
     let result = exec
         .execute(&ctx, &tc)
         .await
@@ -573,17 +575,19 @@ fn held_error(e: dn_jobs::JobsError) -> PluginError {
 }
 
 /// The add-on's own calls waiting for the person's answer.
+/// The add-on's waiting calls, and the origins of what their arguments hold.
 pub(crate) fn held_of_addon(
     state: &AppState,
     plugin: &PluginId,
-) -> Result<Vec<dn_plugin_api::HeldCall>, PluginError> {
+) -> Result<(Vec<dn_plugin_api::HeldCall>, dn_core::origin::Origins), PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
-    held::waiting_for(&lock(&db), plugin, now)
-        .map_err(held_error)?
-        .into_iter()
-        .map(held_call)
-        .collect()
+    let rows = held::waiting_for(&lock(&db), plugin, now).map_err(held_error)?;
+    let origins = rows.iter().fold(dn_core::origin::Origins::new(), |all, h| {
+        all.union(&h.origins)
+    });
+    let calls = rows.into_iter().map(held_call).collect::<Result<_, _>>()?;
+    Ok((calls, origins))
 }
 
 /// The add-on takes back its own held call.
