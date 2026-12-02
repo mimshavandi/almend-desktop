@@ -1457,7 +1457,12 @@ impl Executor {
                 Ok(out) => {
                     let v = serde_json::to_value(out)
                         .map_err(|e| ToolError::new(&id, ToolErrorKind::Ledger, e.to_string()))?;
-                    self.with_ledger(&id, |c| ledger::succeed(c, key, &v))?;
+                    self.with_ledger(&id, |c| {
+                        ledger::succeed(c, key, &v)?;
+                        // An add-on tool's output carries what its run read (ADR-0022
+                        // Amendment A): its row goes with that content.
+                        ledger::add_origins(c, key, &out.origins)
+                    })?;
                 }
                 Err(e) if e.maybe_executed => {
                     self.with_ledger(&id, |c| ledger::mark_unknown(c, key, &e.developer_message))?;

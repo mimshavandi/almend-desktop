@@ -124,6 +124,7 @@ fn text(t: &str) -> McpCallOutput {
         content: json!([{"type": "text", "text": t}]),
         structured_content: None,
         is_error: false,
+        origins: Default::default(),
     }
 }
 

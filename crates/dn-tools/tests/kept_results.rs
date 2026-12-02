@@ -27,6 +27,7 @@ impl InProcessTool for Long {
                 content: serde_json::json!([{"type": "text", "text": text}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }

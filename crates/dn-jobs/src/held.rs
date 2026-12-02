@@ -690,6 +690,40 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     Ok(changed)
 }
 
+/// Removes `plugin`'s held calls holding content of `origin`, of any generation and time
+/// (ADR-0022 Amendment A: its grant for that origin was taken away). Like
+/// [`remove_by_origin`], a running one keeps its row without its content.
+pub fn remove_plugin_origin(
+    conn: &Connection,
+    plugin: &dn_plugin_api::PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<usize> {
+    let ids: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT id, state FROM held_approvals WHERE plugin_id = ?1 AND origins IS NOT NULL \
+             AND EXISTS (SELECT 1 FROM json_each(held_approvals.origins) WHERE json_each.key = ?2)",
+        )?
+        .query_map(params![plugin.as_str(), origin.as_str()], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+        .collect::<rusqlite::Result<_>>()?;
+    let marker = "Removed: this add-on may no longer read where this came from.";
+    let marker_json = serde_json::Value::from(marker).to_string();
+    let mut changed = 0;
+    for (id, state) in ids {
+        changed += if state == HeldState::Running.as_str() {
+            conn.execute(
+                "UPDATE held_approvals SET arguments = ?2, arguments_sha256 = ?3, summary = ?4, \
+                 origins = NULL WHERE id = ?1",
+                params![id, marker_json, sha256_hex(&marker_json), marker],
+            )?
+        } else {
+            conn.execute("DELETE FROM held_approvals WHERE id = ?1", [id])?
+        };
+    }
+    Ok(changed)
+}
+
 /// Origins in the held calls, with their oldest time and lowest generation.
 pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
     let mut all = Origins::new();

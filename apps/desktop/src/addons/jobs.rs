@@ -447,13 +447,18 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         .executor
         .clone()
         .ok_or_else(|| "Tools aren't available.".to_owned())?;
-    // Held before the service had a data rule: it still doesn't run for an add-on (ADR-0022).
-    if exec.origin_for(&call.tool).is_some() {
-        return Err(format!(
-            "{} can't use {}: add-ons can't read content from connected services yet, so the \
-             call wasn't run.",
-            manifest.name, call.tool
-        ));
+    // A connected service's tool runs for an add-on only while it has the grant (ADR-0022
+    // Amendment A): taken away since the call was held, it doesn't run.
+    if let Some(origin) = exec.origin_for(&call.tool) {
+        let granted =
+            super::store::has_origin_grant(&*state.db().map_err(|e| e.message)?, plugin, &origin)
+                .map_err(|e| e.to_string())?;
+        if !granted {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name, call.tool
+            ));
+        }
     }
     let name = state
         .addons
@@ -508,6 +513,7 @@ pub(crate) fn hold_tool(
     job_id: &str,
     tool: &str,
     arguments: &serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<(), PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let summary = state
@@ -516,8 +522,13 @@ pub(crate) fn hold_tool(
         .and_then(|e| e.resolve(tool))
         .map(|c| c.title.unwrap_or(c.tool_name))
         .unwrap_or_else(|| tool.to_owned());
-    held::hold(
-        &lock(&db),
+    // The call keeps what its run read (ADR-0022 §2).
+    let conn = lock(&db);
+    dn_store::retention::check_writable(&conn, taint).map_err(|_| {
+        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
+    })?;
+    held::hold_tagged(
+        &conn,
         &HoldRequest {
             job: JobKey::new(caller.plugin_id.clone(), job_id),
             run: caller.run,
@@ -525,10 +536,12 @@ pub(crate) fn hold_tool(
             arguments: arguments.clone(),
             summary,
         },
+        taint,
         None,
         now(),
     )
     .map_err(|e| PluginError::failed(e.to_string()))?;
+    drop(conn);
     state.addons.jobs.changed();
     Ok(())
 }
@@ -593,6 +606,7 @@ pub(crate) fn replace_held(
     caller: &Caller,
     id: dn_core::Id,
     arguments: serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<dn_plugin_api::HeldCall, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
@@ -615,7 +629,11 @@ pub(crate) fn replace_held(
             ),
         ));
     }
-    let new = held::replace(&conn, &caller.plugin_id, id, &arguments, now).map_err(held_error)?;
+    dn_store::retention::check_writable(&conn, taint).map_err(|_| {
+        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
+    })?;
+    let new = held::replace_tagged(&conn, &caller.plugin_id, id, &arguments, taint, now)
+        .map_err(held_error)?;
     drop(conn);
     state.addons.jobs.changed();
     held_call(new)
