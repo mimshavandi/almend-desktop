@@ -133,6 +133,10 @@ const COMMANDS: &[&str] = &[
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
+    // The artifact bridge (ADR-0024 §4): main webview only.
+    "artifact_render_open",
+    "artifact_render_close",
+    "artifact_bridge_call",
     "watch_local_models",
     "download_model",
     "pause_download",

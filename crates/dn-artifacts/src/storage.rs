@@ -19,6 +19,17 @@ pub const MAX_KEY_BYTES: usize = 512;
 
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 
+/// Raises an artifact's storage epoch: renders opened before it can't use storage any more.
+pub(crate) fn end_renders(conn: &Connection, artifact_id: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO artifact_storage_state (artifact_id, epoch)
+         SELECT ?1, 1 WHERE EXISTS (SELECT 1 FROM artifact_artifacts WHERE id = ?1)
+         ON CONFLICT (artifact_id) DO UPDATE SET epoch = epoch + 1",
+        [artifact_id],
+    )?;
+    Ok(())
+}
+
 /// The person's answer for one item of one artifact.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct Grant {
@@ -126,6 +137,21 @@ impl<'c> ArtifactData<'c> {
         })
     }
 
+    /// The storage's epoch: a render records it when it opens, and may use storage only while
+    /// it is unchanged. It goes up when a removal touches the artifact and on [`Self::clear`],
+    /// so code that still holds removed data in memory can't write it back.
+    pub fn epoch(&self, id: Id) -> Result<i64> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT epoch FROM artifact_storage_state WHERE artifact_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0))
+    }
+
     pub fn get(&self, id: Id, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
@@ -138,9 +164,10 @@ impl<'c> ArtifactData<'c> {
     }
 
     /// Store `value` under `key`, tagged with the writing version's `origins` **and every origin
-    /// already anywhere in this artifact's storage**: code can read a tagged value and write it
-    /// back under any key, so the store is tainted as a whole (ADR-0022). A removal then deletes
-    /// everything written while tagged data was present. Refused (and nothing changes) when the
+    /// this artifact's storage has held**: code can read a tagged value and write it back under
+    /// any key, or delete it and write it back, so the store is tainted as a whole (ADR-0022)
+    /// and stays so until a removal of that origin or [`Self::clear`]. A removal then deletes
+    /// everything written while it was there. Refused (and nothing changes) when the
     /// artifact's storage would go over [`MAX_STORAGE_BYTES`].
     pub fn set(&self, id: Id, key: &str, value: &str, origins: &Origins) -> Result<()> {
         if key.is_empty() || key.len() > MAX_KEY_BYTES {
@@ -163,8 +190,21 @@ impl<'c> ArtifactData<'c> {
                 needed: total,
             });
         }
-        // The store's origins include this key's own, so an overwrite keeps them too.
-        let mut tagged = origins.clone();
+        // The store's origins include this key's own, so an overwrite keeps them too, and the
+        // sticky ones of values already deleted.
+        let sticky: Option<String> = tx
+            .conn
+            .query_row(
+                "SELECT origins FROM artifact_storage_state WHERE artifact_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut tagged = origins.union(
+            &Origins::from_json(sticky.as_deref())
+                .map_err(|e| ArtifactError::Corrupt(format!("storage origins: {e}")))?,
+        );
         let mut st = tx.conn.prepare(
             "SELECT origins FROM artifact_storage WHERE artifact_id = ?1 AND origins IS NOT NULL",
         )?;
@@ -183,6 +223,13 @@ impl<'c> ArtifactData<'c> {
             ),
             params![id.to_string(), key, value, tagged.to_json()],
         )?;
+        if !tagged.is_empty() {
+            tx.conn.execute(
+                "INSERT INTO artifact_storage_state (artifact_id, origins) VALUES (?1, ?2)
+                 ON CONFLICT (artifact_id) DO UPDATE SET origins = excluded.origins",
+                params![id.to_string(), tagged.to_json()],
+            )?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -216,12 +263,21 @@ impl<'c> ArtifactData<'c> {
         Ok(n as usize)
     }
 
-    /// Clear storage: everything the artifact stored. Returns how many keys went.
+    /// Clear storage: everything the artifact stored, and its origins. Renders opened before
+    /// can't use storage any more. Returns how many keys went.
     pub fn clear(&self, id: Id) -> Result<usize> {
-        Ok(self.conn.execute(
+        let tx = WriteTx::begin(self.conn)?;
+        let n = tx.conn.execute(
             "DELETE FROM artifact_storage WHERE artifact_id = ?1",
             [id.to_string()],
-        )?)
+        )?;
+        tx.conn.execute(
+            "UPDATE artifact_storage_state SET origins = NULL WHERE artifact_id = ?1",
+            [id.to_string()],
+        )?;
+        end_renders(tx.conn, &id.to_string())?;
+        tx.commit()?;
+        Ok(n)
     }
 }
 
@@ -431,5 +487,146 @@ mod tests {
         assert_eq!(n, 1);
         assert_eq!(d.keys(id).unwrap(), ["mine"]);
         assert!(origins_present(&c).unwrap().is_empty());
+    }
+
+    fn revoke_gmail(c: &Connection) {
+        remove_by_origin(
+            c,
+            &Removal::Revoke {
+                origin: OriginId::mcp("gmail").unwrap(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+    }
+
+    /// Ordinary "clear and save state": an untagged version reads everything, deletes it and
+    /// writes it back. The store still remembers the mail origin, so the revoke removes it.
+    #[test]
+    fn deleting_and_writing_back_keeps_the_tag() {
+        let c = db();
+        let id = artifact(&c, Id::new(), &[]);
+        let d = ArtifactData::new(&c);
+        d.set(id, "state", "lease ends May SECRET", &gmail())
+            .unwrap();
+        let held = d.get(id, "state").unwrap().unwrap();
+        assert!(d.delete(id, "state").unwrap());
+        d.set(id, "state", &held, &Origins::new()).unwrap();
+        assert!(
+            origins_present(&c)
+                .unwrap()
+                .iter()
+                .any(|(o, _)| o.as_str() == "mcp:gmail")
+        );
+        let before = d.epoch(id).unwrap();
+        revoke_gmail(&c);
+        assert!(d.keys(id).unwrap().is_empty());
+        assert!(d.epoch(id).unwrap() > before, "live renders end");
+        // The tag goes with the removal: new writes are untagged again.
+        d.set(id, "fresh", "v", &Origins::new()).unwrap();
+        assert!(origins_present(&c).unwrap().is_empty());
+    }
+
+    #[test]
+    fn clearing_storage_forgets_its_origins_and_ends_renders() {
+        let c = db();
+        let id = artifact(&c, Id::new(), &[]);
+        let d = ArtifactData::new(&c);
+        assert_eq!(d.epoch(id).unwrap(), 0);
+        d.set(id, "k", "v", &gmail()).unwrap();
+        assert_eq!(d.clear(id).unwrap(), 1);
+        assert_eq!(d.epoch(id).unwrap(), 1);
+        d.set(id, "k", "v", &Origins::new()).unwrap();
+        assert!(origins_present(&c).unwrap().is_empty());
+        // A removal that touches nothing here doesn't end its renders.
+        revoke_gmail(&c);
+        assert_eq!(d.epoch(id).unwrap(), 1);
+        // Clearing an artifact that doesn't exist is still nothing.
+        assert_eq!(d.clear(Id::new()).unwrap(), 0);
+    }
+
+    fn gmail_at(day: i64) -> Origins {
+        Origins::one(
+            OriginId::mcp("gmail").unwrap(),
+            Stamp {
+                generation: 0,
+                first_at_ms: day * 86_400_000,
+            },
+        )
+    }
+
+    /// An expiry removes the oldest mail value, not the newer one: the store still remembers
+    /// mail, so writing the newer one back from an untagged version keeps it tagged.
+    #[test]
+    fn a_partial_removal_keeps_the_origin_while_anything_still_carries_it() {
+        let c = db();
+        let id = artifact(&c, Id::new(), &[]);
+        let d = ArtifactData::new(&c);
+        // Two artifacts' worth of values, written at day 1 and at day 29 (each alone in its
+        // artifact's store, so each keeps its own stamp).
+        let other = artifact(&c, Id::new(), &[]);
+        d.set(id, "old", "day 1", &gmail_at(1)).unwrap();
+        d.set(other, "new", "day 29", &gmail_at(29)).unwrap();
+        let expire = |day: i64| Removal::Expire {
+            origin: OriginId::mcp("gmail").unwrap(),
+            before_ms: day * 86_400_000,
+        };
+        remove_by_origin(&c, &expire(1)).unwrap();
+        assert!(d.keys(id).unwrap().is_empty());
+        // `id`'s store has nothing from mail left: its writes are untagged again.
+        d.set(id, "fresh", "v", &Origins::new()).unwrap();
+        // `other` is untouched: read, delete, write back untagged, and it is still mail.
+        let held = d.get(other, "new").unwrap().unwrap();
+        d.delete(other, "new").unwrap();
+        d.set(other, "new", &held, &Origins::new()).unwrap();
+        remove_by_origin(&c, &expire(29)).unwrap();
+        assert!(d.keys(other).unwrap().is_empty());
+        assert_eq!(d.keys(id).unwrap(), ["fresh"]);
+
+        // In one store: B (day 29) is written first, then A (day 1). Expiring day 1 deletes A
+        // only, and the store keeps mail at B's stamp, so B written back untagged is still
+        // mail when day 29 expires.
+        let one = artifact(&c, Id::new(), &[]);
+        d.set(one, "b", "day 29", &gmail_at(29)).unwrap();
+        d.set(one, "a", "day 1", &gmail_at(1)).unwrap();
+        remove_by_origin(&c, &expire(1)).unwrap();
+        assert_eq!(d.keys(one).unwrap(), ["b"]);
+        let held = d.get(one, "b").unwrap().unwrap();
+        d.delete(one, "b").unwrap();
+        d.set(one, "b", &held, &Origins::new()).unwrap();
+        remove_by_origin(&c, &expire(29)).unwrap();
+        assert!(d.keys(one).unwrap().is_empty(), "written back, still mail");
+    }
+
+    /// The migration fills the store's origins from the values already there.
+    #[test]
+    fn the_migration_backfills_the_stores_origins() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let all = crate::store::migrations();
+        for m in &all[..all.len() - 1] {
+            c.execute_batch(m).unwrap();
+        }
+        let id = artifact(&c, Id::new(), &[]);
+        c.execute(
+            "INSERT INTO artifact_storage (artifact_id, key, value, origins, updated_at)
+             VALUES (?1, 'k', 'v', ?2, 't')",
+            params![id.to_string(), gmail_at(3).to_json()],
+        )
+        .unwrap();
+        c.execute_batch(all[all.len() - 1]).unwrap();
+        let d = ArtifactData::new(&c);
+        let held = d.get(id, "k").unwrap().unwrap();
+        d.delete(id, "k").unwrap();
+        d.set(id, "k", &held, &Origins::new()).unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Expire {
+                origin: OriginId::mcp("gmail").unwrap(),
+                before_ms: 3 * 86_400_000,
+            },
+        )
+        .unwrap();
+        assert!(d.keys(id).unwrap().is_empty());
     }
 }

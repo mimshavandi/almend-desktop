@@ -571,6 +571,9 @@ function fakeApi() {
       if (!a) throw { code: "not_found", message: "gone" };
       return structuredClone(a);
     },
+    artifactRenderOpen: async () => ({ render: "r", token: "t" }),
+    artifactRenderClose: async () => null,
+    artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
     rollbackArtifact: async (_cid, aid, to) => {
       const a = artifacts.find((x) => x.id === aid);
       const src = a?.versions.find((v) => v.n === to);

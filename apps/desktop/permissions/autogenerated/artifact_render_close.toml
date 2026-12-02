@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-render-close"
+description = "Enables the artifact_render_close command without any pre-configured scope."
+commands.allow = ["artifact_render_close"]
+
+[[permission]]
+identifier = "deny-artifact-render-close"
+description = "Denies the artifact_render_close command without any pre-configured scope."
+commands.deny = ["artifact_render_close"]

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-bridge-call"
+description = "Enables the artifact_bridge_call command without any pre-configured scope."
+commands.allow = ["artifact_bridge_call"]
+
+[[permission]]
+identifier = "deny-artifact-bridge-call"
+description = "Denies the artifact_bridge_call command without any pre-configured scope."
+commands.deny = ["artifact_bridge_call"]
