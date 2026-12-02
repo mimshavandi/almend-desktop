@@ -941,6 +941,96 @@ fn a_grant_taken_away_during_a_hold_is_seen_by_it() {
     });
 }
 
+/// Review of the #661 merge: a model receipt is kept under the same under-lock grant check as
+/// a held call or a memory. A grant taken away while a run is answering leaves no tagged
+/// receipt (the keep waits for the take-away to commit, then refuses); with the grant it's
+/// kept with the run's origin, and an untainted run needs none.
+#[test]
+fn a_grant_taken_away_while_a_receipt_is_kept_is_seen_by_it() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        mail_chat(&st, "x");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let id = PluginId::new("brief").unwrap();
+        let model: dn_core::model::ModelRef = "local:qwen3-8b".parse().unwrap();
+
+        // With the grant: kept, tagged with Gmail.
+        let kept = Id::new();
+        super::model::keep_receipt(
+            &st.db().unwrap(),
+            &caller,
+            kept,
+            &model,
+            "Ann's invoice",
+            &taint,
+        )
+        .unwrap();
+        assert!(
+            store::receipt(&st.db().unwrap(), &id, kept)
+                .unwrap()
+                .is_some()
+        );
+        // A run that read nothing needs no grant.
+        let plain = Id::new();
+        super::model::keep_receipt(
+            &st.db().unwrap(),
+            &caller,
+            plain,
+            &model,
+            "likes short briefs",
+            &dn_core::origin::Origins::new(),
+        )
+        .unwrap();
+
+        // The take-away holds the write lock and commits while the keep waits for it.
+        let main = st.db().unwrap();
+        let tx =
+            rusqlite::Transaction::new_unchecked(&main, rusqlite::TransactionBehavior::Immediate)
+                .unwrap();
+        store::revoke_origin(&tx, &id, &gmail).unwrap();
+        store::remove_plugin_receipts(&tx, &id, &gmail).unwrap();
+        let (st2, caller2, taint2, model2) = (
+            Arc::clone(&st),
+            caller.clone(),
+            taint.clone(),
+            model.clone(),
+        );
+        let late = Id::new();
+        let keep = std::thread::spawn(move || {
+            let db = st2.db().unwrap();
+            super::model::keep_receipt(&db, &caller2, late, &model2, "Ann's invoice 2", &taint2)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        tx.commit().unwrap();
+        drop(main);
+        let e = keep.join().unwrap().unwrap_err();
+        assert!(e.message.contains("may no longer read"), "{}", e.message);
+        let db = st.db().unwrap();
+        assert!(
+            store::receipt(&db, &id, late).unwrap().is_none(),
+            "none left behind"
+        );
+        assert!(
+            store::receipt(&db, &id, kept).unwrap().is_none(),
+            "the take-away removed it"
+        );
+        assert!(
+            store::receipt(&db, &id, plain).unwrap().is_some(),
+            "an untainted one stays"
+        );
+    });
+}
+
 /// Review of #661 (5): a service removed with its rules takes the add-ons' grants along,
 /// and a grant for a service that's gone can still be turned off.
 #[test]
