@@ -3,6 +3,7 @@
 //! time, a random nonce and the hash of the body, so it can't be replayed on another
 //! mailbox or operation, or after a short window.
 
+use crate::limits::Limits;
 use crate::rate::Hashed;
 use crate::{RelayError, Result};
 use aws_lc_rs::digest::{SHA256, digest};
@@ -14,7 +15,6 @@ use std::collections::{HashMap, HashSet, VecDeque};
 
 /// How far a request's time may differ from the Relay's clock.
 pub const SKEW_SECS: u64 = 120;
-const MAX_NONCES: usize = 200_000;
 /// Requests one key can have in flight inside the replay window (240 s): about 2 a second,
 /// enough for a device sending a chunked sync (ADR-0016 §4.3) and fetching meanwhile.
 /// Requests that can't work are refused before they take a slot.
@@ -106,7 +106,7 @@ impl SignedRequest {
         body: &[u8],
         now: u64,
         nonces: &mut NonceCache,
-        address: Hashed,
+        slot: Slot,
     ) -> Result<()> {
         if self.time.abs_diff(now) > SKEW_SECS {
             return Err(RelayError::BadTime);
@@ -125,7 +125,7 @@ impl SignedRequest {
             ),
             &self.signature,
         )?;
-        nonces.insert(*signer, self.nonce, address, now)
+        nonces.insert(*signer, self.nonce, slot, now)
     }
 }
 
@@ -136,12 +136,42 @@ impl SignedRequest {
 pub struct NonceCache {
     seen: HashSet<([u8; 32], [u8; 16])>,
     /// In the order they were recorded, so old ones leave from the front.
-    order: VecDeque<(u64, [u8; 32], [u8; 16], Hashed)>,
+    order: VecDeque<(u64, [u8; 32], [u8; 16], Slot)>,
     per_signer: HashMap<[u8; 32], u32>,
-    /// Slots held per sender address, so no one address can use up everyone's share.
+    /// Slots held per sender address, and per network block (an IPv6 /48, an IPv4 /24), so
+    /// no one address or block can use up everyone's share.
     per_address: HashMap<Hashed, u32>,
-    /// How many one address may hold at once.
-    address_cap: Option<u32>,
+    per_group: HashMap<Hashed, u32>,
+    caps: Caps,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct Caps {
+    total: usize,
+    reserve: usize,
+    address: Option<u32>,
+    group: Option<u32>,
+}
+
+impl Default for Caps {
+    fn default() -> Self {
+        Self {
+            total: 200_000,
+            reserve: 0,
+            address: None,
+            group: None,
+        }
+    }
+}
+
+/// Where a request's replay-cache slot is charged: its sender address and network block,
+/// and whether it is for a mailbox that has existed a while (the part of the cache kept
+/// back for those).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Slot {
+    pub address: Hashed,
+    pub group: Hashed,
+    pub established: bool,
 }
 
 impl NonceCache {
@@ -154,22 +184,25 @@ impl NonceCache {
         self.seen.is_empty()
     }
 
-    /// A cache that gives each sender address at most `cap` slots.
-    pub fn with_address_cap(cap: u32) -> Self {
+    /// A cache sized and shared as `limits` say.
+    pub fn with_caps(limits: &Limits) -> Self {
+        Self::with(Caps {
+            total: limits.nonce_cap,
+            reserve: limits.nonce_reserve,
+            address: Some(limits.nonces_per_address),
+            group: Some(limits.nonces_per_group),
+        })
+    }
+
+    fn with(caps: Caps) -> Self {
         Self {
-            address_cap: Some(cap),
+            caps,
             ..Self::default()
         }
     }
 
-    fn insert(
-        &mut self,
-        signer: [u8; 32],
-        nonce: [u8; 16],
-        address: Hashed,
-        now: u64,
-    ) -> Result<()> {
-        while let Some(&(at, who, n, addr)) = self.order.front() {
+    fn insert(&mut self, signer: [u8; 32], nonce: [u8; 16], slot: Slot, now: u64) -> Result<()> {
+        while let Some(&(at, who, n, old)) = self.order.front() {
             if at.saturating_add(2 * SKEW_SECS) >= now {
                 break;
             }
@@ -181,10 +214,16 @@ impl NonceCache {
                     self.per_signer.remove(&who);
                 }
             }
-            if let Some(c) = self.per_address.get_mut(&addr) {
+            if let Some(c) = self.per_address.get_mut(&old.address) {
                 *c -= 1;
                 if *c == 0 {
-                    self.per_address.remove(&addr);
+                    self.per_address.remove(&old.address);
+                }
+            }
+            if let Some(c) = self.per_group.get_mut(&old.group) {
+                *c -= 1;
+                if *c == 0 {
+                    self.per_group.remove(&old.group);
                 }
             }
         }
@@ -192,17 +231,26 @@ impl NonceCache {
             return Err(RelayError::Replay);
         }
         let held = self.per_signer.get(&signer).copied().unwrap_or(0);
-        let from_here = self.per_address.get(&address).copied().unwrap_or(0);
+        let from_here = self.per_address.get(&slot.address).copied().unwrap_or(0);
+        let from_block = self.per_group.get(&slot.group).copied().unwrap_or(0);
+        // Requests for new mailboxes can't use the part of the cache kept for old ones.
+        let room = if slot.established {
+            self.caps.total
+        } else {
+            self.caps.total.saturating_sub(self.caps.reserve)
+        };
         if held >= MAX_NONCES_PER_SIGNER
-            || self.address_cap.is_some_and(|cap| from_here >= cap)
-            || self.seen.len() >= MAX_NONCES
+            || self.caps.address.is_some_and(|cap| from_here >= cap)
+            || self.caps.group.is_some_and(|cap| from_block >= cap)
+            || self.seen.len() >= room
         {
             return Err(RelayError::RateLimited);
         }
         self.seen.insert((signer, nonce));
-        self.order.push_back((now, signer, nonce, address));
+        self.order.push_back((now, signer, nonce, slot));
         *self.per_signer.entry(signer).or_insert(0) += 1;
-        *self.per_address.entry(address).or_insert(0) += 1;
+        *self.per_address.entry(slot.address).or_insert(0) += 1;
+        *self.per_group.entry(slot.group).or_insert(0) += 1;
         Ok(())
     }
 }
@@ -257,7 +305,11 @@ mod tests {
     use super::*;
 
     /// A sender address, as the limiter hashes it.
-    const A: Hashed = [7; 16];
+    const A: Slot = Slot {
+        address: [7; 16],
+        group: [9; 16],
+        established: false,
+    };
 
     fn keys() -> DeviceKeys {
         DeviceKeys::generate().unwrap()
@@ -339,23 +391,76 @@ mod tests {
             .unwrap();
     }
 
+    fn slot(address: u8, group: u8, established: bool) -> Slot {
+        Slot {
+            address: [address; 16],
+            group: [group; 16],
+            established,
+        }
+    }
+
     #[test]
-    fn one_address_can_not_use_up_everyones_share() {
-        let mut n = NonceCache::with_address_cap(3);
-        let (a, b) = ([1u8; 16], [2u8; 16]);
+    fn one_address_or_one_network_block_can_not_use_up_everyones_share() {
+        let mut n = NonceCache::with(Caps {
+            total: 100,
+            reserve: 0,
+            address: Some(3),
+            group: Some(5),
+        });
         // Many throwaway keys behind one address stop at the address's share...
         for i in 0..3u8 {
-            n.insert([i; 32], [i; 16], a, 1000).unwrap();
+            n.insert([i; 32], [i; 16], slot(1, 1, false), 1000).unwrap();
         }
         assert!(matches!(
-            n.insert([9; 32], [9; 16], a, 1000),
+            n.insert([9; 32], [9; 16], slot(1, 1, false), 1000),
             Err(RelayError::RateLimited)
         ));
-        // ...and another address is untouched.
-        n.insert([9; 32], [9; 16], b, 1000).unwrap();
-        // The share comes back after the window.
-        n.insert([9; 32], [8; 16], a, 1000 + 2 * SKEW_SECS + 1)
+        // ...a block of many addresses stops at the block's share (5 in all, 3 used)...
+        n.insert([10; 32], [10; 16], slot(2, 1, false), 1000)
             .unwrap();
+        n.insert([11; 32], [11; 16], slot(3, 1, false), 1000)
+            .unwrap();
+        assert!(matches!(
+            n.insert([12; 32], [12; 16], slot(4, 1, false), 1000),
+            Err(RelayError::RateLimited)
+        ));
+        // ...and another block is untouched.
+        n.insert([13; 32], [13; 16], slot(5, 2, false), 1000)
+            .unwrap();
+        // The share comes back after the window.
+        n.insert(
+            [9; 32],
+            [8; 16],
+            slot(1, 1, false),
+            1000 + 2 * SKEW_SECS + 1,
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_flood_of_new_mailboxes_leaves_room_for_old_ones() {
+        let mut n = NonceCache::with(Caps {
+            total: 10,
+            reserve: 4,
+            address: None,
+            group: None,
+        });
+        // Many blocks, each within its share, fill what is open to new mailboxes...
+        for i in 0..6u8 {
+            n.insert([i; 32], [i; 16], slot(i, i, false), 1000).unwrap();
+        }
+        assert!(matches!(
+            n.insert([20; 32], [20; 16], slot(20, 20, false), 1000),
+            Err(RelayError::RateLimited)
+        ));
+        // ...and an owner of an established mailbox still gets through, up to the whole cache.
+        for i in 30..34u8 {
+            n.insert([i; 32], [i; 16], slot(i, i, true), 1000).unwrap();
+        }
+        assert!(matches!(
+            n.insert([40; 32], [40; 16], slot(40, 40, true), 1000),
+            Err(RelayError::RateLimited)
+        ));
     }
 
     #[test]

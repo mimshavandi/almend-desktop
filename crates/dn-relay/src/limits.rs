@@ -57,6 +57,13 @@ pub struct Limits {
     pub creates_per_hour: u32,
     /// Replay-cache slots one sender address may hold at once.
     pub nonces_per_address: u32,
+    /// Slots one network block (an IPv6 /48, an IPv4 /24) may hold at once.
+    pub nonces_per_group: u32,
+    /// The replay cache's size, and the part of it kept for mailboxes that have existed for
+    /// `established_secs` (so a flood of new ones can't lock out existing owners).
+    pub nonce_cap: usize,
+    pub nonce_reserve: usize,
+    pub established_secs: u64,
 }
 
 const DAY: u64 = 86_400;
@@ -81,6 +88,10 @@ impl Default for Limits {
             address_per_hour: 600,
             creates_per_hour: 20,
             nonces_per_address: 128,
+            nonces_per_group: 8_000,
+            nonce_cap: 200_000,
+            nonce_reserve: 40_000,
+            established_secs: 3_600,
         }
     }
 }
