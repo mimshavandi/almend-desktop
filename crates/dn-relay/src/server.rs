@@ -14,9 +14,9 @@
 //! ([`SignedRequest::to_header`]). Requests and answers carry no cookies and no accounts. The
 //! server logs nothing about requests.
 
+use crate::guard::{Admitted, Guard};
 use crate::limits::{Kind, Limits};
-use crate::rate::RateLimiter;
-use crate::request::{DeliveryGrant, NonceCache, Op, SignedRequest};
+use crate::request::{DeliveryGrant, Op, SignedRequest};
 use crate::store::{MessageId, NewMailbox, Sender, Store, create_body};
 use crate::{RelayError, Result};
 use axum::Router;
@@ -65,8 +65,7 @@ impl Config {
 
 struct Inner {
     conn: Connection,
-    nonces: NonceCache,
-    limiter: RateLimiter,
+    guard: Guard,
 }
 
 pub struct AppState {
@@ -89,13 +88,9 @@ impl AppState {
         behind_proxy: bool,
         clock: Box<dyn Fn() -> u64 + Send + Sync>,
     ) -> Result<Arc<Self>> {
-        let limiter = RateLimiter::new(limits.clone(), clock())?;
+        let guard = Guard::new(&limits, clock())?;
         Ok(Arc::new(Self {
-            inner: Mutex::new(Inner {
-                conn,
-                nonces: NonceCache::default(),
-                limiter,
-            }),
+            inner: Mutex::new(Inner { conn, guard }),
             limits,
             behind_proxy,
             clock,
@@ -243,18 +238,23 @@ fn sender_address(state: &AppState, peer: SocketAddr, h: &HeaderMap) -> Vec<u8> 
     }
 }
 
-/// Owner requests count against the sender's address too, so signed requests made with
-/// keys of someone's own can't be used to fill the Relay's memory (ADR-0016 §5).
-fn owner_rate(
+/// Counts an owner's request against the sender's address, before anything of it is read
+/// (ADR-0016 §5). The store takes this proof and nothing else makes one.
+fn admit_owner(
     st: &AppState,
-    inner: &mut Inner,
     peer: SocketAddr,
     h: &HeaderMap,
     id: MailboxId,
-    now: u64,
-) -> Result<()> {
+    create: bool,
+) -> Result<Admitted> {
     let address = sender_address(st, peer, h);
-    inner.limiter.allow(&address, id, false, now)
+    let now = (st.clock)();
+    let mut g = st.lock();
+    if create {
+        g.guard.admit_create(&address, id, now)
+    } else {
+        g.guard.admit(&address, id, false, now)
+    }
 }
 
 /// Reads a request body, up to `max` bytes and within [`BODY_SECS`]. Called only after the
@@ -291,10 +291,7 @@ async fn create(
     body: Body,
 ) -> Answer<StatusCode> {
     let id = mailbox(&id)?;
-    {
-        let mut g = st.lock();
-        owner_rate(&st, &mut g, peer, &h, id, (st.clock)())?;
-    }
+    let adm = admit_owner(&st, peer, &h, id, true)?;
     let b: CreateBody = serde_json::from_slice(&read_body(body, CREATE_JSON_MAX).await?)
         .map_err(|_| RelayError::Invalid("the request isn't valid JSON"))?;
     let kind = match b.kind.as_str() {
@@ -311,6 +308,7 @@ async fn create(
         x25519: key(&b.x25519)?,
     };
     let new = NewMailbox {
+        owner,
         kind,
         ttl: b.ttl,
         expires_at: b.expires_at,
@@ -321,10 +319,10 @@ async fn create(
     let inner = &mut *g;
     let made = Store::new(&inner.conn, &st.limits).create_signed(
         &req,
-        &owner,
         &new,
         now,
-        &mut inner.nonces,
+        adm,
+        &mut inner.guard,
     )?;
     if made != id {
         return Err(RelayError::BadSignature.into());
@@ -344,17 +342,18 @@ async fn deliver(
     let now = (st.clock)();
     // Count the sender, and learn how big a message this mailbox takes, before reading
     // any of the body.
-    let max = {
+    let (max, adm) = {
         let mut g = st.lock();
         let inner = &mut *g;
         let store = Store::new(&inner.conn, &st.limits);
         let open = store.is_open(&id, now)?;
-        inner.limiter.allow(&address, id, open, now)?;
-        if open {
+        let adm = inner.guard.admit(&address, id, open, now)?;
+        let max = if open {
             st.limits.open_message_bytes
         } else {
             st.limits.restricted_message_bytes
-        }
+        };
+        (max, adm)
     };
     let body = read_body(body, max).await?;
     let grant = match h.get("x-relay-grant").and_then(|v| v.to_str().ok()) {
@@ -372,7 +371,7 @@ async fn deliver(
         (Some(grant), Some(request)) => Sender::Granted { grant, request },
         _ => Sender::Anyone,
     };
-    store.deliver(&id, &body, sender, now, &mut inner.nonces)?;
+    store.deliver(&id, &body, sender, now, adm, &mut inner.guard)?;
     Ok(StatusCode::CREATED)
 }
 
@@ -404,12 +403,12 @@ async fn fetch(
     let req = SignedRequest::from_header(Op::Fetch, id, sig_header(&h)?, b"")?;
     let wait = Duration::from_secs(q.wait.unwrap_or(0).min(MAX_WAIT_SECS));
     let started = tokio::time::Instant::now();
+    let adm = admit_owner(&st, peer, &h, id, false)?;
     let ticket = {
         let now = (st.clock)();
         let mut g = st.lock();
         let inner = &mut *g;
-        owner_rate(&st, inner, peer, &h, id, now)?;
-        Store::new(&inner.conn, &st.limits).authorize_fetch(&req, now, &mut inner.nonces)?
+        Store::new(&inner.conn, &st.limits).authorize_fetch(&req, now, adm, &mut inner.guard)?
     };
     loop {
         let now = (st.clock)();
@@ -451,10 +450,7 @@ async fn ack(
     body: Body,
 ) -> Answer<axum::Json<Acked>> {
     let id = mailbox(&id)?;
-    {
-        let mut g = st.lock();
-        owner_rate(&st, &mut g, peer, &h, id, (st.clock)())?;
-    }
+    let adm = admit_owner(&st, peer, &h, id, false)?;
     let b: AckBody = serde_json::from_slice(&read_body(body, ACK_JSON_MAX).await?)
         .map_err(|_| RelayError::Invalid("the request isn't valid JSON"))?;
     let ids: Vec<MessageId> = b
@@ -467,7 +463,7 @@ async fn ack(
     let mut g = st.lock();
     let inner = &mut *g;
     let deleted =
-        Store::new(&inner.conn, &st.limits).ack_signed(&req, &ids, now, &mut inner.nonces)?;
+        Store::new(&inner.conn, &st.limits).ack_signed(&req, &ids, now, adm, &mut inner.guard)?;
     Ok(axum::Json(Acked { deleted }))
 }
 
@@ -486,11 +482,11 @@ async fn stats(
 ) -> Answer<axum::Json<StatsOut>> {
     let id = mailbox(&id)?;
     let req = SignedRequest::from_header(Op::Stats, id, sig_header(&h)?, b"")?;
+    let adm = admit_owner(&st, peer, &h, id, false)?;
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
-    owner_rate(&st, inner, peer, &h, id, now)?;
-    let s = Store::new(&inner.conn, &st.limits).stats_signed(&req, now, &mut inner.nonces)?;
+    let s = Store::new(&inner.conn, &st.limits).stats_signed(&req, now, adm, &mut inner.guard)?;
     Ok(axum::Json(StatsOut {
         messages: s.messages,
         bytes: s.bytes,
@@ -506,10 +502,10 @@ async fn close(
 ) -> Answer<StatusCode> {
     let id = mailbox(&id)?;
     let req = SignedRequest::from_header(Op::Close, id, sig_header(&h)?, b"")?;
+    let adm = admit_owner(&st, peer, &h, id, false)?;
     let now = (st.clock)();
     let mut g = st.lock();
     let inner = &mut *g;
-    owner_rate(&st, inner, peer, &h, id, now)?;
-    Store::new(&inner.conn, &st.limits).close_signed(&req, now, &mut inner.nonces)?;
+    Store::new(&inner.conn, &st.limits).close_signed(&req, now, adm, &mut inner.guard)?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -21,9 +21,9 @@ relay.example.org {
 	log {
 		output discard
 	}
-	# The largest thing the Relay takes is a 1 MiB message.
+	# The largest thing the Relay takes is a 1 MiB message, and a little room for the rest.
 	request_body {
-		max_size 1MB
+		max_size 1100KiB
 	}
 	# Caddy sets X-Forwarded-For to the sender's address; almend-relay reads it only from this machine.
 	reverse_proxy 127.0.0.1:8787 {

@@ -17,7 +17,8 @@ const MINUTE: u64 = 60;
 const MAX_TRACKED: usize = 200_000;
 const SWEEP_EVERY: u64 = 60;
 
-type Hashed = [u8; 16];
+/// A sender address as the limiter keeps it: a salted hash, never the address.
+pub type Hashed = [u8; 16];
 
 pub struct RateLimiter {
     limits: Limits,
@@ -27,6 +28,7 @@ pub struct RateLimiter {
     swept_at: u64,
     per_mailbox: HashMap<(Hashed, MailboxId), VecDeque<u64>>,
     per_address: HashMap<Hashed, VecDeque<u64>>,
+    creates: HashMap<Hashed, VecDeque<u64>>,
 }
 
 fn trim(q: &mut VecDeque<u64>, now: u64) {
@@ -48,6 +50,7 @@ impl RateLimiter {
             swept_at: now,
             per_mailbox: HashMap::new(),
             per_address: HashMap::new(),
+            creates: HashMap::new(),
         })
     }
 
@@ -69,12 +72,13 @@ impl RateLimiter {
         mailbox: MailboxId,
         open: bool,
         now: u64,
-    ) -> Result<()> {
+    ) -> Result<Hashed> {
         if now / DAY != self.day {
             self.day = now / DAY;
             self.salt = new_salt()?;
             self.per_mailbox.clear();
             self.per_address.clear();
+            self.creates.clear();
         }
         let who = self.hashed(address);
         if self.per_address.len() >= MAX_TRACKED && !self.per_address.contains_key(&who) {
@@ -110,7 +114,22 @@ impl RateLimiter {
         let q = self.per_address.entry(who).or_default();
         trim(q, now);
         q.push_back(now);
-        Ok(())
+        Ok(who)
+    }
+
+    /// Counts a Create: it is a request like any other, and the sender may make only a few
+    /// mailboxes an hour.
+    pub fn allow_create(&mut self, address: &[u8], mailbox: MailboxId, now: u64) -> Result<Hashed> {
+        let who = self.hashed(address);
+        let made = self.creates.get(&who).map_or(0, |q| within(q, now, HOUR));
+        if made >= self.limits.creates_per_hour {
+            return Err(RelayError::RateLimited);
+        }
+        let who = self.allow(address, mailbox, false, now)?;
+        let q = self.creates.entry(who).or_default();
+        trim(q, now);
+        q.push_back(now);
+        Ok(who)
     }
 
     /// Forgets everything older than an hour, and the senders left with nothing.
@@ -120,6 +139,10 @@ impl RateLimiter {
             !q.is_empty()
         });
         self.per_mailbox.retain(|_, q| {
+            trim(q, now);
+            !q.is_empty()
+        });
+        self.creates.retain(|_, q| {
             trim(q, now);
             !q.is_empty()
         });
