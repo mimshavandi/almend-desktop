@@ -11,7 +11,10 @@ import type {
   MessageSources,
   AppInfo,
   ApprovalDecision,
+  ArtifactCapability,
   ArtifactDetail,
+  ArtifactGrant,
+  ArtifactPermissionsView,
   ArtifactSummary,
   LocalModelEvent,
   LocalModelRow,
@@ -233,6 +236,13 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
   };
+  // The pane's permissions (ADR-0024 §4).
+  artifact_permissions: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactPermissionsView };
+  artifact_set_grant: {
+    args: { conversationId: Id; artifactId: Id; capability: ArtifactCapability; allowed: boolean };
+    ret: ArtifactGrant;
+  };
+  artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
   // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
   artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
   artifact_render_close: { args: { render: string; token: string; inChild: boolean }; ret: null };
@@ -508,6 +518,12 @@ export const api = {
     call("get_artifact", { conversationId, artifactId }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
+  artifactPermissions: (conversationId: Id, artifactId: Id) =>
+    call("artifact_permissions", { conversationId, artifactId }),
+  artifactSetGrant: (conversationId: Id, artifactId: Id, capability: ArtifactCapability, allowed: boolean) =>
+    call("artifact_set_grant", { conversationId, artifactId, capability, allowed }),
+  artifactClearStorage: (conversationId: Id, artifactId: Id) =>
+    call("artifact_clear_storage", { conversationId, artifactId }),
   /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
   artifactRenderOpen: (artifactId: Id, version: number, contentSha256: string, inChild: boolean) =>
     call("artifact_render_open", { artifactId, version, contentSha256, inChild }),

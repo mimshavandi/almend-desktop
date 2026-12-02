@@ -280,6 +280,96 @@ fn store_error(e: ArtifactError) -> IpcError {
     }
 }
 
+// ---- permissions (ADR-0024 §4, the pane's ArtifactPermissions)
+
+/// What the pane shows about an artifact's permissions: the person's answers, and its storage.
+#[derive(Clone, Debug, Serialize)]
+pub struct PermissionsView {
+    pub grants: Vec<dn_artifacts::Grant>,
+    /// Bytes stored, keys and values together, of [`dn_artifacts::MAX_STORAGE_BYTES`].
+    pub storage_used: usize,
+    pub storage_max: usize,
+    /// In an incognito chat nothing is asked: the bridge refuses storage there anyway.
+    pub incognito: bool,
+}
+
+/// The artifact, if it belongs to `conversation_id`, and whether that chat is incognito.
+fn in_chat(
+    db: &rusqlite::Connection,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<(Artifact, bool)> {
+    let store = ArtifactStore::new(db);
+    if !store
+        .exists_in(artifact_id, conversation_id)
+        .map_err(store_error)?
+    {
+        return Err(IpcError::new(
+            "not_found",
+            "That artifact isn't in this chat.",
+        ));
+    }
+    let a = store.get(artifact_id).map_err(store_error)?;
+    let incognito = dn_store::chat::get_conversation(db, conversation_id)?.incognito;
+    Ok((a, incognito))
+}
+
+/// The pane's view of an artifact's permissions. Blocking.
+pub fn permissions(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<PermissionsView> {
+    let db = state.db()?;
+    let (_, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    let data = dn_artifacts::ArtifactData::new(&db);
+    Ok(PermissionsView {
+        grants: data.grants(artifact_id).map_err(store_error)?,
+        storage_used: data.usage(artifact_id).map_err(store_error)?,
+        storage_max: dn_artifacts::MAX_STORAGE_BYTES,
+        incognito,
+    })
+}
+
+/// The person's answer for one item: Allow, Don't allow, Turn off, or Undo. Only for an item
+/// a version of the artifact asks for, and never in an incognito chat. Blocking.
+pub fn set_grant(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    capability: dn_core::artifact::ArtifactCapability,
+    allowed: bool,
+) -> IpcResult<dn_artifacts::Grant> {
+    let db = state.db()?;
+    let (a, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    if incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Artifacts can't be given permissions in an incognito chat.",
+        ));
+    }
+    if !a
+        .versions
+        .iter()
+        .any(|v| v.capabilities.contains(&capability))
+    {
+        return Err(IpcError::invalid("This artifact doesn't ask for that."));
+    }
+    dn_artifacts::ArtifactData::new(&db)
+        .set_grant(artifact_id, capability, allowed)
+        .map_err(store_error)
+}
+
+/// Clear storage: everything the artifact stored, and the origins it held. Its open render
+/// can't use storage after this; the pane shows it again. Blocking.
+pub fn clear_storage(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<usize> {
+    let db = state.db()?;
+    in_chat(&db, conversation_id, artifact_id)?;
+    dn_artifacts::ArtifactData::new(&db)
+        .clear(artifact_id)
+        .map_err(store_error)
+}
+
 /// Artifacts of a conversation, oldest first. Blocking.
 pub fn list(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ArtifactSummary>> {
     let db = state.db()?;
@@ -921,5 +1011,95 @@ mod tests {
             capability_id("data_aggregate").as_deref(),
             Some("data.aggregate")
         );
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use dn_core::artifact::ArtifactCapability;
+
+    fn with_state(f: impl FnOnce(&AppState)) {
+        let dir = std::env::temp_dir().join(format!("dn-artifact-perms-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        f(&st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn artifact(st: &AppState, incognito: bool, caps: &[ArtifactCapability]) -> (Id, Id) {
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation_with(&db, "Chat", None, incognito)
+            .unwrap()
+            .id;
+        let a = ArtifactStore::new(&db)
+            .create(
+                conv,
+                &ArtifactType::React,
+                "App",
+                "x",
+                &[],
+                caps,
+                &OpContext::model(None),
+            )
+            .unwrap();
+        (conv, a.artifact_id)
+    }
+
+    #[test]
+    fn an_answer_is_saved_only_for_what_the_artifact_asks_and_never_in_incognito() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[ArtifactCapability::Storage]);
+            let p = permissions(st, conv, id).unwrap();
+            assert!(p.grants.is_empty(), "no answer until the person gives one");
+            assert_eq!((p.storage_used, p.storage_max), (0, 5 * 1024 * 1024));
+            assert!(!p.incognito);
+            let g = set_grant(st, conv, id, ArtifactCapability::Storage, true).unwrap();
+            assert!(g.allowed);
+            let g = set_grant(st, conv, id, ArtifactCapability::Storage, false).unwrap();
+            assert!(!g.allowed, "Turn off");
+            assert_eq!(permissions(st, conv, id).unwrap().grants, vec![g]);
+
+            // Another chat's artifact, one that asks for nothing, and an incognito chat: no.
+            let (other, _) = artifact(st, false, &[]);
+            assert_eq!(
+                set_grant(st, other, id, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "not_found"
+            );
+            let (c2, plain) = artifact(st, false, &[]);
+            assert_eq!(
+                set_grant(st, c2, plain, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "invalid_input"
+            );
+            let (c3, secret) = artifact(st, true, &[ArtifactCapability::Storage]);
+            assert!(permissions(st, c3, secret).unwrap().incognito);
+            assert_eq!(
+                set_grant(st, c3, secret, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "incognito"
+            );
+        });
+    }
+
+    #[test]
+    fn clear_storage_removes_what_it_stored() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[ArtifactCapability::Storage]);
+            {
+                let db = st.db().unwrap();
+                dn_artifacts::ArtifactData::new(&db)
+                    .set(id, "k", "value", &dn_core::origin::Origins::new())
+                    .unwrap();
+            }
+            assert_eq!(permissions(st, conv, id).unwrap().storage_used, 6);
+            assert_eq!(clear_storage(st, conv, id).unwrap(), 1);
+            assert_eq!(permissions(st, conv, id).unwrap().storage_used, 0);
+            let (other, _) = artifact(st, false, &[]);
+            assert!(clear_storage(st, other, id).is_err());
+        });
     }
 }

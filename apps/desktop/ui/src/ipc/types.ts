@@ -6,6 +6,7 @@
 
 import type { ApprovalPolicy } from "@dn-core/ApprovalPolicy";
 import type { ApprovalRequester } from "@dn-core/ApprovalRequester";
+import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
@@ -22,6 +23,7 @@ import type { Usage } from "@dn-core/Usage";
 export type {
   ApprovalPolicy,
   ArtifactType,
+  ArtifactCapability,
   ArtifactVersion,
   Capability,
   ContentPart,
@@ -951,6 +953,24 @@ export interface ArtifactSummary {
   latest_n: number;
   created_at: string;
   updated_at: string;
+}
+
+/** The person's answer for one item of one artifact (`dn_artifacts::Grant`, ADR-0024 §4). */
+export interface ArtifactGrant {
+  capability: ArtifactCapability;
+  allowed: boolean;
+  /** RFC 3339. */
+  decided_at: string;
+}
+
+/** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */
+export interface ArtifactPermissionsView {
+  grants: ArtifactGrant[];
+  /** Bytes stored, keys and values together. */
+  storage_used: number;
+  storage_max: number;
+  /** Nothing is asked in an incognito chat: storage is refused there anyway. */
+  incognito: boolean;
 }
 
 /** A version plus the model that made it (`null` for the user's own restores). */

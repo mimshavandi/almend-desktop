@@ -571,6 +571,9 @@ function fakeApi() {
       if (!a) throw { code: "not_found", message: "gone" };
       return structuredClone(a);
     },
+    artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false }),
+    artifactSetGrant: async (_cid, _aid, capability, allowed) => ({ capability, allowed, decided_at: "" }),
+    artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "r", token: "t" }),
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),

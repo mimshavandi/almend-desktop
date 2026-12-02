@@ -441,6 +441,20 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .artifact-tab.selected { color: var(--dn-color-text); border-color: var(--dn-color-accent); }
 .artifact-tab:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .artifact-host { min-width: 0; }
+
+/* ArtifactPermissions (ADR-0024 §4): drawn by the app in the view's slots, outside the frame. */
+.ap-notice { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); background: var(--dn-color-surface-sunken); }
+.ap-title { font-weight: var(--dn-weight-medium); margin: 0; }
+.ap-lines { display: grid; gap: var(--dn-space-2); margin: 0; padding: 0; list-style: none; }
+.ap-line { display: flex; gap: var(--dn-space-3); align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.ap-sub { display: block; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); }
+.ap-actions { display: flex; gap: var(--dn-space-2); flex-wrap: wrap; justify-content: flex-end; }
+.ap-fold { display: flex; gap: var(--dn-space-2); align-items: center; justify-content: space-between; padding: var(--dn-space-2) var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); font-size: var(--dn-text-sm); }
+.ap-link { color: var(--dn-color-accent-text); text-decoration: underline; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.ap-table { display: grid; gap: 0; }
+.ap-row { display: flex; gap: var(--dn-space-3); align-items: center; justify-content: space-between; padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
+.ap-row:first-child { border-top: 0; }
+.ap-row-main { display: grid; gap: var(--dn-space-1); }
 /* Windows (ADR-0012): the frame is a separate webview drawn over .dn-artifact-webview, so the
    frame area fills the pane instead of growing with the artifact (the artifact scrolls inside). */
 .artifact-pane-body:has(.artifact-host--webview:not([hidden])) { overflow: hidden; }

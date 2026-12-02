@@ -713,6 +713,47 @@ pub async fn rollback_artifact(
     .await
 }
 
+/// An artifact's permissions, for the pane (ADR-0024 §4).
+#[tauri::command]
+pub async fn artifact_permissions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<crate::artifacts::PermissionsView> {
+    blocking(&state, move |s| {
+        crate::artifacts::permissions(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// The person's answer for one item of an artifact (Allow, Don't allow, Turn off, Undo).
+#[tauri::command]
+pub async fn artifact_set_grant(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    capability: dn_core::artifact::ArtifactCapability,
+    allowed: bool,
+) -> IpcResult<dn_artifacts::Grant> {
+    blocking(&state, move |s| {
+        crate::artifacts::set_grant(s, conversation_id, artifact_id, capability, allowed)
+    })
+    .await
+}
+
+/// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
+#[tauri::command]
+pub async fn artifact_clear_storage(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<usize> {
+    blocking(&state, move |s| {
+        crate::artifacts::clear_storage(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
 /// Whether `conversation_id` was purged (a soft-deleted chat can still come back).
 fn conversation_purged(s: &AppState, conversation_id: &str) -> bool {
     s.db()
