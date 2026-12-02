@@ -50,7 +50,10 @@ impl ConsentGuard {
         if !self.locality.needs_consent() {
             return None;
         }
-        let read = self.read.lock().map(|o| o.clone()).unwrap_or_default();
+        // A set that can't be read refuses too: nothing goes out unchecked.
+        let Ok(read) = self.read.lock().map(|o| o.clone()) else {
+            return Some("This chat's content couldn't be checked, so nothing was sent.".into());
+        };
         let all = read.union(&self.also);
         if all.is_empty() {
             return None;
