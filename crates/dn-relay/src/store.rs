@@ -1135,6 +1135,7 @@ mod tests {
         let l = Limits {
             nonce_cap: 40,
             nonce_reserve: 10,
+            nonce_reserve_per_group: 10,
             nonces_per_group: 12,
             nonces_per_address: 4,
             ..Limits::default()

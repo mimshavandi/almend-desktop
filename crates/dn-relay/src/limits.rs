@@ -63,6 +63,8 @@ pub struct Limits {
     /// `established_secs` (so a flood of new ones can't lock out existing owners).
     pub nonce_cap: usize,
     pub nonce_reserve: usize,
+    /// How much of that reserve one network block may hold, so a few blocks can't take it all.
+    pub nonce_reserve_per_group: u32,
     pub established_secs: u64,
 }
 
@@ -91,6 +93,7 @@ impl Default for Limits {
             nonces_per_group: 8_000,
             nonce_cap: 200_000,
             nonce_reserve: 40_000,
+            nonce_reserve_per_group: 2_000,
             established_secs: 3_600,
         }
     }
