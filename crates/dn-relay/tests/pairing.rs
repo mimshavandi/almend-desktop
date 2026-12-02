@@ -7,6 +7,7 @@ use dn_relay::server::{AppState, serve};
 use dn_store::MigrationSet;
 use dn_sync::DeviceKeys;
 use dn_sync::devices::{DeviceKind, DeviceList};
+use dn_sync::pairing::MailboxId;
 use dn_sync::pairing::PairingLink;
 use dn_sync::relay_pair::{PairingRelay, PersonAnswer, RelayOffer, join_through_relay};
 
@@ -112,4 +113,46 @@ fn only_https_or_this_machine_is_a_relay_address() {
         assert!(HttpRelay::new(evil).is_err(), "{evil}");
     }
     assert!(HttpRelay::new("http://[::1]:8787").is_ok());
+}
+
+/// A hostile "Relay" that streams without end: the client stops reading at its cap.
+async fn endless(status: &str) -> HttpRelay {
+    use tokio::io::AsyncWriteExt;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let head = format!("HTTP/1.1 {status}\r\ncontent-length: 4000000000\r\n\r\n");
+    tokio::spawn(async move {
+        loop {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let head = head.clone();
+            tokio::spawn(async move {
+                let mut req = [0u8; 2048];
+                let _ = tokio::io::AsyncReadExt::read(&mut s, &mut req).await;
+                if s.write_all(head.as_bytes()).await.is_err() {
+                    return;
+                }
+                let chunk = vec![b'x'; 64 * 1024];
+                while s.write_all(&chunk).await.is_ok() {}
+            });
+        }
+    });
+    HttpRelay::new(&url).unwrap()
+}
+
+#[tokio::test]
+async fn a_relay_that_streams_without_end_is_not_read_to_the_end() {
+    let owner = DeviceKeys::generate().unwrap();
+    let started = std::time::Instant::now();
+    // A fetch answer past the cap is refused as damaged.
+    let relay = endless("200 OK").await;
+    let err = relay.fetch(&owner).await.unwrap_err();
+    assert!(err.to_string().contains("damaged"), "{err}");
+    // An error answer past the cap still gives a short message, not the stream.
+    let relay = endless("500 Internal Server Error").await;
+    let err = relay.deliver(MailboxId([1; 32]), b"x").await.unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "The Relay answered 500 Internal Server Error."
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(10));
 }

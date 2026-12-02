@@ -183,6 +183,43 @@ impl<'a> Store<'a> {
         Ok(row.owner)
     }
 
+    /// The settings a Create may ask for, checked before anything is spent on the request.
+    /// Returns the message lifetime to use.
+    fn validate_new(
+        &self,
+        kind: Kind,
+        ttl: Option<u64>,
+        expires_at: Option<u64>,
+        now: u64,
+    ) -> Result<u64> {
+        if kind == Kind::OneMessage && expires_at.is_none() {
+            return Err(RelayError::Invalid(
+                "a one-message mailbox needs an end time",
+            ));
+        }
+        let ttl = ttl.unwrap_or(self.limits.default_ttl);
+        if ttl < self.limits.min_ttl || ttl > self.limits.max_ttl {
+            return Err(RelayError::Invalid("the message lifetime is out of range"));
+        }
+        if expires_at.is_some_and(|t| t <= now) {
+            return Err(RelayError::Invalid("the mailbox would already be gone"));
+        }
+        Ok(ttl)
+    }
+
+    /// Whether this id has a mailbox, or had one.
+    fn taken(&self, id: &MailboxId) -> Result<bool> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT 1 FROM relay_mailbox WHERE id = ?1 UNION SELECT 1 FROM relay_tombstone WHERE id = ?1",
+                [&id.0[..]],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
     /// Creates a mailbox. Its id is the hash of both of the owner's public keys (ADR-0016
     /// §1), and the request that asked for it is signed with the Ed25519 one, so nobody can
     /// create a mailbox in another owner's name: with a different Ed25519 key the id is a
@@ -198,18 +235,7 @@ impl<'a> Store<'a> {
         now: u64,
     ) -> Result<MailboxId> {
         let id = MailboxId::of(owner);
-        if kind == Kind::OneMessage && expires_at.is_none() {
-            return Err(RelayError::Invalid(
-                "a one-message mailbox needs an end time",
-            ));
-        }
-        let ttl = ttl.unwrap_or(self.limits.default_ttl);
-        if ttl < self.limits.min_ttl || ttl > self.limits.max_ttl {
-            return Err(RelayError::Invalid("the message lifetime is out of range"));
-        }
-        if expires_at.is_some_and(|t| t <= now) {
-            return Err(RelayError::Invalid("the mailbox would already be gone"));
-        }
+        let ttl = self.validate_new(kind, ttl, expires_at, now)?;
         if self
             .conn
             .query_row(
@@ -271,6 +297,12 @@ impl<'a> Store<'a> {
         let id = MailboxId::of(owner);
         if req.op != Op::Create || req.mailbox != id {
             return Err(RelayError::BadSignature);
+        }
+        // Everything that can be refused without the signature is refused first, so a Create
+        // that was never going to work doesn't use up a slot in the replay cache.
+        self.validate_new(new.kind, new.ttl, new.expires_at, now)?;
+        if self.taken(&id)? {
+            return Err(RelayError::Exists);
         }
         req.check(&owner.ed25519, &create_body(new), now, nonces)?;
         self.create(owner, new.kind, new.ttl, new.expires_at, now)
@@ -364,19 +396,10 @@ impl<'a> Store<'a> {
         if row.closed {
             return Err(RelayError::Closed);
         }
-        if row.kind == Kind::Restricted {
-            let Sender::Granted { grant, request } = sender else {
-                return Err(RelayError::NoGrant);
-            };
-            grant.check(&row.owner, id, now)?;
-            // Check the size before hashing the body for the signature.
-            if body.len() > self.limits.message_bytes(row.kind) {
-                return Err(RelayError::TooLarge);
-            }
-            if request.op != Op::Deliver || request.mailbox != *id {
-                return Err(RelayError::BadSignature);
-            }
-            request.check(&grant.sender, body, now, nonces)?;
+        // Refuse what can be refused before the signature is checked, so a delivery that
+        // can't be stored doesn't use a slot in the replay cache.
+        if row.kind == Kind::Restricted && !matches!(sender, Sender::Granted { .. }) {
+            return Err(RelayError::NoGrant);
         }
         if body.is_empty() || body.len() > self.limits.message_bytes(row.kind) {
             return Err(RelayError::TooLarge);
@@ -390,6 +413,13 @@ impl<'a> Store<'a> {
         let cap = self.limits.messages(row.kind);
         if count >= cap || bytes + body.len() as u64 > self.limits.bytes(row.kind) {
             return Err(RelayError::Full);
+        }
+        if let (Kind::Restricted, Sender::Granted { grant, request }) = (row.kind, sender) {
+            grant.check(&row.owner, id, now)?;
+            if request.op != Op::Deliver || request.mailbox != *id {
+                return Err(RelayError::BadSignature);
+            }
+            request.check(&grant.sender, body, now, nonces)?;
         }
         self.conn.execute(
             "INSERT INTO relay_message (id, mailbox, body, size, arrived_at)
@@ -896,6 +926,64 @@ mod tests {
             s.close_signed(&fetch(107, &keys(), Op::Close), 107, &mut n)
                 .is_err()
         );
+    }
+
+    #[test]
+    fn a_request_that_cannot_work_uses_no_slot_in_the_replay_cache() {
+        let (c, l) = (db(), Limits::default());
+        let s = Store::new(&c, &l);
+        let owner = keys();
+        let id = MailboxId::of(&owner.public());
+        let mut n = NonceCache::default();
+        // A Create with a lifetime out of range, and one for an id that exists.
+        let bad = NewMailbox {
+            kind: Kind::Open,
+            ttl: Some(5),
+            expires_at: None,
+        };
+        let req = SignedRequest::sign(&owner, Op::Create, id, &create_body(&bad), 100).unwrap();
+        assert!(
+            s.create_signed(&req, &owner.public(), &bad, 100, &mut n)
+                .is_err()
+        );
+        let ok = NewMailbox {
+            kind: Kind::Open,
+            ttl: None,
+            expires_at: None,
+        };
+        let req = SignedRequest::sign(&owner, Op::Create, id, &create_body(&ok), 100).unwrap();
+        s.create_signed(&req, &owner.public(), &ok, 100, &mut n)
+            .unwrap();
+        let again = SignedRequest::sign(&owner, Op::Create, id, &create_body(&ok), 101).unwrap();
+        assert!(matches!(
+            s.create_signed(&again, &owner.public(), &ok, 101, &mut n),
+            Err(RelayError::Exists)
+        ));
+        assert_eq!(n.len(), 1, "only the Create that worked is remembered");
+
+        // A grant holder's delivery that is refused for size or room uses none either.
+        let sender = keys();
+        let r = keys();
+        let rid = s
+            .create(&r.public(), Kind::Restricted, None, None, 100)
+            .unwrap();
+        let grant = DeliveryGrant::issue(&r, sender.public().ed25519, 5000);
+        let big = vec![0u8; l.restricted_message_bytes + 1];
+        let req = SignedRequest::sign(&sender, Op::Deliver, rid, &big, 101).unwrap();
+        assert!(matches!(
+            s.deliver(
+                &rid,
+                &big,
+                Sender::Granted {
+                    grant: &grant,
+                    request: &req
+                },
+                101,
+                &mut n
+            ),
+            Err(RelayError::TooLarge)
+        ));
+        assert_eq!(n.len(), 1);
     }
 
     #[test]
