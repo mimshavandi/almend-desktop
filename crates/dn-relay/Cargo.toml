@@ -1,0 +1,35 @@
+[package]
+name = "dn-relay"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[features]
+# The HTTP server (`almend-relay`, #315). The desktop app and the Node don't turn it on.
+server = ["dep:axum", "dep:tokio", "dep:serde", "dep:serde_json"]
+
+[[bin]]
+name = "almend-relay"
+path = "src/bin/almend-relay.rs"
+required-features = ["server"]
+
+[dependencies]
+aws-lc-rs.workspace = true
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "json", "query"], optional = true }
+dn-store.workspace = true
+dn-sync.workspace = true
+rusqlite.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
+thiserror.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time", "signal"], optional = true }
+
+[dev-dependencies]
+reqwest = { workspace = true, features = ["json"] }
+tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "time"] }
+
+[lints]
+workspace = true
