@@ -107,6 +107,7 @@ A server at a local address doesn't always answer by itself. Ollama's cloud mode
   - Until it's answered, the server counts as cloud.
   - The answer is saved with the server and can be changed on its row.
   - Servers added before this amendment count as not answered.
+  - The answer belongs to the server's address. Changing the address resets it. A named host (`nas`, `*.local`) can later resolve elsewhere, so confirming one trusts it by name. The question says so, and suggests the IP address instead.
 - **A server at an address that isn't local** counts as cloud, as before.
 - What counts as cloud needs consent as §4 says. A server the person said forwards needs it just like a cloud provider.
 - **Tests:** an Ollama `-cloud` model, an unanswered server and a server marked as forwarding each count as cloud for consent. A server confirmed as answering by itself and the built-in engine each count as local.
