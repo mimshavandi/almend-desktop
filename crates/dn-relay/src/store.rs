@@ -57,6 +57,10 @@ pub fn create_body(m: &NewMailbox) -> Vec<u8> {
     v
 }
 
+/// Proof that a signed fetch checked. Only [`Store::authorize_fetch`] makes one.
+#[derive(Debug)]
+pub struct FetchTicket(MailboxId);
+
 pub type MessageId = [u8; 16];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -276,8 +280,29 @@ impl<'a> Store<'a> {
         now: u64,
         nonces: &mut NonceCache,
     ) -> Result<Vec<Message>> {
+        let ticket = self.authorize_fetch(req, now, nonces)?;
+        self.fetch_ticket(&ticket, now)
+    }
+
+    /// Checks a signed fetch once and returns a ticket, so a long poll can look again
+    /// without a second signature (a signature works once).
+    pub fn authorize_fetch(
+        &self,
+        req: &SignedRequest,
+        now: u64,
+        nonces: &mut NonceCache,
+    ) -> Result<FetchTicket> {
         self.owner_request(req, Op::Fetch, &req.mailbox, b"", now, nonces)?;
-        self.fetch(&req.mailbox, now)
+        Ok(FetchTicket(req.mailbox))
+    }
+
+    pub fn fetch_ticket(&self, ticket: &FetchTicket, now: u64) -> Result<Vec<Message>> {
+        self.fetch(&ticket.0, now)
+    }
+
+    /// Whether anyone with the address may deliver (for the sender's rate limit).
+    pub fn is_open(&self, id: &MailboxId, now: u64) -> Result<bool> {
+        Ok(self.row(id, now)?.kind.is_open())
     }
 
     /// The signed body is the ids, 16 bytes each, in the order sent.

@@ -1,0 +1,22 @@
+# Caddy's own log would still name client addresses in TLS and proxy errors, so it goes off too.
+{
+	log {
+		output discard
+	}
+}
+
+# TLS for the Relay. Caddy gets and renews the certificate by itself.
+# Replace relay.example.org with the Relay's name once its DNS record points here.
+relay.example.org {
+	# No request logs: the Relay promises counts and errors only (ADR-0016 §6).
+	log {
+		output discard
+	}
+	# Caddy sets X-Forwarded-For to the sender's address; almend-relay reads it only from this machine.
+	reverse_proxy 127.0.0.1:8787 {
+		flush_interval -1
+		transport http {
+			response_header_timeout 40s
+		}
+	}
+}

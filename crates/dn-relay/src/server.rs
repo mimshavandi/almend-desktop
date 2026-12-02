@@ -1,0 +1,436 @@
+//! The Relay's HTTP API (ADR-0016 §2), over the rules in this crate. Run it behind a reverse
+//! proxy that ends TLS (Caddy); it speaks plain HTTP on a loopback port.
+//!
+//! | Request | What it does | Signed by |
+//! |---|---|---|
+//! | `PUT /v1/mailboxes/{id}` | create: JSON `{kind, ttl, expires_at, ed25519, x25519}`; the signed body is [`create_body`] | the owner |
+//! | `POST /v1/mailboxes/{id}/messages` | deliver: the body is the sealed message; restricted mailboxes also need `X-Relay-Grant` | the sender, if restricted |
+//! | `GET /v1/mailboxes/{id}/messages?wait=N` | fetch (long poll, N ≤ 25 seconds) | the owner |
+//! | `POST /v1/mailboxes/{id}/ack` | JSON `{ids: [..]}`; the signed body is the ids, 16 bytes each, joined | the owner |
+//! | `GET /v1/mailboxes/{id}/stats` | message and byte counts, and whether it refuses deliveries | the owner |
+//! | `DELETE /v1/mailboxes/{id}` | close and delete everything in it | the owner |
+//!
+//! `{id}` is the mailbox id in base64url. The signature goes in `X-Relay-Sig`
+//! ([`SignedRequest::to_header`]). Requests and answers carry no cookies and no accounts. The
+//! server logs nothing about requests.
+
+use crate::limits::{Kind, Limits};
+use crate::rate::RateLimiter;
+use crate::request::{DeliveryGrant, NonceCache, Op, SignedRequest};
+use crate::store::{MessageId, NewMailbox, Sender, Store, create_body};
+use crate::{RelayError, Result};
+use axum::Router;
+use axum::body::Bytes;
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{post, put};
+use dn_sync::PublicIdentity;
+use dn_sync::b64;
+use dn_sync::pairing::MailboxId;
+use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+const MAX_WAIT_SECS: u64 = 25;
+const POLL: Duration = Duration::from_millis(500);
+const PURGE_EVERY: Duration = Duration::from_secs(60);
+
+pub struct Config {
+    pub db: PathBuf,
+    pub listen: SocketAddr,
+    pub limits: Limits,
+    /// A request from this machine (the reverse proxy) names the sender in `X-Forwarded-For`.
+    pub behind_proxy: bool,
+}
+
+impl Config {
+    pub fn new(db: PathBuf, listen: SocketAddr, behind_proxy: bool) -> Self {
+        Self {
+            db,
+            listen,
+            limits: Limits::default(),
+            behind_proxy,
+        }
+    }
+}
+
+struct Inner {
+    conn: Connection,
+    nonces: NonceCache,
+    limiter: RateLimiter,
+}
+
+pub struct AppState {
+    inner: Mutex<Inner>,
+    limits: Limits,
+    behind_proxy: bool,
+    clock: Box<dyn Fn() -> u64 + Send + Sync>,
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+impl AppState {
+    pub fn new(
+        conn: Connection,
+        limits: Limits,
+        behind_proxy: bool,
+        clock: Box<dyn Fn() -> u64 + Send + Sync>,
+    ) -> Result<Arc<Self>> {
+        let limiter = RateLimiter::new(limits.clone(), clock())?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(Inner {
+                conn,
+                nonces: NonceCache::default(),
+                limiter,
+            }),
+            limits,
+            behind_proxy,
+            clock,
+        }))
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// Opens the database, serves until Ctrl-C or SIGTERM, and purges expired data each minute.
+pub async fn run(config: Config) -> std::io::Result<()> {
+    let to_io = |e: &dyn std::fmt::Display| std::io::Error::other(e.to_string());
+    let mut conn = Connection::open(&config.db).map_err(|e| to_io(&e))?;
+    conn.pragma_update(None, "journal_mode", "WAL")
+        .map_err(|e| to_io(&e))?;
+    dn_store::migrate::run_migrations(&mut conn, &[crate::migration_set()])
+        .map_err(|e| to_io(&e))?;
+    let state = AppState::new(conn, config.limits, config.behind_proxy, Box::new(unix_now))
+        .map_err(|e| to_io(&e))?;
+    let listener = tokio::net::TcpListener::bind(config.listen).await?;
+    let purger = state.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(PURGE_EVERY);
+        loop {
+            tick.tick().await;
+            let now = (purger.clock)();
+            let g = purger.lock();
+            let _ = Store::new(&g.conn, &purger.limits).purge(now);
+        }
+    });
+    serve(listener, state, shutdown()).await
+}
+
+async fn shutdown() {
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    state: Arc<AppState>,
+    stop: impl std::future::Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(stop)
+    .await
+}
+
+pub fn router(state: Arc<AppState>) -> Router {
+    let limit = state.limits.restricted_message_bytes + 4096;
+    Router::new()
+        .route("/v1/mailboxes/{id}", put(create).delete(close))
+        .route("/v1/mailboxes/{id}/messages", post(deliver).get(fetch))
+        .route("/v1/mailboxes/{id}/ack", post(ack))
+        .route("/v1/mailboxes/{id}/stats", axum::routing::get(stats))
+        .layer(DefaultBodyLimit::max(limit))
+        .with_state(state)
+}
+
+// ---- errors
+
+struct Failure(RelayError);
+
+impl From<RelayError> for Failure {
+    fn from(e: RelayError) -> Self {
+        Self(e)
+    }
+}
+
+#[derive(Serialize)]
+struct ErrorBody {
+    error: String,
+}
+
+impl IntoResponse for Failure {
+    fn into_response(self) -> Response {
+        let (status, text) = match &self.0 {
+            RelayError::BadSignature
+            | RelayError::BadTime
+            | RelayError::Replay
+            | RelayError::NoGrant
+            | RelayError::BadGrant => (StatusCode::UNAUTHORIZED, self.0.to_string()),
+            RelayError::NoMailbox => (StatusCode::NOT_FOUND, self.0.to_string()),
+            RelayError::Exists => (StatusCode::CONFLICT, self.0.to_string()),
+            RelayError::Closed => (StatusCode::GONE, self.0.to_string()),
+            RelayError::Full => (StatusCode::INSUFFICIENT_STORAGE, self.0.to_string()),
+            RelayError::TooLarge => (StatusCode::PAYLOAD_TOO_LARGE, self.0.to_string()),
+            RelayError::RateLimited => (StatusCode::TOO_MANY_REQUESTS, self.0.to_string()),
+            RelayError::Invalid(_) => (StatusCode::BAD_REQUEST, self.0.to_string()),
+            // The cause stays on the server.
+            RelayError::Storage(_) => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The Relay had a problem. Try again later.".to_owned(),
+            ),
+        };
+        (status, axum::Json(ErrorBody { error: text })).into_response()
+    }
+}
+
+type Answer<T> = std::result::Result<T, Failure>;
+
+// ---- helpers
+
+fn mailbox(id: &str) -> Result<MailboxId> {
+    MailboxId::from_b64(id).ok_or(RelayError::Invalid("the mailbox id is malformed"))
+}
+
+fn sig_header(h: &HeaderMap) -> Result<&str> {
+    h.get("x-relay-sig")
+        .and_then(|v| v.to_str().ok())
+        .ok_or(RelayError::BadSignature)
+}
+
+fn sender_address(state: &AppState, peer: SocketAddr, h: &HeaderMap) -> Vec<u8> {
+    let ip: IpAddr = if state.behind_proxy && peer.ip().is_loopback() {
+        // Caddy sets this header itself; the last entry is the one the proxy saw.
+        h.get("x-forwarded-for")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit(',').next())
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(peer.ip())
+    } else {
+        peer.ip()
+    };
+    match ip {
+        IpAddr::V4(a) => a.octets().to_vec(),
+        // One IPv6 /64 is one household, not 2^64 senders.
+        IpAddr::V6(a) => a.octets()[..8].to_vec(),
+    }
+}
+
+// ---- handlers
+
+#[derive(Deserialize)]
+struct CreateBody {
+    kind: String,
+    ttl: Option<u64>,
+    expires_at: Option<u64>,
+    ed25519: String,
+    x25519: String,
+}
+
+async fn create(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    axum::Json(b): axum::Json<CreateBody>,
+) -> Answer<StatusCode> {
+    let id = mailbox(&id)?;
+    let kind = match b.kind.as_str() {
+        "open" => Kind::Open,
+        "one_message" => Kind::OneMessage,
+        "restricted" => Kind::Restricted,
+        _ => return Err(RelayError::Invalid("the mailbox kind is unknown").into()),
+    };
+    let key = |t: &str| {
+        b64::decode_array::<32>(t).ok_or(RelayError::Invalid("a public key is malformed"))
+    };
+    let owner = PublicIdentity {
+        ed25519: key(&b.ed25519)?,
+        x25519: key(&b.x25519)?,
+    };
+    let new = NewMailbox {
+        kind,
+        ttl: b.ttl,
+        expires_at: b.expires_at,
+    };
+    let req = SignedRequest::from_header(Op::Create, id, sig_header(&h)?, &create_body(&new))?;
+    let now = (st.clock)();
+    let mut g = st.lock();
+    let inner = &mut *g;
+    let made = Store::new(&inner.conn, &st.limits).create_signed(
+        &req,
+        &owner,
+        &new,
+        now,
+        &mut inner.nonces,
+    )?;
+    if made != id {
+        return Err(RelayError::BadSignature.into());
+    }
+    Ok(StatusCode::CREATED)
+}
+
+async fn deliver(
+    State(st): State<Arc<AppState>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    body: Bytes,
+) -> Answer<StatusCode> {
+    let id = mailbox(&id)?;
+    let address = sender_address(&st, peer, &h);
+    let now = (st.clock)();
+    let grant = match h.get("x-relay-grant").and_then(|v| v.to_str().ok()) {
+        Some(t) => Some(DeliveryGrant::from_text(t)?),
+        None => None,
+    };
+    let req = match (&grant, h.get("x-relay-sig").and_then(|v| v.to_str().ok())) {
+        (Some(_), Some(s)) => Some(SignedRequest::from_header(Op::Deliver, id, s, &body)?),
+        _ => None,
+    };
+    let mut g = st.lock();
+    let inner = &mut *g;
+    let store = Store::new(&inner.conn, &st.limits);
+    let open = store.is_open(&id, now)?;
+    inner.limiter.allow(&address, id, open, now)?;
+    let sender = match (&grant, &req) {
+        (Some(grant), Some(request)) => Sender::Granted { grant, request },
+        _ => Sender::Anyone,
+    };
+    store.deliver(&id, &body, sender, now, &mut inner.nonces)?;
+    Ok(StatusCode::CREATED)
+}
+
+#[derive(Serialize)]
+struct MessageOut {
+    id: String,
+    body: String,
+    arrived_at: u64,
+}
+
+#[derive(Serialize)]
+struct Messages {
+    messages: Vec<MessageOut>,
+}
+
+#[derive(Deserialize)]
+struct WaitQuery {
+    wait: Option<u64>,
+}
+
+async fn fetch(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    Query(q): Query<WaitQuery>,
+    h: HeaderMap,
+) -> Answer<axum::Json<Messages>> {
+    let id = mailbox(&id)?;
+    let req = SignedRequest::from_header(Op::Fetch, id, sig_header(&h)?, b"")?;
+    let wait = Duration::from_secs(q.wait.unwrap_or(0).min(MAX_WAIT_SECS));
+    let started = tokio::time::Instant::now();
+    let ticket = {
+        let now = (st.clock)();
+        let mut g = st.lock();
+        let inner = &mut *g;
+        Store::new(&inner.conn, &st.limits).authorize_fetch(&req, now, &mut inner.nonces)?
+    };
+    loop {
+        let now = (st.clock)();
+        let found = {
+            let g = st.lock();
+            Store::new(&g.conn, &st.limits).fetch_ticket(&ticket, now)?
+        };
+        if !found.is_empty() || started.elapsed() >= wait {
+            return Ok(axum::Json(Messages {
+                messages: found
+                    .into_iter()
+                    .map(|m| MessageOut {
+                        id: b64::encode(&m.id),
+                        body: b64::encode(&m.body),
+                        arrived_at: m.arrived_at,
+                    })
+                    .collect(),
+            }));
+        }
+        tokio::time::sleep(POLL).await;
+    }
+}
+
+#[derive(Deserialize)]
+struct AckBody {
+    ids: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct Acked {
+    deleted: usize,
+}
+
+async fn ack(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+    axum::Json(b): axum::Json<AckBody>,
+) -> Answer<axum::Json<Acked>> {
+    let id = mailbox(&id)?;
+    let ids: Vec<MessageId> = b
+        .ids
+        .iter()
+        .map(|t| b64::decode_array::<16>(t).ok_or(RelayError::Invalid("a message id is malformed")))
+        .collect::<Result<_>>()?;
+    let req = SignedRequest::from_header(Op::Ack, id, sig_header(&h)?, &ids.concat())?;
+    let now = (st.clock)();
+    let mut g = st.lock();
+    let inner = &mut *g;
+    let deleted =
+        Store::new(&inner.conn, &st.limits).ack_signed(&req, &ids, now, &mut inner.nonces)?;
+    Ok(axum::Json(Acked { deleted }))
+}
+
+#[derive(Serialize)]
+struct StatsOut {
+    messages: u64,
+    bytes: u64,
+    refusing: bool,
+}
+
+async fn stats(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> Answer<axum::Json<StatsOut>> {
+    let id = mailbox(&id)?;
+    let req = SignedRequest::from_header(Op::Stats, id, sig_header(&h)?, b"")?;
+    let now = (st.clock)();
+    let mut g = st.lock();
+    let inner = &mut *g;
+    let s = Store::new(&inner.conn, &st.limits).stats_signed(&req, now, &mut inner.nonces)?;
+    Ok(axum::Json(StatsOut {
+        messages: s.messages,
+        bytes: s.bytes,
+        refusing: s.refusing,
+    }))
+}
+
+async fn close(
+    State(st): State<Arc<AppState>>,
+    Path(id): Path<String>,
+    h: HeaderMap,
+) -> Answer<StatusCode> {
+    let id = mailbox(&id)?;
+    let req = SignedRequest::from_header(Op::Close, id, sig_header(&h)?, b"")?;
+    let now = (st.clock)();
+    let mut g = st.lock();
+    let inner = &mut *g;
+    Store::new(&inner.conn, &st.limits).close_signed(&req, now, &mut inner.nonces)?;
+    Ok(StatusCode::NO_CONTENT)
+}

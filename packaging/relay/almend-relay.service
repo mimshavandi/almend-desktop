@@ -1,0 +1,27 @@
+[Unit]
+Description=Almend Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=almend-relay
+DynamicUser=no
+StateDirectory=almend-relay
+ExecStart=/usr/local/bin/almend-relay --db /var/lib/almend-relay/relay.sqlite3 --listen 127.0.0.1:8787
+Restart=on-failure
+# The Relay holds only ciphertext, but it still gets the smallest box we can give it.
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+SystemCallFilter=@system-service
+# Nothing about requests goes to the journal.
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
