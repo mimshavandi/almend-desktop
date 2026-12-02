@@ -38,7 +38,7 @@ async fn start(limits: Limits, behind_proxy: bool) -> Relay {
 }
 
 fn id_of(k: &DeviceKeys) -> MailboxId {
-    MailboxId::of(&k.public().x25519)
+    MailboxId::of(&k.public())
 }
 
 impl Relay {
