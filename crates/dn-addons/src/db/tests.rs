@@ -231,8 +231,8 @@ fn delete_only_access_can_only_delete() {
     let del = |db: &mut AddonDb, sql: &str| x(db, sql, &[], Access::DeleteOnly, &none);
     assert!(del(&mut db, "INSERT INTO items (text) VALUES ('y')").is_err());
     assert!(del(&mut db, "UPDATE items SET text = 'z'").is_err());
+    assert!(del(&mut db, "DROP TABLE notes").is_err());
     assert_eq!(del(&mut db, "DELETE FROM items").unwrap().0, 1);
-    del(&mut db, "DROP TABLE notes").unwrap();
 }
 
 #[test]
@@ -339,7 +339,6 @@ fn an_update_keeps_its_tag_and_a_reused_rowid_starts_clean() {
 fn dropping_a_table_drops_its_tags_and_renaming_a_tagged_one_is_refused() {
     let f = Fixture::new();
     let mut db = f.open();
-    let none = Origins::new();
     write(
         &mut db,
         "INSERT INTO notes (body) VALUES ('m')",
@@ -347,12 +346,24 @@ fn dropping_a_table_drops_its_tags_and_renaming_a_tagged_one_is_refused() {
         &gmail(1, 50),
     )
     .unwrap();
-    let e = write(&mut db, "ALTER TABLE notes RENAME TO kept", &[], &none).unwrap_err();
+    drop(db);
+    let with = |more: &[&'static str]| [MIGRATIONS, more].concat();
+    let e = f
+        .open_with(&with(&["ALTER TABLE notes RENAME TO kept;"]))
+        .err()
+        .unwrap();
     assert!(e.message.contains("can't be renamed"), "{}", e.message);
-    assert!(db.table_exists("notes").unwrap());
-    // An untagged table can be renamed.
-    write(&mut db, "ALTER TABLE items RENAME TO things", &[], &none).unwrap();
-    write(&mut db, "DROP TABLE notes", &[], &none).unwrap();
+    // An untagged table can be renamed, and dropping a table drops its tags.
+    drop(
+        f.open_with(&with(&["ALTER TABLE items RENAME TO things;"]))
+            .unwrap(),
+    );
+    let db = f
+        .open_with(&with(&[
+            "ALTER TABLE items RENAME TO things;",
+            "DROP TABLE notes;",
+        ]))
+        .unwrap();
     assert!(db.origins_present().unwrap().is_empty());
 }
 
@@ -433,15 +444,15 @@ fn limits_apply() {
 #[test]
 fn reading_through_a_view_reports_the_tables_tags() {
     let f = Fixture::new();
-    let mut db = f.open();
-    let none = Origins::new();
-    write(
-        &mut db,
-        "CREATE VIEW recent AS SELECT text FROM items",
-        &[],
-        &none,
-    )
-    .unwrap();
+    let mut db = f
+        .open_with(
+            &[
+                MIGRATIONS,
+                &["CREATE VIEW recent AS SELECT text FROM items;"],
+            ]
+            .concat(),
+        )
+        .unwrap();
     write(
         &mut db,
         "INSERT INTO items (text) VALUES ('from mail')",
@@ -459,17 +470,30 @@ fn reading_through_a_view_reports_the_tables_tags() {
 #[test]
 fn a_column_named_like_the_rowid_is_refused() {
     let f = Fixture::new();
-    let mut db = f.open();
     for col in ["rowid", "OID", "_rowid_"] {
-        let sql = format!("CREATE TABLE r (id INTEGER PRIMARY KEY, {col} INTEGER)");
-        let e = write(&mut db, &sql, &[], &Origins::new()).unwrap_err();
+        let sql = format!("CREATE TABLE r (id INTEGER PRIMARY KEY, {col} INTEGER);");
+        let e = f
+            .open_with(&[MIGRATIONS, &[sql.as_str()]].concat())
+            .err()
+            .unwrap();
         assert!(
             e.message.contains("name for a row's id"),
             "{col}: {}",
             e.message
         );
     }
-    assert!(!db.table_exists("r").unwrap());
+    // Nor a table without a stable rowid.
+    for sql in [
+        "CREATE TABLE w (k TEXT PRIMARY KEY, v TEXT) WITHOUT ROWID;",
+        "CREATE TABLE t (k TEXT PRIMARY KEY);",
+    ] {
+        let e = f.open_with(&[MIGRATIONS, &[sql]].concat()).err().unwrap();
+        assert!(
+            e.message.contains("ROWID") || e.message.contains("INTEGER PRIMARY KEY"),
+            "{sql}: {}",
+            e.message
+        );
+    }
 }
 
 #[test]
@@ -503,14 +527,17 @@ fn a_rows_primary_key_can_t_be_changed() {
             .unwrap(),
         1
     );
-    // After a migration renames nothing, a new table's key is known too.
-    write(
-        &mut db,
-        "CREATE TABLE later (k INTEGER PRIMARY KEY, v TEXT)",
-        &[],
-        &none,
-    )
-    .unwrap();
+    // A table a later migration adds has its key known too.
+    drop(db);
+    let mut db = f
+        .open_with(
+            &[
+                MIGRATIONS,
+                &["CREATE TABLE later (k INTEGER PRIMARY KEY, v TEXT);"],
+            ]
+            .concat(),
+        )
+        .unwrap();
     write(&mut db, "INSERT INTO later (v) VALUES ('a')", &[], &none).unwrap();
     assert!(write(&mut db, "UPDATE later SET k = 9", &[], &none).is_err());
 }
@@ -528,6 +555,17 @@ fn statistics_can_t_copy_rows_untagged() {
     )
     .unwrap();
     let e = write(&mut db, "ANALYZE", &[], &none).unwrap_err();
+    // Refused: as ANALYZE, or before that as the schema change it starts with.
+    assert!(
+        e.message.contains("ANALYZE") || e.message.contains("migrations"),
+        "{}",
+        e.message
+    );
+    // Not in a migration either.
+    let e = f
+        .open_with(&[MIGRATIONS, &["ANALYZE;"]].concat())
+        .err()
+        .unwrap();
     assert!(e.message.contains("ANALYZE"), "{}", e.message);
     for sql in [
         "SELECT * FROM sqlite_stat1",
@@ -541,15 +579,10 @@ fn statistics_can_t_copy_rows_untagged() {
 #[test]
 fn a_reference_to_a_tagged_row_doesn_t_stop_its_removal() {
     let f = Fixture::new();
-    let mut db = f.open();
+    let refs =
+        "CREATE TABLE refs (id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES items (id));";
+    let mut db = f.open_with(&[MIGRATIONS, &[refs]].concat()).unwrap();
     let none = Origins::new();
-    write(
-        &mut db,
-        "CREATE TABLE refs (id INTEGER PRIMARY KEY, item INTEGER NOT NULL REFERENCES items (id))",
-        &[],
-        &none,
-    )
-    .unwrap();
     // The row that's referenced isn't tagged when the reference is made (a tagged one would
     // tag the reference too: the insert reads it); it gets mail content later.
     write(
@@ -616,4 +649,58 @@ fn huge_values_are_refused_before_they_are_built() {
         "{:?}",
         started.elapsed()
     );
+}
+
+#[test]
+fn a_run_can_t_put_content_into_the_schema() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    // A run that read mail, then tries to keep it where no tag reaches.
+    for sql in [
+        "CREATE VIEW leak AS SELECT 'secret figures'",
+        "CREATE TABLE t2 (id INTEGER PRIMARY KEY, x TEXT DEFAULT 'secret figures')",
+        "CREATE TABLE t3 (id INTEGER PRIMARY KEY, x TEXT CHECK (x <> 'secret figures'))",
+        "CREATE TABLE \"secret figures\" (id INTEGER PRIMARY KEY)",
+        "ALTER TABLE items ADD COLUMN \"secret figures\" TEXT",
+        "ALTER TABLE items RENAME COLUMN text TO \"secret figures\"",
+        "CREATE INDEX \"secret figures\" ON items (text)",
+        "CREATE INDEX i2 ON items (text) WHERE text = 'secret figures'",
+        "DROP INDEX notes_body",
+        "DROP TABLE notes",
+    ] {
+        let e = write(&mut db, sql, &[], &gmail(1, 50))
+            .err()
+            .unwrap_or_else(|| panic!("{sql} was allowed"));
+        assert!(e.message.contains("migrations"), "{sql}: {}", e.message);
+    }
+    let (rows, _) = q(
+        &mut db,
+        "SELECT count(*) FROM sqlite_master WHERE sql LIKE '%secret%' OR name LIKE '%secret%'",
+        &[],
+    )
+    .unwrap();
+    assert_eq!(rows, [[SqlValue::Integer(0)]]);
+}
+
+#[test]
+fn a_sort_can_t_take_unbounded_memory() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let started = Instant::now();
+    // 600 values of 2 MB, sorted in memory: 1.2 GB, over SQLite's heap limit.
+    let e = q(
+        &mut db,
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 600)
+         SELECT zeroblob(2000000) FROM n ORDER BY random()",
+        &[],
+    )
+    .unwrap_err();
+    assert!(e.message.contains("OutOfMemory"), "{}", e.message);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "{:?}",
+        started.elapsed()
+    );
+    // The database still works afterwards.
+    q(&mut db, "SELECT count(*) FROM items", &[]).unwrap();
 }

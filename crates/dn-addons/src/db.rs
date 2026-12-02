@@ -20,12 +20,14 @@
 //!   table it read ([`AddonDb::execute`], [`AddonDb::query`]). [`AddonDb::remove_by_origin`]
 //!   and [`AddonDb::remove_origin`] delete tagged rows when the content must go.
 //! - **Migrations** (`Plugin::migrations`) run once each, in order, recorded with their hash
-//!   in `host_migrations`. An edited or missing migration is refused, never re-run.
+//!   in `host_migrations`. An edited or missing migration is refused, never re-run. They're
+//!   the only place the schema changes: elsewhere CREATE, ALTER and DROP are refused, since
+//!   a name, a DEFAULT or a view could hold content no tag covers.
 //! - **A failure says little:** a statement that fails while it runs reports only the kind of
 //!   failure, never SQLite's text (which can quote data), and the origins of the tables it
 //!   read are reported either way.
 //! - **Limits** on a statement's length, a value's size (SQLite's own limit, so it isn't
-//!   built), the file's size, the rows a query returns, the bytes they hold (counted before
+//!   built), the file's size, SQLite's memory (process-wide, 512 MiB, for sorts), the rows a query returns, the bytes they hold (counted before
 //!   they're copied) and the time a statement runs.
 
 use dn_core::origin::{OriginId, Origins, Removal, Stamp};
@@ -48,7 +50,9 @@ pub const MAX_ROWS: usize = 10_000;
 /// The most bytes of text and blobs one query returns.
 pub const MAX_RESULT_BYTES: usize = 16 * 1024 * 1024;
 /// The largest text or blob value SQLite builds.
-pub const MAX_VALUE_BYTES: usize = 8 * 1024 * 1024;
+pub const MAX_VALUE_BYTES: usize = 2 * 1024 * 1024;
+/// The most memory SQLite may use in this process, once an add-on database is open.
+pub const SQLITE_HEAP_LIMIT: u64 = 512 * 1024 * 1024;
 /// The most pages in one add-on's database (4 KiB each: 1 GiB).
 const MAX_PAGES: u32 = 262_144;
 /// The longest one statement may run.
@@ -182,7 +186,9 @@ pub fn delete_files(path: &Path) -> std::io::Result<()> {
 enum Mode {
     /// The host's own statements: everything is allowed, nothing is watched.
     Host,
-    /// A migration or `db_execute` with write access.
+    /// One of the add-on's migrations: the only place its schema changes.
+    Migrate,
+    /// `db_execute` with write access: rows only, no schema.
     Write,
     /// `db_execute` during `Plugin::delete_all`: delete only.
     DeleteOnly,
@@ -276,7 +282,8 @@ fn decide(w: &mut Watch, ctx: &AuthContext<'_>) -> Result<(), String> {
             Ok(())
         }
     };
-    let write = mode == Mode::Write;
+    let write = matches!(mode, Mode::Write | Mode::Migrate);
+    let migrate = mode == Mode::Migrate;
     if let A::Read { table_name, .. }
     | A::Insert { table_name }
     | A::Update { table_name, .. }
@@ -325,24 +332,36 @@ fn decide(w: &mut Watch, ctx: &AuthContext<'_>) -> Result<(), String> {
         }
         A::Pragma { pragma_name, .. } => Err(format!("`PRAGMA {pragma_name}` isn't allowed")),
         A::Delete { table_name } if mode != Mode::Read => own(table_name),
-        A::DropTable { table_name } if mode != Mode::Read => {
+        A::Insert { table_name } | A::Update { table_name, .. } if write => own(table_name),
+        // The schema changes only in migrations: they run before any run, and hold the
+        // add-on's own words. Anywhere else a name, a DEFAULT, a CHECK or a view's body
+        // could carry content no tag covers.
+        A::DropTable { table_name } if migrate => {
             own(table_name)?;
             w.ddl = true;
             w.dropped.insert(table_name.to_owned());
             Ok(())
         }
-        A::DropIndex { table_name, .. } if mode != Mode::Read => own(table_name),
-        A::Insert { table_name } | A::Update { table_name, .. } if write => own(table_name),
-        A::CreateTable { table_name } | A::AlterTable { table_name, .. } if write => {
+        A::DropIndex { table_name, .. } if migrate => own(table_name),
+        A::CreateTable { table_name } | A::AlterTable { table_name, .. } if migrate => {
             w.ddl = true;
             own(table_name)
         }
-        A::CreateIndex { table_name, .. } if write => own(table_name),
+        A::CreateIndex { table_name, .. } if migrate => own(table_name),
         A::Analyze { .. } => {
             Err("`ANALYZE` isn't allowed: its statistics would copy rows untagged".into())
         }
-        A::CreateView { view_name } | A::DropView { view_name } if write => own(view_name),
+        A::CreateView { view_name } | A::DropView { view_name } if migrate => own(view_name),
         A::Reindex { .. } if write => Ok(()),
+        A::CreateTable { .. }
+        | A::AlterTable { .. }
+        | A::DropTable { .. }
+        | A::CreateIndex { .. }
+        | A::DropIndex { .. }
+        | A::CreateView { .. }
+        | A::DropView { .. } => {
+            Err("the schema changes only in the add-on's migrations (`Plugin::migrations`)".into())
+        }
         A::CreateTrigger { .. } | A::CreateTempTrigger { .. } => {
             Err("triggers aren't allowed in an add-on's database".into())
         }
@@ -438,6 +457,15 @@ impl AddonDb {
             Ok(())
         })
         .map_err(host_err)?;
+        // A sort, GROUP BY or DISTINCT is built in memory (SQLCipher keeps temporary data in
+        // memory: SQLite's temporary files aren't encrypted), so memory is bounded by SQLite's
+        // heap limit. It's process-wide; this only ever lowers it.
+        conn.query_row(
+            &format!("PRAGMA hard_heap_limit = {SQLITE_HEAP_LIMIT}"),
+            [],
+            |_| Ok(()),
+        )
+        .map_err(host_err)?;
         let mut db = AddonDb {
             conn,
             watch: Arc::new(Mutex::new(Watch {
@@ -532,7 +560,7 @@ impl AddonDb {
                 None => {}
             }
             let (done, _) = self.in_call(
-                Mode::Write,
+                Mode::Migrate,
                 &Origins::new(),
                 |c| c.execute_batch(sql).map_err(sql_err),
                 // Recorded in the same savepoint, so a migration never runs twice.
