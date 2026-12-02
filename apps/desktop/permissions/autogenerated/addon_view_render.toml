@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-addon-view-render"
+description = "Enables the addon_view_render command without any pre-configured scope."
+commands.allow = ["addon_view_render"]
+
+[[permission]]
+identifier = "deny-addon-view-render"
+description = "Denies the addon_view_render command without any pre-configured scope."
+commands.deny = ["addon_view_render"]

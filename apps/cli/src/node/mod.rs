@@ -102,6 +102,11 @@ pub enum NodeCmd {
         /// listen address when that is a specific address.
         #[arg(long)]
         address: Option<String>,
+        /// Pair through this Relay (an https address) instead of the Node's own address,
+        /// for a device that can't reach the Node directly, such as a Node on a rented
+        /// server. The link works once, for ten minutes.
+        #[arg(long)]
+        relay: Option<String>,
     },
     /// List the devices paired with the running Node, with their ids.
     Devices {
@@ -208,7 +213,11 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
             tokio::spawn(on_signal);
             node.serve(stop).await
         }
-        NodeCmd::Pair { data_dir, address } => pair_command(&data_dir, address).await,
+        NodeCmd::Pair {
+            data_dir,
+            address,
+            relay,
+        } => pair_command(&data_dir, address, relay).await,
         NodeCmd::Devices { data_dir } => devices_command(&data_dir).await,
         NodeCmd::RemoveDevice { data_dir, id } => remove_command(&data_dir, &id).await,
         NodeCmd::DeleteAll { data_dir, confirm } => delete_all_command(&data_dir, confirm).await,
@@ -404,9 +413,12 @@ fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, 
 }
 
 #[cfg(unix)]
-async fn pair_command(data_dir: &Path, address: Option<String>) -> Result<(), String> {
+async fn pair_command(
+    data_dir: &Path,
+    address: Option<String>,
+    relay: Option<String>,
+) -> Result<(), String> {
     let config = NodeConfig::load(data_dir)?;
-    let address = pair_address(&config, address)?;
     let ask = |name: &str, kind: &str, numbers: &str| -> bool {
         eprintln!(
             "\n{name} ({kind}) wants to join.\nCheck numbers: {numbers}\n\
@@ -415,13 +427,26 @@ async fn pair_command(data_dir: &Path, address: Option<String>) -> Result<(), St
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
     };
-    let name = control::client_pair(data_dir, address, ask, |text| eprintln!("{text}")).await?;
+    let show = |text: &str| eprintln!("{text}");
+    let name = match relay {
+        // Through a Relay the direct address is optional: a Node on a rented server has
+        // no address that devices can reach.
+        Some(relay) => control::client_pair_relay(data_dir, relay, address, ask, show).await?,
+        None => {
+            let address = pair_address(&config, address)?;
+            control::client_pair(data_dir, address, ask, show).await?
+        }
+    };
     eprintln!("Paired with {name}.");
     Ok(())
 }
 
 #[cfg(not(unix))]
-async fn pair_command(_data_dir: &Path, _address: Option<String>) -> Result<(), String> {
+async fn pair_command(
+    _data_dir: &Path,
+    _address: Option<String>,
+    _relay: Option<String>,
+) -> Result<(), String> {
     Err("dn node pair isn't available on Windows yet (#261)".into())
 }
 
@@ -960,6 +985,35 @@ fn remove_member(
 /// Node's own user reaches it (control.rs).
 #[cfg(unix)]
 impl control::NodeOps for Shared {
+    fn node_keys(&self) -> Arc<DeviceKeys> {
+        self.keys.clone()
+    }
+
+    fn node_db(&self) -> Arc<Mutex<Connection>> {
+        self.db.clone()
+    }
+
+    fn add_to_group(&self, device: &dn_sync::devices::Device) -> Result<(), String> {
+        let added = {
+            let mut group = lock_group(&self.group);
+            let conn = lock(&self.db);
+            group.add(
+                &conn,
+                &*self.secrets,
+                &self.keys,
+                &device.keys,
+                &device.name,
+                device.kind,
+                device.approved_by,
+            )
+        };
+        added.map_err(|e| {
+            eprintln!("dn node: couldn't add {} to the group: {e}", device.id);
+            let _ = DeviceList::remove(&lock(&self.db), device.id, dn_store::now_ms());
+            format!("couldn't add the device to the group: {e}")
+        })
+    }
+
     fn devices(&self) -> Result<Vec<control::DeviceRow>, String> {
         let members = DeviceList::members(&lock(&self.db))
             .map_err(|e| format!("couldn't read the device list: {e}"))?;
@@ -1206,29 +1260,12 @@ async fn pair_device(
     let outcome = match finished {
         Ok(Some(device)) => {
             // The device joins the group: the chain gives it every epoch's key.
-            let added = {
-                let mut group = lock_group(&shared.group);
-                let conn = lock(db);
-                group.add(
-                    &conn,
-                    &*shared.secrets,
-                    keys,
-                    &device.keys,
-                    &device.name,
-                    device.kind,
-                    device.approved_by,
-                )
-            };
-            match added {
+            match control::NodeOps::add_to_group(shared, &device) {
                 Ok(()) => {
                     eprintln!("dn node: paired {} ({})", device.name, device.id);
                     Ok(device.name)
                 }
-                Err(e) => {
-                    eprintln!("dn node: couldn't add {} to the group: {e}", device.id);
-                    let _ = DeviceList::remove(&lock(db), device.id, dn_store::now_ms());
-                    Err(format!("couldn't add the device to the group: {e}"))
-                }
+                Err(e) => Err(e),
             }
         }
         Ok(None) => Err("declined".to_owned()),
