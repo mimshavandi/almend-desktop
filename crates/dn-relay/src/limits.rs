@@ -53,6 +53,10 @@ pub struct Limits {
     pub open_per_hour: u32,
     /// Per sender address, all mailboxes.
     pub address_per_hour: u32,
+    /// Mailboxes one sender address may create per hour.
+    pub creates_per_hour: u32,
+    /// Replay-cache slots one sender address may hold at once.
+    pub nonces_per_address: u32,
 }
 
 const DAY: u64 = 86_400;
@@ -75,6 +79,8 @@ impl Default for Limits {
             open_per_minute: 10,
             open_per_hour: 100,
             address_per_hour: 600,
+            creates_per_hour: 20,
+            nonces_per_address: 128,
         }
     }
 }
