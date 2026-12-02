@@ -20,6 +20,24 @@ const SWEEP_EVERY: u64 = 60;
 /// A sender address as the limiter keeps it: a salted hash, never the address.
 pub type Hashed = [u8; 16];
 
+/// A sender as counted: its address, and the larger network block it belongs to (an IPv6
+/// /48, an IPv4 /24), both salted hashes.
+#[derive(Clone, Copy, Debug)]
+pub struct Seen {
+    pub address: Hashed,
+    pub group: Hashed,
+}
+
+/// The network block of an address as the server hands it over: 8 bytes is an IPv6 /64
+/// (its /48 is the first 6), 4 bytes an IPv4 address (its /24 is the first 3).
+fn group_of(address: &[u8]) -> &[u8] {
+    match address.len() {
+        8 => &address[..6],
+        4 => &address[..3],
+        _ => address,
+    }
+}
+
 pub struct RateLimiter {
     limits: Limits,
     salt: [u8; 16],
@@ -72,7 +90,7 @@ impl RateLimiter {
         mailbox: MailboxId,
         open: bool,
         now: u64,
-    ) -> Result<Hashed> {
+    ) -> Result<Seen> {
         if now / DAY != self.day {
             self.day = now / DAY;
             self.salt = new_salt()?;
@@ -114,22 +132,25 @@ impl RateLimiter {
         let q = self.per_address.entry(who).or_default();
         trim(q, now);
         q.push_back(now);
-        Ok(who)
+        Ok(Seen {
+            address: who,
+            group: self.hashed(group_of(address)),
+        })
     }
 
     /// Counts a Create: it is a request like any other, and the sender may make only a few
     /// mailboxes an hour.
-    pub fn allow_create(&mut self, address: &[u8], mailbox: MailboxId, now: u64) -> Result<Hashed> {
+    pub fn allow_create(&mut self, address: &[u8], mailbox: MailboxId, now: u64) -> Result<Seen> {
         let who = self.hashed(address);
         let made = self.creates.get(&who).map_or(0, |q| within(q, now, HOUR));
         if made >= self.limits.creates_per_hour {
             return Err(RelayError::RateLimited);
         }
-        let who = self.allow(address, mailbox, false, now)?;
-        let q = self.creates.entry(who).or_default();
+        let seen = self.allow(address, mailbox, false, now)?;
+        let q = self.creates.entry(seen.address).or_default();
         trim(q, now);
         q.push_back(now);
-        Ok(who)
+        Ok(seen)
     }
 
     /// Forgets everything older than an hour, and the senders left with nothing.
