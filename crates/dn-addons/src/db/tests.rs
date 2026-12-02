@@ -407,3 +407,27 @@ fn limits_apply() {
         .unwrap_err();
     assert_eq!(e.kind, dn_plugin_api::ErrorKind::Cancelled, "{}", e.message);
 }
+
+#[test]
+fn reading_through_a_view_reports_the_tables_tags() {
+    let f = Fixture::new();
+    let mut db = f.open();
+    let none = Origins::new();
+    write(
+        &mut db,
+        "CREATE VIEW recent AS SELECT text FROM items",
+        &[],
+        &none,
+    )
+    .unwrap();
+    write(
+        &mut db,
+        "INSERT INTO items (text) VALUES ('from mail')",
+        &[],
+        &gmail(1, 50),
+    )
+    .unwrap();
+    let (rows, read) = db.query("SELECT * FROM recent", &[]).unwrap();
+    assert_eq!(rows, [[text("from mail")]]);
+    assert_eq!(read, gmail(1, 50));
+}
