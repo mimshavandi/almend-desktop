@@ -97,13 +97,27 @@ impl crate::state::AppState {
     }
 }
 
-/// The rule saved for `origin` (from its Connect entry's `data_rules`), if any.
+/// The rule for content of `origin`: the one saved with its server (from its Connect
+/// entry's `data_rules`). Content of a tool server that isn't here any more (removed by an
+/// older build, or synced in from a device that has it) follows [`ORPHAN_RULE`]: only a
+/// server with a rule tags its content, so it had one, and it must still expire.
 pub fn rule_for(settings: &Settings, origin: &OriginId) -> Option<Rule> {
-    settings
+    if let Some(rule) = settings
         .data_rules
         .get(origin.as_str())
         .and_then(|name| rule_named(name))
+    {
+        return Some(rule);
+    }
+    let server = origin.as_str().strip_prefix("mcp:")?;
+    if settings.mcp_servers.iter().any(|s| s.id == server) {
+        return None;
+    }
+    rule_named(ORPHAN_RULE)
 }
+
+/// The rule of tagged content whose tool server is gone: the strictest there is.
+pub const ORPHAN_RULE: &str = "provider_mail";
 
 /// Where `model` runs: in this app, on a server on this computer or the local network
 /// (an endpoint `dn_providers::is_local_host` accepts), or in the cloud.
@@ -195,9 +209,27 @@ mod tests {
         )
     }
 
+    /// Content of a server that's gone still needs consent for a cloud model.
+    #[test]
+    fn content_of_a_server_thats_gone_keeps_the_strictest_rule() {
+        let mut s = Settings::default();
+        let gone = OriginId::new("mcp:oldmail").unwrap();
+        assert_eq!(rule_for(&s, &gone), rule_named(ORPHAN_RULE));
+        assert!(missing_consent(&s, &tagged("mcp:oldmail"), Locality::Cloud).is_some());
+        s.mcp_servers
+            .push(dn_tools::McpServerConfig::stdio("oldmail", "x", vec![]));
+        assert_eq!(rule_for(&s, &gone), None, "a server here without a rule");
+        assert_eq!(
+            rule_for(&s, &OriginId::new("plugin:outlook").unwrap()),
+            None
+        );
+    }
+
     #[test]
     fn consent_is_needed_only_for_ruled_origins_on_a_cloud_model() {
         let mut s = Settings::default();
+        s.mcp_servers
+            .push(dn_tools::McpServerConfig::stdio("gmail", "x", vec![]));
         let gmail = tagged("mcp:gmail");
         assert_eq!(
             missing_consent(&s, &gmail, Locality::Cloud),
@@ -476,7 +508,17 @@ mod tests {
         let cfg = st.mcp_server("gmail").unwrap();
         let epoch = st.mcp_epoch_now();
         st.connect_mcp_server(&exec, cfg, epoch).await;
-        assert_eq!(st.mcp_statuses()["gmail"].state, "needs_auth");
+        let status = &st.mcp_statuses()["gmail"];
+        assert_eq!(status.state, "needs_auth");
+        assert!(
+            status
+                .message
+                .as_deref()
+                .unwrap_or("")
+                .contains("sign-in ended, so what came from it was removed"),
+            "{:?}",
+            status.message
+        );
         assert_eq!(
             tables_holding(&st.db().unwrap(), MAIL),
             Vec::<String>::new()
@@ -484,7 +526,8 @@ mod tests {
     }
 
     /// At start-up, a revocation recorded earlier runs again (content synced in after it),
-    /// and content past its rule's age goes; an origin without a rule keeps its content.
+    /// and content past its rule's age goes, also of a server that's gone (its rule went
+    /// with it); a server here without a rule keeps its content.
     #[test]
     fn start_up_repeats_revocations_and_removes_expired_content() {
         let dir = std::env::temp_dir().join(format!("dn-app-retention-{}", dn_core::Id::new()));
@@ -496,6 +539,11 @@ mod tests {
                 .insert("mcp:gmail".into(), "provider_mail".into());
             s.data_rules
                 .insert("mcp:calendar".into(), "provider_mail".into());
+            s.mcp_servers.push(dn_tools::McpServerConfig::stdio(
+                "notes",
+                "notes-server",
+                vec![],
+            ));
             crate::settings::save(&c, &s).unwrap();
             let gmail = OriginId::mcp("gmail").unwrap();
             dn_store::retention::revoke_and_remove(&mut c, &gmail, REMOVERS).unwrap();
@@ -505,6 +553,8 @@ mod tests {
             // of an origin without a rule.
             seed_everywhere(&c, &OriginId::mcp("calendar").unwrap(), "meetingtext");
             seed_everywhere(&c, &OriginId::mcp("notes").unwrap(), "notetext");
+            // A server that's gone, with no rule left: content synced in from elsewhere.
+            seed_everywhere(&c, &OriginId::mcp("oldmail").unwrap(), "orphantext");
         }
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -522,6 +572,13 @@ mod tests {
                 "{kept:?}"
             );
             assert!(tables_holding(&db, "notetext").len() >= 6);
+            let orphan = tables_holding(&db, "orphantext");
+            assert!(
+                orphan
+                    .iter()
+                    .all(|t| t == "store_messages" || t.starts_with("memory_")),
+                "only what was stamped now is left: {orphan:?}"
+            );
         });
         let _ = std::fs::remove_dir_all(dir);
     }

@@ -1435,7 +1435,11 @@ impl AppState {
                     // Its sign-in is gone or refused (expired, or access revoked at the
                     // service): what came from it goes if its data rule says so (ADR-0022).
                     let message = match self.purge_server_content(&id) {
-                        Ok(_) => "Sign in to use this server's tools.".to_owned(),
+                        Ok(0) => "Sign in to use this server's tools.".to_owned(),
+                        Ok(_) => format!(
+                            "{name}'s sign-in ended, so what came from it was removed. Sign \
+                             in to use its tools again."
+                        ),
                         Err(e) => {
                             tracing::warn!("could not remove content of `{id}`: {}", e.message);
                             "Sign in to use this server's tools. What came from it earlier \
