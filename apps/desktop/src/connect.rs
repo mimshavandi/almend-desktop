@@ -138,6 +138,10 @@ pub struct Entry {
     pub terms_url: String,
     /// Where the person's data goes, in their words.
     pub data: String,
+    /// The rule this service's content follows in the app (ADR-0022): a
+    /// `dn_core::origin::rule_named` name, such as `provider_mail`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_rules: Option<String>,
     pub review: Review,
 }
 
@@ -333,6 +337,11 @@ impl Entry {
                 ));
             }
         }
+        if let Some(name) = &self.data_rules
+            && dn_core::origin::rule_named(name).is_none()
+        {
+            return bad(&format!("data_rules names no known rule: {name}"));
+        }
         if self.only_listed_tools && self.tools.is_empty() {
             return bad("only_listed_tools needs a tools list");
         }
@@ -450,6 +459,27 @@ fn server_url(cfg: &dn_tools::McpServerConfig) -> Option<&str> {
     }
 }
 
+/// Whether `cfg` is the server at `url`, however the address is spelt: scheme and host in
+/// any case, the default port written or not, a trailing slash or not. A server typed by
+/// hand at an entry's address must get the entry's rules (ADR-0022).
+fn is_at(cfg: &dn_tools::McpServerConfig, url: &str) -> bool {
+    server_url(cfg)
+        .and_then(normalised)
+        .is_some_and(|a| Some(a) == normalised(url))
+}
+
+/// `scheme://host[:port]path[?query]`, with the scheme and host lowercase, the default
+/// port left out, no trailing slash and no fragment.
+fn normalised(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw.trim()).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let path = u.path().trim_end_matches('/');
+    let query = u.query().map(|q| format!("?{q}")).unwrap_or_default();
+    Some(format!("{}://{host}{port}{path}{query}", u.scheme()))
+}
+
 pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectView {
     let entries = cat
         .entries
@@ -457,7 +487,7 @@ pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectVi
         .filter_map(|e| {
             let server_id = servers
                 .iter()
-                .find(|s| server_url(s) == Some(e.server.url.as_str()))
+                .find(|s| is_at(s, &e.server.url))
                 .map(|s| s.id.clone());
             (e.offered() || server_id.is_some()).then(|| EntryView {
                 id: e.id.clone(),
@@ -514,10 +544,7 @@ impl crate::state::AppState {
                 crate::error::IpcError::new("not_found", "That service isn't in the list any more.")
             })?;
         let servers = self.settings()?.mcp_servers;
-        if servers
-            .iter()
-            .any(|s| server_url(s) == Some(entry.server.url.as_str()))
-        {
+        if servers.iter().any(|s| is_at(s, &entry.server.url)) {
             return Err(crate::error::IpcError::invalid(format!(
                 "{} is already one of your tool servers.",
                 entry.service
@@ -534,6 +561,11 @@ impl crate::state::AppState {
         settings
             .connect_tools
             .insert(cfg.id.clone(), entry.tool_rules());
+        if let Some(rule) = &entry.data_rules {
+            settings
+                .data_rules
+                .insert(format!("mcp:{}", cfg.id), rule.clone());
+        }
         self.save_settings(&settings)?;
         Ok(cfg)
     }
@@ -549,22 +581,29 @@ impl Entry {
     }
 }
 
-/// Brings the saved tool rules up to date with `cat`: every server whose address matches
-/// an entry gets that entry's rules, whether Connect added it or the person typed the same
-/// address (the rules only ever make tools stricter, so a path that loses them is mended
-/// here). Servers whose entry is gone keep the rules they have (never looser because a
-/// list changed). Returns whether anything changed.
+/// Brings the saved tool rules and data rules up to date with `cat`: every server whose
+/// address matches an entry gets that entry's rules, whether Connect added it or the person
+/// typed the same address (the rules only ever make tools stricter and keep content less
+/// long, so a path that loses them is mended here). Servers whose entry is gone, or whose
+/// entry has no data rule, keep the rules they have (never looser because a list changed).
+/// Returns whether anything changed.
 pub fn refresh_tool_rules(cat: &Catalogue, settings: &mut crate::settings::Settings) -> bool {
     let mut changed = false;
     for s in &settings.mcp_servers {
-        let Some(url) = server_url(s) else { continue };
-        let Some(entry) = cat.entries.iter().find(|e| e.server.url == url) else {
+        let Some(entry) = cat.entries.iter().find(|e| is_at(s, &e.server.url)) else {
             continue;
         };
         let rules = entry.tool_rules();
         if settings.connect_tools.get(&s.id) != Some(&rules) {
             settings.connect_tools.insert(s.id.clone(), rules);
             changed = true;
+        }
+        if let Some(rule) = &entry.data_rules {
+            let origin = format!("mcp:{}", s.id);
+            if settings.data_rules.get(&origin) != Some(rule) {
+                settings.data_rules.insert(origin, rule.clone());
+                changed = true;
+            }
         }
     }
     changed
@@ -642,6 +681,10 @@ mod tests {
             (
                 "unknown field",
                 Box::new(|v| v["entries"][0]["extra"] = 1.into()),
+            ),
+            (
+                "unknown data rule",
+                Box::new(|v| v["entries"][0]["data_rules"] = "keep_forever".into()),
             ),
             (
                 "unknown kind",
@@ -800,6 +843,9 @@ mod tests {
         let cat = parse(SHIPPED).unwrap();
         for id in ["gmail", "google-calendar"] {
             let e = cat.entries.iter().find(|e| e.id == id).unwrap();
+            // Google's rules for its data (#484): 30 days, gone when access ends, and
+            // consent before it goes to a cloud model.
+            assert_eq!(e.data_rules.as_deref(), Some("provider_mail"), "{id}");
             assert_eq!(
                 e.sign_in,
                 SignIn::OwnClient {
@@ -1101,6 +1147,86 @@ mod tests {
         settings.connect_tools.clear();
         assert!(refresh_tool_rules(&cat, &mut settings));
         assert!(settings.connect_tools["northwind"].only_listed);
+    }
+
+    /// ADR-0022: Connect saves the entry's data rule with the server; a newer catalogue
+    /// or a server typed at the entry's address gets it too, and a catalogue without it
+    /// never drops a saved rule.
+    #[test]
+    fn connect_saves_the_entrys_data_rule_and_a_list_without_it_keeps_it() {
+        let mut ruled = sample();
+        ruled["entries"][0]["data_rules"] = "provider_mail".into();
+        let cat = parse_json(&ruled).unwrap();
+        let st = app();
+        st.connect_entry(&cat, "northwind").unwrap();
+        let mut settings = st.settings().unwrap();
+        assert_eq!(
+            settings.data_rules.get("mcp:northwind").map(String::as_str),
+            Some("provider_mail")
+        );
+        assert!(
+            !refresh_tool_rules(&cat, &mut settings),
+            "already up to date"
+        );
+        assert!(!refresh_tool_rules(
+            &parse_json(&sample()).unwrap(),
+            &mut settings
+        ));
+        assert!(
+            settings.data_rules.contains_key("mcp:northwind"),
+            "never looser"
+        );
+        settings.data_rules.clear();
+        assert!(
+            refresh_tool_rules(&cat, &mut settings),
+            "mended from the list"
+        );
+        assert!(settings.data_rules.contains_key("mcp:northwind"));
+    }
+
+    /// Review of #650: a server typed by hand at a Google entry's address gets its rules
+    /// however the address is spelt.
+    #[test]
+    fn any_spelling_of_an_entrys_address_gets_its_rules() {
+        let mut ruled = sample();
+        ruled["entries"][0]["data_rules"] = "provider_mail".into();
+        let cat = parse_json(&ruled).unwrap();
+        for (i, url) in [
+            "https://mcp.northwind.example/mcp/",
+            "HTTPS://MCP.Northwind.Example/mcp",
+            "https://mcp.northwind.example:443/mcp",
+            "https://mcp.northwind.example./mcp//",
+            " https://mcp.northwind.example/mcp#x",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut settings = crate::settings::Settings::default();
+            settings
+                .mcp_servers
+                .push(dn_tools::McpServerConfig::http(format!("s{i}"), url));
+            assert!(refresh_tool_rules(&cat, &mut settings), "{url}");
+            assert_eq!(
+                settings
+                    .data_rules
+                    .get(&format!("mcp:s{i}"))
+                    .map(String::as_str),
+                Some("provider_mail"),
+                "{url}"
+            );
+        }
+        for other in [
+            "https://mcp.northwind.example/mcp/other",
+            "https://mcp.northwind.example:8443/mcp",
+            "http://mcp.northwind.example/mcp",
+            "https://northwind.example/mcp",
+        ] {
+            assert_ne!(
+                normalised(other),
+                normalised("https://mcp.northwind.example/mcp"),
+                "{other}"
+            );
+        }
     }
 
     #[test]

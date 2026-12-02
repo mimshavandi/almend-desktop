@@ -447,6 +447,10 @@ impl OriginGate {
         else {
             return out;
         };
+        // The tool executor stamps it when the call starts (dn-tools `agent.rs`).
+        if out.origins.get(&origin).is_some() {
+            return out;
+        }
         let stamp = self
             .state
             .db()
@@ -548,6 +552,13 @@ impl ToolExecutor for RunTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            // A tool that keeps what it's given (an add-on's) starts from what the run read:
+            // the chat's stored content and this run's results (ADR-0022 Amendment A).
+            let mut ctx = ctx.clone();
+            if let Some(g) = &self.gate {
+                ctx.origins = ctx.origins.union(&g.read());
+            }
+            let ctx = &ctx;
             let out = self.execute_inner(call, ctx).await?;
             Ok(match &self.gate {
                 Some(g) => g.admit(g.stamp(call, out)),
@@ -612,18 +623,28 @@ impl RunTools {
             let read = self.gate.as_ref().map(OriginGate::read).unwrap_or_default();
             let applied = tauri::async_runtime::spawn_blocking(move || {
                 let db = state.db().map_err(|e| e.message)?;
-                Ok::<_, String>(dn_artifacts::execute_tool_call(
+                // Under the same lock as the write: content of a generation revoked while
+                // the run went on isn't saved (ADR-0022 §3; dn-artifacts has no check).
+                if dn_store::retention::check_writable(&db, &read).is_err() {
+                    return Ok(None);
+                }
+                Ok::<_, String>(Some(dn_artifacts::execute_tool_call(
                     &ArtifactStore::new(&db),
                     conversation_id,
                     &owned,
                     &OpContext::model(Some(message_id)).with_origins(read),
-                ))
+                )))
             })
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
             let result = match applied {
-                Ok(r) => r,
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    return Ok(ToolOutput::error(
+                        "Access to a service this chat read from ended, so this wasn't saved.",
+                    ));
+                }
                 Err(e) => {
                     tracing::warn!("artifact tool failed: {e}");
                     return Ok(ToolOutput::error(
