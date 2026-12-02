@@ -154,6 +154,13 @@ pub struct LoadOptions {
     /// check found this copy's template differs from it (#421). `None`: the file's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chat_template: Option<String>,
+    /// What the model check found of the file's own chat template (#616). When set and
+    /// [`chat_template`](Self::chat_template) is `None`, the engine verifies the template it
+    /// reads at load (the GGUF's, else the stored one next to it) is exactly that and refuses
+    /// the load if not: the files could have changed since the check. `None`: no check at
+    /// load (a caller that didn't run the model check).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_template: Option<CheckedTemplate>,
     /// LoRA adapters a request may name in [`dn_core::chat::AdapterRef`] (llama.cpp only,
     /// #589). Each is loaded with the model, and checked against it then: one that doesn't
     /// fit the model fails the load with the reason. The caller passes only adapters pinned
@@ -164,6 +171,17 @@ pub struct LoadOptions {
     /// than once. Options compare equal when their adapters have the same ids and sha256s.
     #[serde(skip)]
     pub adapters: Arc<[AdapterFile]>,
+}
+
+/// What the model check found of a model's own chat template ([`LoadOptions::checked_template`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CheckedTemplate {
+    /// The model had no chat template when it was checked: one that shows up at load (a
+    /// sidecar file written after the check, a swapped GGUF) wasn't checked, and is refused.
+    Absent,
+    /// The SHA-256 (lower-case hex) of the template the check read.
+    Sha256(String),
 }
 
 /// A GGUF LoRA adapter, held open, with the id requests name it by and the sha256 its
@@ -341,6 +359,7 @@ impl Default for LoadOptions {
             prompt_cache: PromptCache::default(),
             draft: None,
             chat_template: None,
+            checked_template: None,
             adapters: Arc::new([]),
         }
     }

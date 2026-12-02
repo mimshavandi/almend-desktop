@@ -470,6 +470,13 @@ impl AppState {
         for (id, _) in &tombstones {
             forget_chat_data(&conn, Some(&executor), chat_files.as_deref(), *id);
         }
+        // Content from connected services (ADR-0022): revocations again, then the age sweep.
+        let mut conn = conn;
+        let saved = settings::load(&conn)?;
+        let n = crate::origins::on_start(&mut conn, &saved)?;
+        if n > 0 {
+            tracing::info!("removed {n} item(s) of content from connected services");
+        }
         let agent = Agent::load(skills);
         let settling: Arc<crate::tool_review::Settling> = Default::default();
         let tools = Arc::new(crate::agent::ManifestTools {
@@ -505,6 +512,7 @@ impl AppState {
         state.start_approval_bridge(approvals);
         state.watch_tool_changes(Arc::clone(&executor));
         state.connect_mcp_servers(executor);
+        state.start_retention_sweep();
         Ok(state)
     }
 
@@ -1424,11 +1432,22 @@ impl AppState {
                     c.status() == dn_tools::ConnectionStatus::NeedsSandboxPermission
                 });
                 if needs_auth {
-                    self.set_mcp_status(status(
-                        "needs_auth",
-                        Some("Sign in to use this server's tools.".into()),
-                        0,
-                    ));
+                    // Its sign-in is gone or refused (expired, or access revoked at the
+                    // service): what came from it goes if its data rule says so (ADR-0022).
+                    let message = match self.purge_server_content(&id) {
+                        Ok(0) => "Sign in to use this server's tools.".to_owned(),
+                        Ok(_) => format!(
+                            "{name}'s sign-in ended, so what came from it was removed. Sign \
+                             in to use its tools again."
+                        ),
+                        Err(e) => {
+                            tracing::warn!("could not remove content of `{id}`: {}", e.message);
+                            "Sign in to use this server's tools. What came from it earlier \
+                             couldn't be removed; that's tried again when the app starts."
+                                .to_owned()
+                        }
+                    };
+                    self.set_mcp_status(status("needs_auth", Some(message), 0));
                 } else if needs_permission {
                     // ADR-0021 Amendment B: Settings › Tools › Sandbox on this computer.
                     self.set_mcp_status(status(
