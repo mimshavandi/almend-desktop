@@ -517,6 +517,35 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
     result
 }
 
+/// Refuses to hold a call whose arguments hold content of a ruled service the add-on has
+/// no grant for (any more), or of a revoked generation. Run it in the write's transaction,
+/// so a grant taken away meanwhile can't slip between the check and the write.
+fn holdable(
+    conn: &rusqlite::Connection,
+    caller: &Caller,
+    taint: &dn_core::origin::Origins,
+) -> Result<(), PluginError> {
+    if taint.is_empty() {
+        return Ok(());
+    }
+    let settings = crate::settings::load(conn).map_err(|e| PluginError::failed(e.to_string()))?;
+    if let Some(o) = backend::missing_grant(conn, &settings, &caller.plugin_id, taint) {
+        return Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}, so this wasn't held",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        )));
+    }
+    dn_store::retention::check_writable(conn, taint).map_err(|_| {
+        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
+    })
+}
+
+fn immediate(conn: &rusqlite::Connection) -> Result<rusqlite::Transaction<'_>, PluginError> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| PluginError::failed(e.to_string()))
+}
+
 /// Holds a job's tool call for the person (the app's part of `HostBackend::call_tool`).
 pub(crate) fn hold_tool(
     state: &AppState,
@@ -533,13 +562,12 @@ pub(crate) fn hold_tool(
         .and_then(|e| e.resolve(tool))
         .map(|c| c.title.unwrap_or(c.tool_name))
         .unwrap_or_else(|| tool.to_owned());
-    // The call keeps what its run read (ADR-0022 §2).
+    // The call keeps what its run read (ADR-0022 §2), checked in the same transaction.
     let conn = lock(&db);
-    dn_store::retention::check_writable(&conn, taint).map_err(|_| {
-        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
-    })?;
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
     held::hold_tagged(
-        &conn,
+        &tx,
         &HoldRequest {
             job: JobKey::new(caller.plugin_id.clone(), job_id),
             run: caller.run,
@@ -552,6 +580,8 @@ pub(crate) fn hold_tool(
         now(),
     )
     .map_err(|e| PluginError::failed(e.to_string()))?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
     drop(conn);
     state.addons.jobs.changed();
     Ok(())
@@ -644,11 +674,12 @@ pub(crate) fn replace_held(
             ),
         ));
     }
-    dn_store::retention::check_writable(&conn, taint).map_err(|_| {
-        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
-    })?;
-    let new = held::replace_tagged(&conn, &caller.plugin_id, id, &arguments, taint, now)
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
+    let new = held::replace_tagged(&tx, &caller.plugin_id, id, &arguments, taint, now)
         .map_err(held_error)?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
     drop(conn);
     state.addons.jobs.changed();
     held_call(new)

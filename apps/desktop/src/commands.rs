@@ -953,12 +953,36 @@ pub async fn save_mcp_server(
     input: crate::mcp::ServerInput,
     editing: Option<String>,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let cfg = blocking(&state, move |s| {
-        s.save_mcp_server(&input, editing.as_deref())
-    })
-    .await?;
     let st = Arc::clone(state.inner());
     let exec = tools_executor(&st)?;
+    // An edit stops the server first: a call still running would otherwise return after a
+    // move removed what came from it (ADR-0022). It connects again below, as saved, or as
+    // it was when the save is refused.
+    let before = match &editing {
+        Some(id) => {
+            let id = id.clone();
+            let old = blocking(&state, move |s| s.mcp_server(&id)).await?;
+            exec.remove_server(&old.id).await;
+            Some(old)
+        }
+        None => None,
+    };
+    let saved = blocking(&state, move |s| {
+        s.save_mcp_server(&input, editing.as_deref())
+    })
+    .await;
+    let cfg = match (saved, before) {
+        (Ok(cfg), _) => cfg,
+        (Err(e), Some(old)) => {
+            let (st, exec) = (Arc::clone(&st), Arc::clone(&exec));
+            let epoch = st.mcp_epoch_now();
+            tauri::async_runtime::spawn(async move {
+                st.connect_mcp_server(&exec, old, epoch).await;
+            });
+            return Err(e);
+        }
+        (Err(e), None) => return Err(e),
+    };
     let epoch = st.mcp_epoch_now();
     tauri::async_runtime::spawn(async move {
         st.connect_mcp_server(&exec, cfg, epoch).await;

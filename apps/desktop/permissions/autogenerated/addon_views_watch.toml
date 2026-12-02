@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-addon-views-watch"
+description = "Enables the addon_views_watch command without any pre-configured scope."
+commands.allow = ["addon_views_watch"]
+
+[[permission]]
+identifier = "deny-addon-views-watch"
+description = "Denies the addon_views_watch command without any pre-configured scope."
+commands.deny = ["addon_views_watch"]
