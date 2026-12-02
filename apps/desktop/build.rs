@@ -144,6 +144,11 @@ const COMMANDS: &[&str] = &[
     // Settings › Add-ons and the consent dialog (addons/commands.rs, ADR-0013).
     "addons_list",
     "addons_watch",
+    // Add-on views (ADR-0013 §9.3, #534).
+    "addon_views",
+    "addon_view_render",
+    "addon_view_press",
+    "addon_views_watch",
     "addon_detail",
     "addons_pending_consent",
     "addon_consent",
