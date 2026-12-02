@@ -1320,6 +1320,7 @@ name = "demios-desktop"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "dn-addons",
  "dn-agent",
  "dn-artifacts",
  "dn-core",
@@ -1517,6 +1518,17 @@ dependencies = [
  "tokio",
  "tracing-subscriber",
  "url",
+]
+
+[[package]]
+name = "dn-addons"
+version = "0.1.0"
+dependencies = [
+ "dn-core",
+ "dn-plugin-api",
+ "rusqlite",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

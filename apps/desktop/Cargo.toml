@@ -69,6 +69,7 @@ dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["cli
 sysinfo.workspace = true
 # Add-ons (ADR-0013): the interface they build against, and the background-job scheduler.
 dn-plugin-api.workspace = true
+dn-addons.workspace = true
 dn-jobs = { path = "../../crates/dn-jobs", version = "0.1.0" }
 futures-core.workspace = true
 rusqlite.workspace = true
@@ -102,6 +103,7 @@ aws-lc-rs.workspace = true
 
 [dev-dependencies]
 dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client", "server"] }
+dn-addons = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
 
 [lints]
