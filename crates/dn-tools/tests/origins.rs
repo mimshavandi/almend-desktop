@@ -109,3 +109,59 @@ async fn a_tagged_servers_output_keeps_gmails_label_ids_through_the_ledger() {
     let back: serde_json::Value = serde_json::from_str(&again.output.text()).unwrap();
     assert_eq!(back["labelIds"], serde_json::json!(["SENT", "IMPORTANT"]));
 }
+
+/// Review of #650: a call in flight when its origin is revoked (sign-out, a move) is
+/// stamped at its start, so its result is refused, not stored under the next generation.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_result_returned_after_its_origin_was_revoked_is_refused() {
+    use dn_agent::{CancelToken, ToolContext, ToolExecutor};
+    use dn_store::MigrationSet;
+    let db = Arc::new(std::sync::Mutex::new(
+        dn_store::open_in_memory(&[MigrationSet::new("tool_ledger", dn_tools::migrations())])
+            .unwrap(),
+    ));
+    let (gate, _rx) = dn_tools::ApprovalGate::new(4);
+    let ex = Arc::new(dn_tools::Executor::new(Arc::new(gate), Arc::clone(&db)));
+    ex.add_server(
+        McpClient::new(
+            common::trusted_fixture(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    let origin = OriginId::new("mcp:fixture").unwrap();
+    ex.set_tagged_servers(HashMap::from([("fixture".to_string(), origin.clone())]));
+    let ctx = || ToolContext {
+        agent_id: "assistant.default".into(),
+        caller: "chat.reply".into(),
+        conversation_id: None,
+        run_id: dn_core::Id::new(),
+        step: 0,
+        cancel: CancelToken::new(),
+        allowed_tools: Vec::new(),
+        incognito: false,
+    };
+
+    // Not revoked: the result carries the origin.
+    let echo = common::call(
+        "c0",
+        "mcp.fixture.echo",
+        serde_json::json!({ "text": "hi" }),
+    );
+    let out = ToolExecutor::execute(&*ex, &echo, &ctx()).await.unwrap();
+    assert!(out.origins.get(&origin).is_some());
+
+    let slow = common::call("c1", "mcp.fixture.slow", serde_json::json!({}));
+    let (ex2, c) = (Arc::clone(&ex), ctx());
+    let running = tokio::spawn(async move { ToolExecutor::execute(&*ex2, &slow, &c).await });
+    tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    {
+        let mut conn = db.lock().unwrap();
+        dn_store::retention::revoke_and_remove(&mut conn, &origin, &[]).unwrap();
+    }
+    let out = running.await.unwrap().unwrap();
+    assert!(out.is_error, "{:?}", out.content);
+    assert!(out.origins.is_empty());
+}
