@@ -46,16 +46,44 @@ impl ToolExecutor for Executor {
             let mut cctx =
                 CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
             cctx.allowed_tools = ctx.allowed_tools.clone();
+            // A tagged server's result carries its origin (ADR-0022 §1), stamped when the
+            // call starts: if access ends while it runs, that generation is revoked and the
+            // result is refused below, never stored under the next one.
+            let tag = match self.origin_for(&call.name) {
+                Some(origin) => match self
+                    .db()
+                    .lock()
+                    .ok()
+                    .and_then(|db| dn_store::retention::stamp(&db, &origin).ok())
+                {
+                    Some(s) => Origins::one(origin, s),
+                    None => {
+                        return Ok(ToolOutput::error(
+                            "This tool's result couldn't be checked, so it wasn't run.",
+                        ));
+                    }
+                },
+                None => Origins::new(),
+            };
             match self
                 .execute_tool_error(&cctx, call, ctx.cancel.cancelled())
                 .await
             {
                 Ok(outcome) => {
-                    let out = to_tool_output(&outcome.output);
-                    // The call's origins: none yet. Tagged servers come with the origin
-                    // wiring (ADR-0022, W-tools), which stamps the server's origin here,
-                    // before the copy is kept. Until then no server is tagged.
-                    Ok(self.capped(call, ctx, out, &Origins::new()))
+                    if !tag.is_empty() {
+                        let writable = self.db().lock().map_err(|_| ()).and_then(|db| {
+                            dn_store::retention::check_writable(&db, &tag).map_err(|_| ())
+                        });
+                        if writable.is_err() {
+                            return Ok(ToolOutput::error(
+                                "Access to this service ended while the tool ran, so its \
+                                 result wasn't used.",
+                            ));
+                        }
+                    }
+                    let mut out = to_tool_output(&outcome.output);
+                    out.origins = out.origins.union(&tag);
+                    Ok(self.capped(call, ctx, out, &tag))
                 }
                 Err(e) => map_error(e),
             }
