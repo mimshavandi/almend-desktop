@@ -9,6 +9,8 @@ pub mod guard;
 pub mod limits;
 pub mod rate;
 pub mod request;
+#[cfg(feature = "server")]
+pub mod server;
 pub mod store;
 
 /// What the Relay refuses, in words a person can read when it reaches the app.

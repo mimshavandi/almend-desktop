@@ -9,8 +9,8 @@ use crate::{RelayError, Result};
 use aws_lc_rs::digest::{SHA256, digest};
 use aws_lc_rs::rand::{SecureRandom, SystemRandom};
 use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
-use dn_sync::DeviceKeys;
 use dn_sync::pairing::MailboxId;
+use dn_sync::{DeviceKeys, b64};
 use std::collections::{HashMap, HashSet, VecDeque};
 
 /// How far a request's time may differ from the Relay's clock.
@@ -30,6 +30,10 @@ pub enum Op {
     Close = 4,
     Deliver = 5,
     Stats = 6,
+}
+
+fn bad_header() -> RelayError {
+    RelayError::Invalid("the signature header is malformed")
 }
 
 fn hash(bytes: &[u8]) -> [u8; 32] {
@@ -94,6 +98,36 @@ impl SignedRequest {
             nonce,
             body_hash,
             signature,
+        })
+    }
+
+    /// The `X-Relay-Sig` header value: `time.nonce.signature`, the last two in base64url.
+    pub fn to_header(&self) -> String {
+        format!(
+            "{}.{}.{}",
+            self.time,
+            b64::encode(&self.nonce),
+            b64::encode(&self.signature)
+        )
+    }
+
+    /// Reads the header for a request of kind `op` on `mailbox` whose signed body is `body`.
+    /// Nothing is checked yet: call [`SignedRequest::check`].
+    pub fn from_header(op: Op, mailbox: MailboxId, header: &str, body: &[u8]) -> Result<Self> {
+        let bad = RelayError::Invalid("the signature header is malformed");
+        let mut parts = header.split('.');
+        let (Some(t), Some(n), Some(sg), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return Err(bad);
+        };
+        Ok(Self {
+            op,
+            mailbox,
+            time: t.parse().map_err(|_| bad_header())?,
+            nonce: b64::decode_array::<16>(n).ok_or_else(bad_header)?,
+            body_hash: hash(body),
+            signature: b64::decode_array::<64>(sg).ok_or(bad)?,
         })
     }
 
@@ -306,6 +340,31 @@ fn grant_bytes(mailbox: &MailboxId, sender: &[u8; 32], expires_at: u64) -> Vec<u
 }
 
 impl DeliveryGrant {
+    /// Mailbox, sender, expiry (big-endian) and signature: 136 bytes, base64url.
+    pub fn to_text(&self) -> String {
+        let mut v = Vec::with_capacity(136);
+        v.extend_from_slice(&self.mailbox.0);
+        v.extend_from_slice(&self.sender);
+        v.extend_from_slice(&self.expires_at.to_be_bytes());
+        v.extend_from_slice(&self.signature);
+        b64::encode(&v)
+    }
+
+    pub fn from_text(text: &str) -> Result<Self> {
+        let raw = b64::decode(text)
+            .filter(|v| v.len() == 136)
+            .ok_or(RelayError::BadGrant)?;
+        let arr = |r: std::ops::Range<usize>| &raw[r];
+        Ok(Self {
+            mailbox: MailboxId(arr(0..32).try_into().map_err(|_| RelayError::BadGrant)?),
+            sender: arr(32..64).try_into().map_err(|_| RelayError::BadGrant)?,
+            expires_at: u64::from_be_bytes(
+                arr(64..72).try_into().map_err(|_| RelayError::BadGrant)?,
+            ),
+            signature: arr(72..136).try_into().map_err(|_| RelayError::BadGrant)?,
+        })
+    }
+
     pub fn issue(owner: &DeviceKeys, sender_ed25519: [u8; 32], expires_at: u64) -> Self {
         let mailbox = MailboxId::of(&owner.public().x25519);
         let signature = owner.sign(&grant_bytes(&mailbox, &sender_ed25519, expires_at));
