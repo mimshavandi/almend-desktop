@@ -884,6 +884,11 @@ impl AppState {
                 )
             })?;
         }
+        if moved {
+            // Its sign-in goes below: the access what came from it was read with ended
+            // (ADR-0022 §3).
+            self.purge_server_content(&cfg.id)?;
+        }
         match servers.iter_mut().find(|s| s.id == cfg.id) {
             Some(s) => *s = cfg.clone(),
             None => servers.push(cfg.clone()),
