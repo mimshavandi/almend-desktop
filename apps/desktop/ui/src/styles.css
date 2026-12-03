@@ -534,6 +534,14 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .connect-details dd { margin: 0; overflow-wrap: anywhere; }
 .connect-details code { font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); }
 .connect-status { display: inline-flex; align-items: center; gap: var(--dn-space-2); }
+.oa-steps { margin: var(--dn-space-4) 0; padding-left: var(--dn-space-5); display: grid; gap: var(--dn-space-4); }
+.oa-steps h3 { margin: 0 0 var(--dn-space-1); font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-medium); }
+.oa-steps h3:focus { outline: none; }
+.oa-steps p { margin: 0 0 var(--dn-space-2); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
+.oa-steps .dn-field { margin-top: var(--dn-space-2); }
+.oa-copy { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); margin: var(--dn-space-1) 0; }
+.oa-copy code { font-family: var(--font-mono); font-size: var(--dn-text-xs); padding: var(--dn-space-1) var(--dn-space-2); border-radius: var(--dn-radius-sm); background: var(--dn-color-surface-sunken); overflow-wrap: anywhere; }
+.oa-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); margin-top: var(--dn-space-4); }
 .mcp-form { display: grid; gap: var(--dn-space-4); }
 .mcp-form h2 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .mcp-form h2:focus { outline: none; }

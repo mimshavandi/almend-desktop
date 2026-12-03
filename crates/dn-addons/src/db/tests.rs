@@ -846,7 +846,9 @@ fn the_host_opens_an_existing_database_without_the_add_ons_migrations() {
             .unwrap(),
         1
     );
-    // No file: an error, nothing made.
+    // No file: an error, nothing made. (The connection is closed first: Windows won't delete
+    // a file that's open.)
+    drop(db);
     delete_files(&f.path).unwrap();
     assert!(AddonDb::open_for_host(&f.path, &key).is_err());
     assert!(!f.path.exists());
