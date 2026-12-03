@@ -447,13 +447,27 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         .executor
         .clone()
         .ok_or_else(|| "Tools aren't available.".to_owned())?;
-    // Held before the service had a data rule: it still doesn't run for an add-on (ADR-0022).
-    if exec.origin_for(&call.tool).is_some() {
-        return Err(format!(
-            "{} can't use {}: add-ons can't read content from connected services yet, so the \
-             call wasn't run.",
-            manifest.name, call.tool
-        ));
+    // A connected service's tool runs for an add-on only while it has the grant (ADR-0022
+    // Amendment A): taken away since the call was held, it doesn't run.
+    {
+        let settings = state.settings().map_err(|e| e.message)?;
+        let db = state.db().map_err(|e| e.message)?;
+        if let Some(origin) = exec.origin_for(&call.tool)
+            && !super::store::has_origin_grant(&db, plugin, &origin).map_err(|e| e.to_string())?
+        {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name, call.tool
+            ));
+        }
+        // Its arguments hold what the run that queued it read: that needs the grant still.
+        if let Some(o) = backend::missing_grant(&db, &settings, plugin, &call.origins) {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name,
+                crate::origins::service_name(&settings, &o)
+            ));
+        }
     }
     let name = state
         .addons
@@ -490,7 +504,9 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         },
         Vec::new(),
     )
-    .with_approval(token);
+    .with_approval(token)
+    // An add-on tool it calls starts with what the run that queued it read.
+    .with_origins(call.origins.clone());
     let result = exec
         .execute(&ctx, &tc)
         .await
@@ -501,6 +517,35 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
     result
 }
 
+/// Refuses to hold a call whose arguments hold content of a ruled service the add-on has
+/// no grant for (any more), or of a revoked generation. Run it in the write's transaction,
+/// so a grant taken away meanwhile can't slip between the check and the write.
+fn holdable(
+    conn: &rusqlite::Connection,
+    caller: &Caller,
+    taint: &dn_core::origin::Origins,
+) -> Result<(), PluginError> {
+    if taint.is_empty() {
+        return Ok(());
+    }
+    let settings = crate::settings::load(conn).map_err(|e| PluginError::failed(e.to_string()))?;
+    if let Some(o) = backend::missing_grant(conn, &settings, &caller.plugin_id, taint) {
+        return Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}, so this wasn't held",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        )));
+    }
+    dn_store::retention::check_writable(conn, taint).map_err(|_| {
+        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
+    })
+}
+
+fn immediate(conn: &rusqlite::Connection) -> Result<rusqlite::Transaction<'_>, PluginError> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| PluginError::failed(e.to_string()))
+}
+
 /// Holds a job's tool call for the person (the app's part of `HostBackend::call_tool`).
 pub(crate) fn hold_tool(
     state: &AppState,
@@ -508,6 +553,7 @@ pub(crate) fn hold_tool(
     job_id: &str,
     tool: &str,
     arguments: &serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<(), PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let summary = state
@@ -516,8 +562,12 @@ pub(crate) fn hold_tool(
         .and_then(|e| e.resolve(tool))
         .map(|c| c.title.unwrap_or(c.tool_name))
         .unwrap_or_else(|| tool.to_owned());
-    held::hold(
-        &lock(&db),
+    // The call keeps what its run read (ADR-0022 §2), checked in the same transaction.
+    let conn = lock(&db);
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
+    held::hold_tagged(
+        &tx,
         &HoldRequest {
             job: JobKey::new(caller.plugin_id.clone(), job_id),
             run: caller.run,
@@ -525,10 +575,14 @@ pub(crate) fn hold_tool(
             arguments: arguments.clone(),
             summary,
         },
+        taint,
         None,
         now(),
     )
     .map_err(|e| PluginError::failed(e.to_string()))?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
+    drop(conn);
     state.addons.jobs.changed();
     Ok(())
 }
@@ -559,17 +613,21 @@ fn held_error(e: dn_jobs::JobsError) -> PluginError {
     }
 }
 
-/// The add-on's own calls waiting for the person's answer.
+/// The add-on's own calls waiting for the person's answer, each with the origins of what
+/// its arguments hold.
 pub(crate) fn held_of_addon(
     state: &AppState,
     plugin: &PluginId,
-) -> Result<Vec<dn_plugin_api::HeldCall>, PluginError> {
+) -> Result<Vec<(dn_plugin_api::HeldCall, dn_core::origin::Origins)>, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
     held::waiting_for(&lock(&db), plugin, now)
         .map_err(held_error)?
         .into_iter()
-        .map(held_call)
+        .map(|h| {
+            let origins = h.origins.clone();
+            held_call(h).map(|c| (c, origins))
+        })
         .collect()
 }
 
@@ -593,6 +651,7 @@ pub(crate) fn replace_held(
     caller: &Caller,
     id: dn_core::Id,
     arguments: serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<dn_plugin_api::HeldCall, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
@@ -615,7 +674,12 @@ pub(crate) fn replace_held(
             ),
         ));
     }
-    let new = held::replace(&conn, &caller.plugin_id, id, &arguments, now).map_err(held_error)?;
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
+    let new = held::replace_tagged(&tx, &caller.plugin_id, id, &arguments, taint, now)
+        .map_err(held_error)?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
     drop(conn);
     state.addons.jobs.changed();
     held_call(new)
@@ -769,8 +833,12 @@ impl JobHost for AppJobHost {
             let Some((manifest, grants, tier, handler)) = found else {
                 return Err(PluginError::unavailable("The add-on isn't running"));
             };
-            let host = Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
+            let (host, backend) =
+                Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
             match backend::guarded(handler.run(&host, ctx)).await {
+                // The run's error is kept with the run (`jobs_runs`), which holds no origins:
+                // a run that read a ruled service keeps no text of it there.
+                Some(Err(e)) => Err(backend.masked(host.caller(), e)),
                 Some(r) => r,
                 None => {
                     state.addons.stop_after_panic(&manifest.id);

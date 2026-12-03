@@ -49,7 +49,7 @@ pub const LANGS: &[&str] = &["en", "de"];
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 const DEFAULT_MAX_STEPS: u32 = 8;
 /// Until R1 moves the app's prompt into the shared runtime.
-const STAND_IN_SYSTEM: &str = "You are Demios, a helpful assistant. Answer clearly and \
+const STAND_IN_SYSTEM: &str = "You are Almend, a helpful assistant. Answer clearly and \
                                accurately. Use the tools you are given when they help.";
 const DECLINED: &str = "The user declined this action.";
 

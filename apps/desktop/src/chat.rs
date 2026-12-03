@@ -611,6 +611,14 @@ fn start(
             .unwrap_or(dn_core::origin::Locality::Cloud),
         run: Arc::new(std::sync::Mutex::new(base_origins.clone())),
     };
+    // Every request of the run, compaction included, passes the consent backstop.
+    let backend: Arc<dyn ChatModel> = Arc::new(crate::origins::ConsentGuard {
+        inner: backend,
+        state: Arc::clone(&state),
+        locality: gate.locality,
+        read: Arc::clone(&gate.run),
+        also: history.summary_origins.clone(),
+    });
     let tools: Arc<dyn ToolExecutor> = Arc::new(RunTools {
         base: Arc::clone(&state.tools),
         gate: Some(gate),
@@ -1603,6 +1611,136 @@ mod tests {
         }
     }
 
+    /// ADR-0022 test 8 (§5): a run's logs, at every level, hold none of its content: not
+    /// the person's message, not a tool's result, not the answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runs_logs_hold_none_of_its_content() {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // The run is on other threads: this binary's only global subscriber, at trace.
+        let buf = Buf::default();
+        let writer = buf.clone();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_env_filter("trace")
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+        .expect("no other test sets a global subscriber");
+
+        /// 0: a result; 1: an error result; 2: an error that ends the run. Each holds a
+        /// sentinel, as a server's text would.
+        struct Sentinel(std::sync::atomic::AtomicUsize);
+        impl dn_agent::ToolExecutor for Sentinel {
+            fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+                Calc(false).tools()
+            }
+            fn execute<'a>(
+                &'a self,
+                _call: &'a dn_core::chat::ToolCall,
+                _ctx: &'a dn_agent::ToolContext,
+            ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+                let mode = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    match mode {
+                        0 => Ok(dn_agent::ToolOutput::text("log8-tool-result-c4f1")),
+                        1 => Ok(dn_agent::ToolOutput::error("log8-tool-error-c4f1")),
+                        // As dn-tools ends a run: a server that's unavailable, with its text.
+                        _ => Err(CoreError::from(dn_tools::error::ToolError::new(
+                            "mcp.files.calc",
+                            dn_tools::error::ToolErrorKind::Unavailable,
+                            "server said: log8-tool-fatal-c4f1",
+                        ))),
+                    }
+                })
+            }
+        }
+        /// A provider that fails, its message to the person quoting the request.
+        struct Failing;
+        impl ChatModel for Failing {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                Box::pin(Iter(
+                    // dn-providers' developer text has no body (its own test, #673);
+                    // what the person sees can quote the request and isn't logged.
+                    vec![Err(CoreError::ModelUnavailable {
+                        user_message: "The model refused: log8-provider-c4f1".into(),
+                        developer_message: "openai: HTTP 400: invalid_request_error".into(),
+                        recovery: Vec::new(),
+                    })]
+                    .into_iter(),
+                ))
+            }
+        }
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(ToolThenAnswer));
+        models.register("local:failing".parse().unwrap(), Arc::new(Failing));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let tool = Arc::new(Sentinel(std::sync::atomic::AtomicUsize::new(0)));
+        s.tools = Arc::clone(&tool) as Arc<dyn dn_agent::ToolExecutor>;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_events, s1) = sink();
+        send(&st, conv.id, "log8-person-c4f1 asks".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(msgs.len(), 4, "the run went through its tool");
+        // A tool that fails, with its error in its result, and one whose error ends the run.
+        for mode in [1, 2] {
+            tool.0.store(mode, std::sync::atomic::Ordering::SeqCst);
+            let conv = st.create_conversation().unwrap();
+            let (_e, s) = sink();
+            send(&st, conv.id, "again".into(), s).unwrap();
+            wait_idle(&st, conv.id).await;
+        }
+        // A provider that fails, quoting the prompt back.
+        let mut settings = st.settings().unwrap();
+        settings.slots.insert("chat".into(), "local:failing".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "and again".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("run finished"),
+            "the runs were logged: {logs}"
+        );
+        for content in [
+            "log8-person-c4f1",
+            "log8-tool-result-c4f1",
+            "The answer is 42",
+            "log8-tool-error-c4f1",
+            "log8-tool-fatal-c4f1",
+            "log8-provider-c4f1",
+        ] {
+            assert!(!logs.contains(content), "{content} in the logs: {logs}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn tool_calls_run_and_are_stored_in_order() {
         let mut models = crate::models::ModelRegistry::default();
@@ -2185,6 +2323,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = |args: serde_json::Value| dn_core::chat::ToolCall {
             id: "c1".into(),

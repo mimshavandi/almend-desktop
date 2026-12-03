@@ -7,6 +7,7 @@ import type {
   JoinStarted,
   NodeOverview,
   ConnectView,
+  OwnAppInput,
   KnowledgeStatus,
   MessageSources,
   AppInfo,
@@ -112,6 +113,7 @@ interface Commands {
   remove_mcp_server: { args: { serverId: string }; ret: McpServersView };
   connect_catalogue: { args: Record<string, never>; ret: ConnectView };
   connect_service: { args: { entryId: string }; ret: ConnectView };
+  connect_own_app: { args: { entryId: string; app: OwnAppInput | null }; ret: ConnectView };
   restore_mcp_server: { args: { serverId: string }; ret: McpServersView };
   reconnect_mcp_server: { args: { serverId: string }; ret: null };
   sign_in_mcp_server: { args: { serverId: string }; ret: null };
@@ -233,6 +235,13 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
   };
+  // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
+  artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
+  artifact_render_close: { args: { render: string; token: string; inChild: boolean }; ret: null };
+  artifact_bridge_call: {
+    args: { render: string; token: string; method: string; params: unknown };
+    ret: { Ok: unknown } | { Err: { code: string; message: string } };
+  };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -242,7 +251,10 @@ interface Commands {
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
   artifact_child_open: { args: { token: string; background: string | null; events: Channel<ChildEvent> }; ret: null };
-  artifact_child_render: { args: { seq: number; html: string; nonce: string; net: boolean; title: string }; ret: null };
+  artifact_child_render: {
+    args: { seq: number; html: string; nonce: string; net: boolean; title: string; bridge: { render: string; token: string } | null };
+    ret: null;
+  };
   artifact_child_bounds: { args: { bounds: ChildBounds | null }; ret: null };
   artifact_child_focus: { args: Record<string, never>; ret: null };
   artifact_child_close: { args: Record<string, never>; ret: null };
@@ -328,6 +340,8 @@ export const api = {
   connectCatalogue: () => call("connect_catalogue", {}),
   /** Adds a reviewed service as an ordinary tool server; sign in with `signInMcpServer`. */
   connectService: (entryId: string) => call("connect_service", { entryId }),
+  /** Adds a service that signs in with the person's own app (`null`: the one already set up). */
+  connectOwnApp: (entryId: string, app: OwnAppInput | null) => call("connect_own_app", { entryId, app }),
   /** Opens the server's sign-in page in the browser and waits (up to 5 minutes). */
   signInMcpServer: (serverId: string) => call("sign_in_mcp_server", { serverId }),
   /** Deletes the server's stored sign-in tokens. */
@@ -498,6 +512,13 @@ export const api = {
     call("get_artifact", { conversationId, artifactId }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
+  /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
+  artifactRenderOpen: (artifactId: Id, version: number, contentSha256: string, inChild: boolean) =>
+    call("artifact_render_open", { artifactId, version, contentSha256, inChild }),
+  artifactRenderClose: (render: string, token: string, inChild: boolean) =>
+    call("artifact_render_close", { render, token, inChild }),
+  artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
+    call("artifact_bridge_call", { render, token, method, params }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),

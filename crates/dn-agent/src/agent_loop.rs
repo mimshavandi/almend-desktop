@@ -499,6 +499,7 @@ async fn run(
             cancel: cancel.clone(),
             allowed_tools: Vec::new(),
             incognito: cfg.incognito,
+            origins: Default::default(),
         };
         for (i, call) in calls.iter().enumerate() {
             if time_up() {
@@ -555,7 +556,13 @@ async fn run(
                 Ok(o) => {
                     tool_span.record("is_error", o.is_error);
                 }
-                Err(e) => tracing::warn!(parent: &tool_span, error = %e, "tool call ended the run"),
+                // Not the error's text: a tool's detail (a server's stderr, its error text)
+                // can quote what it read (ADR-0022 §5).
+                Err(e) => tracing::warn!(
+                    parent: &tool_span,
+                    error = error_kind(e),
+                    "tool call ended the run"
+                ),
             }
             let output = match result {
                 Ok(o) => o,
@@ -690,4 +697,18 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
 
 async fn next(s: &mut EventStream) -> Option<Result<StreamEvent, CoreError>> {
     std::future::poll_fn(|cx| s.as_mut().poll_next(cx)).await
+}
+
+/// What a log line may say about an error: its kind and the capability, never its text.
+fn error_kind(e: &CoreError) -> String {
+    match e {
+        CoreError::ModelSourceRequired { capability, .. } => {
+            format!("no model configured for {capability:?}")
+        }
+        CoreError::ModelUnavailable { .. } => "model unavailable".to_owned(),
+        CoreError::Capability { capability_id, .. } => {
+            format!("capability `{capability_id}` failed")
+        }
+        CoreError::Cancelled => "cancelled".to_owned(),
+    }
 }

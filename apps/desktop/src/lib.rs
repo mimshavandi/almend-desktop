@@ -7,6 +7,7 @@ compile_error!("the dev fake model must never be in a release build");
 
 pub mod addons;
 pub mod agent;
+pub mod artifact_bridge;
 pub mod artifact_child;
 pub mod artifacts;
 pub mod chat;
@@ -93,7 +94,9 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 allowed_navigation(url)
             };
             if !ok {
-                tracing::warn!("blocked navigation to {url}");
+                // Not the address: any part of it, the host too, can carry what an artifact
+                // read (ADR-0022 §5).
+                tracing::warn!("blocked an external address ({})", url.scheme());
             }
             ok
         })
@@ -229,6 +232,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
     let builder = builder.plugin(updates::plugin());
     builder
         .manage(updates::Updates::default())
+        .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .on_window_event(window_state::on_event)
         .setup(move |app| {
@@ -264,6 +268,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .invoke_handler(tauri::generate_handler![
             addons::commands::addons_list,
             addons::commands::addons_watch,
+            artifact_bridge::commands::artifact_render_open,
+            artifact_bridge::commands::artifact_render_close,
+            artifact_bridge::commands::artifact_bridge_call,
             addons::commands::addon_views,
             addons::commands::addon_view_render,
             addons::commands::addon_view_press,
@@ -272,6 +279,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
+            addons::commands::addon_set_origin_grant,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,
             addons::commands::addon_cloud_consent_begin,
@@ -298,6 +306,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::remove_mcp_server,
             commands::connect_catalogue,
             commands::connect_service,
+            commands::connect_own_app,
             commands::restore_mcp_server,
             commands::reconnect_mcp_server,
             commands::sign_in_mcp_server,

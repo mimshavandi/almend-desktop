@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-connect-own-app"
+description = "Enables the connect_own_app command without any pre-configured scope."
+commands.allow = ["connect_own_app"]
+
+[[permission]]
+identifier = "deny-connect-own-app"
+description = "Denies the connect_own_app command without any pre-configured scope."
+commands.deny = ["connect_own_app"]
