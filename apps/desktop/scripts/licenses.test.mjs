@@ -53,9 +53,9 @@ test("texts are stored once and referenced by index", () => {
   assert.deepEqual(data.packages.map((p) => p.texts), [[0], [0, 1]]);
 });
 
-test("llama.cpp and SQLite must be listed", () => {
+test("llama.cpp, SQLite, SQLCipher and OpenSSL must be listed", () => {
   const data = { packages: [{ name: "SQLite" }], texts: [] };
-  assert.deepEqual(missingRequired(data), ["llama.cpp and ggml"]);
+  assert.deepEqual(missingRequired(data), ["llama.cpp and ggml", "SQLCipher", "OpenSSL"]);
 });
 
 test("release builds require the list; dev and debug builds may skip it", () => {

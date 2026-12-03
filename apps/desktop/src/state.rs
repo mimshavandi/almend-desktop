@@ -745,8 +745,19 @@ impl AppState {
         let before = mcp_secret_ids(&settings.mcp_servers);
         let after = mcp_secret_ids(&servers);
         settings.mcp_servers = servers;
+        let ruled_before: Vec<String> = settings.data_rules.keys().cloned().collect();
         crate::tool_review::forget_removed(&mut settings);
         self.save_settings(&settings)?;
+        // A service gone with its rules takes the add-ons' grants for it along.
+        for gone in ruled_before
+            .iter()
+            .filter(|o| !settings.data_rules.contains_key(*o))
+        {
+            if let Ok(origin) = dn_core::origin::OriginId::new(gone) {
+                crate::addons::forget_origin_grants(&*self.db()?, &origin)
+                    .map_err(IpcError::invalid)?;
+            }
+        }
         for id in before.iter().filter(|id| !after.contains(id)) {
             self.keys.store.delete(&dn_secrets::SecretId::mcp(id))?;
             settings::forget_mcp_secret_id(&*self.db()?, id)?;

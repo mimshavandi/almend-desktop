@@ -1,6 +1,6 @@
 # ADR-0016: Demios Relay: encrypted store-and-forward mailboxes, addressed by public key
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-demios-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
+**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-demios-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
 
 ## Context
 Several features need to hand something to a device that isn't online right now:
@@ -26,7 +26,8 @@ This ADR decides the design. It doesn't implement it.
 ## Decision
 
 ### 1. Mailboxes
-- **A mailbox is addressed by a public key.** Its id is a hash of an X25519 public key whose private key only the recipient holds. Anyone who has the id can know where to deliver. Only the holder of the private key can pick messages up.
+- **A mailbox is addressed by public keys.** Its id is a hash of the owner's X25519 public key (messages are sealed to it) and Ed25519 public key (it signs the owner's requests), whose private keys only the owner holds. Anyone who has the id can know where to deliver. Only the holder of the private keys can pick messages up.
+- **Why both keys** (amended 2026-12-02, owner's decision, found in review): the Relay can't check that a creator holds the X25519 key, only the Ed25519 one. If the id covered only the X25519 key, someone who knew it could create that mailbox first under an Ed25519 key of their own, and then refuse or delete the real owner's messages. With both keys in the id, a different Ed25519 key means a different id. An id that has existed, whether closed, ended or idle, is remembered and never created again.
 - **Mailboxes are per device and per purpose, not per person.** A device has one for sync and approvals. Each form link has its own (ADR-0015). Each webhook source has its own (§4.5). That way the Relay can't link a user's form mailboxes to their devices by id. It may still link them by timing and network address (§3).
 - **A mailbox is created by its owner** with a signed request, which proves possession of the key. The request sets the mailbox's limits within the Relay's maximums (§5).
 - **Who may deliver** is set per mailbox:
