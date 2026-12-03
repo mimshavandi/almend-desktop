@@ -16,6 +16,14 @@ allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "MIT-0", "BSD-2-
 crate = "webpki-root-certs"
 allow = ["CDLA-Permissive-2.0"]
 
+# sqlcipher-src (SQLCipher's source, built into add-on databases, #600) carries SQLite's
+# public-domain blessing and libtomcrypt's WTFPL besides MIT and BSD-3-Clause. Scoped to this
+# crate only: the blessing is a public-domain dedication, and the WTFPL covers libtomcrypt,
+# which isn't built (SQLCipher uses OpenSSL's libcrypto). Approved by lead, 2026-12-02.
+[[licenses.exceptions]]
+crate = "sqlcipher-src"
+allow = ["blessing", "WTFPL"]
+
 # Our own crates (publish = false) are under the project's licence (ADR-0017), not checked here.
 [licenses.private]
 ignore = true
