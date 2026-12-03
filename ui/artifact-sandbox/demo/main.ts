@@ -1,6 +1,6 @@
 // Demo and test host. It plays the desktop shell: holds a store, applies model operations,
 // shows the artifact panel. Tests drive it through the buttons and `window.dnDemo`.
-import { ArtifactView, MemoryArtifactStore, StoreError, type Artifact, type ArtifactFile, type ArtifactOp, type ArtifactType } from "../src/index";
+import { ArtifactView, MemoryArtifactStore, StoreError, type Artifact, type ArtifactFile, type ArtifactOp, type ArtifactType, type BridgeReply, type BridgeSession } from "../src/index";
 import { SAMPLES } from "./samples";
 
 const params = new URL(location.href).searchParams;
@@ -19,8 +19,43 @@ function note(text: string): void {
 }
 
 const networkAllowed = new Set<string>();
+// A stand-in for the desktop app's bridge (apps/desktop/src/artifact_bridge.rs): sessions per
+// render, storage per artifact, refused unless a test allows it. Tests read the log.
+const bridgeLog: { session: number; method: string; params: unknown }[] = [];
+const bridgeState = { allow: false, sessions: 0, open: new Set<number>(), stores: new Map<string, Map<string, string>>() };
+function openBridge(a: Artifact): Promise<BridgeSession> {
+  const session = ++bridgeState.sessions;
+  bridgeState.open.add(session);
+  const store = bridgeState.stores.get(a.id) ?? new Map<string, string>();
+  bridgeState.stores.set(a.id, store);
+  const refuse = (code: string, message: string): BridgeReply => ({ ok: false, error: { code, message } });
+  return Promise.resolve({
+    close: () => void bridgeState.open.delete(session),
+    call: async (method, params) => {
+      bridgeLog.push({ session, method, params });
+      if (!bridgeState.open.has(session)) return refuse("ended", "This artifact was closed or shown again");
+      if (!bridgeState.allow) return refuse("not_allowed", "Storage isn't allowed for this artifact");
+      const p = params as { key?: string; value?: string };
+      switch (method) {
+        case "storage.get":
+          return { ok: true, value: store.get(p.key ?? "") ?? null };
+        case "storage.set":
+          store.set(p.key ?? "", p.value ?? "");
+          return { ok: true, value: null };
+        case "storage.delete":
+          return { ok: true, value: store.delete(p.key ?? "") };
+        case "storage.keys":
+          return { ok: true, value: [...store.keys()] };
+        default:
+          return refuse("unknown_method", `\`${method}\` isn't part of window.almend`);
+      }
+    },
+  });
+}
+
 const view = new ArtifactView(panel, {
   frameUrl,
+  bridge: (a) => openBridge(a),
   // The desktop app names the model and adds its AI-generated markers (ui/src/ai.ts) here.
   madeBy: (v) => (v.author === "model" ? "demo model" : null),
   mark: (a, v) =>
@@ -108,6 +143,7 @@ declare global {
       show: (type: ArtifactType, content: string, opts?: { allowNetwork?: boolean }) => Promise<void>;
       /** A multi-file React version as the app delivers it (no store rules: tests forge tables). */
       showFiles: (files: ArtifactFile[]) => Promise<void>;
+      bridge: { log: typeof bridgeLog; state: typeof bridgeState };
       fixRequests: unknown[];
     };
   }
@@ -124,6 +160,7 @@ window.dnDemo = {
     current = a;
     return view.setArtifact(a);
   },
+  bridge: { log: bridgeLog, state: bridgeState },
   showFiles: (files) => {
     const a: Artifact = {
       id: `files-${Date.now()}-${Math.random()}`,

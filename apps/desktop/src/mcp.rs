@@ -2199,7 +2199,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(e.message.contains("can't read content"), "{}", e.message);
+        assert!(
+            e.message.contains("haven't allowed it to read"),
+            "{}",
+            e.message
+        );
         // Untagged, the same call goes on to the job's usual path (held for the person).
         exec.set_tagged_servers(Default::default());
         let e = backend
@@ -2384,6 +2388,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),
@@ -2463,6 +2468,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),
