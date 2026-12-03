@@ -343,6 +343,15 @@ mod tests {
         (a.artifact_id, conv)
     }
 
+    /// Now, in the sync clock's milliseconds. Test data is stamped with it, not with a date in
+    /// 1970: a retention sweep that runs while the test does would expire data that old and
+    /// end the renders under test (the epoch moves when a removal changes something).
+    fn now_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+    }
+
     fn set(st: &AppState, r: &Renders, t: &RenderTicket, key: &str) -> Result<Value, BridgeError> {
         call(
             st,
@@ -467,7 +476,7 @@ mod tests {
                 OriginId::mcp("gmail").unwrap(),
                 Stamp {
                     generation: 0,
-                    first_at_ms: 1,
+                    first_at_ms: now_ms(),
                 },
             );
             let v2 = s
@@ -518,7 +527,7 @@ mod tests {
                 OriginId::mcp("gmail").unwrap(),
                 Stamp {
                     generation: 0,
-                    first_at_ms: 1,
+                    first_at_ms: now_ms(),
                 },
             );
             {
