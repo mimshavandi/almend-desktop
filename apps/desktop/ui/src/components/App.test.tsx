@@ -242,6 +242,9 @@ function fakeApi() {
     saveMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     removeMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     connectCatalogue: async () => ({ entries: [] }),
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "not in the list" };
+    },
     connectService: async () => ({ entries: [] }),
     restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     reconnectMcpServer: async () => null,
