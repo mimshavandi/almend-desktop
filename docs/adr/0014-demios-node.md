@@ -1,6 +1,6 @@
 # ADR-0014: Demios Node: the engine run headless on the user's own machine or server, with paired clients
 
-**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-demios-relay.md) · **Issue:** #203
+**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27); §6a proposed · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02: §6a add-on consent on a Node) · **Deciders:** project owner, lead · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-demios-relay.md) · **Issue:** #203
 
 ## Context
 Everything in Demios runs inside the desktop app today. When the app is closed or the computer sleeps, nothing runs:
@@ -183,6 +183,66 @@ The Node adds where the approval happens:
 - **An answer is signed** by the device that gave it. The Node checks the signature against the device group before it runs anything. A forged or replayed answer is refused.
 - **An answer applies once**, to that call with those arguments. If the job's next run needs the same action again, it asks again, unless the user chose "run without asking" for that tool, as in the app.
 - **Expiry is a refusal, never a run.** The user can set a time after which a held approval is dropped. It's shown as "expired, not run".
+
+### 6a. Amendment (proposed, for the owner's approval): an add-on's consent on a Node comes from a paired desktop
+> **Status of this section: proposed.** The owner chose the direction on 2026-12-02: consent is given on the paired desktop, not at the Node's terminal. This section is the detail for their approval. Everything else in §6 stays.
+
+**Why:** ADR-0013 §3 has the person consent per permission, in plain words, when an add-on first starts and again when a new version asks for more. A Node has no window. Consent and settings don't sync yet (dn-sync §3.2), so the desktop's own consent can't simply reach the Node. Consent typed at the Node's terminal was considered and not chosen: it splits one decision across two places, and on a VPS the terminal is the hardest place for the person to reach.
+
+#### What the person sees
+- **Settings › Add-ons on a paired desktop lists the Node's add-ons** in their own group, "On ‹Node›", next to this computer's.
+  - The page appears when this build has add-ons, or when the paired Node reports any.
+  - The regular build still links no add-on code (ADR-0013 §1). It shows what the Node reports, with the host's own consent words for each permission.
+- **Consent uses the same AddonConsent words,** with the Node named: "Allow on ‹Node›". Each permission is its own choice, as on the desktop, with no "Allow all".
+- **An add-on on the Node starts with nothing allowed.** Its jobs stay off, and each host call it makes fails with a clear message naming the missing permission (ADR-0013 §3). The Node's status says "‹add-on› needs your OK. Open Settings › Add-ons on a paired desktop."
+- **Every allowed permission shows where it was given:** "Allowed from ‹Work laptop› on 2 Dec".
+- **The same path carries the add-on's other settings on that Node:**
+  - Use ‹add-on›;
+  - each permission's scope (which chats, which projects);
+  - each job on or off, and its missed-run choice;
+  - the daily token budget;
+  - pause-all.
+  
+  There's no other way to change them on a Node.
+- **Not reachable:** if the Node can't be reached, the change isn't made and the desktop says so: "Couldn't reach ‹Node›. Nothing changed." Changes aren't queued. A consent applied later than the person expects would surprise them.
+
+#### What's signed and checked
+- **A consent change is a message signed by the desktop's Ed25519 device key** (§2). It names:
+  - the Node's device id;
+  - the add-on's id and version;
+  - the SHA-256 of the manifest the person was shown;
+  - the full set of permissions with their scopes, after the change;
+  - the time it was made;
+  - a random 128-bit nonce.
+
+  The bytes are fixed and versioned (`dn-addon-consent v1`), like held answers (`dn-held-answer v1`).
+- **It travels over the paired channel,** direct or sealed through the Relay (§4a). It's a request with an answer, not a synced record. The paired protocol's minor version goes up by one, and an older peer refuses the new messages with its version, never silently.
+- **The Node applies it only if all of these hold:**
+  - the signer is a current member of the device group and a desktop;
+  - the manifest hash and version are those of the add-on the Node runs now;
+  - every permission is one that manifest asks for;
+  - the time is within 10 minutes of the Node's clock;
+  - the nonce hasn't been seen.
+
+  Otherwise it refuses with the reason, and nothing changes. A consent shown for one version can't be replayed onto a version that asks for more or for other hosts.
+- **The set replaces the previous one whole,** so turning a permission off is the same message, and it takes effect at once (ADR-0013 §3).
+- **Recorded with who and when,** as the list shows. Removing the device later doesn't undo what it allowed: the consent was the person's. The person can see and change it from any remaining desktop.
+- **A new version that asks for more** keeps running on the Node with what was already allowed. The desktop shows "Needs your OK" on its row, as for the desktop's own add-ons.
+- **The Node's terminal is read-only for add-ons:** `dn node addons` lists them, what each may do, their jobs and today's usage. It changes nothing.
+- **"Delete all" on the Node** (§8) clears these consents with the rest.
+
+#### Consequences
+- **New paired-channel messages:**
+  - the Node's add-ons with their manifests and state;
+  - a signed settings change;
+  - its answer.
+- **dn-sync's design note gets a short section on these messages.** They aren't synced records, and nothing about them goes into the sync log.
+- **A Design System addition for AddonsSettings and AddonConsent:**
+  - the "On ‹Node›" group;
+  - "Allow on ‹Node›";
+  - "Allowed from ‹device›";
+  - the not-reachable message.
+- **The phone app** (its own ADR) can use the same signed message later. For now only desktops may sign consent.
 
 ### 7. Secrets on a machine without a desktop keychain
 A Node needs provider keys, tool tokens, its device key and the key for its database. On a headless server, there's often no unlocked keychain.
