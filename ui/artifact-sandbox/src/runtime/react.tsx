@@ -14,6 +14,7 @@ import {
   extension,
   filesProblem,
   resolveImport,
+  rewriteCssUrls,
 } from "./files";
 import { readSource, reportIssue, showError } from "./source";
 
@@ -144,22 +145,25 @@ async function run(): Promise<void> {
 
   const loaded = new Map<string, ModuleRecord>();
   const urls = new Map<string, string>();
+  // A binary asset's URL, made once: images a blob: URL of the declared type, fonts a data: URL
+  // (the frame CSP allows data: for fonts and blob: for images).
+  const assetUrl = (path: string): string => {
+    const f = byPath.get(path);
+    const type = BINARY_TYPES[extension(path)];
+    if (!f || type === undefined) throw new Error(`no asset ${path}`);
+    let url = urls.get(path);
+    if (url === undefined) {
+      url = extension(path) === "woff2" ? `data:${type};base64,${f.content}` : URL.createObjectURL(new Blob([decodeBase64(f.content)], { type }));
+      urls.set(path, url);
+    }
+    return url;
+  };
   const fileModule = (path: string, raw: boolean): unknown => {
     const f = byPath.get(path);
     if (!f) throw new Error(`no file ${path}`);
     const ext = extension(path);
     if (raw && f.encoding === "text") return data(f.content);
-    const type = BINARY_TYPES[ext];
-    if (type !== undefined) {
-      let url = urls.get(path);
-      if (url === undefined) {
-        // Images: a blob: URL of the declared type. Fonts: a data: URL (the frame CSP allows
-        // data: for fonts and blob: for images).
-        url = ext === "woff2" ? `data:${type};base64,${f.content}` : URL.createObjectURL(new Blob([decodeBase64(f.content)], { type }));
-        urls.set(path, url);
-      }
-      return data(url);
-    }
+    if (BINARY_TYPES[ext] !== undefined) return data(assetUrl(path));
     if (ext === "json") {
       try {
         return data(JSON.parse(f.content));
@@ -169,7 +173,7 @@ async function run(): Promise<void> {
     }
     if (ext === "css") {
       const style = document.createElement("style");
-      style.textContent = f.content;
+      style.textContent = rewriteCssUrls(f.content, path, paths, assetUrl);
       document.head.appendChild(style);
       return data(f.content);
     }
