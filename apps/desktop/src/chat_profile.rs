@@ -203,6 +203,24 @@ pub fn forget_item(db: &Connection, item_id: &str) -> rusqlite::Result<usize> {
     )
 }
 
+/// [`dn_memory::forget`] (a deleted chat, or one source), and every frozen profile that held
+/// an item it removed, in the same call: a deleted memory's text doesn't stay in another
+/// chat's copy (ADR-0020 §4.1). Returns the removed ids.
+pub fn forget_memory(db: &Connection, what: dn_memory::Forget<'_>) -> Result<Vec<String>, Error> {
+    let ids = dn_memory::forget(db, what)?;
+    for id in &ids {
+        forget_item(db, id)?;
+    }
+    Ok(ids)
+}
+
+/// [`dn_memory::delete`] (the person deletes a memory), and every frozen copy of it.
+pub fn delete_memory(db: &Connection, id: &str) -> Result<dn_memory::Deleted, Error> {
+    let d = dn_memory::delete(db, id)?;
+    forget_item(db, id)?;
+    Ok(d)
+}
+
 /// Forgets every frozen profile ("Delete all local data").
 pub fn delete_all(db: &Connection) -> rusqlite::Result<()> {
     db.execute("DELETE FROM app_chat_profile", [])?;
@@ -489,6 +507,63 @@ mod tests {
         s.cloud_consent.clear();
         crate::settings::save(&db, &s).unwrap();
         assert!(turn(&db, &c, Locality::Cloud).is_none_or(|p| !p.text.contains("Porto")));
+    }
+
+    #[test]
+    fn a_memory_forgotten_with_its_chat_leaves_no_copy_in_another_chats_profile() {
+        let (st, y) = setup();
+        // Made before the lock is taken: `create_conversation` takes it too.
+        let x = st.create_conversation().unwrap();
+        let db = st.db().unwrap();
+        // A memory whose only source is chat X, kept by the person.
+        let it = dn_memory::suggest(
+            &db,
+            dn_memory::Suggestion {
+                scope: Scope::Account,
+                kind: Kind::Fact,
+                subject: "home".into(),
+                text: "Lives in Lisbon.".into(),
+                third_party: false,
+                created_by: "model:test@1".into(),
+                sources: vec![dn_memory::Source {
+                    kind: dn_memory::SourceKind::Message,
+                    ref_id: "m1".into(),
+                    conversation_id: Some(x.id.to_string()),
+                    title: "x".into(),
+                    at: 1,
+                }],
+                origins: Origins::new(),
+            },
+        )
+        .unwrap();
+        dn_memory::keep(&db, &it.id).unwrap();
+        let other = remember(&db, "Prefers short answers.");
+        assert!(
+            turn(&db, &y, Locality::OnDevice)
+                .unwrap()
+                .text
+                .contains("Lisbon")
+        );
+        let rows = |db: &Connection| -> i64 {
+            db.query_row("SELECT count(*) FROM app_chat_profile", [], |r| r.get(0))
+                .unwrap()
+        };
+        assert_eq!(rows(&db), 1);
+
+        // Chat X goes: its memory goes, and Y's copy with it, at once.
+        let gone = forget_memory(&db, dn_memory::Forget::Conversation(&x.id.to_string())).unwrap();
+        assert_eq!(gone, vec![it.id.clone()]);
+        assert_eq!(rows(&db), 0, "no copy of the removed text is left");
+        assert!(
+            !turn(&db, &y, Locality::OnDevice)
+                .unwrap()
+                .text
+                .contains("Lisbon")
+        );
+
+        // The person deletes a memory: the same.
+        delete_memory(&db, &other.id).unwrap();
+        assert_eq!(rows(&db), 0);
     }
 
     #[test]

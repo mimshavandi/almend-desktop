@@ -323,8 +323,11 @@ fn forget_chat_data(
         tracing::warn!("could not delete the sources of a deleted chat: {e}");
         failed.push("its sources");
     }
-    // Memories whose only source was this chat, and its entry in the past-chats index (#346).
-    if let Err(e) = dn_memory::forget(conn, dn_memory::Forget::Conversation(&id.to_string())) {
+    // Memories whose only source was this chat, every frozen profile copy of them, and its
+    // entry in the past-chats index (#346).
+    if let Err(e) =
+        crate::chat_profile::forget_memory(conn, dn_memory::Forget::Conversation(&id.to_string()))
+    {
         tracing::warn!("could not forget the memories of a deleted chat: {e}");
         failed.push("its memories");
     }
