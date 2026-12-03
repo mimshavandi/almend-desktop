@@ -142,6 +142,11 @@ pub struct Entry {
     /// `dn_core::origin::rule_named` name, such as `provider_mail`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_rules: Option<String>,
+    /// For a mail service: the web address of one thread, with `{thread}` where the
+    /// thread's id goes, for an add-on view's **Open** (`open_mail_thread`, ADR-0013 §10.4).
+    /// An https address, with `{thread}` once, after its host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_url: Option<String>,
     pub review: Review,
 }
 
@@ -410,6 +415,11 @@ impl Entry {
         {
             return bad(&format!("data_rules names no known rule: {name}"));
         }
+        if let Some(t) = &self.thread_url
+            && !thread_template(t)
+        {
+            return bad("thread_url must be an https address with {thread} once, after its host");
+        }
         if self.only_listed_tools && self.tools.is_empty() {
             return bad("only_listed_tools needs a tools list");
         }
@@ -512,6 +522,51 @@ fn https(raw: &str) -> bool {
             && u.username().is_empty()
             && u.password().is_none()
     })
+}
+
+/// `{thread}` once, and nowhere a thread id could change the host: two ids give the same
+/// https origin.
+fn thread_template(t: &str) -> bool {
+    let origin = |id: &str| {
+        let raw = t.replace(THREAD, id);
+        let u = url::Url::parse(&raw).ok().filter(|_| https(&raw))?;
+        Some((u.host_str()?.to_owned(), u.port_or_known_default()))
+    };
+    t.matches(THREAD).count() == 1
+        && !t.replace(THREAD, "").contains(['{', '}'])
+        && origin("a").is_some()
+        && origin("a") == origin("b-_9")
+}
+
+const THREAD: &str = "{thread}";
+
+/// The longest thread id, as add-on views give it (`dn_plugin_api`'s `MAX_THREAD_ID`).
+const MAX_THREAD_ID: usize = 256;
+
+/// The web address of a mail thread on the tool server `cfg`, for an add-on view's **Open**:
+/// from the catalogue entry at the server's address, whether Connect added it or the person
+/// typed it. None when the entry has no thread address, or `thread` isn't 1 to 256 of
+/// `[A-Za-z0-9_-]` (checked again here, whoever checked it before).
+pub fn thread_address(
+    cat: &Catalogue,
+    cfg: &dn_tools::McpServerConfig,
+    thread: &str,
+) -> Option<String> {
+    let id_ok = !thread.is_empty()
+        && thread.len() <= MAX_THREAD_ID
+        && thread
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !id_ok {
+        return None;
+    }
+    let template = cat
+        .entries
+        .iter()
+        .find(|e| is_at(cfg, &e.server.url))?
+        .thread_url
+        .as_ref()?;
+    Some(template.replace(THREAD, thread))
 }
 
 fn date(s: &str, what: &str) -> Result<(), CatalogueError> {
@@ -978,6 +1033,33 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_address_comes_from_the_entry_at_the_servers_address() {
+        let mut v = sample();
+        v["entries"][0]["thread_url"] = "https://mail.northwind.example/#all/{thread}".into();
+        let cat = parse_json(&v).unwrap();
+        let added =
+            dn_tools::McpServerConfig::http("northwind", "https://mcp.northwind.example/mcp");
+        assert_eq!(
+            thread_address(&cat, &added, "18c2f_A-9").as_deref(),
+            Some("https://mail.northwind.example/#all/18c2f_A-9")
+        );
+        // Typed by hand under another id, at the same address: the same service.
+        let typed = dn_tools::McpServerConfig::http("mail", "HTTPS://mcp.northwind.example/mcp/");
+        assert!(thread_address(&cat, &typed, "t1").is_some());
+        // Another server, even under the entry's id, gets none.
+        let other = dn_tools::McpServerConfig::http("northwind", "https://mcp.other.example/mcp");
+        assert_eq!(thread_address(&cat, &other, "t1"), None);
+        // Only an id of the right form.
+        for bad in ["", "a/b", "a?b", "a#b", "a.b", "a b", "é", &"a".repeat(257)] {
+            assert_eq!(thread_address(&cat, &added, bad), None, "{bad:?}");
+        }
+        assert!(thread_address(&cat, &added, &"a".repeat(256)).is_some());
+        // An entry without a template gives none.
+        let cat = parse_json(&sample()).unwrap();
+        assert_eq!(thread_address(&cat, &added, "t1"), None);
+    }
+
+    #[test]
     fn bad_catalogues_are_refused_whole() {
         let cases: Vec<(&str, Change)> = vec![
             ("newer format", Box::new(|v| v["format"] = 2.into())),
@@ -989,6 +1071,44 @@ mod tests {
             (
                 "unknown data rule",
                 Box::new(|v| v["entries"][0]["data_rules"] = "keep_forever".into()),
+            ),
+            (
+                "thread address without {thread}",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "https://mail.northwind.example/t".into()
+                }),
+            ),
+            (
+                "thread address with {thread} twice",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] =
+                        "https://mail.northwind.example/{thread}/{thread}".into()
+                }),
+            ),
+            (
+                "thread id in the host",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "https://{thread}.northwind.example/".into()
+                }),
+            ),
+            (
+                "thread id in the user part",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "https://{thread}@northwind.example/".into()
+                }),
+            ),
+            (
+                "thread address not https",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "http://mail.northwind.example/{thread}".into()
+                }),
+            ),
+            (
+                "thread address with another placeholder",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] =
+                        "https://mail.northwind.example/{account}/{thread}".into()
+                }),
             ),
             (
                 "unknown kind",
