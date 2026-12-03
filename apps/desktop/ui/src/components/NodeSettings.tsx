@@ -501,7 +501,7 @@ export function JoinNodeDialog({
           )}
           {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}
           <div className="dn-dialog-actions">
-            <Button variant="ghost" onClick={() => close(false)}>
+            <Button variant="ghost" onClick={() => close(step.kind === "connecting")}>
               Cancel
             </Button>
             <Button
