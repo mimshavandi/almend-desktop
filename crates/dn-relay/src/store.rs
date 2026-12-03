@@ -227,13 +227,12 @@ impl<'a> Store<'a> {
             .is_some())
     }
 
-    /// Creates a mailbox. The id is the hash of the X25519 key only (ADR-0016 §1), and the
-    /// Relay can't check that the creator holds that key: someone who knows an id could
-    /// create the mailbox first under their own Ed25519 key. They can't read what is sealed
-    /// to the owner, but they could refuse or delete it, so ids are shared only where
-    /// needed. An id that has existed (closed, ended or idle) is remembered and never made
-    /// again. `ttl` is seconds, within the Relay's range; `expires_at` ends the mailbox
-    /// itself (a pairing offer's) and is required for a one-message mailbox.
+    /// Creates a mailbox. Its id is the hash of both of the owner's public keys (ADR-0016
+    /// §1), and the request that asked for it is signed with the Ed25519 one, so nobody can
+    /// create a mailbox in another owner's name: with a different Ed25519 key the id is a
+    /// different one. An id that has existed (closed, ended or idle) is remembered and
+    /// never made again. `ttl` is seconds, within the Relay's range; `expires_at` ends the
+    /// mailbox itself (a pairing offer's) and is required for a one-message mailbox.
     fn create(
         &self,
         owner: &PublicIdentity,
@@ -242,7 +241,7 @@ impl<'a> Store<'a> {
         expires_at: Option<u64>,
         now: u64,
     ) -> Result<MailboxId> {
-        let id = MailboxId::of(&owner.x25519);
+        let id = MailboxId::of(owner);
         let ttl = self.validate_new(kind, ttl, expires_at, now)?;
         if self
             .conn
@@ -319,7 +318,7 @@ impl<'a> Store<'a> {
         guard: &mut Guard,
     ) -> Result<MailboxId> {
         let owner = &new.owner;
-        let id = MailboxId::of(&owner.x25519);
+        let id = MailboxId::of(owner);
         if req.op != Op::Create || req.mailbox != id {
             return Err(RelayError::BadSignature);
         }
@@ -744,7 +743,7 @@ mod tests {
         let id = s
             .create(&owner.public(), Kind::Open, None, None, 100)
             .unwrap();
-        assert_eq!(id, MailboxId::of(&owner.public().x25519));
+        assert_eq!(id, MailboxId::of(&owner.public()));
         assert!(matches!(
             s.create(&owner.public(), Kind::Open, None, None, 101),
             Err(RelayError::Exists)
@@ -956,16 +955,28 @@ mod tests {
         s.create(&owner.public(), Kind::Open, None, Some(500), 100)
             .unwrap();
         s.purge(500).unwrap();
-        let again = owner.public();
-        let other_ed = DeviceKeys::generate().unwrap().public().ed25519;
-        let squat = PublicIdentity {
-            ed25519: other_ed,
-            x25519: again.x25519,
-        };
         assert!(matches!(
-            s.create(&squat, Kind::Open, None, None, 501),
+            s.create(&owner.public(), Kind::Open, None, None, 501),
             Err(RelayError::Exists)
         ));
+    }
+
+    #[test]
+    fn a_key_of_someone_elses_x25519_does_not_make_their_mailbox() {
+        let (c, l) = (db(), Limits::default());
+        let s = Store::new(&c, &l);
+        let victim = keys().public();
+        // The attacker knows the victim's X25519 key and brings an Ed25519 key of their own.
+        let squat = PublicIdentity {
+            ed25519: keys().public().ed25519,
+            x25519: victim.x25519,
+        };
+        let squatted = s.create(&squat, Kind::Open, None, None, 100).unwrap();
+        assert_ne!(squatted, MailboxId::of(&victim));
+        // The victim's own mailbox is free, and the squatter's isn't it.
+        let mine = s.create(&victim, Kind::Open, None, None, 101).unwrap();
+        assert_eq!(mine, MailboxId::of(&victim));
+        assert_ne!(mine, squatted);
     }
 
     #[test]
@@ -973,7 +984,7 @@ mod tests {
         let (c, l) = (db(), Limits::default());
         let s = Store::new(&c, &l);
         let owner = keys();
-        let id = MailboxId::of(&owner.public().x25519);
+        let id = MailboxId::of(&owner.public());
         let mut n = Guard::new(&Limits::default(), 0).unwrap();
         let open = NewMailbox {
             owner: owner.public(),
@@ -1033,7 +1044,7 @@ mod tests {
         let (c, l) = (db(), Limits::default());
         let s = Store::new(&c, &l);
         let owner = keys();
-        let id = MailboxId::of(&owner.public().x25519);
+        let id = MailboxId::of(&owner.public());
         let mut n = Guard::new(&Limits::default(), 0).unwrap();
         // A Create with a lifetime out of range, and one for an id that exists.
         let bad = NewMailbox {
@@ -1106,7 +1117,7 @@ mod tests {
             expires_at: None,
         };
         let make = |g: &mut Guard, who: std::net::IpAddr, k: &DeviceKeys| {
-            let id = MailboxId::of(&k.public().x25519);
+            let id = MailboxId::of(&k.public());
             let req = SignedRequest::sign(k, Op::Create, id, &create_body(&new(k)), 100).unwrap();
             let adm = g.admit_create(who, id, 100)?;
             s.create_signed(&req, &new(k), 100, adm, g)
@@ -1124,7 +1135,7 @@ mod tests {
         make(&mut g, ip("203.0.113.2"), &keys()).unwrap();
         // The creates above hold slots in the cache: 3 for the first address (its cap is 5),
         // and what is left for it is what two more owner requests can use.
-        let id = MailboxId::of(&keys3[0].public().x25519);
+        let id = MailboxId::of(&keys3[0].public());
         let mut ok = 0;
         for _ in 0..4 {
             let req = SignedRequest::sign(&keys3[0], Op::Stats, id, b"", 100).unwrap();

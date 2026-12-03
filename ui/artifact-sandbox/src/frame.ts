@@ -11,7 +11,7 @@
 //   are treated as untrusted data (parseFrameMessage).
 
 import { isSeparateOrigin } from "./origin";
-import { CHANNEL, parseFrameMessage, type KeyPress } from "./protocol";
+import { CHANNEL, parseBridgeRequest, parseFrameMessage, type KeyPress } from "./protocol";
 import { runtimesFor } from "./runtimes";
 import { buildDocument, rendererFor, type DocumentOptions } from "./document";
 import type { ArtifactFile, ArtifactType, SandboxIssue } from "./types";
@@ -49,12 +49,29 @@ export interface FrameLike {
   destroy(): void;
 }
 
+/** The answer to one `window.almend` request: data, or a typed refusal for the artifact. */
+export type BridgeReply = { ok: true; value: unknown } | { ok: false; error: { code: string; message: string } };
+
+/**
+ * The host's side of one render's bridge (ADR-0024 §4). The host opens one per frame; every
+ * request is checked by the host's own code (in the desktop app, in Rust, against the render),
+ * never by anything the frame sends. `ticket` is for hosts whose frame lives elsewhere (the
+ * desktop's Windows artifact webview), which relay with it themselves.
+ */
+export interface BridgeSession {
+  call(method: string, params: unknown): Promise<BridgeReply>;
+  close(): void;
+  readonly ticket?: { render: string; token: string };
+}
+
 /** What a render may carry besides the content. */
 export interface RenderOptions {
   allowNetwork?: boolean;
   title?: string;
   /** A multi-file React version's files (ADR-0024 §2). */
   files?: ArtifactFile[] | undefined;
+  /** This render's bridge: the frame gets a port, and its requests go here. */
+  bridge?: BridgeSession | undefined;
 }
 
 /** The document for one render, and the nonce its frame must use in every message. */
@@ -77,7 +94,9 @@ export class ArtifactFrame implements FrameLike {
   private nonce = "";
   private renderSeq = 0;
   /** Content waiting for the current frame's shell; cleared once sent (sent at most once). */
-  private pending: { html: string; resolve: () => void } | null = null;
+  private pending: { html: string; resolve: () => void; bridge?: BridgeSession | undefined } | null = null;
+  /** The current frame's bridge: our end of its port, and the session it relays to. */
+  private bridge: { port: MessagePort; session: BridgeSession } | null = null;
   private readonly opts: ArtifactFrameOptions;
   private readonly onMessage = (e: MessageEvent): void => this.handle(e);
 
@@ -98,7 +117,10 @@ export class ArtifactFrame implements FrameLike {
     const allowNetwork = opts.allowNetwork === true;
     const libSources = new URL("/lib/", new URL(this.opts.frameUrl, location.href)).href;
     const { html, nonce } = await prepareDocument(type, content, { allowNetwork, libSources, files: opts.files });
-    if (seq !== this.renderSeq) return; // superseded while loading
+    if (seq !== this.renderSeq) {
+      opts.bridge?.close(); // superseded while loading
+      return;
+    }
 
     const url = new URL(this.opts.frameUrl, location.href);
     if (allowNetwork) url.searchParams.set("net", "1");
@@ -113,8 +135,10 @@ export class ArtifactFrame implements FrameLike {
     iframe.style.cssText = `display:block;width:100%;border:0;height:${this.opts.minHeight ?? 160}px`;
 
     this.pending?.resolve();
+    this.pending?.bridge?.close();
+    this.endBridge();
     const posted = new Promise<void>((resolve) => {
-      this.pending = { html, resolve };
+      this.pending = { html, resolve, bridge: opts.bridge };
     });
     iframe.src = url.href;
 
@@ -130,10 +154,20 @@ export class ArtifactFrame implements FrameLike {
     return this.iframe;
   }
 
+  /** Ends the current frame's bridge: closes our port and the host's session. */
+  private endBridge(): void {
+    if (!this.bridge) return;
+    this.bridge.port.close();
+    this.bridge.session.close();
+    this.bridge = null;
+  }
+
   destroy(): void {
     window.removeEventListener("message", this.onMessage);
     this.pending?.resolve();
+    this.pending?.bridge?.close();
     this.pending = null;
+    this.endBridge();
     this.iframe?.remove();
     this.iframe = null;
     this.element.remove();
@@ -151,7 +185,23 @@ export class ArtifactFrame implements FrameLike {
       const p = this.pending;
       this.pending = null;
       if (p) {
-        iframe.contentWindow?.postMessage({ channel: CHANNEL, type: "render", html: p.html }, "*");
+        // One port per frame, handed over with its content, once.
+        const transfer: Transferable[] = [];
+        if (p.bridge) {
+          const ch = new MessageChannel();
+          const session = p.bridge;
+          ch.port1.onmessage = (m: MessageEvent) => {
+            const req = parseBridgeRequest(m.data);
+            if (!req) return;
+            void session.call(req.method, req.params).then(
+              (reply) => ch.port1.postMessage({ id: req.id, ...reply }),
+              () => ch.port1.postMessage({ id: req.id, ok: false, error: { code: "failed", message: "The request failed" } }),
+            );
+          };
+          this.bridge = { port: ch.port1, session };
+          transfer.push(ch.port2);
+        }
+        iframe.contentWindow?.postMessage({ channel: CHANNEL, type: "render", html: p.html }, "*", transfer);
         p.resolve();
       }
       return;
@@ -163,6 +213,7 @@ export class ArtifactFrame implements FrameLike {
       this.pending = null;
       if (p) {
         p.resolve();
+        p.bridge?.close();
         this.opts.onIssue?.({ kind: "render", message: "This artifact can't be shown safely in this window." });
       }
       return;

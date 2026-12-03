@@ -42,6 +42,7 @@ impl InProcessTool for Sent {
                 content: json!([{"type": "text", "text": "sent"}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }
