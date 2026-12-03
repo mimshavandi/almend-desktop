@@ -17,11 +17,13 @@
 
 use crate::error::{IpcError, IpcResult};
 use crate::state::AppState;
+use dn_relay::client::HttpRelay;
 use dn_sync::SyncError;
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::DeviceKeys;
 use dn_sync::link::{self, NodeLink};
-use dn_sync::pairing::PairingLink;
+use dn_sync::pairing::{OFFER_TTL_SECS, PairingLink};
+use dn_sync::relay_pair::{RelayJoinPending, join_through_relay};
 use dn_sync::transport::{self, Channel, DeviceInfo, JoinPending, Message, NodeStatus};
 use serde::Serialize;
 use std::time::Duration;
@@ -32,16 +34,44 @@ use tokio::net::TcpStream;
 const CONNECT_SECS: u64 = 10;
 
 /// A join waiting for the person to confirm on the Node.
-pub struct PendingJoin {
+pub enum PendingJoin {
+    /// Through the Node's own address.
+    Direct(Box<DirectJoin>),
+    /// Through the Relay named in the link, for a Node with no address devices can reach
+    /// (ADR-0014 §4a).
+    Relay(Box<RelayJoin>),
+}
+
+pub struct DirectJoin {
+    id: u64,
     join: JoinPending<TcpStream>,
     link: PairingLink,
-    /// The Node's direct address from the link.
     address: String,
+}
+
+pub struct RelayJoin {
+    id: u64,
+    /// When this device started waiting, by its own clock: the wait ends from here, not
+    /// from the expiry a link claims.
+    started: u64,
+    pending: RelayJoinPending,
+    relay: HttpRelay,
+    keys: DeviceKeys,
+    link: PairingLink,
+    url: String,
 }
 
 #[derive(Default)]
 pub struct NodeState {
     pending: tokio::sync::Mutex<Option<PendingJoin>>,
+    /// The join that may still be recorded. Cancel, "They don't match" and Delete all clear
+    /// it, and a join that is waiting checks it, so a yes that arrives afterwards records
+    /// nothing. Held while the Node is recorded, so a cancel can't slip in between.
+    active: tokio::sync::Mutex<Option<u64>>,
+    next_join: std::sync::atomic::AtomicU64,
+    /// Counts cancels, so one that arrives while a join is still being set up (reaching
+    /// the Node, reading the keychain) isn't lost.
+    cancels: std::sync::atomic::AtomicU64,
     /// Sync with the paired Node (crate::node_sync).
     pub sync: crate::node_sync::SyncControl,
 }
@@ -106,18 +136,6 @@ fn device_name() -> String {
         .unwrap_or_else(|| "This computer".to_owned())
 }
 
-/// The Node's direct address. A link that pairs only through the Relay (a Node on a rented
-/// server, ADR-0014 §4a) needs the Relay client, which this version doesn't have yet (#315).
-fn direct_address(link: &PairingLink) -> IpcResult<String> {
-    link.address.clone().ok_or_else(|| {
-        IpcError::new(
-            "node_relay_link",
-            "This Node can be reached only through a Relay, and this version of Almend can't \
-             pair through a Relay yet.",
-        )
-    })
-}
-
 fn link_problem(e: &SyncError) -> IpcError {
     let msg = match e {
         SyncError::OfferClosed => {
@@ -144,6 +162,8 @@ fn connect_problem(address: &str, e: &SyncError) -> IpcError {
         SyncError::Declined => {
             IpcError::new("node_declined", "The Node didn't accept this device.")
         }
+        // A Relay's own sentence, or why it couldn't be reached.
+        SyncError::Relay(message) => IpcError::new("node_relay", message.clone()),
         _ => IpcError::new(
             "node_unreachable",
             format!(
@@ -167,11 +187,24 @@ async fn open(address: &str) -> Result<TcpStream, SyncError> {
     }
 }
 
+/// A Node that was paired through a Relay has no address to connect to. Status and sync
+/// through a Relay aren't built yet, and the app says so instead of trying anything else.
+pub(crate) fn relay_only() -> SyncError {
+    SyncError::Relay(
+        "This Node is reached through a Relay. Status and sync through a Relay aren't in \
+         this version of Almend yet."
+            .into(),
+    )
+}
+
 pub(crate) async fn connect_member(
     keys: &DeviceKeys,
     link: &NodeLink,
 ) -> Result<Channel<TcpStream>, SyncError> {
-    let stream = open(&link.address).await?;
+    let Some(address) = &link.address else {
+        return Err(relay_only());
+    };
+    let stream = open(address).await?;
     tokio::time::timeout(
         Duration::from_secs(CONNECT_SECS),
         transport::connect(stream, keys, &link.node.keys.ed25519),
@@ -190,7 +223,12 @@ async fn ask(ch: &mut Channel<TcpStream>, message: &Message) -> Result<Message, 
 fn paired_view(link: &NodeLink) -> PairedNode {
     PairedNode {
         name: link.node.name.clone(),
-        address: link.address.clone(),
+        // What to show: the Node's address, or the Relay it was paired through.
+        address: link
+            .address
+            .clone()
+            .or_else(|| link.relay_url.clone())
+            .unwrap_or_default(),
         paired_at: link.paired_at,
         last_reached_at: link.last_reached_at,
     }
@@ -230,10 +268,14 @@ pub async fn overview(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
         problem: None,
         sync: state.node.sync.status(),
     };
+    let Some(address) = link.address.clone() else {
+        view.problem = Some(connect_problem("", &relay_only()).message);
+        return Ok(view);
+    };
     let mut ch = match connect_member(&keys, &link).await {
         Ok(ch) => ch,
         Err(e @ (SyncError::NodeKeyMismatch | SyncError::VersionMismatch(_))) => {
-            view.problem = Some(connect_problem(&link.address, &e).message);
+            view.problem = Some(connect_problem(&address, &e).message);
             return Ok(view);
         }
         Err(_) => return Ok(view),
@@ -292,9 +334,12 @@ pub async fn join_begin(
     node: &NodeState,
     link_text: &str,
 ) -> IpcResult<JoinStarted> {
+    use std::sync::atomic::Ordering;
+    let cancels_at_start = node.cancels.load(Ordering::SeqCst);
+    // A new join replaces any older one: an older join still waiting stops now.
+    *node.active.lock().await = None;
     let now = (dn_store::now_ms() / 1000) as u64;
     let link = PairingLink::parse(link_text, now).map_err(|e| link_problem(&e))?;
-    let address = direct_address(&link)?;
     let st = state.clone();
     let keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<DeviceKeys> {
         if link::get(&*st.db()?)
@@ -312,8 +357,37 @@ pub async fn join_begin(
     .map_err(|e| IpcError::new("node", e.to_string()))??;
     let mut pending = node.pending.lock().await;
     if let Some(old) = pending.take() {
-        let _ = old.join.cancel().await;
+        old.cancel().await;
     }
+    let id = node.next_join.fetch_add(1, Ordering::SeqCst);
+    // A link with the Node's own address pairs directly; one without it, through its Relay.
+    let started = match (link.address.clone(), link.relay.clone()) {
+        (Some(address), _) => begin_direct(id, keys, link, address).await?,
+        (None, Some(route)) => {
+            let relay = HttpRelay::new(&route.url).map_err(|e| link_problem(&e))?;
+            begin_relay(id, keys, link, route.url, relay).await?
+        }
+        (None, None) => {
+            return Err(link_problem(&SyncError::BadLink("it has no address")));
+        }
+    };
+    let (join, numbers) = started;
+    // A cancel (or Delete all) that came while this was being set up wins.
+    if node.cancels.load(Ordering::SeqCst) != cancels_at_start {
+        join.cancel().await;
+        return Err(join_stopped());
+    }
+    *pending = Some(join);
+    *node.active.lock().await = Some(id);
+    Ok(numbers)
+}
+
+async fn begin_direct(
+    id: u64,
+    keys: DeviceKeys,
+    link: PairingLink,
+    address: String,
+) -> IpcResult<(PendingJoin, JoinStarted)> {
     let stream = open(&address)
         .await
         .map_err(|e| connect_problem(&address, &e))?;
@@ -328,13 +402,76 @@ pub async fn join_begin(
         numbers: join.numbers.groups(),
         address: address.clone(),
     };
-    *pending = Some(PendingJoin {
-        join,
-        link,
-        address,
-    });
-    Ok(started)
+    Ok((
+        PendingJoin::Direct(Box::new(DirectJoin {
+            id,
+            join,
+            link,
+            address,
+        })),
+        started,
+    ))
 }
+
+async fn begin_relay(
+    id: u64,
+    keys: DeviceKeys,
+    link: PairingLink,
+    url: String,
+    relay: HttpRelay,
+) -> IpcResult<(PendingJoin, JoinStarted)> {
+    let now = (dn_store::now_ms() / 1000) as u64;
+    let pending = join_through_relay(
+        &relay,
+        &keys,
+        &link,
+        &device_name(),
+        DeviceKind::Desktop,
+        now,
+    )
+    .await
+    .map_err(|e| connect_problem(&url, &e))?;
+    let started = JoinStarted {
+        numbers: pending.numbers.groups(),
+        address: url.clone(),
+    };
+    Ok((
+        PendingJoin::Relay(Box::new(RelayJoin {
+            id,
+            started: now,
+            pending,
+            relay,
+            keys,
+            link,
+            url,
+        })),
+        started,
+    ))
+}
+
+impl PendingJoin {
+    /// Stops the join; nothing is added.
+    async fn cancel(self) {
+        match self {
+            PendingJoin::Direct(d) => {
+                let _ = d.join.cancel().await;
+            }
+            PendingJoin::Relay(r) => {
+                let _ = r.pending.cancel(&r.relay).await;
+            }
+        }
+    }
+}
+
+/// How often the Relay is asked whether the Node has answered.
+const RELAY_POLL: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(2)
+};
+/// The pairing code works for 10 minutes; a little longer is allowed for the Node's answer
+/// to arrive after the last minute.
+const RELAY_SLACK_SECS: u64 = 60;
 
 /// Waits for the person to confirm on the Node (no time limit: they may be reading the
 /// numbers), then records the Node.
@@ -342,37 +479,125 @@ pub async fn join_wait(
     state: &std::sync::Arc<AppState>,
     node: &NodeState,
 ) -> IpcResult<NodeOverview> {
-    let Some(PendingJoin {
-        join,
-        link,
-        address,
-    }) = node.pending.lock().await.take()
-    else {
+    let Some(pending) = node.pending.lock().await.take() else {
         return Err(IpcError::new("node_no_join", "No pairing is waiting."));
     };
-    let ch = join
-        .answer()
-        .await
-        .map_err(|e| connect_problem(&address, &e))?;
-    let _ = ch.close().await;
+    let (id, node_keys, address, relay_url) = match pending {
+        PendingJoin::Direct(d) => {
+            let DirectJoin {
+                id,
+                join,
+                link,
+                address,
+            } = *d;
+            // Dropping the wait closes the connection, which the Node takes as a no.
+            let answered = tokio::select! {
+                r = join.answer() => Some(r),
+                () = cancelled(node, id) => None,
+            };
+            let ch = answered
+                .ok_or_else(join_stopped)?
+                .map_err(|e| connect_problem(&address, &e))?;
+            let _ = ch.close().await;
+            (id, link.node, Some(address), link.relay.map(|r| r.url))
+        }
+        PendingJoin::Relay(r) => {
+            let RelayJoin {
+                id,
+                started,
+                pending,
+                relay,
+                keys,
+                link,
+                url,
+            } = *r;
+            // The Node answers when the person confirms there. The wait ends a little
+            // after the code's ten minutes, counted on this device's clock.
+            let give_up = started
+                .saturating_add(OFFER_TTL_SECS)
+                .saturating_add(RELAY_SLACK_SECS);
+            loop {
+                if !is_active(node, id).await {
+                    let _ = pending.cancel(&relay).await;
+                    return Err(join_stopped());
+                }
+                match pending.answer(&relay, &keys).await {
+                    Ok(Some(())) => break,
+                    Ok(None) => {
+                        if (dn_store::now_ms() / 1000) as u64 >= give_up {
+                            let _ = pending.cancel(&relay).await;
+                            return Err(IpcError::new(
+                                "node_link",
+                                "The Node didn't answer in time. Run dn node pair --relay \
+                                 again for a new link.",
+                            ));
+                        }
+                        tokio::select! {
+                            () = tokio::time::sleep(RELAY_POLL) => {}
+                            () = cancelled(node, id) => {}
+                        }
+                    }
+                    Err(e) => return Err(connect_problem(&url, &e)),
+                }
+            }
+            (id, link.node, None, Some(url))
+        }
+    };
+    // Recorded only if nobody cancelled meanwhile; the lock keeps a cancel from landing
+    // between this check and the record.
+    let mut active = node.active.lock().await;
+    if *active != Some(id) {
+        return Err(join_stopped());
+    }
     let st = state.clone();
-    tauri::async_runtime::spawn_blocking(move || -> IpcResult<()> {
+    let saved = tauri::async_runtime::spawn_blocking(move || -> IpcResult<()> {
         link::save(
             &*st.db()?,
-            &link.node,
+            &node_keys,
             "Your Node",
-            &address,
+            link::Reach {
+                address: address.as_deref(),
+                relay_url: relay_url.as_deref(),
+            },
             dn_store::now_ms(),
         )
         .map(|_| ())
         .map_err(|e| IpcError::new("node", e.to_string()))
     })
     .await
-    .map_err(|e| IpcError::new("node", e.to_string()))??;
-    // Paired: sync starts (the first round seeds what's already here).
-    crate::node_sync::start(state);
+    .map_err(|e| IpcError::new("node", e.to_string()));
+    let saved = saved.and_then(|r| r);
+    if saved.is_ok() {
+        // Paired: sync starts (the first round seeds what's already here). Started while
+        // `active` is still held, so a Delete all waiting on it finds the task and stops it.
+        crate::node_sync::start(state);
+    }
+    *active = None;
+    drop(active);
+    saved?;
     overview(state).await
 }
+
+fn join_stopped() -> IpcError {
+    IpcError::new(
+        "node_join_stopped",
+        "Pairing stopped. Nothing was added on this computer.",
+    )
+}
+
+async fn is_active(node: &NodeState, id: u64) -> bool {
+    *node.active.lock().await == Some(id)
+}
+
+/// Ends when the join `id` is no longer the one that may be recorded.
+async fn cancelled(node: &NodeState, id: u64) {
+    while is_active(node, id).await {
+        tokio::time::sleep(CANCEL_CHECK).await;
+    }
+}
+
+/// How quickly a cancel reaches a join that is waiting.
+const CANCEL_CHECK: Duration = Duration::from_millis(100);
 
 /// "Sync now" in Settings › Node.
 pub async fn sync_now(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview> {
@@ -382,8 +607,13 @@ pub async fn sync_now(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
 
 /// "They don't match" or Cancel: stops the join; nothing is added.
 pub async fn join_cancel(node: &NodeState) {
+    // A join still being set up sees the count change; one already waiting sees `active`
+    // cleared and stops; one in between is closed here.
+    node.cancels
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    *node.active.lock().await = None;
     if let Some(p) = node.pending.lock().await.take() {
-        let _ = p.join.cancel().await;
+        p.cancel().await;
     }
 }
 
@@ -402,12 +632,13 @@ async fn member_request(
     })
     .await
     .map_err(|e| IpcError::new("node", e.to_string()))??;
+    let address = link.address.clone().unwrap_or_default();
     let mut ch = connect_member(&keys, &link)
         .await
-        .map_err(|e| connect_problem(&link.address, &e))?;
+        .map_err(|e| connect_problem(&address, &e))?;
     let reply = ask(&mut ch, &message)
         .await
-        .map_err(|e| connect_problem(&link.address, &e))?;
+        .map_err(|e| connect_problem(&address, &e))?;
     let _ = ch.close().await;
     Ok((keys, reply))
 }
@@ -485,6 +716,24 @@ mod tests {
     /// A minimal Node: the first connection pairs (answering `confirm`), later ones answer
     /// the status and the device list. Returns the pairing link.
     async fn fake_node(confirm: bool) -> (String, tokio::task::JoinHandle<()>) {
+        fake_node_after(confirm, Duration::ZERO).await
+    }
+
+    /// A Node whose person answers `confirm` after `wait`.
+    async fn fake_node_after(
+        confirm: bool,
+        wait: Duration,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        fake_node_slow(confirm, Duration::ZERO, wait).await
+    }
+
+    /// A Node that takes `greet` before it answers the connection, then has its person
+    /// answer `confirm` after `wait`.
+    async fn fake_node_slow(
+        confirm: bool,
+        greet: Duration,
+        wait: Duration,
+    ) -> (String, tokio::task::JoinHandle<()>) {
         let keys = Arc::new(DeviceKeys::generate().unwrap());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap().to_string();
@@ -496,14 +745,17 @@ mod tests {
         ));
         let task = tokio::spawn(async move {
             let (stream, _) = listener.accept().await.unwrap();
-            let mut ch = transport::accept(stream, &keys).await.unwrap();
+            tokio::time::sleep(greet).await;
+            let Ok(mut ch) = transport::accept(stream, &keys).await else {
+                return;
+            };
             let now = || (dn_store::now_ms() / 1000) as u64;
             let Ok(req) = transport::read_join(&db, &mut ch, &mut offer, now).await else {
                 return;
             };
-            transport::finish_join(&db, &mut ch, &req, None, confirm, 2)
-                .await
-                .unwrap();
+            tokio::time::sleep(wait).await;
+            // After a cancel the device has gone, so this may fail; that's the point.
+            let _ = transport::finish_join(&db, &mut ch, &req, None, confirm, 2).await;
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
@@ -586,23 +838,254 @@ mod tests {
         assert!(e.message.contains("dn node pair"), "{}", e.message);
     }
 
-    /// A Node on a rented server, reachable only through the Relay: refused clearly until
-    /// the Relay client exists (#315), never tried at some other address.
+    async fn local_relay() -> HttpRelay {
+        use dn_relay::limits::Limits;
+        use dn_relay::server::{AppState as RelayState, serve};
+        let mut conn = dn_store::Connection::open_in_memory().unwrap();
+        dn_store::run_migrations(&mut conn, &[dn_relay::migration_set()]).unwrap();
+        let clock = || (dn_store::now_ms() / 1000) as u64;
+        let relay_state = RelayState::new(conn, Limits::default(), false, Box::new(clock)).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(serve(listener, relay_state, std::future::pending()));
+        HttpRelay::new(&url).unwrap()
+    }
+
+    /// A Node on a rented server with no address of its own: the app joins through the
+    /// Relay in the link, compares the numbers, waits for the person's yes on the Node and
+    /// records the Node by its Relay, with no direct address.
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_relay_only_link_is_refused_with_a_reason() {
+    async fn a_relay_only_link_pairs_through_the_relay_and_says_what_is_not_there_yet() {
+        use dn_sync::relay_pair::{PersonAnswer, RelayOffer};
+        let relay = local_relay().await;
+        let node = DeviceKeys::generate().unwrap();
+        let node_db = Mutex::new(
+            dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap(),
+        );
+        let t = (dn_store::now_ms() / 1000) as u64;
+        let mut offer =
+            RelayOffer::open(&relay, "https://relay.example.net", None, node.public(), t)
+                .await
+                .unwrap();
+        let link = PairingLink::parse(&offer.link().to_url(), t).unwrap();
+        assert_eq!(link.address, None);
+
+        let st = state();
+        let me = keys(&st).unwrap();
+        let (pending, started) = begin_relay(
+            1,
+            me,
+            link,
+            "https://relay.example.net".into(),
+            relay.clone(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(started.numbers.iter().map(String::len).sum::<usize>(), 12);
+        *st.node.pending.lock().await = Some(pending);
+        *st.node.active.lock().await = Some(1);
+        let waiting = {
+            let st = st.clone();
+            tokio::spawn(async move { join_wait(&st, &st.node).await })
+        };
+        // The Node's side: the request arrives, the person says yes.
+        let join = loop {
+            if let Some(j) = offer
+                .read_join(&relay, &node_db, &node, || {
+                    (dn_store::now_ms() / 1000) as u64
+                })
+                .await
+                .unwrap()
+            {
+                break j;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(join.request.numbers.groups(), started.numbers);
+        offer
+            .finish_join(
+                &relay,
+                &node_db,
+                &node,
+                &join,
+                PersonAnswer::Confirmed { by: None },
+                dn_store::now_ms(),
+            )
+            .await
+            .unwrap();
+        let view = waiting.await.unwrap().unwrap();
+        let paired = view.paired.unwrap();
+        // Recorded by the Relay it was paired through, with nothing to connect to directly.
+        assert_eq!(paired.address, "https://relay.example.net");
+        let saved = link::get(&st.db().unwrap()).unwrap().unwrap();
+        assert_eq!(saved.address, None);
+        assert_eq!(
+            saved.relay_url.as_deref(),
+            Some("https://relay.example.net")
+        );
+        // Said plainly, not tried at some other address: no status or sync yet.
+        assert!(!view.online);
+        let problem = view.problem.unwrap();
+        assert!(problem.contains("Relay"), "{problem}");
+        // Sync didn't start, so it has no failures to report.
+        assert_eq!((view.sync.failures, view.sync.last_synced_at), (0, None));
+    }
+
+    /// "They don't match" while the app waits for the Node, and the Node then says yes:
+    /// nothing is recorded (the direct route).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancel_while_waiting_beats_a_later_yes_on_the_direct_route() {
+        let (link, _node) = fake_node_after(true, Duration::from_millis(600)).await;
+        let st = state();
+        join_begin(&st, &st.node, &link).await.unwrap();
+        let waiting = {
+            let st = st.clone();
+            tokio::spawn(async move { join_wait(&st, &st.node).await })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        join_cancel(&st.node).await;
+        let e = waiting.await.unwrap().unwrap_err();
+        assert_eq!(e.code, "node_join_stopped");
+        // The Node's yes comes after; still nothing here.
+        tokio::time::sleep(Duration::from_millis(800)).await;
+        assert!(link::get(&st.db().unwrap()).unwrap().is_none());
+    }
+
+    /// A cancel (or Delete all) while the join is still reaching the Node isn't lost: the
+    /// join that then comes up is closed, and a later yes records nothing.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancel_while_the_join_is_being_set_up_is_not_lost() {
+        let (link, _node) =
+            fake_node_slow(true, Duration::from_millis(400), Duration::from_millis(100)).await;
+        let st = state();
+        let begin = {
+            let st = st.clone();
+            tokio::spawn(async move { join_begin(&st, &st.node, &link).await })
+        };
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        join_cancel(&st.node).await;
+        let r = begin.await.unwrap();
+        assert_eq!(r.unwrap_err().code, "node_join_stopped");
+        assert_eq!(
+            join_wait(&st, &st.node).await.unwrap_err().code,
+            "node_no_join"
+        );
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        assert!(link::get(&st.db().unwrap()).unwrap().is_none());
+    }
+
+    /// Sets up a Node that pairs through `relay`, and this app waiting for its answer.
+    async fn relay_join_waiting(
+        relay: &HttpRelay,
+    ) -> (
+        Arc<AppState>,
+        dn_sync::relay_pair::RelayOffer,
+        DeviceKeys,
+        Mutex<dn_store::Connection>,
+        tokio::task::JoinHandle<IpcResult<NodeOverview>>,
+    ) {
+        use dn_sync::relay_pair::RelayOffer;
+        let node = DeviceKeys::generate().unwrap();
+        let node_db = Mutex::new(
+            dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap(),
+        );
+        let t = (dn_store::now_ms() / 1000) as u64;
+        let offer = RelayOffer::open(relay, "https://relay.example.net", None, node.public(), t)
+            .await
+            .unwrap();
+        let link = PairingLink::parse(&offer.link().to_url(), t).unwrap();
+        let st = state();
+        let me = keys(&st).unwrap();
+        let (pending, _) = begin_relay(
+            7,
+            me,
+            link,
+            "https://relay.example.net".into(),
+            relay.clone(),
+        )
+        .await
+        .unwrap();
+        *st.node.pending.lock().await = Some(pending);
+        *st.node.active.lock().await = Some(7);
+        let waiting = {
+            let st = st.clone();
+            tokio::spawn(async move { join_wait(&st, &st.node).await })
+        };
+        (st, offer, node, node_db, waiting)
+    }
+
+    /// The Node's side: reads the request and says yes. Fails quietly once the app has
+    /// closed its reply mailbox.
+    async fn node_says_yes(
+        relay: &HttpRelay,
+        offer: &mut dn_sync::relay_pair::RelayOffer,
+        node: &DeviceKeys,
+        node_db: &Mutex<dn_store::Connection>,
+    ) {
+        use dn_sync::relay_pair::PersonAnswer;
+        let join = loop {
+            if let Some(j) = offer
+                .read_join(relay, node_db, node, || (dn_store::now_ms() / 1000) as u64)
+                .await
+                .unwrap()
+            {
+                break j;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let _ = offer
+            .finish_join(
+                relay,
+                node_db,
+                node,
+                &join,
+                PersonAnswer::Confirmed { by: None },
+                dn_store::now_ms(),
+            )
+            .await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancel_while_waiting_beats_a_later_yes_through_the_relay() {
+        let relay = local_relay().await;
+        let (st, mut offer, node, node_db, waiting) = relay_join_waiting(&relay).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        join_cancel(&st.node).await;
+        let e = waiting.await.unwrap().unwrap_err();
+        assert_eq!(e.code, "node_join_stopped");
+        node_says_yes(&relay, &mut offer, &node, &node_db).await;
+        assert!(link::get(&st.db().unwrap()).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn delete_all_while_waiting_records_nothing_after() {
+        let relay = local_relay().await;
+        let (st, mut offer, node, node_db, waiting) = relay_join_waiting(&relay).await;
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        let _ = st.delete_all_local_data().await;
+        assert_eq!(
+            waiting.await.unwrap().unwrap_err().code,
+            "node_join_stopped"
+        );
+        node_says_yes(&relay, &mut offer, &node, &node_db).await;
+        assert!(link::get(&st.db().unwrap()).unwrap().is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_relay_only_link_with_a_bad_relay_address_is_refused() {
         let st = state();
         let keys = DeviceKeys::generate().unwrap();
         let b64 = dn_sync::b64::encode;
         let expires = dn_store::now_ms() / 1000 + 600;
+        // `http://` can't be in a link at all.
         let link = format!(
-            "almend://pair?v=2&r=https://relay.example.net&m={}&n={}&s={}&e={expires}",
+            "almend://pair?v=2&r=http://relay.example.net&m={}&n={}&s={}&e={expires}",
             b64(&[3; 32]),
             b64(&keys.public().to_bytes()),
             b64(&[1; 16]),
         );
         let e = join_begin(&st, &st.node, &link).await.unwrap_err();
-        assert_eq!(e.code, "node_relay_link");
-        assert!(e.message.contains("Relay"), "{}", e.message);
+        assert_eq!(e.code, "node_link");
         assert!(overview(&st).await.unwrap().paired.is_none());
     }
 
@@ -610,7 +1093,17 @@ mod tests {
     async fn a_node_that_does_not_answer_is_offline_not_an_error() {
         let st = state();
         let node = DeviceKeys::generate().unwrap().public();
-        link::save(&st.db().unwrap(), &node, "Home server", "127.0.0.1:9", 5).unwrap();
+        link::save(
+            &st.db().unwrap(),
+            &node,
+            "Home server",
+            link::Reach {
+                address: Some("127.0.0.1:9"),
+                relay_url: None,
+            },
+            5,
+        )
+        .unwrap();
         let view = overview(&st).await.unwrap();
         assert!(!view.online);
         assert!(view.problem.is_none());
