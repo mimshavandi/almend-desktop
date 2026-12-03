@@ -155,6 +155,7 @@ an error message echoes a header.*
   - A named secret that's missing stops sign-in before the browser opens.
   - Desktop client secrets aren't confidential (Google says so); PKCE and the loopback redirect still protect the code.
 - A **fixed authorization server** (`FixedAuthServer`, for Microsoft Graph, #475) is never discovered: its endpoints are compiled in (Microsoft's `consumers` endpoints), must be https and on one server, and it takes only the person's own public client (PKCE, no secret) with an explicit, non-empty scope list. Tokens use the same keychain store; stored tokens from another issuer are discarded. Microsoft's `AADSTS` codes are matched whole and explained like OAuth error codes.
+- A server set up with the person's own app (Connect, #478) has its sign-in **pinned** to its provider's hosts (`OAuthSettings::auth_hosts`: Google's `accounts.google.com` and `oauth2.googleapis.com`). Discovered authorization or token endpoints anywhere else are refused before the browser opens, before the client secret is sent and before stored tokens are used (tested). Connect checks the pasted client ID's shape, needs Google's secret, keeps it only in the keychain, and uses an app again from the server that already has it, so no secret outlives every server that uses it.
 
 ### T5. Duplicate or lost side effects
 - Writes are recorded in the ledger before they run (`claim → running`, `BEGIN IMMEDIATE`). A

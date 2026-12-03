@@ -488,6 +488,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: vec![],
             },
         };
         st.save_mcp_server(&input, None).unwrap();
@@ -642,6 +643,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: vec![],
             },
         };
         st.save_mcp_server(&edit(Some("Mail"), "gmail.example.test"), Some("gmail"))

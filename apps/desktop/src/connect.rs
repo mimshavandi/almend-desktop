@@ -161,7 +161,7 @@ pub struct Server {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SignIn {
     /// OAuth in the browser with the vendor; the client registers itself (dynamic client
     /// registration or a client id metadata document). Almend holds no client secret.
@@ -180,6 +180,74 @@ pub enum OwnClientProvider {
     Google,
     Microsoft,
 }
+
+impl OwnClientProvider {
+    /// The only hosts sign-in may use with the person's own app: endpoints discovered
+    /// anywhere else are refused before the client secret is sent.
+    pub fn auth_hosts(self) -> &'static [&'static str] {
+        match self {
+            Self::Google => &["accounts.google.com", "oauth2.googleapis.com"],
+            Self::Microsoft => &["login.microsoftonline.com"],
+        }
+    }
+
+    /// The domain an entry's server must be under.
+    fn server_domain(self) -> &'static str {
+        match self {
+            Self::Google => ".googleapis.com",
+            Self::Microsoft => ".microsoft.com",
+        }
+    }
+
+    /// Whether its token endpoint needs the client secret (Google's does, even for a
+    /// desktop app; Microsoft's public clients have none).
+    pub fn needs_secret(self) -> bool {
+        self == Self::Google
+    }
+
+    /// Checks a pasted client ID's shape. The person sees the message.
+    pub fn check_client_id(self, id: &str) -> Result<(), &'static str> {
+        let ok = match self {
+            // `<digits>-<letters and digits>.apps.googleusercontent.com`
+            Self::Google => id
+                .strip_suffix(".apps.googleusercontent.com")
+                .is_some_and(|p| {
+                    p.split_once('-').is_some_and(|(n, rest)| {
+                        !n.is_empty()
+                            && n.bytes().all(|b| b.is_ascii_digit())
+                            && !rest.is_empty()
+                            && rest
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    })
+                }),
+            // A GUID: 8-4-4-4-12 hex digits.
+            Self::Microsoft => {
+                let parts: Vec<&str> = id.split('-').collect();
+                parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+                    && parts
+                        .iter()
+                        .all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+            }
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(match self {
+                Self::Google => {
+                    "That doesn't look like a Google client ID. It ends in .apps.googleusercontent.com."
+                }
+                Self::Microsoft => {
+                    "That doesn't look like an Application (client) ID. It looks like 00000000-0000-0000-0000-000000000000."
+                }
+            })
+        }
+    }
+}
+
+/// Entries that sign in with the person's own app are offered once Google's data rules
+/// are enforced (ADR-0022, #484); the Connect part of that work turns this on.
+pub const OWN_APPS_OFFERED: bool = false;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -351,8 +419,17 @@ impl Entry {
             return bad("an entry with an approval-required tool sets only_listed_tools");
         }
         // The person's own app asks for exactly what the entry lists: no server defaults.
-        if matches!(self.sign_in, SignIn::OwnClient { .. }) && self.scopes.is_empty() {
-            return bad("an entry with the person's own app lists its scopes");
+        if let SignIn::OwnClient { provider } = self.sign_in {
+            if self.scopes.is_empty() {
+                return bad("an entry with the person's own app lists its scopes");
+            }
+            let host = url::Url::parse(&self.server.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            if !host.ends_with(provider.server_domain()) {
+                return bad("a server for a provider's own app must be on that provider's domain");
+            }
         }
         Ok(())
     }
@@ -364,6 +441,14 @@ impl Entry {
         &self,
         own_client_id: Option<&str>,
     ) -> Result<ServerInput, crate::error::IpcError> {
+        let auth_hosts = match self.sign_in {
+            SignIn::OwnClient { provider } => provider
+                .auth_hosts()
+                .iter()
+                .map(|h| h.to_string())
+                .collect(),
+            SignIn::Oauth => Vec::new(),
+        };
         let client_id = match (&self.sign_in, own_client_id.map(str::trim)) {
             (SignIn::Oauth, None) => None,
             (SignIn::Oauth, Some(_)) => {
@@ -390,14 +475,33 @@ impl Entry {
                 scopes: self.scopes.clone(),
                 client_id,
                 client_secret: None,
+                auth_hosts,
             },
         })
     }
 
+    pub fn reviewed(&self) -> bool {
+        self.review.status == ReviewStatus::Reviewed
+    }
+
     pub fn offered(&self) -> bool {
-        // An entry that signs in with the person's own app needs the guided setup to be
-        // added (#478); until then it's reviewed and listed in the catalogue, not offered.
-        self.review.status == ReviewStatus::Reviewed && self.sign_in == SignIn::Oauth
+        self.offered_with(OWN_APPS_OFFERED)
+    }
+
+    /// Whether Connect offers it, with entries for the person's own app on or off.
+    fn offered_with(&self, own_apps: bool) -> bool {
+        self.reviewed()
+            && match self.sign_in {
+                SignIn::Oauth => true,
+                SignIn::OwnClient { .. } => own_apps,
+            }
+    }
+
+    pub fn provider(&self) -> Option<OwnClientProvider> {
+        match self.sign_in {
+            SignIn::OwnClient { provider } => Some(provider),
+            SignIn::Oauth => None,
+        }
     }
 }
 
@@ -447,6 +551,14 @@ pub struct EntryView {
     pub review_date: String,
     pub review_source: String,
     pub reviewed: bool,
+    /// Connect offers it now. A reviewed entry for the person's own app isn't offered until
+    /// Google's data rules are enforced (#484); it shows only if added by hand.
+    pub offered: bool,
+    /// `oauth`, or the provider of the person's own app (`google`, `microsoft`).
+    pub sign_in: &'static str,
+    /// For an own-app entry: an app of this provider is already set up on another server,
+    /// so it can be used again without pasting it.
+    pub own_app_ready: bool,
     /// The tool server it is added as, if it is: same id and address, or any server with this
     /// address (added by hand).
     pub server_id: Option<String>,
@@ -503,6 +615,9 @@ pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectVi
                 .iter()
                 .find(|s| is_at(s, &e.server.url))
                 .map(|s| s.id.clone());
+            let own_app_ready = e
+                .provider()
+                .is_some_and(|p| own_app(cat, servers, p).is_some());
             (e.offered() || server_id.is_some()).then(|| EntryView {
                 id: e.id.clone(),
                 service: e.service.clone(),
@@ -514,12 +629,70 @@ pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectVi
                 data: e.data.clone(),
                 review_date: e.review.date.clone(),
                 review_source: e.review.source.clone(),
-                reviewed: e.offered(),
+                reviewed: e.reviewed(),
+                offered: e.offered(),
+                sign_in: match e.provider() {
+                    None => "oauth",
+                    Some(OwnClientProvider::Google) => "google",
+                    Some(OwnClientProvider::Microsoft) => "microsoft",
+                },
+                own_app_ready,
                 server_id,
             })
         })
         .collect();
     ConnectView { entries }
+}
+
+/// The person's own app of `provider` already set up on a server added for one of its
+/// entries: its server id and client id. The app is used again from there (its secret is
+/// in that server's keychain entry), so nothing is kept once no server uses it.
+fn own_app<'a>(
+    cat: &Catalogue,
+    servers: &'a [dn_tools::McpServerConfig],
+    provider: OwnClientProvider,
+) -> Option<(&'a str, &'a str)> {
+    servers.iter().find_map(|s| {
+        let dn_tools::McpTransport::StreamableHttp {
+            url,
+            oauth: Some(o),
+            ..
+        } = &s.transport
+        else {
+            return None;
+        };
+        let of_provider = cat
+            .entries
+            .iter()
+            .any(|e| e.provider() == Some(provider) && &e.server.url == url);
+        let complete = !provider.needs_secret() || o.client_secret_id.is_some();
+        match &o.client_id {
+            Some(id) if of_provider && complete => Some((s.id.as_str(), id.as_str())),
+            _ => None,
+        }
+    })
+}
+
+/// The person's own app, pasted in the guided setup (#478). `None` uses the app already
+/// set up for another service of the same provider.
+#[derive(Clone, Deserialize)]
+pub struct OwnAppInput {
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+}
+
+/// Never prints the secret.
+impl std::fmt::Debug for OwnAppInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnAppInput")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[hidden]"),
+            )
+            .finish()
+    }
 }
 
 /// The user-facing error for a catalogue that can't be used. No list, no older copy.
@@ -575,6 +748,113 @@ impl crate::state::AppState {
         settings
             .connect_tools
             .insert(cfg.id.clone(), entry.tool_rules());
+        if let Some(rule) = &entry.data_rules {
+            settings
+                .data_rules
+                .insert(format!("mcp:{}", cfg.id), rule.clone());
+        }
+        self.save_settings(&settings)?;
+        Ok(cfg)
+    }
+}
+
+impl crate::state::AppState {
+    /// Adds an entry that signs in with the person's own app (#478): with the pasted app,
+    /// or `None` for the one already set up for this provider. The client ID's shape is
+    /// checked, Google's secret is required and kept in the keychain, and sign-in is pinned
+    /// to the provider's hosts. Sign-in follows as for any server. Blocking.
+    pub fn connect_own_app(
+        self: &std::sync::Arc<Self>,
+        cat: &Catalogue,
+        entry_id: &str,
+        app: Option<OwnAppInput>,
+    ) -> crate::error::IpcResult<dn_tools::McpServerConfig> {
+        self.connect_own_app_with(cat, entry_id, app, OWN_APPS_OFFERED)
+    }
+
+    fn connect_own_app_with(
+        self: &std::sync::Arc<Self>,
+        cat: &Catalogue,
+        entry_id: &str,
+        app: Option<OwnAppInput>,
+        own_apps_offered: bool,
+    ) -> crate::error::IpcResult<dn_tools::McpServerConfig> {
+        use crate::error::IpcError;
+        let entry = cat
+            .entries
+            .iter()
+            .find(|e| e.id == entry_id && e.offered_with(own_apps_offered))
+            .ok_or_else(|| {
+                IpcError::new("not_found", "That service isn't in the list any more.")
+            })?;
+        let provider = entry.provider().ok_or_else(|| {
+            IpcError::invalid(format!("{} doesn't use your own app.", entry.service))
+        })?;
+        let servers = self.settings()?.mcp_servers;
+        if servers
+            .iter()
+            .any(|s| server_url(s) == Some(entry.server.url.as_str()) || s.id == entry.id)
+        {
+            return Err(IpcError::invalid(format!(
+                "{} is already one of your tool servers, or its id is taken.",
+                entry.service
+            )));
+        }
+        let (client_id, client_secret) = match app {
+            Some(a) => {
+                let id = a.client_id.trim().to_owned();
+                provider.check_client_id(&id).map_err(IpcError::invalid)?;
+                let secret = a
+                    .client_secret
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                if provider.needs_secret() && secret.is_none() {
+                    return Err(IpcError::invalid("Paste the client secret too."));
+                }
+                if let Some(s) = &secret
+                    && (s.len() > 512 || s.chars().any(|c| c.is_whitespace() || c.is_control()))
+                {
+                    return Err(IpcError::invalid("That doesn't look like a client secret."));
+                }
+                (id, secret)
+            }
+            None => {
+                let (server, id) = own_app(cat, &servers, provider).ok_or_else(|| {
+                    IpcError::invalid("Set up your app first: there's none to use again.")
+                })?;
+                let secret = if provider.needs_secret() {
+                    let secret_id = crate::mcp::oauth_client_secret_id(server);
+                    let stored = self
+                        .mcp_secret_store()
+                        .get(&secret_id)
+                        .map_err(|_| IpcError::new("unavailable", "Couldn't read the keychain."))?
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| {
+                            IpcError::invalid(
+                                "Your app's client secret isn't saved any more. Paste it again.",
+                            )
+                        })?;
+                    Some(stored)
+                } else {
+                    None
+                };
+                (id.to_owned(), secret)
+            }
+        };
+        let mut input = entry.server_input(Some(&client_id))?;
+        if let TransportInput::StreamableHttp {
+            client_secret: s, ..
+        } = &mut input.transport
+        {
+            *s = client_secret;
+        }
+        let cfg = self.save_mcp_server(&input, None)?;
+        let mut settings = self.settings()?;
+        settings
+            .connect_tools
+            .insert(cfg.id.clone(), entry.tool_rules());
+        // Its data rule with it, as `connect_entry` does: before the server's first result
+        // (ADR-0022).
         if let Some(rule) = &entry.data_rules {
             settings
                 .data_rules
@@ -680,8 +960,13 @@ mod tests {
                 scopes,
                 client_id,
                 client_secret,
+                auth_hosts,
             } => {
                 assert_eq!(client_secret, None);
+                assert!(
+                    auth_hosts.is_empty(),
+                    "no pin for a self-registering server"
+                );
                 assert_eq!(url, "https://mcp.northwind.example/mcp");
                 assert!(headers.is_empty());
                 assert!(oauth);
@@ -926,6 +1211,152 @@ mod tests {
         // An entry that registers itself takes no client ID.
         let oauth = parse_json(&sample()).unwrap();
         assert!(oauth.entries[0].server_input(Some(id)).is_err());
+    }
+
+    /// #478: an entry for the person's own app is added with the pasted app (its client
+    /// ID checked, Google's secret in the keychain), sign-in pinned to Google's hosts, and
+    /// the same app used again for another Google service. Not offered until #484.
+    #[test]
+    fn the_persons_own_google_app_connects_and_is_used_again() {
+        let cat = parse(SHIPPED).unwrap();
+        let st = app();
+        let app_in = |id: &str, secret: Option<&str>| {
+            Some(OwnAppInput {
+                client_id: id.into(),
+                client_secret: secret.map(str::to_owned),
+            })
+        };
+        let good = "1234567890-abcdef0123.apps.googleusercontent.com";
+
+        // Not offered yet: refused as not in the list.
+        assert_eq!(
+            st.connect_own_app(&cat, "gmail", app_in(good, Some("GOCSPX-x")))
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        let add = |id: &str, a| st.connect_own_app_with(&cat, id, a, true);
+
+        // The client ID's shape is checked, and Google needs the secret.
+        for bad in ["1234.example.com", "abc-def.apps.googleusercontent.com", ""] {
+            let e = add("gmail", app_in(bad, Some("s"))).unwrap_err();
+            assert!(
+                e.message.contains("Google client ID"),
+                "{bad}: {}",
+                e.message
+            );
+        }
+        assert!(
+            add("gmail", app_in(good, None))
+                .unwrap_err()
+                .message
+                .contains("secret")
+        );
+        assert!(add("gmail", app_in(good, Some("a b"))).is_err());
+        // Nothing to use again yet.
+        assert!(add("gmail", None).is_err());
+
+        let cfg = add(
+            "gmail",
+            app_in(&format!("  {good} "), Some("GOCSPX-secret")),
+        )
+        .unwrap();
+        // Its data rule is saved with it, before any result (ADR-0022).
+        assert_eq!(
+            st.settings()
+                .unwrap()
+                .data_rules
+                .get("mcp:gmail")
+                .map(String::as_str),
+            Some("provider_mail")
+        );
+        let dn_tools::McpTransport::StreamableHttp { oauth: Some(o), .. } = &cfg.transport else {
+            panic!("{cfg:?}")
+        };
+        assert_eq!(o.client_id.as_deref(), Some(good));
+        assert_eq!(
+            o.auth_hosts,
+            ["accounts.google.com", "oauth2.googleapis.com"]
+        );
+        assert_eq!(o.scopes, ["https://www.googleapis.com/auth/gmail.readonly"]);
+        let secret_id = o.client_secret_id.clone().unwrap();
+        assert_eq!(
+            st.mcp_secret_store().get(&secret_id).unwrap().as_deref(),
+            Some("GOCSPX-secret")
+        );
+        let settings = st.settings().unwrap();
+        assert!(settings.connect_tools[&cfg.id].only_listed);
+        // The secret is never in settings.
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("GOCSPX-secret")
+        );
+
+        // Calendar uses the same app: same client ID, its own copy of the secret.
+        let v = view(&cat, &settings.mcp_servers);
+        let cal = v.entries.iter().find(|e| e.id == "google-calendar");
+        assert!(cal.is_none(), "not offered and not added: not listed");
+        let gmail = v.entries.iter().find(|e| e.id == "gmail").unwrap();
+        assert!(gmail.reviewed && !gmail.offered && gmail.own_app_ready);
+        assert_eq!(gmail.sign_in, "google");
+        let cal = add("google-calendar", None).unwrap();
+        let dn_tools::McpTransport::StreamableHttp { oauth: Some(c), .. } = &cal.transport else {
+            panic!("{cal:?}")
+        };
+        assert_eq!(c.client_id.as_deref(), Some(good));
+        assert_ne!(c.client_secret_id, Some(secret_id));
+        assert_eq!(
+            st.mcp_secret_store()
+                .get(c.client_secret_id.as_deref().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("GOCSPX-secret")
+        );
+        // Added once only.
+        assert!(add("gmail", app_in(good, Some("s"))).is_err());
+        // An entry that registers itself isn't added this way.
+        let oauth_cat = parse_json(&sample()).unwrap();
+        assert!(
+            st.connect_own_app_with(&oauth_cat, "northwind", app_in(good, Some("s")), true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn own_app_entries_are_checked() {
+        let g = OwnClientProvider::Google;
+        assert!(g.check_client_id("1-a.apps.googleusercontent.com").is_ok());
+        assert!(g.check_client_id("1-A.apps.googleusercontent.com").is_err());
+        assert!(g.check_client_id("x-1.apps.googleusercontent.com").is_err());
+        let m = OwnClientProvider::Microsoft;
+        assert!(
+            m.check_client_id("0123abcd-0000-4000-8000-00000000abcd")
+                .is_ok()
+        );
+        assert!(
+            m.check_client_id("0123abcd-0000-4000-8000-00000000abc")
+                .is_err()
+        );
+        assert!(
+            m.check_client_id("g123abcd-0000-4000-8000-00000000abcd")
+                .is_err()
+        );
+
+        // A Google entry's server must be on googleapis.com, and sign-in takes no
+        // unknown fields.
+        let mut v: serde_json::Value = serde_json::from_slice(SHIPPED).unwrap();
+        let gmail = v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|e| e["id"] == "gmail")
+            .unwrap();
+        let mut off = v.clone();
+        off["entries"][gmail]["server"]["url"] = "https://gmail.example.com/mcp".into();
+        assert!(parse_json(&off).is_err());
+        v["entries"][gmail]["sign_in"]["client_id"] = "baked-in".into();
+        assert!(parse_json(&v).is_err());
     }
 
     fn app() -> std::sync::Arc<crate::state::AppState> {
