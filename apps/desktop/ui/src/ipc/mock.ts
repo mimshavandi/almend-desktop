@@ -19,6 +19,7 @@ import type {
   ApprovalDecision,
   ApprovalPrompt,
   ArtifactDetail,
+  ArtifactGrant,
   ChatEvent,
   AnswerSkill,
   Conversation,
@@ -727,6 +728,8 @@ export function createMockApi(): Api {
   // (mirrors the Rust dev fake model in apps/desktop/src/fake.rs).
   const artifacts: ArtifactDetail[] = [];
   const iso = () => new Date().toISOString();
+  // The person's answers per artifact (ADR-0024 §4).
+  let artifactGrants: (ArtifactGrant & { id: Id })[] = [];
   const artifactTurn = (cid: string, a: StoredMessage, q: string, onEvent: (ev: ChatEvent) => void) => {
     const existing = artifacts.filter((x) => x.conversation_id === cid).at(-1);
     let text = "Done. The artifact is open next to the chat.";
@@ -737,6 +740,16 @@ export function createMockApi(): Api {
         existing.versions.push({ ...last, n: last.n + 1, parent_n: last.n, content: last.content.replace("Version one", "Version two"), message_id: a.id, author: "model", model: "local:dev-fake", created_at: iso() });
       }
       target = existing;
+    } else if (/storage artifact/i.test(q)) {
+      // Asks for storage (ADR-0024 §4): the pane asks the person.
+      target = {
+        id: id(),
+        conversation_id: cid,
+        artifact_type: { kind: "html" },
+        title: "Habit tracker",
+        versions: [{ n: 1, content: "<!doctype html><html><head><title>Habits</title></head><body><h1>Habits</h1><p>Asks to remember things.</p></body></html>", capabilities: ["storage"], author: "model", parent_n: null, message_id: a.id, created_at: iso(), model: "local:dev-fake" }],
+      };
+      artifacts.push(target);
     } else {
       target = {
         id: id(),
@@ -1307,7 +1320,7 @@ export function createMockApi(): Api {
       const a = message(cid, "assistant", "", "streaming");
       msgs.get(cid)?.push(u, a);
       if (/^write\b/i.test(text)) toolTurn(cid, a, text, onEvent);
-      else if (/html artifact|update the artifact/i.test(text)) artifactTurn(cid, a, text, onEvent);
+      else if (/html artifact|storage artifact|update the artifact/i.test(text)) artifactTurn(cid, a, text, onEvent);
       else stops.set(cid, stream(cid, a, text, onEvent));
       // IPC serialises; hand out copies so the UI never shares objects with the mock.
       const skill = skills.find((s) => s.name === chatSkills.get(cid)) ?? null;
@@ -1652,6 +1665,18 @@ export function createMockApi(): Api {
         .map((x) => ({ id: x.id, conversation_id: cid, artifact_type: x.artifact_type, title: x.title, latest_n: x.versions.at(-1)?.n ?? 0, created_at: x.versions[0]?.created_at ?? iso(), updated_at: x.versions.at(-1)?.created_at ?? iso() })),
     getArtifact: async (cid, aid) => structuredClone(findArtifact(cid, aid)),
     // The browser mock has no bridge: every request is refused, as with no grant.
+    artifactPermissions: async (_cid, aid) => ({
+      grants: artifactGrants.filter((g) => g.id === aid).map(({ id: _, ...g }) => g),
+      storage_used: 0,
+      storage_max: 5 * 1024 * 1024,
+      incognito: false,
+    }),
+    artifactSetGrant: async (_cid, aid, capability, allowed) => {
+      const g = { id: aid, capability, allowed, decided_at: iso() };
+      artifactGrants = [...artifactGrants.filter((x) => !(x.id === aid && x.capability === capability)), g];
+      return { capability, allowed, decided_at: g.decided_at };
+    },
+    artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
     artifactRenderClose: async () => null,
     artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
