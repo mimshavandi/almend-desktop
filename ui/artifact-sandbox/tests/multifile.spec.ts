@@ -65,6 +65,34 @@ test("modules, folders, CSS, JSON, CSV, ?raw and an image link up", async ({ pag
   await expect(issues(page)).toBeHidden();
 });
 
+test("CSS url() uses the artifact's own image and font, and nothing else is fetched", async ({ page }) => {
+  await showFiles(page, [
+    t("index.tsx", 'import "./css/theme.css";\nexport default () => <div data-testid="box" className="box" />;'),
+    t(
+      "css/theme.css",
+      [
+        ".box { width: 4px; height: 4px; background: url(../img/dot.png) no-repeat; }",
+        // Not files of the artifact: left as written, and the frame's CSP refuses them.
+        `.net { background: url(${SPY}/css-url.png); }`,
+        ".esc { background: url(../../img/dot.png); }",
+        '@font-face { font-family: "Own"; src: url(../fonts/own.woff2) format("woff2"); }',
+      ].join("\n"),
+    ),
+    { path: "img/dot.png", encoding: "base64", content: PNG },
+    { path: "fonts/own.woff2", encoding: "base64", content: "AAAA" },
+  ]);
+  const box = frame(page).getByTestId("box");
+  await expect(box).toBeVisible({ timeout: 15_000 });
+  await expect.poll(() => box.evaluate((e) => getComputedStyle(e).backgroundImage.slice(0, 10))).toBe('url("blob:');
+  // The stylesheet text, as the frame holds it: the font became a data: URL, the rest is as written.
+  const css = await frame(page).locator("style").evaluateAll((els) => els.map((e) => e.textContent ?? "").join("\n"));
+  expect(css).toContain('src: url("data:font/woff2;base64,AAAA")');
+  expect(css).toContain(`url(${SPY}/css-url.png)`);
+  expect(css).toContain("url(../../img/dot.png)");
+  await expect(issues(page)).toBeHidden();
+  await page.waitForTimeout(500);
+});
+
 test("an import that isn't a file of the artifact is a clear error, not an empty module", async ({ page }) => {
   for (const [spec, message] of [
     ["./missing", '"./missing" (in index.tsx) isn\'t a file of this artifact'],
