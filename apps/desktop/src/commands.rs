@@ -1091,6 +1091,32 @@ pub async fn connect_service(
     blocking(&state, |s| s.connect_view()).await
 }
 
+/// Adds a catalogue entry that signs in with the person's own app (#478): the pasted app,
+/// or `None` for the app already set up for its provider. Sign-in follows with
+/// [`sign_in_mcp_server`].
+#[tauri::command]
+pub async fn connect_own_app(
+    state: AppStateRef<'_>,
+    entry_id: String,
+    app: Option<crate::connect::OwnAppInput>,
+) -> IpcResult<crate::connect::ConnectView> {
+    let cat = crate::connect::load().map_err(|e| crate::connect::unavailable(&e))?;
+    let cfg = {
+        let st = Arc::clone(state.inner());
+        let cat = cat.clone();
+        tauri::async_runtime::spawn_blocking(move || st.connect_own_app(&cat, &entry_id, app))
+            .await
+            .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??
+    };
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    let epoch = st.mcp_epoch_now();
+    tauri::async_runtime::spawn(async move {
+        st.connect_mcp_server(&exec, cfg, epoch).await;
+    });
+    blocking(&state, |s| s.connect_view()).await
+}
+
 #[tauri::command]
 pub async fn reconnect_mcp_server(state: AppStateRef<'_>, server_id: String) -> IpcResult<()> {
     let cfg = blocking(&state, move |s| s.mcp_server(&server_id)).await?;

@@ -4,15 +4,17 @@
 use crate::error::IpcResult;
 use crate::settings::Settings;
 use dn_core::model::ModelRef;
-use dn_core::origin::{Locality, OriginId, Origins, Rule, rule_named};
+use dn_core::origin::{Locality, OriginId, Origins, Removal, Rule, Stamp, rule_named};
 use dn_store::retention::{PresentFn, RemoveFn};
 
 /// Every store of content from a connected service, copies first and the source last
-/// (`dn_store::retention::run`): stored tool results, the tool ledger, memory, artifacts,
-/// the knowledge index, then chat messages and titles.
+/// (`dn_store::retention::run`): stored tool results, the tool ledger, held calls, add-on
+/// model receipts, memory, artifacts, the knowledge index, then chat messages and titles.
 pub const REMOVERS: &[RemoveFn] = &[
     dn_tools::results::remove_by_origin,
     dn_tools::ledger::remove_by_origin,
+    dn_jobs::held::remove_by_origin,
+    dn_addons::store::remove_receipts_by_origin,
     dn_memory::remove_by_origin,
     dn_artifacts::store::remove_by_origin,
     dn_knowledge::remove_by_origin,
@@ -23,11 +25,149 @@ pub const REMOVERS: &[RemoveFn] = &[
 pub const PRESENT: &[PresentFn] = &[
     dn_tools::results::origins_present,
     dn_tools::ledger::origins_present,
+    dn_jobs::held::origins_present,
+    dn_addons::store::receipts_origins_present,
     dn_memory::origins_present,
     dn_artifacts::store::origins_present,
     dn_knowledge::origins_present,
     dn_store::retention::origins_present,
 ];
+
+/// The last check before a request leaves for a model (ADR-0022 §4, the backstop): every
+/// request of a chat run, compaction's summary included, goes through it. A request on a
+/// cloud model while the run holds content that needs consent it doesn't have is refused,
+/// and nothing is sent. The per-result gate (`artifacts::OriginGate::admit`) and the
+/// check before a turn (`chat::check_consent`) come first; this catches what they can't
+/// see (the running summary, a model switched mid-chat, a result admitted by mistake).
+pub struct ConsentGuard {
+    pub inner: std::sync::Arc<dyn dn_core::chat::ChatModel>,
+    pub state: std::sync::Arc<crate::state::AppState>,
+    pub locality: Locality,
+    /// What the run has read so far (the chat's stored content and this run's results).
+    pub read: std::sync::Arc<std::sync::Mutex<Origins>>,
+    /// Content in the request the run's set doesn't cover: the running summary's.
+    pub also: Origins,
+}
+
+impl ConsentGuard {
+    fn refusal(&self) -> Option<String> {
+        if !self.locality.needs_consent() {
+            return None;
+        }
+        // A set that can't be read refuses too: nothing goes out unchecked.
+        let Ok(read) = self.read.lock().map(|o| o.clone()) else {
+            return Some("This chat's content couldn't be checked, so nothing was sent.".into());
+        };
+        let all = read.union(&self.also);
+        if all.is_empty() {
+            return None;
+        }
+        // Settings that can't be read refuse: nothing goes out unchecked.
+        let Ok(settings) = self.state.settings() else {
+            return Some("This chat's content couldn't be checked, so nothing was sent.".into());
+        };
+        missing_consent(&settings, &all, self.locality).map(|o| consent_message(&settings, &o))
+    }
+}
+
+impl dn_core::chat::ChatModel for ConsentGuard {
+    fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+        match self.refusal() {
+            None => self.inner.chat(req),
+            Some(message) => Box::pin(Refused(Some(dn_core::CoreError::ModelUnavailable {
+                user_message: message,
+                developer_message: "refused: content that needs consent for a cloud model".into(),
+                recovery: Vec::new(),
+            }))),
+        }
+    }
+
+    fn limits<'a>(
+        &'a self,
+        model: &'a ModelRef,
+    ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+        self.inner.limits(model)
+    }
+
+    fn count_tokens(
+        &self,
+        req: &dn_core::chat::ChatRequest,
+    ) -> Option<Result<u32, dn_core::CoreError>> {
+        self.inner.count_tokens(req)
+    }
+}
+
+/// A stream with one error, then its end.
+struct Refused(Option<dn_core::CoreError>);
+
+impl futures_core::Stream for Refused {
+    type Item = Result<dn_core::chat::StreamEvent, dn_core::CoreError>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(self.0.take().map(Err))
+    }
+}
+
+/// Stores in files of their own (an add-on's database, #600), outside the main database's
+/// transaction. They run right after it; a failure is logged, and the removal runs again
+/// at the next start (its revocation is recorded) and in the hourly sweep.
+pub type FileRemoveFn = fn(&crate::state::AppState, &Removal) -> Result<usize, String>;
+/// Their origins, for the age sweep.
+pub type FilePresentFn = fn(&crate::state::AppState) -> Result<Vec<(OriginId, Stamp)>, String>;
+pub const FILE_REMOVERS: &[FileRemoveFn] = &[];
+pub const FILE_PRESENT: &[FilePresentFn] = &[];
+
+/// Runs [`FILE_REMOVERS`] for `removal`. Returns how many rows changed.
+pub fn run_file_removers(state: &crate::state::AppState, removal: &Removal) -> usize {
+    let mut changed = 0;
+    for remove in FILE_REMOVERS {
+        match remove(state, removal) {
+            Ok(n) => changed += n,
+            Err(e) => {
+                tracing::warn!("couldn't remove content from a file store, retried later: {e}")
+            }
+        }
+    }
+    changed
+}
+
+/// The file stores' content past its rule's age goes too (ADR-0022 §2).
+fn sweep_files(state: &crate::state::AppState, settings: &Settings) -> usize {
+    let Ok(now) = state
+        .db()
+        .map_err(|e| e.message)
+        .and_then(|db| dn_store::retention::clock_now(&db).map_err(|e| e.to_string()))
+    else {
+        return 0;
+    };
+    let mut changed = 0;
+    for present in FILE_PRESENT {
+        let found = match present(state) {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!("couldn't list a file store's origins: {e}");
+                continue;
+            }
+        };
+        for (origin, stamp) in found {
+            let Some(max) = rule_for(settings, &origin).and_then(|r| r.max_age_ms()) else {
+                continue;
+            };
+            if stamp.first_at_ms <= now - max {
+                changed += run_file_removers(
+                    state,
+                    &Removal::Expire {
+                        origin,
+                        before_ms: now - max,
+                    },
+                );
+            }
+        }
+    }
+    changed
+}
 
 /// How often the age sweep runs while the app is open (it also runs at start-up).
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -70,7 +210,16 @@ impl crate::state::AppState {
     /// [`purge_server`] on the app's database. Blocking.
     pub fn purge_server_content(&self, server_id: &str) -> IpcResult<usize> {
         let settings = self.settings()?;
-        Ok(purge_server(&mut *self.db()?, &settings, server_id)?)
+        let n = purge_server(&mut *self.db()?, &settings, server_id)?;
+        // The file stores, after the main transaction (its revocation is recorded).
+        let mut files = 0;
+        if let Ok(origin) = OriginId::mcp(server_id)
+            && let Ok(Some(removal)) = dn_store::retention::recorded_revocations(&*self.db()?)
+                .map(|all| all.into_iter().find(|r| r.origin() == &origin))
+        {
+            files = run_file_removers(self, &removal);
+        }
+        Ok(n + files)
     }
 
     /// [`on_start`] on the app's database: recorded revocations run again (output a call
@@ -78,15 +227,28 @@ impl crate::state::AppState {
     /// Blocking.
     pub fn sweep_expired(&self) -> IpcResult<usize> {
         let settings = self.settings()?;
-        Ok(on_start(&mut *self.db()?, &settings)?)
+        let n = on_start(&mut *self.db()?, &settings)?;
+        let mut files = 0;
+        if !FILE_REMOVERS.is_empty() {
+            for removal in dn_store::retention::recorded_revocations(&*self.db()?)? {
+                files += run_file_removers(self, &removal);
+            }
+            files += sweep_files(self, &settings);
+        }
+        Ok(n + files)
     }
 
     /// Runs [`Self::sweep_expired`] every [`SWEEP_EVERY`] while the app is open.
     pub(crate) fn start_retention_sweep(self: &std::sync::Arc<Self>) {
         let state = std::sync::Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
+            // The file stores weren't reachable before the app's state existed: their part
+            // of the start-up removal runs now.
+            let mut first = !FILE_REMOVERS.is_empty();
             loop {
-                tokio::time::sleep(SWEEP_EVERY).await;
+                if !std::mem::take(&mut first) {
+                    tokio::time::sleep(SWEEP_EVERY).await;
+                }
                 let Some(st) = state.upgrade() else { return };
                 match tauri::async_runtime::spawn_blocking(move || st.sweep_expired()).await {
                     Ok(Ok(0)) => {}
@@ -124,19 +286,46 @@ pub const ORPHAN_RULE: &str = "provider_mail";
 
 /// Where `model` runs: in this app, on a server on this computer or the local network
 /// (an endpoint `dn_providers::is_local_host` accepts), or in the cloud.
+/// (ADR-0022 §4a) A server at a local address counts as local only once the person said
+/// it answers by itself: one not answered, or that passes requests on, counts as cloud,
+/// and so does a model Ollama runs on its cloud (a name ending in `-cloud`), wherever.
 pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
     match model {
         ModelRef::Local { .. } => Locality::OnDevice,
-        ModelRef::Remote { endpoint_id, .. } => settings
-            .remote_servers
-            .iter()
-            .find(|s| &s.id == endpoint_id)
-            .and_then(|s| url::Url::parse(&s.base_url).ok())
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .filter(|h| dn_providers::is_local_host(h))
-            .map_or(Locality::Cloud, |_| Locality::LocalNetwork),
+        ModelRef::Remote {
+            endpoint_id,
+            model_id,
+        } => {
+            if is_ollama_cloud(model_id) {
+                return Locality::Cloud;
+            }
+            let Some(server) = settings
+                .remote_servers
+                .iter()
+                .find(|s| &s.id == endpoint_id)
+            else {
+                return Locality::Cloud;
+            };
+            let local_address = url::Url::parse(&server.base_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .is_some_and(|h| dn_providers::is_local_host(&h));
+            if local_address && server.forwards == Some(false) {
+                Locality::LocalNetwork
+            } else {
+                Locality::Cloud
+            }
+        }
         ModelRef::Byok { .. } => Locality::Cloud,
     }
+}
+
+/// A model Ollama runs on its own cloud: `gpt-oss:120b-cloud`, `qwen3-coder:cloud`, in any
+/// case, with spaces around or a `:latest` tag after.
+pub fn is_ollama_cloud(model_id: &str) -> bool {
+    let id = model_id.trim().to_ascii_lowercase();
+    let id = id.strip_suffix(":latest").unwrap_or(&id);
+    id.ends_with("-cloud") || id.ends_with(":cloud")
 }
 
 /// The first origin of `origins` whose content needs consent to go to a model at
@@ -257,20 +446,51 @@ mod tests {
     #[test]
     fn where_a_model_runs() {
         let mut s = Settings::default();
-        s.remote_servers.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "ollama", "name": "Ollama", "base_url": "http://localhost:11434/v1"
-            }))
-            .unwrap(),
-        );
+        let server = |id: &str, url: &str, forwards: Option<bool>| {
+            let mut v = serde_json::json!({ "id": id, "name": id, "base_url": url });
+            if let Some(f) = forwards {
+                v["forwards"] = f.into();
+            }
+            serde_json::from_value(v).unwrap()
+        };
+        s.remote_servers
+            .push(server("ollama", "http://localhost:11434/v1", Some(false)));
+        s.remote_servers
+            .push(server("unasked", "http://localhost:1234/v1", None));
+        s.remote_servers
+            .push(server("proxy", "http://llm.corp.internal/v1", Some(true)));
+        s.remote_servers
+            .push(server("hosted", "https://vllm.example.com/v1", Some(false)));
         let m = |r: &str| r.parse::<ModelRef>().unwrap();
+        // The built-in engine, and a local server the person said answers by itself: local.
         assert_eq!(locality(&s, &m("local:qwen")), Locality::OnDevice);
         assert_eq!(
             locality(&s, &m("remote:ollama:llama")),
             Locality::LocalNetwork
         );
-        assert_eq!(locality(&s, &m("remote:gone:llama")), Locality::Cloud);
-        assert_eq!(locality(&s, &m("byok:openai:gpt")), Locality::Cloud);
+        // ADR-0022 §4a: Ollama's cloud models, a server not answered yet, one that passes
+        // requests on, and one at an address that isn't local all count as cloud.
+        for cloud in [
+            "remote:ollama:gpt-oss:120b-cloud",
+            "remote:ollama:qwen3-coder:cloud",
+            "remote:ollama:model-cloud:latest",
+            "remote:ollama:x:cloud ",
+            "remote:ollama:X:CLOUD",
+            "remote:ollama:a:b-cloud:latest",
+            "remote:unasked:llama",
+            "remote:proxy:llama",
+            "remote:hosted:llama",
+            "remote:gone:llama",
+            "byok:openai:gpt",
+        ] {
+            assert_eq!(locality(&s, &m(cloud)), Locality::Cloud, "{cloud}");
+        }
+        // And so need consent for a ruled service's content.
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        let mail = tagged("mcp:gmail");
+        assert!(missing_consent(&s, &mail, locality(&s, &m("remote:unasked:llama"))).is_some());
+        assert!(missing_consent(&s, &mail, locality(&s, &m("remote:ollama:llama"))).is_none());
     }
 
     // ---- removal of connected services' content (ADR-0022 §3, #484)
@@ -310,6 +530,29 @@ mod tests {
         )
         .unwrap();
         dn_memory::seed_sentinel_for_tests(db, origin, text).unwrap();
+        dn_jobs::held::hold_tagged(
+            db,
+            &dn_jobs::held::HoldRequest {
+                job: dn_jobs::JobKey::new(dn_plugin_api::PluginId::new("brief").unwrap(), "daily"),
+                run: dn_core::Id::new(),
+                tool: "plugin.brief.send_mail".into(),
+                arguments: serde_json::json!({ "body": text }),
+                summary: format!("Send {text}"),
+            },
+            &tag,
+            None,
+            0,
+        )
+        .unwrap();
+        dn_addons::store::add_receipt(
+            db,
+            &dn_plugin_api::PluginId::new("brief").unwrap(),
+            dn_core::Id::new(),
+            &"local:test.gguf".parse().unwrap(),
+            &format!("Brief: {text}"),
+            &tag,
+        )
+        .unwrap();
         dn_artifacts::store::seed_sentinel_for_tests(db, conv.id, origin, text).unwrap();
         // Its seam records a citation under a fixed id: once per database.
         let cited: i64 = db
@@ -380,9 +623,62 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: vec![],
             },
         };
         st.save_mcp_server(&input, None).unwrap();
+    }
+
+    /// A receipt written from a ruled service's content goes with that content: when access
+    /// ends, and when the add-on's grant is taken away. An untainted one stays.
+    #[test]
+    fn a_tagged_receipt_goes_with_its_origin_and_an_untainted_one_stays() {
+        let mut db = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let gmail = OriginId::mcp("gmail").unwrap();
+        let tag = Origins::one(
+            gmail.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 0,
+            },
+        );
+        let brief = dn_plugin_api::PluginId::new("brief").unwrap();
+        let model: ModelRef = "local:test.gguf".parse().unwrap();
+        let add = |db: &dn_store::Connection, origins: &Origins| {
+            let id = dn_core::Id::new();
+            dn_addons::store::add_receipt(db, &brief, id, &model, "Ann: invoice", origins).unwrap();
+            id
+        };
+        let kept = |db: &dn_store::Connection, id| {
+            dn_addons::store::receipt(db, &brief, id).unwrap().is_some()
+        };
+        let tagged = add(&db, &tag);
+        let plain = add(&db, &Origins::new());
+        assert!(
+            dn_addons::store::receipts_origins_present(&db)
+                .unwrap()
+                .iter()
+                .any(|(o, _)| *o == gmail),
+            "the age sweep sees it"
+        );
+
+        dn_store::retention::revoke_and_remove(&mut db, &gmail, REMOVERS).unwrap();
+        assert!(!kept(&db, tagged), "access ended: the answer goes");
+        assert!(kept(&db, plain), "an untainted receipt stays");
+
+        // The grant taken away: only its add-on's receipts of that origin go.
+        let calendar = OriginId::mcp("calendar").unwrap();
+        let cal = Origins::one(
+            calendar.clone(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 0,
+            },
+        );
+        let tagged = add(&db, &cal);
+        dn_addons::store::remove_plugin_receipts(&db, &brief, &calendar).unwrap();
+        assert!(!kept(&db, tagged));
+        assert!(kept(&db, plain));
     }
 
     #[test]
@@ -482,6 +778,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: vec![],
             },
         };
         st.save_mcp_server(&edit(Some("Mail"), "gmail.example.test"), Some("gmail"))
@@ -624,5 +921,55 @@ mod tests {
             &tag,
         )
         .unwrap();
+    }
+
+    /// ADR-0022 §4, the backstop: a request on a cloud model that holds content needing
+    /// consent isn't sent, whether it came with the run (a result, the chat's content) or
+    /// in the summary; a local model, or consent, lets it through.
+    #[test]
+    fn the_backstop_refuses_a_cloud_request_holding_content_without_consent() {
+        use dn_core::chat::ChatModel;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Count(AtomicUsize);
+        impl ChatModel for Count {
+            fn chat(&self, _: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Box::pin(Refused(None))
+            }
+        }
+        let st = app();
+        server(&st, "gmail");
+        ruled(&st, "gmail");
+        let gmail = tagged("mcp:gmail");
+        let inner = std::sync::Arc::new(Count(AtomicUsize::new(0)));
+        let read = std::sync::Arc::new(std::sync::Mutex::new(Origins::new()));
+        let guard = |locality, also: Origins| ConsentGuard {
+            inner: inner.clone(),
+            state: std::sync::Arc::clone(&st),
+            locality,
+            read: std::sync::Arc::clone(&read),
+            also,
+        };
+        let sent = || inner.0.load(Ordering::SeqCst);
+        let req = crate::fake::test_support::request("hi");
+
+        // Only the summary holds Gmail: refused on a cloud model, nothing sent.
+        let g = guard(Locality::Cloud, gmail.clone());
+        assert!(g.refusal().unwrap().contains("gmail"));
+        let _ = g.chat(req.clone());
+        assert_eq!(sent(), 0);
+        // The same on this computer: sent.
+        let _ = guard(Locality::OnDevice, gmail.clone()).chat(req.clone());
+        assert_eq!(sent(), 1);
+        // A result this run read: refused too.
+        *read.lock().unwrap() = gmail.clone();
+        let _ = guard(Locality::Cloud, Origins::new()).chat(req.clone());
+        assert_eq!(sent(), 1);
+        // With Gmail's consent: sent.
+        let mut s = st.settings().unwrap();
+        s.cloud_consent.insert("mcp:gmail".into());
+        st.save_settings(&s).unwrap();
+        let _ = guard(Locality::Cloud, gmail).chat(req);
+        assert_eq!(sent(), 2);
     }
 }

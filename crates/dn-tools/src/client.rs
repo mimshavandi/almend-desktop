@@ -51,6 +51,10 @@ pub struct McpCallOutput {
     /// The tool itself reported failure (`isError: true`).
     #[serde(default)]
     pub is_error: bool,
+    /// Where its content came from (ADR-0022), set only by this app: an add-on tool's
+    /// result carries what its run read (Amendment A). Never read from a server's reply.
+    #[serde(default, skip_serializing_if = "dn_core::origin::Origins::is_empty")]
+    pub origins: dn_core::origin::Origins,
 }
 
 impl McpCallOutput {
@@ -884,6 +888,7 @@ impl McpClient {
                 .unwrap_or(serde_json::Value::Array(vec![])),
             structured_content: v.get("structuredContent").cloned(),
             is_error: v.get("isError").and_then(|b| b.as_bool()).unwrap_or(false),
+            origins: Default::default(),
         })
     }
 }

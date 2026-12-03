@@ -164,6 +164,10 @@ pub enum TransportInput {
         /// `client_id`.
         #[serde(default)]
         client_secret: Option<String>,
+        /// The only hosts sign-in may use (Connect sets Google's for a person's own Google
+        /// app). Not settable from the Add form.
+        #[serde(skip)]
+        auth_hosts: Vec<String>,
     },
 }
 
@@ -499,6 +503,27 @@ pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpSer
                 }),
             }
         }
+        // Sign-in pinned to a provider's hosts (a person's own app, #478) stays pinned while
+        // the server keeps its address; the form can't set or clear the pin.
+        (
+            McpTransport::StreamableHttp {
+                url,
+                headers,
+                oauth: Some(mut o),
+            },
+            McpTransport::StreamableHttp {
+                url: old_url,
+                oauth: Some(old),
+                ..
+            },
+        ) if url == *old_url => {
+            o.auth_hosts = old.auth_hosts.clone();
+            McpTransport::StreamableHttp {
+                url,
+                headers,
+                oauth: Some(o),
+            }
+        }
         (t, _) => t,
     };
     out
@@ -588,6 +613,7 @@ pub fn config_from_input(
             scopes,
             client_id,
             client_secret,
+            auth_hosts,
         } => {
             let mut c = McpServerConfig::http(&id, url.trim());
             let client_id = client_id
@@ -635,6 +661,7 @@ pub fn config_from_input(
                         .collect(),
                     client_id,
                     client_secret_id,
+                    auth_hosts: auth_hosts.clone(),
                 });
             }
             c
@@ -1174,6 +1201,7 @@ mod tests {
                 scopes: vec!["read".into(), " ".into()],
                 client_id: Some("  ".into()),
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         }
     }
@@ -1606,6 +1634,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         };
         // Keeping the saved secret for a new host is refused (it would be sent there).
@@ -2199,7 +2228,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(e.message.contains("can't read content"), "{}", e.message);
+        assert!(
+            e.message.contains("haven't allowed it to read"),
+            "{}",
+            e.message
+        );
         // Untagged, the same call goes on to the job's usual path (held for the person).
         exec.set_tagged_servers(Default::default());
         let e = backend
@@ -2384,6 +2417,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),
@@ -2463,6 +2497,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),
@@ -2665,6 +2700,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         };
         st.save_mcp_server(&moved, Some("work")).unwrap();
@@ -2977,5 +3013,40 @@ mod tests {
         assert_eq!(s.state, "failed");
         assert!(s.message.unwrap().contains("whole disk"));
         assert!(exec.client("notes").is_none());
+    }
+
+    /// #478 security review: editing a server set up with the person's own app keeps its
+    /// sign-in pinned to the provider's hosts; only a move drops it.
+    #[test]
+    fn editing_keeps_a_pinned_sign_in_unless_the_server_moves() {
+        let pinned = |url: &str, hosts: Vec<String>| {
+            let mut c = McpServerConfig::http("gmail", url);
+            if let McpTransport::StreamableHttp { oauth, .. } = &mut c.transport {
+                *oauth = Some(dn_tools::OAuthSettings {
+                    credential_secret_id: "mcp.gmail.oauth".into(),
+                    scopes: vec![],
+                    client_id: Some("1-a.apps.googleusercontent.com".into()),
+                    client_secret_id: Some("mcp.gmail.oauth_client".into()),
+                    auth_hosts: hosts,
+                });
+            }
+            c
+        };
+        let hosts = vec![
+            "accounts.google.com".to_string(),
+            "oauth2.googleapis.com".to_string(),
+        ];
+        let existing = pinned("https://gmailmcp.googleapis.com/mcp/v1", hosts.clone());
+        let hosts_of = |c: &McpServerConfig| match &c.transport {
+            McpTransport::StreamableHttp { oauth: Some(o), .. } => o.auth_hosts.clone(),
+            _ => panic!(),
+        };
+        let same = merge_edit(
+            &existing,
+            pinned("https://gmailmcp.googleapis.com/mcp/v1", vec![]),
+        );
+        assert_eq!(hosts_of(&same), hosts);
+        let moved = merge_edit(&existing, pinned("https://elsewhere.example/mcp", vec![]));
+        assert!(hosts_of(&moved).is_empty());
     }
 }

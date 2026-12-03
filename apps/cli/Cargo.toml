@@ -26,6 +26,7 @@ dn-secrets.workspace = true
 dn-providers.workspace = true
 dn-store.workspace = true
 dn-sync.workspace = true
+dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client"] }
 dn-jobs.workspace = true
 dn-plugin-api.workspace = true
 clap.workspace = true
@@ -38,6 +39,7 @@ sha2.workspace = true
 url = "2"
 
 [dev-dependencies]
+dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client", "server"] }
 futures-core.workspace = true
 
 [lints]
