@@ -144,7 +144,6 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             headers: headers(&inner, "text/event-stream"),
             body: Some(body(&inner, &model, &req)),
             optional: OPTIONAL.to_vec(),
-            secret: inner.key(),
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
@@ -156,14 +155,12 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         while let Some(ev) = sse.next().await? {
             let v: Value = serde_json::from_str(&ev.data).map_err(|e| bad_response(&id, e))?;
             if let Some(err) = v.get("error") {
-                return Err(stream_error(&id, &err.to_string(), inner.key()));
+                return Err(stream_error(&id, &err.to_string()));
             }
             if let Some(reason) = v["promptFeedback"]["blockReason"].as_str() {
-                return Err(stream_error(
-                    &id,
-                    &format!("prompt blocked: {reason}"),
-                    None,
-                ));
+                // The reason is Gemini's enum (SAFETY, OTHER…), as an error type.
+                let detail = serde_json::json!({ "type": format!("prompt_blocked:{reason}") });
+                return Err(stream_error(&id, &detail.to_string()));
             }
             if let Some(u) = v.get("usageMetadata") {
                 usage.input_tokens = u["promptTokenCount"].as_u64().unwrap_or(0) as u32;
@@ -266,7 +263,6 @@ impl ProviderAdapter for Gemini {
                 headers: headers(&self.0, "application/json"),
                 body: None,
                 optional: vec![],
-                secret: self.0.key(),
                 first_byte: self.0.cfg.first_byte_timeout,
             })
             .await?;
