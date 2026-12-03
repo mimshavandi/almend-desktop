@@ -27,6 +27,8 @@ serde.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
+# The in-memory host, to see what a loaded add-on may do.
+dn-plugin-api = { workspace = true, features = ["testing"] }
 # The app's own store, for the test that it recovers after the shared heap limit (#662).
 dn-store.workspace = true
 

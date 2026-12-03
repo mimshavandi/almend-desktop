@@ -1504,6 +1504,7 @@ name = "dn"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "dn-addons",
  "dn-agent",
  "dn-core",
  "dn-data",

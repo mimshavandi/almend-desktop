@@ -595,6 +595,11 @@ impl AppState {
         &self.db
     }
 
+    /// The folder the app keeps its data in, or `None` for an in-memory state.
+    pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
+        self.data_dir.as_deref()
+    }
+
     pub fn db(&self) -> IpcResult<MutexGuard<'_, Connection>> {
         self.db
             .lock()

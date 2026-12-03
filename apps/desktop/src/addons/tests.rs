@@ -171,6 +171,9 @@ impl Plugin for TestAddon {
     ) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async { Ok(()) })
     }
+    fn migrations(&self) -> &'static [&'static str] {
+        &["CREATE TABLE notes (id INTEGER PRIMARY KEY, text TEXT NOT NULL);"]
+    }
     fn delete_all<'a>(&'a self, host: &'a Host) -> BoxFuture<'a, Result<(), PluginError>> {
         Box::pin(async move {
             self.deleted.fetch_add(1, Ordering::SeqCst);
@@ -1668,6 +1671,441 @@ mod time_zone {
     fn the_system_zone_is_readable_here() {
         assert!(Zone::system().is_ok());
     }
+}
+
+/// #600: an add-on's own database, from the first call to "Delete all": encrypted on disk,
+/// what a tagged run writes carries Gmail, a later read takes it into its run, and taking
+/// the grant away, the service's removal and "Delete all" each reach it.
+#[test]
+fn an_add_ons_database_keeps_where_its_content_came_from() {
+    with_state(async |st| {
+        use dn_plugin_api::{ChatScope, HostBackend, SqlValue};
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let conv = mail_chat(&st, "Ann's invoice is due Friday");
+        let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let text = |s: &str| vec![SqlValue::Text(s.into())];
+        let insert = "INSERT INTO notes (text) VALUES (?1)";
+
+        // An untagged run's row; the database is made on first use.
+        let plain = backend::AppBackend::new(&st);
+        assert_eq!(
+            plain
+                .db_execute(&caller, insert.into(), text("likes short briefs"))
+                .await
+                .unwrap(),
+            1
+        );
+        let path = st.data_dir().unwrap().join("addons/brief/db.sqlite");
+        assert!(path.exists());
+        assert!(
+            st.keys
+                .store
+                .get(&dn_addons::db::key_id(&manifest.id))
+                .unwrap()
+                .is_some()
+        );
+
+        // A run that read Gmail: its row carries it.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let tagged = backend::AppBackend::new(&st);
+        tagged
+            .read_messages(&caller, &ChatScope::All, conv)
+            .await
+            .unwrap();
+        assert_eq!(
+            tagged
+                .db_execute(&caller, insert.into(), text("Ann's invoice: Friday"))
+                .await
+                .unwrap(),
+            1
+        );
+        let bytes = std::fs::read(&path).unwrap();
+        assert!(
+            !bytes.windows(7).any(|w| w == b"invoice"),
+            "in the clear on disk"
+        );
+
+        // A new run that reads the table takes Gmail into its run.
+        let reader = backend::AppBackend::new(&st);
+        let rows = reader
+            .db_query(&caller, "SELECT text FROM notes ORDER BY id".into(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(reader.taint().get(&gmail).is_some());
+        // A failed statement still counts, and its message is masked in a tagged run.
+        let e = reader
+            .db_query(
+                &caller,
+                "SELECT json_extract('{}', text) FROM notes".into(),
+                vec![],
+            )
+            .await
+            .unwrap_err();
+        assert!(!e.message.contains("invoice"), "{}", e.message);
+        assert_eq!(super::db::present(&st).unwrap().len(), 1);
+
+        // Taking the grant away removes its Gmail rows only.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", false)
+            .unwrap();
+        let rows = backend::AppBackend::new(&st)
+            .db_query(&caller, "SELECT text FROM notes".into(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows, vec![text("likes short briefs")]);
+        assert!(super::db::present(&st).unwrap().is_empty());
+
+        // The service's own removal reaches it too.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        let again = backend::AppBackend::new(&st);
+        again
+            .read_messages(&caller, &ChatScope::All, conv)
+            .await
+            .unwrap();
+        again
+            .db_execute(&caller, insert.into(), text("Ann again"))
+            .await
+            .unwrap();
+        let removal = dn_core::origin::Removal::Revoke {
+            origin: gmail.clone(),
+            up_to_generation: u32::MAX,
+        };
+        assert_eq!(crate::origins::run_file_removers(&st, &removal), 1);
+
+        // "Delete all local data": the file, then its key.
+        st.addons.delete_all(&st).await;
+        assert!(!path.exists());
+        assert!(
+            st.keys
+                .store
+                .get(&dn_addons::db::key_id(&manifest.id))
+                .unwrap()
+                .is_none()
+        );
+    });
+}
+
+/// An add-on with a Gmail grant, its database holding one plain row and one from a run that
+/// read Gmail (#600 review).
+async fn two_rows(
+    st: &Arc<AppState>,
+    id: &str,
+) -> (dn_plugin_api::Caller, dn_core::origin::OriginId) {
+    use dn_plugin_api::{ChatScope, HostBackend, SqlValue};
+    let a = TestAddon::new(id, vec![PermissionRequest::ChatsRead], Does::Nothing);
+    let manifest = a.m.clone();
+    if st.addons.migrations_of(&manifest.id).is_none() {
+        Addons::install(st, vec![Arc::new(a)]);
+    }
+    let conv = mail_chat(st, "Ann's invoice is due Friday");
+    let caller = dn_plugin_api::Caller::for_job(&manifest, "daily", Id::new());
+    let insert = "INSERT INTO notes (text) VALUES (?1)";
+    backend::AppBackend::new(st)
+        .db_execute(&caller, insert.into(), vec![SqlValue::Text("plain".into())])
+        .await
+        .unwrap();
+    st.addons
+        .set_origin_grant(st, id, "mcp:gmail", true)
+        .unwrap();
+    let tagged = backend::AppBackend::new(st);
+    tagged
+        .read_messages(&caller, &ChatScope::All, conv)
+        .await
+        .unwrap();
+    tagged
+        .db_execute(
+            &caller,
+            insert.into(),
+            vec![SqlValue::Text("Ann's invoice".into())],
+        )
+        .await
+        .unwrap();
+    (caller, dn_core::origin::OriginId::new("mcp:gmail").unwrap())
+}
+
+fn texts(st: &AppState, id: &str) -> Vec<String> {
+    let plugin = PluginId::new(id).unwrap();
+    let key = dn_addons::db::existing_key(&*st.keys.store, &plugin).unwrap();
+    let path = st
+        .data_dir()
+        .unwrap()
+        .join(format!("addons/{id}/db.sqlite"));
+    let mut db = dn_addons::db::AddonDb::open_for_host(&path, &key).unwrap();
+    let (rows, _) = db.query("SELECT text FROM notes ORDER BY id", &[]);
+    rows.unwrap()
+        .into_iter()
+        .map(|r| match &r[0] {
+            dn_plugin_api::SqlValue::Text(t) => t.clone(),
+            v => panic!("{v:?}"),
+        })
+        .collect()
+}
+
+/// Rows from a service the add-on may no longer read aren't handed over, even while its
+/// database still holds them; a removal that fails stays pending and is retried.
+#[test]
+fn an_add_on_db_s_removal_that_fails_is_retried_and_reads_wait_for_it() {
+    with_state(async |st| {
+        use dn_plugin_api::HostBackend;
+        let (caller, _) = two_rows(&st, "brief").await;
+        // The removal can't reach the file: closed, and its key not in the keychain.
+        super::db::close_all(&st);
+        let kid = dn_addons::db::key_id(&caller.plugin_id);
+        let key = st.keys.store.get(&kid).unwrap().unwrap();
+        st.keys.store.delete(&kid).unwrap();
+        let e = st
+            .addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", false)
+            .unwrap_err();
+        assert!(e.contains("tried again later"), "{e}");
+        assert_eq!(store::pending_removals(&st.db().unwrap()).unwrap().len(), 1);
+        // The key is back: the sweep's listing retries it. The Gmail row goes, the plain
+        // one stays. (A read meanwhile is refused: the next test.)
+        st.keys.store.set(&kid, &key).unwrap();
+        assert!(super::db::present(&st).unwrap().is_empty());
+        assert!(
+            store::pending_removals(&st.db().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(texts(&st, "brief"), ["plain"]);
+        let rows = backend::AppBackend::new(&st)
+            .db_query(&caller, "SELECT text FROM notes".into(), vec![])
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 1);
+    });
+}
+
+#[test]
+fn a_query_holding_a_service_without_its_grant_is_refused() {
+    with_state(async |st| {
+        use dn_plugin_api::HostBackend;
+        let (caller, gmail) = two_rows(&st, "brief").await;
+        // The grant gone but its removal not run yet (a race, or still pending).
+        store::revoke_origin(&st.db().unwrap(), &caller.plugin_id, &gmail).unwrap();
+        let e = backend::AppBackend::new(&st)
+            .db_query(&caller, "SELECT text FROM notes".into(), vec![])
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
+        // And a write from a run that read Gmail is refused under the database's lock.
+        let tagged = backend::AppBackend::new(&st);
+        tagged.add_taint(&dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        ));
+        assert!(
+            tagged
+                .db_execute(&caller, "DELETE FROM notes WHERE id = 1".into(), vec![])
+                .await
+                .is_err()
+        );
+    });
+}
+
+/// One add-on database the sweep can't open doesn't hide the others' content from it.
+#[test]
+fn one_unreadable_add_on_db_does_not_stop_the_sweep_for_the_others() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        let b = TestAddon::new("notes", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a), Arc::new(b)]);
+        two_rows(&st, "brief").await;
+        two_rows(&st, "notes").await;
+        super::db::close_all(&st);
+        st.keys
+            .store
+            .delete(&dn_addons::db::key_id(&PluginId::new("notes").unwrap()))
+            .unwrap();
+        assert_eq!(
+            super::db::present(&st).unwrap().len(),
+            1,
+            "brief's Gmail is still found"
+        );
+    });
+}
+
+/// An add-on that leaves the build loses what it kept from its grants, in its database too;
+/// the rest of its database stays.
+#[test]
+fn an_add_on_leaving_the_build_loses_its_granted_content_in_its_db() {
+    with_state(async |st| {
+        two_rows(&st, "brief").await;
+        super::db::close_all(&st);
+        forget_plugin(&st.db().unwrap(), "brief");
+        super::db::retry_pending(&st);
+        assert_eq!(texts(&st, "brief"), ["plain"]);
+        assert!(
+            store::pending_removals(&st.db().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+    });
+}
+
+/// After "Delete all", nothing opens an add-on database again until the app restarts.
+#[test]
+fn after_delete_all_no_add_on_db_is_made_again() {
+    with_state(async |st| {
+        use dn_plugin_api::{HostBackend, SqlValue};
+        let (caller, _) = two_rows(&st, "brief").await;
+        let path = st.data_dir().unwrap().join("addons/brief/db.sqlite");
+        st.addons.delete_all(&st).await;
+        assert!(!path.exists());
+        let e = backend::AppBackend::new(&st)
+            .db_execute(
+                &caller,
+                "INSERT INTO notes (text) VALUES (?1)".into(),
+                vec![SqlValue::Text("x".into())],
+            )
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("deleted"), "{}", e.message);
+        assert!(!path.exists());
+    });
+}
+
+/// Runs `jobs` each on its own thread, released together by a barrier, and panics if they
+/// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
+/// are left behind; nothing waits for them).
+fn all_finish(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>) {
+    let start = Arc::new(std::sync::Barrier::new(jobs.len()));
+    let (tx, rx) = std::sync::mpsc::channel();
+    let n = jobs.len();
+    for job in jobs {
+        let (start, tx) = (Arc::clone(&start), tx.clone());
+        std::thread::spawn(move || {
+            start.wait();
+            job();
+            let _ = tx.send(());
+        });
+    }
+    for _ in 0..n {
+        rx.recv_timeout(std::time::Duration::from_secs(60))
+            .unwrap_or_else(|_| panic!("{what}: a thread hung"));
+    }
+}
+
+/// A tagged write while the sweep, a server's removal and "Delete all" run doesn't hang:
+/// an add-on database's lock is never taken under the main one (#664 review).
+#[test]
+fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
+    with_state(async |st| {
+        use dn_plugin_api::SqlValue;
+        let (caller, gmail) = two_rows(&st, "brief").await;
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        // Tagged writes as `db_execute` makes them, on a plain thread.
+        let writes = |n: usize| -> Box<dyn FnOnce() + Send> {
+            let (st, caller, taint) = (Arc::clone(&st), caller.clone(), taint.clone());
+            Box::new(move || {
+                for i in 0..n {
+                    let allowed = || backend::write_allowed(&st, &caller, &taint);
+                    let _ = super::db::execute(
+                        &st,
+                        &caller,
+                        "INSERT INTO notes (text) VALUES (?1)",
+                        &[SqlValue::Text(format!("n{i}"))],
+                        &taint,
+                        allowed,
+                    );
+                }
+            })
+        };
+        let sweeps: Box<dyn FnOnce() + Send> = {
+            let st = Arc::clone(&st);
+            Box::new(move || {
+                for _ in 0..60 {
+                    let _ = st.sweep_expired();
+                    let _ = st.purge_server_content("gmail");
+                }
+            })
+        };
+        all_finish("writes against the sweep", vec![writes(60), sweeps]);
+        // The host's part of "Delete all" (`wipe`), with writes in flight.
+        let wipe_job: Box<dyn FnOnce() + Send> = {
+            let st = Arc::clone(&st);
+            Box::new(move || {
+                wipe(&st);
+            })
+        };
+        all_finish("writes against Delete all", vec![writes(200), wipe_job]);
+    });
+}
+
+/// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
+/// add-ons doesn't deadlock: the registry is locked only after the main database is read
+/// (the lock order on `Addons`; a bug W-artifacts found).
+#[test]
+fn listing_add_ons_while_one_is_switched_does_not_hang() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        for _ in 0..3 {
+            let (st1, st2) = (Arc::clone(&st), Arc::clone(&st));
+            jobs.push(Box::new(move || {
+                for i in 0..500 {
+                    let _ = st1.addons.set_enabled(&st1, "brief", i % 2 == 0);
+                }
+            }));
+            jobs.push(Box::new(move || {
+                for _ in 0..500 {
+                    let _ = st2.addons.list(&st2);
+                    let _ = st2.addons.pending_consent(&st2);
+                }
+            }));
+        }
+        all_finish("switching against the list", jobs);
+        // Whatever the order the switches ran in, the executor has what the last one left.
+        let on = store::state(&st.db().unwrap(), &PluginId::new("brief").unwrap())
+            .unwrap()
+            .enabled;
+        let registered = st
+            .executor
+            .clone()
+            .unwrap()
+            .call_tier("plugin.brief.look")
+            .is_some();
+        assert_eq!(registered, on, "the tools don't match the switch");
+    });
+}
+
+/// A turned-off add-on's tool doesn't run, even if it's still in the executor (a second
+/// guard behind taking its tools out).
+#[test]
+fn a_turned_off_add_ons_tool_refuses_to_run() {
+    with_state(async |st| {
+        use dn_tools::InProcessTool;
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let bridge = backend::ToolBridge::new(
+            &st,
+            manifest.clone(),
+            "plugin.brief.look".into(),
+            RiskTier::Read,
+            Arc::new(Tool(Does::Nothing, Arc::default())),
+            dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+        );
+        let ctx = dn_tools::CallContext::new(Some("conv".into()), Id::new());
+        assert!(bridge.call(&ctx, serde_json::json!({})).await.is_ok());
+        // Off in the store, before any sync took its tools out.
+        store::set_enabled(&st.db().unwrap(), &manifest.id, false).unwrap();
+        let e = bridge.call(&ctx, serde_json::json!({})).await.unwrap_err();
+        assert!(e.to_string().contains("turned off"), "{e}");
+    });
 }
 
 /// An add-on with views (ADR-0013 §9.3, §10, #534), shaped like the morning brief.
