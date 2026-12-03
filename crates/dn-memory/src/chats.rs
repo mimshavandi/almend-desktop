@@ -3,7 +3,7 @@
 //! and dn-knowledge's index through their public functions; it owns no tables.
 //!
 //! - **Index.** Each chat is one source `chat:<id>` in dn-knowledge's index (BM25, plus
-//!   embeddings when the caller has an embedder), holding the person's and Demios's messages.
+//!   embeddings when the caller has an embedder), holding the person's and Almend's messages.
 //!   Tool results aren't indexed: they can hold someone else's content, and they're in the
 //!   chat anyway.
 //! - **Scope**, the same direction as memory's [`crate::read_scopes`]: a project chat finds
@@ -78,7 +78,7 @@ fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOr
         }
         let who = match m.role {
             Role::User => "Person",
-            Role::Assistant => "Demios",
+            Role::Assistant => "Almend",
             _ => continue,
         };
         let text = m.text();

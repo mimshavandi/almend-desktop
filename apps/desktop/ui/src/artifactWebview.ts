@@ -59,6 +59,8 @@ export class ArtifactWebviewFrame implements FrameLike {
   private seq = 0;
   private nonce = "";
   private dead = false;
+  /** The current render's bridge session, ended by the next render or by closing. */
+  private bridge: RenderOptions["bridge"];
   private last = "";
   private readonly stop: () => void;
   private readonly opened: Promise<unknown>;
@@ -94,15 +96,27 @@ export class ArtifactWebviewFrame implements FrameLike {
 
   async render(type: ArtifactType, content: string, opts: RenderOptions = {}): Promise<void> {
     const seq = ++this.seq;
+    this.bridge?.close();
+    this.bridge = opts.bridge;
     const { html, nonce } = await this.m.prepareDocument(type, content, { allowNetwork: opts.allowNetwork === true, files: opts.files });
     await this.opened;
     if (seq !== this.seq || this.dead) return; // superseded while loading
     this.nonce = nonce;
-    await api.artifactChildRender({ seq, html, nonce, net: opts.allowNetwork === true, title: opts.title ?? "" });
+    await api.artifactChildRender({
+      seq,
+      html,
+      nonce,
+      net: opts.allowNetwork === true,
+      title: opts.title ?? "",
+      // The artifact webview's host page relays the frame's port with this ticket itself.
+      bridge: opts.bridge?.ticket ?? null,
+    });
   }
 
   destroy(): void {
     this.dead = true;
+    this.bridge?.close();
+    this.bridge = undefined;
     this.stop();
     this.element.remove();
     void api.artifactChildClose().catch(() => {});

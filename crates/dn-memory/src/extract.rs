@@ -24,8 +24,8 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use std::collections::HashMap;
 
-pub const EXTRACT_PROMPT: &str = include_str!("prompts/extract-v1.md");
-pub const EXTRACT_VERSION: &str = "memory-extract-v1";
+pub const EXTRACT_PROMPT: &str = include_str!("prompts/extract-v2.md");
+pub const EXTRACT_VERSION: &str = "memory-extract-v2";
 pub const SUPERSEDE_PROMPT: &str = include_str!("prompts/supersede-v1.md");
 pub const SUPERSEDE_VERSION: &str = "memory-supersede-v1";
 const ATTEMPTS: usize = 2;
@@ -36,7 +36,7 @@ const MAX_TOKENS: u32 = 1024;
 pub enum Who {
     /// The person.
     User,
-    /// Demios: context, never a source.
+    /// Almend: context, never a source.
     Assistant,
     /// Someone else's content, named (the sender, site or file's author).
     ThirdParty { from: String },
@@ -326,9 +326,9 @@ pub async fn extract(
         report.skipped.push(Skipped::NothingToRead);
         return Ok(report);
     }
-    // The person's side (with Demios's replies as context) to the chat's own model.
+    // The person's side (with Almend's replies as context) to the chat's own model.
     if has_own {
-        // Never a tagged excerpt, Demios's replies included: they may repeat a tool's content.
+        // Never a tagged excerpt, Almend's replies included: they may repeat a tool's content.
         let part: Vec<&Excerpt> = excerpts
             .iter()
             .filter(|e| !matches!(e.who, Who::ThirdParty { .. }) && e.origins.is_empty())
@@ -660,7 +660,7 @@ mod tests {
 
     const OWN: &str = r#"{"candidates":[
         {"kind":"preference","subject":"you","text":"Flies from Hamburg","source_ids":["E1"],"third_party":false,"from":null},
-        {"kind":"fact","subject":"you","text":"Demios agreed on Hamburg","source_ids":["E2"],"third_party":false,"from":null},
+        {"kind":"fact","subject":"you","text":"Almend agreed on Hamburg","source_ids":["E2"],"third_party":false,"from":null},
         {"kind":"fact","subject":"you","text":"Card 4111 1111 1111 1111","source_ids":["E1"],"third_party":false,"from":null},
         {"kind":"mood","subject":"you","text":"x","source_ids":["E1"],"third_party":false,"from":null}]}"#;
     const THIRD: &str = r#"{"candidates":[
@@ -700,11 +700,11 @@ mod tests {
             ]
         );
         assert!(r.added.iter().all(|i| i.status == Status::Pending));
-        assert_eq!(r.added[0].created_by, "model:claude-x@memory-extract-v1");
-        assert_eq!(r.added[1].created_by, "model:qwen3-8b@memory-extract-v1");
+        assert_eq!(r.added[0].created_by, "model:claude-x@memory-extract-v2");
+        assert_eq!(r.added[1].created_by, "model:qwen3-8b@memory-extract-v2");
         assert!(r.added[1].third_party);
         let reasons: Vec<&str> = r.dropped.iter().map(|d| d.reason.as_str()).collect();
-        // Demios's words, a card number, an unknown kind; then a password, a third-party
+        // Almend's words, a card number, an unknown kind; then a password, a third-party
         // preference, an unattributed claim and a claim citing the person's words.
         assert_eq!(r.dropped.len(), 7, "{reasons:?}");
         assert!(reasons.iter().any(|r| r.contains("own words")));
@@ -751,7 +751,7 @@ mod tests {
         .unwrap();
         assert!(
             own.seen().iter().all(|s| !s.contains("SECRET-91")),
-            "the cloud model never sees tagged text, Demios's replies included"
+            "the cloud model never sees tagged text, Almend's replies included"
         );
         assert_eq!(r.added.len(), 1, "{:?}", r.dropped);
         assert!(r.added[0].third_party);

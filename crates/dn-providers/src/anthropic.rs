@@ -191,7 +191,6 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             headers: headers(&inner, "text/event-stream"),
             body: Some(body(&inner, &model, &req)),
             optional: OPTIONAL.to_vec(),
-            secret: inner.key(),
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
@@ -282,7 +281,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                     break;
                 }
                 "error" => {
-                    return Err(stream_error(&id, &v["error"].to_string(), inner.key()));
+                    return Err(stream_error(&id, &v["error"].to_string()));
                 }
                 _ => {} // ping
             }
@@ -340,7 +339,6 @@ impl ProviderAdapter for Anthropic {
                 headers: headers(&self.0, "application/json"),
                 body: None,
                 optional: vec![],
-                secret: self.0.key(),
                 first_byte: self.0.cfg.first_byte_timeout,
             })
             .await?;

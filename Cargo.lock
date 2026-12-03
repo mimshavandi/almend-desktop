@@ -1722,6 +1722,7 @@ dependencies = [
 name = "dn-providers"
 version = "0.1.0"
 dependencies = [
+ "dn-agent",
  "dn-core",
  "dn-secrets",
  "futures-core",
@@ -1729,6 +1730,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
