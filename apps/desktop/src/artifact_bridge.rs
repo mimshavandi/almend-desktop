@@ -467,7 +467,8 @@ mod tests {
                 OriginId::mcp("gmail").unwrap(),
                 Stamp {
                     generation: 0,
-                    first_at_ms: 1,
+                    // Current: the first retention sweep runs at start-up, and expires older content.
+                    first_at_ms: dn_store::now_ms(),
                 },
             );
             let v2 = s
@@ -518,7 +519,8 @@ mod tests {
                 OriginId::mcp("gmail").unwrap(),
                 Stamp {
                     generation: 0,
-                    first_at_ms: 1,
+                    // Current: the first retention sweep runs at start-up, and expires older content.
+                    first_at_ms: dn_store::now_ms(),
                 },
             );
             {
