@@ -286,19 +286,46 @@ pub const ORPHAN_RULE: &str = "provider_mail";
 
 /// Where `model` runs: in this app, on a server on this computer or the local network
 /// (an endpoint `dn_providers::is_local_host` accepts), or in the cloud.
+/// (ADR-0022 §4a) A server at a local address counts as local only once the person said
+/// it answers by itself: one not answered, or that passes requests on, counts as cloud,
+/// and so does a model Ollama runs on its cloud (a name ending in `-cloud`), wherever.
 pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
     match model {
         ModelRef::Local { .. } => Locality::OnDevice,
-        ModelRef::Remote { endpoint_id, .. } => settings
-            .remote_servers
-            .iter()
-            .find(|s| &s.id == endpoint_id)
-            .and_then(|s| url::Url::parse(&s.base_url).ok())
-            .and_then(|u| u.host_str().map(str::to_owned))
-            .filter(|h| dn_providers::is_local_host(h))
-            .map_or(Locality::Cloud, |_| Locality::LocalNetwork),
+        ModelRef::Remote {
+            endpoint_id,
+            model_id,
+        } => {
+            if is_ollama_cloud(model_id) {
+                return Locality::Cloud;
+            }
+            let Some(server) = settings
+                .remote_servers
+                .iter()
+                .find(|s| &s.id == endpoint_id)
+            else {
+                return Locality::Cloud;
+            };
+            let local_address = url::Url::parse(&server.base_url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .is_some_and(|h| dn_providers::is_local_host(&h));
+            if local_address && server.forwards == Some(false) {
+                Locality::LocalNetwork
+            } else {
+                Locality::Cloud
+            }
+        }
         ModelRef::Byok { .. } => Locality::Cloud,
     }
+}
+
+/// A model Ollama runs on its own cloud: `gpt-oss:120b-cloud`, `qwen3-coder:cloud`, in any
+/// case, with spaces around or a `:latest` tag after.
+pub fn is_ollama_cloud(model_id: &str) -> bool {
+    let id = model_id.trim().to_ascii_lowercase();
+    let id = id.strip_suffix(":latest").unwrap_or(&id);
+    id.ends_with("-cloud") || id.ends_with(":cloud")
 }
 
 /// The first origin of `origins` whose content needs consent to go to a model at
@@ -419,20 +446,51 @@ mod tests {
     #[test]
     fn where_a_model_runs() {
         let mut s = Settings::default();
-        s.remote_servers.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "ollama", "name": "Ollama", "base_url": "http://localhost:11434/v1"
-            }))
-            .unwrap(),
-        );
+        let server = |id: &str, url: &str, forwards: Option<bool>| {
+            let mut v = serde_json::json!({ "id": id, "name": id, "base_url": url });
+            if let Some(f) = forwards {
+                v["forwards"] = f.into();
+            }
+            serde_json::from_value(v).unwrap()
+        };
+        s.remote_servers
+            .push(server("ollama", "http://localhost:11434/v1", Some(false)));
+        s.remote_servers
+            .push(server("unasked", "http://localhost:1234/v1", None));
+        s.remote_servers
+            .push(server("proxy", "http://llm.corp.internal/v1", Some(true)));
+        s.remote_servers
+            .push(server("hosted", "https://vllm.example.com/v1", Some(false)));
         let m = |r: &str| r.parse::<ModelRef>().unwrap();
+        // The built-in engine, and a local server the person said answers by itself: local.
         assert_eq!(locality(&s, &m("local:qwen")), Locality::OnDevice);
         assert_eq!(
             locality(&s, &m("remote:ollama:llama")),
             Locality::LocalNetwork
         );
-        assert_eq!(locality(&s, &m("remote:gone:llama")), Locality::Cloud);
-        assert_eq!(locality(&s, &m("byok:openai:gpt")), Locality::Cloud);
+        // ADR-0022 §4a: Ollama's cloud models, a server not answered yet, one that passes
+        // requests on, and one at an address that isn't local all count as cloud.
+        for cloud in [
+            "remote:ollama:gpt-oss:120b-cloud",
+            "remote:ollama:qwen3-coder:cloud",
+            "remote:ollama:model-cloud:latest",
+            "remote:ollama:x:cloud ",
+            "remote:ollama:X:CLOUD",
+            "remote:ollama:a:b-cloud:latest",
+            "remote:unasked:llama",
+            "remote:proxy:llama",
+            "remote:hosted:llama",
+            "remote:gone:llama",
+            "byok:openai:gpt",
+        ] {
+            assert_eq!(locality(&s, &m(cloud)), Locality::Cloud, "{cloud}");
+        }
+        // And so need consent for a ruled service's content.
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        let mail = tagged("mcp:gmail");
+        assert!(missing_consent(&s, &mail, locality(&s, &m("remote:unasked:llama"))).is_some());
+        assert!(missing_consent(&s, &mail, locality(&s, &m("remote:ollama:llama"))).is_none());
     }
 
     // ---- removal of connected services' content (ADR-0022 §3, #484)
