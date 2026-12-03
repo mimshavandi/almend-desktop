@@ -39,6 +39,16 @@ The permission is for that one artifact only. Plain http and other artifacts sta
 
 Artifacts are made through tool calls. If the model you chose doesn't support tool calls, it can't make artifacts, and the pane says "This model can't make artifacts: it doesn't support tool calls."
 
+## Remembering things
+
+An artifact can ask to remember things on this computer, such as a habit tracker keeping your entries. It gets nothing until you say yes. The pane, not the artifact, asks: "This artifact asks to: Remember things on this computer", with **Allow** and **Don't allow**.
+
+- **Allow** shows the artifact again, so it starts with what you allowed. It can store up to 5 MB, only for itself.
+- **Don't allow**, or **Not now**, keeps it working without storage. **Not now** folds the question to one line until you open the artifact again.
+- **Permissions…** in the pane's bar lists what the artifact may do and how much it has stored. **Turn off** takes effect at once and can be undone for 10 seconds. **Clear storage** deletes what it stored, after asking, because it can't be undone.
+
+Nothing is asked in an incognito chat, and artifacts there can't store anything. If data in an artifact came from a connected service and you remove that service's data, what the artifact stored from it is removed too.
+
 ## When an artifact has problems
 
 If an artifact's code reports errors while it runs, an error bar shows the first problem, with **Details** for the rest. Select **Ask to fix** to send the errors to the model and ask it for a corrected version. The error text is passed on as data from the artifact, and the model is told not to follow instructions in it.
