@@ -203,6 +203,12 @@ pub struct RemoteServer {
     /// The models it listed when added or last refreshed.
     #[serde(default)]
     pub models: Vec<RemoteModel>,
+    /// Whether it sends requests on to another service (ADR-0022 §4a), as the person
+    /// answered: `Some(false)` it answers by itself, `Some(true)` it passes them on,
+    /// `None` not answered. Only a server at a local address that answers by itself counts
+    /// as local. The answer belongs to `base_url`: changing the address resets it to `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forwards: Option<bool>,
 }
 
 impl RemoteServer {

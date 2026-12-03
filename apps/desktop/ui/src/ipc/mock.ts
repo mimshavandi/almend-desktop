@@ -505,6 +505,9 @@ export function createMockApi(): Api {
     review_date: "2026-11-26",
     review_source: `https://${id}.example/docs/mcp`,
     reviewed: true,
+    offered: true,
+    sign_in: "oauth" as const,
+    own_app_ready: false,
     server_id: null,
   }));
   const connectView = (): ConnectView => ({
@@ -1526,6 +1529,9 @@ export function createMockApi(): Api {
     ],
     pickMcpFolder: async () => "/Users/you/Documents/notes",
     connectCatalogue: async () => connectView(),
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "That service isn't in the list any more." };
+    },
     connectService: async (entryId) => {
       const e = connectEntries.find((x) => x.id === entryId);
       if (e === undefined) throw { code: "not_found", message: "That service isn't in the list any more." };
@@ -1645,6 +1651,10 @@ export function createMockApi(): Api {
         .filter((x) => x.conversation_id === cid)
         .map((x) => ({ id: x.id, conversation_id: cid, artifact_type: x.artifact_type, title: x.title, latest_n: x.versions.at(-1)?.n ?? 0, created_at: x.versions[0]?.created_at ?? iso(), updated_at: x.versions.at(-1)?.created_at ?? iso() })),
     getArtifact: async (cid, aid) => structuredClone(findArtifact(cid, aid)),
+    // The browser mock has no bridge: every request is refused, as with no grant.
+    artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
+    artifactRenderClose: async () => null,
+    artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
     rollbackArtifact: async (cid, aid, to) => {
       const x = findArtifact(cid, aid);
       const src = x.versions.find((v) => v.n === to);
