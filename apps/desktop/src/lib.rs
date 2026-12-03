@@ -7,6 +7,7 @@ compile_error!("the dev fake model must never be in a release build");
 
 pub mod addons;
 pub mod agent;
+pub mod artifact_bridge;
 pub mod artifact_child;
 pub mod artifacts;
 pub mod chat;
@@ -231,6 +232,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
     let builder = builder.plugin(updates::plugin());
     builder
         .manage(updates::Updates::default())
+        .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .on_window_event(window_state::on_event)
         .setup(move |app| {
@@ -266,6 +268,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .invoke_handler(tauri::generate_handler![
             addons::commands::addons_list,
             addons::commands::addons_watch,
+            artifact_bridge::commands::artifact_render_open,
+            artifact_bridge::commands::artifact_render_close,
+            artifact_bridge::commands::artifact_bridge_call,
             addons::commands::addon_views,
             addons::commands::addon_view_render,
             addons::commands::addon_view_press,
@@ -274,6 +279,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
+            addons::commands::addon_set_origin_grant,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,
             addons::commands::addon_cloud_consent_begin,

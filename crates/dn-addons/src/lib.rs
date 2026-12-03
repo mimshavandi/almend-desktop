@@ -1,6 +1,8 @@
 //! dn-addons: the add-on host's parts that don't depend on where it runs (ADR-0013), shared
 //! by the desktop app and, next, the Node.
 //!
+//! - [`db`]: each add-on's own database, encrypted with SQLCipher, with the host's tags on
+//!   rows that hold content from a service with its own rules (ADR-0022).
 //! - [`store`]: the add-ons' tables (ownership, consent, settings namespaces). The table
 //!   names keep their `app_addon_` prefix from when they lived in the app, so existing
 //!   databases need no migration.
@@ -10,6 +12,7 @@
 //! - [`NotRunning`] and [`not_offered`]: why an add-on isn't running, and the refusal for a
 //!   host service that isn't offered, in the person's words.
 
+pub mod db;
 pub mod store;
 
 use dn_plugin_api::{

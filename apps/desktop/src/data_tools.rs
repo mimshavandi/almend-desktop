@@ -578,6 +578,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito,
+            origins: Default::default(),
         };
         let more = |r: &str, offset: usize| dn_core::chat::ToolCall {
             id: "c2".into(),
