@@ -712,6 +712,7 @@ mod tests {
             base_url: base_url.into(),
             family: dn_providers::ServerFamily::Unknown,
             models,
+            forwards: None,
         }
     }
 
