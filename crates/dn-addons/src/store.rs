@@ -68,6 +68,14 @@ pub fn migrations() -> &'static [&'static str] {
             granted_at INTEGER NOT NULL,
             PRIMARY KEY (plugin_id, origin)
         );",
+        // Content an add-on's own database still holds from a service it no longer may read
+        // (its grant was taken away, or the add-on left the build): recorded with the grant's
+        // change, cleared once the file's rows are gone, retried until then (#600).
+        "CREATE TABLE app_addon_pending_removals (
+            plugin_id TEXT NOT NULL,
+            origin    TEXT NOT NULL,
+            PRIMARY KEY (plugin_id, origin)
+        );",
         // What a receipt's run had read (ADR-0022 Amendment A): its answer is a copy of that
         // content, and goes with it.
         "ALTER TABLE app_addon_receipts ADD COLUMN origins TEXT;",
@@ -575,6 +583,7 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
         "app_addon_permissions",
         "app_addon_settings",
         "app_addon_origin_grants",
+        "app_addon_pending_removals",
         "app_addon_receipts",
     ] {
         conn.execute(
@@ -588,6 +597,55 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
 /// Forgets what the person allowed `plugin`: its consent, scopes, "local models only"
 /// choice and grants. Its data stays. A later version under the same id asks again. Run it
 /// in a transaction (the host removes what came with the grants in the same one).
+/// Records that `plugin`'s own database must lose its content from `origin`.
+pub fn add_pending_removal(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_addon_pending_removals (plugin_id, origin) VALUES (?1, ?2)
+         ON CONFLICT (plugin_id, origin) DO NOTHING",
+        params![plugin.as_str(), origin.as_str()],
+    )?;
+    Ok(())
+}
+
+/// The removals still to do, as (add-on, origin). A stored value that isn't a valid id is
+/// an error, never skipped.
+pub fn pending_removals(conn: &Connection) -> Result<Vec<(PluginId, OriginId)>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT plugin_id, origin FROM app_addon_pending_removals ORDER BY plugin_id, origin",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (p, o) = row.map_err(|e| e.to_string())?;
+        out.push((
+            PluginId::new(&p).map_err(|e| format!("a pending removal's add-on `{p}`: {e}"))?,
+            OriginId::new(&o).map_err(|e| format!("a pending removal's origin `{o}`: {e}"))?,
+        ));
+    }
+    Ok(out)
+}
+
+/// The removal is done.
+pub fn clear_pending_removal(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM app_addon_pending_removals WHERE plugin_id = ?1 AND origin = ?2",
+        params![plugin.as_str(), origin.as_str()],
+    )?;
+    Ok(())
+}
+
 pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     for table in ["app_addon_permissions", "app_addon_origin_grants"] {
         conn.execute(
@@ -609,8 +667,8 @@ pub fn delete_all(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
          DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;
-         DELETE FROM app_addon_receipts;
-         DELETE FROM app_addon_origin_grants;",
+         DELETE FROM app_addon_origin_grants; DELETE FROM app_addon_pending_removals;
+         DELETE FROM app_addon_receipts;",
     )
 }
 
@@ -724,5 +782,22 @@ mod tests {
         assert!(has_origin_grant(&c, &id("b"), &gmail).unwrap());
         delete_all(&c).unwrap();
         assert!(!has_origin_grant(&c, &id("b"), &gmail).unwrap());
+    }
+
+    #[test]
+    fn pending_removals_are_recorded_once_and_cleared() {
+        let c = db();
+        let gmail = OriginId::mcp("google-gmail").unwrap();
+        add_pending_removal(&c, &id("a"), &gmail).unwrap();
+        add_pending_removal(&c, &id("a"), &gmail).unwrap();
+        assert_eq!(pending_removals(&c).unwrap(), [(id("a"), gmail.clone())]);
+        // Forgetting the add-on's choices keeps what's still to remove.
+        forget_consent(&c, "a").unwrap();
+        assert_eq!(pending_removals(&c).unwrap().len(), 1);
+        clear_pending_removal(&c, &id("a"), &gmail).unwrap();
+        assert!(pending_removals(&c).unwrap().is_empty());
+        add_pending_removal(&c, &id("b"), &gmail).unwrap();
+        delete_all(&c).unwrap();
+        assert!(pending_removals(&c).unwrap().is_empty());
     }
 }
