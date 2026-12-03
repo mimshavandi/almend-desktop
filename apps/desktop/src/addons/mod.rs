@@ -19,6 +19,7 @@
 
 pub mod backend;
 pub mod commands;
+pub mod db;
 pub mod jobs;
 pub mod model;
 
@@ -50,8 +51,26 @@ impl Entry {
 }
 
 /// The add-ons of this build.
+///
+/// **Lock order**, for everything that reaches add-ons, in this order only:
+/// 1. `tool_sync`: one whole sync of the executor's add-on tools, with the switch that
+///    changed it;
+/// 2. an add-on's own database (`db::Dbs`);
+/// 3. the app's main database (`AppState::db`);
+/// 4. the jobs database (`jobs::Jobs`);
+/// 5. this registry's `entries`.
+///
+/// A lock may be taken while holding one above it in the list, never one below: code that
+/// holds `entries` reads nothing from the databases, and code that holds the main database
+/// reaches no add-on database. No lock is held while add-on code runs (`register`, a
+/// handler). The small locks here (`cloud_consents`, `cloud_refused`) take nothing else
+/// while held.
 #[derive(Default)]
 pub struct Addons {
+    /// Held for one whole [`Addons::sync_tools`], and with the switch that changed which
+    /// add-ons are on: two syncs can't interleave, so the executor ends up with what was
+    /// last switched (the lock order above).
+    tool_sync: Mutex<()>,
     entries: Mutex<Vec<Entry>>,
     pub(crate) jobs: jobs::Jobs,
     state: Mutex<Weak<AppState>>,
@@ -60,6 +79,8 @@ pub struct Addons {
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
     /// and row until a run gets a model or the switch goes off.
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// Each add-on's own database, once opened (#600).
+    pub(crate) dbs: db::Dbs,
     /// Add-on views: who listens for redraws, and what each view last drew (#534).
     views: Mutex<views::ViewState>,
 }
@@ -139,17 +160,26 @@ impl Addons {
                 }
             }
         }
-        let db = state.db().ok();
-        for e in &mut entries {
-            if e.not_running.is_some() {
-                continue;
-            }
-            let regs = match register(&e.plugin, &e.manifest) {
-                Ok(r) => r,
-                Err(message) => {
-                    e.not_running = Some(NotRunning::FailedToStart { message });
-                    continue;
+        // Every add-on's `register` runs before any lock is taken (the lock order).
+        let registered: Vec<Option<Registrations>> = entries
+            .iter_mut()
+            .map(|e| {
+                if e.not_running.is_some() {
+                    return None;
                 }
+                match register(&e.plugin, &e.manifest) {
+                    Ok(r) => Some(r),
+                    Err(message) => {
+                        e.not_running = Some(NotRunning::FailedToStart { message });
+                        None
+                    }
+                }
+            })
+            .collect();
+        let db = state.db().ok();
+        for (e, regs) in entries.iter_mut().zip(registered) {
+            let Some(regs) = regs else {
+                continue;
             };
             let Some(db) = db.as_deref() else {
                 e.not_running = Some(NotRunning::FailedToStart {
@@ -201,6 +231,9 @@ impl Addons {
             }
         }
         drop(db);
+        // What add-ons' own databases still hold from services they may no longer read:
+        // a removal left from before, or the ones just recorded for add-ons that left.
+        db::retry_pending(state);
         *lock(&me.entries) = entries;
         me.forget_drawn(None);
         me.sync_tools(state);
@@ -234,12 +267,29 @@ impl Addons {
         // The grant and what the add-on kept from it go together, or neither does: a
         // failure leaves the grant on, so taking it away again retries the removal.
         let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
-        if store::revoke_origin(&tx, &manifest.id, &origin).map_err(|e| e.to_string())? {
+        let revoked =
+            store::revoke_origin(&tx, &manifest.id, &origin).map_err(|e| e.to_string())?;
+        if revoked {
             forget_origin(&tx, &manifest.id, &origin)?;
+            // Its own database is a file outside this transaction: recorded here, done
+            // right after, and retried until it's done (`db::retry_pending`).
+            store::add_pending_removal(&tx, &manifest.id, &origin).map_err(|e| e.to_string())?;
             tx.commit().map_err(|e| e.to_string())?;
             drop(db);
             self.restart_host(state, &manifest.id)?;
+        } else {
+            drop(tx);
+            drop(db);
         }
+        // It runs on every "take it away", granted or not, so taking it away again retries
+        // a removal that failed (a missing key, say), as do the next start and the sweep.
+        db::remove_origin(state, &manifest.id, &origin).map_err(|e| {
+            format!(
+                "{} can no longer read {origin}, but what it kept from it in its database \
+                 couldn't be removed yet ({e}). It's tried again later, or take it away again.",
+                manifest.name
+            )
+        })?;
         Ok(())
     }
 
@@ -271,20 +321,31 @@ impl Addons {
     /// Puts the tools of every loaded, enabled add-on into the executor, and takes out the
     /// rest.
     fn sync_tools(&self, state: &Arc<AppState>) {
+        let _sync = lock(&self.tool_sync);
+        self.sync_tools_held(state);
+    }
+
+    /// [`Self::sync_tools`] with `tool_sync` already held.
+    fn sync_tools_held(&self, state: &Arc<AppState>) {
         let Some(exec) = state.executor.clone() else {
             return;
         };
-        let enabled = |id: &PluginId| {
-            state
-                .db()
-                .ok()
-                .and_then(|db| store::state(&db, id).ok())
-                .is_some_and(|s| s.enabled)
+        // Which are on, read before the registry is locked (the lock order on `Addons`).
+        let ids: Vec<PluginId> = lock(&self.entries)
+            .iter()
+            .map(|e| e.manifest.id.clone())
+            .collect();
+        let enabled: BTreeSet<PluginId> = match state.db() {
+            Ok(db) => ids
+                .into_iter()
+                .filter(|id| store::state(&db, id).is_ok_and(|s| s.enabled))
+                .collect(),
+            Err(_) => BTreeSet::new(),
         };
         let entries = lock(&self.entries);
         for e in entries.iter() {
             exec.remove_plugin(e.manifest.id.as_str());
-            if !e.loaded() || !enabled(&e.manifest.id) {
+            if !e.loaded() || !enabled.contains(&e.manifest.id) {
                 continue;
             }
             let Some(regs) = &e.registrations else {
@@ -362,6 +423,14 @@ impl Addons {
                     .map(|r| (e.manifest.clone(), e.grants.clone(), r))
             })
             .collect()
+    }
+
+    /// The migrations of loaded add-on `id`, for its database.
+    pub(crate) fn migrations_of(&self, id: &PluginId) -> Option<&'static [&'static str]> {
+        lock(&self.entries)
+            .iter()
+            .find(|e| e.manifest.id == *id && e.loaded())
+            .map(|e| e.plugin.migrations())
     }
 
     fn find(&self, id: &str) -> Result<(PluginManifest, GrantsHandle, bool), String> {
@@ -643,13 +712,18 @@ impl Addons {
     /// data stays.
     pub fn set_enabled(&self, state: &Arc<AppState>, id: &str, on: bool) -> Result<(), String> {
         let (manifest, _, _) = self.find(id)?;
-        let db = state.db().map_err(|e| e.message)?;
-        store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
-        drop(db);
-        if !on {
-            self.forget_drawn(Some(manifest.id.as_str()));
+        {
+            // The switch and the sync it needs, as one: a sync running meanwhile can't put
+            // back tools this one takes out.
+            let _sync = lock(&self.tool_sync);
+            let db = state.db().map_err(|e| e.message)?;
+            store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
+            drop(db);
+            if !on {
+                self.forget_drawn(Some(manifest.id.as_str()));
+            }
+            self.sync_tools_held(state);
         }
-        self.sync_tools(state);
         self.jobs.rebuild(state);
         Ok(())
     }
@@ -733,8 +807,8 @@ fn forget_origin(
     }
     dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
     store::remove_plugin_receipts(db, plugin, origin).map_err(|e| e.to_string())?;
-    // The add-on's own database (#600): its rows of `origin` go here too, through
-    // `crate::origins::FILE_REMOVERS`' add-on part (W-inference).
+    // Its own database (#600) is a file outside this transaction: `set_origin_grant`
+    // removes its rows of `origin` after the commit (`db::remove_origin`).
     Ok(())
 }
 
@@ -748,6 +822,8 @@ fn forget_plugin(db: &rusqlite::Connection, plugin: &str) {
         let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
         for (origin, _) in store::origin_grants(&tx, &id)? {
             forget_origin(&tx, &id, &origin)?;
+            // Its own database's rows go too, right after (`db::retry_pending`).
+            store::add_pending_removal(&tx, &id, &origin).map_err(|e| e.to_string())?;
         }
         store::forget_consent(&tx, plugin).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())
@@ -777,7 +853,9 @@ pub fn forget_origin_grants(
 /// The host's own part of "Delete all" for add-ons: their secrets, settings, consent,
 /// ownership, jobs and held calls. Blocking.
 pub fn wipe(state: &AppState) -> Vec<String> {
-    let mut failed = Vec::new();
+    // The add-on databases first, before the main database's lock is taken: an add-on
+    // database's lock is never taken while the main one is held (`db::Dbs`).
+    let mut failed = db::delete_every(state);
     let Ok(db) = state.db() else {
         return vec!["add-on data".into()];
     };

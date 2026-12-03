@@ -813,20 +813,100 @@ impl HostBackend for AppBackend {
     fn db_execute<'a>(
         &'a self,
         caller: &'a Caller,
-        _sql: String,
-        _params: Vec<SqlValue>,
+        sql: String,
+        params: Vec<SqlValue>,
     ) -> BoxFuture<'a, Result<u64, PluginError>> {
-        ready(Err(not_offered(caller, "its own database")))
+        Box::pin(async move {
+            let app = self.app()?;
+            let taint = self.taint();
+            let c = caller.clone();
+            let (out, read) = tauri::async_runtime::spawn_blocking(move || {
+                // A write keeps what this run read: it needs every grant still, and none of
+                // its services revoked (ADR-0022 Amendment A). Checked under the database's
+                // lock, so a grant taken away meanwhile has its removal run after this write.
+                let allowed = || write_allowed(&app, &c, &taint);
+                super::db::execute(&app, &c, &sql, &params, &taint, allowed)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+            // What the statement read is this run's now, whether it worked or not.
+            self.add_taint(&read);
+            out.map_err(|e| self.masked(caller, e))
+        })
     }
 
     fn db_query<'a>(
         &'a self,
         caller: &'a Caller,
-        _sql: String,
-        _params: Vec<SqlValue>,
+        sql: String,
+        params: Vec<SqlValue>,
     ) -> BoxFuture<'a, Result<Vec<Row>, PluginError>> {
-        ready(Err(not_offered(caller, "its own database")))
+        Box::pin(async move {
+            let app = self.app()?;
+            let c = caller.clone();
+            let (out, read, granted) = tauri::async_runtime::spawn_blocking(move || {
+                let (out, read) = super::db::query(&app, &c, &sql, &params);
+                let granted = read_allowed(&app, &c, &read);
+                (out, read, granted)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+            // Rows from a service the add-on may no longer read aren't handed over, even if
+            // its database still holds some (a removal still pending).
+            granted?;
+            self.add_taint(&read);
+            out.map_err(|e| self.masked(caller, e))
+        })
     }
+}
+
+/// Whether `caller` may read content from every ruled service in `read` (it has the grant).
+/// Blocking.
+fn read_allowed(app: &AppState, caller: &Caller, read: &Origins) -> Result<(), PluginError> {
+    if read.is_empty() {
+        return Ok(());
+    }
+    let settings = app
+        .settings()
+        .map_err(|e| PluginError::unavailable(e.message))?;
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    match missing_grant(&db, &settings, &caller.plugin_id, read) {
+        Some(o) => Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Whether `caller`'s run, holding `taint`, may write: every ruled service it read is still
+/// granted, and none was revoked meanwhile. Blocking.
+pub(super) fn write_allowed(
+    app: &AppState,
+    caller: &Caller,
+    taint: &Origins,
+) -> Result<(), PluginError> {
+    if taint.is_empty() {
+        return Ok(());
+    }
+    let settings = app
+        .settings()
+        .map_err(|e| PluginError::unavailable(e.message))?;
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    if let Some(o) = missing_grant(&db, &settings, &caller.plugin_id, taint) {
+        return Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}, so this wasn't saved",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        )));
+    }
+    dn_store::retention::check_writable(&db, taint).map_err(|_| {
+        PluginError::not_allowed(format!(
+            "{} can't save this: access to a service it read ended",
+            caller.plugin_name
+        ))
+    })
 }
 
 /// MCP-shaped output → what the add-on sees.
@@ -910,6 +990,23 @@ impl dn_tools::InProcessTool for ToolBridge {
                 .state
                 .upgrade()
                 .ok_or_else(|| ToolError::new(id, ToolErrorKind::Unavailable, "closing"))?;
+            // A second guard behind taking its tools out of the executor: a turned-off
+            // add-on's tool doesn't run.
+            let on = store::state(
+                &*state
+                    .db()
+                    .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.message))?,
+                &self.manifest.id,
+            )
+            .map(|s| s.enabled)
+            .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.to_string()))?;
+            if !on {
+                return Err(ToolError::new(
+                    id,
+                    ToolErrorKind::Unavailable,
+                    format!("{} is turned off in Settings › Add-ons", self.manifest.name),
+                ));
+            }
             let caller = Caller::for_tool(
                 &self.manifest,
                 id.clone(),

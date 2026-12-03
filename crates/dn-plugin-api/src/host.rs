@@ -924,7 +924,24 @@ impl Host {
         Files(self)
     }
 
-    /// The add-on's own database file.
+    /// The add-on's own database: one SQLite file per add-on, which an add-on can rely on
+    /// for data derived from mail or other personal content.
+    ///
+    /// - **Where:** on the runtime it runs on (this computer, or the Node), opened by the
+    ///   host for this add-on only. It's never synced to paired devices: each runtime has
+    ///   its own.
+    /// - **Encrypted at rest** (SQLCipher) with its own key in the runtime's secret store,
+    ///   which the add-on never sees.
+    /// - **The schema is the add-on's migrations** (`Plugin::migrations`), run once each, in
+    ///   order. `execute` changes rows only: CREATE, ALTER and DROP are refused there. Every
+    ///   table needs an `INTEGER PRIMARY KEY`, without AUTOINCREMENT.
+    /// - **Refused:** `ATTACH`, temporary tables, triggers, virtual tables, transactions the
+    ///   add-on opens itself (each call is its own), `PRAGMA` beyond a read-only list,
+    ///   `ANALYZE` and `load_extension`.
+    /// - **Content from a service with its own rules** (Gmail, Google Calendar; ADR-0022) is
+    ///   tracked per row: it's removed when those rules say so, and reading it adds the
+    ///   service to the run, as any other read does.
+    /// - **Deleted** with "Delete all local data"; it stays when the add-on leaves the build.
     pub fn db(&self) -> Db<'_> {
         Db(self)
     }

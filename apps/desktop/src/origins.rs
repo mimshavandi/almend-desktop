@@ -116,8 +116,8 @@ impl futures_core::Stream for Refused {
 pub type FileRemoveFn = fn(&crate::state::AppState, &Removal) -> Result<usize, String>;
 /// Their origins, for the age sweep.
 pub type FilePresentFn = fn(&crate::state::AppState) -> Result<Vec<(OriginId, Stamp)>, String>;
-pub const FILE_REMOVERS: &[FileRemoveFn] = &[];
-pub const FILE_PRESENT: &[FilePresentFn] = &[];
+pub const FILE_REMOVERS: &[FileRemoveFn] = &[crate::addons::db::remove_by_origin];
+pub const FILE_PRESENT: &[FilePresentFn] = &[crate::addons::db::present];
 
 /// Runs [`FILE_REMOVERS`] for `removal`. Returns how many rows changed.
 pub fn run_file_removers(state: &crate::state::AppState, removal: &Removal) -> usize {
@@ -213,9 +213,13 @@ impl crate::state::AppState {
         let n = purge_server(&mut *self.db()?, &settings, server_id)?;
         // The file stores, after the main transaction (its revocation is recorded).
         let mut files = 0;
+        // The main database's lock is released before the file stores take theirs: an
+        // add-on database's lock is never taken while the main one is held
+        // (`crate::addons::db::Dbs`).
+        let recorded = dn_store::retention::recorded_revocations(&*self.db()?);
         if let Ok(origin) = OriginId::mcp(server_id)
-            && let Ok(Some(removal)) = dn_store::retention::recorded_revocations(&*self.db()?)
-                .map(|all| all.into_iter().find(|r| r.origin() == &origin))
+            && let Ok(Some(removal)) =
+                recorded.map(|all| all.into_iter().find(|r| r.origin() == &origin))
         {
             files = run_file_removers(self, &removal);
         }
@@ -230,7 +234,9 @@ impl crate::state::AppState {
         let n = on_start(&mut *self.db()?, &settings)?;
         let mut files = 0;
         if !FILE_REMOVERS.is_empty() {
-            for removal in dn_store::retention::recorded_revocations(&*self.db()?)? {
+            // Read under the main lock, released before the file stores take theirs.
+            let recorded = dn_store::retention::recorded_revocations(&*self.db()?)?;
+            for removal in recorded {
                 files += run_file_removers(self, &removal);
             }
             files += sweep_files(self, &settings);
