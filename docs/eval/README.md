@@ -278,7 +278,7 @@ context just above the longest length, so long lengths need memory and time.
 ## Cache: how much of each turn Anthropic reads from its cache
 
 ```bash
-ANTHROPIC_API_KEY=… dn eval cache <anthropic model id> [--turns 4] [--api-key-env NAME] [--out report.json]
+ANTHROPIC_API_KEY=… dn eval cache <anthropic model id> [--turns 4] [--profile none|frozen|changing] [--provider anthropic|local] [--anthropic-key-env NAME] [--out report.json]
 ```
 
 Runs a synthetic chat through the app's own path: the chat policy, and the context
@@ -295,7 +295,14 @@ Per turn, the report gives:
 
 `hit_after_first` is the share read from the cache on every turn after the first.
 
-It sends the chat to Anthropic with your key, and only when you run it.
+`--profile frozen` adds a core profile that's the same on every turn, as the app keeps it
+(#346). `--profile changing` adds a memory to it each turn, as a profile rebuilt every turn
+would. Comparing the two shows what freezing the profile is worth.
+
+It sends the chat to Anthropic with your key, and only when you run it. With `--provider
+local` and a GGUF in place of the model id, it runs a local model instead. The local model's own
+prompt cache reports what it reused, and nothing is sent. There's no price, so the cost column
+is the share it had to process again.
 ## Compaction: whether a long chat keeps working once it's summarised
 
 ```bash
