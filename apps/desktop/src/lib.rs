@@ -94,7 +94,9 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 allowed_navigation(url)
             };
             if !ok {
-                tracing::warn!("blocked navigation to {url}");
+                // Not the address: any part of it, the host too, can carry what an artifact
+                // read (ADR-0022 §5).
+                tracing::warn!("blocked an external address ({})", url.scheme());
             }
             ok
         })
@@ -304,6 +306,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::remove_mcp_server,
             commands::connect_catalogue,
             commands::connect_service,
+            commands::connect_own_app,
             commands::restore_mcp_server,
             commands::reconnect_mcp_server,
             commands::sign_in_mcp_server,
