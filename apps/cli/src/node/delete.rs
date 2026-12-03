@@ -142,6 +142,11 @@ fn delete_keys(
     }
     if data_dir.join(DATABASE_FILE).exists() {
         let conn = open_db(data_dir)?;
+        if config.secrets == SecretsConfig::Keychain {
+            // A Node from before that hasn't run since: checked as at a start, so the store
+            // deletes its records and group keys under the desktop's service too.
+            super::legacy_identity(store, &dn_secrets::KeyringStore::default(), &conn)?;
+        }
         deleted += dn_sync::at_rest::delete_keys(&conn, store)
             .map_err(|e| format!("couldn't delete the synced records' keys: {e}"))?;
         let node = DeviceList::members(&conn)
@@ -164,6 +169,21 @@ fn delete_keys(
         .map_err(|e| format!("couldn't delete the Node's keys: {e}"))?
     {
         deleted += 1;
+    }
+    if config.secrets == SecretsConfig::Keychain
+        && store
+            .delete(&server::legacy_keys_on())
+            .map_err(|e| format!("couldn't finish deleting the Node's keys: {e}"))?
+    {
+        // Its old identity and group keys stay: the desktop on this user may use the same
+        // items.
+        eprintln!(
+            "dn node: the keychain items device/identity and device/group.* under {} were \
+             left: this Node kept them there before it had its own, and the desktop app on \
+             this user uses the same names. If the desktop app isn't used on this user, \
+             remove them by hand",
+            dn_secrets::DEFAULT_SERVICE
+        );
     }
     Ok(deleted)
 }

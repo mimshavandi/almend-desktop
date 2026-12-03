@@ -1,6 +1,6 @@
 # ADR-0022: Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes
 
-**Status:** Accepted (owner, 2026-11-29) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
+**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
 
 ## Context
 
@@ -91,8 +91,26 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - on this device;
   - on the local network (an endpoint `is_local_host` accepts);
   - cloud.
-  Only cloud needs consent. A remote endpoint on localhost (Ollama) counts as local.
+  Only cloud needs consent. A remote endpoint on localhost (Ollama) counts as local only once the person has confirmed it answers by itself (§4a).
 - Memory extraction already sends third-party content only to a local model (ADR-0020 §4). Tagged content counts as third-party.
+
+### 4a. Amendment (owner, 2026-12-02): a server on this computer or the network can send requests on to the cloud
+
+A server at a local address doesn't always answer by itself. Ollama's cloud models, a LiteLLM proxy or a company gateway on `*.internal` take the request on to a cloud provider. Counting such a server as local would send a service's content to the cloud without consent. So:
+
+- **A model counts as local only when Almend knows it answers there:**
+  - one that runs in Almend (the built-in engine);
+  - or one on a server the person confirmed doesn't send requests on.
+- **Ollama's cloud models count as cloud**, on any server: a model whose name ends in `-cloud` (or `:cloud`). Ollama runs them on its own cloud.
+- **Any other server at a local address is asked about once**, when it's added: an Ollama server, LM Studio, or any OpenAI-compatible server.
+  - The question: "Does this server send requests on to another service?" The answers are **No, it answers by itself** and **Yes, it passes them on**.
+  - Until it's answered, the server counts as cloud.
+  - The answer is saved with the server and can be changed on its row.
+  - Servers added before this amendment count as not answered.
+  - The answer belongs to the server's address. Changing the address resets it. A named host (`nas`, `*.local`) can later resolve elsewhere, so confirming one trusts it by name. The question says so, and suggests the IP address instead.
+- **A server at an address that isn't local** counts as cloud, as before.
+- What counts as cloud needs consent as §4 says. A server the person said forwards needs it just like a cloud provider.
+- **Tests:** an Ollama `-cloud` model, an unanswered server and a server marked as forwarding each count as cloud for consent. A server confirmed as answering by itself and the built-in engine each count as local.
 
 ### 5. No content outside the person's own copies
 

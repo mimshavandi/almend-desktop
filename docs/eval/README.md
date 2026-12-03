@@ -61,6 +61,14 @@ return dn-data's fact sheet, or one computed figure (a filtered or grouped sum, 
 median, minimum, maximum or count), exactly as the app does for a project's files. When it ran, the report also checks
 that every number in the answer traces to a fact sheet (`data_check`).
 
+### The stand-in system prompt: record of changes
+
+Results from before and after a change to it aren't directly comparable, so each change is recorded with the numbers it was measured with. The same model, the same set and the same settings were run before and after (greedy decoding, so a run repeats exactly).
+
+| Change | Wording | Run | Result |
+|---|---|---|---|
+| #553 (2026-12-02) | "You are Demios, a helpful assistant. …" became "You are Almend, a helpful assistant. …". The rest of the sentence is unchanged. | `dn eval parity --set evals/golden --max-tokens 512` with Llama 3.2 3B Instruct Q4_K_M, 376 cases, `dn` 0.1 debug build on macOS arm64 | Tool checks failed 42 before, 41 after; number checks failed 16 and 16; no case failed to run. Answers: 196 of 376 are word for word the same. Five cases changed their tool check, three for the better (multistep-020, research-002, research-022) and two for the worse (multistep-006, research-001), which is the size of the effect any one-word change has on a small model. Not judged: the judge's endpoint and key weren't available for this run, so the judged scores weren't compared. |
+
 The report keeps every answer, its tool calls and its run result. It checks
 `tool_calls.required` and `forbidden` itself; `must` and `must_not` are for the judge.
 
