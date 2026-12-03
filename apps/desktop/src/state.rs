@@ -2037,6 +2037,7 @@ mod tests {
             base_url: "http://localhost:11434/v1".into(),
             family: Default::default(),
             models: vec![],
+            forwards: None,
         };
         st.remember_removed_server(
             server.clone(),
