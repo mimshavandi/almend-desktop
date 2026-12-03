@@ -58,8 +58,6 @@ pub(crate) struct Call<'a> {
     pub headers: Vec<(&'static str, String)>,
     pub body: Option<Value>,
     pub optional: Vec<OptionalParam>,
-    /// The key, so we can scrub it from anything echoed back in error bodies.
-    pub secret: Option<&'a str>,
     /// Limit on waiting for the response head. Some servers (Ollama) send headers only
     /// with the first token, so this is the same allowance as the first body byte.
     pub first_byte: std::time::Duration,
@@ -100,6 +98,7 @@ pub(crate) async fn send(mut call: Call<'_>) -> Result<reqwest::Response, CoreEr
             .get("retry-after")
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.trim().parse::<u32>().ok());
+        let request_id = request_id(resp.headers());
         let text = resp.text().await.unwrap_or_default();
         // A named optional parameter (temperature, a thinking switch) is dropped first: the
         // error may mention the schema only in passing. A schema rejection is never retried.
@@ -113,7 +112,7 @@ pub(crate) async fn send(mut call: Call<'_>) -> Result<reqwest::Response, CoreEr
         }
         if status.as_u16() == 400
             && let Some(body) = call.body.as_ref()
-            && let Some(e) = schema_rejected(call.provider_id, body, &text, call.secret)
+            && let Some(e) = schema_rejected(call.provider_id, body, &text)
         {
             return Err(e);
         }
@@ -122,7 +121,7 @@ pub(crate) async fn send(mut call: Call<'_>) -> Result<reqwest::Response, CoreEr
             status.as_u16(),
             retry_after,
             &text,
-            call.secret,
+            request_id.as_deref(),
         ));
     }
 }
@@ -156,12 +155,7 @@ fn drop_unsupported(body: &mut Value, optional: &[OptionalParam], error_text: &s
 
 /// A 400 about the response schema of a request that has one: a clear error, never a retry
 /// without the schema (the caller would get unvalidated text back without knowing it).
-fn schema_rejected(
-    provider_id: &str,
-    body: &Value,
-    error_text: &str,
-    secret: Option<&str>,
-) -> Option<CoreError> {
+fn schema_rejected(provider_id: &str, body: &Value, error_text: &str) -> Option<CoreError> {
     let has_schema = SCHEMA_PATHS.iter().any(|p| get_path(body, p).is_some());
     let err = error_text.to_ascii_lowercase();
     if !has_schema || !SCHEMA_WORDS.iter().any(|w| err.contains(w)) {
@@ -173,12 +167,8 @@ fn schema_rejected(
             "{model} can't answer in the required format (structured output with a JSON schema). Choose a model that supports structured output for this task."
         ),
         format!(
-            "{provider_id}: response schema rejected: {}",
-            // Redact first: cutting first could split the key so it no longer matches.
-            redact(error_text, secret)
-                .chars()
-                .take(300)
-                .collect::<String>()
+            "{provider_id}: response schema rejected (HTTP 400{})",
+            error_label(error_text)
         ),
         vec![],
     ))
@@ -219,21 +209,48 @@ fn set_path(body: &mut Value, path: &str, value: Value) {
     }
 }
 
-/// Scrubs the key and truncates provider error bodies before they go into an error.
-pub(crate) fn redact(text: &str, secret: Option<&str>) -> String {
-    let mut t = text.to_string();
-    if let Some(s) = secret.filter(|s| s.len() >= 4) {
-        t = t.replace(s, "***");
+/// What may be said about a provider's error body (ADR-0022 §5, #484): its error type and
+/// code, never its text. A 400 can quote the prompt back, and the prompt can hold mail, so
+/// no body text goes into an error, where it would reach logs. `""`, or `: <type>/<code>`.
+pub(crate) fn error_label(body: &str) -> String {
+    let Ok(v) = serde_json::from_str::<Value>(body) else {
+        return String::new();
+    };
+    let e = v.get("error").filter(|e| e.is_object()).unwrap_or(&v);
+    let field = |k: &str| {
+        e.get(k).and_then(|x| match x {
+            Value::String(s) => token(s),
+            Value::Number(n) => Some(n.to_string()),
+            _ => None,
+        })
+    };
+    let parts: Vec<String> = [field("type").or_else(|| field("status")), field("code")]
+        .into_iter()
+        .flatten()
+        .collect();
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", parts.join("/"))
     }
-    if t.len() > 500 {
-        let mut cut = 500;
-        while !t.is_char_boundary(cut) {
-            cut -= 1;
-        }
-        t.truncate(cut);
-        t.push('…');
-    }
-    t
+}
+
+/// A provider's identifier (an error type, a code, a request id) as it may be logged: only
+/// `[A-Za-z0-9_.:-]`, at most 80 characters. Anything else isn't an identifier.
+fn token(s: &str) -> Option<String> {
+    (!s.is_empty()
+        && s.len() <= 80
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-')))
+    .then(|| s.to_owned())
+}
+
+/// The provider's id for the request, for support: `request-id` (Anthropic) or
+/// `x-request-id` (OpenAI and compatible servers).
+fn request_id(h: &reqwest::header::HeaderMap) -> Option<String> {
+    ["request-id", "x-request-id"]
+        .iter()
+        .find_map(|k| h.get(*k).and_then(|v| v.to_str().ok()).and_then(token))
 }
 
 pub(crate) fn unavailable(
@@ -253,9 +270,13 @@ pub(crate) fn http_error(
     status: u16,
     retry_after: Option<u32>,
     body: &str,
-    secret: Option<&str>,
+    request_id: Option<&str>,
 ) -> CoreError {
-    let dev = format!("{provider_id}: HTTP {status}: {}", redact(body, secret));
+    // The status, the provider's error type or code, and the request id: no body text.
+    let request = request_id
+        .map(|r| format!(", request {r}"))
+        .unwrap_or_default();
+    let dev = format!("{provider_id}: HTTP {status}{}{request}", error_label(body));
     match status {
         401 | 403 => unavailable(
             format!("The API key for {provider_id} was rejected. Add a valid key."),
@@ -285,20 +306,41 @@ pub(crate) fn http_error(
     }
 }
 
+/// The developer message names what failed and the host, never the full address: an
+/// endpoint the person typed can carry `?key=…` or `user:password@` (#484).
 pub(crate) fn network_error(provider_id: &str, e: &reqwest::Error) -> CoreError {
+    let kind = if e.is_timeout() {
+        "timed out"
+    } else if e.is_connect() {
+        "couldn't connect"
+    } else if e.is_redirect() {
+        "redirect failed"
+    } else if e.is_body() || e.is_decode() {
+        "the response broke off"
+    } else if e.is_request() {
+        "the request failed"
+    } else {
+        "network error"
+    };
+    let host = e
+        .url()
+        .and_then(|u| u.host_str())
+        .map(|h| format!(" ({h})"))
+        .unwrap_or_default();
     unavailable(
         format!("Couldn't reach {provider_id}. Check your connection or the endpoint URL."),
-        format!("{provider_id}: {e}"),
+        format!("{provider_id}: {kind}{host}"),
         vec![RecoveryAction::Retry {
             after_seconds: None,
         }],
     )
 }
 
-pub(crate) fn stream_error(provider_id: &str, detail: &str, secret: Option<&str>) -> CoreError {
+/// `detail` is the stream's error object (JSON); only its type and code are kept.
+pub(crate) fn stream_error(provider_id: &str, detail: &str) -> CoreError {
     unavailable(
         format!("{provider_id} stopped the response with an error."),
-        format!("{provider_id}: stream error: {}", redact(detail, secret)),
+        format!("{provider_id}: stream error{}", error_label(detail)),
         vec![RecoveryAction::Retry {
             after_seconds: None,
         }],
@@ -451,9 +493,68 @@ mod tests {
         assert!(!drop_unsupported(&mut g, &opt, "messages: field required"));
     }
 
+    /// #484: an endpoint's key in the query, or a password in the address, never reaches
+    /// the error (it would reach logs); the host does.
+    #[tokio::test]
+    async fn a_network_error_names_the_host_not_the_address() {
+        // Nothing listens on port 9 of this address, so the connection fails.
+        let url = "http://alice:PASSWORD-SENTINEL@127.0.0.1:9/v1/chat?key=KEY-SENTINEL";
+        let e = reqwest::Client::new()
+            .get(url)
+            .send()
+            .await
+            .expect_err("nothing listens there");
+        let err = network_error("acme", &e);
+        let shown = format!("{err} {err:?}");
+        assert!(!shown.contains("SENTINEL"), "{shown}");
+        assert!(shown.contains("127.0.0.1"), "{shown}");
+    }
+
+    /// ADR-0022 §5 (#484): an error carries the status, the provider's error type and code
+    /// and the request id, never body text: a 400 can quote the prompt, and the prompt can
+    /// hold mail. Everything that logs a provider error logs this error.
     #[test]
-    fn redacts_key_from_error_bodies() {
-        let r = redact("Incorrect API key provided: sk-abc123", Some("sk-abc123"));
-        assert!(!r.contains("sk-abc123"));
+    fn an_error_body_never_reaches_the_error() {
+        let sentinel = "SENTINEL-MAIL-7f3a: Dear Ana, the contract is attached";
+        let bodies = [
+            // Anthropic and OpenAI shapes, quoting the prompt.
+            format!(
+                r#"{{"type":"error","error":{{"type":"invalid_request_error","message":"bad: {sentinel}"}}}}"#
+            ),
+            format!(
+                r#"{{"error":{{"message":"{sentinel}","type":"invalid_request_error","code":"context_length_exceeded"}}}}"#
+            ),
+            // Gemini, and a body that isn't JSON.
+            format!(
+                r#"{{"error":{{"code":400,"message":"{sentinel}","status":"INVALID_ARGUMENT"}}}}"#
+            ),
+            format!("<html>{sentinel}</html>"),
+            // A field that should be an identifier but holds text isn't kept.
+            format!(r#"{{"error":{{"type":"{sentinel}"}}}}"#),
+        ];
+        for b in &bodies {
+            for status in [400, 401, 404, 429, 500, 418] {
+                let e = http_error("acme", status, None, b, Some("req_01H8"));
+                let shown = format!("{e} {e:?}");
+                assert!(!shown.contains("SENTINEL"), "{shown}");
+                assert!(shown.contains(&format!("HTTP {status}")), "{shown}");
+                assert!(shown.contains("request req_01H8"), "{shown}");
+            }
+            let s = stream_error("acme", b);
+            assert!(!format!("{s} {s:?}").contains("SENTINEL"));
+        }
+        let e = http_error("acme", 400, None, &bodies[1], None);
+        assert!(format!("{e}").contains("invalid_request_error/context_length_exceeded"));
+        let g = http_error("acme", 400, None, &bodies[2], None);
+        assert!(format!("{g}").contains("INVALID_ARGUMENT/400"));
+        // A schema rejection names the rejection, not the body.
+        let body = json!({"model": "m", "response_format": {"type": "json_schema"}});
+        let e = schema_rejected(
+            "acme",
+            &body,
+            &format!(r#"{{"error":{{"message":"response_format json_schema: {sentinel}"}}}}"#),
+        )
+        .expect("a schema rejection");
+        assert!(!format!("{e} {e:?}").contains("SENTINEL"));
     }
 }
