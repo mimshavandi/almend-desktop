@@ -48,6 +48,24 @@ pub async fn addon_consent(
     .await
 }
 
+/// Lets an add-on read a connected service's content, or takes it away (ADR-0022
+/// Amendment A). Taking it away removes what the add-on kept from it.
+#[tauri::command]
+pub async fn addon_set_origin_grant(
+    state: AppStateRef<'_>,
+    id: String,
+    origin: String,
+    allowed: bool,
+) -> IpcResult<()> {
+    let st = std::sync::Arc::clone(state.inner());
+    blocking(&state, move |_| {
+        st.addons
+            .set_origin_grant(&st, &id, &origin, allowed)
+            .map_err(bad)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn addon_set_permission(
     state: AppStateRef<'_>,

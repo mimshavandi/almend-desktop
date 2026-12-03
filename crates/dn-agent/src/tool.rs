@@ -38,6 +38,9 @@ pub struct ToolContext {
     /// The run belongs to an incognito chat: a tool keeps nothing of it beyond the run
     /// (#510: full tool results stay in memory and go with [`ToolExecutor::run_finished`]).
     pub incognito: bool,
+    /// What the run has read from connected services (ADR-0022 Amendment A), as the host
+    /// tracks it. A tool that keeps what it's given (an add-on's) starts from it.
+    pub origins: dn_core::origin::Origins,
 }
 
 /// Result of a tool call, fed back to the model as a `Role::Tool` message.
@@ -132,6 +135,7 @@ mod tests {
             cancel: CancelToken::new(),
             allowed_tools: Vec::new(),
             incognito: false,
+            origins: Default::default(),
         };
         let call = ToolCall {
             id: "c1".into(),

@@ -46,6 +46,7 @@ impl ToolExecutor for Executor {
             let mut cctx =
                 CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
             cctx.allowed_tools = ctx.allowed_tools.clone();
+            cctx.origins = ctx.origins.clone();
             // A tagged server's result carries its origin (ADR-0022 §1), stamped when the
             // call starts: if access ends while it runs, that generation is revoked and the
             // result is refused below, never stored under the next one.
@@ -70,9 +71,11 @@ impl ToolExecutor for Executor {
                 .await
             {
                 Ok(outcome) => {
-                    if !tag.is_empty() {
+                    // An add-on tool's output carries what its run read (Amendment A).
+                    let origins = tag.union(&outcome.output.origins);
+                    if !origins.is_empty() {
                         let writable = self.db().lock().map_err(|_| ()).and_then(|db| {
-                            dn_store::retention::check_writable(&db, &tag).map_err(|_| ())
+                            dn_store::retention::check_writable(&db, &origins).map_err(|_| ())
                         });
                         if writable.is_err() {
                             return Ok(ToolOutput::error(
@@ -82,8 +85,8 @@ impl ToolExecutor for Executor {
                         }
                     }
                     let mut out = to_tool_output(&outcome.output);
-                    out.origins = out.origins.union(&tag);
-                    Ok(self.capped(call, ctx, out, &tag))
+                    out.origins = out.origins.union(&origins);
+                    Ok(self.capped(call, ctx, out, &origins))
                 }
                 Err(e) => map_error(e),
             }
@@ -390,6 +393,7 @@ mod tests {
             ]),
             structured_content: None,
             is_error: false,
+            origins: Default::default(),
         };
         let t = to_tool_output(&out);
         assert_eq!(t.content.len(), 2);
@@ -403,6 +407,7 @@ mod tests {
             content: serde_json::json!([]),
             structured_content: Some(serde_json::json!({"n": 1})),
             is_error: false,
+            origins: Default::default(),
         };
         assert_eq!(
             to_tool_output(&structured).content,
