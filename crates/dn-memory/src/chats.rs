@@ -3,7 +3,7 @@
 //! and dn-knowledge's index through their public functions; it owns no tables.
 //!
 //! - **Index.** Each chat is one source `chat:<id>` in dn-knowledge's index (BM25, plus
-//!   embeddings when the caller has an embedder), holding the person's and Demios's messages.
+//!   embeddings when the caller has an embedder), holding the person's and Almend's messages.
 //!   Tool results aren't indexed: they can hold someone else's content, and they're in the
 //!   chat anyway.
 //! - **Scope**, the same direction as memory's [`crate::read_scopes`]: a project chat finds
@@ -20,7 +20,7 @@ use dn_core::Id;
 use dn_core::chat::{Role, ToolSpec};
 use dn_core::origin::Origins;
 use dn_core::untrusted::{NOTICE, SourceRef, block};
-use dn_knowledge::{Embedder, Index, LineOrigins, SourceFile, TaggedLines};
+use dn_knowledge::{Embedder, Index, LineOrigins, QueryVector, SourceFile, TaggedLines};
 use dn_store::chat::{self as chat_store, Conversation, MessageStatus};
 use rusqlite::Connection;
 use serde::Serialize;
@@ -78,7 +78,7 @@ fn transcript(conn: &Connection, c: &Conversation) -> Result<(String, Vec<LineOr
         }
         let who = match m.role {
             Role::User => "Person",
-            Role::Assistant => "Demios",
+            Role::Assistant => "Almend",
             _ => continue,
         };
         let text = m.text();
@@ -197,14 +197,16 @@ pub fn search(
     conn: &Connection,
     asking: &Conversation,
     query: &str,
-    embedder: Option<&dyn Embedder>,
+    query_vector: Option<&QueryVector>,
 ) -> Result<Vec<Found>> {
     if query.trim().is_empty() {
         return Err(ChatsError::Invalid("the search needs a query".into()));
     }
     let sources = searchable(conn, asking)?;
     let refs: Vec<&str> = sources.iter().map(String::as_str).collect();
-    let hits = Index::new(conn).search(&refs, query, MAX_HITS * 4, embedder)?;
+    // Keyword and, with the question's embedding, vectors (#519: hybrid finds what the
+    // person paraphrases). The embedding is made by the caller, outside the database.
+    let hits = Index::new(conn).search_with(&refs, query, MAX_HITS * 4, query_vector)?;
     let mut out: Vec<Found> = Vec::new();
     for h in hits {
         if out.iter().any(|f| f.conversation_id == h.file_id) {
@@ -515,6 +517,61 @@ mod tests {
             }
         }
         assert!(search(&c, &b, "zebracode", None).unwrap().is_empty());
+    }
+
+    /// With the question's embedding, a paraphrase that shares no word with the chat finds
+    /// it (#519); keyword search alone doesn't.
+    #[test]
+    fn a_paraphrase_finds_the_chat_through_its_embedding() {
+        use dn_knowledge::EmbedKind;
+        struct Topic;
+        impl Embedder for Topic {
+            fn model_id(&self) -> &str {
+                "topic"
+            }
+            fn dimension(&self) -> usize {
+                2
+            }
+            fn embed(
+                &self,
+                texts: &[String],
+                _: EmbedKind,
+            ) -> std::result::Result<Vec<Vec<f32>>, String> {
+                Ok(texts
+                    .iter()
+                    .map(|t| {
+                        let t = t.to_lowercase();
+                        if t.contains("flight") || t.contains("plane") {
+                            vec![1.0, 0.0]
+                        } else {
+                            vec![0.0, 1.0]
+                        }
+                    })
+                    .collect())
+            }
+        }
+        let c = db();
+        let a = chat(
+            &c,
+            "Trip",
+            None,
+            false,
+            "My flight leaves at 07:40 from gate B12",
+        );
+        index_chat(&c, a.id, Some(&Topic)).unwrap();
+        let b = chat(&c, "Other", None, false, "x");
+        assert!(
+            search(&c, &b, "when does the plane depart", None)
+                .unwrap()
+                .is_empty()
+        );
+        let qv = QueryVector {
+            model_id: "topic".into(),
+            values: vec![1.0, 0.0],
+        };
+        let found = search(&c, &b, "when does the plane depart", Some(&qv)).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].conversation_id, a.id.to_string());
     }
 
     /// A title made in a tagged run brings its origin into the results.

@@ -202,6 +202,7 @@ async fn chat_once(
         reasoning: Reasoning::Off,
         caller: "bench".into(),
         cache_prefix: None,
+        adapter: None,
     });
     let (mut first, mut usage) = (None, None);
     while let Some(ev) = next_event(&mut s).await {
@@ -358,7 +359,7 @@ async fn run_local(a: &BenchArgs) -> Result<Report, String> {
     let (mut opts, _) = a.load.with_ctx(ctx).auto_options(&path)?;
     let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
     let mem = PeakMem::start(pid);
-    opts.chat_template = checked.confirm()?;
+    checked.confirm_load(&mut opts)?;
     let t0 = Instant::now();
     let m = LoadedModel::load(
         Arc::new(LlamaCppBackend::new()),

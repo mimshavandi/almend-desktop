@@ -17,7 +17,7 @@ pub fn capability_id(server_id: &str, tool_name: &str) -> String {
 ///   spec default, open world) → [`RiskTier::ExternalWrite`].
 ///
 /// Annotations are untrusted hints (MCP spec). When the server is not trusted for annotations
-/// (`trusted == false`, the default for HTTP servers, see
+/// (`trusted == false`, the default for every server, see
 /// [`McpServerConfig::trusts_annotations`](crate::config::McpServerConfig::trusts_annotations)),
 /// the seeded tier is never below [`RiskTier::LowWrite`]: nothing from that server auto-runs
 /// unless the user overrides it.
@@ -37,6 +37,9 @@ pub fn seed_risk(h: &ToolHints, trusted: bool) -> RiskTier {
         seeded.max(RiskTier::LowWrite)
     }
 }
+
+// The model's view of a server's text lives in `server_text` (#567).
+pub use crate::server_text::{DESCRIPTION_TAG, MAX_MODEL_DESCRIPTION, model_description};
 
 /// User-set overrides for one capability. Persisted by the app (settings), keyed by id.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,7 +234,7 @@ pub fn preflight(
                 server_id: cap.server_id.clone(),
             };
         }
-        ConnectionStatus::Failed { .. } => {
+        ConnectionStatus::Failed { .. } | ConnectionStatus::NeedsSandboxPermission => {
             return Preflight::NeedsConnection {
                 server_id: cap.server_id.clone(),
             };

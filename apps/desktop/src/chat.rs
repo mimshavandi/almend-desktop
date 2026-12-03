@@ -639,6 +639,14 @@ fn start(
             .unwrap_or(dn_core::origin::Locality::Cloud),
         run: Arc::new(std::sync::Mutex::new(base_origins.clone())),
     };
+    // Every request of the run, compaction included, passes the consent backstop.
+    let backend: Arc<dyn ChatModel> = Arc::new(crate::origins::ConsentGuard {
+        inner: backend,
+        state: Arc::clone(&state),
+        locality: gate.locality,
+        read: Arc::clone(&gate.run),
+        also: history.summary_origins.clone(),
+    });
     let tools: Arc<dyn ToolExecutor> = Arc::new(RunTools {
         base: Arc::clone(&state.tools),
         gate: Some(gate),
@@ -1673,6 +1681,136 @@ mod tests {
         }
     }
 
+    /// ADR-0022 test 8 (§5): a run's logs, at every level, hold none of its content: not
+    /// the person's message, not a tool's result, not the answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runs_logs_hold_none_of_its_content() {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // The run is on other threads: this binary's only global subscriber, at trace.
+        let buf = Buf::default();
+        let writer = buf.clone();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_env_filter("trace")
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+        .expect("no other test sets a global subscriber");
+
+        /// 0: a result; 1: an error result; 2: an error that ends the run. Each holds a
+        /// sentinel, as a server's text would.
+        struct Sentinel(std::sync::atomic::AtomicUsize);
+        impl dn_agent::ToolExecutor for Sentinel {
+            fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+                Calc(false).tools()
+            }
+            fn execute<'a>(
+                &'a self,
+                _call: &'a dn_core::chat::ToolCall,
+                _ctx: &'a dn_agent::ToolContext,
+            ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+                let mode = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    match mode {
+                        0 => Ok(dn_agent::ToolOutput::text("log8-tool-result-c4f1")),
+                        1 => Ok(dn_agent::ToolOutput::error("log8-tool-error-c4f1")),
+                        // As dn-tools ends a run: a server that's unavailable, with its text.
+                        _ => Err(CoreError::from(dn_tools::error::ToolError::new(
+                            "mcp.files.calc",
+                            dn_tools::error::ToolErrorKind::Unavailable,
+                            "server said: log8-tool-fatal-c4f1",
+                        ))),
+                    }
+                })
+            }
+        }
+        /// A provider that fails, its message to the person quoting the request.
+        struct Failing;
+        impl ChatModel for Failing {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                Box::pin(Iter(
+                    // dn-providers' developer text has no body (its own test, #673);
+                    // what the person sees can quote the request and isn't logged.
+                    vec![Err(CoreError::ModelUnavailable {
+                        user_message: "The model refused: log8-provider-c4f1".into(),
+                        developer_message: "openai: HTTP 400: invalid_request_error".into(),
+                        recovery: Vec::new(),
+                    })]
+                    .into_iter(),
+                ))
+            }
+        }
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(ToolThenAnswer));
+        models.register("local:failing".parse().unwrap(), Arc::new(Failing));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let tool = Arc::new(Sentinel(std::sync::atomic::AtomicUsize::new(0)));
+        s.tools = Arc::clone(&tool) as Arc<dyn dn_agent::ToolExecutor>;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_events, s1) = sink();
+        send(&st, conv.id, "log8-person-c4f1 asks".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(msgs.len(), 4, "the run went through its tool");
+        // A tool that fails, with its error in its result, and one whose error ends the run.
+        for mode in [1, 2] {
+            tool.0.store(mode, std::sync::atomic::Ordering::SeqCst);
+            let conv = st.create_conversation().unwrap();
+            let (_e, s) = sink();
+            send(&st, conv.id, "again".into(), s).unwrap();
+            wait_idle(&st, conv.id).await;
+        }
+        // A provider that fails, quoting the prompt back.
+        let mut settings = st.settings().unwrap();
+        settings.slots.insert("chat".into(), "local:failing".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "and again".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("run finished"),
+            "the runs were logged: {logs}"
+        );
+        for content in [
+            "log8-person-c4f1",
+            "log8-tool-result-c4f1",
+            "The answer is 42",
+            "log8-tool-error-c4f1",
+            "log8-tool-fatal-c4f1",
+            "log8-provider-c4f1",
+        ] {
+            assert!(!logs.contains(content), "{content} in the logs: {logs}");
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn tool_calls_run_and_are_stored_in_order() {
         let mut models = crate::models::ModelRegistry::default();
@@ -2255,6 +2393,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = |args: serde_json::Value| dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -2477,6 +2616,8 @@ mod tests {
                 tool_support: None,
                 template_sha256: None,
                 tokenizer_sha256: None,
+                load: None,
+                upstream: None,
             }],
         };
         let mut models = crate::models::ModelRegistry::default();
@@ -2529,6 +2670,8 @@ mod tests {
                 tool_support: None,
                 template_sha256: None,
                 tokenizer_sha256: None,
+                load: None,
+                upstream: None,
             }],
         };
         // 1 MiB of RAM: the 999B model can't fit.
@@ -2585,6 +2728,8 @@ mod tests {
                 tool_support: None,
                 template_sha256: None,
                 tokenizer_sha256: None,
+                load: None,
+                upstream: None,
             }],
         };
         let local = crate::local::LocalModels::new(
@@ -2621,142 +2766,6 @@ mod tests {
         assert_eq!(title_from("\n  hi there \nmore"), "hi there");
         assert_eq!(title_from(&"x".repeat(60)).chars().count(), 49);
         assert_eq!(title_from("   "), DEFAULT_TITLE);
-    }
-
-    /// ADR-0022 §2: a run's messages are stored with what it read: a tool result with its
-    /// own origins, every answer after it with everything read so far (the chat's own
-    /// content included); a result whose service was disconnected meanwhile keeps its place
-    /// as the marker, with none of its content.
-    #[test]
-    fn a_runs_messages_carry_what_it_read() {
-        use dn_core::origin::{MARKER_REVOKED, OriginId, Origins};
-        let st = AppState::in_memory().unwrap();
-        let db = st.db().unwrap();
-        let conv = store::create_conversation(&db, "x").unwrap();
-        let notes = OriginId::new("mcp:notes").unwrap();
-        let gmail = OriginId::new("mcp:gmail").unwrap();
-        let base = Origins::one(
-            notes.clone(),
-            dn_store::retention::stamp(&db, &notes).unwrap(),
-        );
-        let got = Origins::one(
-            gmail.clone(),
-            dn_store::retention::stamp(&db, &gmail).unwrap(),
-        );
-        let mut calls = CallLog::default();
-        // Call ids repeat across steps: both are `c1` here, Gmail in step 0 and Calendar in
-        // step 1. Each result keeps its own.
-        let cal_id = OriginId::new("mcp:calendar").unwrap();
-        let cal = Origins::one(
-            cal_id.clone(),
-            dn_store::retention::stamp(&db, &cal_id).unwrap(),
-        );
-        calls.origins.insert((0, "c1".into()), got.clone());
-        calls.origins.insert((1, "c1".into()), cal.clone());
-        calls.base = base.clone();
-        let end = || RunEnd {
-            status: MessageStatus::Complete,
-            finish_reason: FinishReason::Stop,
-            error: None,
-        };
-        let tool = |id: &str, text: &str| ChatMessage {
-            role: Role::Tool,
-            content: vec![ContentPart::Text { text: text.into() }],
-            tool_calls: vec![],
-            tool_call_id: Some(id.into()),
-        };
-        let answer = ChatMessage {
-            role: Role::Assistant,
-            content: vec![ContentPart::Text {
-                text: "Ann wrote…".into(),
-            }],
-            tool_calls: vec![],
-            tool_call_id: None,
-        };
-        let mut w = Writing {
-            calls: &calls,
-            read: base.clone(),
-            step: 0,
-        };
-        add_run_message(
-            &db,
-            conv.id,
-            "local:m",
-            tool("c1", "mail"),
-            end(),
-            false,
-            &mut w,
-        )
-        .unwrap();
-        add_run_message(&db, conv.id, "local:m", answer, end(), true, &mut w).unwrap();
-        let msgs = store::list_messages(&db, conv.id).unwrap();
-        assert_eq!(msgs[0].origins, got, "the result: its own origin");
-        assert_eq!(
-            msgs[1].origins,
-            base.union(&got),
-            "the answer: everything read before it"
-        );
-
-        // Calendar disconnected while the run went on: its later result is the marker, and
-        // the Gmail result of step 0 is untouched.
-        dn_store::retention::revoke(&db, &cal_id).unwrap();
-        add_run_message(
-            &db,
-            conv.id,
-            "local:m",
-            tool("c1", "more mail"),
-            end(),
-            true,
-            &mut w,
-        )
-        .unwrap();
-        let last = store::list_messages(&db, conv.id).unwrap().pop().unwrap();
-        assert_eq!(last.text(), MARKER_REVOKED);
-        assert_eq!(
-            last.tool_call_id.as_deref(),
-            Some("c1"),
-            "it keeps its place"
-        );
-        let first = store::list_messages(&db, conv.id).unwrap().remove(0);
-        assert_eq!(first.origins, got, "step 0's c1 is Gmail's, not step 1's");
-        assert_eq!(first.text(), "mail");
-    }
-
-    /// ADR-0022 §4: a turn in a chat with content that needs consent is refused on a cloud
-    /// model without it, before anything is written; a local model goes ahead.
-    #[test]
-    fn a_turn_on_a_cloud_model_needs_consent_for_the_chats_content() {
-        use dn_core::origin::{OriginId, Origins};
-        let st = AppState::in_memory().unwrap();
-        let db = st.db().unwrap();
-        let conv = store::create_conversation(&db, "x").unwrap();
-        let gmail = OriginId::new("mcp:gmail").unwrap();
-        store::add_message(
-            &db,
-            conv.id,
-            NewMessage::tool_result("c", "mail").with_origins(Origins::one(
-                gmail.clone(),
-                dn_store::retention::stamp(&db, &gmail).unwrap(),
-            )),
-        )
-        .unwrap();
-        let cloud: ModelRef = "byok:openai:gpt".parse().unwrap();
-        let local: ModelRef = "local:qwen".parse().unwrap();
-        assert!(
-            check_consent(&db, conv.id, &cloud).is_ok(),
-            "no rule: nothing to ask"
-        );
-        // Settings are in this database: read and write them on the connection held here.
-        let mut s = crate::settings::load(&db).unwrap();
-        s.data_rules
-            .insert("mcp:gmail".into(), "provider_mail".into());
-        crate::settings::save(&db, &s).unwrap();
-        let e = check_consent(&db, conv.id, &cloud).unwrap_err();
-        assert_eq!(e.code, "consent_needed");
-        assert!(check_consent(&db, conv.id, &local).is_ok());
-        s.cloud_consent.insert("mcp:gmail".into());
-        crate::settings::save(&db, &s).unwrap();
-        assert!(check_consent(&db, conv.id, &cloud).is_ok());
     }
 
     // ---- compaction (#510 step 3)
@@ -2892,6 +2901,143 @@ mod tests {
         let next = all_text(&reqs[2]);
         assert!(next.contains("The person's flight number is LH 2024."));
         assert!(!next.contains("Question 0."));
+    }
+
+    /// ADR-0022 §2: a run's messages are stored with what it read: a tool result with its
+    /// own origins, every answer after it with everything read so far (the chat's own
+    /// content included); a result whose service was disconnected meanwhile keeps its place
+    /// as the marker, with none of its content.
+    #[test]
+    fn a_runs_messages_carry_what_it_read() {
+        use dn_core::origin::{MARKER_REVOKED, OriginId, Origins};
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation(&db, "x").unwrap();
+        let notes = OriginId::new("mcp:notes").unwrap();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let base = Origins::one(
+            notes.clone(),
+            dn_store::retention::stamp(&db, &notes).unwrap(),
+        );
+        let got = Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&db, &gmail).unwrap(),
+        );
+        let mut calls = CallLog::default();
+        // Call ids repeat across steps: both are `c1` here, Gmail in step 0 and Calendar in
+        // step 1. Each result keeps its own.
+        let cal_id = OriginId::new("mcp:calendar").unwrap();
+        let cal = Origins::one(
+            cal_id.clone(),
+            dn_store::retention::stamp(&db, &cal_id).unwrap(),
+        );
+        calls.origins.insert((0, "c1".into()), got.clone());
+        calls.origins.insert((1, "c1".into()), cal.clone());
+        calls.base = base.clone();
+        let end = || RunEnd {
+            status: MessageStatus::Complete,
+            finish_reason: FinishReason::Stop,
+            error: None,
+        };
+        let tool = |id: &str, text: &str| ChatMessage {
+            role: Role::Tool,
+            content: vec![ContentPart::Text { text: text.into() }],
+            tool_calls: vec![],
+            tool_call_id: Some(id.into()),
+        };
+        let answer = ChatMessage {
+            role: Role::Assistant,
+            content: vec![ContentPart::Text {
+                text: "Ann wrote…".into(),
+            }],
+            tool_calls: vec![],
+            tool_call_id: None,
+        };
+        let mut w = Writing {
+            calls: &calls,
+            read: base.clone(),
+            step: 0,
+        };
+        add_run_message(
+            &db,
+            conv.id,
+            "local:m",
+            tool("c1", "mail"),
+            end(),
+            false,
+            &mut w,
+        )
+        .unwrap();
+        add_run_message(&db, conv.id, "local:m", answer, end(), true, &mut w).unwrap();
+        let msgs = store::list_messages(&db, conv.id).unwrap();
+        assert_eq!(msgs[0].origins, got, "the result: its own origin");
+        assert_eq!(
+            msgs[1].origins,
+            base.union(&got),
+            "the answer: everything read before it"
+        );
+
+        // Calendar disconnected while the run went on: its later result is the marker, and
+        // the Gmail result of step 0 is untouched.
+        dn_store::retention::revoke(&db, &cal_id).unwrap();
+        add_run_message(
+            &db,
+            conv.id,
+            "local:m",
+            tool("c1", "more mail"),
+            end(),
+            true,
+            &mut w,
+        )
+        .unwrap();
+        let last = store::list_messages(&db, conv.id).unwrap().pop().unwrap();
+        assert_eq!(last.text(), MARKER_REVOKED);
+        assert_eq!(
+            last.tool_call_id.as_deref(),
+            Some("c1"),
+            "it keeps its place"
+        );
+        let first = store::list_messages(&db, conv.id).unwrap().remove(0);
+        assert_eq!(first.origins, got, "step 0's c1 is Gmail's, not step 1's");
+        assert_eq!(first.text(), "mail");
+    }
+
+    /// ADR-0022 §4: a turn in a chat with content that needs consent is refused on a cloud
+    /// model without it, before anything is written; a local model goes ahead.
+    #[test]
+    fn a_turn_on_a_cloud_model_needs_consent_for_the_chats_content() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation(&db, "x").unwrap();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        store::add_message(
+            &db,
+            conv.id,
+            NewMessage::tool_result("c", "mail").with_origins(Origins::one(
+                gmail.clone(),
+                dn_store::retention::stamp(&db, &gmail).unwrap(),
+            )),
+        )
+        .unwrap();
+        let cloud: ModelRef = "byok:openai:gpt".parse().unwrap();
+        let local: ModelRef = "local:qwen".parse().unwrap();
+        // Tagged content without a saved rule keeps the strictest one (review of #650).
+        assert_eq!(
+            check_consent(&db, conv.id, &cloud).unwrap_err().code,
+            "consent_needed"
+        );
+        // Settings are in this database: read and write them on the connection held here.
+        let mut s = crate::settings::load(&db).unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        crate::settings::save(&db, &s).unwrap();
+        let e = check_consent(&db, conv.id, &cloud).unwrap_err();
+        assert_eq!(e.code, "consent_needed");
+        assert!(check_consent(&db, conv.id, &local).is_ok());
+        s.cloud_consent.insert("mcp:gmail".into());
+        crate::settings::save(&db, &s).unwrap();
+        assert!(check_consent(&db, conv.id, &cloud).is_ok());
     }
 
     // ---- the core profile (#346, #511)

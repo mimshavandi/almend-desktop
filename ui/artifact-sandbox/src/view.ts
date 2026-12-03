@@ -6,7 +6,7 @@
 // stylesheet, so the host CSP needs no 'unsafe-inline'.
 
 import { buildFixPrompt } from "./fix";
-import { ArtifactFrame, type ArtifactFrameOptions, type FrameLike } from "./frame";
+import { ArtifactFrame, type ArtifactFrameOptions, type BridgeSession, type FrameLike } from "./frame";
 import type { KeyPress } from "./protocol";
 import { latest, type Artifact, type ArtifactVersion, type SandboxIssue } from "./types";
 
@@ -44,6 +44,11 @@ export interface ArtifactViewOptions {
   onKey?: (key: KeyPress) => void;
   /** Makes the frame (default: an `ArtifactFrame` iframe in this document). */
   createFrame?: (container: HTMLElement, opts: ArtifactFrameOptions) => FrameLike;
+  /**
+   * Opens the bridge of one render (ADR-0024 §4): the host's session for the frame's
+   * `window.almend` requests. Without it, artifacts get no `window.almend` at all.
+   */
+  bridge?: (artifact: Artifact, v: ArtifactVersion) => Promise<BridgeSession>;
 }
 
 const CSS = `
@@ -308,9 +313,12 @@ export class ArtifactView {
     this.renderIssues();
     this.ui.skeleton.hidden = false;
     this.ui.skeleton.parentElement?.setAttribute("aria-busy", "true");
+    const bridge = await this.opts.bridge?.(a, v);
     await this.frame.render(t, this.opts.mark?.(a, v) ?? v.content, {
       title: a.title,
       allowNetwork: this.opts.allowNetwork?.(a.id) ?? false,
+      files: v.files,
+      bridge,
     });
   }
 

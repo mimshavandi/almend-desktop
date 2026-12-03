@@ -2,8 +2,12 @@
 //! rollback, inserts a new version; nothing is ever updated in place.
 
 use crate::error::{ArtifactError, Result};
+use crate::files::check_files;
 use dn_core::Id;
-use dn_core::artifact::{Artifact, ArtifactOp, ArtifactType, ArtifactVersion, Author};
+use dn_core::artifact::{
+    Artifact, ArtifactCapability, ArtifactFile, ArtifactOp, ArtifactType, ArtifactVersion, Author,
+    FileBody,
+};
 use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
@@ -88,6 +92,108 @@ BEGIN
     SELECT RAISE(ABORT, 'artifact_versions is append-only');
 END;
 "#,
+        // ADR-0024 §2: a multi-file version's files (JSON of Vec<dn_core::artifact::ArtifactFile>);
+        // NULL for single-file versions, existing rows included. A redaction clears them with
+        // the content.
+        r#"
+ALTER TABLE artifact_versions ADD COLUMN files TEXT;
+
+DROP TRIGGER artifact_versions_append_only;
+CREATE TRIGGER artifact_versions_append_only
+BEFORE UPDATE ON artifact_versions
+WHEN NOT (
+    OLD.redacted_at IS NULL
+    AND NEW.redacted_at IS NOT NULL
+    AND NEW.content IN (
+        'Removed: this came from a connected service and is kept for 30 days.',
+        'Removed: the service this came from was disconnected.'
+    )
+    AND NEW.origins IS NULL
+    AND NEW.files IS NULL
+    AND NEW.artifact_id IS OLD.artifact_id
+    AND NEW.n IS OLD.n
+    AND NEW.author IS OLD.author
+    AND NEW.parent_n IS OLD.parent_n
+    AND NEW.message_id IS OLD.message_id
+    AND NEW.created_at IS OLD.created_at
+)
+BEGIN
+    SELECT RAISE(ABORT, 'artifact_versions is append-only');
+END;
+"#,
+        // ADR-0024 §4: what a version asks to do (JSON of Vec<ArtifactCapability>, NULL for
+        // nothing), the person's answer per artifact and item, and each artifact's own
+        // key-value storage. A stored value carries the origins of the version that wrote it
+        // (ADR-0022), and a removal deletes it, key and all. Both go with their artifact.
+        r#"
+ALTER TABLE artifact_versions ADD COLUMN capabilities TEXT;
+
+DROP TRIGGER artifact_versions_append_only;
+CREATE TRIGGER artifact_versions_append_only
+BEFORE UPDATE ON artifact_versions
+WHEN NOT (
+    OLD.redacted_at IS NULL
+    AND NEW.redacted_at IS NOT NULL
+    AND NEW.content IN (
+        'Removed: this came from a connected service and is kept for 30 days.',
+        'Removed: the service this came from was disconnected.'
+    )
+    AND NEW.origins IS NULL
+    AND NEW.files IS NULL
+    AND NEW.capabilities IS OLD.capabilities
+    AND NEW.artifact_id IS OLD.artifact_id
+    AND NEW.n IS OLD.n
+    AND NEW.author IS OLD.author
+    AND NEW.parent_n IS OLD.parent_n
+    AND NEW.message_id IS OLD.message_id
+    AND NEW.created_at IS OLD.created_at
+)
+BEGIN
+    SELECT RAISE(ABORT, 'artifact_versions is append-only');
+END;
+
+CREATE TABLE artifact_grants (
+    artifact_id TEXT NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    capability  TEXT NOT NULL,
+    allowed     INTEGER NOT NULL CHECK (allowed IN (0, 1)),
+    decided_at  TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, capability)
+) WITHOUT ROWID;
+
+CREATE TABLE artifact_storage (
+    artifact_id TEXT NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    key         TEXT NOT NULL,
+    value       TEXT NOT NULL,
+    origins     TEXT,
+    updated_at  TEXT NOT NULL,
+    PRIMARY KEY (artifact_id, key)
+) WITHOUT ROWID;
+CREATE INDEX artifact_storage_tagged ON artifact_storage (artifact_id) WHERE origins IS NOT NULL;
+"#,
+        // ADR-0024 §4 with ADR-0022: an artifact's storage as a whole. `origins` is every origin
+        // its storage has held, kept when the values that carried it are deleted or rewritten,
+        // so code that reads tagged data, deletes it and writes it back can't drop the tag; only
+        // a removal of that origin or Clear storage takes it out. `epoch` goes up on both, and
+        // a render opened before can't read or write any more.
+        r#"
+CREATE TABLE artifact_storage_state (
+    artifact_id TEXT PRIMARY KEY NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    origins     TEXT,
+    epoch       INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+-- What storage already holds: each origin at its oldest stamp.
+INSERT INTO artifact_storage_state (artifact_id, origins)
+SELECT artifact_id, json_group_object(origin, json_object('generation', g, 'first_at_ms', f))
+FROM (
+    SELECT s.artifact_id, j.key AS origin,
+           MIN(json_extract(j.value, '$.generation')) AS g,
+           MIN(json_extract(j.value, '$.first_at_ms')) AS f
+    FROM artifact_storage s, json_each(s.origins) j
+    WHERE s.origins IS NOT NULL
+    GROUP BY s.artifact_id, j.key
+)
+GROUP BY artifact_id;
+"#,
     ]
 }
 
@@ -147,14 +253,14 @@ pub(crate) fn normalise_newlines(s: &str) -> std::borrow::Cow<'_, str> {
 /// A write transaction that nests: `BEGIN IMMEDIATE` (takes the write lock up front, so two
 /// writers can't both read `MAX(n)`) when the connection is in autocommit mode, otherwise a
 /// savepoint inside the caller's transaction. Rolls back on drop unless committed.
-struct WriteTx<'c> {
-    conn: &'c Connection,
+pub(crate) struct WriteTx<'c> {
+    pub(crate) conn: &'c Connection,
     savepoint: bool,
     done: bool,
 }
 
 impl<'c> WriteTx<'c> {
-    fn begin(conn: &'c Connection) -> Result<Self> {
+    pub(crate) fn begin(conn: &'c Connection) -> Result<Self> {
         let savepoint = !conn.is_autocommit();
         conn.execute_batch(if savepoint {
             "SAVEPOINT dn_artifact_write"
@@ -170,7 +276,7 @@ impl<'c> WriteTx<'c> {
 
     /// On failure (e.g. `SQLITE_BUSY` at COMMIT) `done` stays false, so drop rolls back and the
     /// connection is never left inside a half-finished transaction.
-    fn commit(mut self) -> Result<()> {
+    pub(crate) fn commit(mut self) -> Result<()> {
         self.conn.execute_batch(if self.savepoint {
             "RELEASE dn_artifact_write"
         } else {
@@ -267,28 +373,63 @@ impl<'c> ArtifactStore<'c> {
                 artifact_type,
                 title,
                 content,
-            } => self.create(conversation_id, artifact_type, title, content, ctx),
+                files,
+                capabilities,
+            } => self.create(
+                conversation_id,
+                artifact_type,
+                title,
+                content,
+                files,
+                capabilities,
+                ctx,
+            ),
             ArtifactOp::Update {
                 id,
+                path,
                 old_str,
                 new_str,
-            } => self.update(conversation_id, *id, old_str, new_str, ctx),
-            ArtifactOp::Rewrite { id, content } => self.rewrite(conversation_id, *id, content, ctx),
+            } => self.update(conversation_id, *id, path.as_deref(), old_str, new_str, ctx),
+            ArtifactOp::Rewrite {
+                id,
+                path,
+                content,
+                capabilities,
+            } => self.rewrite(
+                conversation_id,
+                *id,
+                path.as_deref(),
+                content,
+                capabilities.as_deref(),
+                ctx,
+            ),
         }
     }
 
-    /// Create an artifact with version 1.
+    /// Create an artifact with version 1: `content`, or `files` for a multi-file one.
+    #[allow(clippy::too_many_arguments)]
     pub fn create(
         &self,
         conversation_id: Id,
         artifact_type: &ArtifactType,
         title: &str,
         content: &str,
+        files: &[ArtifactFile],
+        capabilities: &[ArtifactCapability],
         ctx: &OpContext,
     ) -> Result<Applied> {
         check_title(title)?;
         check_content("content", content)?;
         let content = normalise_newlines(content);
+        let files = normalise_files(files);
+        if !files.is_empty() {
+            if !content.is_empty() {
+                return Err(ArtifactError::InvalidFiles(
+                    "give either `content` or `files`, not both".into(),
+                ));
+            }
+            check_files(artifact_type, &files)?;
+        }
         let id = Id::new();
         let type_json = serde_json::to_string(artifact_type)
             .map_err(|e| ArtifactError::Corrupt(e.to_string()))?;
@@ -321,7 +462,19 @@ impl<'c> ArtifactStore<'c> {
                     .flatten()
             ],
         )?;
-        let version = insert_version(tx.conn, id, 1, &content, None, ctx, &Origins::new())?;
+        let version = insert_version(
+            tx.conn,
+            id,
+            1,
+            Body {
+                content: &content,
+                files: &files,
+                capabilities: &normalise_capabilities(capabilities),
+            },
+            None,
+            ctx,
+            &Origins::new(),
+        )?;
         tx.commit()?;
         Ok(Applied {
             artifact_id: id,
@@ -330,12 +483,14 @@ impl<'c> ArtifactStore<'c> {
         })
     }
 
-    /// Exact-match patch: `old_str` must occur exactly once in the latest version
-    /// (occurrences are counted overlapping, so `"aa"` in `"aaa"` is ambiguous).
+    /// Exact-match patch: `old_str` must occur exactly once in the latest version, or in its
+    /// file `path` for a multi-file version (occurrences are counted overlapping, so `"aa"` in
+    /// `"aaa"` is ambiguous).
     pub fn update(
         &self,
         conversation_id: Id,
         id: Id,
+        path: Option<&str>,
         old_str: &str,
         new_str: &str,
         ctx: &OpContext,
@@ -349,7 +504,9 @@ impl<'c> ArtifactStore<'c> {
         let tx = WriteTx::begin(self.conn)?;
         ensure_in(tx.conn, id, conversation_id)?;
         let latest = latest_version(tx.conn, id)?;
-        let at = match find_unique(&latest.content, &old_str) {
+        let target = Target::of(&latest, path)?;
+        let text = target.text(&latest)?;
+        let at = match find_unique(text, &old_str) {
             Matches::None => return Err(ArtifactError::NoMatch { id, n: latest.n }),
             Matches::Many(count) => {
                 return Err(ArtifactError::AmbiguousMatch {
@@ -360,18 +517,21 @@ impl<'c> ArtifactStore<'c> {
             }
             Matches::One(at) => at,
         };
-        let mut content =
-            String::with_capacity(latest.content.len() - old_str.len() + new_str.len());
-        content.push_str(&latest.content[..at]);
+        let mut content = String::with_capacity(text.len() - old_str.len() + new_str.len());
+        content.push_str(&text[..at]);
         content.push_str(&new_str);
-        content.push_str(&latest.content[at + old_str.len()..]);
-        check_content("the updated content", &content)?;
+        content.push_str(&text[at + old_str.len()..]);
+        let (content, files) = target.replace(&latest, content)?;
         let from = origins_of(tx.conn, id, latest.n)?;
         let version = insert_version(
             tx.conn,
             id,
             latest.n + 1,
-            &content,
+            Body {
+                content: &content,
+                files: &files,
+                capabilities: &latest.capabilities,
+            },
             Some(latest.n),
             ctx,
             &from,
@@ -385,26 +545,37 @@ impl<'c> ArtifactStore<'c> {
         })
     }
 
-    /// Replace the whole content with a new version.
+    /// Replace the whole content with a new version, or (multi-file, with `path`) one file's
+    /// content, adding the file if it's new.
     pub fn rewrite(
         &self,
         conversation_id: Id,
         id: Id,
+        path: Option<&str>,
         content: &str,
+        capabilities: Option<&[ArtifactCapability]>,
         ctx: &OpContext,
     ) -> Result<Applied> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
         ensure_in(tx.conn, id, conversation_id)?;
-        let latest_n = latest_n(tx.conn, id)?;
+        let latest = latest_version(tx.conn, id)?;
+        let latest_n = latest.n;
+        let (content, files) = Target::of(&latest, path)?.replace(&latest, content.into_owned())?;
         // A rewrite is usually made from the version before it, so it keeps its origins.
         let from = origins_of(tx.conn, id, latest_n)?;
+        let capabilities =
+            capabilities.map_or_else(|| latest.capabilities.clone(), normalise_capabilities);
         let version = insert_version(
             tx.conn,
             id,
             latest_n + 1,
-            &content,
+            Body {
+                content: &content,
+                files: &files,
+                capabilities: &capabilities,
+            },
             Some(latest_n),
             ctx,
             &from,
@@ -435,7 +606,11 @@ impl<'c> ArtifactStore<'c> {
             tx.conn,
             id,
             latest_n + 1,
-            &restored.content,
+            Body {
+                content: &restored.content,
+                files: &restored.files,
+                capabilities: &restored.capabilities,
+            },
             Some(to_n),
             ctx,
             &from,
@@ -467,7 +642,7 @@ impl<'c> ArtifactStore<'c> {
             .optional()?
             .ok_or(ArtifactError::NotFound { id })?;
         let mut stmt = self.conn.prepare(
-            "SELECT n, content, author, parent_n, message_id, created_at
+            "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
              FROM artifact_versions WHERE artifact_id = ?1 ORDER BY n",
         )?;
         let versions = stmt
@@ -551,11 +726,19 @@ impl<'c> ArtifactStore<'c> {
         };
         // ON DELETE CASCADE removes the versions; this also covers a connection opened
         // without foreign keys (orphaned versions are allowed to go, see the trigger).
-        self.conn.execute(
-            "DELETE FROM artifact_versions
-             WHERE artifact_id NOT IN (SELECT id FROM artifact_artifacts)",
-            [],
-        )?;
+        for table in [
+            "artifact_versions",
+            "artifact_grants",
+            "artifact_storage",
+            "artifact_storage_state",
+        ] {
+            self.conn.execute(
+                &format!(
+                    "DELETE FROM {table} WHERE artifact_id NOT IN (SELECT id FROM artifact_artifacts)"
+                ),
+                [],
+            )?;
+        }
         tx.commit()?;
         Ok(n)
     }
@@ -621,11 +804,129 @@ fn find_unique(hay: &str, needle: &str) -> Matches {
     }
 }
 
+/// Text files with `\n` line endings, like single-file content.
+fn normalise_files(files: &[ArtifactFile]) -> Vec<ArtifactFile> {
+    files
+        .iter()
+        .map(|f| match &f.body {
+            FileBody::Text(t) => ArtifactFile {
+                path: f.path.clone(),
+                body: FileBody::Text(normalise_newlines(t).into_owned()),
+            },
+            FileBody::Base64(_) => f.clone(),
+        })
+        .collect()
+}
+
+fn capabilities_json(c: &[ArtifactCapability]) -> Result<Option<String>> {
+    if c.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(c)
+        .map(Some)
+        .map_err(|e| ArtifactError::Corrupt(e.to_string()))
+}
+
+fn files_json(files: &[ArtifactFile]) -> Result<Option<String>> {
+    if files.is_empty() {
+        return Ok(None);
+    }
+    serde_json::to_string(files)
+        .map(Some)
+        .map_err(|e| ArtifactError::Corrupt(e.to_string()))
+}
+
+/// What a patch or rewrite changes: the content of a single-file version, or one file of a
+/// multi-file version (which needs its `path`).
+enum Target<'p> {
+    Content,
+    File(&'p str),
+}
+
+impl<'p> Target<'p> {
+    fn of(latest: &ArtifactVersion, path: Option<&'p str>) -> Result<Self> {
+        match (latest.files.is_empty(), path) {
+            (true, None) => Ok(Self::Content),
+            (true, Some(_)) => Err(ArtifactError::InvalidFiles(
+                "this artifact is one file: leave out `path`".into(),
+            )),
+            (false, Some(p)) => Ok(Self::File(p)),
+            (false, None) => Err(ArtifactError::InvalidFiles(format!(
+                "this artifact has several files ({}): give the `path` of the one to change",
+                latest
+                    .files
+                    .iter()
+                    .map(|f| f.path.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ))),
+        }
+    }
+
+    /// The text a patch applies to.
+    fn text<'v>(&self, latest: &'v ArtifactVersion) -> Result<&'v str> {
+        match self {
+            Self::Content => Ok(&latest.content),
+            Self::File(p) => match latest.files.iter().find(|f| f.path == *p).map(|f| &f.body) {
+                Some(FileBody::Text(t)) => Ok(t),
+                Some(FileBody::Base64(_)) => Err(ArtifactError::InvalidFiles(format!(
+                    "file `{p}` is binary: it can't be patched"
+                ))),
+                None => Err(ArtifactError::InvalidFiles(format!(
+                    "there is no file `{p}`"
+                ))),
+            },
+        }
+    }
+
+    /// The new version's (content, files) with `text` in place; checked against the limits.
+    fn replace(
+        &self,
+        latest: &ArtifactVersion,
+        text: String,
+    ) -> Result<(String, Vec<ArtifactFile>)> {
+        match self {
+            Self::Content => {
+                check_content("the new content", &text)?;
+                Ok((text, Vec::new()))
+            }
+            Self::File(p) => {
+                let mut files = latest.files.clone();
+                let body = FileBody::Text(text);
+                match files.iter_mut().find(|f| f.path == *p) {
+                    Some(f) => f.body = body,
+                    None => files.push(ArtifactFile {
+                        path: (*p).to_owned(),
+                        body,
+                    }),
+                }
+                check_files(&ArtifactType::React, &files)?;
+                Ok((String::new(), files))
+            }
+        }
+    }
+}
+
+/// What a version holds: its content, or its files, and what it asks to do.
+struct Body<'b> {
+    content: &'b str,
+    files: &'b [ArtifactFile],
+    capabilities: &'b [ArtifactCapability],
+}
+
+/// Sorted and unique, so versions compare as sets.
+fn normalise_capabilities(c: &[ArtifactCapability]) -> Vec<ArtifactCapability> {
+    let mut v = c.to_vec();
+    v.sort_unstable();
+    v.dedup();
+    v
+}
+
 fn insert_version(
     conn: &Connection,
     id: Id,
     n: u32,
-    content: &str,
+    body: Body<'_>,
     parent_n: Option<u32>,
     ctx: &OpContext,
     from: &Origins,
@@ -639,24 +940,28 @@ fn insert_version(
     let created_at: String = conn.query_row(
         &format!(
             "INSERT INTO artifact_versions
-                (artifact_id, n, content, author, parent_n, message_id, created_at, origins)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7)
+                (artifact_id, n, content, author, parent_n, message_id, created_at, origins, files, capabilities)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, ?7, ?8, ?9)
              RETURNING created_at"
         ),
         params![
             id.to_string(),
             n,
-            content,
+            body.content,
             author_str(ctx.author),
             parent_n,
             ctx.message_id.map(|m| m.to_string()),
             ctx.origins.union(from).to_json(),
+            files_json(body.files)?,
+            capabilities_json(body.capabilities)?,
         ],
         |r| r.get(0),
     )?;
     Ok(ArtifactVersion {
         n,
-        content: content.to_owned(),
+        content: body.content.to_owned(),
+        files: body.files.to_vec(),
+        capabilities: body.capabilities.to_vec(),
         author: ctx.author,
         parent_n,
         message_id: ctx.message_id,
@@ -686,7 +991,7 @@ fn latest_n(conn: &Connection, id: Id) -> Result<u32> {
 
 fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {
     conn.query_row(
-        "SELECT n, content, author, parent_n, message_id, created_at
+        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
          FROM artifact_versions WHERE artifact_id = ?1 ORDER BY n DESC LIMIT 1",
         [id.to_string()],
         read_version,
@@ -697,7 +1002,7 @@ fn latest_version(conn: &Connection, id: Id) -> Result<ArtifactVersion> {
 
 fn version(conn: &Connection, id: Id, n: u32) -> Result<ArtifactVersion> {
     conn.query_row(
-        "SELECT n, content, author, parent_n, message_id, created_at
+        "SELECT n, content, author, parent_n, message_id, created_at, files, capabilities
          FROM artifact_versions WHERE artifact_id = ?1 AND n = ?2",
         params![id.to_string(), n],
         read_version,
@@ -714,10 +1019,22 @@ fn read_version(r: &Row<'_>) -> rusqlite::Result<Result<ArtifactVersion>> {
     let parent_n: Option<u32> = r.get(3)?;
     let message_id: Option<String> = r.get(4)?;
     let created_at: String = r.get(5)?;
+    let files: Option<String> = r.get(6)?;
+    let capabilities: Option<String> = r.get(7)?;
     Ok((|| {
         Ok(ArtifactVersion {
             n,
             content,
+            files: match files {
+                None => Vec::new(),
+                Some(j) => serde_json::from_str(&j)
+                    .map_err(|e| ArtifactError::Corrupt(format!("files: {e}")))?,
+            },
+            capabilities: match capabilities {
+                None => Vec::new(),
+                Some(j) => serde_json::from_str(&j)
+                    .map_err(|e| ArtifactError::Corrupt(format!("capabilities: {e}")))?,
+            },
             author: parse_author(&author)?,
             parent_n,
             message_id: message_id.as_deref().map(parse_id).transpose()?,
@@ -801,6 +1118,8 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     let r = (|| {
         let key = removal.origin().as_str();
         let mut changed = 0;
+        // Artifacts whose versions or storage the removal touched: their live renders end.
+        let mut touched = std::collections::BTreeSet::new();
         let versions: Vec<(String, u32, Option<String>)> = conn
             .prepare(
                 "SELECT artifact_id, n, origins FROM artifact_versions \
@@ -815,11 +1134,76 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                 changed += conn.execute(
                     &format!(
                         "UPDATE artifact_versions SET content = ?3, redacted_at = {NOW}, \
-                         origins = NULL WHERE artifact_id = ?1 AND n = ?2"
+                         origins = NULL, files = NULL WHERE artifact_id = ?1 AND n = ?2"
                     ),
                     params![id, n, removal.marker()],
                 )?;
+                touched.insert(id);
             }
+        }
+        // An artifact's stored values carry the origins of the version that wrote them: a
+        // matching one goes, key and all (keys are content too).
+        let stored: Vec<(String, String, Option<String>)> = conn
+            .prepare(
+                "SELECT artifact_id, key, origins FROM artifact_storage \
+                 WHERE origins IS NOT NULL AND EXISTS \
+                 (SELECT 1 FROM json_each(artifact_storage.origins) WHERE json_each.key = ?1)",
+            )?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, k, o) in stored {
+            if Origins::from_json(o.as_deref())
+                .map_err(corrupt_sql)?
+                .matches(removal)
+            {
+                changed += conn.execute(
+                    "DELETE FROM artifact_storage WHERE artifact_id = ?1 AND key = ?2",
+                    params![id, k],
+                )?;
+                touched.insert(id);
+            }
+        }
+        // The storage's sticky origins lose the removed one only when nothing left in that
+        // artifact (its values, or versions not redacted) carries it; otherwise it stays, at the
+        // oldest stamp that survives, so data written back later is still caught by the next
+        // removal that catches what it came from.
+        let sticky: Vec<(String, Option<String>)> = conn
+            .prepare(
+                "SELECT artifact_id, origins FROM artifact_storage_state \
+                 WHERE origins IS NOT NULL AND EXISTS \
+                 (SELECT 1 FROM json_each(artifact_storage_state.origins) WHERE json_each.key = ?1)",
+            )?
+            .query_map([key], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, o) in sticky {
+            let o = Origins::from_json(o.as_deref()).map_err(corrupt_sql)?;
+            if o.matches(removal) {
+                let mut kept = Origins::new();
+                for (origin, stamp) in o.iter().filter(|(origin, _)| *origin != removal.origin()) {
+                    kept.add(origin.clone(), *stamp);
+                }
+                for sql in [
+                    "SELECT origins FROM artifact_storage WHERE artifact_id = ?1 AND origins IS NOT NULL",
+                    "SELECT origins FROM artifact_versions \
+                     WHERE artifact_id = ?1 AND origins IS NOT NULL AND redacted_at IS NULL",
+                ] {
+                    let mut st = conn.prepare(sql)?;
+                    for left in st.query_map([&id], |r| r.get::<_, String>(0))? {
+                        let left = Origins::from_json(Some(&left?)).map_err(corrupt_sql)?;
+                        if let Some(stamp) = left.get(removal.origin()) {
+                            kept.add(removal.origin().clone(), stamp);
+                        }
+                    }
+                }
+                conn.execute(
+                    "UPDATE artifact_storage_state SET origins = ?2 WHERE artifact_id = ?1",
+                    params![id, kept.to_json()],
+                )?;
+                touched.insert(id);
+            }
+        }
+        for id in touched {
+            crate::storage::end_renders(conn, &id)?;
         }
         let titles: Vec<(String, String, Option<String>)> = conn
             .prepare(
@@ -860,6 +1244,8 @@ pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Sta
     for sql in [
         "SELECT origins FROM artifact_versions WHERE origins IS NOT NULL",
         "SELECT title_origins FROM artifact_artifacts WHERE title_origins IS NOT NULL",
+        "SELECT origins FROM artifact_storage WHERE origins IS NOT NULL",
+        "SELECT origins FROM artifact_storage_state WHERE origins IS NOT NULL",
     ] {
         let mut st = conn.prepare(sql)?;
         for stored in st.query_map([], |r| r.get::<_, String>(0))? {
@@ -887,7 +1273,15 @@ pub fn seed_sentinel_for_tests(
         },
     ));
     ArtifactStore::new(conn)
-        .create(conversation_id, &ArtifactType::Markdown, text, text, &ctx)
+        .create(
+            conversation_id,
+            &ArtifactType::Markdown,
+            text,
+            text,
+            &[],
+            &[],
+            &ctx,
+        )
         .map(|_| ())
         .map_err(corrupt_sql)
 }
@@ -910,6 +1304,8 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    capabilities: Vec::new(),
+                    files: Vec::new(),
                     artifact_type: ArtifactType::Html,
                     title: "Page".into(),
                     content: content.into(),
@@ -930,6 +1326,7 @@ pub(crate) mod tests {
         store.apply(
             conv,
             &ArtifactOp::Update {
+                path: None,
                 id,
                 old_str: old.into(),
                 new_str: new.into(),
@@ -948,6 +1345,8 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Create {
+                    capabilities: Vec::new(),
+                    files: Vec::new(),
                     artifact_type: ArtifactType::Code {
                         language: "rust".into(),
                     },
@@ -1072,6 +1471,8 @@ pub(crate) mod tests {
             .apply(
                 conv,
                 &ArtifactOp::Rewrite {
+                    capabilities: None,
+                    path: None,
                     id,
                     content: "new".into(),
                 },
@@ -1142,6 +1543,8 @@ pub(crate) mod tests {
             .apply(
                 conv_a,
                 &ArtifactOp::Rewrite {
+                    capabilities: None,
+                    path: None,
                     id: Id::new(),
                     content: "x".into(),
                 },
@@ -1240,7 +1643,15 @@ pub(crate) mod tests {
         let store = ArtifactStore::new(&writer);
         let conv = Id::new();
         let err = store
-            .create(conv, &ArtifactType::Html, "t", "x", &OpContext::user())
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "t",
+                "x",
+                &[],
+                &[],
+                &OpContext::user(),
+            )
             .unwrap_err();
         assert!(err.to_string().contains("locked"), "{err}");
         assert!(
@@ -1251,7 +1662,15 @@ pub(crate) mod tests {
         assert!(store.list(conv).unwrap().is_empty());
         // The connection is usable again.
         store
-            .create(conv, &ArtifactType::Html, "t", "x", &OpContext::user())
+            .create(
+                conv,
+                &ArtifactType::Html,
+                "t",
+                "x",
+                &[],
+                &[],
+                &OpContext::user(),
+            )
             .unwrap();
     }
 
@@ -1271,7 +1690,7 @@ pub(crate) mod tests {
         let other = db.open();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         ArtifactStore::new(&other)
-            .rewrite(conv, b, "b2", &OpContext::user())
+            .rewrite(conv, b, None, "b2", None, &OpContext::user())
             .unwrap();
         let path = db.0.clone();
         let handle = std::thread::spawn(move || {
@@ -1279,7 +1698,7 @@ pub(crate) mod tests {
             conn.busy_timeout(std::time::Duration::from_secs(10))
                 .unwrap();
             ArtifactStore::new(&conn)
-                .update(conv, a, "a1", "a2", &OpContext::user())
+                .update(conv, a, None, "a1", "a2", &OpContext::user())
                 .map(|v| v.version.n)
         });
         std::thread::sleep(std::time::Duration::from_millis(300));
@@ -1318,7 +1737,7 @@ pub(crate) mod tests {
         let (a, b) = (Id::new(), Id::new());
         let x = create(&store, a, "x");
         store
-            .update(a, x, "x", "y", &OpContext::model(None))
+            .update(a, x, None, "x", "y", &OpContext::model(None))
             .unwrap();
         create(&store, a, "z");
         let kept = create(&store, b, "w");
@@ -1353,7 +1772,7 @@ pub(crate) mod tests {
             create(&store, conv, "x");
         }
         let err = store
-            .create(conv, &ArtifactType::Html, "one more", "y", &ctx)
+            .create(conv, &ArtifactType::Html, "one more", "y", &[], &[], &ctx)
             .unwrap_err();
         assert!(
             matches!(
@@ -1373,9 +1792,13 @@ pub(crate) mod tests {
         let other = Id::new();
         let id = create(&store, other, "v1");
         for i in 2..=MAX_VERSIONS_PER_ARTIFACT {
-            store.rewrite(other, id, &format!("v{i}"), &ctx).unwrap();
+            store
+                .rewrite(other, id, None, &format!("v{i}"), None, &ctx)
+                .unwrap();
         }
-        let err = store.rewrite(other, id, "too many", &ctx).unwrap_err();
+        let err = store
+            .rewrite(other, id, None, "too many", None, &ctx)
+            .unwrap_err();
         assert!(matches!(err, ArtifactError::TooMany { .. }), "{err}");
         let err = store
             .rollback(other, id, 1, &OpContext::user())
@@ -1392,14 +1815,14 @@ pub(crate) mod tests {
         let ctx = OpContext::model(None);
         let big = "x".repeat(MAX_CONTENT_BYTES + 1);
         let err = store
-            .create(conv, &ArtifactType::Html, "t", &big, &ctx)
+            .create(conv, &ArtifactType::Html, "t", &big, &[], &[], &ctx)
             .unwrap_err();
         assert!(matches!(err, ArtifactError::TooLarge { .. }));
         assert!(err.to_string().contains("limited to"));
         let long_title = "t".repeat(MAX_TITLE_CHARS + 1);
         assert!(matches!(
             store
-                .create(conv, &ArtifactType::Html, &long_title, "x", &ctx)
+                .create(conv, &ArtifactType::Html, &long_title, "x", &[], &[], &ctx)
                 .unwrap_err(),
             ArtifactError::TitleTooLong { .. }
         ));
@@ -1447,12 +1870,15 @@ mod vector_tests {
                     &ArtifactType::Markdown,
                     name,
                     case["content"].as_str().unwrap(),
+                    &[],
+                    &[],
                     &OpContext::user(),
                 )
                 .unwrap();
             let got = store.update(
                 conv,
                 created.artifact_id,
+                None,
                 case["old_str"].as_str().unwrap(),
                 case["new_str"].as_str().unwrap(),
                 &OpContext::user(),
@@ -1523,12 +1949,14 @@ mod origin_tests {
                 &ArtifactType::Markdown,
                 "Alice's lease",
                 "Lease ends May SECRET",
+                &[],
+                &[],
                 &tagged_run(1, 10),
             )
             .unwrap();
         // The person edits it: the edit keeps the origin.
         let b = s
-            .update(conv, a.artifact_id, "May", "June", &OpContext::user())
+            .update(conv, a.artifact_id, None, "May", "June", &OpContext::user())
             .unwrap();
         assert_eq!(
             s.title_origins(a.artifact_id).unwrap().len(),
@@ -1545,6 +1973,8 @@ mod origin_tests {
                 &ArtifactType::Markdown,
                 "Mine",
                 "untagged",
+                &[],
+                &[],
                 &OpContext::user(),
             )
             .unwrap();
@@ -1591,11 +2021,20 @@ mod origin_tests {
                 &ArtifactType::Html,
                 "Page",
                 "<p>tagged</p>",
+                &[],
+                &[],
                 &tagged_run(0, 1_000),
             )
             .unwrap();
-        s.rewrite(conv, a.artifact_id, "<p>clean</p>", &OpContext::user())
-            .unwrap();
+        s.rewrite(
+            conv,
+            a.artifact_id,
+            None,
+            "<p>clean</p>",
+            None,
+            &OpContext::user(),
+        )
+        .unwrap();
         let back = s
             .rollback(conv, a.artifact_id, 1, &OpContext::user())
             .unwrap();
@@ -1627,6 +2066,8 @@ mod origin_tests {
                 &ArtifactType::Markdown,
                 "T",
                 "text",
+                &[],
+                &[],
                 &tagged_run(0, 1),
             )
             .unwrap();
@@ -1666,5 +2107,302 @@ mod origin_tests {
             )
             .unwrap();
         assert_eq!(n, 0);
+    }
+}
+
+#[cfg(test)]
+mod multi_file_tests {
+    use super::tests::db;
+    use super::*;
+    use dn_core::origin::MARKER_REVOKED;
+
+    fn text(path: &str, t: &str) -> ArtifactFile {
+        ArtifactFile {
+            path: path.into(),
+            body: FileBody::Text(t.into()),
+        }
+    }
+
+    fn app() -> Vec<ArtifactFile> {
+        vec![
+            text(
+                "index.tsx",
+                "import Chart from './chart';\r\nexport default () => <Chart />;",
+            ),
+            text("chart.tsx", "export default () => <p>v1</p>;"),
+            ArtifactFile {
+                path: "img/dot.png".into(),
+                body: FileBody::Base64("iVBORw==".into()),
+            },
+        ]
+    }
+
+    fn body<'v>(v: &'v ArtifactVersion, path: &str) -> &'v FileBody {
+        &v.files.iter().find(|f| f.path == path).unwrap().body
+    }
+
+    #[test]
+    fn create_patch_add_and_restore_files() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let a = s
+            .create(conv, &ArtifactType::React, "App", "", &app(), &[], &ctx)
+            .unwrap();
+        let id = a.artifact_id;
+        assert_eq!(a.version.content, "");
+        // Text files get `\n` line endings, like single-file content.
+        assert_eq!(
+            body(&a.version, "index.tsx"),
+            &FileBody::Text("import Chart from './chart';\nexport default () => <Chart />;".into())
+        );
+        // Stored and read back exactly.
+        assert_eq!(s.latest(id).unwrap(), a.version);
+
+        // A patch needs the file's path, and changes only that file.
+        assert!(matches!(
+            s.update(conv, id, None, "v1", "v2", &ctx),
+            Err(ArtifactError::InvalidFiles(_))
+        ));
+        let v2 = s
+            .update(conv, id, Some("chart.tsx"), "v1", "v2", &ctx)
+            .unwrap();
+        assert_eq!(
+            body(&v2.version, "chart.tsx"),
+            &FileBody::Text("export default () => <p>v2</p>;".into())
+        );
+        assert_eq!(
+            body(&v2.version, "index.tsx"),
+            body(&a.version, "index.tsx")
+        );
+        assert!(
+            s.update(conv, id, Some("nope.tsx"), "a", "b", &ctx)
+                .is_err()
+        );
+        assert!(
+            s.update(conv, id, Some("img/dot.png"), "i", "j", &ctx)
+                .is_err(),
+            "binary"
+        );
+
+        // A rewrite with a new path adds a file; the rules still hold.
+        let v3 = s
+            .rewrite(conv, id, Some("data/rows.csv"), "a,b\n1,2", None, &ctx)
+            .unwrap();
+        assert_eq!(v3.version.files.len(), 4);
+        assert!(
+            s.rewrite(conv, id, Some("../x.ts"), "", None, &ctx)
+                .is_err()
+        );
+        assert!(
+            s.rewrite(conv, id, Some("Chart.tsx"), "", None, &ctx)
+                .is_err(),
+            "same path ignoring case"
+        );
+        assert!(
+            s.rewrite(conv, id, Some("img/dot.png"), "text", None, &ctx)
+                .is_err(),
+            "binary stays Base64"
+        );
+        assert!(s.rewrite(conv, id, None, "one file", None, &ctx).is_err());
+
+        // Restoring v1 restores its file table.
+        let r = s.rollback(conv, id, 1, &OpContext::user()).unwrap();
+        assert_eq!(r.version.files, a.version.files);
+        assert_eq!(r.version.parent_n, Some(1));
+    }
+
+    #[test]
+    fn single_file_rules_are_unchanged() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let a = s
+            .create(conv, &ArtifactType::Html, "P", "<p>a</p>", &[], &[], &ctx)
+            .unwrap();
+        assert!(a.version.files.is_empty());
+        assert!(
+            s.update(conv, a.artifact_id, Some("index.tsx"), "a", "b", &ctx)
+                .is_err()
+        );
+        assert!(
+            s.rewrite(conv, a.artifact_id, Some("index.tsx"), "b", None, &ctx)
+                .is_err()
+        );
+        // Not both, and only React can have files.
+        assert!(
+            s.create(conv, &ArtifactType::React, "A", "x", &app(), &[], &ctx)
+                .is_err()
+        );
+        assert!(
+            s.create(conv, &ArtifactType::Html, "A", "", &app(), &[], &ctx)
+                .is_err()
+        );
+        let json: Option<String> = c
+            .query_row(
+                "SELECT files FROM artifact_versions WHERE artifact_id = ?1",
+                [a.artifact_id.to_string()],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(json, None, "single-file versions store no files");
+    }
+
+    #[test]
+    fn a_redaction_clears_the_files_too() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let tagged = OpContext::model(None).with_origins(Origins::one(
+            OriginId::mcp("gmail").unwrap(),
+            Stamp {
+                generation: 0,
+                first_at_ms: 1,
+            },
+        ));
+        let a = s
+            .create(
+                Id::new(),
+                &ArtifactType::React,
+                "App",
+                "",
+                &app(),
+                &[],
+                &tagged,
+            )
+            .unwrap();
+        remove_by_origin(
+            &c,
+            &Removal::Revoke {
+                origin: OriginId::mcp("gmail").unwrap(),
+                up_to_generation: 0,
+            },
+        )
+        .unwrap();
+        let v = s.latest(a.artifact_id).unwrap();
+        assert_eq!(v.content, MARKER_REVOKED);
+        assert!(v.files.is_empty());
+        // The trigger allows only that: files can't be changed otherwise.
+        let other = s
+            .create(
+                Id::new(),
+                &ArtifactType::React,
+                "B",
+                "",
+                &app(),
+                &[],
+                &OpContext::user(),
+            )
+            .unwrap();
+        assert!(
+            c.execute(
+                "UPDATE artifact_versions SET files = '[]' WHERE artifact_id = ?1",
+                [other.artifact_id.to_string()]
+            )
+            .is_err()
+        );
+    }
+
+    /// The new column is additive: a database from before it keeps its rows, which read back
+    /// as single-file versions, and the append-only rule still holds.
+    #[test]
+    fn the_files_migration_keeps_existing_rows() {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+        let all = migrations();
+        for m in &all[..all.len() - 1] {
+            c.execute_batch(m).unwrap();
+        }
+        c.execute_batch(
+            "INSERT INTO artifact_artifacts (id, conversation_id, artifact_type, title, created_at, updated_at)
+               VALUES ('00000000-0000-4000-8000-000000000001', '00000000-0000-4000-8000-000000000002', '{\"kind\":\"react\"}', 'Old', 't', 't');
+             INSERT INTO artifact_versions (artifact_id, n, content, author, created_at)
+               VALUES ('00000000-0000-4000-8000-000000000001', 1, 'export default () => null;', 'model', 't');",
+        )
+        .unwrap();
+        c.execute_batch(all[all.len() - 1]).unwrap();
+        let s = ArtifactStore::new(&c);
+        let id = Id(uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000001").unwrap());
+        let v = s.latest(id).unwrap();
+        assert_eq!(v.content, "export default () => null;");
+        assert!(v.files.is_empty());
+        assert!(
+            c.execute("UPDATE artifact_versions SET content = 'x'", [])
+                .is_err()
+        );
+        // And it carries on: a single-file patch on the old row works.
+        let conv = Id(uuid::Uuid::parse_str("00000000-0000-4000-8000-000000000002").unwrap());
+        assert!(
+            s.update(conv, id, None, "null", "1", &OpContext::user())
+                .is_ok()
+        );
+    }
+}
+
+#[cfg(test)]
+mod capability_tests {
+    use super::tests::db;
+    use super::*;
+
+    #[test]
+    fn a_version_keeps_what_it_asks_for() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let storage = ArtifactCapability::Storage;
+        let a = s
+            .create(
+                conv,
+                &ArtifactType::React,
+                "A",
+                "x",
+                &[],
+                &[storage, storage],
+                &ctx,
+            )
+            .unwrap();
+        assert_eq!(a.version.capabilities, [storage], "sorted and unique");
+        assert_eq!(s.latest(a.artifact_id).unwrap().capabilities, [storage]);
+        let id = a.artifact_id;
+        // A patch and a rewrite without capabilities keep them; a rewrite can change them.
+        assert_eq!(
+            s.update(conv, id, None, "x", "y", &ctx)
+                .unwrap()
+                .version
+                .capabilities,
+            [storage]
+        );
+        assert_eq!(
+            s.rewrite(conv, id, None, "z", None, &ctx)
+                .unwrap()
+                .version
+                .capabilities,
+            [storage]
+        );
+        assert!(
+            s.rewrite(conv, id, None, "w", Some(&[]), &ctx)
+                .unwrap()
+                .version
+                .capabilities
+                .is_empty()
+        );
+        // Restoring v1 restores what it asked for.
+        assert_eq!(
+            s.rollback(conv, id, 1, &OpContext::user())
+                .unwrap()
+                .version
+                .capabilities,
+            [storage]
+        );
+        // Stored as part of the version: no update in place, and a redaction keeps it.
+        assert!(
+            c.execute(
+                "UPDATE artifact_versions SET capabilities = NULL WHERE artifact_id = ?1",
+                [id.to_string()]
+            )
+            .is_err()
+        );
     }
 }

@@ -38,6 +38,8 @@ const noAddons = {
   addonConsent: async () => null,
   addonSetPermission: async () => null,
   addonSetEnabled: async () => null,
+  addonCloudConsentBegin: async () => "consent",
+  addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
   addonsSetPaused: async () => null,
@@ -200,6 +202,8 @@ function fakeApi() {
     compute: null,
   });
   const api: Api = {
+    mcpSandboxActivity: async () => [],
+    pickMcpFolder: async () => null,
     // The Windows artifact webview has no browser equivalent.
     artifactChildOpen: async () => {
       throw { code: "invalid", message: "the artifact webview is only used on Windows" };
@@ -230,15 +234,22 @@ function fakeApi() {
     hfTokenStatus: async () => false,
     setHfToken: async () => true,
     deleteHfToken: async () => false,
-    listMcpServers: async () => ({ servers: [], local_servers_allowed: true }),
-    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
-    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    listMcpServers: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
+    sandboxPermissionStatus: async () => ({ state: "not_needed" }),
+    sandboxPermissionAllow: async () => ({ state: "allowed", since_ms: 0 }),
+    sandboxPermissionRemove: async () => ({ state: "not_allowed" }),
+    sandboxPermissionCancel: async () => null,
+    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
+    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     connectCatalogue: async () => ({ entries: [] }),
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "not in the list" };
+    },
     connectService: async () => ({ entries: [] }),
-    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     reconnectMcpServer: async () => null,
     signInMcpServer: async () => null,
-    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     markMcpToolsReviewed: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
@@ -328,6 +339,112 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listDefinitions: async () => ({ definitions: [], files: [] }),
+    saveDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setDefinitionStatus: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    getMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setMemorySettings: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listPendingMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryWhy: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    editMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoDismissMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    exportMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listWaitingMap: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepEntitiesSeparate: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    mergeMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     addProjectFiles: async (pid) => {
       const added = project.pick.map((x) => ({
         id: id(),
@@ -457,6 +574,9 @@ function fakeApi() {
       if (!a) throw { code: "not_found", message: "gone" };
       return structuredClone(a);
     },
+    artifactRenderOpen: async () => ({ render: "r", token: "t" }),
+    artifactRenderClose: async () => null,
+    artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
     rollbackArtifact: async (_cid, aid, to) => {
       const a = artifacts.find((x) => x.id === aid);
       const src = a?.versions.find((v) => v.n === to);
@@ -1882,10 +2002,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Node"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Memory", "Node"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -1908,6 +2028,7 @@ describe("Settings sections (#174)", () => {
         needs_consent: false,
         waiting: 0,
         has_jobs: false,
+        cloud_refused: null,
       },
     ];
     render(<App api={api} />);
@@ -1919,6 +2040,7 @@ describe("Settings sections (#174)", () => {
         "Models",
         "Tools",
         "Skills",
+        "Memory",
         "Node",
         "Add-ons",
       ]),

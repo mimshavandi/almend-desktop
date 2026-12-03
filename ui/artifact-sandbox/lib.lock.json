@@ -1,0 +1,15 @@
+{
+  "/lib/react@19.3.1/react.js": "2990d9fc62ec1fb359ac21621fe9e3a8a3feb4989df27697520e7e6fccb9e24b",
+  "/lib/react@19.3.1/jsx-runtime.js": "90a24710a4e907c937d45e516d5573459c1a506bf64fde742a3054ef642843f0",
+  "/lib/react-dom@19.3.1/react-dom.js": "a257edf91f6434cc23dc65207113bc33a87a448bef0f463516ad711d6c787e29",
+  "/lib/react-dom@19.3.1/client.js": "8f4eb57565e60c553e488105f3ae132a76d2e144c46dad14f3864fbc9121b274",
+  "/lib/recharts@3.11.3/recharts.js": "6ccbc482b9831212a26b57f4696615c15deca8aca00eb59522aa5fb336300304",
+  "/lib/lucide-react@1.85.0/lucide-react.js": "fc448bd9e25f67048198bceb3fd6c86646f8be09b24dcc1fb81af2f3c469fa77",
+  "/lib/d3@7.9.2/d3.js": "4cefaed537cd070285f1b2fc19ccf09e3e583313217cddc0fd5d3d3971cd2101",
+  "/lib/three@0.187.0/three.js": "f33baf71916df871de7d22e8ad413b678b83abb343d4465e4aa090c91fbac172",
+  "/lib/papaparse@5.7.1/papaparse.js": "614087edf9230f3ff9cfeea6bb04e3336e469dff41cc62a15252bbc0b923a7a9",
+  "/lib/xlsx@0.20.3/xlsx.js": "3b23d139c1ae011c7c7ab45503f680611a3d16e54c5fecb040632c22f1563ea7",
+  "/lib/mathjs@15.3.0/mathjs.js": "f1f707bf50bf2c1aee1ce7fd893993bc3e8c32652868fbe0f28b05c20f5fcdf4",
+  "/lib/date-fns@4.4.0/date-fns.js": "514053025b76dee6377324b3c0cde8fc572b756eda4c085281d196f7e03f8e6a",
+  "/lib/tailwindcss@4.3.5/tailwind.js": "ab2719758bb225e1a321540d2740043c2ee0f24b62e5c81ea07afd75ee969c46"
+}

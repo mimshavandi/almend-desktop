@@ -9,6 +9,11 @@ pub struct CatalogEntry {
     pub id: String,
     pub name: String,
     pub repo: String,
+    /// The Hub repo this file was made from (the original weights), as curated here. It's
+    /// what an adapter must have been trained on (#589). `None` for models adapters
+    /// don't apply to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<String>,
     /// Hugging Face commit the file is pinned to.
     pub revision: String,
     pub file: String,
@@ -31,6 +36,11 @@ pub struct CatalogEntry {
     /// [`Catalog::recommended_for`] picks it for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub recommended: Option<Recommendation>,
+    /// The context and KV cache to load this model with on a machine where they fit
+    /// ([`crate::fit::pinned`]), instead of llama.cpp's default (#586). `None`: the fit
+    /// estimator decides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load: Option<LoadPin>,
     /// SHA-256 of the chat template in the pinned file, the original the model check
     /// compares other copies of this model with (#421). Only the hash is kept here; the
     /// template itself is the model publisher's, read from the file when it's needed.
@@ -54,6 +64,19 @@ pub struct EffectiveContext {
     /// When it was measured (YYYY-MM-DD).
     pub measured: String,
     pub source: String,
+}
+
+/// Load settings a catalogue entry pins (`{"n_ctx": 32768, "kv": "q8_0"}`). A key it
+/// doesn't know fails the catalogue, so a misspelt one can't silently drop a setting.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoadPin {
+    pub n_ctx: u32,
+    pub kv: crate::fit::KvType,
+    /// The most RAM, in MiB, the prompt cache may keep for other chats while this pin
+    /// applies (lower than the machine's default, to keep headroom). `None`: the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_mib: Option<u32>,
 }
 
 /// For which machines a catalogue model is recommended.
@@ -247,6 +270,7 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
             quant: Some(m.quant.clone()),
+            embedding: false,
         };
         let r = crate::fit(&fp, &crate::Machine::unified(8 * crate::fit::GIB));
         assert_eq!(r.status, dn_core::model::FitStatus::Ready);
@@ -338,6 +362,57 @@ mod tests {
     /// default the notes already name for 8 GB and 16 GB machines. The chip comes from this
     /// data, not from the UI.
     #[test]
+    fn a_misspelt_load_pin_key_fails_instead_of_dropping_the_setting() {
+        let ok: LoadPin =
+            serde_json::from_str(r#"{"n_ctx": 32768, "kv": "q8_0", "prompt_cache_mib": 1024}"#)
+                .unwrap();
+        assert_eq!(ok.prompt_cache_mib, Some(1024));
+        assert!(
+            serde_json::from_str::<LoadPin>(
+                r#"{"n_ctx": 32768, "kv": "q8_0", "prompt_cache_mb": 1024}"#
+            )
+            .is_err()
+        );
+    }
+
+    /// Every pinned context is no longer than its file was trained for. Reads the pinned
+    /// files from the Hugging Face cache (`HF_HUB_CACHE`, else `~/.cache/huggingface/hub`),
+    /// so it's ignored where they aren't downloaded:
+    ///
+    /// ```sh
+    /// cargo test -p dn-models -- --ignored pinned_contexts_are_within_the_trained_context
+    /// ```
+    #[test]
+    #[ignore = "needs the pinned files in the Hugging Face cache"]
+    fn pinned_contexts_are_within_the_trained_context() {
+        let hub = std::env::var_os("HF_HUB_CACHE")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::PathBuf::from(std::env::var_os("HOME").unwrap())
+                    .join(".cache/huggingface/hub")
+            });
+        let c = Catalog::builtin();
+        let pinned: Vec<&CatalogEntry> = c.models.iter().filter(|m| m.load.is_some()).collect();
+        assert!(!pinned.is_empty());
+        for m in pinned {
+            let path = hub
+                .join(format!("models--{}", m.repo.replace('/', "--")))
+                .join("snapshots")
+                .join(&m.revision)
+                .join(&m.file);
+            let g = crate::Gguf::open(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+            let trained = crate::fit::ModelFootprint::from_gguf(&g).n_ctx_train;
+            let pin = m.load.unwrap();
+            assert!(
+                pin.n_ctx <= trained,
+                "{}: pinned {} > trained {trained}",
+                m.id,
+                pin.n_ctx
+            );
+        }
+    }
+
+    #[test]
     fn the_recommended_models_follow_the_machine_memory() {
         let c = Catalog::builtin();
         let gb = |n: u64| n * crate::fit::GIB;
@@ -355,9 +430,22 @@ mod tests {
         assert_eq!(ids(gb(8)), eight);
         assert_eq!(ids(gb(8) - gb(1) / 4), eight);
         assert_eq!(ids(gb(12)), eight);
-        // 16 GB and more: the 16 GB pick only, never two chat picks.
+        // 16 GB up to 31 GB: the 16 GB pick only, never two chat picks.
         assert_eq!(ids(gb(16)), ["qwen3-8b-q4_k_m", search]);
-        assert_eq!(ids(gb(64)), ["qwen3-8b-q4_k_m", search]);
+        assert_eq!(ids(gb(24)), ["qwen3-8b-q4_k_m", search]);
+        // 32 GB and more: the 32 GB pick (#586), pinned at 32k with a q8_0 KV cache.
+        let big = ["qwen3-30b-a3b-iq4_xs", search];
+        assert_eq!(ids(gb(32)), big);
+        assert_eq!(ids(gb(32) - gb(1) / 4), big);
+        assert_eq!(ids(gb(64)), big);
+        assert_eq!(
+            c.get("qwen3-30b-a3b-iq4_xs").unwrap().load,
+            Some(LoadPin {
+                n_ctx: 32768,
+                kv: crate::fit::KvType::Q8_0,
+                prompt_cache_mib: Some(1024),
+            })
+        );
         // Each memory pick is the model its notes call the default for that size.
         for m in &c.models {
             if let Some(Recommendation::ForMemory { memory_gb }) = m.recommended {

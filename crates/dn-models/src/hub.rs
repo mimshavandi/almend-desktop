@@ -381,6 +381,10 @@ pub struct RepoInfo {
     /// Model card page (`{endpoint}/{repo}`), to show before download.
     pub card_url: String,
     pub tags: Vec<String>,
+    /// The repo the card says this one is based on (`base_model`), at this revision. The
+    /// repo's author wrote it, so it's a claim, not a fact (#589).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_upstream: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -436,6 +440,10 @@ pub struct SourceManifest {
     pub card_url: String,
     /// Seconds since the Unix epoch.
     pub downloaded_at: u64,
+    /// [`RepoInfo::claimed_upstream`] at the downloaded revision: what the card says the
+    /// model is based on. A claim, shown as one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub claimed_upstream: Option<String>,
     /// Where the model's chat template comes from; `None` for embedding models and
     /// projectors (and manifests written before T-INF-23).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -452,6 +460,17 @@ impl SourceManifest {
     pub fn read(first_part: &Path) -> Option<Self> {
         serde_json::from_slice(&std::fs::read(Self::path_for(first_part)).ok()?).ok()
     }
+}
+
+/// A card's `base_model`: one repo id, as a string or a one-item list. Anything else (none,
+/// several, not a repo id) is no claim.
+fn claimed_upstream(v: &serde_json::Value) -> Option<String> {
+    let id = match v {
+        serde_json::Value::String(s) => s.as_str(),
+        serde_json::Value::Array(a) if a.len() == 1 => a[0].as_str()?,
+        _ => return None,
+    };
+    validate_repo_id(id).ok().map(|()| id.to_string())
 }
 
 /// `owner/name`, each part `[A-Za-z0-9._-]`, not `.`/`..`.
@@ -566,7 +585,7 @@ impl HubClient {
             .https_only(!loopback)
             .connect_timeout(Duration::from_secs(15))
             .read_timeout(Duration::from_secs(60))
-            .user_agent(concat!("demios/", env!("CARGO_PKG_VERSION")))
+            .user_agent(concat!("almend/", env!("CARGO_PKG_VERSION")))
             .build()
             .map_err(|e| HubError::Http(e.to_string()))?;
         Ok(Self {
@@ -719,6 +738,7 @@ impl HubClient {
             private: v["private"].as_bool().unwrap_or(false),
             license: license_of(&v, &tags),
             card_url: format!("{}/{repo}", self.endpoint()),
+            claimed_upstream: claimed_upstream(&v["cardData"]["base_model"]),
             tags,
         })
     }
@@ -977,6 +997,77 @@ impl HubClient {
             .to_string())
     }
 
+    /// The whole of a small repo file at `info`'s pinned commit, at most `max` bytes. Its
+    /// size must be the listed one. Used for `adapter_config.json` (#589).
+    pub async fn small_file(&self, info: &RepoInfo, file: &RepoFile, max: u64) -> Result<Vec<u8>> {
+        if file.size > max {
+            return Err(HubError::Parse(format!(
+                "{} is larger than {max} bytes",
+                file.path
+            )));
+        }
+        let url = reqwest::Url::parse(&self.file_url(&info.id, &info.sha, &file.path)?)
+            .map_err(|e| HubError::Parse(e.to_string()))?;
+        let mut resp = self.get(url, Some(&info.id)).await?;
+        let mut body = Vec::new();
+        while let Some(c) = resp
+            .chunk()
+            .await
+            .map_err(|e| HubError::Http(e.without_url().to_string()))?
+        {
+            if (body.len() + c.len()) as u64 > file.size {
+                return Err(HubError::Parse(format!(
+                    "{} is larger than listed",
+                    file.path
+                )));
+            }
+            body.extend_from_slice(&c);
+        }
+        if body.len() as u64 != file.size {
+            return Err(HubError::Parse(format!(
+                "{}'s size differs from the listing",
+                file.path
+            )));
+        }
+        Ok(body)
+    }
+
+    /// Downloads one LFS file of `info` (pinned) to `dest`, verified against its listed
+    /// size and sha256, with the same token rules as [`pull`](Self::pull). A file without a
+    /// sha256 is refused before anything is fetched.
+    pub async fn download_file(
+        &self,
+        info: &RepoInfo,
+        file: &RepoFile,
+        dest: &Path,
+        progress: &mut (dyn FnMut(u64, u64) + Send),
+    ) -> Result<PathBuf> {
+        let Some(sha) = file.sha256.as_deref() else {
+            return Err(HubError::NoChecksum(file.path.clone()));
+        };
+        let url = self.file_url(&info.id, &info.sha, &file.path)?;
+        let same_origin = reqwest::Url::parse(&url)
+            .map(|u| self.same_origin(&u))
+            .unwrap_or(false);
+        let bearer = self
+            .token
+            .as_ref()
+            .filter(|_| same_origin)
+            .map(|t| t.expose());
+        Ok(download::download_to(
+            &self.http,
+            &Expected {
+                url: &url,
+                size: file.size,
+                sha256: sha,
+                bearer,
+            },
+            dest,
+            progress,
+        )
+        .await?)
+    }
+
     /// Where [`pull`](Self::pull) stores `path` of `repo`: `models_dir/hf/<owner>--<name>/<path>`.
     pub fn local_path(models_dir: &Path, repo: &str, path: &str) -> Result<PathBuf> {
         validate_repo_id(repo)?;
@@ -1059,6 +1150,7 @@ impl HubClient {
             files: variant.files.clone(),
             license: info.license.clone(),
             card_url: info.card_url.clone(),
+            claimed_upstream: info.claimed_upstream.clone(),
             downloaded_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map(|d| d.as_secs())
@@ -1854,6 +1946,7 @@ mod tests {
             license: LicenseInfo::classify(Some("mit"), None, None),
             card_url: String::new(),
             tags: vec![],
+            claimed_upstream: None,
         };
         let v = GgufVariant {
             name: "m".into(),
@@ -1988,6 +2081,7 @@ mod tests {
             license: LicenseInfo::classify(Some("mit"), None, None),
             card_url: String::new(),
             tags: vec![],
+            claimed_upstream: None,
         };
         let v = GgufVariant {
             name: "m".into(),
@@ -2038,6 +2132,7 @@ mod tests {
             license: LicenseInfo::classify(Some("mit"), None, None),
             card_url: String::new(),
             tags: vec![],
+            claimed_upstream: None,
         };
         let fp = client(&s.url, None).footprint(&info, &v).await.unwrap();
         // Both parts' tensors count (sizes include each part's alignment padding).
@@ -2063,6 +2158,7 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
             quant: Some("Q4_K_M".into()),
+            embedding: false,
         };
         let other = GgufVariant {
             name: "m-Q8_0".into(),
@@ -2185,6 +2281,7 @@ mod tests {
             license: LicenseInfo::classify(None, None, None),
             card_url: String::new(),
             tags: vec![],
+            claimed_upstream: None,
         };
         let v = GgufVariant {
             name: "m".into(),
@@ -2198,5 +2295,22 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(e, HubError::NoChecksum(_)));
+    }
+
+    #[test]
+    fn a_card_base_model_is_one_repo_id_or_no_claim() {
+        let c = |v: serde_json::Value| claimed_upstream(&v);
+        assert_eq!(
+            c(serde_json::json!("org/Base-8")),
+            Some("org/Base-8".into())
+        );
+        assert_eq!(
+            c(serde_json::json!(["org/Base-8"])),
+            Some("org/Base-8".into())
+        );
+        assert_eq!(c(serde_json::json!(["a/b", "c/d"])), None, "several bases");
+        assert_eq!(c(serde_json::json!("../etc")), None);
+        assert_eq!(c(serde_json::json!("not a repo")), None);
+        assert_eq!(c(serde_json::Value::Null), None);
     }
 }

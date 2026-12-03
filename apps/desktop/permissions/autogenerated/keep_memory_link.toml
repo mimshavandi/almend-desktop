@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-keep-memory-link"
+description = "Enables the keep_memory_link command without any pre-configured scope."
+commands.allow = ["keep_memory_link"]
+
+[[permission]]
+identifier = "deny-keep-memory-link"
+description = "Denies the keep_memory_link command without any pre-configured scope."
+commands.deny = ["keep_memory_link"]
