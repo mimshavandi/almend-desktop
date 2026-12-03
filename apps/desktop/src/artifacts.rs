@@ -552,6 +552,13 @@ impl ToolExecutor for RunTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            // A tool that keeps what it's given (an add-on's) starts from what the run read:
+            // the chat's stored content and this run's results (ADR-0022 Amendment A).
+            let mut ctx = ctx.clone();
+            if let Some(g) = &self.gate {
+                ctx.origins = ctx.origins.union(&g.read());
+            }
+            let ctx = &ctx;
             let out = self.execute_inner(call, ctx).await?;
             Ok(match &self.gate {
                 Some(g) => g.admit(g.stamp(call, out)),

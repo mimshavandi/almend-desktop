@@ -324,6 +324,7 @@ mod tests {
             cancel: crate::CancelToken::new(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         }
     }
 
