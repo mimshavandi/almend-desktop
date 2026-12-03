@@ -2388,6 +2388,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),
@@ -2467,6 +2468,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),

@@ -315,18 +315,45 @@ pub async fn run_with_receipt(
     let answer = text.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let db = app.db().map_err(|e| PluginError::failed(e.to_string()))?;
-        // The receipt keeps what its run read (ADR-0022 Amendment A), as a held call does.
-        dn_store::retention::check_writable(&db, &taint).map_err(|_| {
-            PluginError::not_allowed(
-                "Access to a service this run read from ended, so the answer wasn't kept",
-            )
-        })?;
-        store::add_receipt(&db, &caller.plugin_id, receipt, &model, &answer, &taint)
-            .map_err(|e| PluginError::failed(e.to_string()))
+        keep_receipt(&db, &caller, receipt, &model, &answer, &taint)
     })
     .await
     .map_err(|e| PluginError::failed(e.to_string()))??;
     Ok((text, dn_plugin_api::ReceiptId(receipt)))
+}
+
+/// Keeps a receipt with the origins its run read (ADR-0022 Amendment A), checked as a held
+/// call is: the add-on's grant for each ruled service and the revocation state, in the same
+/// transaction as the insert. The take-away of a grant holds this connection while it
+/// commits, so a take-away during a run is seen here, and no tagged receipt is left behind.
+pub(crate) fn keep_receipt(
+    db: &rusqlite::Connection,
+    caller: &Caller,
+    receipt: dn_core::Id,
+    model: &ModelRef,
+    answer: &str,
+    taint: &dn_core::origin::Origins,
+) -> Result<(), PluginError> {
+    let failed = |e: &dyn std::fmt::Display| PluginError::failed(e.to_string());
+    let tx = db.unchecked_transaction().map_err(|e| failed(&e))?;
+    if !taint.is_empty() {
+        let settings = crate::settings::load(&tx).map_err(|e| failed(&e))?;
+        if let Some(o) = super::backend::missing_grant(&tx, &settings, &caller.plugin_id, taint) {
+            return Err(PluginError::not_allowed(format!(
+                "{} may no longer read {}, so the answer wasn't kept",
+                caller.plugin_name,
+                crate::origins::service_name(&settings, &o)
+            )));
+        }
+        dn_store::retention::check_writable(&tx, taint).map_err(|_| {
+            PluginError::not_allowed(
+                "Access to a service this run read from ended, so the answer wasn't kept",
+            )
+        })?;
+    }
+    store::add_receipt(&tx, &caller.plugin_id, receipt, model, answer, taint)
+        .map_err(|e| failed(&e))?;
+    tx.commit().map_err(|e| failed(&e))
 }
 
 /// The model call runs as its own task: when the job is stopped (its time budget ends,

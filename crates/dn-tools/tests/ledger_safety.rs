@@ -375,6 +375,7 @@ async fn unknown_outcome_blocks_ask_once_grant_and_fresh_call_ids() {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
+        origins: Default::default(),
     };
     let out = ToolExecutor::execute(
         ex.as_ref(),

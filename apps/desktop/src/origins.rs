@@ -4,7 +4,7 @@
 use crate::error::IpcResult;
 use crate::settings::Settings;
 use dn_core::model::ModelRef;
-use dn_core::origin::{Locality, OriginId, Origins, Rule, rule_named};
+use dn_core::origin::{Locality, OriginId, Origins, Removal, Rule, Stamp, rule_named};
 use dn_store::retention::{PresentFn, RemoveFn};
 
 /// Every store of content from a connected service, copies first and the source last
@@ -32,6 +32,65 @@ pub const PRESENT: &[PresentFn] = &[
     dn_knowledge::origins_present,
     dn_store::retention::origins_present,
 ];
+
+/// Stores in files of their own (an add-on's database, #600), outside the main database's
+/// transaction. They run right after it; a failure is logged, and the removal runs again
+/// at the next start (its revocation is recorded) and in the hourly sweep.
+pub type FileRemoveFn = fn(&crate::state::AppState, &Removal) -> Result<usize, String>;
+/// Their origins, for the age sweep.
+pub type FilePresentFn = fn(&crate::state::AppState) -> Result<Vec<(OriginId, Stamp)>, String>;
+pub const FILE_REMOVERS: &[FileRemoveFn] = &[];
+pub const FILE_PRESENT: &[FilePresentFn] = &[];
+
+/// Runs [`FILE_REMOVERS`] for `removal`. Returns how many rows changed.
+pub fn run_file_removers(state: &crate::state::AppState, removal: &Removal) -> usize {
+    let mut changed = 0;
+    for remove in FILE_REMOVERS {
+        match remove(state, removal) {
+            Ok(n) => changed += n,
+            Err(e) => {
+                tracing::warn!("couldn't remove content from a file store, retried later: {e}")
+            }
+        }
+    }
+    changed
+}
+
+/// The file stores' content past its rule's age goes too (ADR-0022 §2).
+fn sweep_files(state: &crate::state::AppState, settings: &Settings) -> usize {
+    let Ok(now) = state
+        .db()
+        .map_err(|e| e.message)
+        .and_then(|db| dn_store::retention::clock_now(&db).map_err(|e| e.to_string()))
+    else {
+        return 0;
+    };
+    let mut changed = 0;
+    for present in FILE_PRESENT {
+        let found = match present(state) {
+            Ok(f) => f,
+            Err(e) => {
+                tracing::warn!("couldn't list a file store's origins: {e}");
+                continue;
+            }
+        };
+        for (origin, stamp) in found {
+            let Some(max) = rule_for(settings, &origin).and_then(|r| r.max_age_ms()) else {
+                continue;
+            };
+            if stamp.first_at_ms <= now - max {
+                changed += run_file_removers(
+                    state,
+                    &Removal::Expire {
+                        origin,
+                        before_ms: now - max,
+                    },
+                );
+            }
+        }
+    }
+    changed
+}
 
 /// How often the age sweep runs while the app is open (it also runs at start-up).
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -74,7 +133,16 @@ impl crate::state::AppState {
     /// [`purge_server`] on the app's database. Blocking.
     pub fn purge_server_content(&self, server_id: &str) -> IpcResult<usize> {
         let settings = self.settings()?;
-        Ok(purge_server(&mut *self.db()?, &settings, server_id)?)
+        let n = purge_server(&mut *self.db()?, &settings, server_id)?;
+        // The file stores, after the main transaction (its revocation is recorded).
+        let mut files = 0;
+        if let Ok(origin) = OriginId::mcp(server_id)
+            && let Ok(Some(removal)) = dn_store::retention::recorded_revocations(&*self.db()?)
+                .map(|all| all.into_iter().find(|r| r.origin() == &origin))
+        {
+            files = run_file_removers(self, &removal);
+        }
+        Ok(n + files)
     }
 
     /// [`on_start`] on the app's database: recorded revocations run again (output a call
@@ -82,15 +150,28 @@ impl crate::state::AppState {
     /// Blocking.
     pub fn sweep_expired(&self) -> IpcResult<usize> {
         let settings = self.settings()?;
-        Ok(on_start(&mut *self.db()?, &settings)?)
+        let n = on_start(&mut *self.db()?, &settings)?;
+        let mut files = 0;
+        if !FILE_REMOVERS.is_empty() {
+            for removal in dn_store::retention::recorded_revocations(&*self.db()?)? {
+                files += run_file_removers(self, &removal);
+            }
+            files += sweep_files(self, &settings);
+        }
+        Ok(n + files)
     }
 
     /// Runs [`Self::sweep_expired`] every [`SWEEP_EVERY`] while the app is open.
     pub(crate) fn start_retention_sweep(self: &std::sync::Arc<Self>) {
         let state = std::sync::Arc::downgrade(self);
         tauri::async_runtime::spawn(async move {
+            // The file stores weren't reachable before the app's state existed: their part
+            // of the start-up removal runs now.
+            let mut first = !FILE_REMOVERS.is_empty();
             loop {
-                tokio::time::sleep(SWEEP_EVERY).await;
+                if !std::mem::take(&mut first) {
+                    tokio::time::sleep(SWEEP_EVERY).await;
+                }
                 let Some(st) = state.upgrade() else { return };
                 match tauri::async_runtime::spawn_blocking(move || st.sweep_expired()).await {
                     Ok(Ok(0)) => {}

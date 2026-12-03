@@ -1373,7 +1373,9 @@ impl Executor {
                                 .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?,
                         ),
                         None => dn_core::origin::Origins::new(),
-                    };
+                    }
+                    // The arguments may hold what the calling run read (ADR-0022 A).
+                    .union(&ctx.origins);
                     ledger::claim_tagged(c, key, &id, &scope, &call.arguments, &origins)
                 })? {
                     Claim::Acquired { attempt } => {

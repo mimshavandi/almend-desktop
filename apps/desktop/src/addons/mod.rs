@@ -189,13 +189,14 @@ impl Addons {
             }
             e.registrations = Some(regs);
         }
-        // An add-on no longer in this build leaves nothing behind: its grants, choices,
-        // settings, secrets, jobs and memories. A later build under the same id asks again.
-        if let Some(db) = db.as_deref() {
+        // An add-on no longer in this build keeps its data (deleting it is a deliberate
+        // choice in Settings › Add-ons), but not what the person allowed it: a later build
+        // under the same id asks again. A build without add-ons doesn't touch them.
+        if let Some(db) = db.as_deref().filter(|_| !entries.is_empty()) {
             let present: Vec<&str> = entries.iter().map(|e| e.manifest.id.as_str()).collect();
             for gone in store::known_plugins(db).unwrap_or_default() {
                 if !present.contains(&gone.as_str()) {
-                    forget_plugin(state, db, &gone);
+                    forget_plugin(db, &gone);
                 }
             }
         }
@@ -208,7 +209,7 @@ impl Addons {
 
     /// Lets add-on `id` read content from the connected service `origin`, or takes that
     /// away (ADR-0022 Amendment A). Taking it away removes what the add-on kept from it:
-    /// its memories and held calls holding that content. Blocking.
+    /// its memories, held calls and model receipts holding that content. Blocking.
     pub fn set_origin_grant(
         &self,
         state: &Arc<AppState>,
@@ -219,7 +220,8 @@ impl Addons {
         let (manifest, _, _) = self.find(id)?;
         let origin = dn_core::origin::OriginId::new(origin).map_err(|e| e.to_string())?;
         let settings = state.settings().map_err(|e| e.message)?;
-        if !settings.data_rules.contains_key(origin.as_str()) {
+        // Turning a grant off works for a service that's gone too.
+        if allowed && !settings.data_rules.contains_key(origin.as_str()) {
             return Err(format!(
                 "{origin} isn't a connected service with data rules"
             ));
@@ -229,9 +231,40 @@ impl Addons {
             return store::grant_origin(&db, &manifest.id, &origin, dn_store::now_ms())
                 .map_err(|e| e.to_string());
         }
-        if store::revoke_origin(&db, &manifest.id, &origin).map_err(|e| e.to_string())? {
-            forget_origin(&db, &manifest.id, &origin)?;
+        // The grant and what the add-on kept from it go together, or neither does: a
+        // failure leaves the grant on, so taking it away again retries the removal.
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        if store::revoke_origin(&tx, &manifest.id, &origin).map_err(|e| e.to_string())? {
+            forget_origin(&tx, &manifest.id, &origin)?;
+            tx.commit().map_err(|e| e.to_string())?;
+            drop(db);
+            self.restart_host(state, &manifest.id)?;
         }
+        Ok(())
+    }
+
+    /// Starts the host side of an add-on again (ADR-0022 Amendment A, after a grant it used
+    /// was taken away): every `Host` made before, by a run still going or kept by the
+    /// add-on, is closed, so nothing it read before can be written through it afterwards.
+    /// Its tools and jobs get a new handle. What the add-on keeps in its own memory the host
+    /// can't reach (Amendment A says so).
+    fn restart_host(&self, state: &Arc<AppState>, plugin: &PluginId) -> Result<(), String> {
+        let st = store::state(&*state.db().map_err(|e| e.message)?, plugin)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut entries = lock(&self.entries);
+            let e = entries
+                .iter_mut()
+                .find(|e| &e.manifest.id == plugin)
+                .ok_or_else(|| format!("There is no add-on `{plugin}`."))?;
+            e.grants.close();
+            // One that's stopped (a panic, deleted) stays closed until Almend restarts.
+            if e.loaded() {
+                e.grants = GrantsHandle::new(grants_for(&e.manifest, &st));
+            }
+        }
+        self.sync_tools(state);
+        self.jobs.rebuild(state);
         Ok(())
     }
 
@@ -700,38 +733,45 @@ fn forget_origin(
     }
     dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
     store::remove_plugin_receipts(db, plugin, origin).map_err(|e| e.to_string())?;
+    // The add-on's own database (#600): its rows of `origin` go here too, through
+    // `crate::origins::FILE_REMOVERS`' add-on part (W-inference).
     Ok(())
 }
 
-/// Removes everything of an add-on that's no longer in this build. Failures are logged and
-/// tried again at the next start (it's still known then).
-fn forget_plugin(state: &AppState, db: &rusqlite::Connection, plugin: &str) {
-    let Ok(id) = PluginId::new(plugin) else {
-        tracing::warn!("a stored add-on id is damaged: {plugin}");
-        return;
-    };
-    for key in store::owned(db, store::Owned::Secret, &id).unwrap_or_default() {
-        let name = key.rsplit('/').next().unwrap_or(&key);
-        if let Err(e) = state
-            .keys
-            .store
-            .delete(&dn_secrets::SecretId::addon(id.as_str(), name))
-        {
-            tracing::warn!("could not delete a secret of a removed add-on: {e}");
-            return;
+/// Forgets what the person allowed an add-on that's no longer in this build: its consent,
+/// scopes and grants. Its data stays (content from a ruled service still follows its
+/// rules). Runs at every start while it's missing; idempotent.
+fn forget_plugin(db: &rusqlite::Connection, plugin: &str) {
+    // What it kept from a service it had a grant for goes with that grant, in one go.
+    let r = (|| {
+        let id = PluginId::new(plugin).map_err(|e| e.to_string())?;
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (origin, _) in store::origin_grants(&tx, &id)? {
+            forget_origin(&tx, &id, &origin)?;
+        }
+        store::forget_consent(&tx, plugin).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })();
+    if let Err(e) = r {
+        tracing::warn!(
+            "could not forget the choices of add-on {plugin}, tried again next start: {e}"
+        );
+    }
+}
+
+/// Takes away every add-on's grant for `origin`, whose service is gone with its rules: a
+/// new server under the same id asks again (ADR-0022 Amendment A). What the add-ons kept
+/// from it went with the service's own removal.
+pub fn forget_origin_grants(
+    db: &rusqlite::Connection,
+    origin: &dn_core::origin::OriginId,
+) -> Result<(), String> {
+    for p in store::known_plugins(db).map_err(|e| e.to_string())? {
+        if let Ok(id) = PluginId::new(&p) {
+            store::revoke_origin(db, &id, origin).map_err(|e| e.to_string())?;
         }
     }
-    let r = dn_memory::delete_addon(db, id.as_str())
-        .map(|_| ())
-        .map_err(|e| e.to_string())
-        .and_then(|()| dn_jobs::held::delete_plugin(db, &id).map_err(|e| e.to_string()))
-        .and_then(|()| dn_jobs::store::delete_plugin(db, &id).map_err(|e| e.to_string()))
-        // Last: while anything else is left, the add-on stays known and this runs again.
-        .and_then(|()| store::delete_plugin(db, id.as_str()).map_err(|e| e.to_string()));
-    match r {
-        Ok(()) => tracing::info!("removed the data of add-on {plugin}, which isn't in this build"),
-        Err(e) => tracing::warn!("could not remove the data of add-on {plugin}: {e}"),
-    }
+    Ok(())
 }
 
 /// The host's own part of "Delete all" for add-ons: their secrets, settings, consent,
