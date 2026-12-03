@@ -499,6 +499,7 @@ async fn run(
             cancel: cancel.clone(),
             allowed_tools: Vec::new(),
             incognito: cfg.incognito,
+            origins: Default::default(),
         };
         for (i, call) in calls.iter().enumerate() {
             if time_up() {

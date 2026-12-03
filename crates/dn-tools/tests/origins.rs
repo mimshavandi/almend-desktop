@@ -142,6 +142,7 @@ async fn a_result_returned_after_its_origin_was_revoked_is_refused() {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
+        origins: Default::default(),
     };
 
     // Not revoked: the result carries the origin.
@@ -164,4 +165,55 @@ async fn a_result_returned_after_its_origin_was_revoked_is_refused() {
     let out = running.await.unwrap().unwrap();
     assert!(out.is_error, "{:?}", out.content);
     assert!(out.origins.is_empty());
+}
+
+/// Review of #661: a write call's ledger row takes the calling run's origins, not only its
+/// server's: its arguments may hold what that run read.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_write_calls_ledger_row_carries_the_calling_runs_origins() {
+    use dn_core::capability::{ApprovalPolicy, RiskTier};
+    use dn_store::MigrationSet;
+    let db = Arc::new(std::sync::Mutex::new(
+        dn_store::open_in_memory(&[MigrationSet::new("tool_ledger", dn_tools::migrations())])
+            .unwrap(),
+    ));
+    let (gate, _rx) = dn_tools::ApprovalGate::new(4);
+    let ex = Arc::new(dn_tools::Executor::new(Arc::new(gate), Arc::clone(&db)));
+    ex.add_server(
+        McpClient::new(
+            McpServerConfig::stdio("notes", fixture_server_path().to_string_lossy(), vec![])
+                .unsandboxed(),
+            Arc::new(MemorySecretStore::new()),
+        )
+        .unwrap(),
+    )
+    .await
+    .unwrap();
+    ex.set_overrides(HashMap::from([(
+        "mcp.notes.echo".to_string(),
+        dn_tools::CapabilityOverride {
+            risk: Some(RiskTier::LowWrite),
+            approval: Some(ApprovalPolicy::Auto),
+            ..Default::default()
+        },
+    )]));
+    let gmail = OriginId::new("mcp:gmail").unwrap();
+    let read = {
+        let c = db.lock().unwrap();
+        dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&c, &gmail).unwrap(),
+        )
+    };
+    let ctx =
+        dn_tools::CallContext::new(Some("conv-1".into()), dn_core::Id::new()).with_origins(read);
+    let call = common::call(
+        "c1",
+        "mcp.notes.echo",
+        serde_json::json!({ "text": "Ann's invoice" }),
+    );
+    ex.execute(&ctx, &call).await.unwrap();
+    let c = db.lock().unwrap();
+    let present = dn_tools::ledger::origins_present(&c).unwrap();
+    assert!(present.iter().any(|(o, _)| o == &gmail), "{present:?}");
 }
