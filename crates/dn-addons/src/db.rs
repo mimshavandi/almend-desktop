@@ -146,6 +146,17 @@ pub fn load_or_create_key(
     }
 }
 
+/// The key of `plugin`'s existing database, for the host's own work on it. A missing key is
+/// an error (the removal stays pending), never a new one.
+pub fn existing_key(store: &dyn SecretStore, plugin: &PluginId) -> Result<DbKey, String> {
+    match store.get(&key_id(plugin)).map_err(|e| e.to_string())? {
+        Some(s) => {
+            DbKey::from_hex(s.expose()).ok_or_else(|| "its key in the keychain isn't valid".into())
+        }
+        None => Err("its key isn't in this computer's keychain".into()),
+    }
+}
+
 /// Deletes `plugin`'s database key. Call after [`delete_files`]: a key with no file is
 /// reused, a file with no key can't be read.
 pub fn delete_key(
@@ -415,6 +426,24 @@ impl AddonDb {
     /// Opens (or creates) the database at `path` with `key` and runs the add-on's
     /// `migrations` that haven't run yet.
     pub fn open(path: &Path, key: &DbKey, migrations: &[&str]) -> Result<AddonDb, PluginError> {
+        let mut db = Self::open_inner(path, key)?;
+        db.migrate(migrations)?;
+        Ok(db)
+    }
+
+    /// Opens an existing database for the host's own work (removing content, listing its
+    /// origins) without the add-on's migrations: the add-on may not be in this build any
+    /// more. A file that isn't there is an error.
+    pub fn open_for_host(path: &Path, key: &DbKey) -> Result<AddonDb, PluginError> {
+        if !path.exists() {
+            return Err(PluginError::unavailable(
+                "the add-on's database isn't there",
+            ));
+        }
+        Self::open_inner(path, key)
+    }
+
+    fn open_inner(path: &Path, key: &DbKey) -> Result<AddonDb, PluginError> {
         let conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_CREATE,
@@ -482,7 +511,6 @@ impl AddonDb {
         };
         db.install_hooks()?;
         db.load_keys()?;
-        db.migrate(migrations)?;
         Ok(db)
     }
 
