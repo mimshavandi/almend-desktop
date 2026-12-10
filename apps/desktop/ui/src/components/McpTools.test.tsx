@@ -30,6 +30,7 @@ const tool = (name: string, patch: Partial<McpToolView> = {}): McpToolView => ({
   disabled: false,
   choice: "default",
   approval_required: false,
+  approval_required_by: null,
   flag: null,
   fingerprint: `fp-${name}`,
   ...patch,
@@ -46,6 +47,16 @@ function fake(tools: McpToolView[]) {
         ...view,
         tools: view.tools.map((t) =>
           t.name === name ? { ...t, choice, approval: "always_ask", runs_without_asking: false } : t,
+        ),
+      };
+      return view;
+    },
+    setMcpToolAlwaysAsk: async (_: string, name: string, on: boolean) => {
+      calls.push(["always_ask", { name, on }]);
+      view = {
+        ...view,
+        tools: view.tools.map((t) =>
+          t.name === name ? { ...t, approval_required: on, approval_required_by: on ? ("you" as const) : null } : t,
         ),
       };
       return view;
@@ -252,6 +263,37 @@ describe("McpToolsPanel (T-SHELL-11)", () => {
     await choose(rows[2]!, "Ask once per chat");
     await waitFor(() => expect(calls).toHaveLength(3));
     expect(screen.queryByRole("alertdialog")).toBeNull();
+  });
+
+  it("turns Always ask first on at once, and off only after a confirm", async () => {
+    const { api, calls } = fake([tool("send", { seeded_risk: "external_write" })]);
+    ui(api);
+    const sw = await screen.findByRole("switch", { name: "Always ask first for send" });
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls).toEqual([["always_ask", { name: "send", on: true }]]));
+    fireEvent.click(await screen.findByRole("switch", { name: "Always ask first for send" }));
+    expect(await screen.findByText("Stop always asking for send?")).toBeTruthy();
+    expect(calls.length).toBe(1);
+    fireEvent.click(screen.getByRole("button", { name: "Keep asking" }));
+    await waitFor(() => expect(screen.queryByText("Stop always asking for send?")).toBeNull());
+    expect(calls.length).toBe(1);
+    fireEvent.click(await screen.findByRole("switch", { name: "Always ask first for send" }));
+    const stop = (await screen.findByRole("button", { name: "Stop always asking" })) as HTMLButtonElement;
+    await waitFor(() => expect(stop.disabled).toBe(false), { timeout: 1500 });
+    fireEvent.click(stop);
+    await waitFor(() => expect(calls[1]).toEqual(["always_ask", { name: "send", on: false }]));
+  });
+
+  it("shows a mark from the Connect list as on and locked", async () => {
+    const { api, calls } = fake([
+      tool("send", { seeded_risk: "external_write", approval_required: true, approval_required_by: "catalogue" }),
+    ]);
+    ui(api);
+    const sw = await screen.findByRole("switch", { name: "Always ask first for send" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(sw.hasAttribute("disabled") || sw.getAttribute("aria-disabled") === "true").toBe(true);
+    fireEvent.click(sw);
+    expect(calls).toEqual([]);
   });
 
   it("says when the server isn't connected", async () => {
