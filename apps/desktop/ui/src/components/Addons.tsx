@@ -12,6 +12,7 @@ import {
   type MissedRunRule,
 } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
+import { NodeAddonsCard } from "./NodeAddons";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { permissionHelp, permissionLabel, ruleLabel, runText, scheduleText, sortPermissions, timeText } from "./addonText";
 import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch } from "./primitives";
@@ -76,6 +77,7 @@ export function AddonsPage({ api }: { api: Api }) {
 
   const anyJobs = list.kind === "ready" && list.value.some((a) => a.has_jobs);
   return (
+    <>
     <section className="card" aria-label="Add-ons in this copy of Almend" aria-busy={list.kind === "loading"}>
       <p className="dn-help">
         Built into this copy of Almend. They follow the same rules as everything else: tools ask before they change
@@ -157,6 +159,8 @@ export function AddonsPage({ api }: { api: Api }) {
         </ul>
       )}
     </section>
+    <NodeAddonsCard api={api} />
+    </>
   );
 }
 

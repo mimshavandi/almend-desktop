@@ -156,7 +156,11 @@ export function SettingsView({
   useEffect(() => {
     api
       .addonsList()
-      .then((l) => setHasAddons(l.length > 0))
+      .then(async (l) => {
+        // A build with none of its own still has the page when a paired Node reports some.
+        const node = l.length > 0 ? true : await api.nodeAddons().then((n) => n.addons.length > 0).catch(() => false);
+        setHasAddons(node);
+      })
       .catch((e: unknown) => {
         setHasAddons(false);
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });

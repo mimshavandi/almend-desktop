@@ -152,6 +152,38 @@ pub async fn addon_set_job_enabled(
     .await
 }
 
+/// What the three Node commands answer until a Node's add-ons can be listed and its
+/// consent signed and sent (ADR-0014 §6a, ADR-0016 Amendment B). The window then shows no
+/// "On ‹Node›" card, and nothing pretends to have reached a Node.
+fn node_addons_unavailable<T>() -> IpcResult<T> {
+    Err(IpcError::new(
+        "node_addons_unavailable",
+        "Managing a Node's add-ons from this computer isn't available in this version yet.",
+    ))
+}
+
+/// The add-ons the paired Node reports (the "On ‹Node›" card).
+#[tauri::command]
+pub async fn node_addons() -> IpcResult<serde_json::Value> {
+    node_addons_unavailable()
+}
+
+/// The person's choice for a Node's add-on, to be signed here and sent to the Node.
+#[tauri::command]
+pub async fn node_addon_consent(
+    _id: String,
+    _asked: Vec<String>,
+    _answer: ConsentAnswer,
+) -> IpcResult<()> {
+    node_addons_unavailable()
+}
+
+/// Pauses or resumes every background job on the Node.
+#[tauri::command]
+pub async fn node_addons_set_paused(_paused: bool) -> IpcResult<()> {
+    node_addons_unavailable()
+}
+
 /// The person's missed-run rule; `None` goes back to the add-on's proposal.
 #[tauri::command]
 pub async fn addon_set_missed_rule(
