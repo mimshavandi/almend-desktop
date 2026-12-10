@@ -1,0 +1,4 @@
+data: {"candidates": [{"content": {"parts": [{"text": "Rust 1.99"}],"role": "model"},"index": 0}],"usageMetadata": {"promptTokenCount": 8,"totalTokenCount": 8},"modelVersion": "gemini-2.5-flash","responseId": "REDACTED"}
+
+data: {"candidates": [{"content": {"parts": [{"text": " is out."}],"role": "model"},"finishReason": "STOP","index": 0,"groundingMetadata": {"webSearchQueries": ["rust release"],"groundingChunks": [{"web": {"uri": "https://example.org/rust","title": "example.org"}},{"web": {"uri": "ftp://example.org/x","title": "x"}},{"web": {"uri": "https://example.org/rust","title": "again"}}],"groundingSupports": [{"segment": {"startIndex": 0,"endIndex": 17,"text": "Rust 1.99 is out."},"groundingChunkIndices": [0, 1, 2]}]}}],"usageMetadata": {"promptTokenCount": 8,"candidatesTokenCount": 4,"totalTokenCount": 12},"modelVersion": "gemini-2.5-flash","responseId": "REDACTED"}
+
