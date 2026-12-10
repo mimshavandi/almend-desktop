@@ -308,30 +308,34 @@ fn checked_and_applied(
     .map_err(Refused::unavailable)?;
     let (grants, origins, models_cloud) =
         dn_addons::load::from_signed(&entry.manifest, Some(&v.grants));
-    // Step 3 again, inside the transaction: a removal that committed since refuses it.
     let mut unreadable = None;
-    let applied =
-        dn_addons::consent::apply_consent(&conn, &v.consent, now_ms, || {
-            match signer_holds::<consent::AddonConsent>(&conn, signer, v.consent.signed_at) {
-                Ok(holds) => holds,
-                Err(e) => {
-                    unreadable = Some(e);
-                    false
-                }
+    let applied = dn_addons::consent::apply_consent(
+        &conn,
+        &v.consent,
+        now_ms,
+        // Step 3 again, on the open transaction: a removal that committed since refuses it.
+        |tx| match signer_holds::<consent::AddonConsent>(tx, signer, v.consent.signed_at) {
+            Ok(holds) => holds,
+            Err(e) => {
+                unreadable = Some(e);
+                false
             }
-        });
-    match (applied, unreadable) {
-        (Ok(()), _) => {}
-        (Err(_), Some(cause)) => return Err(Refused::unavailable(cause)),
-        (Err(r), None) => return Err(r.into()),
-    }
-    // In force with the commit, and while the database is still held.
-    entry.set_in_force(
-        grants,
-        super::SignedExtras {
-            origins,
-            models_cloud,
+        },
+        // In force once committed, before `apply_consent` returns: `conn` is still held, so
+        // a removal can't come between the commit and the live grants.
+        || {
+            entry.set_in_force(
+                grants,
+                super::SignedExtras {
+                    origins,
+                    models_cloud,
+                },
+            )
         },
     );
-    Ok(answer)
+    match (applied, unreadable) {
+        (Ok(()), _) => Ok(answer),
+        (Err(_), Some(cause)) => Err(Refused::unavailable(cause)),
+        (Err(r), None) => Err(r.into()),
+    }
 }

@@ -117,18 +117,25 @@ impl From<ApplyRefusal> for ConsentRefusal {
 }
 
 /// Steps 7 and 8, through [`dn_sync::signed::apply`] (one `BEGIN IMMEDIATE` transaction):
-/// `still_valid` (the caller checks membership and `added_at` again, through the same
-/// `conn`: it runs inside the transaction, so it must not lock the connection again, and a
-/// check made elsewhere isn't atomic with the writes) refuses with
-/// [`ConsentRefusal::NotAMember`]; `replaces` must be the tombstone's nonce, `None` only for
-/// an add-on that never had a consent; the nonce mustn't be recorded; the signer and the
-/// Node must have room. Then it records the nonce, replaces the consent in force and writes
-/// the tombstone. All of it, or none.
+/// `still_valid` (the caller checks membership and `added_at` again on the open transaction
+/// it's handed, with [`dn_sync::signed::signer_holds`]; it must not lock the connection
+/// again) refuses with [`ConsentRefusal::NotAMember`]; `replaces` must be the tombstone's
+/// nonce, `None` only for an add-on that never had a consent; the nonce mustn't be recorded;
+/// the signer and the Node must have room. Then it records the nonce, replaces the consent
+/// in force and writes the tombstone. All of it, or none.
+///
+/// `in_force` replaces the add-on's live grants (and what goes with them) with the ones
+/// this consent grants. It runs only after the commit succeeded, and before this returns,
+/// while `conn` is still borrowed: a caller that holds the connection's lock holds it
+/// through both, so a removal of the signer (which drops the grants under the same lock)
+/// comes before the commit, and refuses it, or after the live grants are replaced, and
+/// drops them. Never between.
 pub fn apply_consent(
     conn: &Connection,
     consent: &SignedConsent,
     now_ms: i64,
-    still_valid: impl FnOnce() -> bool,
+    still_valid: impl FnOnce(&Connection) -> bool,
+    in_force: impl FnOnce(),
 ) -> Result<(), ConsentRefusal> {
     let nonce = signed::Nonce {
         signer: &consent.signer,
@@ -165,6 +172,7 @@ pub fn apply_consent(
             )?;
             Ok(())
         },
+        in_force,
     )
 }
 
@@ -273,7 +281,7 @@ mod tests {
         ] {
             let mut x = consent("twin", "aa", 1, None);
             x.signer = bad;
-            let e = apply_consent(&c, &x, 10, || true).unwrap_err();
+            let e = apply_consent(&c, &x, 10, |_| true, || {}).unwrap_err();
             assert_eq!(e, ConsentRefusal::Malformed);
             assert_eq!(e.code(), Some("malformed"));
         }
@@ -284,7 +292,7 @@ mod tests {
     fn a_consent_applies_once_and_its_replay_is_refused() {
         let c = db();
         let first = consent("twin", "aa", 1, None);
-        apply_consent(&c, &first, 10, || true).unwrap();
+        apply_consent(&c, &first, 10, |_| true, || {}).unwrap();
         let stored = signed_consent(&c, &id("twin")).unwrap().unwrap();
         assert_eq!(stored.nonce, first.nonce);
         assert_eq!(stored.message, first.message);
@@ -292,15 +300,15 @@ mod tests {
         assert_eq!(last_nonce(&c, &id("twin")).unwrap(), Some(first.nonce));
         // The same bytes again: `replaces` no longer matches.
         assert_eq!(
-            apply_consent(&c, &first, 11, || true),
+            apply_consent(&c, &first, 11, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         // A consent naming the tombstone but reusing a recorded nonce.
         let reused = consent("twin", "aa", 1, Some(1));
-        let e = apply_consent(&c, &reused, 12, || true).unwrap_err();
+        let e = apply_consent(&c, &reused, 12, |_| true, || {}).unwrap_err();
         assert_eq!((e.code(), e), (Some("replayed"), ConsentRefusal::Replayed));
         // The next one follows the last applied.
-        apply_consent(&c, &consent("twin", "aa", 2, Some(1)), 13, || true).unwrap();
+        apply_consent(&c, &consent("twin", "aa", 2, Some(1)), 13, |_| true, || {}).unwrap();
         assert_eq!(
             last_nonce(&c, &id("twin")).unwrap(),
             Some(2u128.to_be_bytes())
@@ -310,11 +318,12 @@ mod tests {
     #[test]
     fn a_wrong_replaces_is_superseded_and_null_passes_only_for_a_first_consent() {
         let c = db();
-        let e = apply_consent(&c, &consent("twin", "aa", 1, Some(9)), 10, || true).unwrap_err();
+        let e =
+            apply_consent(&c, &consent("twin", "aa", 1, Some(9)), 10, |_| true, || {}).unwrap_err();
         assert_eq!(e.code(), Some("superseded"));
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
+        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 2, Some(9)), 11, || true),
+            apply_consent(&c, &consent("twin", "aa", 2, Some(9)), 11, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         // Delete all clears the consent in force, never the tombstone or the nonces: a null
@@ -327,11 +336,11 @@ mod tests {
         );
         assert_eq!(nonces(&c), 1);
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 3, None), 12, || true),
+            apply_consent(&c, &consent("twin", "aa", 3, None), 12, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         // So is deleting the one add-on.
-        apply_consent(&c, &consent("twin", "aa", 3, Some(1)), 12, || true).unwrap();
+        apply_consent(&c, &consent("twin", "aa", 3, Some(1)), 12, |_| true, || {}).unwrap();
         store::delete_plugin(&c, "twin").unwrap();
         assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
         assert_eq!(
@@ -340,26 +349,27 @@ mod tests {
         );
         assert_eq!(nonces(&c), 2);
         // Another add-on's first consent still passes with null.
-        apply_consent(&c, &consent("brief", "aa", 4, None), 13, || true).unwrap();
+        apply_consent(&c, &consent("brief", "aa", 4, None), 13, |_| true, || {}).unwrap();
     }
 
     #[test]
     fn a_failing_membership_check_leaves_nothing() {
         let c = db();
-        let e = apply_consent(&c, &consent("twin", "aa", 1, None), 10, || false).unwrap_err();
+        let e =
+            apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| false, || {}).unwrap_err();
         assert_eq!(e.code(), Some("not_a_member"));
         assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
         assert_eq!(last_nonce(&c, &id("twin")).unwrap(), None);
         assert_eq!(nonces(&c), 0);
         // The add-on can still have its first consent.
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
+        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
     }
 
     /// A stored id that no longer parses never keeps a device from being removed.
     #[test]
     fn a_bad_stored_plugin_id_does_not_block_removal() {
         let c = db();
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
+        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
         c.execute(
             "INSERT INTO app_addon_signed_consent (plugin_id, signer, signed_at, version,
                 manifest_sha256, nonce, message, signature, applied_at)
@@ -384,9 +394,9 @@ mod tests {
     #[test]
     fn forgetting_a_signer_deletes_only_its_consents() {
         let c = db();
-        apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
-        apply_consent(&c, &consent("brief", "aa", 2, None), 10, || true).unwrap();
-        apply_consent(&c, &consent("notes", "bb", 3, None), 10, || true).unwrap();
+        apply_consent(&c, &consent("twin", "aa", 1, None), 10, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("brief", "aa", 2, None), 10, |_| true, || {}).unwrap();
+        apply_consent(&c, &consent("notes", "bb", 3, None), 10, |_| true, || {}).unwrap();
         let mut gone = store::forget_signer(&c, &device("aa")).unwrap();
         gone.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         assert_eq!(gone, vec![id("brief"), id("twin")]);
@@ -405,11 +415,11 @@ mod tests {
         }
         // The same consent again is refused: its tombstone and its nonce are kept.
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 1, None), 11, || true),
+            apply_consent(&c, &consent("twin", "aa", 1, None), 11, |_| true, || {}),
             Err(ConsentRefusal::Superseded)
         );
         assert_eq!(
-            apply_consent(&c, &consent("twin", "aa", 1, Some(1)), 11, || true),
+            apply_consent(&c, &consent("twin", "aa", 1, Some(1)), 11, |_| true, || {}),
             Err(ConsentRefusal::Replayed)
         );
         // A signer with none is nothing to forget.
@@ -437,7 +447,8 @@ mod tests {
         let c = db();
         let now = 1_000;
         fill(&c, &device("aa"), NONCES_PER_SIGNER, 1_000_000, now + 500);
-        let e = apply_consent(&c, &consent("twin", "aa", 1, None), now, || true).unwrap_err();
+        let e =
+            apply_consent(&c, &consent("twin", "aa", 1, None), now, |_| true, || {}).unwrap_err();
         assert_eq!(
             e,
             ConsentRefusal::TooMany {
@@ -448,7 +459,7 @@ mod tests {
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
         assert_eq!(last_nonce(&c, &id("twin")).unwrap(), None);
         // Another signer has room, until the Node's total is reached.
-        apply_consent(&c, &consent("twin", "bb", 1, None), now, || true).unwrap();
+        apply_consent(&c, &consent("twin", "bb", 1, None), now, |_| true, || {}).unwrap();
         let mut filled = NONCES_PER_SIGNER + 1;
         let mut s = 0;
         while filled < NONCES_TOTAL {
@@ -464,7 +475,8 @@ mod tests {
             s += 1;
         }
         assert_eq!(nonces(&c), NONCES_TOTAL);
-        let e = apply_consent(&c, &consent("brief", "cc", 2, None), now, || true).unwrap_err();
+        let e =
+            apply_consent(&c, &consent("brief", "cc", 2, None), now, |_| true, || {}).unwrap_err();
         assert_eq!(
             e,
             ConsentRefusal::TooMany {
@@ -480,7 +492,7 @@ mod tests {
         let c = db();
         fill(&c, &device("aa"), NONCES_PER_SIGNER, 1_000_000, 500);
         // At 500 the oldest has expired: room for one.
-        apply_consent(&c, &consent("twin", "aa", 1, None), 500, || true).unwrap();
+        apply_consent(&c, &consent("twin", "aa", 1, None), 500, |_| true, || {}).unwrap();
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
         let expires: i64 = c
             .query_row(

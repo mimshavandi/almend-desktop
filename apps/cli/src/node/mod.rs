@@ -2264,6 +2264,11 @@ mod tests {
                 DeviceList::add(&conn, &keys.public(), name, DeviceKind::Desktop, None, 1).unwrap();
             }
             for (m, signer, nonce) in [(&manifests[0], &laptop, 1u128), (&manifests[1], &desk, 2)] {
+                let a = node
+                    .addon_grants
+                    .iter()
+                    .find(|a| a.manifest.id == m.id)
+                    .unwrap();
                 dn_addons::consent::apply_consent(
                     &conn,
                     &dn_addons::consent::SignedConsent {
@@ -2278,21 +2283,18 @@ mod tests {
                         signature: vec![1; 64],
                     },
                     2,
-                    || true,
+                    |_| true,
+                    || {
+                        a.grants.replace(
+                            dn_plugin_api::Grants::new(
+                                m,
+                                dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
+                            )
+                            .unwrap(),
+                        )
+                    },
                 )
                 .unwrap();
-                let a = node
-                    .addon_grants
-                    .iter()
-                    .find(|a| a.manifest.id == m.id)
-                    .unwrap();
-                a.grants.replace(
-                    dn_plugin_api::Grants::new(
-                        m,
-                        dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
-                    )
-                    .unwrap(),
-                );
             }
         }
         let regrouped =
@@ -2350,7 +2352,7 @@ mod tests {
                 addons: std::slice::from_ref(&m),
             };
             let v = dn_addons::signed_consent::verify_consent(&msg, &sig, &ctx).unwrap();
-            dn_addons::consent::apply_consent(&conn, &v.consent, now, || true).unwrap();
+            dn_addons::consent::apply_consent(&conn, &v.consent, now, |_| true, || {}).unwrap();
         }
         drop(node);
         let node = start().await.unwrap();
@@ -2975,6 +2977,177 @@ mod tests {
         remove_member(&shared(node.secrets.clone()), laptop.id(), node.keys.id()).unwrap();
         assert_eq!(consent_signer(&node.db, &twin), None);
         assert!(!may_remember(&node.addon_grants, &twin).await);
+    }
+
+    /// What every connection uses, for a Node that isn't serving.
+    fn shared_of(node: &Node) -> Shared {
+        Shared {
+            keys: node.keys.clone(),
+            db: node.db.clone(),
+            base: Arc::new(StatusBase {
+                name: node.name.clone(),
+                store: node.store.clone(),
+                reach: node.reach,
+            }),
+            #[cfg(unix)]
+            pairing: node.pairing.clone(),
+            secrets: node.secrets.clone(),
+            group: node.group.clone(),
+            records: node.records.clone(),
+            addon_grants: node.addon_grants.clone(),
+        }
+    }
+
+    fn entry<'a>(node: &'a Node, m: &dn_plugin_api::PluginManifest) -> &'a AddonEntry {
+        node.addon_grants
+            .iter()
+            .find(|a| a.manifest.id == m.id)
+            .unwrap()
+    }
+
+    /// A removal of the signer that comes right after a consent's commit, while its live
+    /// grants are being put in force, waits for them and then drops them: it can't land
+    /// between the commit and the live grants and leave them behind.
+    #[tokio::test]
+    async fn a_removal_right_after_the_commit_drops_the_grants_put_in_force() {
+        let dir = TempDir::new("cafter");
+        let (node, laptop, _, [twin, _]) = node_with_consents(&dir.0).await;
+        let shared = shared_of(&node);
+        let entry = entry(&node, &twin);
+        let may =
+            || !consent::tests::denied(&entry.grants, &twin, dn_plugin_api::Permission::Memory);
+        entry.clear_in_force();
+        let (committed_tx, committed) = std::sync::mpsc::channel();
+        let replaced = std::sync::atomic::AtomicBool::new(false);
+        let next = dn_addons::consent::SignedConsent {
+            plugin: twin.id.clone(),
+            signer: laptop.id().to_hex(),
+            signed_at: 1,
+            version: twin.version.clone(),
+            manifest_sha256: dn_plugin_api::manifest_sha256(&twin),
+            nonce: 3u128.to_be_bytes(),
+            replaces: Some(1u128.to_be_bytes()),
+            message: b"dn-addon-consent v1\n{}".to_vec(),
+            signature: vec![1; 64],
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let conn = lock(&node.db);
+                dn_addons::consent::apply_consent(
+                    &conn,
+                    &next,
+                    3,
+                    |_| true,
+                    || {
+                        committed_tx.send(()).unwrap();
+                        // Every chance for the removal to slip in, if it could.
+                        std::thread::sleep(Duration::from_millis(200));
+                        entry.set_in_force(
+                            dn_plugin_api::Grants::new(
+                                &twin,
+                                dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
+                            )
+                            .unwrap(),
+                            SignedExtras {
+                                origins: Vec::new(),
+                                models_cloud: true,
+                            },
+                        );
+                        replaced.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                )
+                .unwrap();
+            });
+            committed.recv().unwrap();
+            remove_member(&shared, laptop.id(), node.keys.id()).unwrap();
+            assert!(
+                replaced.load(std::sync::atomic::Ordering::SeqCst),
+                "the removal waited for the live grants"
+            );
+            assert!(!may(), "and dropped them");
+            assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
+        });
+        assert!(!may());
+        assert_eq!(consent_signer(&node.db, &twin), None);
+    }
+
+    /// A consent applied through the paired channel's handler and its signer removed, from
+    /// two threads with only the database lock between them, many times: whichever goes
+    /// first, once the removal returns the add-on's live grants are none, and stay none.
+    #[tokio::test]
+    async fn applying_and_removing_at_once_never_leaves_a_removed_signers_grants() {
+        let dir = TempDir::new("crace");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let twin = dn_addons::signed_consent::test_util::twin();
+        let node = Node::start_with_addons(
+            &dir.0,
+            Vec::new(),
+            &no_env,
+            vec![Arc::new(Addon(twin.clone())) as Arc<dyn Plugin>],
+        )
+        .await
+        .unwrap();
+        let shared = shared_of(&node);
+        let entry = entry(&node, &twin);
+        let may =
+            || !consent::tests::denied(&entry.grants, &twin, dn_plugin_api::Permission::Memory);
+        let (mut applied, mut refused) = (0, 0);
+        for round in 0..48u128 {
+            let desk = DeviceKeys::generate().unwrap();
+            let device = {
+                let conn = lock(&node.db);
+                let name = format!("Desk {round}");
+                DeviceList::add(&conn, &desk.public(), &name, DeviceKind::Desktop, None, 1)
+                    .unwrap();
+                DeviceList::get(&conn, desk.id()).unwrap().unwrap()
+            };
+            let regrouped =
+                node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+            *lock_group(&node.group) = regrouped;
+            let last = dn_addons::consent::last_nonce(&lock(&node.db), &twin.id).unwrap();
+            let mut body = dn_addons::signed_consent::test_util::consent_body(
+                node.device_id(),
+                desk.id(),
+                &twin,
+                dn_store::now_ms(),
+            );
+            body["nonce"] = serde_json::json!(format!("{:032x}", round + 1));
+            body["replaces"] = serde_json::json!(last.map(|n| dn_addons::signed_consent::hex(&n)));
+            let (m, s) = dn_addons::signed_consent::test_util::signed(&desk, &body);
+            let (m, s) = (dn_sync::b64::encode(&m), dn_sync::b64::encode(&s));
+            let start = std::sync::Barrier::new(2);
+            let answer = std::thread::scope(|sc| {
+                let applying = sc.spawn(|| {
+                    start.wait();
+                    addons::apply(&shared, &device, &m, &s)
+                });
+                let removing = sc.spawn(|| {
+                    start.wait();
+                    // Staggered, so that each of the two goes first in some rounds.
+                    std::thread::sleep(Duration::from_micros(
+                        [0, 0, 100, 300, 1_000, 20_000][round as usize % 6],
+                    ));
+                    remove_member(&shared, desk.id(), node.keys.id()).unwrap();
+                    assert!(!may(), "round {round}: none once the removal returned");
+                });
+                removing.join().unwrap();
+                applying.join().unwrap()
+            });
+            assert!(!may(), "round {round}: and still none");
+            assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
+            match answer {
+                Message::AddonConsentApplied { .. } => applied += 1,
+                Message::AddonConsentRefused { reason, .. } => {
+                    assert_eq!(reason, "not_a_member", "round {round}");
+                    refused += 1;
+                }
+                other => panic!("round {round}: {other:?}"),
+            }
+        }
+        assert!(
+            applied > 0 && refused > 0,
+            "both orders ran: applied first {applied} times, removed first {refused} times"
+        );
     }
 
     #[tokio::test]

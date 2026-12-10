@@ -149,7 +149,8 @@ fn a_consent_from_a_current_desktop_passes_with_what_it_signed() {
         &w.conn,
         &verify_consent(&m, &s, &w.ctx()).unwrap().consent,
         NOW,
-        || true,
+        |_| true,
+        || {},
     )
     .unwrap();
 }
@@ -598,7 +599,7 @@ fn only_what_the_running_manifest_asks_for_passes() {
 /// The laptop's consent, applied as the Node does, and its stored row.
 fn applied(w: &World) -> StoredConsent {
     let v = w.check(&w.laptop, &w.body()).unwrap();
-    crate::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
+    crate::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}).unwrap();
     crate::consent::signed_consent(&w.conn, &w.addons[0].id)
         .unwrap()
         .unwrap()
