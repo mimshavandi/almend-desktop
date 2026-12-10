@@ -13,6 +13,7 @@ description = "The stable interface that Demios add-ons build against (ADR-0013)
 dn-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [features]
 # The conformance kit: an in-memory host that runs an add-on through the ADR-0013 §7
