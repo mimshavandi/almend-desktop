@@ -54,11 +54,24 @@ describe("NativeSearch", () => {
     const { api } = fake([], true);
     render(
       <ToastProvider>
-        <NativeSearch api={api} modelRef="byok:gemini:g" name="G" provider={provider("gemini", "Google Gemini")} />
+        <NativeSearch api={api} modelRef="byok:anthropic:g" name="G" provider={provider("anthropic", "Anthropic")} />
       </ToastProvider>,
     );
     const sw = await screen.findByRole("switch", { name: "Search the web with G" });
     fireEvent.click(sw);
     await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
+  });
+
+  it("keeps Gemini's search off, saying why and that its links go through Google", async () => {
+    const { api } = fake([]);
+    render(
+      <ToastProvider>
+        <NativeSearch api={api} modelRef="byok:gemini:g" name="G" provider={provider("gemini", "Google Gemini")} />
+      </ToastProvider>,
+    );
+    const sw = await screen.findByRole("switch", { name: "Search the web with G" });
+    expect(sw.hasAttribute("disabled")).toBe(true);
+    expect(screen.getByText(/Google's terms ask that its search suggestions be shown/)).toBeTruthy();
+    expect(screen.getByText(/opening one tells Google/)).toBeTruthy();
   });
 });
