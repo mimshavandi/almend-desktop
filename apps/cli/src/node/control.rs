@@ -52,6 +52,8 @@ pub enum Request {
     RemoveDevice { id: String },
     /// Rotate the key the synced records are sealed with.
     RotateRecordsKey,
+    /// Check and keep a licence file (`dn node licence add`, #377).
+    AddLicence { text: String },
 }
 
 /// One paired device, as `dn node devices` shows it.
@@ -76,6 +78,10 @@ pub trait NodeOps: Send + Sync {
     /// Adds a device that was just paired to the group (it gets every epoch's key), or
     /// takes it off the device list again and says why.
     fn add_to_group(&self, device: &dn_sync::devices::Device) -> Result<(), String>;
+    /// Checks and keeps a licence file; returns what to tell the person.
+    fn add_licence(&self, text: &str) -> Result<String, String>;
+    /// Why pairing is refused right now (the licence), if it is.
+    fn pairing_refused(&self) -> Option<String>;
 }
 
 /// From the Node to `dn node pair`.
@@ -111,6 +117,10 @@ pub enum Reply {
     /// The rotation is done: everything is sealed with `key`, and the old keys are gone.
     Rotated {
         key: u32,
+    },
+    /// A licence was checked and kept.
+    LicenceAdded {
+        message: String,
     },
     Error {
         message: String,
@@ -280,6 +290,16 @@ mod unix {
         }
     }
 
+    fn licence_refusal(why: &str) -> Reply {
+        Reply::Error {
+            message: format!(
+                "This Node can't pair devices: {why}. Add a licence with \
+                 `dn node licence add --data-dir <dir> <file>`. {}.",
+                crate::node::licence::GET_ONE
+            ),
+        }
+    }
+
     async fn session(
         stream: UnixStream,
         node: PublicIdentity,
@@ -290,9 +310,24 @@ mod unix {
         let (read, mut write) = stream.into_split();
         let mut reader = BufReader::new(read);
         let address = match read_line::<Request>(&mut reader).await? {
-            Some(Request::Pair { address }) => address,
+            Some(Request::Pair { address }) => {
+                if let Some(why) = ops.pairing_refused() {
+                    return write_line(&mut write, &licence_refusal(&why)).await;
+                }
+                address
+            }
             Some(Request::PairRelay { relay, address }) => {
+                if let Some(why) = ops.pairing_refused() {
+                    return write_line(&mut write, &licence_refusal(&why)).await;
+                }
                 return relay_session(&mut reader, &mut write, pairing, ops, relay, address).await;
+            }
+            Some(Request::AddLicence { text }) => {
+                let reply = match ops.add_licence(&text) {
+                    Ok(message) => Reply::LicenceAdded { message },
+                    Err(message) => Reply::Error { message },
+                };
+                return write_line(&mut write, &reply).await;
             }
             Some(Request::Devices) => {
                 let reply = match ops.devices() {
@@ -733,7 +768,8 @@ mod unix {
                 Reply::Devices { .. }
                 | Reply::Removed { .. }
                 | Reply::Resealing { .. }
-                | Reply::Rotated { .. } => {
+                | Reply::Rotated { .. }
+                | Reply::LicenceAdded { .. } => {
                     return Err("the Node sent an unexpected reply".into());
                 }
             }
@@ -776,6 +812,12 @@ mod unix {
             fn add_to_group(&self, device: &Device) -> Result<(), String> {
                 self.added.lock().unwrap().push(device.name.clone());
                 Ok(())
+            }
+            fn add_licence(&self, _: &str) -> Result<String, String> {
+                Err("not in this test".into())
+            }
+            fn pairing_refused(&self) -> Option<String> {
+                None
             }
         }
 

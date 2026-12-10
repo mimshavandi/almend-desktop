@@ -90,6 +90,7 @@ async fn fake_node(confirm: bool) -> String {
                         protected_at_rest: true,
                         devices: 2,
                         reachable_from_outside: Some(false),
+                        licence: None,
                     }),
                     Message::HeldRequest => Message::Held {
                         items: vec![held()],

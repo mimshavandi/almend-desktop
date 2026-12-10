@@ -774,6 +774,7 @@ mod tests {
                             protected_at_rest: true,
                             devices: 2,
                             reachable_from_outside: Some(false),
+                            licence: None,
                         }),
                         Message::DevicesRequest => Message::Devices {
                             devices: Vec::new(),
