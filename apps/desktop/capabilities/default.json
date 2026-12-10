@@ -28,6 +28,7 @@
     "allow-sign-in-mcp-server",
     "allow-list-mcp-tools",
     "allow-set-mcp-tool-choice",
+    "allow-set-mcp-tool-always-ask",
     "allow-mark-mcp-tools-reviewed",
     "allow-sign-out-mcp-server",
     "allow-hub-search",

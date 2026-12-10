@@ -54,6 +54,8 @@ dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["cli
 futures-core.workspace = true
 # Tests sign licence files with a key made for the run (never stored).
 aws-lc-rs.workspace = true
+# The in-memory host, to see what a loaded add-on may do.
+dn-plugin-api = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true

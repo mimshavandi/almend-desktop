@@ -314,6 +314,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::sign_in_mcp_server,
             commands::list_mcp_tools,
             commands::set_mcp_tool_choice,
+            commands::set_mcp_tool_always_ask,
             commands::mark_mcp_tools_reviewed,
             commands::sign_out_mcp_server,
             commands::hub_search,
