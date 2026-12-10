@@ -158,11 +158,27 @@ pub struct AddonModels {
     /// and checks it again when it loads the model: the file may have changed since.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<String>,
+    /// What `dn node model background` checked and accepted: the file's SHA-256 and whether
+    /// the person accepted the check's Warnings. The Node loads the model only if the file
+    /// still has this hash, so it never goes back to the Hub (it starts unattended).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_checked: Option<CheckedModel>,
+}
+
+/// A model file as it was checked when it was chosen.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedModel {
+    /// SHA-256 of the GGUF file, lowercase hex.
+    pub sha256: String,
+    /// The person accepted the check's Warnings for this file.
+    #[serde(default)]
+    pub accept_warnings: bool,
 }
 
 impl AddonModels {
     fn is_empty(&self) -> bool {
-        self.background.is_none()
+        self.background.is_none() && self.background_checked.is_none()
     }
 }
 
@@ -576,9 +592,17 @@ mod tests {
         let mut c = NodeConfig::load(&dir).unwrap();
         assert_eq!(c.addon_models.background, None);
         c.addon_models.background = Some("qwen3-4b".into());
+        c.addon_models.background_checked = Some(CheckedModel {
+            sha256: "ab".repeat(32),
+            accept_warnings: true,
+        });
         c.replace(&dir).unwrap();
         let back = NodeConfig::load(&dir).unwrap();
         assert_eq!(back.addon_models.background.as_deref(), Some("qwen3-4b"));
+        assert_eq!(
+            back.addon_models.background_checked,
+            c.addon_models.background_checked
+        );
         assert_eq!(
             (back.name.as_str(), back.time_zone.as_str()),
             ("Home", "Europe/Berlin")

@@ -16,6 +16,7 @@
 //! Pairing from the Node (`dn node pair`, #254) comes next. Until then, only devices
 //! already in the list are accepted.
 
+pub mod addons;
 pub mod config;
 // The control channel is a Unix socket; Windows has none yet (#261).
 #[cfg(unix)]
@@ -27,9 +28,8 @@ pub mod zone;
 
 use clap::Subcommand;
 use config::{NodeConfig, Reach, SecretsConfig, secret_env_vars};
-use dn_jobs::JobKey;
-use dn_jobs::scheduler::{Clock, Event, JobHost, Scheduler};
-use dn_plugin_api::{BoxFuture, JobContext, Plugin, PluginError};
+use dn_jobs::scheduler::{Clock, Scheduler};
+use dn_plugin_api::Plugin;
 use dn_secrets::SecretStore;
 use dn_secrets::server::{self, ServerStore, StoreReport};
 use dn_store::{Connection, MigrationSet};
@@ -255,6 +255,7 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
             if clear {
                 config::check_private_dir(&data_dir)?;
                 config.addon_models.background = None;
+                config.addon_models.background_checked = None;
                 config.replace(&data_dir)?;
                 eprintln!(
                     "No Background model now: add-ons asking for it fail with that reason \
@@ -266,7 +267,17 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
                 // catalogue id it matched, or as the file's absolute path, so it doesn't
                 // depend on the folder the command ran in.
                 let path = crate::resolve_model(&m)?;
+                if addons::is_split_name(&path) {
+                    return Err(format!(
+                        "{} is split into parts. A Node can't check a split model, so choose a \
+                         single-file GGUF.",
+                        path.display()
+                    ));
+                }
                 crate::check_model(&path, &accept).await?;
+                // The file as checked: the Node loads it only if it still has this hash.
+                let sha256 = dn_models::check::sha256_file(&path, |_| {})
+                    .map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
                 let stored = if !std::path::Path::new(&m).is_file()
                     && dn_models::Catalog::builtin().get(&m).is_some()
                 {
@@ -279,6 +290,10 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
                 };
                 let m = stored;
                 config.addon_models.background = Some(m.clone());
+                config.addon_models.background_checked = Some(config::CheckedModel {
+                    sha256,
+                    accept_warnings: accept.warnings,
+                });
                 config.replace(&data_dir)?;
                 eprintln!(
                     "Add-ons on this Node use {m} as their Background model once it starts again."
@@ -545,26 +560,6 @@ impl dn_plugin_api::LocalTime for ZoneClock {
     }
 }
 
-/// This build registers no add-ons (ADR-0013: the open-source build has none), so the
-/// scheduler has no jobs to run. It still recovers runs and held calls a crash left
-/// behind.
-struct NoAddOns;
-
-impl JobHost for NoAddOns {
-    fn run_job<'a>(
-        &'a self,
-        job: &'a JobKey,
-        _ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
-        let message = format!("{job} belongs to an add-on this build doesn't have");
-        Box::pin(async move { Err(PluginError::unavailable(message)) })
-    }
-
-    fn changed(&self, event: Event) {
-        eprintln!("dn node: job {event:?}");
-    }
-}
-
 /// A started Node, before it serves.
 pub struct Node {
     #[cfg(unix)]
@@ -686,13 +681,12 @@ impl Node {
         // After the Node's own keys are checked, so a Node that won't start writes no
         // ownership claims. On a Node nothing is allowed until consent comes from a paired
         // desktop (ADR-0014 §6a): rows already in node.db don't become grants.
-        for a in &dn_addons::load::load(|| Some(&conn), addons, dn_addons::load::Consent::NotYet) {
+        let loaded =
+            dn_addons::load::load(|| Some(&conn), addons, dn_addons::load::Consent::NotYet);
+        for a in &loaded {
             let (name, version) = (&a.manifest.name, &a.manifest.version);
             match &a.not_running {
-                None => eprintln!(
-                    "dn node: add-on {name} {version} is loaded. Its tools and jobs don't run \
-                     on a Node yet."
-                ),
+                None => eprintln!("dn node: add-on {name} {version} is loaded"),
                 Some(why) => eprintln!(
                     "dn node: add-on {name} {version} isn't running: {}",
                     why.message(name)
@@ -710,12 +704,20 @@ impl Node {
         #[cfg(unix)]
         let control = control::bind(data_dir)?;
         let db = Arc::new(Mutex::new(conn));
-        let scheduler = Arc::new(Scheduler::new(
-            Arc::new(NoAddOns),
-            Vec::new(),
+        let clock = Arc::new(ZoneClock(zone::Zone::named(&config.time_zone)?));
+        let backend = addons::NodeBackend::new(
             db.clone(),
-            Arc::new(ZoneClock(zone::Zone::named(&config.time_zone)?)),
-        ));
+            store.clone() as Arc<dyn SecretStore>,
+            clock.clone(),
+            config.addon_models.background.clone().map(|m| {
+                Arc::new(addons::GgufBackground {
+                    model: m,
+                    checked: config.addon_models.background_checked.clone(),
+                }) as Arc<dyn addons::ModelSource>
+            }),
+        );
+        let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
+        let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
         let keys = Arc::new(keys);
         let group = Arc::new(Mutex::new(group));
         // The Node applies what it keeps (#294), into its sealed collections (#335);
@@ -1501,6 +1503,7 @@ async fn pair_device(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dn_plugin_api::{BoxFuture, PluginError};
     use dn_sync::identity::PublicIdentity;
 
     #[test]

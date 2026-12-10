@@ -425,6 +425,13 @@ impl GrantsHandle {
         }
     }
 
+    /// Whether `p` is granted now: granted, not turned off, and the handle not closed.
+    pub fn allows(&self, p: Permission) -> bool {
+        self.0
+            .read()
+            .is_ok_and(|s| !s.closed && !s.revoked.contains(&p) && s.grants.allows(p))
+    }
+
     /// True after [`GrantsHandle::close`].
     pub fn is_closed(&self) -> bool {
         self.0.read().map_or(true, |s| s.closed)
