@@ -28,6 +28,7 @@
 
 #![warn(missing_docs)]
 
+pub mod canonical;
 pub mod data;
 pub mod error;
 pub mod host;
@@ -44,6 +45,7 @@ pub mod testing;
 pub mod untrusted;
 pub mod view;
 
+pub use canonical::{canonical_json, manifest_sha256, permission_request_sha256};
 pub use data::{
     ChatMessage, ConversationSummary, Embedding, HeldCall, HttpMethod, HttpRequest, HttpResponse,
     JobUsage, KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Role, Row, SqlValue,
