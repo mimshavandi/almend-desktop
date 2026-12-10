@@ -1724,6 +1724,26 @@ mod tests {
         drop(node);
     }
 
+    /// A Node killed after listing a device and before adding it to the group (#653) heals at
+    /// the next start: the listed device gets its place in the group, so it can sync.
+    #[tokio::test]
+    async fn a_device_listed_but_not_in_the_group_is_added_at_the_next_start() {
+        let dir = TempDir::new("lng");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        drop(started(&dir.0).await);
+        let phone = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &phone.public(), "Phone");
+
+        let node = started(&dir.0).await;
+        let group = lock_group(&node.group);
+        assert!(
+            group
+                .chain()
+                .member(phone.id())
+                .is_some_and(|m| m.removed.is_none())
+        );
+    }
+
     async fn started(dir: &Path) -> Node {
         Node::start(dir, Vec::new(), &no_env).await.unwrap()
     }
