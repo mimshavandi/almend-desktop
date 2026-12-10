@@ -270,7 +270,7 @@ The Node adds where the approval happens:
 - `addon`, `version` and `manifest_sha256`: the manifest the person was shown;
 - `enabled`;
 - `permissions`: every permission the person decided, each `{"permission", "request_sha256", "allowed", "scope"}` with the scope as below;
-- `origins`: the services whose content the add-on may read (ADR-0022), each with the `request_sha256` of the request that declares it;
+- `origins`: the services whose content the add-on may read (ADR-0022), each `{"origin", "request_sha256", "cloud"}`: the `request_sha256` of the request that declares it, and `cloud`, whether the person allowed that service's content to go to a cloud model (ADR-0022 Amendment A). `cloud` is always written, as `false` when not allowed, and is covered by the signature. An origin's content goes to a cloud model only if its `cloud` is true and the add-on's `models` scope also has `cloud: true`; a missing origin entry, or `cloud: false`, is no consent;
 - `signed_at`: Unix milliseconds on the desktop's clock;
 - `nonce`: 128 random bits, hex;
 - `replaces`: the `last_nonce` the list showed, or `null` when it showed none.
