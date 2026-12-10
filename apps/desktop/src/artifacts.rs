@@ -43,22 +43,109 @@ struct FrameCsp {
     network: String,
 }
 
+/// The library set's sources in `csp.json`, both forms of the artifact origin
+/// (`APP_LIB_SOURCES` in ui/artifact-sandbox/src/document.ts).
+const BOTH_LIB_SOURCES: &str = "artifact://localhost/lib/ http://artifact.localhost/lib/";
+
+/// This platform's form only: on macOS and Linux `http://artifact.localhost` would be a
+/// loopback address, not the artifact origin.
+const LIB_SOURCE: &str = if cfg!(windows) {
+    "http://artifact.localhost/lib/"
+} else {
+    "artifact://localhost/lib/"
+};
+
 fn frame_csp() -> &'static FrameCsp {
     static CSP: OnceLock<FrameCsp> = OnceLock::new();
     CSP.get_or_init(|| {
-        serde_json::from_str(FRAME_CSP_JSON).unwrap_or_else(|e| {
+        let csp: FrameCsp = serde_json::from_str(FRAME_CSP_JSON).unwrap_or_else(|e| {
             tracing::warn!("artifact frame CSP is unreadable ({e}); serving a deny-all policy");
             FrameCsp {
                 strict: "default-src 'none'".into(),
                 network: "default-src 'none'".into(),
             }
-        })
+        });
+        FrameCsp {
+            strict: csp.strict.replace(BOTH_LIB_SOURCES, LIB_SOURCE),
+            network: csp.network.replace(BOTH_LIB_SOURCES, LIB_SOURCE),
+        }
     })
 }
 
 /// The only path served on the artifact origin.
 pub fn is_frame_path(path: &str) -> bool {
     matches!(path, "/frame/" | "/frame/index.html")
+}
+
+/// The library set (ADR-0024 §3), copied from `ui/artifact-sandbox/dist/lib/` by build.rs: every
+/// file in one blob, and where each one is in it with its SHA-256. Empty without a sandbox
+/// build (builds with `custom-protocol` require it).
+const LIB_BLOB: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/artifact-lib.bin"));
+const LIB_INDEX: &str = include_str!(concat!(env!("OUT_DIR"), "/artifact-lib.json"));
+
+#[derive(Deserialize)]
+struct LibEntry {
+    path: String,
+    offset: usize,
+    len: usize,
+    sha256: String,
+}
+
+/// `/lib/…` path → the file, for the paths the sandbox build listed and nothing else. Each file
+/// is checked against its SHA-256 once; one that doesn't match isn't served.
+fn libraries() -> &'static std::collections::HashMap<String, &'static [u8]> {
+    static LIBS: OnceLock<std::collections::HashMap<String, &'static [u8]>> = OnceLock::new();
+    LIBS.get_or_init(|| {
+        let entries: Vec<LibEntry> = serde_json::from_str(LIB_INDEX).unwrap_or_else(|e| {
+            tracing::error!("artifact library index is unreadable ({e}); no libraries are served");
+            Vec::new()
+        });
+        entries
+            .into_iter()
+            .filter_map(|e| {
+                let Some(body) = e
+                    .offset
+                    .checked_add(e.len)
+                    .and_then(|end| LIB_BLOB.get(e.offset..end))
+                else {
+                    tracing::error!(
+                        "artifact library {} is outside the blob; not served",
+                        e.path
+                    );
+                    return None;
+                };
+                let hash: String = <sha2::Sha256 as sha2::Digest>::digest(body)
+                    .iter()
+                    .map(|b| format!("{b:02x}"))
+                    .collect();
+                if hash != e.sha256 {
+                    tracing::error!(
+                        "artifact library {} doesn't match its SHA-256; not served",
+                        e.path
+                    );
+                    return None;
+                }
+                Some((e.path, body))
+            })
+            .collect()
+    })
+}
+
+/// A library file: JavaScript only, never a document (`sandbox`: navigating to it gets a page
+/// that can run nothing), and readable by the opaque-origin frame (CORS, `*`: public code).
+fn library_response(body: &'static [u8]) -> Response<Vec<u8>> {
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/javascript; charset=utf-8")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(
+            header::CONTENT_SECURITY_POLICY,
+            "sandbox; default-src 'none'",
+        )
+        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body.to_vec())
+        .expect("static response")
 }
 
 /// Whether the request is for the artifact origin itself: `artifact://localhost` (macOS, Linux)
@@ -90,6 +177,14 @@ fn frame_ancestors(in_child: bool) -> &'static str {
 /// (`artifact_child::LABEL`, Windows only).
 pub fn frame_response(req: &Request<Vec<u8>>, in_child: bool) -> Response<Vec<u8>> {
     let path = req.uri().path();
+    // The library set, where artifacts render: everywhere but Windows's main window.
+    if req.method() == tauri::http::Method::GET
+        && is_frame_origin(req.uri())
+        && (in_child || !cfg!(windows))
+        && let Some(body) = libraries().get(path)
+    {
+        return library_response(body);
+    }
     if req.method() != tauri::http::Method::GET
         || !is_frame_origin(req.uri())
         || !is_frame_path(path)
@@ -183,6 +278,96 @@ fn store_error(e: ArtifactError) -> IpcError {
         }),
         other => IpcError::invalid(other.to_string()),
     }
+}
+
+// ---- permissions (ADR-0024 §4, the pane's ArtifactPermissions)
+
+/// What the pane shows about an artifact's permissions: the person's answers, and its storage.
+#[derive(Clone, Debug, Serialize)]
+pub struct PermissionsView {
+    pub grants: Vec<dn_artifacts::Grant>,
+    /// Bytes stored, keys and values together, of [`dn_artifacts::MAX_STORAGE_BYTES`].
+    pub storage_used: usize,
+    pub storage_max: usize,
+    /// In an incognito chat nothing is asked: the bridge refuses storage there anyway.
+    pub incognito: bool,
+}
+
+/// The artifact, if it belongs to `conversation_id`, and whether that chat is incognito.
+fn in_chat(
+    db: &rusqlite::Connection,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<(Artifact, bool)> {
+    let store = ArtifactStore::new(db);
+    if !store
+        .exists_in(artifact_id, conversation_id)
+        .map_err(store_error)?
+    {
+        return Err(IpcError::new(
+            "not_found",
+            "That artifact isn't in this chat.",
+        ));
+    }
+    let a = store.get(artifact_id).map_err(store_error)?;
+    let incognito = dn_store::chat::get_conversation(db, conversation_id)?.incognito;
+    Ok((a, incognito))
+}
+
+/// The pane's view of an artifact's permissions. Blocking.
+pub fn permissions(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<PermissionsView> {
+    let db = state.db()?;
+    let (_, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    let data = dn_artifacts::ArtifactData::new(&db);
+    Ok(PermissionsView {
+        grants: data.grants(artifact_id).map_err(store_error)?,
+        storage_used: data.usage(artifact_id).map_err(store_error)?,
+        storage_max: dn_artifacts::MAX_STORAGE_BYTES,
+        incognito,
+    })
+}
+
+/// The person's answer for one item: Allow, Don't allow, Turn off, or Undo. Only for an item
+/// a version of the artifact asks for, and never in an incognito chat. Blocking.
+pub fn set_grant(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    capability: dn_core::artifact::ArtifactCapability,
+    allowed: bool,
+) -> IpcResult<dn_artifacts::Grant> {
+    let db = state.db()?;
+    let (a, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    if incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Artifacts can't be given permissions in an incognito chat.",
+        ));
+    }
+    if !a
+        .versions
+        .iter()
+        .any(|v| v.capabilities.contains(&capability))
+    {
+        return Err(IpcError::invalid("This artifact doesn't ask for that."));
+    }
+    dn_artifacts::ArtifactData::new(&db)
+        .set_grant(artifact_id, capability, allowed)
+        .map_err(store_error)
+}
+
+/// Clear storage: everything the artifact stored, and the origins it held. Its open render
+/// can't use storage after this; the pane shows it again. Blocking.
+pub fn clear_storage(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<usize> {
+    let db = state.db()?;
+    in_chat(&db, conversation_id, artifact_id)?;
+    dn_artifacts::ArtifactData::new(&db)
+        .clear(artifact_id)
+        .map_err(store_error)
 }
 
 /// Artifacts of a conversation, oldest first. Blocking.
@@ -307,6 +492,10 @@ fn changed(message_id: Id, conversation_id: Id, a: &Applied) -> ChatEvent {
 /// project chat `data_profile` (#366), and `contrast_check` when the chat's skill asks for it.
 pub struct RunTools {
     pub base: Arc<dyn ToolExecutor>,
+    /// Where the run's content came from (ADR-0022): every tool result's origins join it,
+    /// and a result that needs consent to go to a cloud model, and hasn't it, is withheld.
+    /// `None` only in tests.
+    pub gate: Option<OriginGate>,
     /// `None` in [`ArtifactMode::Unavailable`]: no artifact tools at all.
     pub artifacts: Option<ArtifactTools>,
     /// Offer `contrast_check` (#365): a pure function, so it runs without approval and
@@ -317,6 +506,73 @@ pub struct RunTools {
     /// `search_chats` (#346): `None` for a model without tool calls. Offered per call only when
     /// the manifest allows it and the chat may search (see [`crate::chat_search`]).
     pub chats: Option<crate::chat_search::ChatSearch>,
+}
+
+/// What a run has read, and whether a tool result may reach its model (ADR-0022 §2, §4).
+#[derive(Clone)]
+pub struct OriginGate {
+    pub state: Arc<AppState>,
+    pub locality: dn_core::origin::Locality,
+    pub run: Arc<std::sync::Mutex<dn_core::origin::Origins>>,
+}
+
+impl OriginGate {
+    /// What the run has read so far.
+    pub fn read(&self) -> dn_core::origin::Origins {
+        self.run.lock().map(|o| o.clone()).unwrap_or_default()
+    }
+
+    /// Lets `out` through and adds its origins to the run, or withholds it when its
+    /// content needs consent this model doesn't have. Nothing of a withheld result reaches
+    /// the model or the chat.
+    /// A tool server's result takes its server's origin (ADR-0022 §1), stamped with the
+    /// origin's current generation and the clock. If it can't be stamped, the result isn't
+    /// used: content of a ruled service never goes on untagged.
+    pub fn stamp(&self, call: &ToolCall, mut out: ToolOutput) -> ToolOutput {
+        let Some(origin) = self
+            .state
+            .executor
+            .as_ref()
+            .and_then(|e| e.origin_for(&call.name))
+        else {
+            return out;
+        };
+        // The tool executor stamps it when the call starts (dn-tools `agent.rs`).
+        if out.origins.get(&origin).is_some() {
+            return out;
+        }
+        let stamp = self
+            .state
+            .db()
+            .ok()
+            .and_then(|db| dn_store::retention::stamp(&db, &origin).ok());
+        match stamp {
+            Some(s) => {
+                out.origins.add(origin, s);
+                out
+            }
+            None => ToolOutput::error("This result couldn't be checked, so it wasn't used."),
+        }
+    }
+
+    pub fn admit(&self, out: ToolOutput) -> ToolOutput {
+        if out.origins.is_empty() {
+            return out;
+        }
+        let Ok(settings) = self.state.settings() else {
+            return ToolOutput::error("This result couldn't be checked, so it wasn't used.");
+        };
+        if let Some(o) = crate::origins::missing_consent(&settings, &out.origins, self.locality) {
+            return ToolOutput::error(crate::origins::consent_message(&settings, &o));
+        }
+        match self.run.lock() {
+            Ok(mut run) => *run = run.union(&out.origins),
+            Err(_) => {
+                return ToolOutput::error("This result couldn't be recorded, so it wasn't used.");
+            }
+        }
+        out
+    }
 }
 
 /// Whether a run offers `contrast_check`: the model calls tools, the agent manifest allows
@@ -354,6 +610,10 @@ impl ArtifactTools {
 }
 
 impl ToolExecutor for RunTools {
+    fn run_finished(&self, run_id: Id) {
+        self.base.run_finished(run_id);
+    }
+
     fn tools(&self) -> Vec<ToolSpec> {
         let mut v = self.base.tools();
         if let Some(a) = &self.artifacts {
@@ -382,21 +642,51 @@ impl ToolExecutor for RunTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
+            // A tool that keeps what it's given (an add-on's) starts from what the run read:
+            // the chat's stored content and this run's results (ADR-0022 Amendment A).
+            let mut ctx = ctx.clone();
+            if let Some(g) = &self.gate {
+                ctx.origins = ctx.origins.union(&g.read());
+            }
+            let ctx = &ctx;
+            let out = self.execute_inner(call, ctx).await?;
+            Ok(match &self.gate {
+                Some(g) => g.admit(g.stamp(call, out)),
+                None => out,
+            })
+        })
+    }
+}
+
+impl RunTools {
+    fn execute_inner<'a>(
+        &'a self,
+        call: &'a ToolCall,
+        ctx: &'a ToolContext,
+    ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
+        Box::pin(async move {
             if self.contrast && call.name == dn_tools::contrast::TOOL_NAME {
                 return Ok(match dn_tools::contrast::call(&call.arguments) {
                     Ok(json) => ToolOutput::text(json),
                     Err(e) => ToolOutput::error(e),
                 });
             }
+            // The built-in tools' results are cut like every other tool's, the rest kept
+            // and readable with `tool_result_more` (#510, #526). A data file is the person's
+            // own and has no origin; a chat search carries what the found chats came from.
             if crate::data_tools::is_data_tool(&call.name)
                 && let Some(d) = self.data.as_ref().filter(|d| d.offers(&call.name))
             {
-                return Ok(d.execute(call).await);
+                let out = d.execute(call).await;
+                return Ok(capped(&d.state, call, ctx, out));
             }
             if call.name == crate::chat_search::TOOL_NAME {
                 return Ok(
                     match self.chats.as_ref().filter(|c| !c.specs().is_empty()) {
-                        Some(c) => c.execute(call).await,
+                        Some(c) => {
+                            // Its output carries the found chats' origins (ADR-0022 §2).
+                            capped(&c.state, call, ctx, c.execute(call).await)
+                        }
                         None => ToolOutput::error(
                             "Searching earlier chats isn't available in this chat.",
                         ),
@@ -418,21 +708,33 @@ impl ToolExecutor for RunTools {
             };
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
-            let call = call.clone();
+            let owned = call.clone();
+            // A model-written version takes what the run read (ADR-0022 §2).
+            let read = self.gate.as_ref().map(OriginGate::read).unwrap_or_default();
             let applied = tauri::async_runtime::spawn_blocking(move || {
                 let db = state.db().map_err(|e| e.message)?;
-                Ok::<_, String>(dn_artifacts::execute_tool_call(
+                // Under the same lock as the write: content of a generation revoked while
+                // the run went on isn't saved (ADR-0022 §3; dn-artifacts has no check).
+                if dn_store::retention::check_writable(&db, &read).is_err() {
+                    return Ok(None);
+                }
+                Ok::<_, String>(Some(dn_artifacts::execute_tool_call(
                     &ArtifactStore::new(&db),
                     conversation_id,
-                    &call,
-                    &OpContext::model(Some(message_id)),
-                ))
+                    &owned,
+                    &OpContext::model(Some(message_id)).with_origins(read),
+                )))
             })
             .await
             .map_err(|e| e.to_string())
             .and_then(|r| r);
             let result = match applied {
-                Ok(r) => r,
+                Ok(Some(r)) => r,
+                Ok(None) => {
+                    return Ok(ToolOutput::error(
+                        "Access to a service this chat read from ended, so this wasn't saved.",
+                    ));
+                }
                 Err(e) => {
                     tracing::warn!("artifact tool failed: {e}");
                     return Ok(ToolOutput::error(
@@ -444,13 +746,23 @@ impl ToolExecutor for RunTools {
                 a.sink.send(changed(message_id, conversation_id, ap));
             }
             let text = dn_artifacts::tool_result(&result).to_string();
-            Ok(if result.is_ok() {
+            let out = if result.is_ok() {
                 ToolOutput::text(text)
             } else {
                 ToolOutput::error(text)
-            })
+            };
+            // An artifact is made in this chat, from this chat: its kept copy goes with the
+            // chat, like the artifact itself.
+            Ok(capped(&a.state, call, ctx, out))
         })
     }
+}
+
+/// A built-in tool's result as the model sees it (#526): see [`dn_tools::agent::cap_output`].
+fn capped(state: &AppState, call: &ToolCall, ctx: &ToolContext, out: ToolOutput) -> ToolOutput {
+    // The kept copy carries what the output came from (ADR-0022 §2).
+    let origins = out.origins.clone();
+    dn_tools::agent::cap_output(state.db_handle(), call, ctx, out, &origins)
 }
 
 #[cfg(test)]
@@ -504,6 +816,146 @@ mod tests {
         assert_eq!(frame_response(&post, false).status(), StatusCode::NOT_FOUND);
     }
 
+    /// A sandbox built before its library set (#619) has the frame shell but no `dist/lib`, an
+    /// import map or the library CSP source: say so, instead of failing on a symptom.
+    fn require_a_current_sandbox() {
+        if frame_built() {
+            let map = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../ui/artifact-sandbox/build/importmap.json");
+            assert!(
+                LIB_INDEX != "[]" && map.exists() && FRAME_CSP_JSON.contains(BOTH_LIB_SOURCES),
+                "the artifact sandbox build in ui/artifact-sandbox is out of date (it has no library \
+                 set): run `npm run sandbox` in apps/desktop, then run the tests again"
+            );
+        }
+    }
+
+    /// The library set's index, as build.rs wrote it (empty without a sandbox build).
+    fn lib_paths() -> Vec<String> {
+        serde_json::from_str::<Vec<LibEntry>>(LIB_INDEX)
+            .unwrap()
+            .into_iter()
+            .map(|e| e.path)
+            .collect()
+    }
+
+    #[test]
+    fn serves_every_library_file_as_javascript_that_cant_be_a_document() {
+        require_a_current_sandbox();
+        let paths = lib_paths();
+        if frame_built() {
+            assert!(
+                paths.iter().any(|p| p.starts_with("/lib/react@")),
+                "{paths:?}"
+            );
+        }
+        // Every file matches its hash, so all of them are served.
+        assert_eq!(libraries().len(), paths.len());
+        // Where artifacts render: the main window (macOS, Linux) or the artifact webview (Windows).
+        let in_child = cfg!(windows);
+        let origin = if cfg!(windows) {
+            "http://artifact.localhost"
+        } else {
+            "artifact://localhost"
+        };
+        for path in &paths {
+            let r = frame_response(&req(&format!("{origin}{path}")), in_child);
+            assert_eq!(r.status(), StatusCode::OK, "{path}");
+            let h = r.headers();
+            assert_eq!(h["content-type"], "text/javascript; charset=utf-8");
+            assert_eq!(h["x-content-type-options"], "nosniff");
+            assert_eq!(h["content-security-policy"], "sandbox; default-src 'none'");
+            assert_eq!(h["access-control-allow-origin"], "*");
+            assert_eq!(r.body().as_slice(), *libraries().get(path).unwrap());
+        }
+    }
+
+    #[test]
+    fn the_tool_description_names_the_library_set() {
+        require_a_current_sandbox();
+        let map = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../ui/artifact-sandbox/build/importmap.json");
+        let Ok(text) = std::fs::read_to_string(&map) else {
+            assert!(
+                !frame_built(),
+                "the sandbox is built but {} is missing",
+                map.display()
+            );
+            return;
+        };
+        let map: std::collections::BTreeMap<String, String> = serde_json::from_str(&text).unwrap();
+        let names: Vec<&str> = map.keys().map(String::as_str).collect();
+        let mut listed = dn_artifacts::ARTIFACT_LIBRARIES.to_vec();
+        listed.sort_unstable();
+        assert_eq!(names, listed);
+    }
+
+    #[test]
+    fn the_frame_csp_names_only_this_platforms_lib_origin() {
+        require_a_current_sandbox();
+        if !frame_built() {
+            return;
+        }
+        let origin = if cfg!(windows) {
+            "http://artifact.localhost"
+        } else {
+            "artifact://localhost"
+        };
+        let r = frame_response(&req(&format!("{origin}/frame/")), cfg!(windows));
+        let csp = r.headers()["content-security-policy"].to_str().unwrap();
+        let script = csp
+            .split("; ")
+            .find(|d| d.starts_with("script-src"))
+            .unwrap();
+        assert_eq!(script, format!("script-src 'unsafe-inline' {LIB_SOURCE}"));
+    }
+
+    #[test]
+    fn serves_nothing_else_under_lib() {
+        require_a_current_sandbox();
+        let in_child = cfg!(windows);
+        let origin = if cfg!(windows) {
+            "http://artifact.localhost"
+        } else {
+            "artifact://localhost"
+        };
+        let some = lib_paths()
+            .into_iter()
+            .next()
+            .unwrap_or("/lib/react@19.3.1/react.js".into());
+        for bad in [
+            "/lib/".to_string(),
+            "/lib/react@19.3.1/".to_string(),
+            "/lib/react@19.3.1/nope.js".to_string(),
+            "/lib/../frame/".to_string(),
+            format!("{some}/"),
+            format!("{some}x"),
+            some.to_uppercase(),
+            some.replace("/lib/", "/lib//"),
+            some.replace('@', "%40"),
+        ] {
+            let r = frame_response(&req(&format!("{origin}{bad}")), in_child);
+            assert_eq!(r.status(), StatusCode::NOT_FOUND, "{bad}");
+        }
+        // Another host, or a method other than GET.
+        let r = frame_response(&req(&format!("artifact://evil{some}")), in_child);
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+        let post = Request::builder()
+            .method("POST")
+            .uri(format!("{origin}{some}"))
+            .body(vec![])
+            .unwrap();
+        assert_eq!(
+            frame_response(&post, in_child).status(),
+            StatusCode::NOT_FOUND
+        );
+        // Windows's main window never renders artifacts, so it gets none.
+        if cfg!(windows) && frame_built() {
+            let r = frame_response(&req(&format!("{origin}{some}")), false);
+            assert_ne!(r.status(), StatusCode::OK);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn windows_serves_the_shell_only_to_the_artifact_webview() {
@@ -543,7 +995,11 @@ mod tests {
             let net = csp("artifact://localhost/frame/?net=1");
             assert_ne!(net, strict);
             assert!(net.contains("https:"), "{net}");
-            assert!(!net.contains("http:"), "plain http stays blocked: {net}");
+            // On Windows the library set's source is `http://artifact.localhost/lib/`.
+            assert!(
+                !net.replace(LIB_SOURCE, "").contains("http:"),
+                "plain http stays blocked: {net}"
+            );
         }
     }
 
@@ -576,5 +1032,95 @@ mod tests {
             capability_id("data_aggregate").as_deref(),
             Some("data.aggregate")
         );
+    }
+}
+
+#[cfg(test)]
+mod permission_tests {
+    use super::*;
+    use dn_core::artifact::ArtifactCapability;
+
+    fn with_state(f: impl FnOnce(&AppState)) {
+        let dir = std::env::temp_dir().join(format!("dn-artifact-perms-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        f(&st);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn artifact(st: &AppState, incognito: bool, caps: &[ArtifactCapability]) -> (Id, Id) {
+        let db = st.db().unwrap();
+        let conv = dn_store::chat::create_conversation_with(&db, "Chat", None, incognito)
+            .unwrap()
+            .id;
+        let a = ArtifactStore::new(&db)
+            .create(
+                conv,
+                &ArtifactType::React,
+                "App",
+                "x",
+                &[],
+                caps,
+                &OpContext::model(None),
+            )
+            .unwrap();
+        (conv, a.artifact_id)
+    }
+
+    #[test]
+    fn an_answer_is_saved_only_for_what_the_artifact_asks_and_never_in_incognito() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[ArtifactCapability::Storage]);
+            let p = permissions(st, conv, id).unwrap();
+            assert!(p.grants.is_empty(), "no answer until the person gives one");
+            assert_eq!((p.storage_used, p.storage_max), (0, 5 * 1024 * 1024));
+            assert!(!p.incognito);
+            let g = set_grant(st, conv, id, ArtifactCapability::Storage, true).unwrap();
+            assert!(g.allowed);
+            let g = set_grant(st, conv, id, ArtifactCapability::Storage, false).unwrap();
+            assert!(!g.allowed, "Turn off");
+            assert_eq!(permissions(st, conv, id).unwrap().grants, vec![g]);
+
+            // Another chat's artifact, one that asks for nothing, and an incognito chat: no.
+            let (other, _) = artifact(st, false, &[]);
+            assert_eq!(
+                set_grant(st, other, id, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "not_found"
+            );
+            let (c2, plain) = artifact(st, false, &[]);
+            assert_eq!(
+                set_grant(st, c2, plain, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "invalid_input"
+            );
+            let (c3, secret) = artifact(st, true, &[ArtifactCapability::Storage]);
+            assert!(permissions(st, c3, secret).unwrap().incognito);
+            assert_eq!(
+                set_grant(st, c3, secret, ArtifactCapability::Storage, true)
+                    .unwrap_err()
+                    .code,
+                "incognito"
+            );
+        });
+    }
+
+    #[test]
+    fn clear_storage_removes_what_it_stored() {
+        with_state(|st| {
+            let (conv, id) = artifact(st, false, &[ArtifactCapability::Storage]);
+            {
+                let db = st.db().unwrap();
+                dn_artifacts::ArtifactData::new(&db)
+                    .set(id, "k", "value", &dn_core::origin::Origins::new())
+                    .unwrap();
+            }
+            assert_eq!(permissions(st, conv, id).unwrap().storage_used, 6);
+            assert_eq!(clear_storage(st, conv, id).unwrap(), 1);
+            assert_eq!(permissions(st, conv, id).unwrap().storage_used, 0);
+            let (other, _) = artifact(st, false, &[]);
+            assert!(clear_storage(st, other, id).is_err());
+        });
     }
 }

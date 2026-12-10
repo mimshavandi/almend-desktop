@@ -18,7 +18,7 @@
 //! Data Protection *Complete*. It holds the paired Node and its keys, nothing else yet.
 //!
 //! **Unsafe code:** none is written here. UniFFI's generated scaffolding is the only
-//! `unsafe` in this crate, and `scripts/check-unsafe.py` fails CI otherwise
+//! `unsafe` in this crate, and `crates/xtask-unsafe` fails CI otherwise
 //! (ADR-0009, ADR-0019 §2).
 
 use dn_secrets::{Secret, SecretError, SecretId, SecretStore};
@@ -116,7 +116,7 @@ fn link_reason(e: &SyncError) -> String {
         SyncError::NewerLinkVersion => {
             "This link is from a newer Almend. Update this app, then pair.".into()
         }
-        SyncError::BadLink(why) => format!("That isn't a Almend pairing link: {why}."),
+        SyncError::BadLink(why) => format!("That isn't an Almend pairing link: {why}."),
         other => other.to_string(),
     }
 }
@@ -292,7 +292,16 @@ impl Phone {
 
     async fn member(&self) -> Result<(NodeLink, Channel<TcpStream>), MobileError> {
         let node = self.link()?;
-        let stream = open_tcp(&node.address).await?;
+        // A Node paired through a Relay has no address to connect to; the phone doesn't
+        // pair that way yet, but it must not fail obscurely if one is ever recorded.
+        let Some(address) = node.address.clone() else {
+            return Err(MobileError::Unreachable {
+                address: node.relay_url.clone().unwrap_or_default(),
+                reason: "this Node is reached through a Relay, which this phone can't use yet"
+                    .into(),
+            });
+        };
+        let stream = open_tcp(&address).await?;
         let ch = timed(transport::connect(
             stream,
             &self.keys,
@@ -301,7 +310,7 @@ impl Phone {
         .await
         .map_err(|e| match e {
             SyncError::Io(io) => MobileError::Unreachable {
-                address: node.address.clone(),
+                address: address.clone(),
                 reason: io.to_string(),
             },
             other => other.into(),
@@ -354,7 +363,7 @@ impl Phone {
     pub fn paired_node(&self) -> Result<Option<PairedNode>, MobileError> {
         Ok(link::get(&lock(&self.db))?.map(|l| PairedNode {
             name: l.node.name,
-            address: l.address,
+            address: l.address.or(l.relay_url).unwrap_or_default(),
             paired_at: l.paired_at,
             last_reached_at: l.last_reached_at,
         }))
@@ -414,7 +423,10 @@ impl Phone {
             &lock(&self.db),
             &link.node,
             "Your Node",
-            &address,
+            link::Reach {
+                address: Some(&address),
+                relay_url: link.relay.as_ref().map(|r| r.url.as_str()),
+            },
             dn_store::now_ms(),
         )?;
         // The Node's own name comes with its status; the phone works without it.

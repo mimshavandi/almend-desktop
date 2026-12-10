@@ -31,6 +31,22 @@ A Flatpak build of Demios can't start programs on your computer and offers remot
 
 For a server that uses sign-in, select **Sign in** on its row. The server's sign-in page opens in your browser; finish there, and the row changes to **Connected**. **Sign out**, in the row's **More actions** menu, deletes the stored sign-in and keeps the server's other settings.
 
+### Tool servers that need the internet on Ubuntu
+
+A tool server that runs in the sandbox and needs the internet gets a private network of its own. Its only way out is through Almend, to the hosts you allowed for it. On Ubuntu 23.10 and later, a program can make that private network only if the system allows it for that program.
+
+Almend's .deb package brings that rule for Almend's sandbox program (`/usr/bin/dn-sandbox-launch`), but switched off. Almend turns it on only after you agree:
+
+- A server that needs it shows **Needs permission** and doesn't start. Select **Review permission** on its row, or **Allow…** under **Settings → Tools → Sandbox on this computer**.
+- The dialog says what the rule changes and what to know about it. Select **Allow (needs your password)**, and your system asks for your password. **Not now** changes nothing.
+- **Remove permission**, in the same place, takes the rule away again, after your password. Servers that need the internet then stop.
+
+**What the rule allows:** Almend's sandbox program may create a private network for each tool server. Each server in it can still reach only its allowed hosts. Your other programs stay as they are.
+
+**What to know:** Ubuntu restricts this because flaws in this part of Linux have been used to break out of other sandboxes. With the rule, any program already running as you could use Almend's sandbox program to get past Ubuntu's restriction. Tool servers inside the sandbox can't.
+
+If a later version of Almend changes the rule, it's switched off until you review it. Ubuntu 22.04 and Debian 12 don't restrict this, so there's nothing to allow there. Installed from an AppImage or a tarball, Almend can't add the rule, and servers that need the internet can't run on a restricted Ubuntu.
+
 ### Change or remove a server
 
 Each server's row has a **More actions** menu (the … button):
@@ -70,7 +86,7 @@ The confirmation names the tool and what it could do. **Keep asking** leaves you
 
 ### New or changed tools
 
-Demios remembers each server's tools as they were when it first connected. If a server later adds a tool, or changes one's description, inputs or risk hints, the tool is marked **New** or **Changed**, the row shows how many tools are **to review**, and those tools ask before every use, whatever your choice. Read what changed, then select **Mark reviewed** (or **Mark all reviewed**).
+Demios remembers each tool as it was when you marked it reviewed. When you add a server, all its tools are marked **New**. If a server later adds a tool, or changes one's description, inputs or risk hints, the tool is marked **New** or **Changed**, the row shows how many tools are **to review**, and those tools ask before every use, whatever your choice. Read what changed, including the text under **Inputs**, then select **Mark reviewed** (or **Mark all reviewed**). A reviewed tool's inputs are folded under **Inputs (n)**; select it to read them.
 
 ## The approval card
 
@@ -89,3 +105,14 @@ If the app quit or crashed while a tool that changes something was running, the 
 ## Where tool data goes
 
 A tool server receives what its tools are asked to do, which can include text from your chat. See [Privacy and your data](privacy.md).
+
+## Folders a tool server can't be given
+
+A tool server you add to run in the sandbox reads only the folders you list and the folder its program is in. Almend refuses, with the reason shown, to give it:
+
+- the whole disk, your home folder or a folder holding it, and Almend's own data folder (or anything inside or above it);
+- a folder inside, or equal to, a place that usually holds credentials, keys, cookies or history: `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.azure`, `~/.config/gcloud`, `~/.kube`, `~/.docker`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials`, `~/.password-store`, `~/Library/Keychains`, `~/Library/Cookies`, `~/.local/share/keyrings`, your shell history files (including `~/.zsh_sessions`), and the profile folders of Firefox, Chrome, Chromium, Edge, Brave, Arc, Vivaldi and Safari, also their Snap and Flatpak (`~/snap`, `~/.var/app`) copies;
+- as another program it may start: anything that isn't a regular file that can run, or that is inside one of those places.
+
+A folder that holds one of these places (say `~/.config`) is allowed, and the prompt that asks before the server starts says that it holds them. The list is a safety net for a mistaken choice, not a guarantee: it is fixed, and a secret kept anywhere else isn't covered. Choose the smallest folder the server needs. The list lives in one place in the app, `SENSITIVE` in `apps/desktop/src/sandbox.rs`.
+

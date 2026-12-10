@@ -27,7 +27,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-const CLIENT_NAME: &str = "Demios Desktop";
+const CLIENT_NAME: &str = "Almend Desktop";
 
 /// `rmcp` credential store backed by a [`SecretStore`] entry (JSON of the token set).
 ///
@@ -297,6 +297,45 @@ impl OAuthManager {
     }
 }
 
+/// With pinned hosts, the authorization and token endpoints must be https on one of them;
+/// anything else is refused before the client secret or a token is sent.
+fn check_auth_hosts(
+    config: &McpServerConfig,
+    settings: &OAuthSettings,
+    metadata: &rmcp::transport::auth::AuthorizationMetadata,
+) -> Result<(), ToolError> {
+    if settings.auth_hosts.is_empty() {
+        return Ok(());
+    }
+    let pinned = |raw: &str| {
+        reqwest::Url::parse(raw).is_ok_and(|u| {
+            u.scheme() == "https"
+                && u.port().is_none()
+                && u.username().is_empty()
+                && u.password().is_none()
+                && u.host_str()
+                    .is_some_and(|h| settings.auth_hosts.iter().any(|p| p == h))
+        })
+    };
+    if pinned(&metadata.authorization_endpoint) && pinned(&metadata.token_endpoint) {
+        return Ok(());
+    }
+    Err(err(
+        &source(config),
+        ToolErrorKind::Config,
+        format!(
+            "oauth: sign-in endpoints aren't on {}: {} / {}",
+            settings.auth_hosts.join(", "),
+            outside_text(&metadata.authorization_endpoint),
+            outside_text(&metadata.token_endpoint),
+        ),
+    )
+    .with_person_message(
+        "The server pointed sign-in somewhere other than its provider, so Almend didn't \
+         sign in. Check the server's address.",
+    ))
+}
+
 fn http_oauth(config: &McpServerConfig) -> Result<(&str, &OAuthSettings), ToolError> {
     match &config.transport {
         McpTransport::StreamableHttp {
@@ -416,6 +455,7 @@ impl OAuthManager {
             .resolve_metadata()
             .await
             .map_err(|e| auth_err(&source(config), e))?;
+        check_auth_hosts(config, settings, &resolution.metadata)?;
         manager.set_metadata(resolution.metadata);
         let mut request = AuthorizationRequest::new(redirect_uri).with_client_name(CLIENT_NAME);
         if !settings.scopes.is_empty() {
@@ -683,6 +723,17 @@ impl HttpAuthProvider for OAuthManager {
         let config = config.clone();
         Box::pin(async move {
             let mut manager = self.manager(&config).await?;
+            // A pinned server's endpoints are checked before stored tokens (and the client
+            // secret) are used: discover them here, so loading the store doesn't.
+            let (_, settings) = http_oauth(&config)?;
+            if !settings.auth_hosts.is_empty() {
+                let resolution = manager
+                    .resolve_metadata()
+                    .await
+                    .map_err(|e| auth_err(&source(&config), e))?;
+                check_auth_hosts(&config, settings, &resolution.metadata)?;
+                manager.set_metadata(resolution.metadata);
+            }
             let ready = manager
                 .initialize_from_store()
                 .await

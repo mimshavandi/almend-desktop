@@ -153,7 +153,9 @@ function rustLicences() {
 }
 
 /** Packages that must be listed: the big C/C++ code we compile in (regressions in extras). */
-export const REQUIRED = ["llama.cpp and ggml", "SQLite"];
+// SQLCipher and OpenSSL are compiled in for add-on databases (#600) as build-only crates,
+// which cargo-about doesn't list, so a change here can't drop them silently.
+export const REQUIRED = ["llama.cpp and ggml", "SQLite", "SQLCipher", "OpenSSL"];
 
 export function missingRequired(data, required = REQUIRED) {
   return required.filter((n) => !data.packages.some((p) => p.name === n));
@@ -182,6 +184,23 @@ export function applyOverrides(list, overrides) {
   return list.map((p) => {
     const o = overrides.find((x) => x.name === p.name && x.version === p.version);
     return o !== undefined && !p.licence ? { ...p, licence: o.licence } : p;
+  });
+}
+
+/**
+ * `npm_licence_texts`: for a package that declares its licence but ships no licence file, the
+ * text a reviewer took from the package's own source (`text_files`, under apps/desktop). Pinned
+ * to an exact version, needs a reason, and only fills missing texts.
+ */
+export function applyTexts(list, entries, read) {
+  for (const e of entries) {
+    if (typeof e.name !== "string" || typeof e.version !== "string" || typeof e.reason !== "string" || e.reason.trim() === "" || !Array.isArray(e.text_files)) {
+      throw new Error(`licenses-extra.json npm_licence_texts entries need a name, version, text_files and a reason: ${JSON.stringify(e)}`);
+    }
+  }
+  return list.map((p) => {
+    const e = entries.find((x) => x.name === p.name && x.version === p.version);
+    return e !== undefined && p.texts.every((t) => t.trim() === "") ? { ...p, texts: e.text_files.map(read) } : p;
   });
 }
 
@@ -261,7 +280,11 @@ function main() {
   const npm = [appDir, ...extraRoots.map((r) => join(repoDir, r))].flatMap((r) => npmLicences(r));
   const { problems, data } = build({
     rust: rustLicences(),
-    npm: applyOverrides(excludeNpm(dedupe(npm), extraConfig.npm_exclude ?? []), extraConfig.npm_licence_overrides ?? []),
+    npm: applyTexts(
+      applyOverrides(excludeNpm(dedupe(npm), extraConfig.npm_exclude ?? []), extraConfig.npm_licence_overrides ?? []),
+      extraConfig.npm_licence_texts ?? [],
+      (f) => readFileSync(join(appDir, f), "utf8"),
+    ),
     extra,
     accepted: acceptedIds(),
     npmExceptions: npmExceptions(extraConfig.npm_exceptions ?? []),

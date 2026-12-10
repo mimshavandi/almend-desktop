@@ -108,6 +108,8 @@ mod tests {
             response_schema: schema.then(|| serde_json::json!({"type": "object"})),
             reasoning,
             caller: caller.into(),
+            cache_prefix: None,
+            adapter: None,
         }
     }
 

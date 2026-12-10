@@ -61,6 +61,23 @@ pub enum ChatEvent {
         message: String,
         recovery: Vec<RecoveryAction>,
     },
+    /// The earlier messages are being summarised before the answer (ADR-0020 §3): "Summarising
+    /// earlier messages…" (design: SummaryMarker).
+    Summarising {
+        message_id: Id,
+    },
+    /// They were: the model now reads `summary` instead of the messages before
+    /// `first_verbatim`. The messages stay, and the marker moves to `first_verbatim`.
+    Summarised {
+        message_id: Id,
+        first_verbatim: Id,
+        summary: String,
+    },
+    /// The whole chat fits the model again: the summary isn't used any more, and the marker
+    /// goes.
+    SummaryCleared {
+        message_id: Id,
+    },
     /// An artifact was created or got a new version in this turn (T-ART-06).
     ArtifactChanged {
         message_id: Id,
@@ -69,6 +86,14 @@ pub enum ChatEvent {
         title: String,
         version: u32,
     },
+}
+
+/// A chat's running summary for the UI (design SummaryMarker): the marker goes before
+/// `first_verbatim`, and `text` is what the model reads instead of the messages above it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct SummaryView {
+    pub first_verbatim: Id,
+    pub text: String,
 }
 
 /// Returned to the UI as soon as a turn starts; deltas follow on the channel.
@@ -165,11 +190,13 @@ pub fn send(
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state)?;
     let mode = ArtifactMode::for_model(state, &model);
-    let (user, assistant, title, history, skill) = {
+    let (user, assistant, title, history, skill, read) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
         // Before any write: a chat whose skill is gone stops here with a clear message.
         let skill = turn_skill(state, &db, conversation_id)?;
+        // Before any write: content that needs consent doesn't go to a cloud model without it.
+        let read = check_consent(&db, conversation_id, &model)?;
         let title = (conv.title == DEFAULT_TITLE).then(|| title_from(&text));
         if let Some(t) = &title {
             store::rename_conversation(&db, conversation_id, t)?;
@@ -185,7 +212,7 @@ pub fn send(
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
         let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
-        (user, assistant, title, history, skill)
+        (user, assistant, title, history, skill, read)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
     start(
@@ -196,6 +223,7 @@ pub fn send(
         mode,
         &assistant,
         history,
+        read,
         skill,
         sink,
     );
@@ -205,6 +233,26 @@ pub fn send(
         title,
         skill: label,
     })
+}
+
+/// Refuses a turn whose chat holds content that needs consent to go to `model` (ADR-0022
+/// §4): a cloud model, and an origin whose rule asks for consent the person hasn't given.
+fn check_consent(
+    db: &dn_store::Connection,
+    conversation_id: Id,
+    model: &ModelRef,
+) -> IpcResult<dn_core::origin::Origins> {
+    // From the connection the caller holds: `AppState::settings` would lock it again.
+    let settings = crate::settings::load(db)?;
+    let origins = crate::origins::chat_origins(db, conversation_id)?;
+    let locality = crate::origins::locality(&settings, model);
+    match crate::origins::missing_consent(&settings, &origins, locality) {
+        Some(o) => Err(IpcError::new(
+            "consent_needed",
+            crate::origins::consent_message(&settings, &o),
+        )),
+        None => Ok(origins),
+    }
 }
 
 /// Drops the answer after the last user message and answers it again. Refused while an
@@ -219,7 +267,7 @@ pub fn regenerate(
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state)?;
     let mode = ArtifactMode::for_model(state, &model);
-    let (assistant, history, skill) = {
+    let (assistant, history, skill, read) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
         let last_user = msgs
@@ -227,6 +275,7 @@ pub fn regenerate(
             .rposition(|m| m.role == Role::User)
             .ok_or_else(|| IpcError::invalid("Nothing to regenerate."))?;
         let skill = turn_skill(state, &db, conversation_id)?;
+        let read = check_consent(&db, conversation_id, &model)?;
         if let Some(after) = msgs.get(last_user + 1) {
             store::truncate_from(&db, conversation_id, after.id)?;
         }
@@ -240,7 +289,7 @@ pub fn regenerate(
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
         let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
-        (assistant, history, skill)
+        (assistant, history, skill, read)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
     start(
@@ -251,6 +300,7 @@ pub fn regenerate(
         mode,
         &assistant,
         history,
+        read,
         skill,
         sink,
     );
@@ -342,6 +392,16 @@ pub(crate) struct TurnInput {
     pub history: Vec<ChatMessage>,
     /// How many of `history` come before the input (the input is the last user message).
     pub turns: usize,
+    /// The stored id and origins of each message of `history`, for a new summary (#510).
+    pub stored: Vec<(Id, dn_core::origin::Origins)>,
+    /// The stored running summary and how many of `history` it covers, if any. The
+    /// runtime uses it while the whole chat doesn't fit (ADR-0020 §3).
+    pub summary: Option<(String, usize)>,
+    /// The origins of the running summary, if any.
+    pub summary_origins: dn_core::origin::Origins,
+    /// The frozen core profile's labels and origins (#346), if the chat has one.
+    pub profile_labels: Vec<(String, String)>,
+    pub profile_origins: dn_core::origin::Origins,
 }
 
 /// The turn's slots: the agent prompt, the shared answer rules, the chat's project
@@ -364,6 +424,18 @@ fn turn_parts(
         .unwrap_or_default();
     let retrieved = crate::knowledge::context_for(state, db, conversation_id, exclude, &question)?;
     let attached = attached_files_note(db, conversation_id)?;
+    // The core profile (ADR-0020 §4.1): frozen per chat, in the stable prefix (#511).
+    let conversation = store::get_conversation(db, conversation_id)?;
+    let settings = crate::settings::load(db)?;
+    let locality = conversation
+        .model
+        .as_deref()
+        .and_then(|m| m.parse::<ModelRef>().ok())
+        .map_or(dn_core::origin::Locality::Cloud, |m| {
+            crate::origins::locality(&settings, &m)
+        });
+    let profile = crate::chat_profile::for_turn(db, &conversation, &settings, locality)
+        .map_err(|e| IpcError::new("memory", format!("Couldn't read your memory: {e}")))?;
     let system: Vec<String> = state
         .agent
         .system_prompt()
@@ -379,12 +451,28 @@ fn turn_parts(
         .chain(attached)
         .chain(skill.map(Skill::system_text))
         .collect();
-    let history: Vec<ChatMessage> = messages
+    let kept: Vec<_> = messages
         .into_iter()
         .filter(|m| m.id != exclude)
         .filter(|m| m.status == MessageStatus::Complete || !m.content.is_empty())
-        .map(|m| m.to_chat_message())
         .collect();
+    // The running summary (ADR-0020 §3): the model reads it instead of the messages before
+    // its first verbatim one, while the whole chat doesn't fit. A summary whose first
+    // message is gone (deleted, or the chat was edited above it) no longer matches the
+    // chat: it's dropped, and the chat is read whole, or summarised again when it's long.
+    let mut summary = None;
+    let mut summary_origins = dn_core::origin::Origins::new();
+    if let Some(s) = dn_store::summary::get(db, conversation_id)? {
+        match kept.iter().position(|m| m.id == s.first_verbatim) {
+            Some(at) => {
+                summary = Some((s.text, at));
+                summary_origins = s.origins;
+            }
+            None => dn_store::summary::clear(db, conversation_id)?,
+        }
+    }
+    let stored = kept.iter().map(|m| (m.id, m.origins.clone())).collect();
+    let history: Vec<ChatMessage> = kept.into_iter().map(|m| m.to_chat_message()).collect();
     let turns = match history.last() {
         Some(m) if m.role == Role::User => history.len() - 1,
         _ => history.len(),
@@ -393,12 +481,110 @@ fn turn_parts(
         parts: dn_runtime::Parts {
             system,
             retrieved,
+            profile: profile.as_ref().map(|p| p.text.clone()),
             recap: Some(format!("Today is {}.", crate::agent::today())),
             ..Default::default()
         },
         history,
         turns,
+        stored,
+        summary,
+        summary_origins,
+        profile_labels: profile
+            .as_ref()
+            .map(|p| p.labels.clone())
+            .unwrap_or_default(),
+        profile_origins: profile.map(|p| p.origins).unwrap_or_default(),
     })
+}
+
+/// Keeps a chat's running summary (ADR-0020 §3, #510) and tells the UI.
+struct ChatCompactor {
+    state: Arc<AppState>,
+    conversation_id: Id,
+    message_id: Id,
+    model: String,
+    /// The id and origins of each message the run was given, in order.
+    stored: Vec<(Id, dn_core::origin::Origins)>,
+    /// The origins of the summary the run started with.
+    previous: dn_core::origin::Origins,
+    sink: Arc<dyn EventSink>,
+    cancel: CancelToken,
+}
+
+/// A summary that couldn't be kept isn't used (the person can always see what the model
+/// read): the turn goes on unsummarised if it fits, or fails saying so.
+fn not_saved(detail: String) -> CoreError {
+    CoreError::ModelUnavailable {
+        user_message: "the summary couldn't be saved".into(),
+        developer_message: detail,
+        recovery: vec![],
+    }
+}
+
+impl dn_runtime::Compactor for ChatCompactor {
+    fn summarising(&self) {
+        self.sink.send(ChatEvent::Summarising {
+            message_id: self.message_id,
+        });
+    }
+
+    fn save(&self, c: &dn_runtime::Compaction) -> Result<(), CoreError> {
+        let Some((first, _)) = self.stored.get(c.covers) else {
+            return Err(not_saved(format!(
+                "summary covers {} of {} messages",
+                c.covers,
+                self.stored.len()
+            )));
+        };
+        // What it summarises came from these (ADR-0022 §2).
+        let origins = self.stored[..c.covers]
+            .iter()
+            .fold(self.previous.clone(), |all, (_, o)| all.union(o));
+        let s = dn_store::summary::Summary {
+            conversation_id: self.conversation_id,
+            first_verbatim: *first,
+            text: c.summary.clone(),
+            origins,
+            model: self.model.clone(),
+            updated_at: 0,
+        };
+        let db = self.state.db().map_err(|e| not_saved(e.message))?;
+        dn_store::summary::set(&db, &s).map_err(|e| not_saved(e.to_string()))?;
+        // The prefix changes with the summary anyway: the next turn rebuilds the profile.
+        if let Err(e) = crate::chat_profile::forget_chat(&db, self.conversation_id) {
+            tracing::warn!("couldn't reset the chat's core profile after a summary: {e}");
+        }
+        drop(db);
+        self.sink.send(ChatEvent::Summarised {
+            message_id: self.message_id,
+            first_verbatim: *first,
+            summary: c.summary.clone(),
+        });
+        Ok(())
+    }
+
+    fn cleared(&self) -> Result<(), CoreError> {
+        let db = self.state.db().map_err(|e| not_saved(e.message))?;
+        dn_store::summary::clear(&db, self.conversation_id)
+            .map_err(|e| not_saved(e.to_string()))?;
+        drop(db);
+        self.sink.send(ChatEvent::SummaryCleared {
+            message_id: self.message_id,
+        });
+        Ok(())
+    }
+
+    fn summary_failed(&self, e: &CoreError) {
+        tracing::warn!(
+            conversation = %self.conversation_id,
+            "summarising the earlier messages failed; the chat still fits, so it goes on: {e}"
+        );
+    }
+
+    fn cancel(&self) -> CancelToken {
+        self.cancel.clone()
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -410,11 +596,16 @@ fn start(
     mode: ArtifactMode,
     assistant: &StoredMessage,
     history: TurnInput,
+    // What the chat's stored content came from (checked for consent by the caller).
+    base_origins: dn_core::origin::Origins,
     skill: Option<Arc<Skill>>,
     sink: impl EventSink,
 ) {
     let conversation_id = reservation.conversation_id;
     let (token, cancel) = reservation.into_parts();
+    // The core profile is read too (ADR-0022 §2): the answer is stored with its origins.
+    let base_origins = base_origins.union(&history.profile_origins);
+    let profile_labels = history.profile_labels.clone();
     let mut cfg = LoopConfig::from_manifest(&state.agent.manifest, model.clone());
     cfg.conversation_id = Some(conversation_id);
     // A chat request stops after this long, saying so (#513).
@@ -424,19 +615,41 @@ fn start(
     let model_ref = model.to_string();
     let sink: Arc<dyn EventSink> = Arc::new(sink);
     // The chat's project, for the data tool (the callers have released the database).
-    let project_id = state
+    let conversation = state
         .db()
         .ok()
-        .and_then(|db| store::get_conversation(&db, conversation_id).ok())
-        .and_then(|c| c.project_id);
+        .and_then(|db| store::get_conversation(&db, conversation_id).ok());
+    let project_id = conversation.as_ref().and_then(|c| c.project_id);
+    // Tools keep nothing of an incognito chat beyond the run (#510). A chat that can't be
+    // read is treated as incognito: nothing kept is the safe side.
+    cfg.incognito = conversation.as_ref().is_none_or(|c| c.incognito);
     let has_chat_files = state
         .db()
         .ok()
         .is_some_and(|db| crate::chat_files::has_data_files(&db, conversation_id));
     // Artifacts only through tool calls (ADR-0004): a model without tool calling gets none.
     let contrast = crate::artifacts::contrast_offered(&state, mode, skill.as_deref());
+    // What the run reads (ADR-0022): the chat's stored content to start with, then every
+    // tool result's origins. Everything the run writes inherits them.
+    let gate = crate::artifacts::OriginGate {
+        state: Arc::clone(&state),
+        locality: state
+            .settings()
+            .map(|s| crate::origins::locality(&s, &model))
+            .unwrap_or(dn_core::origin::Locality::Cloud),
+        run: Arc::new(std::sync::Mutex::new(base_origins.clone())),
+    };
+    // Every request of the run, compaction included, passes the consent backstop.
+    let backend: Arc<dyn ChatModel> = Arc::new(crate::origins::ConsentGuard {
+        inner: backend,
+        state: Arc::clone(&state),
+        locality: gate.locality,
+        read: Arc::clone(&gate.run),
+        also: history.summary_origins.clone(),
+    });
     let tools: Arc<dyn ToolExecutor> = Arc::new(RunTools {
         base: Arc::clone(&state.tools),
+        gate: Some(gate),
         contrast,
         artifacts: (mode == ArtifactMode::Tools).then(|| ArtifactTools {
             state: Arc::clone(&state),
@@ -483,21 +696,37 @@ fn start(
         .iter()
         .map(|i| i.source.id.clone())
         .collect();
-    let builder = dn_runtime::TurnBuilder::new(
+    let compactor = Arc::new(ChatCompactor {
+        state: Arc::clone(&state),
+        conversation_id,
+        message_id,
+        model: model_ref.clone(),
+        stored: history.stored,
+        previous: history.summary_origins,
+        sink: Arc::clone(&sink),
+        cancel: cancel.clone(),
+    });
+    let mut builder = dn_runtime::TurnBuilder::new(
         sized,
         dn_runtime::Policy::chat().with_measured(measured),
         history.parts,
         history.turns,
         Arc::clone(&state.estimator),
         &model,
-    );
+    )
+    .with_compactor(compactor);
+    if let Some((text, covers)) = history.summary {
+        builder = builder.with_summary(text, covers);
+    }
     let history = history.history;
     tauri::async_runtime::spawn(async move {
-        let (result, failed_calls, run_result) = run(
+        let (result, mut calls, run_result) = run(
             &*backend, &*tools, &cfg, history, &builder, &cancel, &state, message_id, &*sink,
             &given,
         )
         .await;
+        calls.base = base_origins;
+        calls.profile_labels = profile_labels;
         let st = Arc::clone(&state);
         let live = state.live_text(message_id);
         // SQLite is blocking: keep it off the async workers.
@@ -510,7 +739,7 @@ fn start(
                 &model_ref,
                 result,
                 live,
-                &failed_calls,
+                &calls,
                 &given,
             )
         })
@@ -552,13 +781,10 @@ async fn run(
     message_id: Id,
     sink: &dyn EventSink,
     given: &std::collections::HashSet<String>,
-) -> (
-    Result<RunOutcome, CoreError>,
-    std::collections::HashSet<String>,
-    RunResult,
-) {
-    // Tool calls that came back as errors: their stored result rows say so.
-    let mut failed = std::collections::HashSet::new();
+) -> (Result<RunOutcome, CoreError>, CallLog, RunResult) {
+    // Tool calls that came back as errors (their stored result rows say so), and the
+    // origins of each call's result.
+    let mut failed = CallLog::default();
     // A run that ends in Err returns no outcome: its result comes from the events.
     let mut meter = RunMeter::start(Id::new(), cfg.caller.clone(), cfg.model.clone());
     // Citation markers with no source behind them are dropped as the text streams (#531).
@@ -590,13 +816,35 @@ fn emit_text(state: &AppState, message_id: Id, sink: &dyn EventSink, text: Strin
     });
 }
 
+/// What a run's tool calls left for storing their results: which failed, and where each
+/// result came from (ADR-0022).
+#[derive(Debug, Default)]
+struct CallLog {
+    /// By (step, call id): call ids repeat across steps (a local model numbers each step's
+    /// calls from 1).
+    failed: std::collections::HashSet<(u32, String)>,
+    origins: std::collections::HashMap<(u32, String), dn_core::origin::Origins>,
+    /// What the run read before any tool: the chat's own content.
+    base: dn_core::origin::Origins,
+    /// The core profile's labels (`M<n>` → memory item id), for its citations (#346).
+    profile_labels: Vec<(String, String)>,
+}
+
+/// While storing a run: its calls, and what it had read up to the message being stored.
+struct Writing<'a> {
+    calls: &'a CallLog,
+    read: dn_core::origin::Origins,
+    /// The step of the message being stored: each answer after the first starts the next.
+    step: u32,
+}
+
 /// Turns one loop event into UI events.
 fn on_agent_event(
     ev: AgentEvent,
     state: &AppState,
     message_id: Id,
     sink: &dyn EventSink,
-    failed: &mut std::collections::HashSet<String>,
+    failed: &mut CallLog,
     markers: &mut crate::citations::MarkerFilter,
 ) {
     match ev {
@@ -619,10 +867,17 @@ fn on_agent_event(
             arguments: call.arguments,
         }),
         AgentEvent::ToolCallFinished {
-            call_id, output, ..
+            step,
+            call_id,
+            output,
         } => {
             if output.is_error {
-                failed.insert(call_id.clone());
+                failed.failed.insert((step, call_id.clone()));
+            }
+            if !output.origins.is_empty() {
+                failed
+                    .origins
+                    .insert((step, call_id.clone()), output.origins.clone());
             }
             sink.send(ChatEvent::ToolCallFinished {
                 message_id,
@@ -703,10 +958,17 @@ fn persist(
     model: &str,
     result: Result<RunOutcome, CoreError>,
     live_text: String,
-    failed_calls: &std::collections::HashSet<String>,
+    calls: &CallLog,
     given: &std::collections::HashSet<String>,
 ) -> IpcResult<ChatEvent> {
     let db = state.db()?;
+    // Every message the run writes inherits what it had read so far: the chat's content,
+    // then each tool result in order (ADR-0022 §2).
+    let mut w = Writing {
+        calls,
+        read: calls.base.clone(),
+        step: 0,
+    };
     let outcome = match result {
         Ok(mut o) => {
             // The stored text follows the same rule as the streamed text (#531).
@@ -721,7 +983,12 @@ fn persist(
         }
         Err(e) => {
             let err = model_error(e);
-            store::finish_message(
+            // What streamed may quote anything the run read.
+            let all = calls
+                .origins
+                .values()
+                .fold(w.read.clone(), |a, o| a.union(o));
+            store::finish_message_with_origins(
                 &db,
                 placeholder,
                 MessageOutcome {
@@ -731,6 +998,7 @@ fn persist(
                     finish_reason: Some(FinishReason::Error),
                     error: Some(err.message.clone()),
                 },
+                &all,
             )?;
             return Ok(ChatEvent::Error {
                 message_id: placeholder,
@@ -739,6 +1007,8 @@ fn persist(
             });
         }
     };
+    let mut outcome = outcome;
+    let cited = strip_profile_citations(&mut outcome.messages, &calls.profile_labels);
     let (finish_reason, status, stop) = finish_of(outcome.result.stop);
     let note = outcome.stop_note.clone();
     // The run's end goes on its last assistant row (a run can end with tool results).
@@ -750,7 +1020,7 @@ fn persist(
     match msgs.next() {
         Some(first) if first.role == Role::Assistant => {
             let last_row = last_assistant == Some(0);
-            store::finish_message(
+            store::finish_message_with_origins(
                 &db,
                 placeholder,
                 MessageOutcome {
@@ -768,11 +1038,12 @@ fn persist(
                     }),
                     error: if last_row { note.clone() } else { None },
                 },
+                &w.read,
             )?;
         }
         other => {
             // Cancelled before the model said anything: keep what streamed, if anything.
-            store::finish_message(
+            store::finish_message_with_origins(
                 &db,
                 placeholder,
                 MessageOutcome {
@@ -782,6 +1053,7 @@ fn persist(
                     finish_reason: Some(finish_reason),
                     error: note.clone(),
                 },
+                &w.read,
             )?;
             if let Some(m) = other {
                 add_run_message(
@@ -795,7 +1067,7 @@ fn persist(
                         error: note.clone(),
                     },
                     true,
-                    failed_calls,
+                    &mut w,
                 )?;
             }
         }
@@ -813,8 +1085,16 @@ fn persist(
                 error: note.clone(),
             },
             last_assistant == Some(i + 1),
-            failed_calls,
+            &mut w,
         )?;
+    }
+    // The profile items the answer cited (decision (b) on #346), on the answer's row.
+    if !cited.is_empty() {
+        let title = store::get_conversation(&db, conversation_id)?.title;
+        let used: Vec<(String, &str)> = cited.into_iter().map(|id| (id, "profile")).collect();
+        if let Err(e) = dn_memory::record_used(&db, &placeholder.to_string(), &title, &used) {
+            tracing::warn!("couldn't record which memories an answer used: {e}");
+        }
     }
     if let Some(message) = note {
         // A stuck stop (#513): what was done is stored; the note says why it stopped.
@@ -830,6 +1110,35 @@ fn persist(
         usage: outcome.result.usage,
         stop,
     })
+}
+
+/// Takes the profile's memory labels (`[M2]`) out of the run's answers, and returns the
+/// items they cite, each once (#346). Labels the profile didn't give stay as written.
+fn strip_profile_citations(
+    messages: &mut [ChatMessage],
+    labels: &[(String, String)],
+) -> Vec<String> {
+    if labels.is_empty() {
+        return Vec::new();
+    }
+    let known: Vec<&str> = labels.iter().map(|(l, _)| l.as_str()).collect();
+    let mut items = Vec::new();
+    for m in messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+        for p in &mut m.content {
+            if let ContentPart::Text { text } = p {
+                let (clean, found) = dn_memory::read::cited(text, &known);
+                *text = clean;
+                for l in found {
+                    if let Some((_, id)) = labels.iter().find(|(x, _)| *x == l)
+                        && !items.contains(id)
+                    {
+                        items.push(id.clone());
+                    }
+                }
+            }
+        }
+    }
+    items
 }
 
 /// How the run ended; applied to its last assistant row.
@@ -848,8 +1157,13 @@ fn add_run_message(
     m: ChatMessage,
     end: RunEnd,
     last: bool,
-    failed_calls: &std::collections::HashSet<String>,
+    w: &mut Writing<'_>,
 ) -> IpcResult<()> {
+    let calls = w.calls;
+    if m.role == Role::Assistant {
+        w.step += 1;
+    }
+    let step = w.step;
     let RunEnd {
         status,
         finish_reason,
@@ -858,25 +1172,65 @@ fn add_run_message(
     let failed_tool = m.role == Role::Tool
         && m.tool_call_id
             .as_ref()
-            .is_some_and(|id| failed_calls.contains(id));
-    let row = store::add_message(
+            .is_some_and(|id| calls.failed.contains(&(step, id.clone())));
+    // A tool result carries its own origins; an answer, everything read before it.
+    let origins = match (m.role, &m.tool_call_id) {
+        (Role::Tool, Some(id)) => calls
+            .origins
+            .get(&(step, id.clone()))
+            .cloned()
+            .unwrap_or_default(),
+        (Role::Assistant, _) => w.read.clone(),
+        _ => Default::default(),
+    };
+    if m.role == Role::Tool {
+        w.read = w.read.union(&origins);
+    }
+    let new = |content: Vec<ContentPart>, origins: dn_core::origin::Origins| NewMessage {
+        role: m.role,
+        content,
+        tool_call_id: m.tool_call_id.clone(),
+        origins,
+        model: (m.role == Role::Assistant).then(|| model.to_string()),
+        status: if failed_tool {
+            MessageStatus::Error
+        } else {
+            MessageStatus::Complete
+        },
+    };
+    let row = match store::add_message(
         db,
         conversation_id,
-        NewMessage {
-            role: m.role,
-            content: m.content.clone(),
-            tool_call_id: m.tool_call_id.clone(),
-            origins: dn_core::origin::Origins::new(),
-            model: (m.role == Role::Assistant).then(|| model.to_string()),
-            status: if failed_tool {
-                MessageStatus::Error
+        new(
+            if m.role == Role::Assistant {
+                vec![]
             } else {
-                MessageStatus::Complete
+                m.content.clone()
             },
-        },
-    )?;
+            if m.role == Role::Assistant {
+                Default::default()
+            } else {
+                origins.clone()
+            },
+        ),
+    ) {
+        Ok(r) => r,
+        // Its service was disconnected while the run went on: the row keeps its place in
+        // the chat with the marker, and nothing of the content.
+        Err(dn_store::StoreError::OriginRemoved(_)) => store::add_message(
+            db,
+            conversation_id,
+            new(
+                vec![ContentPart::Text {
+                    text: dn_core::origin::MARKER_REVOKED.into(),
+                }],
+                Default::default(),
+            ),
+        )?,
+        Err(e) => return Err(e.into()),
+    };
     if m.role == Role::Assistant {
-        store::finish_message(
+        store::finish_message_with_origins(
             db,
             row.id,
             MessageOutcome {
@@ -894,6 +1248,7 @@ fn add_run_message(
                 }),
                 error: if last { error } else { None },
             },
+            &origins,
         )?;
     }
     Ok(())
@@ -1408,6 +1763,136 @@ mod tests {
                     dn_agent::ToolOutput::text("42")
                 })
             })
+        }
+    }
+
+    /// ADR-0022 test 8 (§5): a run's logs, at every level, hold none of its content: not
+    /// the person's message, not a tool's result, not the answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_runs_logs_hold_none_of_its_content() {
+        use std::io::Write;
+        #[derive(Clone, Default)]
+        struct Buf(Arc<std::sync::Mutex<Vec<u8>>>);
+        impl Write for Buf {
+            fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+                self.0.lock().unwrap().extend_from_slice(b);
+                Ok(b.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        // The run is on other threads: this binary's only global subscriber, at trace.
+        let buf = Buf::default();
+        let writer = buf.clone();
+        tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_env_filter("trace")
+                .with_writer(move || writer.clone())
+                .finish(),
+        )
+        .expect("no other test sets a global subscriber");
+
+        /// 0: a result; 1: an error result; 2: an error that ends the run. Each holds a
+        /// sentinel, as a server's text would.
+        struct Sentinel(std::sync::atomic::AtomicUsize);
+        impl dn_agent::ToolExecutor for Sentinel {
+            fn tools(&self) -> Vec<dn_core::chat::ToolSpec> {
+                Calc(false).tools()
+            }
+            fn execute<'a>(
+                &'a self,
+                _call: &'a dn_core::chat::ToolCall,
+                _ctx: &'a dn_agent::ToolContext,
+            ) -> dn_agent::BoxFuture<'a, Result<dn_agent::ToolOutput, CoreError>> {
+                let mode = self.0.load(std::sync::atomic::Ordering::SeqCst);
+                Box::pin(async move {
+                    match mode {
+                        0 => Ok(dn_agent::ToolOutput::text("log8-tool-result-c4f1")),
+                        1 => Ok(dn_agent::ToolOutput::error("log8-tool-error-c4f1")),
+                        // As dn-tools ends a run: a server that's unavailable, with its text.
+                        _ => Err(CoreError::from(dn_tools::error::ToolError::new(
+                            "mcp.files.calc",
+                            dn_tools::error::ToolErrorKind::Unavailable,
+                            "server said: log8-tool-fatal-c4f1",
+                        ))),
+                    }
+                })
+            }
+        }
+        /// A provider that fails, its message to the person quoting the request.
+        struct Failing;
+        impl ChatModel for Failing {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                Box::pin(Iter(
+                    // dn-providers' developer text has no body (its own test, #673);
+                    // what the person sees can quote the request and isn't logged.
+                    vec![Err(CoreError::ModelUnavailable {
+                        user_message: "The model refused: log8-provider-c4f1".into(),
+                        developer_message: "openai: HTTP 400: invalid_request_error".into(),
+                        recovery: Vec::new(),
+                    })]
+                    .into_iter(),
+                ))
+            }
+        }
+        let mut models = crate::models::ModelRegistry::default();
+        models.register("local:scripted".parse().unwrap(), Arc::new(ToolThenAnswer));
+        models.register("local:failing".parse().unwrap(), Arc::new(Failing));
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let tool = Arc::new(Sentinel(std::sync::atomic::AtomicUsize::new(0)));
+        s.tools = Arc::clone(&tool) as Arc<dyn dn_agent::ToolExecutor>;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:scripted".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_events, s1) = sink();
+        send(&st, conv.id, "log8-person-c4f1 asks".into(), s1).unwrap();
+        wait_idle(&st, conv.id).await;
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        assert_eq!(msgs.len(), 4, "the run went through its tool");
+        // A tool that fails, with its error in its result, and one whose error ends the run.
+        for mode in [1, 2] {
+            tool.0.store(mode, std::sync::atomic::Ordering::SeqCst);
+            let conv = st.create_conversation().unwrap();
+            let (_e, s) = sink();
+            send(&st, conv.id, "again".into(), s).unwrap();
+            wait_idle(&st, conv.id).await;
+        }
+        // A provider that fails, quoting the prompt back.
+        let mut settings = st.settings().unwrap();
+        settings.slots.insert("chat".into(), "local:failing".into());
+        st.save_settings(&settings).unwrap();
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "and again".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        let logs = String::from_utf8(buf.0.lock().unwrap().clone()).unwrap();
+        assert!(
+            logs.contains("run finished"),
+            "the runs were logged: {logs}"
+        );
+        for content in [
+            "log8-person-c4f1",
+            "log8-tool-result-c4f1",
+            "The answer is 42",
+            "log8-tool-error-c4f1",
+            "log8-tool-fatal-c4f1",
+            "log8-provider-c4f1",
+        ] {
+            assert!(!logs.contains(content), "{content} in the logs: {logs}");
         }
     }
 
@@ -1978,6 +2463,7 @@ mod tests {
         use dn_agent::ToolExecutor;
         let tools = RunTools {
             base: Arc::new(Calc(false)),
+            gate: None,
             artifacts: None,
             contrast: true,
             data: None,
@@ -1991,6 +2477,8 @@ mod tests {
             step: 0,
             cancel: Default::default(),
             allowed_tools: vec![],
+            incognito: false,
+            origins: Default::default(),
         };
         let call = |args: serde_json::Value| dn_core::chat::ToolCall {
             id: "c1".into(),
@@ -2211,6 +2699,10 @@ mod tests {
                 license: "mit".into(),
                 notes: String::new(),
                 tool_support: None,
+                template_sha256: None,
+                tokenizer_sha256: None,
+                load: None,
+                upstream: None,
             }],
         };
         let mut models = crate::models::ModelRegistry::default();
@@ -2261,6 +2753,10 @@ mod tests {
                 license: "mit".into(),
                 notes: String::new(),
                 tool_support: None,
+                template_sha256: None,
+                tokenizer_sha256: None,
+                load: None,
+                upstream: None,
             }],
         };
         // 1 MiB of RAM: the 999B model can't fit.
@@ -2315,6 +2811,10 @@ mod tests {
                 license: "mit".into(),
                 notes: String::new(),
                 tool_support: None,
+                template_sha256: None,
+                tokenizer_sha256: None,
+                load: None,
+                upstream: None,
             }],
         };
         let local = crate::local::LocalModels::new(
@@ -2351,5 +2851,391 @@ mod tests {
         assert_eq!(title_from("\n  hi there \nmore"), "hi there");
         assert_eq!(title_from(&"x".repeat(60)).chars().count(), 49);
         assert_eq!(title_from("   "), DEFAULT_TITLE);
+    }
+
+    // ---- compaction (#510 step 3)
+
+    /// Writes a summary when asked for one ("chat.summary"), otherwise answers; records
+    /// every request. A small known context, so a long chat must be summarised.
+    #[derive(Default)]
+    struct Summer {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Summer {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(8_192, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            let text = if req.caller == "chat.summary" {
+                "The person's flight number is LH 2024."
+            } else {
+                "Noted."
+            };
+            self.requests.lock().unwrap().push(req);
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::TextDelta { text: text.into() }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    fn all_text(req: &dn_core::chat::ChatRequest) -> String {
+        req.messages
+            .iter()
+            .flat_map(|m| m.content.iter())
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_chat_is_summarised_kept_and_read_from_the_summary_next_time() {
+        let model = Arc::new(Summer::default());
+        let st = artifact_state("local:summer", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        let ids: Vec<Id> = {
+            let db = st.db().unwrap();
+            let mut ids = Vec::new();
+            for i in 0..30 {
+                let q = if i == 0 {
+                    format!("My flight number is LH 2024. {}", "q".repeat(1200))
+                } else {
+                    format!("Question {i}. {}", "q".repeat(1200))
+                };
+                ids.push(
+                    store::add_message(&db, conv.id, NewMessage::user_text(q))
+                        .unwrap()
+                        .id,
+                );
+                let a = NewMessage {
+                    role: Role::Assistant,
+                    status: MessageStatus::Complete,
+                    ..NewMessage::user_text(format!("Answer {i}. {}", "a".repeat(1200)))
+                };
+                ids.push(store::add_message(&db, conv.id, a).unwrap().id);
+            }
+            ids
+        };
+
+        let (_, evs) = turn(&st, conv.id, "What's my flight number?").await;
+        assert!(
+            evs.iter()
+                .any(|e| matches!(e, ChatEvent::Summarising { .. })),
+            "{evs:?}"
+        );
+        let (first, said) = evs
+            .iter()
+            .find_map(|e| match e {
+                ChatEvent::Summarised {
+                    first_verbatim,
+                    summary,
+                    ..
+                } => Some((*first_verbatim, summary.clone())),
+                _ => None,
+            })
+            .expect("summarised");
+        assert_eq!(said, "The person's flight number is LH 2024.");
+        assert!(
+            ids.contains(&first) && first != ids[0],
+            "a stored message after the first"
+        );
+        let kept = dn_store::summary::get(&st.db().unwrap(), conv.id)
+            .unwrap()
+            .expect("kept with the chat");
+        assert_eq!(
+            (kept.first_verbatim, kept.text.as_str()),
+            (first, said.as_str())
+        );
+        assert_eq!(kept.model, "local:summer");
+        // Every message is still stored.
+        assert_eq!(
+            store::list_messages(&st.db().unwrap(), conv.id)
+                .unwrap()
+                .len(),
+            ids.len() + 2
+        );
+        let n = model.requests.lock().unwrap().len();
+        assert_eq!(n, 2, "one summary, one answer");
+        {
+            let reqs = model.requests.lock().unwrap();
+            let answer = all_text(&reqs[1]);
+            assert!(answer.contains("The person's flight number is LH 2024."));
+            assert!(!answer.contains("My flight number is LH 2024."));
+        }
+
+        // The next turn starts from the stored summary, with no new summary while it fits.
+        turn(&st, conv.id, "Thanks.").await;
+        let reqs = model.requests.lock().unwrap();
+        assert_eq!(reqs.len(), 3);
+        let next = all_text(&reqs[2]);
+        assert!(next.contains("The person's flight number is LH 2024."));
+        assert!(!next.contains("Question 0."));
+    }
+
+    /// ADR-0022 §2: a run's messages are stored with what it read: a tool result with its
+    /// own origins, every answer after it with everything read so far (the chat's own
+    /// content included); a result whose service was disconnected meanwhile keeps its place
+    /// as the marker, with none of its content.
+    #[test]
+    fn a_runs_messages_carry_what_it_read() {
+        use dn_core::origin::{MARKER_REVOKED, OriginId, Origins};
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation(&db, "x").unwrap();
+        let notes = OriginId::new("mcp:notes").unwrap();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        let base = Origins::one(
+            notes.clone(),
+            dn_store::retention::stamp(&db, &notes).unwrap(),
+        );
+        let got = Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&db, &gmail).unwrap(),
+        );
+        let mut calls = CallLog::default();
+        // Call ids repeat across steps: both are `c1` here, Gmail in step 0 and Calendar in
+        // step 1. Each result keeps its own.
+        let cal_id = OriginId::new("mcp:calendar").unwrap();
+        let cal = Origins::one(
+            cal_id.clone(),
+            dn_store::retention::stamp(&db, &cal_id).unwrap(),
+        );
+        calls.origins.insert((0, "c1".into()), got.clone());
+        calls.origins.insert((1, "c1".into()), cal.clone());
+        calls.base = base.clone();
+        let end = || RunEnd {
+            status: MessageStatus::Complete,
+            finish_reason: FinishReason::Stop,
+            error: None,
+        };
+        let tool = |id: &str, text: &str| ChatMessage {
+            role: Role::Tool,
+            content: vec![ContentPart::Text { text: text.into() }],
+            tool_calls: vec![],
+            tool_call_id: Some(id.into()),
+        };
+        let answer = ChatMessage {
+            role: Role::Assistant,
+            content: vec![ContentPart::Text {
+                text: "Ann wrote…".into(),
+            }],
+            tool_calls: vec![],
+            tool_call_id: None,
+        };
+        let mut w = Writing {
+            calls: &calls,
+            read: base.clone(),
+            step: 0,
+        };
+        add_run_message(
+            &db,
+            conv.id,
+            "local:m",
+            tool("c1", "mail"),
+            end(),
+            false,
+            &mut w,
+        )
+        .unwrap();
+        add_run_message(&db, conv.id, "local:m", answer, end(), true, &mut w).unwrap();
+        let msgs = store::list_messages(&db, conv.id).unwrap();
+        assert_eq!(msgs[0].origins, got, "the result: its own origin");
+        assert_eq!(
+            msgs[1].origins,
+            base.union(&got),
+            "the answer: everything read before it"
+        );
+
+        // Calendar disconnected while the run went on: its later result is the marker, and
+        // the Gmail result of step 0 is untouched.
+        dn_store::retention::revoke(&db, &cal_id).unwrap();
+        add_run_message(
+            &db,
+            conv.id,
+            "local:m",
+            tool("c1", "more mail"),
+            end(),
+            true,
+            &mut w,
+        )
+        .unwrap();
+        let last = store::list_messages(&db, conv.id).unwrap().pop().unwrap();
+        assert_eq!(last.text(), MARKER_REVOKED);
+        assert_eq!(
+            last.tool_call_id.as_deref(),
+            Some("c1"),
+            "it keeps its place"
+        );
+        let first = store::list_messages(&db, conv.id).unwrap().remove(0);
+        assert_eq!(first.origins, got, "step 0's c1 is Gmail's, not step 1's");
+        assert_eq!(first.text(), "mail");
+    }
+
+    /// ADR-0022 §4: a turn in a chat with content that needs consent is refused on a cloud
+    /// model without it, before anything is written; a local model goes ahead.
+    #[test]
+    fn a_turn_on_a_cloud_model_needs_consent_for_the_chats_content() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = AppState::in_memory().unwrap();
+        let db = st.db().unwrap();
+        let conv = store::create_conversation(&db, "x").unwrap();
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        store::add_message(
+            &db,
+            conv.id,
+            NewMessage::tool_result("c", "mail").with_origins(Origins::one(
+                gmail.clone(),
+                dn_store::retention::stamp(&db, &gmail).unwrap(),
+            )),
+        )
+        .unwrap();
+        let cloud: ModelRef = "byok:openai:gpt".parse().unwrap();
+        let local: ModelRef = "local:qwen".parse().unwrap();
+        // Tagged content without a saved rule keeps the strictest one (review of #650).
+        assert_eq!(
+            check_consent(&db, conv.id, &cloud).unwrap_err().code,
+            "consent_needed"
+        );
+        // Settings are in this database: read and write them on the connection held here.
+        let mut s = crate::settings::load(&db).unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        crate::settings::save(&db, &s).unwrap();
+        let e = check_consent(&db, conv.id, &cloud).unwrap_err();
+        assert_eq!(e.code, "consent_needed");
+        assert!(check_consent(&db, conv.id, &local).is_ok());
+        s.cloud_consent.insert("mcp:gmail".into());
+        crate::settings::save(&db, &s).unwrap();
+        assert!(check_consent(&db, conv.id, &cloud).is_ok());
+    }
+
+    // ---- the core profile (#346, #511)
+
+    /// Answers citing the first profile item, and records what it was sent.
+    #[derive(Default)]
+    struct Cites {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Cites {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            self.requests.lock().unwrap().push(req);
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Here it is, briefly [M1].".into(),
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_core_profile_is_in_the_stable_prefix_and_its_citations_are_recorded() {
+        let model = Arc::new(Cites::default());
+        let st = artifact_state("local:cites", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        let item = dn_memory::add_user(
+            &st.db().unwrap(),
+            dn_memory::Scope::Account,
+            dn_memory::Kind::Preference,
+            "answers",
+            "Prefers short answers.",
+            None,
+        )
+        .unwrap();
+
+        let (started, _) = turn(&st, conv.id, "Explain DNS.").await;
+        // A new memory between turns doesn't change the prefix.
+        dn_memory::add_user(
+            &st.db().unwrap(),
+            dn_memory::Scope::Account,
+            dn_memory::Kind::Style,
+            "tone",
+            "Likes a friendly tone.",
+            None,
+        )
+        .unwrap();
+        turn(&st, conv.id, "And HTTP?").await;
+
+        let reqs = model.requests.lock().unwrap();
+        let one = &reqs[0];
+        let profile_at = one
+            .messages
+            .iter()
+            .position(|m| {
+                all_text_of(m).contains("[M1] (preference, answers) Prefers short answers.")
+            })
+            .expect("the profile is in the request");
+        assert!(
+            (profile_at as u32) < one.cache_prefix.unwrap_or(0),
+            "in the stable prefix"
+        );
+        let two = &reqs[1];
+        let n = one.cache_prefix.unwrap() as usize;
+        assert_eq!(
+            serde_json::to_string(&one.messages[..n]).unwrap(),
+            serde_json::to_string(&two.messages[..n]).unwrap(),
+            "the next turn starts with the same prefix, byte for byte"
+        );
+        assert!(
+            !all_text(two).contains("friendly tone"),
+            "frozen for the chat"
+        );
+
+        // The stored answer has no label; the cited item is recorded as used.
+        let db = st.db().unwrap();
+        let stored = store::list_messages(&db, conv.id)
+            .unwrap()
+            .into_iter()
+            .find(|m| m.id == started.assistant_message.id)
+            .unwrap();
+        assert_eq!(stored.text(), "Here it is, briefly.");
+        let used = dn_memory::used_by(&db, &started.assistant_message.id.to_string()).unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(
+            (used[0].0.id.as_str(), used[0].1.as_str()),
+            (item.id.as_str(), "profile")
+        );
+    }
+
+    fn all_text_of(m: &ChatMessage) -> String {
+        m.content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect()
     }
 }

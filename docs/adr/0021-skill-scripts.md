@@ -1,6 +1,6 @@
 # ADR-0021: Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback
 
-**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
+**Status:** Accepted (owner, 2026-11-28; amended 2026-11-28: Windows `registryRead`, §2; Amendment A on stdio MCP servers accepted by the owner 2026-11-29, #515; Amendment B on Ubuntu's user-namespace restriction accepted by the owner 2026-11-29, Option 1) · **Date:** 2026-11-28 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0014](0014-demios-node.md), [ADR-0020](0020-agent-runtime.md) (§7, R4) · **Issue:** #367
 
 ## Context
 
@@ -209,3 +209,125 @@ The owner accepted the recommended answers:
 - **Q7** Linux 6.2 or newer (Landlock ABI 3), with seccomp covering abstract sockets.
 - **Q8** Yes: outputs come back only as artifacts and new project files (§3), never saved to folders outside the app, in this first version.
 - **Q9** One person per Node. Teams use the team server, so §2 needs no per-person separation on a Node.
+
+## Amendment A (accepted, owner, 2026-11-29): stdio MCP servers run in the sandbox, with an egress allow-list (#515)
+
+**Status:** Accepted (owner, 2026-11-29: "All agreed as recommended"). The answers to Q-A1 to Q-A3 are at the end of this section.
+
+### Why
+A stdio MCP server (ADR-0006) is a program the app starts and talks to over stdin and stdout. Today it runs with the person's full rights: it can read their home folder, the app's data and every other token it finds, and it can connect anywhere. It's inconsistent with this ADR, which never runs a skill script outside a sandbox. Today that applies to every stdio server the person adds. It will also apply to the pinned open-source Connect servers (ADR-0018 §2.2, #477, on hold), which would hold service tokens. Mail and calendar don't run as stdio servers: Gmail and Calendar are Google's remote servers (#478), and Outlook is the app's own in-process client (#501). A pinned server is code we review but don't write, and it changes when its pin does.
+
+### A1. Which servers
+- **Catalogue servers** (pinned open-source, ADR-0018): always in the sandbox, with the profile their catalogue entry declares (A4). If the sandbox can't be set up, the server doesn't start, and its row says why (§5). There's no unsandboxed fallback.
+- **Servers the person adds** (their own command): in the sandbox by default, with no network and no folders. Their settings page lets the person add folders (read-only or writable) and hosts (A3), and shows exactly what it allows. **Q-A1:** may the person also turn the sandbox off for one server they added, with a plain warning ("this program can read your files and reach the internet"), or is there no such switch? Some servers people use (a filesystem server for a whole folder tree, a database client) need more than a short list allows.
+- Remote (HTTP) MCP servers are unchanged: they run elsewhere.
+
+### A2. A long-lived run
+A server is a **service run**, not a batch run. It uses the same launcher, OS mechanisms and apply-then-verify step as §2, with these differences:
+- **It lives while it's connected.** No wall-clock limit. The memory, process-count and stderr limits stay (stderr is rotated, not capped). The watchdog stops it when a limit is hit, and the tool server shows as stopped, with the reason.
+- **Its folder persists.** It gets `<data>/mcp/<id>/` (mode 0700) as its only writable folder, which a server may use for token caches. The folder is deleted with the server, with "Delete all local data", and on ADR-0022 removal of its origin.
+- **Reads:** its own install folder (the pinned package), the managed runtime it declares (§4: catalogue servers never use an installed Node or Python), and the fixed per-OS list from §2. Nothing else from the home folder or the app's data.
+- **stdin and stdout are the only channel** to the app. stderr goes to the server's log.
+- **Process setup** is as in §2: fds closed, a new session, a minimal environment. The environment holds only what the entry declares (A5).
+
+### A3. Network: only through the app's egress proxy, only to listed hosts
+- A server has **no direct network**. It may connect only to a per-server proxy the app runs on loopback, whose address it gets in `HTTPS_PROXY`/`HTTP_PROXY`. A server that ignores the proxy simply can't connect.
+- The proxy accepts `CONNECT host:port` only for the server's allow-list: exact `host:port` pairs from its catalogue entry, or what the person added for their own server. A leading `*.` is allowed only when a vendor's API needs it. IP literals are refused.
+- **The proxy resolves names itself** and refuses addresses that are loopback, link-local, private (RFC 1918, ULA) or the cloud metadata address, so an allowed name that resolves into the home network is refused (DNS rebinding). The server gets no DNS of its own.
+- Every refused connection is logged with the host, and the tool server's row shows the count, so a pin that needs a new host is noticed in review rather than failing silently.
+- **Per OS:**
+  - **macOS:** the Seatbelt profile denies network except `(remote ip "localhost:<proxy port>")`.
+  - **Linux:** Landlock's TCP rules can only limit by port number, not address, so they aren't enough on their own. The server runs in its own network namespace with only loopback, and the proxy is reached through a Unix socket bridged inside that namespace. That needs unprivileged user namespaces. Where the distribution turns them off (Ubuntu's AppArmor setting, some hardened kernels), catalogue servers with network are unavailable, and the row says so. **Q-A2:** accept that, or allow Landlock's port rule (connect only to the random proxy port) as a weaker mode? Under it, a malicious server could still reach any outside host listening on that same port. It would be named as weaker in the row.
+  - **Windows:** an LPAC can't reach loopback without a per-package exemption. The proxy is reached through a named pipe granted only to that AppContainer, with a small relay in the launcher. This needs a spike, like §2's (action A-3).
+  - **Node:** the same as Linux, under `DynamicUser`.
+
+### A4. Catalogue fields (ADR-0018), agreed with W-tools before building
+A pinned stdio entry is `"kind": "pinned_local"`, with its package pinned by checksum (W-tools' shape). The app refuses a mismatch at install and at every start:
+```json
+"package": { "registry": "npm", "name": "…", "version": "1.2.3", "integrity": "sha512-…" },
+"sandbox": {
+  "runtime": "node@22",
+  "egress": ["graph.microsoft.com:443", "login.microsoftonline.com:443"],
+  "reads": [],
+  "state": true
+},
+"secretless": {
+  "base_url_env": "MS_GRAPH_BASE_URL",
+  "upstream": "https://graph.microsoft.com",
+  "header": "Authorization"
+}
+```
+- `egress` is reviewed like the scopes (ADR-0018 §4): only what the server's tools need. Every egress host must also be under one of the entry's declared vendor domains, checked when the catalogue loads (in `connect.rs`, like the existing `googleapis.com` rule). So even a signed entry can't widen egress past its vendor without that check failing.
+- An entry without `sandbox` can't be a stdio entry, and the catalogue check refuses it.
+- `secretless` is optional (A5). No current entry needs it, but it's kept in the shape for a future pinned server.
+
+### A5. Tokens: secretless where the server allows it
+- **Secretless (preferred).** When a server reads its API's base URL from its environment, it's pointed at the proxy over plain HTTP on loopback (`http://127.0.0.1:<port>/`). The proxy adds the `Authorization` header from the keychain and forwards over TLS to `upstream`. The real token never enters the server's process, so the server can't leak it, even to an allowed host. Token refresh stays in the app (ADR-0018 §3).
+- **Token in the environment (otherwise).** As today, the token is in the server's environment. The sandbox still limits where it can go: only the allow-listed hosts, which are the service's own.
+- A TLS-intercepting proxy with its own local CA is **not** proposed: it would mean trusting a CA the app creates, for a gain the base-URL route already gives where it's available.
+- **Q-A3:** for future pinned servers that hold a service's token, require `secretless`, and accept only servers that support a base URL? Or allow tokens in the environment when the sandbox and allow-list are in place? No current entry is affected.
+
+### A6. What stays the same
+Approvals, risk levels and the tool history (ADR-0006), data origin and removal (ADR-0022), and the self-test (§5). The self-test gains probes for a service run: connecting to a host that isn't listed, to loopback outside the proxy, and to a private address through the proxy must all fail.
+
+### Action items (after acceptance)
+- A-1 `dn-sandbox`: service runs (long-lived, persistent state folder, rotating stderr), with the macOS profile and the Linux namespace with its bridge.
+- A-2 The egress proxy: CONNECT only, allow-list, its own resolution with the address checks, a refusal log, and the secretless forwarder.
+- A-3 Windows spike: an LPAC with a named-pipe relay to the proxy.
+- A-4 Catalogue (with W-tools): the `pinned_local` kind and the `package`, `sandbox` and `secretless` fields, with the integrity check at install and start and the egress-in-vendor-domains check. Pinned servers stay on hold (#477) until this lands.
+- A-5 `dn-tools`: stdio spawn through `dn-sandbox` for every stdio server, never a direct spawn.
+- A-6 A Design System proposal for the server row and settings (sandbox state, allowed hosts and folders, refused connections, and the "run without sandbox" switch from Q-A1), before any of that UI is built.
+
+### The owner's answers (2026-11-29)
+The owner accepted the recommended answers:
+- **Q-A1** Yes, only for servers the person adds themselves: a per-server **"run without sandbox"** switch, off by default and clearly labelled "runs with your full access". It's never offered for catalogue servers.
+- **Q-A2** On Linux without unprivileged user namespaces, a server that needs network is **unavailable** and says why. There's no weaker mode.
+- **Q-A3** Yes: **secretless is required** for mail and calendar servers wherever the server supports it.
+
+## Amendment B (accepted, owner, 2026-11-29: Option 1): Linux network isolation on Ubuntu's restricted user namespaces (#515)
+
+**Status:** Accepted (owner, 2026-11-29): **Option 1, with the person's consent** (owner: "yes option 1 with user consent"). The .deb ships an AppArmor profile allowing `userns,` for `dn-sandbox-launch` only, inactive. It's installed only after the person agrees in the app, and removed with the package. Option 2 below is kept for the record. The spike items at the end come first when it's built, and the Linux path counts as untested until CI covers it (that needs the owner's word on the workflow step).
+
+### Why
+Amendment A3 gives a tool server its network on Linux through a network namespace: it gets only a loopback, and the app's egress proxy is reached through a bridge inside it. Making that namespace needs an unprivileged **user namespace**.
+
+**Ubuntu 23.10 and later (24.04 included) restrict that by default.** A program may still create a user namespace, but AppArmor gives it no rights inside it, so it can't even bring up its loopback. The network path from A3 doesn't work on a stock Ubuntu desktop. Under Q-A2 that means **every local tool server that needs the network is unavailable there**, and Ubuntu is where most of Linux's desktop users are. Programs that need user namespaces (Chrome, other browsers) ship their own AppArmor profile that allows them.
+
+The skill-script sandbox (§2) isn't affected: it uses Landlock and seccomp, creates no namespace (its seccomp filter forbids one), and needs no special rights.
+
+### Option 1 (recommended): the .deb installs an AppArmor profile for the launcher only
+- The profile is `usr.bin.dn-sandbox-launch` (AppArmor's naming for a profile attached to `/usr/bin/dn-sandbox-launch`). It attaches to the installed launcher by that path and adds `userns,`, which allows creating user namespaces, and nothing else; the launcher otherwise stays unconfined, as it is today.
+- The package ships it **inactive** under `/usr/share/almend/apparmor/`. It's never installed silently:
+  - **Consent:** the first time a local tool server that needs the network needs the sandbox on a system that restricts user namespaces, the app explains in plain words what the rule allows and the residual risk below, links the docs, and offers "Allow (needs your password)" or "Not now".
+  - **Allow** runs one fixed, root-owned helper shipped in the .deb, through `pkexec` and its own polkit action. The helper takes no input from the app. It checks for AppArmor 4 (`abi/4.0`), copies the profile to `/etc/apparmor.d/` and loads it (`apparmor_parser -r`). Settings offers removing it again, through a second fixed helper.
+  - **Not now** keeps network-using local servers unavailable, with the reason.
+  - The helpers, the polkit policy, the dialog and the Settings row come in their own PR. The dialog and the row need a Design System design reviewed by the owner first, and the privilege boundary gets its own security review.
+  - **What the consent covers (lead and owner, 2026-11-30):** exactly this profile's one right, user namespaces for `/usr/bin/dn-sandbox-launch`.
+    - A later version may refresh the profile on upgrade only while its rules stay the same.
+    - If a version would grant anything more, the package doesn't refresh it: the app shows "Needs your review" and asks again, listing only what's new.
+    - A test (`crates/dn-sandbox/tests/apparmor_profile.rs`) pins the profile's rules, and checks that `postinst` never installs it, only refreshes an agreed one. So a wider profile can't ship unnoticed.
+  - **The helpers** (`packaging/linux/libexec/almend-sandbox-allow` and `-remove`, installed in `/usr/libexec/almend/`):
+    - they take no arguments and use nothing from their environment;
+    - they install only the package's own root-owned copy;
+    - each failure has its own exit code (no package profile, AppArmor too old, AppArmor not running, didn't load), which the dialog turns into its cause.
+  - **The polkit actions** (`ai.almend.sandbox.allow` and `ai.almend.sandbox.remove`) need an administrator's password every time (`auth_admin`) and pin the helper's path. On Ubuntu, `pkexec` is a package of its own, so the `.deb` depends on it.
+- AppArmor 3 (Ubuntu 22.04, Debian 12) can't parse the `userns` rule, and those systems don't restrict user namespaces, so the profile is never installed there. The package's `postinst` never installs it. If the person already agreed, an upgrade replaces it with the new version and reloads it, so an old profile doesn't stay in force. `postrm` unloads and removes it on remove and purge. On systems without AppArmor nothing changes. (Amended after the spike, #572: it was going to be installed by `postinst`, straight into `/etc/apparmor.d/` as `almend-sandbox-launch`.)
+- The launcher creates the namespaces, brings up the loopback and starts the bridge. Then it confines itself as for every run (Landlock, and seccomp with no further namespaces) before the server starts.
+- **The profile's right is inherited** by every program the launcher execs (checked in the spike). So the seccomp filter is what keeps the server from creating namespaces, not a second layer. It denies `unshare`, `setns`, and `clone` with any `CLONE_NEW*` flag, and makes `clone3` fail with ENOSYS. The service path applies it before the server's exec, and the self-test checks that a server can't create a user namespace.
+- **The trade-off, in plain words:** Ubuntu restricts user namespaces because bugs in that part of the kernel have been used to break out of sandboxes and gain rights. The profile gives that part of the kernel back to one small Almend program. In return, tool servers that need the network work on Ubuntu, limited to their allowed hosts. Without it, a person who needs such a server would run it with no sandbox at all (the "run without sandbox" switch for servers they add, Q-A1), or couldn't use it.
+- **Residual risk:** as with Ubuntu's own browser profiles, an `unconfined` profile carrying `userns` can be entered by local code that's already running as the person, outside the sandbox. It can get in through `aa-exec -p dn-sandbox-launch` where `kernel.apparmor_restrict_unprivileged_unconfined` is 0 (Ubuntu 24.04's default; hosts that set it to 1 close this path), through `LD_PRELOAD` into the launcher, or by ptracing a launcher it started itself. So on a computer with Almend's .deb, such code gets back what Ubuntu's restriction took away. A sandboxed server can't use any of these paths: seccomp denies it new namespaces and `ptrace`.
+
+### Option 2: Linux stays "unavailable" for network-using local tool servers
+- No profile is shipped. On stock Ubuntu, and anywhere else user namespaces are restricted, a local tool server that needs the network doesn't start, and its row says why: "Tool servers that need the internet can't run sandboxed on this Linux system."
+- Local servers without network, and remote (HTTP) servers, work as before. Catalogue servers with network can't be used on these systems.
+
+### What other Linux installs get, under either option
+- **AppImage and tarball:** they can't install a system AppArmor profile without root. On restricted systems, network-using local servers are unavailable, and the row says "needs Almend's .deb, or a system that allows user namespaces". On systems that allow user namespaces (Fedora, Arch, Debian and others by default) the A3 path works as planned.
+- **Flatpak:** Flatpak doesn't let apps create user namespaces of their own, so network-using local servers are unavailable in the Flatpak build on every distribution. Whether the skill-script sandbox works inside Flatpak is still the open spike from §2.
+- **Node** (`DynamicUser`): it follows the host. On an Ubuntu server the same restriction applies, and a Node package would need the same profile (to decide with the Node's packaging).
+
+### Spike items (run 2026-11-29 in VMs; results on #515)
+- **Landlock ABI ≥ 3 on stock Ubuntu 24.04:** done. ABI 4, `landlock` is in the LSM list, and the self-test passes on a fresh install.
+- **Option 1 on stock 24.04:** the profile loads, and the namespaces and the loopback come up. **Still open:** the self-test's service probes, which come with the Linux service path (A-1).
+- **22.04 and Debian 12:** neither restricts user namespaces, so neither needs the profile. On their stock kernels (Landlock ABI 1 and 2) the sandbox is unavailable, and the refusal names the fix: Ubuntu's HWE kernel, or Debian's bookworm-backports kernel. With those kernels (ABI 4 and 6) the self-test passes.
+- **CI:** the Linux job either turns the restriction off for the test (`kernel.apparmor_restrict_unprivileged_userns=0`) or loads the profile. Either one is a workflow change, which needs the owner's OK.

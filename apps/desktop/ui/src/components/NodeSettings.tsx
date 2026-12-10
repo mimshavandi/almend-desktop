@@ -59,7 +59,7 @@ const KIND_ICON = { desktop: Laptop, node: Server, phone: Smartphone } as const;
 type Load = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ready"; view: NodeOverview };
 
 /**
- * Settings › Node (ADR-0014; design: NodeSettings): pair this computer with a Almend Node,
+ * Settings › Node (ADR-0014; design: NodeSettings): pair this computer with an Almend Node,
  * see the Node's status and the devices paired with it, remove a device, or unpair.
  * - The overview is asked of the Node when the page opens and on Retry. When the Node
  *   doesn't answer, the page says since when; it never shows a frozen "Online".
@@ -484,7 +484,7 @@ export function JoinNodeDialog({
         >
           <TextField
             label="Pairing link"
-            placeholder="demios://pair?…"
+            placeholder="almend://pair?…"
             value={link}
             autoFocus
             onChange={(e) => setLink(e.target.value)}
@@ -501,7 +501,7 @@ export function JoinNodeDialog({
           )}
           {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}
           <div className="dn-dialog-actions">
-            <Button variant="ghost" onClick={() => close(false)}>
+            <Button variant="ghost" onClick={() => close(step.kind === "connecting")}>
               Cancel
             </Button>
             <Button

@@ -74,7 +74,10 @@ pub fn discover(cache_dir: &Path) -> Vec<CachedModel> {
         return out;
     };
     for e in entries.flatten().take(MAX_REPOS) {
-        let name = e.file_name().to_string_lossy().into_owned();
+        // A name that isn't UTF-8 can't be named the same way by the model check: skipped.
+        let Ok(name) = e.file_name().into_string() else {
+            continue;
+        };
         let Some(rest) = name.strip_prefix("models--") else {
             continue;
         };
@@ -100,7 +103,9 @@ pub fn discover(cache_dir: &Path) -> Vec<CachedModel> {
             continue;
         };
         for s in snaps.flatten() {
-            let revision = s.file_name().to_string_lossy().into_owned();
+            let Ok(revision) = s.file_name().into_string() else {
+                continue;
+            };
             let is_commit = revision.len() == 40 && revision.chars().all(|c| c.is_ascii_hexdigit());
             if !is_commit || !s.file_type().is_ok_and(|t| t.is_dir()) {
                 continue;
@@ -223,7 +228,11 @@ fn snapshot_files(snap: &Path, blobs: &Path) -> Vec<RepoFile> {
             continue;
         };
         for e in entries.flatten() {
-            let name = e.file_name().to_string_lossy().into_owned();
+            // Skipped as the model check would refuse them: a name that isn't UTF-8, and a
+            // `models--…` folder nested in a snapshot (it would look like another repo).
+            let Ok(name) = e.file_name().into_string() else {
+                continue;
+            };
             let rel = format!("{prefix}{name}");
             let p = e.path();
             // symlink_metadata: don't recurse through directory symlinks.
@@ -231,7 +240,9 @@ fn snapshot_files(snap: &Path, blobs: &Path) -> Vec<RepoFile> {
                 continue;
             };
             if lm.is_dir() {
-                stack.push((p, format!("{rel}/"), depth + 1));
+                if !name.starts_with("models--") {
+                    stack.push((p, format!("{rel}/"), depth + 1));
+                }
                 continue;
             }
             if !name.to_ascii_lowercase().ends_with(".gguf") {
@@ -293,6 +304,32 @@ mod tests {
     #[cfg(unix)]
     fn link(target: &Path, at: &Path) {
         std::os::unix::fs::symlink(target, at).unwrap();
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn discover_skips_nested_repos_and_names_that_arent_utf8() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = tmp("nested");
+        let repo = root.join("models--org--m");
+        let blobs = repo.join("blobs");
+        let snap = repo.join("snapshots").join(REV);
+        std::fs::create_dir_all(&blobs).unwrap();
+        let h = "e".repeat(64);
+        std::fs::write(blobs.join(&h), vec![0u8; 10]).unwrap();
+        let nested = snap.join("models--evil--x").join("snapshots").join(REV);
+        std::fs::create_dir_all(&nested).unwrap();
+        link(&blobs.join(&h), &nested.join("e.gguf"));
+        // Some filesystems (APFS) refuse such a name outright; then there's nothing to skip.
+        let odd = snap.join(std::ffi::OsStr::from_bytes(b"m\xff.gguf"));
+        let _ = std::os::unix::fs::symlink(blobs.join(&h), &odd);
+        link(&blobs.join(&h), &snap.join("ok.gguf"));
+        let found: Vec<String> = discover(&root)
+            .into_iter()
+            .map(|m| m.variant.files[0].path.clone())
+            .collect();
+        assert_eq!(found, ["ok.gguf"]);
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     /// Lay out a cache like huggingface_hub does (symlinks on Unix, copies elsewhere).
@@ -410,6 +447,7 @@ mod tests {
             card_url: "https://huggingface.co/o/n".into(),
             downloaded_at: 1,
             chat_template: None,
+            claimed_upstream: None,
         };
         std::fs::write(
             SourceManifest::path_for(&d.join("m.gguf")),

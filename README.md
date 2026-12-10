@@ -18,7 +18,7 @@ A source-available desktop app for chatting with AI models you choose: one runni
 - Choose a skill for a chat, such as Summarize or Write email, or write your own. A skill adds instructions and can only narrow which tools the model may use; it never skips an approval.
 - Keep conversations between launches, and delete them with Undo.
 - Run models on your computer: download from a built-in catalogue of 13 open models: 11 for chat and 2 embedding models. Each row shows whether the model fits your machine ("Won't fit" when it doesn't), its licence, and download progress. Downloads can be paused, resume after an interruption, and are checked against their SHA-256.
-- Add GGUF models from Hugging Face: search, see each version's size, whether it fits and its licence before downloading, and add a Hugging Face token for gated models. GGUF models already in your Hugging Face cache are used where they are, never changed or deleted. A `demios://models/add` link opens the same check in the app; nothing downloads until you choose to.
+- Add GGUF models from Hugging Face: search, see each version's size, whether it fits and its licence before downloading, and add a Hugging Face token for gated models. GGUF models already in your Hugging Face cache are used where they are, never changed or deleted. An `almend://models/add` link opens the same check in the app; nothing downloads until you choose to.
 - Use your own key for Anthropic, OpenAI or Google Gemini.
 - Light and dark appearance that follows your system, and keyboard shortcuts for the main actions.
 - See where your data goes in **Settings → General**, and remove everything with **Delete all local data**: chats, settings, downloaded models and the keys Demios saved, after a confirmation that lists what will go.
@@ -28,14 +28,14 @@ A source-available desktop app for chatting with AI models you choose: one runni
 - Open the privacy policy and the accessibility statement from **Settings → General → Help and legal**.
 - An answer from a provider that stops responding ends with an error you can retry, instead of waiting forever.
 - Add tool servers (MCP) in **Settings → Tools**: a program on this computer, which starts only after you allow its exact command, or a remote HTTPS server, with sign-in in your browser. Tools that change something show their exact arguments and wait for you to allow or deny them. See each server's tools and their risk, choose per tool whether it asks, and review new or changed tools before they run without asking.
-- The `dn` command-line tool: run a model, check whether it fits, browse and download models from Hugging Face, and open `demios://` add-model links.
+- The `dn` command-line tool: run a model, check whether it fits, browse and download models from Hugging Face, and open `almend://` add-model links.
 
 ## Coming next
 
 Not available yet:
 
 - Connecting the app to an OpenAI-compatible server (such as Ollama). The `dn` CLI can already do this.
-- Signed installers, on GitHub Releases and demios.io: `.dmg` for macOS, `.exe` for Windows, and AppImage, `.deb` and `.rpm` for Linux.
+- Signed installers, on GitHub Releases and almend.ai: `.dmg` for macOS, `.exe` for Windows, and AppImage, `.deb` and `.rpm` for Linux.
 - Updates in the app for those installers. **Settings → General → About → Check for updates** is built, and starts working with the first signed release.
 
 Versions in app stores (Mac App Store, Microsoft Store, Flathub) are not planned for the first releases.
@@ -46,7 +46,7 @@ Screenshots coming with the first release.
 
 ## Install
 
-A **preview build** of Demios Desktop 0.1.0 is available for macOS, Windows and Linux. Download it from [demios.io/download](https://demios.io/download/) or from the [GitHub release](https://github.com/mimshavandi/demios-desktop/releases/tag/v0.1.0-preview.8cd482c).
+A **preview build** of Demios Desktop 0.1.0 is available for macOS, Windows and Linux. Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c).
 
 | System | File |
 |---|---|
@@ -85,7 +85,7 @@ To build Demios Desktop yourself instead:
 #### Build and run
 
 ```sh
-git clone https://github.com/mimshavandi/demios-desktop.git
+git clone https://github.com/mimshavandi/almend-desktop.git
 cd demios-desktop/apps/desktop
 npm ci
 

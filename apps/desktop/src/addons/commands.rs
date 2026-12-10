@@ -48,6 +48,24 @@ pub async fn addon_consent(
     .await
 }
 
+/// Lets an add-on read a connected service's content, or takes it away (ADR-0022
+/// Amendment A). Taking it away removes what the add-on kept from it.
+#[tauri::command]
+pub async fn addon_set_origin_grant(
+    state: AppStateRef<'_>,
+    id: String,
+    origin: String,
+    allowed: bool,
+) -> IpcResult<()> {
+    let st = std::sync::Arc::clone(state.inner());
+    blocking(&state, move |_| {
+        st.addons
+            .set_origin_grant(&st, &id, &origin, allowed)
+            .map_err(bad)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn addon_set_permission(
     state: AppStateRef<'_>,
@@ -72,16 +90,29 @@ pub async fn addon_set_enabled(state: AppStateRef<'_>, id: String, on: bool) -> 
 }
 
 /// "Local models only" for an add-on's use of the person's models (#272, #349): on by
-/// default. `on: false` is refused until the cloud-model consent flow exists (see
-/// [`super::Addons::set_models_local_only`]).
+/// default. `on: false` needs `consent`, from [`addon_cloud_consent_begin`] after the person
+/// confirmed "Let ‹add-on› use a cloud model?" (see [`super::Addons::set_models_local_only`]).
 #[tauri::command]
 pub async fn addon_set_models_local_only(
     state: AppStateRef<'_>,
     id: String,
     on: bool,
+    consent: Option<String>,
 ) -> IpcResult<()> {
     blocking(&state, move |s| {
-        s.addons.set_models_local_only(s, &id, on).map_err(bad)
+        s.addons
+            .set_models_local_only(s, &id, on, consent.as_deref())
+            .map_err(bad)
+    })
+    .await
+}
+
+/// A one-time consent for turning an add-on's "Local models only" off, issued when the
+/// confirm dialog opens and valid for two minutes.
+#[tauri::command]
+pub async fn addon_cloud_consent_begin(state: AppStateRef<'_>, id: String) -> IpcResult<String> {
+    blocking(&state, move |s| {
+        s.addons.begin_cloud_consent(&id).map_err(bad)
     })
     .await
 }
@@ -184,5 +215,55 @@ pub async fn addons_watch(
     state.addons.jobs.on_change(std::sync::Arc::new(move || {
         let _ = on_change.send(());
     }));
+    Ok(())
+}
+
+/// The add-ons' views, for the sidebar and Settings (ADR-0013 §9.3, #534).
+#[tauri::command]
+pub async fn addon_views(state: AppStateRef<'_>) -> IpcResult<Vec<super::views::ViewSummary>> {
+    Ok(state.addons.views(&state))
+}
+
+/// Draws one view: its handler runs at the `read` tier, and the document is checked and
+/// filled in with the host's parts before the UI gets it.
+#[tauri::command]
+pub async fn addon_view_render(
+    state: AppStateRef<'_>,
+    addon: String,
+    view: String,
+) -> IpcResult<super::views::RenderedView> {
+    let app = std::sync::Arc::clone(&*state);
+    app.addons
+        .render_view(&app, &addon, &view)
+        .await
+        .map_err(|m| IpcError::new("unavailable", m))
+}
+
+/// A pressed host verb: checked against what the view last drew, and again on its own. The UI
+/// opens the screen it names.
+#[tauri::command]
+pub async fn addon_view_press(
+    state: AppStateRef<'_>,
+    addon: String,
+    view: String,
+    verb: dn_plugin_api::HostVerb,
+) -> IpcResult<super::views::VerbTarget> {
+    state
+        .addons
+        .press_verb(&state, &addon, &view, &verb)
+        .map_err(|m| IpcError::new("not_allowed", m))
+}
+
+/// Tells the UI when an add-on asked for one of its views to be drawn again.
+#[tauri::command]
+pub async fn addon_views_watch(
+    state: AppStateRef<'_>,
+    on_change: tauri::ipc::Channel<(String, String)>,
+) -> IpcResult<()> {
+    state
+        .addons
+        .watch_views(std::sync::Arc::new(move |addon, view| {
+            let _ = on_change.send((addon, view));
+        }));
     Ok(())
 }

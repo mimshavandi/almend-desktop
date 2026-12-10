@@ -15,7 +15,11 @@
 //!
 //! There's no unsandboxed mode: where the sandbox can't be set up, [`Sandbox::new`] says why.
 
+pub mod egress;
+mod service;
 pub mod spec;
+
+pub use service::{NetHandoff, ServiceCommand, ServiceSpec};
 
 #[cfg(target_os = "linux")]
 #[doc(hidden)]
@@ -187,6 +191,21 @@ pub enum Error {
     },
 }
 
+/// A program the sandbox may run, resolved: it must be a regular file. A folder would be a
+/// grant over everything in it (on Linux, Landlock's execute right on a folder is execute
+/// and read beneath it), so it's refused. `kind` names it for the person.
+pub(crate) fn program_file(p: &Path, kind: &str) -> Result<PathBuf, Error> {
+    let real = std::fs::canonicalize(p).map_err(io(format!("{} isn't there", p.display())))?;
+    let meta = std::fs::metadata(&real).map_err(io(format!("{} isn't there", p.display())))?;
+    if !meta.is_file() {
+        return Err(Error::Refused(format!(
+            "{kind} {} isn't a program file: only a file can be run in the sandbox",
+            p.display()
+        )));
+    }
+    Ok(real)
+}
+
 fn io(what: impl Into<String>) -> impl FnOnce(std::io::Error) -> Error {
     let what = what.into();
     move |source| Error::Io { what, source }
@@ -239,7 +258,8 @@ impl Sandbox {
         for e in std::fs::read_dir(&self.runs).map_err(io("runs folder"))? {
             let e = e.map_err(io("runs folder"))?;
             let name = e.file_name();
-            if name.to_string_lossy().starts_with("run-") {
+            let name = name.to_string_lossy();
+            if name.starts_with("run-") || name.starts_with("svc-") {
                 std::fs::remove_dir_all(e.path()).map_err(io("remove a run folder"))?;
                 n += 1;
             }
@@ -269,6 +289,7 @@ impl Sandbox {
         let mut child = Command::new(&self.launcher)
             .arg(json)
             .env_clear()
+            .envs(launch.env.iter().map(|(k, v)| (k, v)))
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
@@ -320,10 +341,10 @@ impl Sandbox {
     fn launch_spec(&self, spec: &RunSpec, f: &RunFolder) -> Result<LaunchSpec, Error> {
         let real =
             |p: &Path| std::fs::canonicalize(p).map_err(io(format!("{} isn't there", p.display())));
-        let program = real(&spec.runtime.program)?;
+        let program = program_file(&spec.runtime.program, "The runtime")?;
         let mut exes = vec![program.clone()];
         for e in &spec.runtime.executables {
-            exes.push(real(e)?);
+            exes.push(program_file(e, "The runtime's program")?);
         }
         let mut reads = Vec::new();
         for d in &spec.runtime.read_dirs {
@@ -355,11 +376,12 @@ impl Sandbox {
             writes: Vec::new(),
             execs: Vec::new(),
             devices: Vec::new(),
+            net: None,
         };
         #[cfg(target_os = "macos")]
         {
             let profile = f.root.join("profile.sb");
-            std::fs::write(&profile, macos::profile(&exes, &reads, &writes))
+            std::fs::write(&profile, macos::profile(&exes, &reads, &writes, None))
                 .map_err(io("write the profile"))?;
             launch.profile = Some(profile);
         }
@@ -850,6 +872,37 @@ fn collect(
     _max_bytes: u64,
 ) -> Result<(Vec<Output>, Vec<Skipped>), Error> {
     Ok((Vec::new(), Vec::new()))
+}
+
+#[cfg(test)]
+mod program_file_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_regular_file_can_be_a_program() {
+        let dir = std::env::temp_dir().join(format!("dn-sandbox-pf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("server");
+        std::fs::write(&file, "x").unwrap();
+        assert_eq!(
+            program_file(&file, "The runtime").unwrap(),
+            std::fs::canonicalize(&file).unwrap()
+        );
+        // A folder, such as a home folder named as an executable: refused, never granted.
+        let e = program_file(&dir, "The runtime's program").unwrap_err();
+        assert!(matches!(e, Error::Refused(_)), "{e:?}");
+        assert!(e.to_string().contains("isn't a program file"), "{e}");
+        // Through a symlink to a folder: resolved first, then refused.
+        #[cfg(unix)]
+        {
+            let link = dir.join("link");
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(&dir, &link).unwrap();
+            assert!(program_file(&link, "The runtime").is_err());
+        }
+        assert!(program_file(&dir.join("missing"), "The runtime").is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[cfg(test)]

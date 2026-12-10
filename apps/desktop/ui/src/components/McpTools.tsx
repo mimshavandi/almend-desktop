@@ -2,7 +2,8 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type McpServerToolsView, type McpToolView, type RiskTier, type ToolChoice } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { Badge, Button, InlineMessage, Select, Skeleton } from "./primitives";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { Badge, Button, ICON, InlineMessage, Select, Skeleton } from "./primitives";
 import { useToast } from "./toast";
 import { RiskBadge } from "./ToolCards";
 
@@ -157,8 +158,8 @@ export function McpToolsPanel({
           }
         >
           {flagged.length === 1 ? "1 tool is" : `${flagged.length} tools are`} new or changed since you last reviewed this
-          server. They ask before every use until you mark them reviewed. Read the descriptions first: a server can use them
-          to give models instructions.
+          server. They ask before every use until you mark them reviewed. Read the descriptions and inputs first: a server can
+          use them to give models instructions.
         </InlineMessage>
       )}
       {view !== null && view.tools.length > 0 && (
@@ -227,6 +228,12 @@ function ToolRow({
 }) {
   const selectId = useId();
   const helpId = useId();
+  const inputsId = useId();
+  // A new or changed tool shows its inputs: the review covers them. A reviewed one folds
+  // them under "Inputs (n)" (#575).
+  const flagged = t.flag !== null;
+  const [inputsOpen, setInputsOpen] = useState(false);
+  const showInputs = t.inputs.length > 0 && (flagged || inputsOpen);
   return (
     <li className="mcp-tool" data-testid="mcp-tool" data-tool={t.name}>
       <div className="mcp-tool-head">
@@ -236,6 +243,39 @@ function ToolRow({
       </div>
       {/* Plain text from the server: rendered as text, never as Markdown or HTML. */}
       <p className="mcp-tool-desc">{t.description === "" ? "No description." : t.description}</p>
+      {t.inputs.length > 0 && !flagged && (
+        <div>
+          <Button
+            variant="ghost"
+            size="sm"
+            aria-expanded={inputsOpen}
+            aria-controls={inputsOpen ? inputsId : undefined}
+            aria-label={`Inputs of ${t.name} (${t.inputs.length})`}
+            icon={inputsOpen ? <ChevronDown {...ICON} aria-hidden="true" /> : <ChevronRight {...ICON} aria-hidden="true" />}
+            onClick={() => setInputsOpen((o) => !o)}
+          >
+            Inputs ({t.inputs.length})
+          </Button>
+        </div>
+      )}
+      {/* What the model reads about each input (#567), also plain text: a review covers it. */}
+      {showInputs && (
+        <dl id={inputsId} className="mcp-tool-inputs" aria-label={`Inputs of ${t.name}`} data-testid="mcp-tool-inputs">
+          {t.inputs.map((i, n) => (
+            <div key={`${i.name}-${n}`} className="mcp-tool-input">
+              <dt>
+                <span className="mcp-tool-input-name">{i.name === "" ? "All inputs" : i.name}</span>
+                {i.kind !== "" && <span className="dn-help"> {i.kind}</span>}
+                {i.required && <span className="dn-help"> · required</span>}
+              </dt>
+              {i.text.map((line, k) => (
+                <dd key={k}>{line}</dd>
+              ))}
+              {i.values.length > 0 && <dd>One of: {i.values.join(", ")}</dd>}
+            </div>
+          ))}
+        </dl>
+      )}
       <div className="mcp-tool-meta">
         <span className="dn-help">Server says:</span>
         <RiskBadge risk={t.seeded_risk} />

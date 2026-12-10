@@ -5,6 +5,7 @@
       "id": "qwen2.5-0.5b-instruct-q4_k_m",
       "name": "Qwen2.5 0.5B Instruct",
       "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+      "upstream": "Qwen/Qwen2.5-0.5B-Instruct",
       "revision": "9217f5db79a29953eb74d5343926648285ec7e67",
       "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
       "size": 491400032,
@@ -14,12 +15,15 @@
       "capabilities": ["chat"],
       "license": "apache-2.0",
       "notes": "Tiny; smoke tests and very old machines.",
-      "tool_support": "supported"
+      "tool_support": "supported",
+      "template_sha256": "d5495a1e5db0611132a97e46a65dbb64a642a499421228b9c8b93229097fa9a4",
+      "tokenizer_sha256": "5c25a914a6cfd8aa348a3d55c41ab428862a07fdb6bb10a4f5e62890c3f147c2"
     },
     {
       "id": "llama-3.2-3b-instruct-q4_k_m",
       "name": "Llama 3.2 3B Instruct",
       "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+      "upstream": "meta-llama/Llama-3.2-3B-Instruct",
       "revision": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
       "file": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
       "size": 2019377696,
@@ -31,12 +35,15 @@
       "recommended": {"memory_gb": 8},
       "notes": "Good default for 8 GB machines.",
       "tool_support": "supported",
+      "template_sha256": "5816fce10444e03c2e9ee1ef8a4a1ea61ae7e69e438613f3b17b69d0426223a4",
+      "tokenizer_sha256": "643ce0bbba3e5b48805da095a094bf8248f2b3ae4b49e9fd1aa4aaf4928d4918",
       "effective_context": {"tokens": 131072, "measured": "2026-11-28", "source": "dn eval context, retrieval (#350)"}
     },
     {
       "id": "qwen3-4b-q4_k_m",
       "name": "Qwen3 4B",
       "repo": "Qwen/Qwen3-4B-GGUF",
+      "upstream": "Qwen/Qwen3-4B",
       "revision": "bc640142c66e1fdd12af0bd68f40445458f3869b",
       "file": "Qwen3-4B-Q4_K_M.gguf",
       "size": 2497280256,
@@ -46,12 +53,15 @@
       "capabilities": ["chat"],
       "license": "apache-2.0",
       "notes": "Thinking model with tool calling.",
-      "tool_support": "supported"
+      "tool_support": "supported",
+      "template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "tokenizer_sha256": "392c0446a85ebed5f8b96cf0a9849ebe6993ebef5a23b139d259e3f2fc07bd85"
     },
     {
       "id": "phi-4-mini-instruct-q4_k_m",
       "name": "Phi-4 mini Instruct",
       "repo": "unsloth/Phi-4-mini-instruct-GGUF",
+      "upstream": "microsoft/Phi-4-mini-instruct",
       "revision": "78eb92a46fc37e6b524df991ed9aca9bc6aa7b80",
       "file": "Phi-4-mini-instruct-Q4_K_M.gguf",
       "size": 2491874272,
@@ -61,12 +71,15 @@
       "capabilities": ["chat"],
       "license": "mit",
       "notes": "Strong reasoning for its size.",
-      "tool_support": "unknown"
+      "tool_support": "unknown",
+      "template_sha256": "46bcd040271c497ee454c7ff577615abf2853ba2971b472e417468ac2bf47f52",
+      "tokenizer_sha256": "44db386ffc808fe84f58fb5112d208819546135ae722c1bb293503d7febb4595"
     },
     {
       "id": "gemma-4-e2b-it-q4_k_m",
       "name": "Gemma 4 E2B it",
       "repo": "unsloth/gemma-4-E2B-it-GGUF",
+      "upstream": "google/gemma-4-E2B-it",
       "revision": "0314792d7f1f7e229411f620751375812bb9faf2",
       "file": "gemma-4-E2B-it-Q4_K_M.gguf",
       "size": 3106738272,
@@ -76,12 +89,15 @@
       "capabilities": ["chat"],
       "license": "apache-2.0",
       "notes": "Effective-2B on-device model.",
-      "tool_support": "supported"
+      "tool_support": "supported",
+      "template_sha256": "241c50d86bdfe5e43307da87f559cd2416aacd67a8de46c15acc0105ef2200b7",
+      "tokenizer_sha256": "9d33785838718a9729af09ab3ee95b723e03e9fc9d08c8cc1d845de823e74e17"
     },
     {
       "id": "llama-3.1-8b-instruct-q4_k_m",
       "name": "Llama 3.1 8B Instruct",
       "repo": "bartowski/Meta-Llama-3.1-8B-Instruct-GGUF",
+      "upstream": "meta-llama/Meta-Llama-3.1-8B-Instruct",
       "revision": "bf5b95e96dac0462e2a09145ec66cae9a3f12067",
       "file": "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
       "size": 4920739232,
@@ -92,12 +108,15 @@
       "license": "llama3.1",
       "notes": "Well-known 8B baseline for benchmarks.",
       "tool_support": "supported",
+      "template_sha256": "e10ca381b1ccc5cf9db52e371f3b6651576caee0a630b452e2816b2d404d4b65",
+      "tokenizer_sha256": "643ce0bbba3e5b48805da095a094bf8248f2b3ae4b49e9fd1aa4aaf4928d4918",
       "effective_context": {"tokens": 131072, "measured": "2026-11-28", "source": "dn eval context, retrieval (#350)"}
     },
     {
       "id": "qwen3-8b-q4_k_m",
       "name": "Qwen3 8B",
       "repo": "Qwen/Qwen3-8B-GGUF",
+      "upstream": "Qwen/Qwen3-8B",
       "revision": "7c41481f57cb95916b40956ab2f0b139b296d974",
       "file": "Qwen3-8B-Q4_K_M.gguf",
       "size": 5027783488,
@@ -109,12 +128,15 @@
       "recommended": {"memory_gb": 16},
       "notes": "Default for 16 GB machines.",
       "tool_support": "supported",
+      "template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "tokenizer_sha256": "392c0446a85ebed5f8b96cf0a9849ebe6993ebef5a23b139d259e3f2fc07bd85",
       "effective_context": {"tokens": 40960, "measured": "2026-11-28", "source": "dn eval context, retrieval (#350)"}
     },
     {
       "id": "gpt-oss-20b-q4_k_m",
       "name": "gpt-oss 20B",
       "repo": "unsloth/gpt-oss-20b-GGUF",
+      "upstream": "openai/gpt-oss-20b",
       "revision": "d449b42d93e1c2c7bda5312f5c25c8fb91dfa9b4",
       "file": "gpt-oss-20b-Q4_K_M.gguf",
       "size": 11624759488,
@@ -124,12 +146,15 @@
       "capabilities": ["chat"],
       "license": "apache-2.0",
       "notes": "MoE (3.6B active); expert offload helps on small GPUs.",
-      "tool_support": "supported"
+      "tool_support": "supported",
+      "template_sha256": "70da0d2348e40aaf8dad05f04a316835fd10547bd7e3392ce337e4c79ba91c01",
+      "tokenizer_sha256": "7254c2ebf1d31d41a11794050576fc3aa05ef5acac63c6c1517d26a78063d362"
     },
     {
       "id": "mistral-small-24b-instruct-2501-q4_k_m",
       "name": "Mistral Small 24B Instruct 2501",
       "repo": "bartowski/Mistral-Small-24B-Instruct-2501-GGUF",
+      "upstream": "mistralai/Mistral-Small-24B-Instruct-2501",
       "revision": "62a613c92d5a5f73bba6d348b51433b232c4640c",
       "file": "Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf",
       "size": 14333908672,
@@ -140,12 +165,15 @@
       "license": "apache-2.0",
       "notes": "Dense; 32 GB machines.",
       "tool_support": "unknown",
+      "template_sha256": "d99c0a28fd4eebd7ba2cc0309651f6d7c5486024989bc42f6bb4cc558d553689",
+      "tokenizer_sha256": "145f4ea175cb1124d82136dad6236bcf83184f815cec0cfe8cfbf496adb7d003",
       "effective_context": {"tokens": 32768, "measured": "2026-11-28", "source": "dn eval context, retrieval (#350)"}
     },
     {
       "id": "gemma-4-26b-a4b-it-q4_k_m",
       "name": "Gemma 4 26B A4B it",
       "repo": "unsloth/gemma-4-26B-A4B-it-GGUF",
+      "upstream": "google/gemma-4-26B-A4B-it",
       "revision": "c099eb48e663fd284577b04978a94ffccb261841",
       "file": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
       "size": 16947541728,
@@ -155,12 +183,15 @@
       "capabilities": ["chat"],
       "license": "apache-2.0",
       "notes": "MoE (4B active).",
-      "tool_support": "supported"
+      "tool_support": "supported",
+      "template_sha256": "845f1ee48e39fc942fe190da9df6a1c5db229e17a96ea08966ad1c9274e73d1b",
+      "tokenizer_sha256": "9d33785838718a9729af09ab3ee95b723e03e9fc9d08c8cc1d845de823e74e17"
     },
     {
       "id": "qwen3-30b-a3b-q4_k_m",
       "name": "Qwen3 30B A3B",
       "repo": "Qwen/Qwen3-30B-A3B-GGUF",
+      "upstream": "Qwen/Qwen3-30B-A3B",
       "revision": "e4d4bafdfb96a411a163846265362aceb0b9c63a",
       "file": "Qwen3-30B-A3B-Q4_K_M.gguf",
       "size": 18556685824,
@@ -170,7 +201,29 @@
       "capabilities": ["chat"],
       "license": "apache-2.0",
       "notes": "MoE (3B active); the bigger-model-on-a-laptop showcase.",
-      "tool_support": "supported"
+      "tool_support": "supported",
+      "template_sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361",
+      "tokenizer_sha256": "392c0446a85ebed5f8b96cf0a9849ebe6993ebef5a23b139d259e3f2fc07bd85"
+    },
+    {
+      "id": "qwen3-30b-a3b-iq4_xs",
+      "name": "Qwen3 30B A3B",
+      "repo": "bartowski/Qwen_Qwen3-30B-A3B-GGUF",
+      "upstream": "Qwen/Qwen3-30B-A3B",
+      "revision": "46f17e079cba70b04390bef39b57d2783e9fd015",
+      "file": "Qwen_Qwen3-30B-A3B-IQ4_XS.gguf",
+      "size": 16458003104,
+      "sha256": "725f2602a224a4d04855eddad13d31d9106da1989625f10f7f59f32e7a0d3f41",
+      "quant": "IQ4_XS",
+      "params_b": 30.5,
+      "capabilities": ["chat"],
+      "license": "apache-2.0",
+      "recommended": {"memory_gb": 32},
+      "load": {"n_ctx": 32768, "kv": "q8_0", "prompt_cache_mib": 1024},
+      "notes": "Default for 32 GB machines (#586): MoE, 3B active, loaded at 32k tokens with a q8_0 KV cache. Measured at 32k: tools 0.97 and compaction recall 1.00/0.98, like Q4_K_M; peak 19.97 GiB with 30k-token prompts at this pin (prompt cache capped at 1 GiB).",
+      "tool_support": "supported",
+      "template_sha256": "5595e8741bb5500f9d395e05a0aefe6ca1e8d54c5dd8b98bcf7760d895fdc6e6",
+      "tokenizer_sha256": "392c0446a85ebed5f8b96cf0a9849ebe6993ebef5a23b139d259e3f2fc07bd85"
     },
     {
       "id": "nomic-embed-text-v2-moe-q5_k_m",
@@ -185,7 +238,8 @@
       "capabilities": ["embedding"],
       "license": "apache-2.0",
       "recommended": true,
-      "notes": "The default search model for project files: multilingual, finds passages across languages. Same results as Q8_0 in the benchmark (docs/benchmarks/embeddings.md)."
+      "notes": "The default search model for project files: multilingual, finds passages across languages. Same results as Q8_0 in the benchmark (docs/benchmarks/embeddings.md).",
+      "tokenizer_sha256": "e2275539d99a1c9068b51eadf2cc494acbdebe901e3ca1656f3fd18cdde1f95a"
     },
     {
       "id": "nomic-embed-text-v2-moe-q8_0",
@@ -199,7 +253,8 @@
       "params_b": 0.5,
       "capabilities": ["embedding"],
       "license": "apache-2.0",
-      "notes": "Multilingual embeddings for dn-knowledge."
+      "notes": "Multilingual embeddings for dn-knowledge.",
+      "tokenizer_sha256": "e2275539d99a1c9068b51eadf2cc494acbdebe901e3ca1656f3fd18cdde1f95a"
     },
     {
       "id": "nomic-embed-text-v1.5-q4_k_m",
@@ -213,7 +268,8 @@
       "params_b": 0.137,
       "capabilities": ["embedding"],
       "license": "apache-2.0",
-      "notes": "Older English embedding model, no longer the default (v2 replaces it). Small and fast; weak across languages."
+      "notes": "Older English embedding model, no longer the default (v2 replaces it). Small and fast; weak across languages.",
+      "tokenizer_sha256": "ac7332a42f690f76db1b27de5a849b92b64cbb612c8fe81b2d38d43b238e629b"
     }
   ]
 }

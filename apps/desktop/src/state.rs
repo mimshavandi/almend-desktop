@@ -93,6 +93,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("app", settings::migrations()),
         MigrationSet::new("app_skills", crate::skills::migrations()),
         MigrationSet::new("tool_ledger", dn_tools::migrations()),
+        MigrationSet::new("tool_result", dn_tools::results::migrations()),
         MigrationSet::new("artifact", dn_artifacts::migrations()),
         MigrationSet::new("knowledge", dn_knowledge::migrations()),
         MigrationSet::new("memory", dn_memory::migrations()),
@@ -101,6 +102,8 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("jobs", dn_jobs::migrations()),
         MigrationSet::new("app_runs", crate::runs::migrations()),
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
+        MigrationSet::new("data_def", dn_data::definitions::store::migrations()),
+        MigrationSet::new("app_chat_profile", crate::chat_profile::migrations()),
     ]
 }
 
@@ -220,11 +223,18 @@ pub struct AppState {
     mcp_epoch: AtomicU64,
     /// Whether this build may start local (stdio) MCP servers (not in Flatpak).
     pub local_servers: bool,
+    /// The folder the app keeps its data in (next to the database): the sandboxed servers'
+    /// own folders live under it. `None` for an in-memory state.
+    data_dir: Option<std::path::PathBuf>,
+    /// The sandbox launcher to use; the one next to this program unless a test sets another.
+    sandbox_launcher: Option<std::path::PathBuf>,
+    /// The sandbox for local tool servers (ADR-0021 Amendment A), checked on first use.
+    sandbox: std::sync::OnceLock<crate::sandbox::Setup>,
     /// Running Hugging Face downloads (add-model screen).
     pub hub_pulls: Arc<crate::hub::HubPulls>,
     /// Settings › Node: a join waiting for the person to confirm on the Node.
     pub node: crate::node::NodeState,
-    /// `demios://models/add` links waiting for or shown on the confirmation screen.
+    /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
     /// Asks before a local MCP server starts (native dialog in the app; tests set a fake).
     pub launch_approver: std::sync::OnceLock<Arc<dyn crate::mcp::LaunchApprover>>,
@@ -309,12 +319,23 @@ fn forget_chat_data(
         tracing::warn!("could not delete the run records of a deleted chat: {e}");
         failed.push("its usage records");
     }
+    if let Err(e) = crate::chat_profile::forget_chat(conn, id) {
+        tracing::warn!("could not delete the core profile copy of a deleted chat: {e}");
+        failed.push("its copy of your memory");
+    }
+    if let Err(e) = dn_tools::results::remove_conversation(conn, &id.to_string()) {
+        tracing::warn!("could not delete the kept tool results of a deleted chat: {e}");
+        failed.push("its tool results");
+    }
     if let Err(e) = dn_knowledge::remove_conversation_sources(conn, &id.to_string()) {
         tracing::warn!("could not delete the sources of a deleted chat: {e}");
         failed.push("its sources");
     }
-    // Memories whose only source was this chat, and its entry in the past-chats index (#346).
-    if let Err(e) = dn_memory::forget(conn, dn_memory::Forget::Conversation(&id.to_string())) {
+    // Memories whose only source was this chat, every frozen profile copy of them, and its
+    // entry in the past-chats index (#346).
+    if let Err(e) =
+        crate::chat_profile::forget_memory(conn, dn_memory::Forget::Conversation(&id.to_string()))
+    {
         tracing::warn!("could not forget the memories of a deleted chat: {e}");
         failed.push("its memories");
     }
@@ -360,6 +381,9 @@ impl AppState {
             next_token: AtomicU64::new(1),
             mcp_epoch: AtomicU64::new(0),
             local_servers: crate::mcp::local_servers_allowed(),
+            data_dir: None,
+            sandbox_launcher: crate::sandbox::launcher_path(),
+            sandbox: std::sync::OnceLock::new(),
             hub_pulls: Default::default(),
             node: Default::default(),
             add_links: Default::default(),
@@ -454,6 +478,13 @@ impl AppState {
         for (id, _) in &tombstones {
             forget_chat_data(&conn, Some(&executor), chat_files.as_deref(), *id);
         }
+        // Content from connected services (ADR-0022): revocations again, then the age sweep.
+        let mut conn = conn;
+        let saved = settings::load(&conn)?;
+        let n = crate::origins::on_start(&mut conn, &saved)?;
+        if n > 0 {
+            tracing::info!("removed {n} item(s) of content from connected services");
+        }
         let agent = Agent::load(skills);
         let settling: Arc<crate::tool_review::Settling> = Default::default();
         let tools = Arc::new(crate::agent::ManifestTools {
@@ -480,6 +511,7 @@ impl AppState {
         state.tools_settling = settling;
         state.project_files = project_files;
         state.chat_files = chat_files;
+        state.data_dir = path.parent().map(std::path::Path::to_path_buf);
         state.jobs_db = Some(Arc::new(Mutex::new(dn_store::open_connection(path)?)));
         if let Some(a) = launch_approver {
             let _ = state.launch_approver.set(a);
@@ -488,7 +520,21 @@ impl AppState {
         state.start_approval_bridge(approvals);
         state.watch_tool_changes(Arc::clone(&executor));
         state.connect_mcp_servers(executor);
+        state.start_retention_sweep();
         Ok(state)
+    }
+
+    /// The sandbox for local tool servers, or why there isn't one (checked once, on first
+    /// use: a sandboxed server starting, or the servers screen).
+    pub fn sandbox(&self) -> &crate::sandbox::Setup {
+        self.sandbox.get_or_init(|| {
+            crate::sandbox::open(self.sandbox_launcher.as_deref(), self.data_dir.as_deref())
+        })
+    }
+
+    /// What a sandboxed server may never be given to read (home, the data folder, the disk).
+    pub fn sandbox_limits(&self) -> crate::sandbox::Limits {
+        crate::sandbox::Limits::new(self.data_dir.as_deref())
     }
 
     /// Adds the MCP servers saved in settings (in the background: connecting can be slow).
@@ -549,6 +595,17 @@ impl AppState {
     /// The database itself, for work that takes and lets go of it in batches (sync).
     pub(crate) fn db_mutex(&self) -> &Mutex<Connection> {
         &self.db
+    }
+
+    /// The database connection itself, for code that locks it on its own terms (the tool
+    /// result cap, #526). Everything else uses [`Self::db`].
+    pub fn db_handle(&self) -> &Mutex<Connection> {
+        &self.db
+    }
+
+    /// The folder the app keeps its data in, or `None` for an in-memory state.
+    pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
+        self.data_dir.as_deref()
     }
 
     pub fn db(&self) -> IpcResult<MutexGuard<'_, Connection>> {
@@ -701,8 +758,19 @@ impl AppState {
         let before = mcp_secret_ids(&settings.mcp_servers);
         let after = mcp_secret_ids(&servers);
         settings.mcp_servers = servers;
+        let ruled_before: Vec<String> = settings.data_rules.keys().cloned().collect();
         crate::tool_review::forget_removed(&mut settings);
         self.save_settings(&settings)?;
+        // A service gone with its rules takes the add-ons' grants for it along.
+        for gone in ruled_before
+            .iter()
+            .filter(|o| !settings.data_rules.contains_key(*o))
+        {
+            if let Ok(origin) = dn_core::origin::OriginId::new(gone) {
+                crate::addons::forget_origin_grants(&*self.db()?, &origin)
+                    .map_err(IpcError::invalid)?;
+            }
+        }
         for id in before.iter().filter(|id| !after.contains(id)) {
             self.keys.store.delete(&dn_secrets::SecretId::mcp(id))?;
             settings::forget_mcp_secret_id(&*self.db()?, id)?;
@@ -912,9 +980,17 @@ impl AppState {
                     tracing::warn!("could not forget the paired Node: {e}");
                     failed.push("the paired Node");
                 }
+                if let Err(e) = dn_tools::results::delete_all(&db) {
+                    tracing::warn!("could not delete kept tool results: {e}");
+                    failed.push("tool results");
+                }
                 if let Err(e) = dn_knowledge::delete_all(&db) {
                     tracing::warn!("could not delete the knowledge index: {e}");
                     failed.push("knowledge index");
+                }
+                if let Err(e) = crate::chat_profile::delete_all(&db) {
+                    tracing::warn!("could not delete the chats' copies of memory: {e}");
+                    failed.push("memories");
                 }
                 if let Err(e) = dn_memory::delete_all_local(&db) {
                     tracing::warn!("could not delete memories: {e}");
@@ -1245,31 +1321,101 @@ impl AppState {
             _ => return true,
         }
         executor.remove_server(&id).await;
-        if let Some(req) = crate::mcp::LaunchRequest::of(&cfg) {
-            if !self.local_servers {
+        // A sandboxed server's folders are checked again here against what is stored, and
+        // used (and approved) as resolved paths.
+        let mut cfg = cfg;
+        if let dn_tools::McpTransport::Stdio {
+            command,
+            cwd,
+            sandbox: dn_tools::StdioSandbox::Sandboxed(s),
+            ..
+        } = &mut cfg.transport
+        {
+            match self
+                .sandbox_limits()
+                .check(command, cwd.as_deref().map(std::path::Path::new), s)
+            {
+                Ok(checked) => *s = checked,
+                Err(why) => {
+                    self.set_mcp_status(status(
+                        "failed",
+                        Some(format!("{name} can't start. {why}")),
+                        0,
+                    ));
+                    return true;
+                }
+            }
+        }
+        let stdio_sandbox = match &cfg.transport {
+            dn_tools::McpTransport::Stdio { sandbox, .. } => Some(sandbox.clone()),
+            dn_tools::McpTransport::StreamableHttp { .. } => None,
+        };
+        if stdio_sandbox.is_some() && !self.local_servers {
+            self.set_mcp_status(status(
+                "failed",
+                Some(crate::mcp::LOCAL_SERVERS_UNAVAILABLE.into()),
+                0,
+            ));
+            return true;
+        }
+        // How it runs (ADR-0021 Amendment A). With no choice, or no sandbox for a sandboxed
+        // server, it doesn't start and says why. Nothing falls back to running it without.
+        let sandbox_for_client = match &stdio_sandbox {
+            Some(dn_tools::StdioSandbox::Missing) => {
                 self.set_mcp_status(status(
                     "failed",
-                    Some(crate::mcp::LOCAL_SERVERS_UNAVAILABLE.into()),
+                    Some(format!(
+                        "Choose how {name} runs before it can start: in the sandbox, or with your full access."
+                    )),
                     0,
                 ));
                 return true;
             }
-            if !self.approve_launch(&id, req).await {
-                self.set_mcp_status(status(
-                    "failed",
-                    Some(
-                        "Not started: you didn't allow it to run. Use Reconnect to be asked again."
-                            .into(),
-                    ),
-                    0,
-                ));
-                return true;
+            Some(dn_tools::StdioSandbox::Sandboxed(_)) => {
+                let setup = self.sandbox();
+                match (&setup.sandbox, &setup.state_root) {
+                    (Some(sb), Some(root)) => Some((Arc::clone(sb), root.clone())),
+                    _ => {
+                        let why = setup
+                            .problem
+                            .as_deref()
+                            .unwrap_or("The sandbox isn't available.");
+                        self.set_mcp_status(status(
+                            "failed",
+                            Some(format!(
+                                "{name} can't start. {why} You can choose Run without sandbox in Edit, if you trust it."
+                            )),
+                            0,
+                        ));
+                        return true;
+                    }
+                }
             }
+            Some(dn_tools::StdioSandbox::Unsandboxed) | None => None,
+        };
+        if let Some(req) = crate::mcp::LaunchRequest::of(&cfg)
+            && !self.approve_launch(&id, req).await
+        {
+            self.set_mcp_status(status(
+                "failed",
+                Some(
+                    "Not started: you didn't allow it to run. Use Reconnect to be asked again."
+                        .into(),
+                ),
+                0,
+            ));
+            return true;
         }
         self.set_mcp_status(status("connecting", None, 0));
         let secrets = self.mcp_secret_store();
         let client = match dn_tools::McpClient::new(cfg, Arc::clone(&secrets)) {
-            Ok(c) => c.with_auth(Arc::new(dn_tools::OAuthManager::new(secrets))),
+            Ok(c) => {
+                let c = c.with_auth(Arc::new(dn_tools::OAuthManager::new(secrets)));
+                match sandbox_for_client {
+                    Some((sandbox, root)) => c.with_sandbox(sandbox, root),
+                    None => c,
+                }
+            }
             Err(e) => {
                 tracing::warn!("MCP server `{id}` is misconfigured: {e}");
                 self.set_mcp_status(status(
@@ -1310,10 +1456,34 @@ impl AppState {
                 let needs_auth = executor
                     .client(&id)
                     .is_some_and(|c| c.status() == dn_tools::ConnectionStatus::NeedsAuth);
+                let needs_permission = executor.client(&id).is_some_and(|c| {
+                    c.status() == dn_tools::ConnectionStatus::NeedsSandboxPermission
+                });
                 if needs_auth {
+                    // Its sign-in is gone or refused (expired, or access revoked at the
+                    // service): what came from it goes if its data rule says so (ADR-0022).
+                    let message = match self.purge_server_content(&id) {
+                        Ok(0) => "Sign in to use this server's tools.".to_owned(),
+                        Ok(_) => format!(
+                            "{name}'s sign-in ended, so what came from it was removed. Sign \
+                             in to use its tools again."
+                        ),
+                        Err(e) => {
+                            tracing::warn!("could not remove content of `{id}`: {}", e.message);
+                            "Sign in to use this server's tools. What came from it earlier \
+                             couldn't be removed; that's tried again when the app starts."
+                                .to_owned()
+                        }
+                    };
+                    self.set_mcp_status(status("needs_auth", Some(message), 0));
+                } else if needs_permission {
+                    // ADR-0021 Amendment B: Settings › Tools › Sandbox on this computer.
                     self.set_mcp_status(status(
-                        "needs_auth",
-                        Some("Sign in to use this server's tools.".into()),
+                        "needs_sandbox_permission",
+                        Some(format!(
+                            "{name} needs the internet. On this Ubuntu, the sandbox needs your \
+                             permission to give it a private network first."
+                        )),
                         0,
                     ));
                 } else {
@@ -1670,6 +1840,8 @@ mod tests {
                         &dn_core::artifact::ArtifactType::Html,
                         "Page",
                         "<p>x</p>",
+                        &[],
+                        &[],
                         &ctx,
                     )
                     .unwrap();
@@ -1711,7 +1883,7 @@ mod tests {
             let ctx = dn_artifacts::OpContext::model(None);
             let html = dn_core::artifact::ArtifactType::Html;
             for conv in [secret.id, kept.id] {
-                arts.create(conv, &html, "Invite", "<p>party</p>", &ctx)
+                arts.create(conv, &html, "Invite", "<p>party</p>", &[], &[], &ctx)
                     .unwrap();
             }
             (secret, kept)
@@ -1760,7 +1932,8 @@ mod tests {
             let ctx = dn_artifacts::OpContext::model(None);
             let html = dn_core::artifact::ArtifactType::Html;
             for conv in [gone.id, kept.id] {
-                arts.create(conv, &html, "Page", "<p>x</p>", &ctx).unwrap();
+                arts.create(conv, &html, "Page", "<p>x</p>", &[], &[], &ctx)
+                    .unwrap();
             }
             let l = dn_store::open_connection(&path).unwrap();
             let args = serde_json::json!({});
@@ -1881,6 +2054,7 @@ mod tests {
             base_url: "http://localhost:11434/v1".into(),
             family: Default::default(),
             models: vec![],
+            forwards: None,
         };
         st.remember_removed_server(
             server.clone(),
@@ -1970,6 +2144,8 @@ mod tests {
                 &dn_core::artifact::ArtifactType::Html,
                 "Page",
                 "<p>x</p>",
+                &[],
+                &[],
                 &dn_artifacts::OpContext::model(None),
             )
             .unwrap();

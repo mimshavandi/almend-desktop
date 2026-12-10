@@ -41,6 +41,9 @@ pub struct CallContext {
     /// answered ([`Executor::approval_for_held`]). Only tools that always need a fresh
     /// approval use it; it replaces the approval card for that one call.
     pub approval: Option<ApprovalToken>,
+    /// What the calling run has read from connected services (ADR-0022 Amendment A): an
+    /// add-on tool called from it starts with that, so it can't drop the tag.
+    pub origins: dn_core::origin::Origins,
 }
 
 /// Who a call comes from.
@@ -86,6 +89,7 @@ impl CallContext {
             origin: CallOrigin::Chat,
             allowed_tools: Vec::new(),
             approval: None,
+            origins: Default::default(),
         }
     }
 
@@ -98,7 +102,14 @@ impl CallContext {
             origin: CallOrigin::Plugin(call),
             allowed_tools: inherited,
             approval: None,
+            origins: Default::default(),
         }
+    }
+
+    /// The calling run's origins (ADR-0022 Amendment A).
+    pub fn with_origins(mut self, origins: dn_core::origin::Origins) -> Self {
+        self.origins = origins;
+        self
     }
 
     /// Runs the call with a one-time approval from [`Executor::approval_for_held`].
@@ -201,6 +212,9 @@ pub struct Executor {
     generations: Arc<std::sync::atomic::AtomicU64>,
     /// Server ids, sent when a server's tool list changes.
     tool_changes: tokio::sync::broadcast::Sender<String>,
+    /// Servers whose results carry an origin (ADR-0022): server id → its origin. Set by the
+    /// app from the data rules of their Connect entries.
+    tagged: RwLock<HashMap<String, dn_core::origin::OriginId>>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -266,6 +280,12 @@ enum Target {
 }
 
 impl Executor {
+    /// The connection the executor keeps (the ledger's), for the kept full results of
+    /// `agent.rs` (#510).
+    pub(crate) fn db(&self) -> &Arc<Mutex<rusqlite::Connection>> {
+        &self.ledger
+    }
+
     fn target(&self, cap: &McpCapability) -> Result<Target, ToolError> {
         let id = &cap.spec.id;
         if is_plugin_server(&cap.server_id) {
@@ -356,6 +376,7 @@ impl Executor {
             clients: RwLock::default(),
             capabilities: RwLock::default(),
             llm_names: RwLock::default(),
+            tagged: RwLock::default(),
             overrides: RwLock::default(),
             plugins: RwLock::default(),
             gate,
@@ -902,6 +923,33 @@ impl Executor {
         }
     }
 
+    /// Which servers' results carry an origin (ADR-0022), replacing the previous set.
+    pub fn set_tagged_servers(&self, tagged: HashMap<String, dn_core::origin::OriginId>) {
+        if let Some(mut t) = self.wr(&self.tagged) {
+            *t = tagged;
+        }
+    }
+
+    /// The origin a call's result carries, from its tool's server: by capability id or the
+    /// name the model uses. `None` for an untagged server, an add-on or an unknown tool.
+    pub fn origin_for(&self, name: &str) -> Option<dn_core::origin::OriginId> {
+        let id = self
+            .rd(&self.llm_names)
+            .and_then(|m| m.get(name).cloned())
+            .unwrap_or_else(|| name.to_owned());
+        let server = self
+            .rd(&self.capabilities)?
+            .get(&id)
+            .filter(|c| {
+                matches!(
+                    c.spec.source,
+                    dn_core::capability::CapabilitySource::Mcp { .. }
+                )
+            })
+            .map(|c| c.server_id.clone())?;
+        self.rd(&self.tagged)?.get(&server).cloned()
+    }
+
     /// Every capability, sorted by id. Empty once [`Self::is_unavailable`]: no tool is
     /// offered, and every call is refused with a clear error.
     pub fn capabilities(&self) -> Vec<McpCapability> {
@@ -918,15 +966,25 @@ impl Executor {
     }
 
     /// Tool specs for the model, using unique LLM-safe names (`mcp__<server>__<tool>`).
-    /// Disabled capabilities are left out.
+    /// Disabled capabilities are left out. A tool server's description and input schema
+    /// reach the model only as cleaned by [`crate::server_text`] (#567).
     pub fn tool_specs(&self) -> Vec<ToolSpec> {
         self.capabilities()
             .into_iter()
             .filter(|c| !c.disabled && !self.is_stale(&c.server_id))
-            .map(|c| ToolSpec {
-                name: c.llm_name.clone(),
-                description: c.spec.description.clone(),
-                input_schema: c.spec.input_schema.clone(),
+            .map(|c| {
+                let (description, input_schema) = match &c.spec.source {
+                    dn_core::capability::CapabilitySource::Mcp { server_id } => (
+                        crate::server_text::model_description(server_id, &c.spec.description),
+                        crate::server_text::model_schema(&c.spec.input_schema),
+                    ),
+                    _ => (c.spec.description.clone(), c.spec.input_schema.clone()),
+                };
+                ToolSpec {
+                    name: c.llm_name.clone(),
+                    description,
+                    input_schema,
+                }
             })
             .collect()
     }
@@ -1300,11 +1358,26 @@ impl Executor {
         }
 
         let mut guard = None;
+        // A server with a data rule (ADR-0022): the row holds its content, so it carries
+        // the origin like the result does.
+        let tag = self
+            .rd(&self.tagged)
+            .and_then(|t| t.get(&cap.server_id).cloned());
         let attempt_base = match &key {
             Some(key) => {
-                match self
-                    .with_ledger(&id, |c| ledger::claim(c, key, &id, &scope, &call.arguments))?
-                {
+                match self.with_ledger(&id, |c| {
+                    let origins = match &tag {
+                        Some(o) => dn_core::origin::Origins::one(
+                            o.clone(),
+                            dn_store::retention::stamp(c, o)
+                                .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?,
+                        ),
+                        None => dn_core::origin::Origins::new(),
+                    }
+                    // The arguments may hold what the calling run read (ADR-0022 A).
+                    .union(&ctx.origins);
+                    ledger::claim_tagged(c, key, &id, &scope, &call.arguments, &origins)
+                })? {
                     Claim::Acquired { attempt } => {
                         guard = Some(ClaimGuard {
                             ledger: self.ledger.clone(),
@@ -1380,7 +1453,16 @@ impl Executor {
         };
 
         let result = result.and_then(|out| {
-            if out.is_error {
+            if out.is_error && !out.origins.is_empty() {
+                // Its text may hold a connected service's content: an error carries no
+                // origins, so it doesn't carry the text either (ADR-0022 §5).
+                Err(ToolError::new(
+                    &id,
+                    ToolErrorKind::ToolFailed,
+                    "tool reported an error; its text holds a connected service's content",
+                )
+                .with_model_message("The tool reported an error."))
+            } else if out.is_error {
                 Err(ToolError::new(
                     &id,
                     ToolErrorKind::ToolFailed,
@@ -1397,7 +1479,12 @@ impl Executor {
                 Ok(out) => {
                     let v = serde_json::to_value(out)
                         .map_err(|e| ToolError::new(&id, ToolErrorKind::Ledger, e.to_string()))?;
-                    self.with_ledger(&id, |c| ledger::succeed(c, key, &v))?;
+                    self.with_ledger(&id, |c| {
+                        ledger::succeed(c, key, &v)?;
+                        // An add-on tool's output carries what its run read (ADR-0022
+                        // Amendment A): its row goes with that content.
+                        ledger::add_origins(c, key, &out.origins)
+                    })?;
                 }
                 Err(e) if e.maybe_executed => {
                     self.with_ledger(&id, |c| ledger::mark_unknown(c, key, &e.developer_message))?;

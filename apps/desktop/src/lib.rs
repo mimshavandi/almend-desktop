@@ -7,16 +7,19 @@ compile_error!("the dev fake model must never be in a release build");
 
 pub mod addons;
 pub mod agent;
+pub mod artifact_bridge;
 pub mod artifact_child;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
+pub mod chat_profile;
 pub mod chat_search;
 pub mod citations;
 pub mod commands;
 pub mod connect;
 pub mod data_tools;
 pub mod deeplink;
+pub mod definitions;
 pub mod distribution;
 pub mod error;
 #[cfg(any(fake_model, test))]
@@ -26,12 +29,17 @@ pub mod knowledge;
 pub mod links;
 pub mod local;
 pub mod mcp;
+pub mod memory;
+pub mod memory_map;
 pub mod models;
 pub mod node;
 pub mod node_sync;
+pub mod origins;
 pub mod projects;
 pub mod remote;
 pub mod runs;
+pub mod sandbox;
+pub mod sandbox_permission;
 pub mod secrets;
 pub mod settings;
 pub mod skills;
@@ -88,14 +96,16 @@ fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
                 allowed_navigation(url)
             };
             if !ok {
-                tracing::warn!("blocked navigation to {url}");
+                // Not the address: any part of it, the host too, can carry what an artifact
+                // read (ADR-0022 §5).
+                tracing::warn!("blocked an external address ({})", url.scheme());
             }
             ok
         })
         .build()
 }
 
-/// Routes `demios://` links from the OS to the add-model confirmation screen, as data
+/// Routes `almend://` links from the OS to the add-model confirmation screen, as data
 /// (`deeplink::AddLinks::receive` parses them; nothing downloads from a link).
 fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppState>) {
     use tauri_plugin_deep_link::DeepLinkExt;
@@ -108,13 +118,13 @@ fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppSt
         std::env::var_os("APPIMAGE").is_some(),
     ) && let Err(e) = app.deep_link().register_all()
     {
-        tracing::warn!("could not register demios:// links: {e}");
+        tracing::warn!("could not register almend:// links: {e}");
     }
     let receive = {
         let state = std::sync::Arc::clone(state);
         move |url: &str| {
             if let Err(why) = state.add_links.receive(url) {
-                tracing::warn!("ignored a demios:// link: {why:?}");
+                tracing::warn!("ignored an almend:// link: {why:?}");
             }
         }
     };
@@ -130,7 +140,7 @@ fn install_add_links(app: &tauri::AppHandle, state: &std::sync::Arc<state::AppSt
     });
 }
 
-/// Whether the app registers `demios://` itself: dev builds, and an AppImage on Linux.
+/// Whether the app registers `almend://` itself: dev builds, and an AppImage on Linux.
 pub fn register_scheme_at_runtime(debug: bool, appimage: bool) -> bool {
     debug || (cfg!(target_os = "linux") && appimage)
 }
@@ -187,7 +197,7 @@ fn init_tracing() {
 pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
     init_tracing();
     let builder = tauri::Builder::default()
-        // First: a second launch (e.g. from a demios:// link) hands over to this one. With
+        // First: a second launch (e.g. from an almend:// link) hands over to this one. With
         // the `deep-link` feature the link is forwarded to the deep-link plugin below; the
         // second launch's command line is otherwise ignored.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
@@ -197,7 +207,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 let _ = w.set_focus();
             }
         }))
-        // demios://models/add links, from Rust only (no JS commands granted).
+        // almend://models/add links, from Rust only (no JS commands granted).
         .plugin(tauri_plugin_deep_link::init())
         .plugin(navigation_guard())
         // The artifact frame origin (T-ART-06): serves only the sandbox frame shell.
@@ -224,6 +234,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
     let builder = builder.plugin(updates::plugin());
     builder
         .manage(updates::Updates::default())
+        .manage(std::sync::Arc::new(artifact_bridge::Renders::default()))
         .manage(window_state::Tracker::default())
         .on_window_event(window_state::on_event)
         .setup(move |app| {
@@ -259,12 +270,21 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .invoke_handler(tauri::generate_handler![
             addons::commands::addons_list,
             addons::commands::addons_watch,
+            artifact_bridge::commands::artifact_render_open,
+            artifact_bridge::commands::artifact_render_close,
+            artifact_bridge::commands::artifact_bridge_call,
+            addons::commands::addon_views,
+            addons::commands::addon_view_render,
+            addons::commands::addon_view_press,
+            addons::commands::addon_views_watch,
             addons::commands::addon_detail,
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
+            addons::commands::addon_set_origin_grant,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,
+            addons::commands::addon_cloud_consent_begin,
             addons::commands::addons_start_jobs,
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
@@ -278,10 +298,17 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::report_problem,
             commands::open_link,
             commands::list_mcp_servers,
+            sandbox_permission::commands::sandbox_permission_status,
+            sandbox_permission::commands::sandbox_permission_allow,
+            sandbox_permission::commands::sandbox_permission_remove,
+            sandbox_permission::commands::sandbox_permission_cancel,
+            commands::mcp_sandbox_activity,
+            commands::pick_mcp_folder,
             commands::save_mcp_server,
             commands::remove_mcp_server,
             commands::connect_catalogue,
             commands::connect_service,
+            commands::connect_own_app,
             commands::restore_mcp_server,
             commands::reconnect_mcp_server,
             commands::sign_in_mcp_server,
@@ -319,10 +346,47 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             projects::restore_project,
             projects::move_conversation,
             projects::list_project_files,
+            definitions::list_definitions,
+            definitions::save_definition,
+            definitions::set_definition_status,
+            definitions::delete_definition,
+            definitions::restore_definition,
+            memory::get_memory,
+            memory::set_memory_settings,
+            memory::list_memories,
+            memory::list_pending_memories,
+            memory::memory_why,
+            memory::add_memory,
+            memory::edit_memory,
+            memory::keep_memory,
+            memory::dismiss_memory,
+            memory::dismiss_all_memories,
+            memory::undo_dismiss_memories,
+            memory::delete_memory,
+            memory::restore_memory,
+            memory::delete_all_memories,
+            memory::restore_all_memories,
+            memory::export_memories,
+            memory_map::list_memory_entities,
+            memory_map::memory_entity,
+            memory_map::list_waiting_map,
+            memory_map::add_memory_entity,
+            memory_map::add_memory_alias,
+            memory_map::remove_memory_alias,
+            memory_map::remove_memory_link,
+            memory_map::keep_memory_link,
+            memory_map::dismiss_memory_link,
+            memory_map::keep_entities_separate,
+            memory_map::dismiss_memory_merge,
+            memory_map::merge_memory_entities,
+            memory_map::undo_memory_merge,
+            memory_map::delete_memory_entity,
+            memory_map::restore_memory_entity,
             projects::add_project_files,
             projects::remove_project_file,
             projects::restore_project_file,
             commands::list_messages,
+            commands::get_chat_summary,
             commands::send_message,
             commands::regenerate,
             commands::stop_generation,
@@ -356,6 +420,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_artifacts,
             commands::get_artifact,
             commands::rollback_artifact,
+            commands::artifact_permissions,
+            commands::artifact_set_grant,
+            commands::artifact_clear_storage,
             commands::watch_local_models,
             commands::download_model,
             knowledge::message_sources,
@@ -495,9 +562,79 @@ mod tests {
 
 #[cfg(test)]
 mod capability_tests {
-    /// The capability is granted to the main webview by its label, not to the `main` window:
-    /// a child webview added to that window later (such as an artifact webview, #75) must not
-    /// inherit the app's commands.
+    /// Tauri's own `freezePrototype` is off in every config (it reached Windows artifact
+    /// frames too), and every webview that any capability names gets the app's copy of the
+    /// script instead (`window_state::FROZEN_WEBVIEWS`). A future webview with a capability
+    /// (an installed app's window, say) fails here until it gets the freeze too.
+    #[test]
+    fn every_webview_with_a_capability_has_its_prototype_frozen() {
+        for (name, text) in [
+            ("tauri.conf.json", include_str!("../tauri.conf.json")),
+            (
+                "tauri.macos.conf.json",
+                include_str!("../tauri.macos.conf.json"),
+            ),
+            (
+                "tauri.windows.conf.json",
+                include_str!("../tauri.windows.conf.json"),
+            ),
+            (
+                "tauri.sandbox.conf.json",
+                include_str!("../tauri.sandbox.conf.json"),
+            ),
+            (
+                "tauri.updater.conf.json",
+                include_str!("../tauri.updater.conf.json"),
+            ),
+            (
+                "tauri.vulkan-linux.conf.json",
+                include_str!("../tauri.vulkan-linux.conf.json"),
+            ),
+            (
+                "tauri.vulkan-windows.conf.json",
+                include_str!("../tauri.vulkan-windows.conf.json"),
+            ),
+        ] {
+            let conf: serde_json::Value = serde_json::from_str(text).unwrap();
+            let freeze = &conf["app"]["security"]["freezePrototype"];
+            if name == "tauri.conf.json" {
+                assert_eq!(freeze, false, "{name}");
+            } else {
+                assert!(
+                    freeze.is_null() || freeze == false,
+                    "{name} turns Tauri's freeze back on"
+                );
+            }
+        }
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/capabilities");
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+            let cap: serde_json::Value =
+                serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            let webviews = cap["webviews"].as_array();
+            assert!(
+                webviews.is_some(),
+                "{}: a capability names its webviews",
+                path.display()
+            );
+            for w in webviews.unwrap() {
+                let w = w.as_str().unwrap();
+                assert!(
+                    crate::window_state::FROZEN_WEBVIEWS.contains(&w),
+                    "{}: webview {w:?} has a capability but no frozen prototype",
+                    path.display()
+                );
+            }
+        }
+        assert!(
+            crate::window_state::FREEZE_PROTOTYPE_SCRIPT
+                .contains("Object.freeze(Object.prototype)")
+        );
+    }
+
     #[test]
     fn capability_is_scoped_to_the_main_webview_only() {
         let cap: serde_json::Value =

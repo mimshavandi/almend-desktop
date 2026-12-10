@@ -12,9 +12,16 @@
 //!   instructions, its quoted material as untrusted blocks, and its request. Nothing of the
 //!   person's (no profile, memory, chats or project files), no tools, one step.
 //! - **Accounting:** the run is recorded in usage under `addon.<id>`, and a job's run counts
-//!   against the daily token budget.
+//!   against the daily token budget. Once that budget is used up, a job's further model
+//!   calls (runs and embeds) are refused, not only its next start.
 //! - The add-on gets the answer's text only (no reasoning) and, through `is_local`, whether
 //!   the model runs on this computer. Nothing else about the model.
+//! - **Embeddings** ([`embed`]): only from the local Project search model, the one the
+//!   knowledge index uses, run in this process, and only while the add-on's "Local models
+//!   only" is on (its model runs could otherwise pass the vectors to a cloud model). No model
+//!   set up there is an `Unavailable` error, never another model. `dn-plugin-api` limits the
+//!   calls per add-on a minute, and a job's call counts against the daily token budget
+//!   (estimated at four characters a token).
 
 use super::store;
 use crate::state::AppState;
@@ -22,7 +29,7 @@ use dn_agent::{CancelToken, LoopConfig, NoTools};
 use dn_core::chat::{ChatMessage, Reasoning, Role};
 use dn_core::model::ModelRef;
 use dn_core::untrusted::SourceRef;
-use dn_plugin_api::{Caller, ErrorKind, ModelPrompt, ModelSlot, Origin, PluginError};
+use dn_plugin_api::{Caller, Embedding, ErrorKind, ModelPrompt, ModelSlot, Origin, PluginError};
 use std::sync::Arc;
 
 /// The most an add-on's answer takes when it doesn't say (tokens).
@@ -30,9 +37,9 @@ pub const DEFAULT_MAX_OUTPUT: u32 = 2048;
 /// The most it may ask for.
 pub const MAX_OUTPUT: u32 = 8192;
 
-/// What the consent screen will say for the `models` permission, once the owner approves the
-/// wording in the Design System (one point is open: whether "local" includes the home
-/// network). Not shown yet; the screen lists the permission by its plain name meanwhile.
+/// The help under "Use your Chat model" on the consent screen and the add-on's page, as
+/// approved in the Design System (v49). Only a model on this computer counts as local
+/// (`ModelRef::Local`). The UI's copy (`addonText.ts`) is kept the same by a test.
 pub const CONSENT_TEXT: &str = "Can use your Chat model. It may send what it reads to that \
 model. With \u{201c}Local models only\u{201d} on, it uses only a model on this computer.";
 
@@ -92,30 +99,168 @@ pub struct JobRun {
     pub cancel: dn_plugin_api::CancelToken,
 }
 
+/// The caller's job run, for the budget; `None` outside a job.
+fn job_run(app: &AppState, caller: &Caller) -> Result<Option<JobRun>, PluginError> {
+    let Origin::Job { job_id } = &caller.origin else {
+        return Ok(None);
+    };
+    let unavailable = || {
+        PluginError::unavailable(format!(
+            "{} can't use your models from this job right now: its run isn't active",
+            caller.plugin_name
+        ))
+    };
+    let key = dn_jobs::JobKey::new(caller.plugin_id.clone(), job_id.clone());
+    Ok(Some(JobRun {
+        day: app.addons.jobs.local_day_now().ok_or_else(unavailable)?,
+        cancel: app.addons.jobs.cancel_token(&key).ok_or_else(unavailable)?,
+    }))
+}
+
+/// Refuses a job's model call once today's daily token budget is used up: the scheduler
+/// checks the budget only when a run starts. Blocking (database).
+fn check_budget(app: &AppState, caller: &Caller, job: Option<&JobRun>) -> Result<(), PluginError> {
+    let Some(j) = job else { return Ok(()) };
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    let failed =
+        |e: dn_jobs::JobsError| PluginError::failed(format!("the local database failed: {e}"));
+    if let Some(budget) = dn_jobs::budget::daily_budget(&db).map_err(failed)?
+        && dn_jobs::budget::used(&db, j.day).map_err(failed)? >= budget
+    {
+        return Err(PluginError::unavailable(format!(
+            "{} can't use your models from this job: the daily token budget is used up",
+            caller.plugin_name
+        )));
+    }
+    Ok(())
+}
+
+/// Inside a job, reserves `tokens` of the day's budget for a call whose cost is known up
+/// front (an embed), or refuses when they don't fit. The check and the record happen under
+/// one lock of the database, so concurrent calls can't all pass before any of them counts.
+fn reserve_budget(
+    app: &AppState,
+    caller: &Caller,
+    job: Option<&JobRun>,
+    tokens: u64,
+) -> Result<(), PluginError> {
+    let Some(j) = job else { return Ok(()) };
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    let failed =
+        |e: dn_jobs::JobsError| PluginError::failed(format!("the local database failed: {e}"));
+    if let Some(budget) = dn_jobs::budget::daily_budget(&db).map_err(failed)?
+        && dn_jobs::budget::used(&db, j.day)
+            .map_err(failed)?
+            .saturating_add(tokens)
+            > budget
+    {
+        return Err(PluginError::unavailable(format!(
+            "{} can't use your models from this job: the daily token budget is used up",
+            caller.plugin_name
+        )));
+    }
+    dn_jobs::budget::record_usage(&db, caller.run, j.day, tokens).map_err(failed)
+}
+
 /// Runs the add-on's prompt and returns the answer's text.
+/// `taint`: what the add-on's run has read (ADR-0022 Amendment A). Content of a ruled
+/// service goes to a cloud model only with that service's consent, as from a chat.
 pub async fn run(
     app: Arc<AppState>,
     caller: Caller,
     slot: ModelSlot,
     prompt: ModelPrompt,
+    taint: dn_core::origin::Origins,
 ) -> Result<String, PluginError> {
-    let job = match &caller.origin {
-        Origin::Job { job_id } => {
-            let unavailable = || {
-                PluginError::unavailable(format!(
-                    "{} can't use your models from this job right now: its run isn't active",
-                    caller.plugin_name
-                ))
-            };
-            let key = dn_jobs::JobKey::new(caller.plugin_id.clone(), job_id.clone());
-            Some(JobRun {
-                day: app.addons.jobs.local_day_now().ok_or_else(unavailable)?,
-                cancel: app.addons.jobs.cancel_token(&key).ok_or_else(unavailable)?,
-            })
+    let job = job_run(&app, &caller)?;
+    run_with(app, caller, slot, prompt, job, taint).await
+}
+
+/// Embeds `texts` (as documents) with the local Project search model, the knowledge index's.
+/// `Host::model().embed` has checked the permission, the network rule and the limits.
+pub async fn embed(
+    app: Arc<AppState>,
+    caller: Caller,
+    texts: Vec<String>,
+) -> Result<Embedding, PluginError> {
+    let job = job_run(&app, &caller)?;
+    embed_with(app, caller, texts, job).await
+}
+
+/// [`embed`] with the job's day given.
+async fn embed_with(
+    app: Arc<AppState>,
+    caller: Caller,
+    texts: Vec<String>,
+    job: Option<JobRun>,
+) -> Result<Embedding, PluginError> {
+    let name = caller.plugin_name.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        // Its model runs could pass the vectors on to a cloud model.
+        if !local_only(&app, &caller)? {
+            return Err(PluginError::not_allowed(format!(
+                "{name} can't embed text: \u{201c}Local models only\u{201d} is off for it, so \
+                 its model runs could send the vectors to a model off this computer"
+            )));
         }
-        _ => None,
-    };
-    run_with(app, caller, slot, prompt, job).await
+        // The cost is reserved before the call, so concurrent embeds can't overshoot and a call
+        // that fails later still counts: first four characters a token, then (once the model is
+        // loaded) whatever the real token count adds, before anything is embedded.
+        let chars: u64 = texts.iter().map(|t| t.chars().count() as u64).sum();
+        let estimate = chars.div_ceil(4);
+        reserve_budget(&app, &caller, job.as_ref(), estimate)?;
+        // Only the in-process local model: a slot set to anything else is `None` here.
+        let emb = crate::knowledge::embedder(&app)
+            .map_err(|e| {
+                tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
+                PluginError::unavailable(format!(
+                    "{name} can't embed text right now: your Project search model couldn't be \
+                     loaded"
+                ))
+            })?
+            .ok_or_else(|| {
+                PluginError::unavailable(format!(
+                    "{name} can't embed text: no local Project search model is set up. Choose \
+                     one in Settings › Models"
+                ))
+            })?;
+        let lengths = emb
+            .lengths(&texts, dn_knowledge::EmbedKind::Document)
+            .map_err(|e| {
+                tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
+                PluginError::unavailable(format!(
+                    "{name} can't embed text right now: your Project search model failed"
+                ))
+            })?;
+        // The tokens the model will read, capped at what one embedding reads: text the add-on
+        // chose can take several tokens a character.
+        let tokens: u64 = lengths.iter().map(|&(n, _)| n as u64).sum();
+        reserve_budget(&app, &caller, job.as_ref(), tokens.saturating_sub(estimate))?;
+        let vectors = emb
+            .embed_now(&texts, dn_knowledge::EmbedKind::Document)
+            .map_err(|e| {
+                tracing::info!(addon = %caller.plugin_id.as_str(), "add-on embed: {e}");
+                PluginError::unavailable(format!(
+                    "{name} can't embed text right now: your Project search model failed"
+                ))
+            })?;
+        let truncated: Vec<bool> = lengths.iter().map(|&(_, cut)| cut).collect();
+        if vectors.len() != texts.len() || truncated.len() != texts.len() {
+            return Err(PluginError::failed(format!(
+                "the Project search model returned {} vectors for {} texts",
+                vectors.len(),
+                texts.len()
+            )));
+        }
+        Ok(Embedding::new(
+            dn_knowledge::Embedder::model_id(&emb),
+            emb.sha256().map(str::to_owned),
+            vectors,
+            truncated,
+        ))
+    })
+    .await
+    .map_err(|e| PluginError::failed(e.to_string()))?
 }
 
 /// Tokens a cancelled run counts when the model reported none (it stopped mid-answer): the
@@ -132,16 +277,96 @@ fn tokens_so_far(result: &dn_core::run::RunResult, streamed_chars: u64) -> u64 {
     prompt + streamed_chars.div_ceil(4)
 }
 
-/// [`run`] with the job's day and cancel token given. The model call runs as its own task:
-/// when the job is stopped (its time budget ends, pause-all), the job's future is dropped,
-/// the token stops the call, and the task still records what it used.
+/// [`run`] with the job's day and cancel token given.
 pub async fn run_with(
     app: Arc<AppState>,
     caller: Caller,
     slot: ModelSlot,
     prompt: ModelPrompt,
     job: Option<JobRun>,
+    taint: dn_core::origin::Origins,
 ) -> Result<String, PluginError> {
+    run_model_of(app, caller, slot, prompt, job, taint)
+        .await
+        .map(|(text, _)| text)
+}
+
+/// Runs the add-on's prompt, records the run as a receipt the add-on's views can name, and
+/// returns the answer with the receipt (ADR-0013 §10.3). The receipt keeps the model that ran,
+/// so the host draws its badge; the add-on never sees or writes it.
+pub async fn run_with_receipt(
+    app: Arc<AppState>,
+    caller: Caller,
+    slot: ModelSlot,
+    prompt: ModelPrompt,
+    taint: dn_core::origin::Origins,
+) -> Result<(String, dn_plugin_api::ReceiptId), PluginError> {
+    let job = job_run(&app, &caller)?;
+    let (text, model) = run_model_of(
+        Arc::clone(&app),
+        caller.clone(),
+        slot,
+        prompt,
+        job,
+        taint.clone(),
+    )
+    .await?;
+    let receipt = dn_core::Id::new();
+    let answer = text.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let db = app.db().map_err(|e| PluginError::failed(e.to_string()))?;
+        keep_receipt(&db, &caller, receipt, &model, &answer, &taint)
+    })
+    .await
+    .map_err(|e| PluginError::failed(e.to_string()))??;
+    Ok((text, dn_plugin_api::ReceiptId(receipt)))
+}
+
+/// Keeps a receipt with the origins its run read (ADR-0022 Amendment A), checked as a held
+/// call is: the add-on's grant for each ruled service and the revocation state, in the same
+/// transaction as the insert. The take-away of a grant holds this connection while it
+/// commits, so a take-away during a run is seen here, and no tagged receipt is left behind.
+pub(crate) fn keep_receipt(
+    db: &rusqlite::Connection,
+    caller: &Caller,
+    receipt: dn_core::Id,
+    model: &ModelRef,
+    answer: &str,
+    taint: &dn_core::origin::Origins,
+) -> Result<(), PluginError> {
+    let failed = |e: &dyn std::fmt::Display| PluginError::failed(e.to_string());
+    let tx = db.unchecked_transaction().map_err(|e| failed(&e))?;
+    if !taint.is_empty() {
+        let settings = crate::settings::load(&tx).map_err(|e| failed(&e))?;
+        if let Some(o) = super::backend::missing_grant(&tx, &settings, &caller.plugin_id, taint) {
+            return Err(PluginError::not_allowed(format!(
+                "{} may no longer read {}, so the answer wasn't kept",
+                caller.plugin_name,
+                crate::origins::service_name(&settings, &o)
+            )));
+        }
+        dn_store::retention::check_writable(&tx, taint).map_err(|_| {
+            PluginError::not_allowed(
+                "Access to a service this run read from ended, so the answer wasn't kept",
+            )
+        })?;
+    }
+    store::add_receipt(&tx, &caller.plugin_id, receipt, model, answer, taint)
+        .map_err(|e| failed(&e))?;
+    tx.commit().map_err(|e| failed(&e))
+}
+
+/// The model call runs as its own task: when the job is stopped (its time budget ends,
+/// pause-all), the job's future is dropped, the token stops the call, and the task still
+/// records what it used. Returns the answer and the model that wrote it.
+async fn run_model_of(
+    app: Arc<AppState>,
+    caller: Caller,
+    slot: ModelSlot,
+    prompt: ModelPrompt,
+    job: Option<JobRun>,
+    taint: dn_core::origin::Origins,
+) -> Result<(String, ModelRef), PluginError> {
     let name = caller.plugin_name.clone();
     if prompt.instructions.trim().is_empty() && prompt.request.trim().is_empty() {
         return Err(PluginError::new(
@@ -159,16 +384,26 @@ pub async fn run_with(
     let (model, backend, measured) = {
         let app = Arc::clone(&app);
         let caller = caller.clone();
+        let job = job.clone();
         tauri::async_runtime::spawn_blocking(move || {
+            check_budget(&app, &caller, job.as_ref())?;
             let model = resolve(&app, &caller, slot)?;
-            if local_only(&app, &caller)? && !matches!(model, ModelRef::Local { .. }) {
+            let refused = local_only(&app, &caller)? && !matches!(model, ModelRef::Local { .. });
+            app.addons.note_cloud_refused(&caller.plugin_id, refused);
+            if refused {
                 return Err(PluginError::new(
                     ErrorKind::NotAllowed,
-                    format!(
-                        "{} may use only a model on this computer (\u{201c}Local models \
-                         only\u{201d} is on for it), and your Chat model isn't one",
-                        caller.plugin_name
-                    ),
+                    super::cloud_refused_text(&caller.plugin_name),
+                ));
+            }
+            let settings = app
+                .settings()
+                .map_err(|e| PluginError::unavailable(e.message))?;
+            let locality = crate::origins::locality(&settings, &model);
+            if let Some(o) = crate::origins::missing_consent(&settings, &taint, locality) {
+                return Err(PluginError::new(
+                    ErrorKind::NotAllowed,
+                    crate::origins::consent_message(&settings, &o),
                 ));
             }
             let backend = app.models.get(&model, &app.keys).map_err(|e| {
@@ -215,6 +450,7 @@ pub async fn run_with(
         Arc::clone(&app.estimator),
         &model,
     );
+    let ran_on = model.clone();
     let mut cfg = LoopConfig::new(format!("addon.{}", caller.plugin_id.as_str()), model);
     cfg.caller = "addon.run".into();
     cfg.max_steps = 1;
@@ -306,7 +542,7 @@ pub async fn run_with(
             format!("{name}'s model run was stopped"),
         ));
     }
-    Ok(outcome.final_text)
+    Ok((outcome.final_text, ran_on))
 }
 
 #[cfg(test)]
@@ -401,13 +637,27 @@ mod tests {
             .join("\n")
     }
 
+    /// The help the consent screen and the add-on's page show is the app's, word for word.
+    #[test]
+    fn the_ui_shows_the_consent_text_word_for_word() {
+        let ui = include_str!("../../ui/src/components/addonText.ts");
+        let quoted = format!("\"{CONSENT_TEXT}\"");
+        assert!(ui.contains(&quoted), "addonText.ts must say {quoted}");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_local_chat_model_answers_with_only_what_the_add_on_passed() {
         let rec = Arc::new(Rec::default());
         let st = state("local:qwen3-8b-q4_k_m", rec.clone());
-        let answer = run(Arc::clone(&st), caller(), ModelSlot::Chat, prompt())
-            .await
-            .unwrap();
+        let answer = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
         assert_eq!(answer, "Summary: lunch moved");
         let reqs = rec.0.lock().unwrap();
         assert_eq!(reqs.len(), 1, "one step");
@@ -440,16 +690,29 @@ mod tests {
     async fn a_cloud_model_is_refused_while_local_models_only_is_on() {
         let rec = Arc::new(Rec::default());
         let st = state("remote:box:big-model", rec.clone());
-        let e = run(Arc::clone(&st), caller(), ModelSlot::Chat, prompt())
-            .await
-            .unwrap_err();
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
-        assert!(e.message.contains("Local models only"), "{}", e.message);
+        assert_eq!(e.message, super::super::cloud_refused_text("Mailer"));
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
         store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
         // Whether the slot resolves here depends on the remote server being configured; the
         // switch itself no longer refuses.
-        let r = run(Arc::clone(&st), caller(), ModelSlot::Chat, prompt()).await;
+        let r = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        )
+        .await;
         assert!(
             r.as_ref()
                 .map_or_else(|e| e.kind != ErrorKind::NotAllowed, |_| true),
@@ -457,8 +720,69 @@ mod tests {
         );
     }
 
+    /// ADR-0022 Amendment A: a run that read Gmail goes to a cloud model only with Gmail's
+    /// cloud consent, as a chat does; a local model needs none.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_run_holding_gmail_needs_gmails_consent_for_a_cloud_model() {
+        let rec = Arc::new(Rec::default());
+        let st = state("remote:box:big-model", rec.clone());
+        store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
+        let mut settings = st.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&settings).unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let taint = dn_core::origin::Origins::one(
+            gmail.clone(),
+            dn_store::retention::stamp(&st.db().unwrap(), &gmail).unwrap(),
+        );
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            taint.clone(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
+        assert!(e.message.contains("cloud model"), "{}", e.message);
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+        // With the consent, it isn't refused for Gmail any more.
+        let mut settings = st.settings().unwrap();
+        settings.cloud_consent.insert("mcp:gmail".into());
+        st.save_settings(&settings).unwrap();
+        let r = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            taint.clone(),
+        )
+        .await;
+        assert!(
+            r.as_ref()
+                .map_or_else(|e| !e.message.contains("cloud model"), |_| true),
+            "{r:?}"
+        );
+        // A local model needs none.
+        let rec = Arc::new(Rec::default());
+        let local = state("local:qwen3-8b-q4_k_m", rec.clone());
+        let mut settings = local.settings().unwrap();
+        settings
+            .data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        local.save_settings(&settings).unwrap();
+        run(local, caller(), ModelSlot::Chat, prompt(), taint)
+            .await
+            .unwrap();
+    }
+
     /// Streams part of an answer, then waits until the call is dropped.
-    struct Hangs;
+    /// Streams 400 characters, then never finishes. `0` turns true once the loop asked for
+    /// more after that delta, so the test knows the delta was counted.
+    struct Hangs(Arc<std::sync::atomic::AtomicBool>);
     impl ChatModel for Hangs {
         fn limits<'a>(
             &'a self,
@@ -469,7 +793,7 @@ mod tests {
             })
         }
         fn chat(&self, _: ChatRequest) -> dn_core::chat::EventStream {
-            struct Then(bool);
+            struct Then(bool, Arc<std::sync::atomic::AtomicBool>);
             impl futures_core::Stream for Then {
                 type Item = Result<StreamEvent, CoreError>;
                 fn poll_next(
@@ -477,6 +801,7 @@ mod tests {
                     _: &mut std::task::Context<'_>,
                 ) -> std::task::Poll<Option<Self::Item>> {
                     if self.0 {
+                        self.1.store(true, std::sync::atomic::Ordering::SeqCst);
                         return std::task::Poll::Pending;
                     }
                     self.0 = true;
@@ -485,7 +810,7 @@ mod tests {
                     })))
                 }
             }
-            Box::pin(Then(false))
+            Box::pin(Then(false, Arc::clone(&self.0)))
         }
     }
 
@@ -493,7 +818,11 @@ mod tests {
     async fn a_jobs_run_stopped_mid_answer_still_counts_against_the_budget() {
         let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
         let mut models = crate::models::ModelRegistry::default();
-        models.register("local:qwen3-8b-q4_k_m".parse().unwrap(), Arc::new(Hangs));
+        let streamed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        models.register(
+            "local:qwen3-8b-q4_k_m".parse().unwrap(),
+            Arc::new(Hangs(Arc::clone(&streamed))),
+        );
         let st = {
             let mut s = Arc::try_unwrap(st).ok().unwrap();
             s.models = models;
@@ -520,15 +849,27 @@ mod tests {
             ModelSlot::Chat,
             prompt(),
             Some(job),
+            Default::default(),
         );
-        assert!(
-            tokio::time::timeout(std::time::Duration::from_millis(300), call)
-                .await
-                .is_err()
-        );
+        // Stopped only once the 400 characters were counted (not after a fixed time, which a
+        // slow runner can miss).
+        let stopped = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+            let mut call = std::pin::pin!(call);
+            loop {
+                tokio::select! {
+                    _ = &mut call => panic!("the hanging run finished"),
+                    () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+                }
+                if streamed.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+            }
+        })
+        .await;
+        assert!(stopped.is_ok(), "the model's delta never arrived");
         token.cancel();
         let mut used = 0;
-        for _ in 0..50 {
+        for _ in 0..600 {
             used = dn_jobs::budget::used(&st.db().unwrap(), 20_000).unwrap();
             if used > 0 {
                 break;
@@ -548,9 +889,15 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn background_isnt_offered_and_bad_prompts_are_refused() {
         let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
-        let e = run(Arc::clone(&st), caller(), ModelSlot::Background, prompt())
-            .await
-            .unwrap_err();
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Background,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.kind, ErrorKind::Unavailable);
         assert!(e.message.contains("Background"));
         for bad in [0, MAX_OUTPUT + 1] {
@@ -559,15 +906,183 @@ mod tests {
                 caller(),
                 ModelSlot::Chat,
                 prompt().with_max_output(bad),
+                Default::default(),
             )
             .await
             .unwrap_err();
             assert_eq!(e.kind, ErrorKind::InvalidInput);
         }
-        let e = run(st, caller(), ModelSlot::Chat, ModelPrompt::new(" ", " "))
+        let e = run(
+            st,
+            caller(),
+            ModelSlot::Chat,
+            ModelPrompt::new(" ", " "),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::InvalidInput);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn embed_without_a_local_search_model_is_refused_never_another_model() {
+        let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
+        // A Project search slot set to a model on a server isn't local: refused the same way.
+        for slot in [None, Some("remote:box:nomic-embed-text")] {
+            let mut s = st.settings().unwrap();
+            match slot {
+                Some(m) => s.slots.insert("embed".into(), m.into()),
+                None => s.slots.remove("embed"),
+            };
+            st.save_settings(&s).unwrap();
+            let e = embed(Arc::clone(&st), caller(), vec!["a".into()])
+                .await
+                .unwrap_err();
+            assert_eq!(e.kind, ErrorKind::Unavailable, "{e:?}");
+            assert!(
+                e.message.contains("no local Project search model"),
+                "{slot:?}: {}",
+                e.message
+            );
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn embed_is_refused_while_local_models_only_is_off() {
+        let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
+        store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
+        let e = embed(Arc::clone(&st), caller(), vec!["a".into()])
             .await
             .unwrap_err();
-        assert_eq!(e.kind, ErrorKind::InvalidInput);
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
+        assert!(e.message.contains("Local models only"), "{}", e.message);
+        // Back on: past that check (no search model is set up here).
+        store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, true).unwrap();
+        let e = embed(st, caller(), vec!["a".into()]).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable, "{e:?}");
+    }
+
+    /// A job whose day's budget is used up: (state, caller, job run).
+    fn spent_job(rec: Arc<Rec>) -> (Arc<AppState>, Caller, JobRun) {
+        let st = state("local:qwen3-8b-q4_k_m", rec);
+        let m = PluginManifest::new(PluginId::new("mailer").unwrap(), "Mailer", "1.0.0");
+        let key = dn_jobs::JobKey::new(m.id.clone(), "digest");
+        let run = {
+            let db = st.db().unwrap();
+            dn_jobs::store::set_enabled(&db, &key, true, 1).unwrap();
+            let run = dn_jobs::store::start_run(&db, &key, 1, false, 1, 1).unwrap();
+            dn_jobs::budget::set_daily_budget(&db, Some(1_000)).unwrap();
+            dn_jobs::budget::record_usage(&db, run, 20_000, 1_000).unwrap();
+            run
+        };
+        let job = JobRun {
+            day: 20_000,
+            cancel: dn_plugin_api::CancelToken::new(),
+        };
+        (st, Caller::for_job(&m, "digest", run), job)
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jobs_model_run_is_refused_once_the_daily_budget_is_used_up() {
+        let rec = Arc::new(Rec::default());
+        let (st, caller, job) = spent_job(rec.clone());
+        let e = run_with(
+            Arc::clone(&st),
+            caller.clone(),
+            ModelSlot::Chat,
+            prompt(),
+            Some(job.clone()),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable, "{e:?}");
+        assert!(
+            e.message.contains("daily token budget is used up"),
+            "{}",
+            e.message
+        );
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+        // Under the budget, it runs.
+        dn_jobs::budget::set_daily_budget(&st.db().unwrap(), Some(1_000_000)).unwrap();
+        run_with(
+            st,
+            caller,
+            ModelSlot::Chat,
+            prompt(),
+            Some(job),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(rec.0.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jobs_embed_is_refused_once_the_daily_budget_is_used_up() {
+        let (st, caller, job) = spent_job(Arc::new(Rec::default()));
+        let e = embed_with(
+            Arc::clone(&st),
+            caller.clone(),
+            vec!["a".into()],
+            Some(job.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.message.contains("daily token budget is used up"),
+            "{}",
+            e.message
+        );
+        // Under the budget: past that check (no search model is set up here).
+        dn_jobs::budget::set_daily_budget(&st.db().unwrap(), Some(1_000_000)).unwrap();
+        let e = embed_with(st, caller, vec!["a".into()], Some(job))
+            .await
+            .unwrap_err();
+        assert!(
+            e.message.contains("no local Project search model"),
+            "{}",
+            e.message
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_jobs_embed_reserves_its_cost_before_the_call() {
+        let (st, caller, job) = spent_job(Arc::new(Rec::default()));
+        let used = |st: &AppState| dn_jobs::budget::used(&st.db().unwrap(), 20_000).unwrap();
+        // 1,000 used; 1,100 allowed: 100 tokens left.
+        dn_jobs::budget::set_daily_budget(&st.db().unwrap(), Some(1_100)).unwrap();
+        // 101 tokens (404 characters) don't fit: refused, nothing reserved.
+        let e = embed_with(
+            Arc::clone(&st),
+            caller.clone(),
+            vec!["x".repeat(404)],
+            Some(job.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.message.contains("budget is used up"), "{}", e.message);
+        assert_eq!(used(&st), 1_000);
+        // 100 tokens fit: reserved before the call, so it counts though the call then fails
+        // (no search model here), and the next one finds the budget spent.
+        let e = embed_with(
+            Arc::clone(&st),
+            caller.clone(),
+            vec!["x".repeat(400)],
+            Some(job.clone()),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            e.message.contains("no local Project search model"),
+            "{}",
+            e.message
+        );
+        assert_eq!(used(&st), 1_100);
+        let e = embed_with(st, caller, vec!["x".into()], Some(job))
+            .await
+            .unwrap_err();
+        assert!(e.message.contains("budget is used up"), "{}", e.message);
     }
 
     #[tokio::test(flavor = "multi_thread")]
@@ -577,7 +1092,7 @@ mod tests {
         let mut s = st.settings().unwrap();
         s.slots.remove("chat");
         st.save_settings(&s).unwrap();
-        let e = run(st, caller(), ModelSlot::Chat, prompt())
+        let e = run(st, caller(), ModelSlot::Chat, prompt(), Default::default())
             .await
             .unwrap_err();
         assert_eq!(e.kind, ErrorKind::Unavailable);

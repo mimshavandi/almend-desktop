@@ -58,11 +58,14 @@ jobs:
         run: npm ci
       # No `--features`: the dev fake model (debug-only anyway), e2e WebView2 flags and
       # spikes never reach this build. `--ci` skips the DMG's Finder layout script.
+      # The sandbox launcher goes into the app, signed with it (ADR-0021 Amendment A, #515).
+      - name: Stage the sandbox launcher
+        run: node scripts/package/stage-sandbox-launcher.mjs
       - name: tauri build (release, aarch64)
         working-directory: apps/desktop
         env:
           DEMIOS_REQUIRE_LICENSES: "1"
-        run: npx tauri build --ci --bundles app,dmg
+        run: npx tauri build --ci --bundles app,dmg --config tauri.sandbox.conf.json
       - name: Package
         id: pkg
         run: |
@@ -80,7 +83,7 @@ jobs:
       - name: No dev-only code in the bundle
         run: |
           set -euo pipefail
-          bin="${{ steps.pkg.outputs.app }}/Contents/MacOS/demios-desktop"
+          bin="${{ steps.pkg.outputs.app }}/Contents/MacOS/almend-desktop"
           for s in 'DEMIOS_FAKE_DELAY_MS' 'Made by the dev fake model' 'remote-debugging-port' 'spike_open_child' 'spike_child_report'; do
             if strings -a "$bin" | grep -qF -- "$s"; then echo "::error::found dev-only string '$s' in $bin"; exit 1; fi
           done
