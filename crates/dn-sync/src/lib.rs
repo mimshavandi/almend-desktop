@@ -101,6 +101,12 @@ pub enum SyncError {
     Equivocation(DeviceId),
     #[error("the Node refused the sync: {0}")]
     Refused(String),
+    /// The Node's protocol minor is below the one a request needs; nothing was sent.
+    #[error(
+        "the Node runs an older version (protocol {major}.{minor}). Update it to manage its \
+         add-ons"
+    )]
+    NodeTooOld { major: u16, minor: u16 },
     /// A Relay refused a request or couldn't be reached; its own sentence, shown as is.
     #[error("{0}")]
     Relay(String),
