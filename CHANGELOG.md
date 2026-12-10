@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to Demios Desktop are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). [docs/releasing.md](docs/releasing.md) explains how this file becomes the release notes.
+All notable changes to Almend Desktop (called Demios Desktop until 28 November 2026) are listed here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and versions follow [Semantic Versioning](https://semver.org/spec/v2.0.0.html). [docs/releasing.md](docs/releasing.md) explains how this file becomes the release notes.
 
 Only changes people using the app or the `dn` command-line tool can notice are listed. Each entry links the pull request that made it.
 
