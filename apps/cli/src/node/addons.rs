@@ -141,7 +141,10 @@ fn describe(
         permissions,
         enabled,
         allowed,
-        origins: origins.iter().map(|o| o.as_str().to_owned()).collect(),
+        origins: origins
+            .iter()
+            .map(|o| o.origin.as_str().to_owned())
+            .collect(),
         consent: in_force.map(|f| NodeConsent {
             signer: f.row.signer.clone(),
             signer_name: f.signer_name,
