@@ -53,6 +53,9 @@ pub struct ChatFile {
     pub size: u64,
     pub sha256: String,
     pub created_at: i64,
+    /// Its stored copy is gone, so it can't be read any more (rare). Set by
+    /// `list_chat_files`; the chip shows a warning.
+    pub missing: bool,
 }
 
 /// The chat's folder of copies.
@@ -121,6 +124,7 @@ fn select(
             size: r.get::<_, i64>(4)?.max(0) as u64,
             sha256: r.get(5)?,
             created_at: r.get(6)?,
+            missing: false,
         })
     };
     let rows = match since {
@@ -173,6 +177,9 @@ pub struct AddedFiles {
     pub cancelled: bool,
     pub added: Vec<ChatFile>,
     pub skipped: Vec<SkippedFile>,
+    /// The chat the files are in: the one given, or the one created for them (a new chat has
+    /// no conversation until something is in it). `None` when cancelled without a chat.
+    pub conversation_id: Option<Id>,
 }
 
 fn root(state: &AppState) -> IpcResult<PathBuf> {
@@ -182,9 +189,48 @@ fn root(state: &AppState) -> IpcResult<PathBuf> {
         .ok_or_else(|| IpcError::new("unavailable", "Chat files aren't available here."))
 }
 
+/// [`add`] into `conversation_id`, or into a new chat (in `project_id`, if given) created for
+/// the picked files. The new chat stays even if every file was refused: the person picked
+/// something, and the reasons show in it.
+pub fn add_to(
+    state: &AppState,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    paths: &[PathBuf],
+    on_progress: &dyn Fn(Progress),
+) -> IpcResult<AddedFiles> {
+    let c = match conversation_id {
+        Some(c) => c,
+        None => state.create_conversation_in(project_id)?.id,
+    };
+    add_with(state, c, paths, on_progress)
+}
+
+/// The chat's files with [`ChatFile::missing`] set from their copies (`list_chat_files`).
+pub fn list_for_ui(state: &AppState, conversation_id: Id) -> IpcResult<Vec<ChatFile>> {
+    let mut files = list(&*state.db()?, conversation_id)?;
+    if let Some(root) = state.chat_files_root() {
+        for f in &mut files {
+            f.missing = !file_path(root, f).is_file();
+        }
+    }
+    Ok(files)
+}
+
 /// Copies picked files into the chat, in order; files that aren't data files or are past
 /// the limits are skipped with a reason.
 pub fn add(state: &AppState, conversation_id: Id, paths: &[PathBuf]) -> IpcResult<AddedFiles> {
+    add_with(state, conversation_id, paths, &|_| {})
+}
+
+/// [`add`], telling `on_progress` about each file as it goes: copying, then attached or
+/// skipped.
+pub fn add_with(
+    state: &AppState,
+    conversation_id: Id,
+    paths: &[PathBuf],
+    on_progress: &dyn Fn(Progress),
+) -> IpcResult<AddedFiles> {
     let root = root(state)?;
     // Fails with "not found" if the chat is gone.
     dn_store::chat::get_conversation(&*state.db()?, conversation_id)?;
@@ -192,8 +238,27 @@ pub fn add(state: &AppState, conversation_id: Id, paths: &[PathBuf]) -> IpcResul
         cancelled: false,
         added: vec![],
         skipped: vec![],
+        conversation_id: Some(conversation_id),
+    };
+    // The file in progress, settled (attached or skipped) when the next one starts and at
+    // the end, by whether `out.added` grew.
+    let mut current: Option<(String, usize)> = None;
+    let settle = |current: &mut Option<(String, usize)>, out: &AddedFiles| {
+        if let Some((name, before)) = current.take() {
+            let state = if out.added.len() > before {
+                FileState::Attached
+            } else {
+                FileState::Skipped
+            };
+            on_progress(Progress {
+                conversation_id,
+                name,
+                state,
+            });
+        }
     };
     for p in paths {
+        settle(&mut current, &out);
         let name = display_name(p);
         let skip = |reason: &str| SkippedFile {
             name: name.clone(),
@@ -220,6 +285,14 @@ pub fn add(state: &AppState, conversation_id: Id, paths: &[PathBuf]) -> IpcResul
             continue;
         }
         let dir = chat_dir(&root, conversation_id);
+        // Only a file that passed the checks above is reported, so a refused one never shows
+        // as copying.
+        on_progress(Progress {
+            conversation_id,
+            name: name.clone(),
+            state: FileState::Copying,
+        });
+        current = Some((name.clone(), out.added.len()));
         match copy_in(&dir, p) {
             Ok((id, size, sha256)) => {
                 let copy = dir.join(id.to_string());
@@ -256,6 +329,7 @@ pub fn add(state: &AppState, conversation_id: Id, paths: &[PathBuf]) -> IpcResul
                     size,
                     sha256,
                     created_at: dn_store::now_ms(),
+                    missing: false,
                 };
                 let stored = state.db()?.execute(
                     "INSERT INTO app_chat_files (id, conversation_id, name, media_type, size, sha256, created_at)
@@ -292,7 +366,25 @@ pub fn add(state: &AppState, conversation_id: Id, paths: &[PathBuf]) -> IpcResul
             }
         }
     }
+    settle(&mut current, &out);
     Ok(out)
+}
+
+/// Where one file is (`add_chat_files`' `onProgress`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileState {
+    Copying,
+    Attached,
+    Skipped,
+}
+
+/// One file's progress, sent as each file goes.
+#[derive(Clone, Debug, Serialize)]
+pub struct Progress {
+    pub conversation_id: Id,
+    pub name: String,
+    pub state: FileState,
 }
 
 /// A removed file, until [`UNDO_MS`] has passed.
@@ -419,7 +511,8 @@ pub async fn list_chat_files(
         if let Some(root) = s.chat_files_root() {
             expire_removed(&db, root, dn_store::now_ms())?;
         }
-        Ok(list(&db, conversation_id)?)
+        drop(db);
+        list_for_ui(s, conversation_id)
     })
     .await
 }
@@ -431,15 +524,21 @@ pub async fn add_chat_files(
     app: tauri::AppHandle,
     window: tauri::Window,
     state: AppStateRef<'_>,
-    conversation_id: Id,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    on_progress: tauri::ipc::Channel<Progress>,
 ) -> IpcResult<AddedFiles> {
     use tauri_plugin_dialog::DialogExt;
-    crate::commands::blocking(&state, move |s| {
-        dn_store::chat::get_conversation(&*s.db()?, conversation_id)
-            .map(|_| ())
-            .map_err(Into::into)
-    })
-    .await?;
+    // A given chat must exist; a new one is only created once something was picked, so a
+    // cancelled picker leaves no empty chat behind.
+    if let Some(c) = conversation_id {
+        crate::commands::blocking(&state, move |s| {
+            dn_store::chat::get_conversation(&*s.db()?, c)
+                .map(|_| ())
+                .map_err(Into::into)
+        })
+        .await?;
+    }
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
         .file()
@@ -452,38 +551,55 @@ pub async fn add_chat_files(
             let _ = tx.send(picked);
         });
     let picked = rx.await.ok().flatten();
+    let picked = picked.filter(|p| !p.is_empty());
     let Some(picked) = picked else {
         return Ok(AddedFiles {
             cancelled: true,
             added: vec![],
             skipped: vec![],
+            conversation_id,
         });
     };
     let paths: Vec<PathBuf> = picked
         .into_iter()
         .filter_map(|p| p.into_path().ok())
         .collect();
-    crate::commands::blocking(&state, move |s| add(s, conversation_id, &paths)).await
+    crate::commands::blocking(&state, move |s| {
+        add_to(s, conversation_id, project_id, &paths, &|a| {
+            let _ = on_progress.send(a);
+        })
+    })
+    .await
 }
 
-/// Removes a file (Undo with `restore_chat_file` for [`UNDO_MS`]).
+/// Removes a file (Undo with `restore_chat_file` for [`UNDO_MS`]). The same shape as
+/// `remove_project_file`; a file that isn't there is "not found".
 #[tauri::command]
 pub async fn remove_chat_file(
     state: AppStateRef<'_>,
     conversation_id: Id,
     file_id: Id,
-) -> IpcResult<Option<RemovedFile>> {
-    crate::commands::blocking(&state, move |s| remove(s, conversation_id, file_id)).await
+) -> IpcResult<()> {
+    crate::commands::blocking(&state, move |s| {
+        match remove(s, conversation_id, file_id)? {
+            Some(_) => Ok(()),
+            None => Err(IpcError::new("not_found", "This file isn't in this chat.")),
+        }
+    })
+    .await
 }
 
-/// Undo of `remove_chat_file`.
+/// Undo of `remove_chat_file` (like `restore_project_file`).
 #[tauri::command]
 pub async fn restore_chat_file(
     state: AppStateRef<'_>,
     conversation_id: Id,
     file_id: Id,
-) -> IpcResult<ChatFile> {
-    crate::commands::blocking(&state, move |s| restore(s, conversation_id, file_id)).await
+) -> IpcResult<()> {
+    crate::commands::blocking(&state, move |s| {
+        restore(s, conversation_id, file_id).map(|_| ())
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -687,6 +803,98 @@ mod tests {
             .map(|d| d.count())
             .unwrap_or(0);
         assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_picked_in_a_new_chat_create_it_in_its_project() {
+        let (st, dir) = state();
+        let p = dn_store::project::create_project(&st.db().unwrap(), "Trips").unwrap();
+        let out = add_to(
+            &st,
+            None,
+            Some(p.id),
+            &[src(&dir, "a.csv", b"x\n1\n")],
+            &|_| {},
+        )
+        .unwrap();
+        let c = out.conversation_id.unwrap();
+        assert_eq!(out.added.len(), 1);
+        let conv = dn_store::chat::get_conversation(&st.db().unwrap(), c).unwrap();
+        assert_eq!(conv.project_id, Some(p.id));
+        // An unknown (or deleted) project is refused, and no chat is left behind.
+        let before = dn_store::chat::list_conversations(&st.db().unwrap())
+            .unwrap()
+            .len();
+        assert!(
+            add_to(
+                &st,
+                None,
+                Some(Id::new()),
+                &[src(&dir, "c.csv", b"x\n1\n")],
+                &|_| {}
+            )
+            .is_err()
+        );
+        assert_eq!(
+            dn_store::chat::list_conversations(&st.db().unwrap())
+                .unwrap()
+                .len(),
+            before
+        );
+        // An existing chat is used as given.
+        let again = add_to(
+            &st,
+            Some(c),
+            None,
+            &[src(&dir, "b.csv", b"x\n1\n")],
+            &|_| {},
+        )
+        .unwrap();
+        assert_eq!(again.conversation_id, Some(c));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_ui_hears_which_files_are_being_added_and_which_copies_are_missing() {
+        let (st, dir) = state();
+        let c = st.create_conversation().unwrap();
+        let heard = std::cell::RefCell::new(Vec::new());
+        let out = add_to(
+            &st,
+            Some(c.id),
+            None,
+            &[
+                src(&dir, "a.csv", b"x\n1\n"),
+                src(&dir, "b.csv", b"y\n2\n"),
+                src(&dir, "notes.pdf", b"%PDF"),
+                src(&dir, "empty.csv", b""),
+            ],
+            &|a| heard.borrow_mut().push(a),
+        )
+        .unwrap();
+        let h = heard.into_inner();
+        let h: Vec<(String, FileState)> = h.into_iter().map(|p| (p.name, p.state)).collect();
+        let n = |s: &str| s.to_string();
+        assert_eq!(
+            h,
+            [
+                (n("a.csv"), FileState::Copying),
+                (n("a.csv"), FileState::Attached),
+                (n("b.csv"), FileState::Copying),
+                (n("b.csv"), FileState::Attached),
+                (n("empty.csv"), FileState::Copying),
+                (n("empty.csv"), FileState::Skipped),
+            ],
+            "notes.pdf is refused by type before copying, so it sends no progress"
+        );
+        let root = st.chat_files_root().unwrap().to_path_buf();
+        std::fs::remove_file(file_path(&root, &out.added[0])).unwrap();
+        let files = list_for_ui(&st, c.id).unwrap();
+        assert_eq!(
+            files.iter().map(|f| f.missing).collect::<Vec<_>>(),
+            [true, false]
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 }
