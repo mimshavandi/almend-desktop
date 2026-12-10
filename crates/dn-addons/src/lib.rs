@@ -16,6 +16,7 @@
 pub mod budget;
 pub mod db;
 pub mod load;
+pub mod runtime;
 pub mod store;
 
 use dn_plugin_api::{
