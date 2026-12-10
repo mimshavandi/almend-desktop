@@ -50,6 +50,8 @@ pub struct StoredConsent {
 /// Why a consent wasn't applied. Nothing changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsentRefusal {
+    /// The signer isn't a device id in its one canonical form (32 lowercase hex digits).
+    Malformed,
     /// The signer stopped being a current member, or `signed_at` is now before it joined.
     NotAMember,
     /// `replaces` isn't the add-on's last applied nonce: another desktop changed it meanwhile.
@@ -67,6 +69,7 @@ impl ConsentRefusal {
     /// The refusal code on the paired channel; `None` for a database failure, which has none.
     pub fn code(&self) -> Option<&'static str> {
         match self {
+            Self::Malformed => Some("malformed"),
             Self::NotAMember => Some("not_a_member"),
             Self::Superseded => Some("superseded"),
             Self::Replayed => Some("replayed"),
@@ -79,6 +82,7 @@ impl ConsentRefusal {
 impl std::fmt::Display for ConsentRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Malformed => f.write_str("the signer isn't a device id in its canonical form"),
             Self::NotAMember => f.write_str("the desktop that signed it isn't a member any more"),
             Self::Superseded => {
                 f.write_str("another desktop changed this add-on's consent meanwhile")
@@ -112,7 +116,8 @@ pub fn prune_nonces(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
 }
 
 /// Steps 7 and 8, in one `BEGIN IMMEDIATE` transaction: `still_valid` (the caller checks
-/// membership and `added_at` again) refuses with [`ConsentRefusal::NotAMember`]; `replaces`
+/// membership and `added_at` again, through the same `conn`: it runs inside the transaction,
+/// so it must not lock the connection again, and a check made elsewhere isn't atomic with the writes) refuses with [`ConsentRefusal::NotAMember`]; `replaces`
 /// must be the tombstone's nonce, `None` only for an add-on that never had a consent; the
 /// nonce mustn't be recorded; the signer and the Node must have room. Then it records the
 /// nonce, replaces the consent in force and writes the tombstone. All of it, or none.
@@ -123,6 +128,16 @@ pub fn apply_consent(
     still_valid: impl FnOnce() -> bool,
 ) -> Result<(), ConsentRefusal> {
     let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
+    // The signer is how a removed device's consents are found and how the per-signer cap
+    // counts: only its one canonical form, so neither can be dodged by writing it another way.
+    if consent.signer.len() != 32
+        || !consent
+            .signer
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    {
+        return Err(ConsentRefusal::Malformed);
+    }
     if !still_valid() {
         return Err(ConsentRefusal::NotAMember);
     }
@@ -258,10 +273,15 @@ mod tests {
         PluginId::new(s).unwrap()
     }
 
+    /// A short name stands for a device id: repeated to its 32 hex digits.
+    fn device(name: &str) -> String {
+        name.repeat(32 / name.len())
+    }
+
     fn consent(plugin: &str, signer: &str, nonce: u128, replaces: Option<u128>) -> SignedConsent {
         SignedConsent {
             plugin: id(plugin),
-            signer: signer.into(),
+            signer: device(signer),
             signed_at: 1_000,
             version: "1.0.0".into(),
             manifest_sha256: [7; 32],
@@ -277,6 +297,26 @@ mod tests {
             r.get(0)
         })
         .unwrap()
+    }
+
+    /// The signer is how a removed device's consents are found and how its cap counts, so
+    /// only the canonical form passes.
+    #[test]
+    fn a_signer_must_be_a_canonical_device_id() {
+        let c = db();
+        for bad in [
+            "AA".repeat(16),
+            "aa".into(),
+            "a".repeat(33),
+            "zz".repeat(16),
+        ] {
+            let mut x = consent("twin", "aa", 1, None);
+            x.signer = bad;
+            let e = apply_consent(&c, &x, 10, || true).unwrap_err();
+            assert_eq!(e, ConsentRefusal::Malformed);
+            assert_eq!(e.code(), Some("malformed"));
+        }
+        assert_eq!(nonces(&c), 0);
     }
 
     #[test]
@@ -354,6 +394,30 @@ mod tests {
         apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
     }
 
+    /// A stored id that no longer parses never keeps a device from being removed.
+    #[test]
+    fn a_bad_stored_plugin_id_does_not_block_removal() {
+        let c = db();
+        apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
+        c.execute(
+            "INSERT INTO app_addon_signed_consent (plugin_id, signer, signed_at, version,
+                manifest_sha256, nonce, message, signature, applied_at)
+             VALUES ('Bad Id!', ?1, 0, '1', x'00', x'00', x'00', x'00', 0)",
+            [device("aa")],
+        )
+        .unwrap();
+        let gone = store::forget_signer(&c, &device("aa")).unwrap();
+        assert_eq!(gone, vec![id("twin")]);
+        assert_eq!(
+            c.query_row("SELECT COUNT(*) FROM app_addon_signed_consent", [], |r| r
+                .get::<_, i64>(
+                0
+            ))
+            .unwrap(),
+            0
+        );
+    }
+
     /// A removed device's consents go, and only its own; the nonces and tombstones stay, so
     /// none of them can be applied again.
     #[test]
@@ -362,14 +426,14 @@ mod tests {
         apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
         apply_consent(&c, &consent("brief", "aa", 2, None), 10, || true).unwrap();
         apply_consent(&c, &consent("notes", "bb", 3, None), 10, || true).unwrap();
-        let mut gone = store::forget_signer(&c, "aa").unwrap();
+        let mut gone = store::forget_signer(&c, &device("aa")).unwrap();
         gone.sort_by(|a, b| a.as_str().cmp(b.as_str()));
         assert_eq!(gone, vec![id("brief"), id("twin")]);
         assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
         assert_eq!(signed_consent(&c, &id("brief")).unwrap(), None);
         assert_eq!(
             signed_consent(&c, &id("notes")).unwrap().unwrap().signer,
-            "bb"
+            device("bb")
         );
         assert_eq!(nonces(&c), 3);
         for (plugin, nonce) in [("twin", 1u128), ("brief", 2), ("notes", 3)] {
@@ -411,7 +475,7 @@ mod tests {
     fn at_a_cap_a_consent_is_refused_and_no_live_nonce_is_evicted() {
         let c = db();
         let now = 1_000;
-        fill(&c, "aa", NONCES_PER_SIGNER, 1_000_000, now + 500);
+        fill(&c, &device("aa"), NONCES_PER_SIGNER, 1_000_000, now + 500);
         let e = apply_consent(&c, &consent("twin", "aa", 1, None), now, || true).unwrap_err();
         assert_eq!(
             e,
@@ -453,7 +517,7 @@ mod tests {
     #[test]
     fn nonces_past_their_expiry_are_pruned_before_the_insert() {
         let c = db();
-        fill(&c, "aa", NONCES_PER_SIGNER, 1_000_000, 500);
+        fill(&c, &device("aa"), NONCES_PER_SIGNER, 1_000_000, 500);
         // At 500 the oldest has expired: room for one.
         apply_consent(&c, &consent("twin", "aa", 1, None), 500, || true).unwrap();
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
