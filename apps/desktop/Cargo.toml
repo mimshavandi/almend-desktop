@@ -64,6 +64,7 @@ dn-models = { path = "../../crates/dn-models", version = "0.1.0" }
 # The context assembler every chat turn goes through (ADR-0020).
 dn-runtime.workspace = true
 dn-sync.workspace = true
+dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client"] }
 # This computer's name on the Node's device list.
 sysinfo.workspace = true
 # Add-ons (ADR-0013): the interface they build against, and the background-job scheduler.
@@ -101,8 +102,14 @@ tokio = { workspace = true, features = ["sync", "macros", "time", "rt", "net", "
 aws-lc-rs.workspace = true
 
 [dev-dependencies]
+dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client", "server"] }
 dn-addons = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "net", "io-util"] }
+# Their test seams, for the app's no-leftovers test of connected services' content (ADR-0022).
+dn-tools = { path = "../../crates/dn-tools", version = "0.1.0", features = ["test-seams"] }
+dn-artifacts = { path = "../../crates/dn-artifacts", version = "0.1.0", features = ["test-seams"] }
+dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0", features = ["test-seams"] }
+dn-memory = { path = "../../crates/dn-memory", version = "0.1.0", features = ["test-seams"] }
 
 [lints]
 workspace = true

@@ -7,11 +7,15 @@ import type {
   JoinStarted,
   NodeOverview,
   ConnectView,
+  OwnAppInput,
   KnowledgeStatus,
   MessageSources,
   AppInfo,
   ApprovalDecision,
+  ArtifactCapability,
   ArtifactDetail,
+  ArtifactGrant,
+  ArtifactPermissionsView,
   ArtifactSummary,
   LocalModelEvent,
   LocalModelRow,
@@ -25,6 +29,9 @@ import type {
   SkillsOverview,
   Id,
   AddedFiles,
+  AddedChatFiles,
+  ChatFile,
+  ChatFilesProgress,
   Project,
   ProjectFile,
   DefinitionInput,
@@ -112,6 +119,7 @@ interface Commands {
   remove_mcp_server: { args: { serverId: string }; ret: McpServersView };
   connect_catalogue: { args: Record<string, never>; ret: ConnectView };
   connect_service: { args: { entryId: string }; ret: ConnectView };
+  connect_own_app: { args: { entryId: string; app: OwnAppInput | null }; ret: ConnectView };
   restore_mcp_server: { args: { serverId: string }; ret: McpServersView };
   reconnect_mcp_server: { args: { serverId: string }; ret: null };
   sign_in_mcp_server: { args: { serverId: string }; ret: null };
@@ -182,6 +190,13 @@ interface Commands {
   add_project_files: { args: { projectId: Id }; ret: AddedFiles };
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
+  list_chat_files: { args: { conversationId: Id }; ret: ChatFile[] };
+  add_chat_files: {
+    args: { conversationId: Id | null; projectId: Id | null; onProgress: Channel<ChatFilesProgress> };
+    ret: AddedChatFiles;
+  };
+  remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
+  restore_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
@@ -204,6 +219,7 @@ interface Commands {
   update_settings: { args: { settings: Settings }; ret: Settings };
   model_context: { args: { modelRef: string }; ret: ModelContext };
   set_model_context_size: { args: { modelRef: string; tokens: number | null }; ret: ModelContext };
+  set_native_web_search: { args: { modelRef: string; on: boolean }; ret: null };
   list_models: { args: Record<string, never>; ret: ModelCatalog };
   check_keys: { args: Record<string, never>; ret: ModelCatalog };
   node_overview: { args: Record<string, never>; ret: NodeOverview };
@@ -233,6 +249,20 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
   };
+  // The pane's permissions (ADR-0024 §4).
+  artifact_permissions: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactPermissionsView };
+  artifact_set_grant: {
+    args: { conversationId: Id; artifactId: Id; capability: ArtifactCapability; allowed: boolean };
+    ret: ArtifactGrant;
+  };
+  artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
+  // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
+  artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
+  artifact_render_close: { args: { render: string; token: string; inChild: boolean }; ret: null };
+  artifact_bridge_call: {
+    args: { render: string; token: string; method: string; params: unknown };
+    ret: { Ok: unknown } | { Err: { code: string; message: string } };
+  };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -242,7 +272,10 @@ interface Commands {
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
   artifact_child_open: { args: { token: string; background: string | null; events: Channel<ChildEvent> }; ret: null };
-  artifact_child_render: { args: { seq: number; html: string; nonce: string; net: boolean; title: string }; ret: null };
+  artifact_child_render: {
+    args: { seq: number; html: string; nonce: string; net: boolean; title: string; bridge: { render: string; token: string } | null };
+    ret: null;
+  };
   artifact_child_bounds: { args: { bounds: ChildBounds | null }; ret: null };
   artifact_child_focus: { args: Record<string, never>; ret: null };
   artifact_child_close: { args: Record<string, never>; ret: null };
@@ -328,6 +361,8 @@ export const api = {
   connectCatalogue: () => call("connect_catalogue", {}),
   /** Adds a reviewed service as an ordinary tool server; sign in with `signInMcpServer`. */
   connectService: (entryId: string) => call("connect_service", { entryId }),
+  /** Adds a service that signs in with the person's own app (`null`: the one already set up). */
+  connectOwnApp: (entryId: string, app: OwnAppInput | null) => call("connect_own_app", { entryId, app }),
   /** Opens the server's sign-in page in the browser and waits (up to 5 minutes). */
   signInMcpServer: (serverId: string) => call("sign_in_mcp_server", { serverId }),
   /** Deletes the server's stored sign-in tokens. */
@@ -428,6 +463,22 @@ export const api = {
   addProjectFiles: (projectId: Id) => call("add_project_files", { projectId }),
   removeProjectFile: (projectId: Id, fileId: Id) => call("remove_project_file", { projectId, fileId }),
   restoreProjectFile: (projectId: Id, fileId: Id) => call("restore_project_file", { projectId, fileId }),
+  /** The data files attached to a chat (#370). */
+  listChatFiles: (conversationId: Id) => call("list_chat_files", { conversationId }),
+  /**
+   * Opens the system file picker (from Rust) and copies the picked data files into the chat.
+   * With no chat open, the chat is created (in `projectId`, if given) only once something is
+   * picked, so cancelling leaves nothing behind. `onProgress` follows each picked file:
+   * copying, then attached or skipped.
+   */
+  addChatFiles: (
+    conversationId: Id | null,
+    projectId: Id | null,
+    onProgress: (p: ChatFilesProgress) => void,
+  ) => call("add_chat_files", { conversationId, projectId, onProgress: channel(onProgress) }),
+  /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
+  removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
+  restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),
   renameConversation: (conversationId: Id, title: string) =>
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
@@ -457,6 +508,7 @@ export const api = {
   modelContext: (modelRef: string) => call("model_context", { modelRef }),
   setModelContextSize: (modelRef: string, tokens: number | null) =>
     call("set_model_context_size", { modelRef, tokens }),
+  setNativeWebSearch: (modelRef: string, on: boolean) => call("set_native_web_search", { modelRef, on }),
   listModels: () => call("list_models", {}),
   /** The catalog once the keychain has answered, however long that takes (an unlock prompt). */
   checkKeys: () => call("check_keys", {}),
@@ -498,6 +550,19 @@ export const api = {
     call("get_artifact", { conversationId, artifactId }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
+  artifactPermissions: (conversationId: Id, artifactId: Id) =>
+    call("artifact_permissions", { conversationId, artifactId }),
+  artifactSetGrant: (conversationId: Id, artifactId: Id, capability: ArtifactCapability, allowed: boolean) =>
+    call("artifact_set_grant", { conversationId, artifactId, capability, allowed }),
+  artifactClearStorage: (conversationId: Id, artifactId: Id) =>
+    call("artifact_clear_storage", { conversationId, artifactId }),
+  /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
+  artifactRenderOpen: (artifactId: Id, version: number, contentSha256: string, inChild: boolean) =>
+    call("artifact_render_open", { artifactId, version, contentSha256, inChild }),
+  artifactRenderClose: (render: string, token: string, inChild: boolean) =>
+    call("artifact_render_close", { render, token, inChild }),
+  artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
+    call("artifact_bridge_call", { render, token, method, params }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),

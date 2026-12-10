@@ -291,7 +291,7 @@ pub fn render(case: &Case, root: &SetRoot, answer: &Answer) -> Result<String, St
 }
 
 /// The pairwise input: the case, then two answers as `A` and `B`, and the reply format. The
-/// tool calls aren't shown: only Demios's are recorded, and showing them for one side only
+/// tool calls aren't shown: only Almend's are recorded, and showing them for one side only
 /// would favour it.
 pub fn render_pair(context: &str, a: &str, b: &str) -> String {
     let mut out = context.to_owned();
@@ -386,7 +386,7 @@ pub struct Verdict {
 }
 
 /// The reply as verdicts, in criterion order, or why it isn't one: one JSON object (a
-/// ```json fence around it is accepted), exactly one entry per criterion.
+/// `` ```json `` fence around it is accepted), exactly one entry per criterion.
 pub fn parse_reply(
     reply: &str,
     must: &[String],
@@ -576,7 +576,7 @@ pub fn parse_pair(reply: &str) -> Result<(Better, String), String> {
     Ok((r.better, r.why))
 }
 
-/// How Demios's answer did against one reference, over both orders.
+/// How Almend's answer did against one reference, over both orders.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Outcome {
@@ -597,7 +597,7 @@ pub enum Outcome {
 /// One order of a comparison.
 #[derive(Debug, Serialize)]
 pub struct Order {
-    /// Which answer was shown as A: `answer` (Demios's) or `reference`.
+    /// Which answer was shown as A: `answer` (Almend's) or `reference`.
     pub a: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub better: Option<Better>,
@@ -672,7 +672,7 @@ async fn ask_pair(
     o
 }
 
-/// Demios's answer against one reference, in both orders (answer first, then reference
+/// Almend's answer against one reference, in both orders (answer first, then reference
 /// first). A win or a loss needs both orders to agree; anything else is a tie.
 pub async fn judge_pair(
     model: &dyn ChatModel,
@@ -1501,7 +1501,7 @@ mod tests {
 
     async fn pair(replies: &[&str], reference: Option<&str>, failed: bool) -> (Pairwise, usize) {
         let m = Scripted::new(replies);
-        let mut a = answer(&[], &[], "Demios's answer");
+        let mut a = answer(&[], &[], "Almend's answer");
         if failed {
             a.error = Some("failed".into());
         }
@@ -1511,7 +1511,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_win_or_loss_needs_both_orders_to_agree() {
-        // Answer first: A is Demios. Reference first: B is Demios.
+        // Answer first: A is Almend. Reference first: B is Almend.
         let (p, calls) = pair(&[A, B], Some("ref"), false).await;
         assert_eq!(
             (p.outcome, p.orders_disagree, calls),
@@ -1524,7 +1524,7 @@ mod tests {
         assert_eq!((p.outcome, p.orders_disagree), (Outcome::Tie, true));
         let (p, _) = pair(&[TIE, TIE], Some("ref"), false).await;
         assert_eq!((p.outcome, p.orders_disagree), (Outcome::Tie, false));
-        assert_eq!(p.answer_chars, "Demios's answer".chars().count());
+        assert_eq!(p.answer_chars, "Almend's answer".chars().count());
         assert_eq!(p.reference_chars, Some(3));
     }
 

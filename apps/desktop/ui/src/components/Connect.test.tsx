@@ -19,6 +19,9 @@ const entry = (over: Partial<ConnectEntryView> = {}): ConnectEntryView => ({
   review_date: "2026-11-26",
   review_source: "https://northwind.example/docs/mcp",
   reviewed: true,
+  offered: true,
+  sign_in: "oauth",
+  own_app_ready: false,
   server_id: null,
   ...over,
 });

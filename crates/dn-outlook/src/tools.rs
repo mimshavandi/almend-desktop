@@ -161,6 +161,7 @@ impl InProcessTool for Handler {
                 content: json!([{ "type": "text", "text": text }]),
                 structured_content: Some(value),
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }

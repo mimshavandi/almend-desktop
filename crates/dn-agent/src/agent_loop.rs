@@ -39,6 +39,8 @@ pub struct LoopConfig {
     pub time_limit: Option<std::time::Duration>,
     /// The run belongs to an incognito chat (passed to tools, #510).
     pub incognito: bool,
+    /// The provider's own web search, when the person chose it in Settings (#369).
+    pub native_web_search: Option<dn_core::chat::NativeWebSearch>,
 }
 
 /// The default for [`LoopConfig::max_identical_calls`].
@@ -61,6 +63,7 @@ impl LoopConfig {
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             incognito: false,
+            native_web_search: None,
         }
     }
 
@@ -78,6 +81,7 @@ impl LoopConfig {
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             incognito: false,
+            native_web_search: None,
         }
     }
 }
@@ -344,6 +348,7 @@ async fn run(
             caller: cfg.caller.clone(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: cfg.native_web_search,
         };
         let built = builder.build(&messages, base).await?;
         last = (built.context, built.dropped);
@@ -361,6 +366,7 @@ async fn run(
         );
         let mut stream = model.chat(req);
         let mut text = String::new();
+        let mut web_citations = Vec::new();
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
@@ -405,6 +411,9 @@ async fn run(
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::WebCitations { citations })) => {
+                    web_citations.extend(citations);
+                }
                 Some(Ok(StreamEvent::Done {
                     finish_reason,
                     usage: u,
@@ -481,6 +490,7 @@ async fn run(
             },
             tool_calls: calls.clone(),
             tool_call_id: None,
+            web_citations,
         });
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
@@ -499,6 +509,7 @@ async fn run(
             cancel: cancel.clone(),
             allowed_tools: Vec::new(),
             incognito: cfg.incognito,
+            origins: Default::default(),
         };
         for (i, call) in calls.iter().enumerate() {
             if time_up() {
@@ -555,7 +566,13 @@ async fn run(
                 Ok(o) => {
                     tool_span.record("is_error", o.is_error);
                 }
-                Err(e) => tracing::warn!(parent: &tool_span, error = %e, "tool call ended the run"),
+                // Not the error's text: a tool's detail (a server's stderr, its error text)
+                // can quote what it read (ADR-0022 §5).
+                Err(e) => tracing::warn!(
+                    parent: &tool_span,
+                    error = error_kind(e),
+                    "tool call ended the run"
+                ),
             }
             let output = match result {
                 Ok(o) => o,
@@ -685,9 +702,24 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         content,
         tool_calls: vec![],
         tool_call_id: Some(call.id.clone()),
+        web_citations: vec![],
     }
 }
 
 async fn next(s: &mut EventStream) -> Option<Result<StreamEvent, CoreError>> {
     std::future::poll_fn(|cx| s.as_mut().poll_next(cx)).await
+}
+
+/// What a log line may say about an error: its kind and the capability, never its text.
+fn error_kind(e: &CoreError) -> String {
+    match e {
+        CoreError::ModelSourceRequired { capability, .. } => {
+            format!("no model configured for {capability:?}")
+        }
+        CoreError::ModelUnavailable { .. } => "model unavailable".to_owned(),
+        CoreError::Capability { capability_id, .. } => {
+            format!("capability `{capability_id}` failed")
+        }
+        CoreError::Cancelled => "cancelled".to_owned(),
+    }
 }

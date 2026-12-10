@@ -1,5 +1,5 @@
 {
-  "//": "C/C++ code compiled into the app from -sys crates, which cargo-about can't see (T-STORE-07). Review this list when llama-cpp-2 / rusqlite are upgraded or their features change. Texts are copied from the vendored sources into licenses/.",
+  "//": "C/C++ code compiled into the app from -sys crates, which cargo-about can't see (T-STORE-07). Review this list when llama-cpp-2 / rusqlite (SQLCipher, OpenSSL) are upgraded or their features change. Texts are copied from the vendored sources into licenses/.",
   "npm_roots": ["ui/artifact-sandbox"],
   "npm_roots_note": "npm_roots are relative to the repo root.",
   "npm_exclude": [
@@ -64,9 +64,21 @@
     },
     {
       "name": "SQLite",
-      "version": "3.54.1, bundled by libsqlite3-sys 0.40.0",
+      "version": "3.54.1, inside SQLCipher 4.20.0 (sqlcipher-src, via libsqlite3-sys 0.40.0)",
       "licence": "blessing",
       "text_files": ["licenses/sqlite.txt"]
+    },
+    {
+      "name": "SQLCipher",
+      "version": "4.20.0, bundled by sqlcipher-src 420.0.0 (add-on databases, #600)",
+      "licence": "BSD-3-Clause",
+      "text_files": ["licenses/sqlcipher.txt"]
+    },
+    {
+      "name": "OpenSSL",
+      "version": "3.6.3, built from source by openssl-src 300.6.1 (SQLCipher's crypto)",
+      "licence": "Apache-2.0",
+      "text_files": ["licenses/openssl.txt"]
     },
     {
       "name": "Khronos Vulkan-Loader",

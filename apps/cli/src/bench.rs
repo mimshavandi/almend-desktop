@@ -203,6 +203,7 @@ async fn chat_once(
         caller: "bench".into(),
         cache_prefix: None,
         adapter: None,
+        native_web_search: None,
     });
     let (mut first, mut usage) = (None, None);
     while let Some(ev) = next_event(&mut s).await {
@@ -211,7 +212,8 @@ async fn chat_once(
                 first.get_or_insert_with(Instant::now);
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
-            StreamEvent::ToolCall { .. } => {}
+            // The benchmark never asks for the provider's own search.
+            StreamEvent::ToolCall { .. } | StreamEvent::WebCitations { .. } => {}
         }
     }
     let end = Instant::now();
@@ -359,7 +361,7 @@ async fn run_local(a: &BenchArgs) -> Result<Report, String> {
     let (mut opts, _) = a.load.with_ctx(ctx).auto_options(&path)?;
     let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
     let mem = PeakMem::start(pid);
-    opts.chat_template = checked.confirm()?;
+    checked.confirm_load(&mut opts)?;
     let t0 = Instant::now();
     let m = LoadedModel::load(
         Arc::new(LlamaCppBackend::new()),

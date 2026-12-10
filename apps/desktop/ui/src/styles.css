@@ -286,6 +286,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .sources-list { margin: 0; padding-left: 0; list-style: none; display: grid; gap: var(--dn-space-1); }
 .sources-label { font-family: var(--dn-font-mono); color: var(--dn-color-text); }
 .sources-file { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); overflow-wrap: anywhere; }
+.web-sources-quote { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-2); border-left: 2px solid var(--dn-color-border); overflow-wrap: anywhere; }
 .sources-empty, .sources-mode { margin: var(--dn-space-1) 0 0; }
 .thinking { color: var(--dn-color-text-subtle); font-size: var(--dn-text-sm); }
 /* SummaryMarker (ADR-0020 §3): a full-width divider where the model reads a summary. */
@@ -349,6 +350,19 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .composer-disclosure { margin: 0 auto var(--dn-space-3); width: calc(100% - var(--dn-space-12)); max-width: var(--dn-chat-max-width); text-align: center; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
 /* Project and skill pickers in the composer: compact, so the hint keeps its line. */
 .composer-skill { min-width: 0; }
+/* Data files attached to the chat (#370; design: ChatAttachments). Quiet: context, not an action. */
+.chat-files { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-3) 0; }
+.chat-files-label { margin: 0; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
+.chat-files-help { margin: 0; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
+.chat-files-list { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); list-style: none; margin: 0; padding: 0; }
+.chat-file { display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: calc(var(--dn-space-16) * 4); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-1) 0 var(--dn-space-2); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
+.chat-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-file-missing { color: var(--dn-color-warning); flex: none; }
+/* The chip is already on surface-sunken: the bar uses the hairline colour so it shows. */
+.chat-file .dn-skeleton { width: var(--dn-space-8); background: var(--dn-color-border-strong); }
+.chat-file-size { color: var(--dn-color-text-muted); white-space: nowrap; }
+.chat-files-notice { margin: 0 auto var(--dn-space-2); width: calc(100% - var(--dn-space-12)); max-width: var(--dn-chat-max-width); }
+.chat-files-skipped { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-4); display: grid; gap: var(--dn-space-1); }
 .composer-skill .dn-select { width: auto; min-width: calc(var(--dn-space-16) * 2); max-width: calc(var(--dn-space-16) * 3); }
 .composer-skill .dn-select > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-skill-missing { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-warning); }
@@ -441,6 +455,20 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .artifact-tab.selected { color: var(--dn-color-text); border-color: var(--dn-color-accent); }
 .artifact-tab:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .artifact-host { min-width: 0; }
+
+/* ArtifactPermissions (ADR-0024 §4): drawn by the app in the view's slots, outside the frame. */
+.ap-notice { display: grid; gap: var(--dn-space-2); padding: var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); background: var(--dn-color-surface-sunken); }
+.ap-title { font-weight: var(--dn-weight-medium); margin: 0; }
+.ap-lines { display: grid; gap: var(--dn-space-2); margin: 0; padding: 0; list-style: none; }
+.ap-line { display: flex; gap: var(--dn-space-3); align-items: center; justify-content: space-between; flex-wrap: wrap; }
+.ap-sub { display: block; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); }
+.ap-actions { display: flex; gap: var(--dn-space-2); flex-wrap: wrap; justify-content: flex-end; }
+.ap-fold { display: flex; gap: var(--dn-space-2); align-items: center; justify-content: space-between; padding: var(--dn-space-2) var(--dn-space-3); border-bottom: 1px solid var(--dn-color-border); font-size: var(--dn-text-sm); }
+.ap-link { color: var(--dn-color-accent-text); text-decoration: underline; background: none; border: 0; padding: 0; font: inherit; cursor: pointer; }
+.ap-table { display: grid; gap: 0; }
+.ap-row { display: flex; gap: var(--dn-space-3); align-items: center; justify-content: space-between; padding: var(--dn-space-3) 0; border-top: 1px solid var(--dn-color-border); }
+.ap-row:first-child { border-top: 0; }
+.ap-row-main { display: grid; gap: var(--dn-space-1); }
 /* Windows (ADR-0012): the frame is a separate webview drawn over .dn-artifact-webview, so the
    frame area fills the pane instead of growing with the artifact (the artifact scrolls inside). */
 .artifact-pane-body:has(.artifact-host--webview:not([hidden])) { overflow: hidden; }
@@ -534,6 +562,14 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .connect-details dd { margin: 0; overflow-wrap: anywhere; }
 .connect-details code { font-family: var(--dn-font-mono); font-size: var(--dn-text-xs); }
 .connect-status { display: inline-flex; align-items: center; gap: var(--dn-space-2); }
+.oa-steps { margin: var(--dn-space-4) 0; padding-left: var(--dn-space-5); display: grid; gap: var(--dn-space-4); }
+.oa-steps h3 { margin: 0 0 var(--dn-space-1); font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-medium); }
+.oa-steps h3:focus { outline: none; }
+.oa-steps p { margin: 0 0 var(--dn-space-2); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
+.oa-steps .dn-field { margin-top: var(--dn-space-2); }
+.oa-copy { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); margin: var(--dn-space-1) 0; }
+.oa-copy code { font-family: var(--font-mono); font-size: var(--dn-text-xs); padding: var(--dn-space-1) var(--dn-space-2); border-radius: var(--dn-radius-sm); background: var(--dn-color-surface-sunken); overflow-wrap: anywhere; }
+.oa-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); margin-top: var(--dn-space-4); }
 .mcp-form { display: grid; gap: var(--dn-space-4); }
 .mcp-form h2 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .mcp-form h2:focus { outline: none; }

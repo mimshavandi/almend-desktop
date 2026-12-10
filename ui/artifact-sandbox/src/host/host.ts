@@ -12,7 +12,7 @@
 //   the artifact frame is cross-origin and never sees it.
 // Frame messages are validated here (source, nonce, fields) and again in the main window.
 
-import { CHANNEL, parseFrameMessage } from "../protocol";
+import { CHANNEL, parseBridgeRequest, parseFrameMessage } from "../protocol";
 import { SANDBOX } from "../frame";
 
 interface Doc {
@@ -20,6 +20,8 @@ interface Doc {
   nonce: string;
   net: boolean;
   title: string;
+  /** The render's bridge ticket (ADR-0024 §4): the frame's port is relayed to /host/bridge. */
+  bridge: { render: string; token: string } | null;
 }
 
 const MIN_HEIGHT = 160;
@@ -30,6 +32,8 @@ let seq = 0;
 let nonce = "";
 let iframe: HTMLIFrameElement | null = null;
 let pending: string | null = null;
+let ticket: Doc["bridge"] = null;
+let port: MessagePort | null = null;
 
 const slot = (): HTMLElement => document.getElementById("dn-frame") as HTMLElement;
 
@@ -53,6 +57,9 @@ async function render(n: number, t: string): Promise<void> {
   seq = n;
   nonce = doc.nonce;
   pending = doc.html;
+  ticket = doc.bridge;
+  port?.close();
+  port = null;
   const f = document.createElement("iframe");
   // Attributes before insertion: the sandbox applies at navigation (as in ArtifactFrame).
   f.setAttribute("sandbox", SANDBOX);
@@ -76,7 +83,28 @@ window.addEventListener("message", (e: MessageEvent) => {
     // Exactly once per frame: a frame that navigated or reloaded itself stays empty.
     const html = pending;
     pending = null;
-    if (html !== null) f.contentWindow?.postMessage({ channel: CHANNEL, type: "render", html }, "*");
+    if (html === null) return;
+    const transfer: Transferable[] = [];
+    if (ticket) {
+      const t = ticket;
+      const ch = new MessageChannel();
+      ch.port1.onmessage = (m: MessageEvent) => {
+        const req = parseBridgeRequest(m.data);
+        if (!req) return;
+        const fail = { ok: false, error: { code: "failed", message: "The request failed" } };
+        void fetch("/host/bridge", {
+          method: "POST",
+          headers: { "content-type": "application/json", "x-dn-token": token },
+          body: JSON.stringify({ render: t.render, token: t.token, method: req.method, params: req.params }),
+        })
+          .then((r) => (r.ok ? (r.json() as Promise<unknown>) : fail))
+          .catch(() => fail)
+          .then((reply) => ch.port1.postMessage({ id: req.id, ...(reply as object) }));
+      };
+      port = ch.port1;
+      transfer.push(ch.port2);
+    }
+    f.contentWindow?.postMessage({ channel: CHANNEL, type: "render", html }, "*", transfer);
     return;
   }
   if (d && d.channel === CHANNEL && d.type === "shell-refused") {
