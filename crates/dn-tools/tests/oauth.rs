@@ -12,7 +12,7 @@ use common::fixture::Fixture;
 use dn_tools::oauth::FixedAuthServer;
 use dn_tools::{
     ConnectionStatus, McpClient, McpServerConfig, McpTransport, MemorySecretStore, OAuthManager,
-    OAuthSettings, SecretStore,
+    OAuthSettings, SecretStore, TokenCheck,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -30,6 +30,10 @@ struct AuthState {
     base: Arc<Mutex<String>>,
     challenge: Arc<Mutex<Option<String>>>,
     token_requests: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    /// Like a provider that rotates refresh tokens: each refresh returns a new one and the
+    /// old one stops working. The current one is kept here.
+    rotate: bool,
+    current_refresh: Arc<Mutex<Option<(String, u32)>>>,
 }
 
 async fn protected_resource(State(s): State<AuthState>) -> impl IntoResponse {
@@ -128,6 +132,44 @@ async fn token(
     seen.insert("seen_client_id".into(), client_id.clone());
     seen.insert("seen_client_secret".into(), client_secret.clone());
     s.token_requests.lock().unwrap().push(seen);
+    if s.rotate {
+        let grant = form.get("grant_type").map(String::as_str);
+        let mut current = s.current_refresh.lock().unwrap();
+        let (refresh, n) = match grant {
+            Some("authorization_code") => ("rt-0".to_owned(), 0),
+            Some("refresh_token") => {
+                let Some((cur, n)) = current.clone() else {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": "invalid_grant"})),
+                    );
+                };
+                if form.get("refresh_token") != Some(&cur) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": "invalid_grant"})),
+                    );
+                }
+                (format!("rt-{}", n + 1), n + 1)
+            }
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "unsupported_grant_type"})),
+                );
+            }
+        };
+        *current = Some((refresh.clone(), n));
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "access_token": ACCESS_TOKEN,
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "refresh_token": refresh,
+            })),
+        );
+    }
     if s.own_client && (client_id != "own-client" || client_secret != "own-secret") {
         return (
             StatusCode::UNAUTHORIZED,
@@ -302,7 +344,7 @@ async fn pkce_flow_stores_tokens_and_connects() {
     assert!(tools.iter().any(|t| t.name == "echo"));
     assert_eq!(client.status(), ConnectionStatus::Connected);
 
-    oauth.sign_out(&cfg).unwrap();
+    oauth.sign_out(&cfg).await.unwrap();
     assert!(!oauth.has_credentials(&cfg).unwrap());
 }
 
@@ -539,7 +581,7 @@ async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
         "the token was refreshed, with the scopes again"
     );
 
-    oauth.sign_out_fixed(&server).unwrap();
+    oauth.sign_out_fixed(&server).await.unwrap();
     assert!(!oauth.has_credentials_fixed(&server).unwrap());
 
     // Another app id: Microsoft's AADSTS code in the description says what to fix.
@@ -631,4 +673,149 @@ async fn sign_in_pinned_to_other_hosts_is_refused_before_the_secret_is_sent() {
         o.auth_hosts = vec!["accounts.google.com/evil".into()];
     }
     assert!(cfg.validate().is_err());
+}
+
+/// Signs in (dynamic registration, or the person's own client) and returns the config.
+async fn signed_in(
+    url: String,
+    secrets: &Arc<MemorySecretStore>,
+    oauth: &OAuthManager,
+    own: bool,
+) -> McpServerConfig {
+    let mut cfg = McpServerConfig::http("checked", url);
+    if let McpTransport::StreamableHttp { oauth: o, .. } = &mut cfg.transport {
+        *o = Some(OAuthSettings {
+            credential_secret_id: "mcp.checked.oauth".into(),
+            scopes: vec!["tools".into()],
+            client_id: own.then(|| "own-client".to_owned()),
+            client_secret_id: own.then(|| "mcp.checked.oauth_client".to_owned()),
+            auth_hosts: Vec::new(),
+        });
+    }
+    if own {
+        secrets
+            .set("mcp.checked.oauth_client", "own-secret")
+            .unwrap();
+    }
+    let redirect = "http://127.0.0.1:1/callback";
+    let pending = oauth.begin(&cfg, redirect).await.unwrap();
+    let csrf = pending.state().unwrap();
+    pending
+        .complete(&format!("{redirect}?code=the-code&state={csrf}"))
+        .await
+        .unwrap();
+    cfg
+}
+
+/// A stored sign-in the service still accepts checks as valid, with no tool called.
+#[tokio::test]
+async fn a_sign_in_the_service_accepts_checks_as_valid() {
+    let (url, _state) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, true).await;
+    assert_eq!(oauth.check_token(&cfg).await.unwrap(), TokenCheck::Valid);
+}
+
+/// `invalid_grant` on the refresh, or no sign-in stored, means access has ended.
+#[tokio::test]
+async fn a_refused_refresh_is_refused_and_a_missing_sign_in_needs_signing_in() {
+    // This server refuses every refresh with invalid_grant.
+    let (url, _state) = spawn().await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, false).await;
+    assert_eq!(oauth.check_token(&cfg).await.unwrap(), TokenCheck::Refused);
+    // No sign-in stored is not a revocation: the person signs in again, nothing is removed.
+    oauth.sign_out(&cfg).await.unwrap();
+    assert_eq!(
+        oauth.check_token(&cfg).await.unwrap(),
+        TokenCheck::NeedsSignIn
+    );
+}
+
+/// Another client's stored sign-in (the person changed their own Google client ID) is not a
+/// revocation either.
+#[tokio::test]
+async fn another_clients_stored_sign_in_needs_signing_in_and_is_not_refused() {
+    let (url, _state) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let mut cfg = signed_in(url, &secrets, &oauth, true).await;
+    if let McpTransport::StreamableHttp { oauth: Some(o), .. } = &mut cfg.transport {
+        o.client_id = Some("a-new-client".into());
+    }
+    assert_eq!(
+        oauth.check_token(&cfg).await.unwrap(),
+        TokenCheck::NeedsSignIn
+    );
+}
+
+/// A sign-out waits for a refresh that holds the sign-in's lock, so the refresh can't write
+/// the token back after it.
+#[tokio::test]
+async fn a_sign_out_waits_for_the_lock_of_its_sign_in() {
+    let held = dn_tools::sign_in_lock("mcp.locked.oauth").await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets.set("mcp.locked.oauth", "{}").unwrap();
+    let oauth = OAuthManager::new(secrets.clone());
+    let mut cfg = McpServerConfig::http("locked", "https://locked.example.test/mcp".to_owned());
+    if let McpTransport::StreamableHttp { oauth: o, .. } = &mut cfg.transport {
+        *o = Some(OAuthSettings {
+            credential_secret_id: "mcp.locked.oauth".into(),
+            scopes: vec![],
+            client_id: None,
+            client_secret_id: None,
+            auth_hosts: Vec::new(),
+        });
+    }
+    let sign_out = tokio::spawn(async move { oauth.sign_out(&cfg).await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        secrets.get("mcp.locked.oauth").unwrap().is_some(),
+        "the sign-out has to wait"
+    );
+    drop(held);
+    sign_out.await.unwrap().unwrap();
+    assert!(secrets.get("mcp.locked.oauth").unwrap().is_none());
+}
+
+/// The running client and the check both refresh, and the provider rotates refresh tokens
+/// (the old one stops working). The refresh guard makes the second one reload what the first
+/// saved, so neither is refused and nothing would be purged (#713).
+#[tokio::test]
+async fn refreshes_that_race_on_a_rotating_provider_are_not_refused() {
+    let (url, state) = spawn_with(AuthState {
+        rotate: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, false).await;
+    // Several at once: each has loaded the same stored token before any has refreshed.
+    let (a, b, c) = tokio::join!(
+        oauth.check_token(&cfg),
+        oauth.check_token(&cfg),
+        oauth.check_token(&cfg)
+    );
+    for answer in [a, b, c] {
+        assert_eq!(answer.unwrap(), TokenCheck::Valid);
+    }
+    let refreshes = state
+        .token_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.get("grant_type").map(String::as_str) == Some("refresh_token"))
+        .count();
+    assert_eq!(refreshes, 3, "each check refreshed, one after the other");
 }
