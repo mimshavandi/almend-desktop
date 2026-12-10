@@ -1319,12 +1319,16 @@ async fn a_paused_anthropic_search_fails_clearly() {
     }
 }
 
-/// OpenAI's and Gemini's own search aren't wired yet: asked for, the request is refused
-/// before anything is sent, never answered without searching.
+/// Gemini's own search and compatible servers' aren't wired: asked for, the request is
+/// refused before anything is sent, never answered without searching.
 #[tokio::test]
 async fn native_search_on_a_provider_without_it_is_refused_before_sending() {
     for (kind, id, model) in [
-        (ProviderKind::OpenAi, "openai", "byok:openai:gpt-test"),
+        (
+            ProviderKind::OpenAiCompatible,
+            "local",
+            "byok:local:some-model",
+        ),
         (ProviderKind::Gemini, "gemini", "byok:gemini:gemini-test"),
     ] {
         let srv = serve(vec![]).await;
@@ -1359,4 +1363,48 @@ async fn a_failed_anthropic_search_fails_clearly() {
         ),
         other => panic!("{other:?}"),
     }
+}
+
+/// #369: OpenAI's own web search. The request carries `web_search_options`; the pages its
+/// annotations cite come once each, web addresses only, with the passage they point at,
+/// before `Done`.
+#[tokio::test]
+async fn openai_native_web_search_asks_for_search_and_returns_citations() {
+    let srv = serve(vec![Reply::sse("openai/web_search.sse")]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let mut req = request("byok:openai:gpt-4o-search-preview", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    let evs = collect(&*p, req).await.unwrap();
+    assert_eq!(text(&evs), "Rust 1.99 is out.");
+    let cites: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::WebCitations { citations } => Some(citations.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cites,
+        vec![vec![dn_core::chat::WebCitation {
+            url: "https://example.org/rust".into(),
+            title: Some("Rust release".into()),
+            cited_text: Some("Rust 1.99 is out.".into()),
+        }]]
+    );
+    let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
+    assert!(
+        at(|e| matches!(e, StreamEvent::WebCitations { .. }))
+            < at(|e| matches!(e, StreamEvent::Done { .. }))
+    );
+    assert_eq!(srv.requests()[0].body["web_search_options"], json!({}));
+}
+
+#[tokio::test]
+async fn openai_without_native_search_sends_no_search_options() {
+    let srv = serve(vec![Reply::sse("openai/text.sse")]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    collect(&*p, request("byok:openai:gpt-test", "chat.reply"))
+        .await
+        .unwrap();
+    assert!(srv.requests()[0].body.get("web_search_options").is_none());
 }
