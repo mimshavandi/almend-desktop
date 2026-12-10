@@ -20,6 +20,7 @@
 use super::{Addons, lock, store};
 use crate::state::AppState;
 use dn_core::Id;
+use dn_core::origin::Origins;
 use dn_plugin_api::view::{CHANGED_MIN_INTERVAL_SECS, Known};
 use dn_plugin_api::{
     Action, Block, Caller, Completeness, Host, HostVerb, LoadingSize, ModelSlot, Placement,
@@ -154,7 +155,8 @@ pub(crate) struct ViewState {
     listener: Option<Arc<dyn Fn(String, String) + Send + Sync>>,
     last: HashMap<(String, String), Instant>,
     pending: std::collections::HashSet<(String, String)>,
-    drawn: HashMap<(String, String), ViewDocument>,
+    /// Each view's last drawn document, and what its run read from connected services.
+    drawn: HashMap<(String, String), (ViewDocument, Origins)>,
     /// Counts [`Addons::forget_drawn`], so a render that was running meanwhile isn't kept.
     forgotten: u64,
 }
@@ -174,15 +176,28 @@ fn label(verb: &HostVerb) -> String {
 fn verb_check(
     state: &AppState,
     addon: &PluginId,
+    taint: &Origins,
     verb: &HostVerb,
 ) -> Result<Option<String>, &'static str> {
     match verb {
         HostVerb::OpenMailThread { server, thread } => {
-            mail_thread_address(state, addon, server, thread).map(Some)
+            mail_thread_address(state, addon, taint, server, thread).map(Some)
         }
         HostVerb::ChooseModel { .. } | HostVerb::OpenAddonSetting { .. } => Ok(None),
         _ => Err("unknown verb"),
     }
+}
+
+/// Whether every ruled origin a run read is `server`'s own (`mcp:<server>`).
+fn leaves_only_to_own_server(
+    settings: &crate::settings::Settings,
+    taint: &Origins,
+    server: &str,
+) -> bool {
+    let own = format!("mcp:{server}");
+    taint
+        .iter()
+        .all(|(o, _)| o.as_str() == own || crate::origins::rule_for(settings, o).is_none())
 }
 
 /// Whether a manifest's `tools.call` list names a tool of `server` (`mcp.<server>.…`), exactly
@@ -200,6 +215,7 @@ fn lists_tool_of(patterns: &[String], server: &str) -> bool {
 fn mail_thread_address(
     state: &AppState,
     addon: &PluginId,
+    taint: &Origins,
     server: &str,
     thread: &str,
 ) -> Result<String, &'static str> {
@@ -222,9 +238,14 @@ fn mail_thread_address(
     if !may_call || !lists_server {
         return Err("the add-on may not call this server");
     }
-    let cfg = state
-        .settings()
-        .map_err(|_| "no settings")?
+    let settings = state.settings().map_err(|_| "no settings")?;
+    // A thread id is up to 256 characters the add-on chooses. A run that read a ruled
+    // service's content must not be able to send it out to another vendor in one: it opens
+    // a thread only on the service whose content it read.
+    if !leaves_only_to_own_server(&settings, taint, server) {
+        return Err("the view's run read another service's content");
+    }
+    let cfg = settings
         .mcp_servers
         .into_iter()
         .find(|c| c.id == server)
@@ -481,8 +502,8 @@ impl Addons {
                 st.drawn.remove(&key);
                 Err(format!("{addon} was turned off"))
             }
-            Ok((doc, rendered)) => {
-                st.drawn.insert(key, doc);
+            Ok((doc, rendered, taint)) => {
+                st.drawn.insert(key, (doc, taint));
                 Ok(rendered)
             }
             Err(e) => {
@@ -497,7 +518,7 @@ impl Addons {
         state: &Arc<AppState>,
         addon: &str,
         view: &str,
-    ) -> Result<(ViewDocument, RenderedView), String> {
+    ) -> Result<(ViewDocument, RenderedView, Origins), String> {
         let id = PluginId::new(addon).map_err(|e| e.message)?;
         if !enabled(state, &id) {
             return Err(format!("{addon} is turned off"));
@@ -536,8 +557,9 @@ impl Addons {
                 known,
             )
         };
+        let backend = super::backend::AppBackend::new(state);
         let host = Host::new(
-            super::backend::AppBackend::new(state),
+            backend.clone(),
             grants,
             Caller::for_view(&manifest, view, Id::new()),
         );
@@ -546,6 +568,8 @@ impl Addons {
             Ok(Err(e)) => return Err(render_error(&manifest.name, &e)),
             Ok(Ok(doc)) => doc,
         };
+        // What the run read from connected services: its verbs are checked against it.
+        let taint = backend.taint();
         fn names(v: &[String]) -> Vec<&str> {
             v.iter().map(String::as_str).collect()
         }
@@ -581,11 +605,12 @@ impl Addons {
             let state = Arc::clone(state);
             let id = id.clone();
             let verbs = verbs_in(&doc.blocks);
+            let taint = taint.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 verbs
                     .into_iter()
                     .map(|v| {
-                        let r = verb_check(&state, &id, &v).map(|_| ());
+                        let r = verb_check(&state, &id, &taint, &v).map(|_| ());
                         (v, r)
                     })
                     .collect()
@@ -605,7 +630,7 @@ impl Addons {
             &|r| models.get(&r).cloned(),
             &mut Default::default(),
         );
-        Ok((doc, RenderedView { title, blocks }))
+        Ok((doc, RenderedView { title, blocks }, taint))
     }
 
     /// A pressed verb: accepted only if the document last drawn for this view has it, the
@@ -642,15 +667,15 @@ impl Addons {
             },
         )
         .map_err(|_| gone())?;
-        let drawn = lock(&self.views)
+        let (drawn, taint) = lock(&self.views)
             .drawn
             .get(&(addon.to_owned(), view.to_owned()))
-            .map(|d| verbs_in(&d.blocks).contains(verb))
-            .unwrap_or(false);
+            .map(|(d, t)| (verbs_in(&d.blocks).contains(verb), t.clone()))
+            .unwrap_or_default();
         if !drawn {
             return Err(gone());
         }
-        let address = verb_check(state, &id, verb).map_err(|why| {
+        let address = verb_check(state, &id, &taint, verb).map_err(|why| {
             tracing::info!(addon, view, "a view's button was refused: {why}");
             "Can't open this here".to_owned()
         })?;
@@ -895,5 +920,36 @@ mod tests {
         assert!(!lists_tool_of(&l(&["mcp.*"]), "gmail"));
         assert!(!lists_tool_of(&l(&["mcp.outlook.*"]), "gmail"));
         assert!(!lists_tool_of(&[], "gmail"));
+    }
+
+    #[test]
+    fn a_run_that_read_a_service_opens_threads_only_on_that_service() {
+        use dn_core::origin::{OriginId, Stamp};
+        let stamp = Stamp {
+            generation: 0,
+            first_at_ms: 1,
+        };
+        let read = |server: &str| Origins::one(OriginId::mcp(server).unwrap(), stamp);
+        let settings = crate::settings::Settings::default();
+        // Nothing read: any server.
+        assert!(leaves_only_to_own_server(
+            &settings,
+            &Origins::new(),
+            "outlook"
+        ));
+        // Read Gmail: its own thread only; Outlook's address would carry Gmail content out.
+        assert!(leaves_only_to_own_server(
+            &settings,
+            &read("gmail"),
+            "gmail"
+        ));
+        assert!(!leaves_only_to_own_server(
+            &settings,
+            &read("gmail"),
+            "outlook"
+        ));
+        // Read two services: neither is the only one.
+        let both = read("gmail").union(&read("outlook"));
+        assert!(!leaves_only_to_own_server(&settings, &both, "gmail"));
     }
 }
