@@ -945,7 +945,7 @@ mod tests {
         let loaded = load(
             || Some(&conn),
             vec![Arc::new(Brief(manifest())) as Arc<dyn Plugin>],
-            Consent::NotYet,
+            Consent::Signed(Vec::new()),
         );
         assert!(loaded[0].loaded());
         let backend = NodeBackend::new(
