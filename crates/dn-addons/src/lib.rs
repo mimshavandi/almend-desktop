@@ -4,6 +4,7 @@
 //! - [`db`]: each add-on's own database, encrypted with SQLCipher, with the host's tags on
 //!   rows that hold content from a service with its own rules (ADR-0022).
 //! - [`load`]: loading a build's add-ons, the same checks on every runtime.
+//! - [`model`]: an add-on's model run: the host's header, the output caps, the budget count.
 //! - [`store`]: the add-ons' tables (ownership, consent, settings namespaces). The table
 //!   names keep their `app_addon_` prefix from when they lived in the app, so existing
 //!   databases need no migration.
@@ -16,6 +17,7 @@
 pub mod budget;
 pub mod db;
 pub mod load;
+pub mod model;
 pub mod runtime;
 pub mod store;
 
