@@ -11,7 +11,7 @@ use dn_plugin_api::{
 };
 use dn_store::Connection;
 use dn_sync::devices::{DeviceKind, DeviceList};
-use dn_sync::identity::DeviceId;
+use dn_sync::identity::{DeviceId, DeviceKeys};
 use serde::{Deserialize, Deserializer};
 
 /// The label the signed bytes start with: the format and its version.
@@ -19,6 +19,22 @@ pub const LABEL: &[u8] = b"dn-addon-consent v1\n";
 
 /// How far `signed_at` may be from the Node's clock, either way.
 pub const WINDOW_MS: i64 = 10 * 60 * 1000;
+
+/// A consent as a desktop sends it in `AddonConsent`: the label and `body` (the signed
+/// fields, ADR-0014 §6a "What's signed") in canonical JSON, and its Ed25519 signature by
+/// `keys`. Fails if `body` has no canonical form (a fraction, an integer beyond 2^53 − 1).
+/// The desktop's half: no `dn` command signs a consent (a Node's terminal can't grant), so
+/// only the tests' client uses it here.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn sign_consent(
+    keys: &DeviceKeys,
+    body: &serde_json::Value,
+) -> Result<(Vec<u8>, [u8; 64]), String> {
+    let mut message = LABEL.to_vec();
+    message.extend(canonical_json(body).map_err(|e| e.message)?);
+    let signature = keys.sign(&message);
+    Ok((message, signature))
+}
 
 /// What a check needs from the Node.
 pub struct VerifyCtx<'a> {
@@ -62,14 +78,15 @@ pub enum Refusal {
     ManifestChanged { signed: String, running: String },
     /// Step 6: a permission or origin the running manifest doesn't ask for; says which.
     NotAsked(String),
-    /// The device list couldn't be read.
-    Storage(String),
+    /// The device list couldn't be read: `unavailable` on the wire, with no detail (the
+    /// cause goes to the Node's log only). Retryable.
+    Unavailable(String),
 }
 
 impl Refusal {
-    /// The refusal code on the paired channel; `None` for a database failure, which has none.
-    pub fn code(&self) -> Option<&'static str> {
-        Some(match self {
+    /// The refusal code on the paired channel.
+    pub fn code(&self) -> &'static str {
+        match self {
             Self::Malformed(_) => "malformed",
             Self::WrongNode => "wrong_node",
             Self::NotAMember => "not_a_member",
@@ -80,8 +97,16 @@ impl Refusal {
             Self::UnknownAddon(_) => "unknown_addon",
             Self::ManifestChanged { .. } => "manifest_changed",
             Self::NotAsked(_) => "not_asked",
-            Self::Storage(_) => return None,
-        })
+            Self::Unavailable(_) => dn_sync::transport::UNAVAILABLE,
+        }
+    }
+
+    /// The sentence sent with the code: none for `unavailable`, whose cause is logged only.
+    pub fn wire_detail(&self) -> Option<String> {
+        match self {
+            Self::Unavailable(_) => None,
+            other => Some(other.to_string()),
+        }
     }
 }
 
@@ -112,7 +137,7 @@ impl std::fmt::Display for Refusal {
                 write!(f, "it was given for {signed}, and the Node runs {running}")
             }
             Self::NotAsked(what) => write!(f, "{what}, which the add-on doesn't ask for"),
-            Self::Storage(e) => write!(f, "the Node's device list can't be read: {e}"),
+            Self::Unavailable(e) => write!(f, "the Node's device list can't be read: {e}"),
         }
     }
 }
@@ -154,14 +179,20 @@ pub fn verify_consent(
         .map(|r| (permission_request_sha256(manifest.api_major, r), r))
         .collect();
     for (permission, p) in &m.permissions {
-        if !requests
-            .iter()
-            .any(|(h, r)| *h == p.request_sha256 && r.permission() == *permission)
-        {
+        let Some((_, r)) = requests.iter().find(|(h, _)| *h == p.request_sha256) else {
             return Err(Refusal::NotAsked(format!(
                 "it decides {} for the request {}",
                 permission.as_str(),
                 hex(&p.request_sha256)
+            )));
+        };
+        // The hash fixes the request's kind: a permission named otherwise is malformed.
+        if r.permission() != *permission {
+            return Err(Refusal::Malformed(format!(
+                "it names {} for the request {}, which asks for {}",
+                permission.as_str(),
+                hex(&p.request_sha256),
+                r.permission().as_str()
             )));
         }
     }
@@ -239,7 +270,7 @@ pub fn stored_grants(ctx: &VerifyCtx<'_>) -> Vec<SignedGrants> {
             Err(why) => eprintln!(
                 "dn node: add-on {} is allowed nothing: its stored consent was refused ({}): {why}",
                 a.name,
-                why.code().unwrap_or("storage")
+                why.code()
             ),
         }
     }
@@ -257,7 +288,7 @@ fn check_signer(
         return Err(Refusal::WrongNode);
     }
     let device = DeviceList::get(ctx.devices, m.signer)
-        .map_err(|e| Refusal::Storage(e.to_string()))?
+        .map_err(|e| Refusal::Unavailable(e.to_string()))?
         .filter(|d| d.is_member())
         .ok_or(Refusal::NotAMember)?;
     if device.kind != DeviceKind::Desktop {
@@ -433,7 +464,7 @@ fn lower_hex<const N: usize>(text: &str, what: &str) -> Result<[u8; N], Refusal>
     Ok(out)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -442,7 +473,6 @@ pub(crate) mod tests {
     use super::*;
     use dn_plugin_api::PermissionRequest as R;
     use dn_store::MigrationSet;
-    use dn_sync::identity::DeviceKeys;
     use serde_json::{Value, json};
 
     /// The Node's clock in these tests.
@@ -451,18 +481,9 @@ pub(crate) mod tests {
     const ADDED: i64 = 1_000;
     const NONCE: &str = "00112233445566778899aabbccddeeff";
 
-    /// A message as the desktop signs it: the label and `body` in canonical JSON.
-    pub(crate) fn message(body: &Value) -> Vec<u8> {
-        let mut out = LABEL.to_vec();
-        out.extend(canonical_json(body).unwrap());
-        out
-    }
-
     /// `body`, signed by `keys`.
     pub(crate) fn signed(keys: &DeviceKeys, body: &Value) -> (Vec<u8>, [u8; 64]) {
-        let m = message(body);
-        let s = keys.sign(&m);
-        (m, s)
+        sign_consent(keys, body).unwrap()
     }
 
     pub(crate) fn request_hex(m: &PluginManifest, r: &R) -> String {
@@ -612,7 +633,7 @@ pub(crate) mod tests {
     fn code<T>(r: Result<T, Refusal>) -> Option<&'static str> {
         match r {
             Ok(_) => None,
-            Err(e) => Some(e.code().expect("a refusal with a code")),
+            Err(e) => Some(e.code()),
         }
     }
 
@@ -720,24 +741,71 @@ pub(crate) mod tests {
         assert_eq!(code(w.check(&w.laptop, &w.body())), None);
     }
 
+    /// Both edges: exactly ten minutes either way passes, a millisecond more and anything
+    /// beyond is `clock`, with both times in the detail.
     #[test]
     fn the_clock_window_is_ten_minutes_either_way() {
         let w = World::new();
+        const DAY: i64 = 86_400_000;
         for (at, ok) in [
+            (NOW, true),
             (NOW - WINDOW_MS, true),
             (NOW + WINDOW_MS, true),
+            (NOW - WINDOW_MS + 1, true),
+            (NOW + WINDOW_MS - 1, true),
             (NOW - WINDOW_MS - 1, false),
             (NOW + WINDOW_MS + 1, false),
+            (NOW - 2 * WINDOW_MS, false),
+            (NOW + 2 * WINDOW_MS, false),
+            (NOW - DAY, false),
+            (NOW + DAY, false),
+            (9_007_199_254_740_991, false),
         ] {
             let mut b = w.body();
             b["signed_at"] = json!(at);
-            let want = (!ok).then_some("clock");
-            assert_eq!(code(w.check(&w.laptop, &b)), want, "{at}");
+            match w.check(&w.laptop, &b) {
+                Ok(_) => assert!(ok, "{at} passed"),
+                Err(e) => {
+                    assert!(!ok, "{at}: {e}");
+                    assert_eq!(e.code(), "clock", "{at}");
+                    let detail = e.wire_detail().unwrap();
+                    assert!(
+                        detail.contains(&NOW.to_string()) && detail.contains(&at.to_string()),
+                        "both times: {detail}"
+                    );
+                }
+            }
         }
-        let mut b = w.body();
-        b["signed_at"] = json!(NOW - WINDOW_MS - 1);
-        let e = w.check(&w.laptop, &b).unwrap_err();
-        assert!(e.to_string().contains(&NOW.to_string()), "both times: {e}");
+    }
+
+    /// The hash fixes a request's kind: naming another permission for it is `malformed`,
+    /// not `not_asked`, whichever permission is named.
+    #[test]
+    fn a_permission_named_otherwise_than_its_request_is_malformed() {
+        let w = World::new();
+        for (i, other) in [(1, "memory"), (0, "network"), (2, "notify"), (3, "models")] {
+            let mut b = w.body();
+            b["permissions"][i]["permission"] = json!(other);
+            // A scope of the named kind, so only the name differs from the request.
+            b["permissions"][i]["scope"] = match other {
+                "models" => json!({"kind": "models", "cloud": false}),
+                _ => json!({"kind": "none"}),
+            };
+            let e = w.check(&w.laptop, &b).unwrap_err();
+            assert_eq!(e.code(), "malformed", "{other} for request {i}: {e}");
+        }
+    }
+
+    /// A device list that can't be read is `unavailable`, with no detail on the wire.
+    #[test]
+    fn an_unreadable_device_list_is_unavailable_without_detail() {
+        let w = World::new();
+        let (m, s) = signed(&w.laptop, &w.body());
+        w.conn.execute_batch("DROP TABLE sync_devices").unwrap();
+        let e = verify_consent(&m, &s, &w.ctx()).unwrap_err();
+        assert!(matches!(e, Refusal::Unavailable(_)), "{e}");
+        assert_eq!(e.code(), "unavailable");
+        assert_eq!(e.wire_detail(), None);
     }
 
     #[test]
@@ -912,7 +980,7 @@ pub(crate) mod tests {
         }
 
         // The bytes themselves.
-        let good = String::from_utf8(message(&base)).unwrap();
+        let good = String::from_utf8(signed(&w.laptop, &base).0).unwrap();
         let body = good.strip_prefix("dn-addon-consent v1\n").unwrap();
         let raw: Vec<(&str, String)> = vec![
             ("no label", body.to_string()),
@@ -987,10 +1055,6 @@ pub(crate) mod tests {
                         &R::Memory
                     )))
                 }),
-            ),
-            (
-                "another permission's request",
-                Box::new(|b| b["permissions"][1]["permission"] = json!("memory")),
             ),
             (
                 "an origin bound to a request that doesn't declare it",

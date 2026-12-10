@@ -258,11 +258,6 @@ pub fn cloud_allowed(models_cloud: bool, origins: &[GrantedOrigin], origin: &Ori
     models_cloud && origins.iter().any(|o| o.origin == *origin && o.cloud)
 }
 
-/// The grants, origins and cloud-models choice of `signed` for the running `manifest`: a
-/// permission only if it's allowed with its permission's kind of scope and the manifest makes
-/// a request with the same hash (which covers the API major); an origin only while its
-/// declaring request's hash is unchanged and that request's permission is itself granted.
-/// Nothing when there's no consent, or it's off.
 /// Whether `request` declares `origin` (ADR-0014 §6a, ADR-0022 Amendment A): a `tools_call`
 /// naming tools of that connected service, `mcp.<server>.…` for `mcp:<server>`. A request
 /// that names no tool of the service can't be the one that lets an add-on read its content.
@@ -276,7 +271,13 @@ pub fn declares(request: &dn_plugin_api::PermissionRequest, origin: &OriginId) -
     tools.iter().any(|t| t.starts_with(&prefix))
 }
 
-fn from_signed(
+/// The grants, origins and cloud-models choice of `signed` for the running `manifest`: a
+/// permission only if it's allowed with its permission's kind of scope and the manifest makes
+/// a request with the same hash (which covers the API major); an origin only while its
+/// declaring request's hash is unchanged and that request's permission is itself granted.
+/// Nothing when there's no consent, or it's off. `load` uses it at start, and the Node when
+/// it applies a consent to a running add-on.
+pub fn from_signed(
     manifest: &PluginManifest,
     signed: Option<&SignedGrants>,
 ) -> (Grants, Vec<GrantedOrigin>, bool) {
