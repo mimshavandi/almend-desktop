@@ -682,8 +682,37 @@ fn a_run_can_t_put_content_into_the_schema() {
     assert_eq!(rows, [[SqlValue::Integer(0)]]);
 }
 
+/// Runs the test `name` of this module again in a process of its own, and says whether this
+/// is that process. A test that hits SQLite's process-wide heap limit (#662) would make every
+/// other test running at the same time in this process fail with "out of memory", so such a
+/// test's body runs only in the child: the parent just checks that it passed.
+fn in_own_process(name: &str) -> bool {
+    if std::env::var_os("DN_ADDONS_TEST_OWN_PROCESS").is_some() {
+        return true;
+    }
+    let path = format!(
+        "{}::{name}",
+        module_path!().trim_start_matches("dn_addons::")
+    );
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &path, "--test-threads=1", "--nocapture"])
+        .env("DN_ADDONS_TEST_OWN_PROCESS", "1")
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{path} failed in its own process:\n{}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    false
+}
+
 #[test]
 fn a_sort_can_t_take_unbounded_memory() {
+    if !in_own_process("a_sort_can_t_take_unbounded_memory") {
+        return;
+    }
     let f = Fixture::new();
     let mut db = f.open();
     let started = Instant::now();
@@ -707,6 +736,9 @@ fn a_sort_can_t_take_unbounded_memory() {
 
 #[test]
 fn the_apps_own_store_recovers_after_the_shared_heap_limit() {
+    if !in_own_process("the_apps_own_store_recovers_after_the_shared_heap_limit") {
+        return;
+    }
     // SQLite's heap limit is process-wide (#662): the app's databases share it once an
     // add-on database is open. A call that hits it fails with a clear error, rolls back, and
     // the store goes on working.
