@@ -134,12 +134,12 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
 - **ADR-0016 needs no change.** Restricted mailboxes with delivery grants, the size limits, long-poll and WebSocket, and the open one-message mailbox are all there already. Pairing through the Relay is a new use of the invitation pattern (§4.4), and is listed here rather than there.
 - **Push (§4) is unchanged:** content-free and opt-in per device.
 
-##### 9a. Amendment (accepted, owner 2026-11-27): the Node is a Pro feature
+##### 9a. Amendment (accepted, owner 2026-11-27): the Node needs a licence
 > **Status of this section: accepted (owner, 2026-11-27).**
 
-Multi-device use is part of Pro. Free is the desktop app on one computer; the Node, sync between devices, the phone app, add-ons such as the Twin and the SearXNG search add-on, and the hosted Relay are Pro.
+Multi-device use needs a licence. The desktop app on one computer is free; the Node, sync between devices, the phone app, licensed add-ons such as the SearXNG search add-on, and the hosted Relay need a licence.
 
-- **Check.** The official Node build (`dn node run`, `dn node pair`) verifies the same signed, offline licence file as add-ons (ADR-0013 §6): a Pro licence or a trial. It never phones home; an online refresh happens only when the user asks.
+- **Check.** The official Node build (`dn node run`, `dn node pair`) verifies the same signed, offline licence file as add-ons (ADR-0013 §6): a licence or a trial. It never phones home; an online refresh happens only when the user asks.
 - **Without a valid licence** the Node doesn't start, and pairing refuses, each with a clear message naming what's missing and how to get it. A licence that expires while the Node runs stops sync and jobs at the next check, keeps all data on every device readable and exportable, and never deletes anything (ADR-0013: data is never locked behind the licence).
 - **Trial.** The 14-day trial, extended once to 30 days when a Node is set up, works through the same signed trial licence.
 - **What this is not.** The Relay stays ungated in code (ADR-0016), and the desktop app needs no licence. The Node's source stays public under PolyForm Shield 1.0.0 (ADR-0017): a person may remove the check for their own non-competing use; offering a modified Node to others is a competing use and stays forbidden. This is the first licence check in the public engine, made deliberately.
