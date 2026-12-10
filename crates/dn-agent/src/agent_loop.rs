@@ -39,6 +39,8 @@ pub struct LoopConfig {
     pub time_limit: Option<std::time::Duration>,
     /// The run belongs to an incognito chat (passed to tools, #510).
     pub incognito: bool,
+    /// The provider's own web search, when the person chose it in Settings (#369).
+    pub native_web_search: Option<dn_core::chat::NativeWebSearch>,
 }
 
 /// The default for [`LoopConfig::max_identical_calls`].
@@ -61,6 +63,7 @@ impl LoopConfig {
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             incognito: false,
+            native_web_search: None,
         }
     }
 
@@ -78,6 +81,7 @@ impl LoopConfig {
             max_tool_error_streak: MAX_TOOL_ERROR_STREAK,
             time_limit: None,
             incognito: false,
+            native_web_search: None,
         }
     }
 }
@@ -344,6 +348,7 @@ async fn run(
             caller: cfg.caller.clone(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: cfg.native_web_search,
         };
         let built = builder.build(&messages, base).await?;
         last = (built.context, built.dropped);
@@ -361,6 +366,7 @@ async fn run(
         );
         let mut stream = model.chat(req);
         let mut text = String::new();
+        let mut web_citations = Vec::new();
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
@@ -405,6 +411,9 @@ async fn run(
                     on_event(AgentEvent::ReasoningDelta { step, text: t });
                 }
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
+                Some(Ok(StreamEvent::WebCitations { citations })) => {
+                    web_citations.extend(citations);
+                }
                 Some(Ok(StreamEvent::Done {
                     finish_reason,
                     usage: u,
@@ -481,6 +490,7 @@ async fn run(
             },
             tool_calls: calls.clone(),
             tool_call_id: None,
+            web_citations,
         });
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
@@ -692,6 +702,7 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         content,
         tool_calls: vec![],
         tool_call_id: Some(call.id.clone()),
+        web_citations: vec![],
     }
 }
 

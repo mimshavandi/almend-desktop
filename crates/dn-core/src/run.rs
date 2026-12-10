@@ -198,7 +198,7 @@ impl RunMeter {
                 self.first_token.get_or_insert_with(Instant::now);
             }
             StreamEvent::Done { usage, .. } => self.usage.add(usage),
-            StreamEvent::ToolCall { .. } => {}
+            StreamEvent::ToolCall { .. } | StreamEvent::WebCitations { .. } => {}
         }
     }
 
