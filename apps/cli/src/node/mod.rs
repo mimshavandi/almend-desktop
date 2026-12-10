@@ -1222,6 +1222,28 @@ fn remove_member(
     Ok(name)
 }
 
+/// A device whose pairing failed after it was listed: off the list again, with any consent
+/// it signed and the grants from it, in one transaction like a removal. It never joined the
+/// group, but it was a listed member for a moment, and consents it signed in that moment
+/// must not outlive it.
+fn undo_pairing(
+    db: &Mutex<Connection>,
+    addon_grants: &AddonGrants,
+    id: dn_sync::DeviceId,
+) -> Result<(), SyncError> {
+    let conn = lock(db);
+    let tx = conn.unchecked_transaction()?;
+    DeviceList::remove(&tx, id, dn_store::now_ms())?;
+    let forgotten = dn_addons::store::forget_signer(&tx, &id.to_hex())?;
+    tx.commit()?;
+    for (plugin, grants) in addon_grants.iter() {
+        if forgotten.contains(plugin) {
+            grants.replace(dn_plugin_api::Grants::none());
+        }
+    }
+    Ok(())
+}
+
 /// `dn node devices` and `dn node remove-device`, from the control channel. Only the
 /// Node's own user reaches it (control.rs).
 #[cfg(unix)]
@@ -1232,6 +1254,12 @@ impl control::NodeOps for Shared {
 
     fn node_db(&self) -> Arc<Mutex<Connection>> {
         self.db.clone()
+    }
+
+    fn undo_pairing(&self, id: dn_sync::DeviceId) {
+        if let Err(e) = undo_pairing(&self.db, &self.addon_grants, id) {
+            eprintln!("dn node: couldn't take {id} off the device list again: {e}");
+        }
     }
 
     fn add_to_group(&self, device: &dn_sync::devices::Device) -> Result<(), String> {
@@ -1250,7 +1278,7 @@ impl control::NodeOps for Shared {
         };
         added.map_err(|e| {
             eprintln!("dn node: couldn't add {} to the group: {e}", device.id);
-            let _ = DeviceList::remove(&lock(&self.db), device.id, dn_store::now_ms());
+            self.undo_pairing(device.id);
             format!("couldn't add the device to the group: {e}")
         })
     }
@@ -2227,6 +2255,32 @@ mod tests {
         );
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
+    }
+
+    /// A pairing that fails after the device was listed takes it off again with the consents
+    /// it signed in that moment and the grants from them (both rollback paths call this).
+    #[tokio::test]
+    async fn a_failed_pairing_drops_the_consent_the_device_signed() {
+        let dir = TempDir::new("cundo");
+        let (node, laptop, desk, [twin, brief]) = node_with_consents(&dir.0).await;
+        assert!(may_remember(&node.addon_grants, &twin).await);
+        undo_pairing(&node.db, &node.addon_grants, laptop.id()).unwrap();
+        assert!(
+            !DeviceList::get(&lock(&node.db), laptop.id())
+                .unwrap()
+                .unwrap()
+                .is_member()
+        );
+        assert_eq!(consent_signer(&node.db, &twin), None);
+        assert!(!may_remember(&node.addon_grants, &twin).await);
+        // Another desktop's consent stays, and the nonce of the dropped one is kept.
+        assert_eq!(consent_signer(&node.db, &brief), Some(desk.id().to_hex()));
+        assert!(may_remember(&node.addon_grants, &brief).await);
+        assert!(
+            dn_addons::consent::last_nonce(&lock(&node.db), &twin.id)
+                .unwrap()
+                .is_some()
+        );
     }
 
     /// A removal that fails changes nothing: the device stays, and so do the consents it

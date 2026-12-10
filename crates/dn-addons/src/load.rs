@@ -246,6 +246,19 @@ pub struct SignedOrigin {
 /// a request with the same hash (which covers the API major); an origin only while its
 /// declaring request's hash is unchanged and that request's permission is itself granted.
 /// Nothing when there's no consent, or it's off.
+/// Whether `request` declares `origin` (ADR-0014 §6a, ADR-0022 Amendment A): a `tools_call`
+/// naming tools of that connected service, `mcp.<server>.…` for `mcp:<server>`. A request
+/// that names no tool of the service can't be the one that lets an add-on read its content.
+fn declares(request: &dn_plugin_api::PermissionRequest, origin: &OriginId) -> bool {
+    let (dn_plugin_api::PermissionRequest::ToolsCall { tools }, Some(server)) =
+        (request, origin.as_str().strip_prefix("mcp:"))
+    else {
+        return false;
+    };
+    let prefix = format!("mcp.{server}.");
+    tools.iter().any(|t| t.starts_with(&prefix))
+}
+
 fn from_signed(
     manifest: &PluginManifest,
     signed: Option<&SignedGrants>,
@@ -274,15 +287,10 @@ fn from_signed(
     {
         return (Grants::none(), Vec::new(), false);
     }
-    let requests: Vec<([u8; 32], Permission)> = manifest
+    let requests: Vec<([u8; 32], &dn_plugin_api::PermissionRequest)> = manifest
         .permissions
         .iter()
-        .map(|r| {
-            (
-                permission_request_sha256(manifest.api_major, r),
-                r.permission(),
-            )
-        })
+        .map(|r| (permission_request_sha256(manifest.api_major, r), r))
         .collect();
     let mut allowed = Vec::new();
     // The requests whose permission is granted: only these can declare an origin.
@@ -291,9 +299,10 @@ fn from_signed(
     let mut knowledge = Vec::new();
     let mut cloud = false;
     for p in signed.permissions.iter().filter(|p| p.allowed) {
-        let Some((_, perm)) = requests.iter().find(|(h, _)| *h == p.request_sha256) else {
+        let Some((_, request)) = requests.iter().find(|(h, _)| *h == p.request_sha256) else {
             continue;
         };
+        let perm = &request.permission();
         if !scope_fits(*perm, &p.scope) {
             continue;
         }
@@ -304,12 +313,16 @@ fn from_signed(
             SignedScope::None => {}
         }
         allowed.push(*perm);
-        granted.push(p.request_sha256);
+        granted.push((p.request_sha256, *request));
     }
     let origins = signed
         .origins
         .iter()
-        .filter(|o| granted.contains(&o.request_sha256))
+        .filter(|o| {
+            granted
+                .iter()
+                .any(|(h, r)| *h == o.request_sha256 && declares(r, &o.origin))
+        })
         .map(|o| o.origin.clone())
         .collect();
     let consent = dn_plugin_api::Consent::new(allowed)
@@ -666,7 +679,7 @@ mod tests {
         let given = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
             .with_permission(R::Memory)
             .with_permission(network(&["api.example.com"]))
-            .with_permission(tools("mcp.gmail.*"))
+            .with_permission(tools("mcp.google-gmail.*"))
             .with_permission(R::ChatsRead)
             .with_permission(R::Models)
             .with_permission(R::Notify);
@@ -677,7 +690,7 @@ mod tests {
             permissions: vec![
                 allow(&given, &R::Memory),
                 allow(&given, &network(&["api.example.com"])),
-                allow(&given, &tools("mcp.gmail.*")),
+                allow(&given, &tools("mcp.google-gmail.*")),
                 SignedPermission {
                     scope: SignedScope::Chats(ChatScope::All),
                     ..allow(&given, &R::ChatsRead)
@@ -693,7 +706,7 @@ mod tests {
             ],
             origins: vec![SignedOrigin {
                 origin: gmail.clone(),
-                request_sha256: req_hash(&given, &tools("mcp.gmail.*")),
+                request_sha256: req_hash(&given, &tools("mcp.google-gmail.*")),
             }],
         };
         let (g, origins, cloud) = from_signed(&given, Some(&signed));
@@ -754,6 +767,53 @@ mod tests {
         assert!(!from_signed(&given, Some(&odd)).0.allows(Permission::Memory));
     }
 
+    /// An origin counts only if a granted request declares it: a `tools_call` naming tools of
+    /// that service. One bound to a request that names none, or to another service's, is
+    /// refused (ADR-0014 §6a).
+    #[test]
+    fn an_origin_no_request_declares_is_refused() {
+        let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+            .with_permission(tools("mcp.google-gmail.*"))
+            .with_permission(dn_plugin_api::PermissionRequest::Memory);
+        let (gmail, other) = (
+            OriginId::mcp("google-gmail").unwrap(),
+            OriginId::mcp("elsewhere").unwrap(),
+        );
+        let gmail_req = req_hash(&m, &tools("mcp.google-gmail.*"));
+        let memory_req = req_hash(&m, &dn_plugin_api::PermissionRequest::Memory);
+        let with = |origins: Vec<(OriginId, [u8; 32])>| SignedGrants {
+            plugin: m.id.clone(),
+            enabled: true,
+            permissions: vec![
+                allow(&m, &tools("mcp.google-gmail.*")),
+                allow(&m, &dn_plugin_api::PermissionRequest::Memory),
+            ],
+            origins: origins
+                .into_iter()
+                .map(|(origin, request_sha256)| SignedOrigin {
+                    origin,
+                    request_sha256,
+                })
+                .collect(),
+        };
+        let granted = |s: SignedGrants| from_signed(&m, Some(&s)).1;
+        assert_eq!(
+            granted(with(vec![(gmail.clone(), gmail_req)])),
+            vec![gmail.clone()]
+        );
+        // Named by no request: another service, or a plugin origin.
+        assert!(granted(with(vec![(other, gmail_req)])).is_empty());
+        assert!(
+            granted(with(vec![(
+                OriginId::plugin("outlook").unwrap(),
+                gmail_req
+            )]))
+            .is_empty()
+        );
+        // Bound to a granted request that doesn't declare it.
+        assert!(granted(with(vec![(gmail, memory_req)])).is_empty());
+    }
+
     /// A request listed twice is ambiguous: nothing is granted, so a "no" can't be followed by
     /// a "yes" for the same request.
     #[test]
@@ -785,12 +845,12 @@ mod tests {
     #[test]
     fn an_origin_is_granted_only_with_its_declaring_permission() {
         let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
-            .with_permission(tools("mcp.gmail.*"))
+            .with_permission(tools("mcp.google-gmail.*"))
             .with_permission(dn_plugin_api::PermissionRequest::Memory);
         let gmail = OriginId::mcp("google-gmail").unwrap();
         let origin = SignedOrigin {
             origin: gmail.clone(),
-            request_sha256: req_hash(&m, &tools("mcp.gmail.*")),
+            request_sha256: req_hash(&m, &tools("mcp.google-gmail.*")),
         };
         let with = |permissions: Vec<SignedPermission>| SignedGrants {
             plugin: m.id.clone(),
@@ -799,11 +859,14 @@ mod tests {
             origins: vec![origin.clone()],
         };
         let memory = allow(&m, &dn_plugin_api::PermissionRequest::Memory);
-        let granted = with(vec![allow(&m, &tools("mcp.gmail.*")), memory.clone()]);
+        let granted = with(vec![
+            allow(&m, &tools("mcp.google-gmail.*")),
+            memory.clone(),
+        ]);
         let refused = with(vec![
             SignedPermission {
                 allowed: false,
-                ..allow(&m, &tools("mcp.gmail.*"))
+                ..allow(&m, &tools("mcp.google-gmail.*"))
             },
             memory.clone(),
         ]);
@@ -812,7 +875,7 @@ mod tests {
         let odd = with(vec![
             SignedPermission {
                 scope: SignedScope::Models { cloud: true },
-                ..allow(&m, &tools("mcp.gmail.*"))
+                ..allow(&m, &tools("mcp.google-gmail.*"))
             },
             memory,
         ]);
