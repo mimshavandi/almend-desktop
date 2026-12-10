@@ -52,7 +52,7 @@ Connect on a paired desktop gets **Add for ‹Node›** next to **Connect**, sho
 - **Signer:** the desktop's Ed25519 key.
 - **Contents:**
   - the Node's device id;
-  - the **signed catalogue entry and its signature**, embedded whole (id, serial, URL, scopes, tool rules, data rule);
+  - the **signed catalogue and its signature**, embedded whole (about 6.5 KB; the signature covers the whole file, so one entry can't be verified alone), and the entry id in it (the entry holds the URL, scopes, tool rules and data rule);
   - the person's choices only: the client id, which tools they turned off, and similar;
   - `replaces`: the config revision it replaces (see below);
   - the time, and a 128-bit nonce.
@@ -60,14 +60,14 @@ Connect on a paired desktop gets **Add for ‹Node›** next to **Connect**, sho
   - the signer is a current **desktop** member;
   - the time is within 10 minutes;
   - the nonce is unused;
-  - the embedded entry's signature verifies against the pinned catalogue key, and its serial isn't below the one the Node last applied;
+  - the embedded catalogue's signature verifies against the pinned catalogue key, the named entry is in it, and the catalogue's serial isn't below the one the Node last applied;
   - the server URL is https;
   - the data rule is one `rule_named` knows.
 - **The URL, scopes and data rule come only from the signed entry.** The desktop-signed fields carry only the person's choices; a desktop-signed field can't override the entry.
 - **It replaces** the Node's config for that server id whole, and only if `replaces` names the revision the Node holds. `dn-connect-remove v1` carries `replaces` too. A stale message is refused, so two desktops can't overwrite each other unseen.
 - **Custom servers on a Node are out of scope** until they've been reviewed: the Node accepts only servers from a signed catalogue entry.
 - **Request/answer, not queued.** If the Node can't be reached, nothing changes, and the desktop says so, as in §6a.
-- **The Node checks the entry itself.** It doesn't keep the catalogue, only the pinned key, and verifies the one entry each message carries. A desktop can't make the Node run something Almend didn't sign. This replaces the earlier idea of trusting a desktop-signed config; the key is the catalogue's own, shared through a crate both link.
+- **The Node checks the entry itself.** It doesn't keep the catalogue, only the pinned key, and verifies the catalogue each message carries and takes the one entry from it. A desktop can't make the Node run something Almend didn't sign. This replaces the earlier idea of trusting a desktop-signed config; the key is the catalogue's own, shared through a crate both link.
 
 ### 2. Sign-in: the Node owns its own grant
 
@@ -165,7 +165,7 @@ Accepted by the lead, by the owner's delegation, 2026-12-10, with these amendmen
 1. **Scope:** phase 1 is the services without data rules. Phase 2 (Gmail and Calendar) has the conditions under "Scope" above, and isn't tied to a tester round.
 2. **Signed held answers:** their own issue and PR before #479, specified in §3a.
 3. **A separate grant per runtime,** the browser step relayed through the desktop, never a copied token. The sealed callback is bound to the Node, the server, the sign-in and a nonce; the authorization URL is signed by the Node and checked by the desktop against the entry (§2).
-4. **The Node verifies the signed catalogue entry itself** and refuses a lower serial; desktop-signed fields carry only the person's choices (§1).
+4. **The Node verifies the signed catalogue itself** (and takes the entry from it) and refuses a lower serial; desktop-signed fields carry only the person's choices (§1).
 5. **The keychain service `ai.almend.node`:** done in #683.
 
 ## Tests to write
