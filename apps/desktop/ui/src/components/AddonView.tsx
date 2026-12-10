@@ -52,6 +52,13 @@ export function AddonView(p: Props) {
   const [state, setState] = useState<State>({ kind: "loading", previous: null });
   const toast = useToast();
   const seq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const draw = useCallback(() => {
     const mine = ++seq.current;
@@ -81,6 +88,8 @@ export function AddonView(p: Props) {
       api
         .addonViewPress(addon, view, verb)
         .then((t: VerbTarget) => {
+          // Left this view meanwhile: the answer is no longer wanted.
+          if (!mounted.current) return;
           if (t.open === "model_choice") p.onSettings({ section: "models", tab: "device" });
           else if (t.open === "addon_setting") p.onSettings({ section: "addons" });
           else p.onOpenLink(t.url);
@@ -150,8 +159,10 @@ function hasLoading(blocks: Drawn[]): boolean {
 }
 
 function Blocks({ blocks, ctx }: { blocks: Drawn[]; ctx: Ctx }) {
-  // The model's note goes once, under the last model text of this list.
-  const lastModelText = blocks.map((b) => b.kind).lastIndexOf("model_text");
+  // The model's note goes once per model, source and completeness, under the last model text
+  // that has them, so a text is never drawn under another model's badge.
+  const key = (b: Drawn) => (b.kind === "model_text" ? JSON.stringify([b.model, b.source, b.complete]) : null);
+  const keys = blocks.map(key);
   const [slow, setSlow] = useState(false);
   const loading = hasLoading(blocks);
   useEffect(() => {
@@ -163,7 +174,7 @@ function Blocks({ blocks, ctx }: { blocks: Drawn[]; ctx: Ctx }) {
   return (
     <>
       {blocks.map((b, i) => (
-        <BlockView key={i} block={b} ctx={ctx} note={i === lastModelText} />
+        <BlockView key={i} block={b} ctx={ctx} note={keys[i] !== null && keys.lastIndexOf(keys[i] ?? null) === i} />
       ))}
       {slow && <p className="dn-help">This is taking longer than usual.</p>}
     </>
@@ -348,9 +359,13 @@ function ModelText({
 type Line = { sign: "+" | "-" | " "; text: string };
 
 /** A line diff of `before` to `after` (longest common lines), in order. */
-export function diffLines(before: string, after: string): Line[] {
+export const MAX_DIFF_CELLS = 250_000;
+
+/** A line diff of `before` to `after`, or `null` when they're too long to compare here. */
+export function diffLines(before: string, after: string): Line[] | null {
   const a = before.split("\n");
   const b = after.split("\n");
+  if ((a.length + 1) * (b.length + 1) > MAX_DIFF_CELLS) return null;
   const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
@@ -379,6 +394,7 @@ export function diffLines(before: string, after: string): Line[] {
 }
 
 function Draft({ fields, body, previous }: { fields: [string, string][]; body: string; previous: string | null }) {
+  const diff = previous === null ? null : diffLines(previous, body);
   return (
     <div className="addon-view-draft">
       {fields.length > 0 && (
@@ -392,12 +408,15 @@ function Draft({ fields, body, previous }: { fields: [string, string][]; body: s
         </dl>
       )}
       <div className="addon-view-draft-body">
-        {previous === null ? (
-          body
+        {diff === null ? (
+          <>
+            {previous !== null && <p className="dn-help">Too long to show what changed.</p>}
+            {body}
+          </>
         ) : (
           <>
             <p className="dn-help">Changes since the earlier version</p>
-            {diffLines(previous, body).map((l, i) => (
+            {diff.map((l, i) => (
               <div
                 key={i}
                 className={l.sign === "+" ? "diff-add" : l.sign === "-" ? "diff-del" : undefined}

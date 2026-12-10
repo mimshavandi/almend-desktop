@@ -162,6 +162,23 @@ describe("AddonView", () => {
     expect(screen.queryByRole("button", { name: /changes/i })).toBeNull();
   });
 
+  it("says so when a draft is too long to compare, and still shows it", async () => {
+    const long = Array.from({ length: 600 }, (_, i) => `line ${i}`).join("\n");
+    show([{ kind: "draft", fields: [], body: long, previous_body: `${long}\nmore` }]);
+    expect(await screen.findByText("Too long to show what changed.")).toBeTruthy();
+  });
+
+  it("gives each model its own badge and note", async () => {
+    show([
+      { kind: "model_text", model: "local:qwen3-8b", local: true, source: "your mail", complete: false, lines: [["a", "one"]] },
+      { kind: "model_text", model: "byok:acme:big", local: false, source: "your mail", complete: false, lines: [["b", "two"]] },
+      { kind: "model_text", model: "local:qwen3-8b", local: true, source: "your mail", complete: false, lines: [["c", "three"]] },
+    ]);
+    expect(await screen.findByText("two")).toBeTruthy();
+    // One note for the local model (under its last text) and one for the other model.
+    expect(screen.getAllByText(/Written by the model from your mail/)).toHaveLength(2);
+  });
+
   it("diffs lines in order", () => {
     expect(diffLines("a\nb\nc", "a\nx\nc")).toEqual([
       { sign: " ", text: "a" },

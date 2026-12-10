@@ -173,6 +173,7 @@ export function Sidebar(p: Props) {
                       title={`${v.title}, from ${v.addon_name}`}
                     >
                       {v.title}
+                      <span className="dn-help"> · {v.addon_name}</span>
                     </button>
                   </li>
                 );
