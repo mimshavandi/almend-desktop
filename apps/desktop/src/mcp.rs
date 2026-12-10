@@ -2010,6 +2010,18 @@ mod tests {
         st.mcp_statuses().get(id).cloned()
     }
 
+    /// The state settles a moment after a connect returns: wait for it, never assert at once
+    /// (#687). Up to 20 s, so a slow CI machine still gets there.
+    async fn wait_connected(st: &AppState, id: &str) {
+        for _ in 0..800 {
+            if state_of(st, id).is_some_and(|s| s.state == "connected") {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{id} did not connect");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_local_server_starts_only_after_a_native_yes_per_command_line() {
         let (st, exec, _keys, _rx) = app_with_exec();
@@ -2173,7 +2185,12 @@ mod tests {
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let name = format!("fixture_server{}", std::env::consts::EXE_SUFFIX);
-        let path = root.join("target/debug/examples").join(&name);
+        // Where cargo puts it: `CARGO_TARGET_DIR` when set (a relative one is relative to
+        // the workspace, where the build below runs), else the workspace's `target`.
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(|d| root.join(d))
+            .unwrap_or_else(|| root.join("target"));
+        let path = target.join("debug/examples").join(&name);
         if !path.is_file() {
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
             let ok = std::process::Command::new(cargo)
@@ -2352,6 +2369,7 @@ mod tests {
             .unsandboxed();
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        wait_connected(&st, "tracker").await;
         let status = state_of(&st, "tracker").unwrap();
         assert_eq!(status.state, "connected");
         assert!(status.tools > 0);
@@ -2474,6 +2492,7 @@ mod tests {
             .insert("mcp:tracker".into(), "provider_mail".into());
         st.save_settings(&settings).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        wait_connected(&st, "tracker").await;
         let origin = OriginId::new("mcp:tracker").unwrap();
         let echo = exec
             .capabilities()
@@ -2543,6 +2562,17 @@ mod tests {
         cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        // The state settles a moment after the connect returns: wait for it, not assert at once
+        // (#687).
+        let mut connected = None;
+        for _ in 0..800 {
+            if let Some(s) = state_of(&st, "fx").filter(|s| s.state == "connected") {
+                connected = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        connected.expect("the server connected");
         review_all(&st, "fx");
         let before = state_of(&st, "fx").unwrap();
         assert_eq!(
@@ -2567,9 +2597,14 @@ mod tests {
         exec.execute(&ctx, &change).await.unwrap();
 
         let mut after = None;
-        // Up to 20 s: a slow CI machine still gets there.
+        // Up to 20 s: a slow CI machine still gets there. The revision, the review policy and
+        // the end of the settling are separate steps, so wait for all of them (#687).
         for _ in 0..800 {
-            if let Some(s) = state_of(&st, "fx").filter(|s| s.revision == 1) {
+            if let Some(s) = state_of(&st, "fx").filter(|s| s.revision == 1)
+                && approval("added") == Some(ApprovalPolicy::AlwaysAsk)
+                && !exec.is_stale("fx")
+                && !st.tools_settling.contains("fx")
+            {
                 after = Some(s);
                 break;
             }
@@ -2603,7 +2638,7 @@ mod tests {
         cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
-        assert_eq!(state_of(&st, "fx").unwrap().state, "connected");
+        wait_connected(&st, "fx").await;
         review_all(&st, "fx");
 
         let ctx = dn_tools::CallContext::new(Some("c".into()), dn_core::Id::new());
