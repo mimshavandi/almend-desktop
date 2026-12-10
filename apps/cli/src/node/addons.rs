@@ -73,8 +73,21 @@ impl ModelSource for GgufBackground {
                     "no record of its check: run `dn node model background` again".into(),
                 ));
             };
-            let sha = dn_models::check::sha256_file(&path, |_| {})
-                .map_err(|e| fail("it couldn't be read (see the Node's log)", e.to_string()))?;
+            if is_split_name(&path) {
+                return Err(fail(
+                    "it is split into parts, which a Node can't check (see the Node's log)",
+                    format!(
+                        "{} is a split model; choose a single-file GGUF",
+                        path.display()
+                    ),
+                ));
+            }
+            let hashed = path.clone();
+            let sha =
+                tokio::task::spawn_blocking(move || dn_models::check::sha256_file(&hashed, |_| {}))
+                    .await
+                    .map_err(|e| fail("it couldn't be read (see the Node's log)", e.to_string()))?
+                    .map_err(|e| fail("it couldn't be read (see the Node's log)", e.to_string()))?;
             if sha != rec.sha256 {
                 return Err(fail(
                     "the file changed since it was chosen (see the Node's log)",
@@ -121,6 +134,25 @@ impl ModelSource for GgufBackground {
             ))
         })
     }
+}
+
+/// Whether the file is named like a part of a split GGUF (`-00001-of-00002.gguf`). The
+/// recorded hash covers one file, so a Node doesn't take split models.
+pub(crate) fn is_split_name(path: &std::path::Path) -> bool {
+    let Some(stem) = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .and_then(|n| n.strip_suffix(".gguf"))
+    else {
+        return false;
+    };
+    let b = stem.as_bytes();
+    // "-NNNNN-of-NNNNN"
+    b.len() >= 15
+        && b[b.len() - 15] == b'-'
+        && b[b.len() - 14..b.len() - 9].iter().all(u8::is_ascii_digit)
+        && &b[b.len() - 9..b.len() - 5] == b"-of-"
+        && b[b.len() - 5..].iter().all(u8::is_ascii_digit)
 }
 
 /// The `HostBackend` of a Node. One serves every run.
@@ -300,8 +332,11 @@ impl NodeBackend {
         let cancel = dn_agent::CancelToken::new();
         // The job's token stops the call; the watcher ends with the call.
         let done = Arc::new(AtomicBool::new(false));
-        // Set when the call ends however it ends, so the watcher can't outlive a panic.
-        let _ends = DoneOnDrop(Arc::clone(&done));
+        let guard = CallGuard {
+            cancel: cancel.clone(),
+            done: Arc::clone(&done),
+            finished: false,
+        };
         if let Some(j) = &job {
             let (cancel, done, token) = (cancel.clone(), Arc::clone(&done), j.cancel.clone());
             tokio::spawn(async move {
@@ -319,7 +354,14 @@ impl NodeBackend {
             tokio::spawn(async move {
                 // The model stays held until this call has counted what it used.
                 let _held = held;
-                let streamed = AtomicU64::new(0);
+                let streamed = Arc::new(AtomicU64::new(0));
+                let mut usage = day.map(|day| UsageGuard {
+                    db,
+                    run,
+                    day,
+                    streamed: Arc::clone(&streamed),
+                    reported: None,
+                });
                 let outcome = dn_agent::run_loop_with(
                     &*model,
                     &NoTools,
@@ -334,23 +376,22 @@ impl NodeBackend {
                     },
                 )
                 .await;
-                if let Some(day) = day {
-                    let used = match &outcome {
-                        Ok(o) => tokens_so_far(&o.result, streamed.load(Ordering::Relaxed)),
-                        // A failed run still used what it streamed.
-                        Err(_) => streamed.load(Ordering::Relaxed).div_ceil(4),
-                    };
-                    let db = lock(&db);
-                    if let Err(e) = budget::record_usage(&db, run, day, used) {
-                        eprintln!("dn node: couldn't count an add-on job's model run: {e}");
-                    }
+                if let (Some(u), Ok(o)) = (usage.as_mut(), &outcome) {
+                    u.reported = Some(tokens_so_far(&o.result, streamed.load(Ordering::Relaxed)));
                 }
                 outcome
             })
         };
-        let outcome = task
-            .await
-            .map_err(|e| PluginError::failed(e.to_string()))?
+        let joined = task.await;
+        guard.finish();
+        let outcome = joined
+            .map_err(|e| {
+                eprintln!(
+                    "dn node: {}'s model run stopped: {e}",
+                    caller.plugin_id.as_str()
+                );
+                PluginError::unavailable(format!("{name}'s model run stopped unexpectedly"))
+            })?
             .map_err(|e| {
                 // The reason may name the model or its size; the add-on gets a plain failure.
                 eprintln!(
@@ -696,12 +737,49 @@ pub struct NodeJobHost {
     addons: Vec<AddonJobs>,
 }
 
-/// Sets its flag when dropped.
-struct DoneOnDrop(Arc<AtomicBool>);
+/// Held while a job waits for its model call. If the call's future is dropped (the job was
+/// stopped or timed out) or it panics before [`CallGuard::finish`], the model call is
+/// cancelled, so it doesn't go on generating with the model held. Either way the cancel
+/// watcher ends.
+struct CallGuard {
+    cancel: dn_agent::CancelToken,
+    done: Arc<AtomicBool>,
+    finished: bool,
+}
 
-impl Drop for DoneOnDrop {
+impl CallGuard {
+    fn finish(mut self) {
+        self.finished = true;
+    }
+}
+
+impl Drop for CallGuard {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::Relaxed);
+        if !self.finished {
+            self.cancel.cancel();
+        }
+        self.done.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Counts a model call's tokens when dropped, so a call that panics is charged too.
+struct UsageGuard {
+    db: Arc<Mutex<Connection>>,
+    run: dn_core::Id,
+    day: i64,
+    streamed: Arc<AtomicU64>,
+    reported: Option<u64>,
+}
+
+impl Drop for UsageGuard {
+    fn drop(&mut self) {
+        let used = self
+            .reported
+            .unwrap_or_else(|| self.streamed.load(Ordering::Relaxed).div_ceil(4));
+        let db = lock(&self.db);
+        if let Err(e) = budget::record_usage(&db, self.run, self.day, used) {
+            eprintln!("dn node: couldn't count an add-on job's model run: {e}");
+        }
     }
 }
 
@@ -755,6 +833,12 @@ impl JobHost for NodeJobHost {
             let Some((addon, registered)) = found else {
                 return Err(PluginError::unavailable("The add-on isn't running"));
             };
+            if !addon.grants.allows(Permission::Jobs) {
+                return Err(PluginError::new(
+                    ErrorKind::PermissionDenied,
+                    format!("{} isn't allowed to run jobs", addon.manifest.name),
+                ));
+            }
             let _active = self.backend.active_run(ctx.run, ctx.cancel.clone());
             let host = Host::new(
                 Arc::clone(&self.backend) as Arc<dyn HostBackend>,
@@ -991,6 +1075,10 @@ mod tests {
             b.setting_get(&c, "ran".into()).await.unwrap(),
             Some(serde_json::json!(true))
         );
+        // Turned off after the schedule was built: the next start is refused.
+        loaded[0].grants.revoke(Permission::Jobs);
+        let e = host.run_job(&jobs[0].key, &ctx).await.unwrap_err();
+        assert_eq!(e.kind, ErrorKind::PermissionDenied, "{e:?}");
     }
 
     mod background {
@@ -1324,6 +1412,49 @@ mod tests {
             // The prompt as measured plus the 400 streamed characters (100 tokens).
             let used = dn_jobs::budget::used(&b.db.lock().unwrap(), DAY).unwrap();
             assert!(used > 100, "{used}");
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_dropped_job_call_cancels_the_model_and_still_counts() {
+            let streamed = Arc::new(AtomicBool::new(false));
+            let (b, _) = setup_with(Some(Source::new(Arc::new(Hangs(Arc::clone(&streamed))))));
+            let caller = job(&b);
+            // The job's own token is never cancelled: only the future is dropped, as the
+            // scheduler does when a run times out.
+            let _active = b.active_run(caller.run, CancelToken::new());
+            {
+                let call = b.run_model(&caller, ModelSlot::Background, prompt());
+                let mut call = std::pin::pin!(call);
+                tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                    while !streamed.load(Ordering::SeqCst) {
+                        tokio::select! {
+                            _ = &mut call => panic!("the hanging run finished"),
+                            () = tokio::time::sleep(std::time::Duration::from_millis(20)) => {}
+                        }
+                    }
+                })
+                .await
+                .expect("the model's delta never arrived");
+            }
+            // The model is free again soon, so the call was cancelled, not left generating.
+            let loaded = Arc::clone(&b.loaded);
+            tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+                drop(loaded.lock().await);
+            })
+            .await
+            .expect("the dropped call still holds the model");
+            let used = dn_jobs::budget::used(&b.db.lock().unwrap(), DAY).unwrap();
+            assert!(used > 100, "{used}");
+        }
+
+        #[test]
+        fn a_split_model_is_named_so() {
+            use std::path::Path;
+            assert!(is_split_name(Path::new(
+                "/m/Qwen3-8B-Q8_0-00001-of-00002.gguf"
+            )));
+            assert!(!is_split_name(Path::new("/m/Qwen3-8B-Q8_0.gguf")));
+            assert!(!is_split_name(Path::new("/m/x-0001-of-0002.gguf")));
         }
     }
 
