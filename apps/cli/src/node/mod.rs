@@ -597,10 +597,35 @@ type AddonGrants = Arc<[AddonEntry]>;
 struct AddonEntry {
     manifest: dn_plugin_api::PluginManifest,
     grants: dn_plugin_api::GrantsHandle,
+    /// What the signed consent grants besides `grants`: the origins and the cloud-models
+    /// choice. Always replaced together with `grants` (see `set_in_force`).
+    extras: Arc<Mutex<SignedExtras>>,
     /// Whether it loaded. Only a running add-on takes a consent.
     running: bool,
     /// Why it isn't running, in `NotRunning::message`'s words.
     not_running: Option<String>,
+}
+
+/// The origins and the cloud-models choice a signed consent grants. Nothing on a Node reads
+/// them until Connect and cloud models are there, but they follow the grants exactly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SignedExtras {
+    origins: Vec<dn_core::origin::OriginId>,
+    models_cloud: bool,
+}
+
+impl AddonEntry {
+    /// Puts a consent in force: grants, origins and cloud choice in one step, with the
+    /// database still held by the caller.
+    fn set_in_force(&self, grants: dn_plugin_api::Grants, extras: SignedExtras) {
+        self.grants.replace(grants);
+        *self.extras.lock().unwrap_or_else(|p| p.into_inner()) = extras;
+    }
+
+    /// Takes everything a consent granted away.
+    fn clear_in_force(&self) {
+        self.set_in_force(dn_plugin_api::Grants::none(), SignedExtras::default());
+    }
 }
 
 fn lock(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
@@ -742,6 +767,10 @@ impl Node {
             .map(|a| AddonEntry {
                 manifest: a.manifest.clone(),
                 grants: a.grants.clone(),
+                extras: Arc::new(Mutex::new(SignedExtras {
+                    origins: a.signed_origins.clone(),
+                    models_cloud: a.signed_models_cloud,
+                })),
                 running: a.loaded(),
                 not_running: a.not_running.as_ref().map(|w| w.message(&a.manifest.name)),
             })
@@ -1241,7 +1270,7 @@ fn remove_member(
         if let Ok(forgotten) = &done {
             for a in shared.addon_grants.iter() {
                 if forgotten.contains(&a.manifest.id) {
-                    a.grants.replace(dn_plugin_api::Grants::none());
+                    a.clear_in_force();
                 }
             }
         }
@@ -1275,7 +1304,7 @@ fn undo_pairing(
     tx.commit()?;
     for a in addon_grants.iter() {
         if forgotten.contains(&a.manifest.id) {
-            a.grants.replace(dn_plugin_api::Grants::none());
+            a.clear_in_force();
         }
     }
     Ok(())
@@ -2461,6 +2490,11 @@ mod tests {
             !consent::tests::denied(&self.twin_grants(), &self.twin, p)
         }
 
+        fn twin_extras(&self) -> SignedExtras {
+            let e = self.grants.iter().find(|a| a.manifest.id == self.twin.id);
+            e.unwrap().extras.lock().unwrap().clone()
+        }
+
         fn stored_nonce(&self) -> Option<[u8; 16]> {
             dn_addons::consent::signed_consent(&lock(&self.db), &self.twin.id)
                 .unwrap()
@@ -2476,6 +2510,7 @@ mod tests {
     const N1: &str = "00000000000000000000000000000001";
     const N2: &str = "00000000000000000000000000000002";
     const N3: &str = "00000000000000000000000000000003";
+    const N4: &str = "00000000000000000000000000000004";
 
     fn refused(answer: &transport::ConsentAnswer) -> &str {
         match answer {
@@ -2536,6 +2571,12 @@ mod tests {
         assert_eq!(applied.origins, vec!["mcp:google-gmail".to_owned()]);
         assert!(applied.needs_consent.is_empty());
         assert_eq!(s.list().await[0], *applied, "the list shows the same");
+        let gmail = dn_core::origin::OriginId::mcp("google-gmail").unwrap();
+        assert_eq!(
+            s.twin_extras().origins,
+            vec![gmail],
+            "the origin is live too"
+        );
 
         // Memory denied: replaced live, network still allowed.
         let mut deny = s.body(N2, Some(N1));
@@ -2547,12 +2588,29 @@ mod tests {
         );
         assert!(!s.may(Memory) && s.may(Network));
 
+        // The tools request denied: its origin goes live with it, in the same step.
+        let mut tools_off = s.body(N4, Some(N2));
+        let i = tools_off["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|p| p["permission"] == "tools_call")
+            .unwrap();
+        tools_off["permissions"][i]["allowed"] = serde_json::json!(false);
+        tools_off["permissions"][0]["allowed"] = serde_json::json!(false);
+        let answer = s.send(&s.laptop, &tools_off).await;
+        assert!(
+            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            "{answer:?}"
+        );
+        assert!(s.twin_extras().origins.is_empty());
+
         // Refused: another desktop changed it meanwhile (`replaces` isn't the last nonce).
         // Nothing changes, though it would allow memory again.
         let answer = s.send(&s.laptop, &s.body(N3, Some(N1))).await;
         assert_eq!(refused(&answer), "superseded");
         assert!(!s.may(Memory) && s.may(Network));
-        assert_eq!(s.stored_nonce(), Some(0x2_u128.to_be_bytes()));
+        assert_eq!(s.stored_nonce(), Some(0x4_u128.to_be_bytes()));
         s.stop().await;
     }
 
@@ -2756,6 +2814,32 @@ mod tests {
         );
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
+    }
+
+    /// Putting a consent in force and taking it away change the grants, the origins and the
+    /// cloud-models choice together.
+    #[test]
+    fn grants_origins_and_the_cloud_choice_change_together() {
+        let m = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("twin").unwrap(),
+            "Twin",
+            "1.0.0",
+        );
+        let entry = AddonEntry {
+            manifest: m,
+            grants: dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+            extras: Arc::new(Mutex::new(SignedExtras::default())),
+            running: true,
+            not_running: None,
+        };
+        let on = SignedExtras {
+            origins: vec![dn_core::origin::OriginId::mcp("google-gmail").unwrap()],
+            models_cloud: true,
+        };
+        entry.set_in_force(dn_plugin_api::Grants::none(), on.clone());
+        assert_eq!(*entry.extras.lock().unwrap(), on);
+        entry.clear_in_force();
+        assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
     }
 
     /// A pairing that fails after the device was listed takes it off again with the consents
