@@ -28,7 +28,7 @@ pub struct Loaded {
     /// With [`Consent::Signed`]: the services whose content it may read (ADR-0022), each
     /// declared by a request the running manifest still makes. Empty with
     /// [`Consent::Stored`], where the app reads its own table.
-    pub signed_origins: Vec<OriginId>,
+    pub signed_origins: Vec<GrantedOrigin>,
     /// With [`Consent::Signed`]: `models` was allowed with cloud models. `false` with
     /// [`Consent::Stored`], where the app reads its own switch.
     pub signed_models_cloud: bool,
@@ -239,6 +239,23 @@ impl Serialize for SignedScope {
 pub struct SignedOrigin {
     pub origin: OriginId,
     pub request_sha256: [u8; 32],
+    /// The person allowed this service's content to go to a cloud model (ADR-0022
+    /// Amendment A). It counts only together with the add-on's `models` cloud choice.
+    pub cloud: bool,
+}
+
+/// A service whose content a signed consent lets the add-on read, with its cloud choice.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GrantedOrigin {
+    pub origin: OriginId,
+    pub cloud: bool,
+}
+
+/// Whether the add-on's content from `origin` may go to a cloud model: the add-on may use a
+/// cloud model at all (`models_cloud`) and the person allowed this origin's content to go
+/// there. An origin that isn't granted never may.
+pub fn cloud_allowed(models_cloud: bool, origins: &[GrantedOrigin], origin: &OriginId) -> bool {
+    models_cloud && origins.iter().any(|o| o.origin == *origin && o.cloud)
 }
 
 /// The grants, origins and cloud-models choice of `signed` for the running `manifest`: a
@@ -262,7 +279,7 @@ fn declares(request: &dn_plugin_api::PermissionRequest, origin: &OriginId) -> bo
 fn from_signed(
     manifest: &PluginManifest,
     signed: Option<&SignedGrants>,
-) -> (Grants, Vec<OriginId>, bool) {
+) -> (Grants, Vec<GrantedOrigin>, bool) {
     let Some(signed) = signed.filter(|s| s.enabled) else {
         return (Grants::none(), Vec::new(), false);
     };
@@ -323,7 +340,10 @@ fn from_signed(
                 .iter()
                 .any(|(h, r)| *h == o.request_sha256 && declares(r, &o.origin))
         })
-        .map(|o| o.origin.clone())
+        .map(|o| GrantedOrigin {
+            origin: o.origin.clone(),
+            cloud: o.cloud,
+        })
         .collect();
     let consent = dn_plugin_api::Consent::new(allowed)
         .with_chats(chats)
@@ -471,6 +491,31 @@ pub fn load<D: std::ops::Deref<Target = Connection>>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn names(v: Vec<GrantedOrigin>) -> Vec<OriginId> {
+        v.into_iter().map(|o| o.origin).collect()
+    }
+
+    #[test]
+    fn cloud_needs_the_origins_choice_and_the_models_choice() {
+        let gmail = OriginId::mcp("google-gmail").unwrap();
+        let other = OriginId::mcp("other").unwrap();
+        let yes = [GrantedOrigin {
+            origin: gmail.clone(),
+            cloud: true,
+        }];
+        let no = [GrantedOrigin {
+            origin: gmail.clone(),
+            cloud: false,
+        }];
+        assert!(cloud_allowed(true, &yes, &gmail));
+        // The add-on's models choice alone isn't enough, nor is the origin's alone.
+        assert!(!cloud_allowed(false, &yes, &gmail));
+        assert!(!cloud_allowed(true, &no, &gmail));
+        // An origin with no entry has no cloud consent.
+        assert!(!cloud_allowed(true, &yes, &other));
+        assert!(!cloud_allowed(true, &[], &gmail));
+    }
     use dn_plugin_api::{BoxFuture, Host, Id, PluginError, PluginId, Registrar};
 
     struct Addon {
@@ -702,6 +747,7 @@ mod tests {
             origins: vec![SignedOrigin {
                 origin: gmail.clone(),
                 request_sha256: req_hash(&given, &tools("mcp.google-gmail.*")),
+                cloud: true,
             }],
         };
         let (g, origins, cloud) = from_signed(&given, Some(&signed));
@@ -715,7 +761,13 @@ mod tests {
             assert!(g.allows(p), "{p:?}");
         }
         assert!(!g.allows(Permission::Notify), "decided no");
-        assert_eq!(origins, std::slice::from_ref(&gmail));
+        assert_eq!(
+            origins,
+            [GrantedOrigin {
+                origin: gmail.clone(),
+                cloud: true
+            }]
+        );
         assert!(cloud);
 
         // A new version with another host and other tools: only those two go, and the
@@ -788,10 +840,11 @@ mod tests {
                 .map(|(origin, request_sha256)| SignedOrigin {
                     origin,
                     request_sha256,
+                    cloud: false,
                 })
                 .collect(),
         };
-        let granted = |s: SignedGrants| from_signed(&m, Some(&s)).1;
+        let granted = |s: SignedGrants| names(from_signed(&m, Some(&s)).1);
         assert_eq!(
             granted(with(vec![(gmail.clone(), gmail_req)])),
             vec![gmail.clone()]
@@ -846,6 +899,7 @@ mod tests {
         let origin = SignedOrigin {
             origin: gmail.clone(),
             request_sha256: req_hash(&m, &tools("mcp.google-gmail.*")),
+            cloud: false,
         };
         let with = |permissions: Vec<SignedPermission>| SignedGrants {
             plugin: m.id.clone(),
@@ -875,7 +929,7 @@ mod tests {
             memory,
         ]);
         assert_eq!(
-            from_signed(&m, Some(&granted)).1,
+            names(from_signed(&m, Some(&granted)).1),
             std::slice::from_ref(&gmail)
         );
         for s in [&refused, &undecided, &odd] {
@@ -901,7 +955,7 @@ mod tests {
                 Consent::Signed(vec![s]),
             );
             assert!(l[0].loaded(), "{:?}", l[0].not_running);
-            assert_eq!(l[0].signed_origins, want);
+            assert_eq!(names(l[0].signed_origins.clone()), want);
         }
     }
 
