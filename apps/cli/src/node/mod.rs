@@ -1225,7 +1225,8 @@ fn remove_member(
 /// A device whose pairing failed after it was listed: off the list again, with any consent
 /// it signed and the grants from it, in one transaction like a removal. It never joined the
 /// group, but it was a listed member for a moment, and consents it signed in that moment
-/// must not outlive it.
+/// must not outlive it. Only the control channel (unix) calls it; tests run it everywhere.
+#[cfg(any(unix, test))]
 fn undo_pairing(
     db: &Mutex<Connection>,
     addon_grants: &AddonGrants,
