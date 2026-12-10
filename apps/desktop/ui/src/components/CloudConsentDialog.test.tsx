@@ -55,4 +55,11 @@ describe("CloudConsentDialog (#478)", () => {
     expect(screen.getByRole("button", { name: "Not now" })).toBeTruthy();
     expect(log.some((l) => l.startsWith("answered"))).toBe(false);
   });
+
+  it("Escape means Not now", async () => {
+    const calls: [string, boolean][] = [];
+    ui(async (id, a) => void calls.push([id, a]));
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
+    await waitFor(() => expect(calls).toEqual([["gmail", false]]));
+  });
 });

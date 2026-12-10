@@ -60,7 +60,9 @@ export function CloudConsentDialog({
     <Dialog
       open={open}
       onOpenChange={(o) => {
-        if (busy === null) onOpenChange(o);
+        // Escape or the close button means Not now: the answer is stored, so it isn't asked again.
+        if (!o && busy === null) void answer(false);
+        else if (o) onOpenChange(o);
       }}
       title={`Can ${service}'s content go to your cloud chat model?`}
       size="medium"
