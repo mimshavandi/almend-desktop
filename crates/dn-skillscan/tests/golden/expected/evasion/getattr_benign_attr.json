@@ -1,0 +1,9 @@
+{
+  "target": "evasion/getattr_benign_attr",
+  "score": 0,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": []
+}

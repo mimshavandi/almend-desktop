@@ -28,6 +28,10 @@ pub enum InferenceError {
     Http(String),
     #[error("server returned {status}: {body}")]
     Server { status: u16, body: String },
+    /// The request's adapter can't be used: not loaded with this model, or a strength out
+    /// of range (#589).
+    #[error("adapter: {0}")]
+    Adapter(String),
 }
 
 impl From<InferenceError> for CoreError {
@@ -63,6 +67,11 @@ impl From<InferenceError> for CoreError {
             InferenceError::ChatTemplate(_) => (
                 "This model's chat template doesn't work with this conversation. Pick another \
                  model."
+                    .to_string(),
+                vec![],
+            ),
+            InferenceError::Adapter(_) => (
+                "This adapter can't be used with this model. Detach it, or load the model again."
                     .to_string(),
                 vec![],
             ),

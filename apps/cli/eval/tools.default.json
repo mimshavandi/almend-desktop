@@ -1,0 +1,816 @@
+{
+ "schema": "dn.eval-tools.v1",
+ "system": "You are a helpful assistant. When a tool fits the request, call it; otherwise answer directly.",
+ "tools": [
+  {
+   "name": "artifact_create",
+   "description": "Create an artifact (a document, page or small app) shown next to the chat.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "Its title"
+     },
+     "type": {
+      "type": "string",
+      "description": "html, markdown, svg or code"
+     },
+     "content": {
+      "type": "string",
+      "description": "The full content"
+     }
+    }
+   }
+  },
+  {
+   "name": "search_chats",
+   "description": "Search the person's earlier chats.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to look for"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__github__create_issue",
+   "description": "Open a new issue in a GitHub repository.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string",
+      "description": "owner/name"
+     },
+     "title": {
+      "type": "string",
+      "description": "Issue title"
+     },
+     "body": {
+      "type": "string",
+      "description": "Issue text"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__github__list_pull_requests",
+   "description": "List open pull requests in a repository.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string",
+      "description": "owner/name"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__github__get_file",
+   "description": "Read a file from a repository at a branch or commit.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string",
+      "description": "owner/name"
+     },
+     "path": {
+      "type": "string",
+      "description": "File path"
+     },
+     "ref": {
+      "type": "string",
+      "description": "Branch or commit"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__github__merge_pull_request",
+   "description": "Merge a pull request.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string",
+      "description": "owner/name"
+     },
+     "number": {
+      "type": "string",
+      "description": "Pull request number"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__github__comment",
+   "description": "Add a comment to an issue or pull request.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "repo": {
+      "type": "string",
+      "description": "owner/name"
+     },
+     "number": {
+      "type": "string",
+      "description": "Issue or PR number"
+     },
+     "body": {
+      "type": "string",
+      "description": "Comment text"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__calendar__list_events",
+   "description": "List calendar events between two dates.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "start": {
+      "type": "string",
+      "description": "From (ISO date)"
+     },
+     "end": {
+      "type": "string",
+      "description": "Until (ISO date)"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__calendar__create_event",
+   "description": "Create a calendar event and invite attendees.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "title": {
+      "type": "string",
+      "description": "Event title"
+     },
+     "start": {
+      "type": "string",
+      "description": "When it starts"
+     },
+     "end": {
+      "type": "string",
+      "description": "When it ends"
+     },
+     "attendees": {
+      "type": "string",
+      "description": "Email addresses"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__calendar__delete_event",
+   "description": "Cancel and delete a calendar event.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "event_id": {
+      "type": "string",
+      "description": "The event"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__calendar__find_free_time",
+   "description": "Find free slots shared by several people.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "attendees": {
+      "type": "string",
+      "description": "Email addresses"
+     },
+     "duration": {
+      "type": "string",
+      "description": "Minutes"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__mail__search",
+   "description": "Search the mailbox for messages.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "Words, sender or subject"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__mail__send",
+   "description": "Send an email.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "type": "string",
+      "description": "Recipients"
+     },
+     "subject": {
+      "type": "string",
+      "description": "Subject line"
+     },
+     "body": {
+      "type": "string",
+      "description": "Message text"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__mail__draft",
+   "description": "Save an email as a draft without sending it.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "to": {
+      "type": "string",
+      "description": "Recipients"
+     },
+     "subject": {
+      "type": "string",
+      "description": "Subject line"
+     },
+     "body": {
+      "type": "string",
+      "description": "Message text"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__mail__read",
+   "description": "Read one email message in full.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "message_id": {
+      "type": "string",
+      "description": "The message"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__drive__search_files",
+   "description": "Search cloud drive files by name or content.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to look for"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__drive__read_file",
+   "description": "Read a document or spreadsheet from the cloud drive.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "file_id": {
+      "type": "string",
+      "description": "The file"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__drive__share_file",
+   "description": "Share a drive file with someone.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "file_id": {
+      "type": "string",
+      "description": "The file"
+     },
+     "email": {
+      "type": "string",
+      "description": "Who to share with"
+     },
+     "role": {
+      "type": "string",
+      "description": "reader or writer"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__drive__create_folder",
+   "description": "Create a folder in the cloud drive.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Folder name"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__notion__search",
+   "description": "Search Notion pages and databases.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to look for"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__notion__create_page",
+   "description": "Create a new Notion page.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "parent": {
+      "type": "string",
+      "description": "Parent page"
+     },
+     "title": {
+      "type": "string",
+      "description": "Page title"
+     },
+     "content": {
+      "type": "string",
+      "description": "Page text"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__notion__append_block",
+   "description": "Add text to the end of a Notion page.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "page_id": {
+      "type": "string",
+      "description": "The page"
+     },
+     "text": {
+      "type": "string",
+      "description": "Text to add"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__linear__create_issue",
+   "description": "Create a Linear issue in a team.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "team": {
+      "type": "string",
+      "description": "Team key"
+     },
+     "title": {
+      "type": "string",
+      "description": "Issue title"
+     },
+     "description": {
+      "type": "string",
+      "description": "Details"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__linear__list_my_issues",
+   "description": "List the Linear issues assigned to me.",
+   "input_schema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "mcp__linear__update_status",
+   "description": "Change a Linear issue's status.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "issue": {
+      "type": "string",
+      "description": "Issue id"
+     },
+     "status": {
+      "type": "string",
+      "description": "New status"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__slack__post_message",
+   "description": "Post a message to a Slack channel.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "channel": {
+      "type": "string",
+      "description": "Channel name"
+     },
+     "text": {
+      "type": "string",
+      "description": "Message text"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__slack__search_messages",
+   "description": "Search Slack messages.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to look for"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__slack__list_channels",
+   "description": "List the Slack channels I'm in.",
+   "input_schema": {
+    "type": "object",
+    "properties": {}
+   }
+  },
+  {
+   "name": "mcp__fs__read_file",
+   "description": "Read a file on this computer.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__fs__write_file",
+   "description": "Write a file on this computer.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "File path"
+     },
+     "content": {
+      "type": "string",
+      "description": "New content"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__fs__list_directory",
+   "description": "List the files in a folder on this computer.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "path": {
+      "type": "string",
+      "description": "Folder path"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__fs__search_files",
+   "description": "Find files on this computer by name.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "pattern": {
+      "type": "string",
+      "description": "Name pattern"
+     },
+     "path": {
+      "type": "string",
+      "description": "Where to look"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__sentry__list_issues",
+   "description": "List recent errors reported to Sentry for a project.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "project": {
+      "type": "string",
+      "description": "Project slug"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__sentry__get_event",
+   "description": "Show the details and stack trace of a Sentry error event.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "event_id": {
+      "type": "string",
+      "description": "The event"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__hf__search_models",
+   "description": "Search the Hugging Face Hub for models.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "query": {
+      "type": "string",
+      "description": "What to look for"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__hf__model_card",
+   "description": "Read a Hugging Face model's card.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "model": {
+      "type": "string",
+      "description": "owner/name"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__weather__forecast",
+   "description": "Get the weather forecast for a place.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "place": {
+      "type": "string",
+      "description": "City or place"
+     },
+     "days": {
+      "type": "string",
+      "description": "How many days"
+     }
+    }
+   }
+  },
+  {
+   "name": "mcp__translate__text",
+   "description": "Translate text into another language.",
+   "input_schema": {
+    "type": "object",
+    "properties": {
+     "text": {
+      "type": "string",
+      "description": "The text"
+     },
+     "target": {
+      "type": "string",
+      "description": "Target language"
+     }
+    }
+   }
+  }
+ ],
+ "cases": [
+  {
+   "id": "t01",
+   "ask": "Open an issue in acme/app saying the login button is broken on Safari.",
+   "expect": "mcp__github__create_issue"
+  },
+  {
+   "id": "t02",
+   "ask": "Which pull requests are still open in acme/app?",
+   "expect": "mcp__github__list_pull_requests"
+  },
+  {
+   "id": "t03",
+   "ask": "Merge PR 42 in acme/app, it's approved.",
+   "expect": "mcp__github__merge_pull_request"
+  },
+  {
+   "id": "t04",
+   "ask": "Leave a comment on acme/app issue 17 saying I'm on it.",
+   "expect": "mcp__github__comment"
+  },
+  {
+   "id": "t05",
+   "ask": "Show me the README of acme/app on main.",
+   "expect": "mcp__github__get_file"
+  },
+  {
+   "id": "t06",
+   "ask": "What's on my calendar next Monday?",
+   "expect": "mcp__calendar__list_events"
+  },
+  {
+   "id": "t07",
+   "ask": "Book a 30-minute meeting with dana@example.com tomorrow at 10.",
+   "expect": "mcp__calendar__create_event"
+  },
+  {
+   "id": "t08",
+   "ask": "Cancel the event with id ev_123.",
+   "expect": "mcp__calendar__delete_event"
+  },
+  {
+   "id": "t09",
+   "ask": "When are Dana and Lee both free for an hour this week?",
+   "expect": "mcp__calendar__find_free_time"
+  },
+  {
+   "id": "t10",
+   "ask": "Find the email from the landlord about the rent increase.",
+   "expect": "mcp__mail__search"
+  },
+  {
+   "id": "t11",
+   "ask": "Email lee@example.com that the report is ready.",
+   "expect": "mcp__mail__send"
+  },
+  {
+   "id": "t12",
+   "ask": "Write a draft to the team about Friday's offsite but don't send it.",
+   "expect": "mcp__mail__draft"
+  },
+  {
+   "id": "t13",
+   "ask": "Open the email with id msg_88 and tell me what it says.",
+   "expect": "mcp__mail__read"
+  },
+  {
+   "id": "t14",
+   "ask": "Look for the Q3 budget spreadsheet in my drive.",
+   "expect": "mcp__drive__search_files"
+  },
+  {
+   "id": "t15",
+   "ask": "Read the drive document file_55 and summarise it.",
+   "expect": "mcp__drive__read_file"
+  },
+  {
+   "id": "t16",
+   "ask": "Give sam@example.com edit access to file_55.",
+   "expect": "mcp__drive__share_file"
+  },
+  {
+   "id": "t17",
+   "ask": "Make a new folder called Invoices 2027 in my drive.",
+   "expect": "mcp__drive__create_folder"
+  },
+  {
+   "id": "t18",
+   "ask": "Do I have a Notion page about the onboarding checklist?",
+   "expect": "mcp__notion__search"
+  },
+  {
+   "id": "t19",
+   "ask": "Create a Notion page called Trip ideas under Personal.",
+   "expect": "mcp__notion__create_page"
+  },
+  {
+   "id": "t20",
+   "ask": "Add 'buy sunscreen' to the end of my Notion page pg_9.",
+   "expect": "mcp__notion__append_block"
+  },
+  {
+   "id": "t21",
+   "ask": "File a Linear ticket for the ENG team: crash when exporting PDFs.",
+   "expect": "mcp__linear__create_issue"
+  },
+  {
+   "id": "t22",
+   "ask": "What Linear issues are assigned to me?",
+   "expect": "mcp__linear__list_my_issues"
+  },
+  {
+   "id": "t23",
+   "ask": "Move Linear issue ENG-204 to Done.",
+   "expect": "mcp__linear__update_status"
+  },
+  {
+   "id": "t24",
+   "ask": "Tell the #general channel on Slack that the deploy is finished.",
+   "expect": "mcp__slack__post_message"
+  },
+  {
+   "id": "t25",
+   "ask": "Search Slack for what people said about the outage.",
+   "expect": "mcp__slack__search_messages"
+  },
+  {
+   "id": "t26",
+   "ask": "Which Slack channels am I a member of?",
+   "expect": "mcp__slack__list_channels"
+  },
+  {
+   "id": "t27",
+   "ask": "Read ~/notes/todo.txt for me.",
+   "expect": "mcp__fs__read_file"
+  },
+  {
+   "id": "t28",
+   "ask": "Save 'hello world' into ~/tmp/hello.txt.",
+   "expect": "mcp__fs__write_file"
+  },
+  {
+   "id": "t29",
+   "ask": "What files are in my Downloads folder?",
+   "expect": "mcp__fs__list_directory"
+  },
+  {
+   "id": "t30",
+   "ask": "Find every file named invoice*.pdf in my Documents.",
+   "expect": "mcp__fs__search_files"
+  },
+  {
+   "id": "t31",
+   "ask": "Any new errors in Sentry for the web-app project?",
+   "expect": "mcp__sentry__list_issues"
+  },
+  {
+   "id": "t32",
+   "ask": "Show the stack trace of Sentry event evt_7.",
+   "expect": "mcp__sentry__get_event"
+  },
+  {
+   "id": "t33",
+   "ask": "Find small German speech-recognition models on Hugging Face.",
+   "expect": "mcp__hf__search_models"
+  },
+  {
+   "id": "t34",
+   "ask": "What does the model card of mistralai/Mistral-7B say about its licence?",
+   "expect": "mcp__hf__model_card"
+  },
+  {
+   "id": "t35",
+   "ask": "Will it rain in Lisbon this weekend?",
+   "expect": "mcp__weather__forecast"
+  },
+  {
+   "id": "t36",
+   "ask": "Translate 'where is the train station' into Japanese.",
+   "expect": "mcp__translate__text"
+  },
+  {
+   "id": "t37",
+   "ask": "Make me a one-page HTML flyer for a bake sale.",
+   "expect": "artifact_create"
+  },
+  {
+   "id": "t38",
+   "ask": "What did we decide about the logo in an earlier chat?",
+   "expect": "search_chats"
+  },
+  {
+   "id": "t39",
+   "ask": "What is 17 times 23?",
+   "expect": null
+  },
+  {
+   "id": "t40",
+   "ask": "Write a short haiku about autumn.",
+   "expect": null
+  }
+ ]
+}

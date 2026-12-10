@@ -1,0 +1,17 @@
+{
+  "target": "evasion/importlib_find_spec",
+  "score": 9,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "AST3",
+      "severity": "medium",
+      "confidence": 0.75,
+      "file": "snippet.py",
+      "line": 2
+    }
+  ]
+}

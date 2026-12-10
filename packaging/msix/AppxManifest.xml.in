@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  MSIX manifest template for Demios Desktop (T-STORE-04, issue #56).
+  MSIX manifest template for Almend Desktop (T-STORE-04, issue #56).
   build-msix.mjs fills every {{…}} value; the identity values come from identity.json or the
   MSIX_* environment variables (packaging/msix/README.md). Don't put real Partner Center values
   in this file.
@@ -51,10 +51,10 @@
         <uap:DefaultTile Wide310x150Logo="Assets\Wide310x150Logo.png" />
       </uap:VisualElements>
       <Extensions>
-        <!-- demios:// add-model links (deeplink.rs). Installers register the scheme; a release
+        <!-- almend:// add-model links (deeplink.rs). Installers register the scheme; a release
              build never registers it itself, so the package has to. -->
         <uap:Extension Category="windows.protocol">
-          <uap:Protocol Name="demios">
+          <uap:Protocol Name="almend">
             <uap:DisplayName>Demios link</uap:DisplayName>
           </uap:Protocol>
         </uap:Extension>

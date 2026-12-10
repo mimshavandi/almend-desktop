@@ -7,11 +7,19 @@ const COMMANDS: &[&str] = &[
     "report_problem",
     "open_link",
     "list_mcp_servers",
+    // Settings › Tools › Sandbox on this computer (ADR-0021 Amendment B, with consent).
+    "sandbox_permission_status",
+    "sandbox_permission_allow",
+    "sandbox_permission_remove",
+    "sandbox_permission_cancel",
+    "mcp_sandbox_activity",
+    "pick_mcp_folder",
     "save_mcp_server",
     "remove_mcp_server",
     // Connect (ADR-0018): the reviewed services, and adding one as a tool server.
     "connect_catalogue",
     "connect_service",
+    "connect_own_app",
     "restore_mcp_server",
     "reconnect_mcp_server",
     "sign_in_mcp_server",
@@ -50,15 +58,56 @@ const COMMANDS: &[&str] = &[
     "restore_project",
     "move_conversation",
     "list_project_files",
+    // A project's data definitions (the Definitions card).
+    "list_definitions",
+    "save_definition",
+    "set_definition_status",
+    "delete_definition",
+    "restore_definition",
+    // Settings › Memory.
+    "get_memory",
+    "set_memory_settings",
+    "list_memories",
+    "list_pending_memories",
+    "memory_why",
+    "add_memory",
+    "edit_memory",
+    "keep_memory",
+    "dismiss_memory",
+    "dismiss_all_memories",
+    "undo_dismiss_memories",
+    "delete_memory",
+    "restore_memory",
+    "delete_all_memories",
+    "restore_all_memories",
+    "export_memories",
+    "list_memory_entities",
+    "memory_entity",
+    "list_waiting_map",
+    "add_memory_entity",
+    "add_memory_alias",
+    "remove_memory_alias",
+    "remove_memory_link",
+    "keep_memory_link",
+    "dismiss_memory_link",
+    "keep_entities_separate",
+    "dismiss_memory_merge",
+    "merge_memory_entities",
+    "undo_memory_merge",
+    "delete_memory_entity",
+    "restore_memory_entity",
     "add_project_files",
     "remove_project_file",
     "restore_project_file",
     "list_messages",
+    "get_chat_summary",
     "send_message",
     "regenerate",
     "stop_generation",
     "get_settings",
     "update_settings",
+    "model_context",
+    "set_model_context_size",
     "list_models",
     "check_keys",
     "node_overview",
@@ -85,6 +134,14 @@ const COMMANDS: &[&str] = &[
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
+    // The artifact pane's permissions (ADR-0024 §4).
+    "artifact_permissions",
+    "artifact_set_grant",
+    "artifact_clear_storage",
+    // The artifact bridge (ADR-0024 §4): main webview only.
+    "artifact_render_open",
+    "artifact_render_close",
+    "artifact_bridge_call",
     "watch_local_models",
     "download_model",
     "pause_download",
@@ -95,11 +152,19 @@ const COMMANDS: &[&str] = &[
     // Settings › Add-ons and the consent dialog (addons/commands.rs, ADR-0013).
     "addons_list",
     "addons_watch",
+    // Add-on views (ADR-0013 §9.3, #534).
+    "addon_views",
+    "addon_view_render",
+    "addon_view_press",
+    "addon_views_watch",
     "addon_detail",
     "addons_pending_consent",
     "addon_consent",
     "addon_set_permission",
+    "addon_set_origin_grant",
     "addon_set_enabled",
+    "addon_set_models_local_only",
+    "addon_cloud_consent_begin",
     "addons_start_jobs",
     "addons_paused",
     "addons_set_paused",
@@ -193,6 +258,104 @@ fn artifact_frame() {
     };
     std::fs::write(out.join("artifact-host.html"), hh).expect("write host page");
     std::fs::write(out.join("artifact-host.js"), hj).expect("write host script");
+
+    // The artifact library set (ADR-0024 §3, `dist/lib/`): its files in one blob, and an index
+    // of where each one is, with its SHA-256 from the sandbox build. Without a sandbox build
+    // the set is empty (every /lib/ request is a 404).
+    let lib = manifest.join("../../ui/artifact-sandbox/dist");
+    let lib_manifest = lib.join("lib/manifest.txt");
+    println!("cargo::rerun-if-changed={}", lib_manifest.display());
+    // The pinned hashes, from the repository (not from the build output).
+    let lock = manifest.join("../../ui/artifact-sandbox/lib.lock.json");
+    println!("cargo::rerun-if-changed={}", lock.display());
+    let (blob, index) = match std::fs::read_to_string(&lib_manifest) {
+        Ok(m) => {
+            let lock = std::fs::read_to_string(&lock)
+                .unwrap_or_else(|e| panic!("{}: {e}", lock.display()));
+            check_against_lock(&m, &lock);
+            artifact_lib(&lib, &m)
+        }
+        Err(_) => {
+            if std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some() {
+                panic!(
+                    "the artifact sandbox is not built ({} missing): run `npm run sandbox` in apps/desktop",
+                    lib_manifest.display()
+                );
+            }
+            // A frame shell without the library set is a sandbox built before the set existed.
+            if html.exists() {
+                println!(
+                    "cargo::warning=the artifact sandbox build is out of date (no dist/lib, the library set): run `npm run sandbox` in apps/desktop"
+                );
+            }
+            (Vec::new(), "[]".to_string())
+        }
+    };
+    std::fs::write(out.join("artifact-lib.bin"), blob).expect("write library set");
+    std::fs::write(out.join("artifact-lib.json"), index).expect("write library index");
+}
+
+/// The sandbox build's manifest must list exactly the files and hashes `lib.lock.json` pins
+/// (`{ "<path>": "<sha256>", … }`, one entry per line, as scripts/libs.mjs writes it): a stale
+/// or hand-edited `dist/lib/` fails the build instead of being embedded.
+fn check_against_lock(manifest: &str, lock: &str) {
+    let mut pinned: Vec<(String, String)> = lock
+        .lines()
+        .filter_map(|l| {
+            let l = l.trim().trim_end_matches(',');
+            let (path, hash) = l.split_once(": ")?;
+            Some((
+                path.trim_matches('"').to_string(),
+                hash.trim_matches('"').to_string(),
+            ))
+        })
+        .collect();
+    let mut built: Vec<(String, String)> = manifest
+        .lines()
+        .filter(|l| !l.is_empty())
+        .filter_map(|l| l.split_once(' '))
+        .map(|(p, h)| (p.to_string(), h.to_string()))
+        .collect();
+    pinned.sort();
+    built.sort();
+    assert!(
+        !pinned.is_empty() && pinned == built,
+        "ui/artifact-sandbox/dist/lib doesn't match lib.lock.json: rebuild it (npm run sandbox in apps/desktop)\n  pinned: {pinned:?}\n  built: {built:?}"
+    );
+}
+
+/// The library files `manifest.txt` lists (`<path> <sha256>` per line), concatenated, and the
+/// index `[{"path", "offset", "len", "sha256"}]` for `src/artifacts.rs`.
+fn artifact_lib(dist: &std::path::Path, manifest: &str) -> (Vec<u8>, String) {
+    let mut blob = Vec::new();
+    let mut index = Vec::new();
+    for line in manifest.lines().filter(|l| !l.is_empty()) {
+        let (path, sha256) = line
+            .split_once(' ')
+            .unwrap_or_else(|| panic!("library manifest line without a hash: {line}"));
+        // Written by scripts/libs.mjs; checked here so the JSON below needs no escaping.
+        assert!(
+            path.starts_with("/lib/")
+                && path.ends_with(".js")
+                && !path.contains("..")
+                && path
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"/@.-_".contains(&b))
+                && sha256.len() == 64
+                && sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+            "unexpected library manifest line: {line}"
+        );
+        let file = dist.join(path.trim_start_matches('/'));
+        println!("cargo::rerun-if-changed={}", file.display());
+        let bytes = std::fs::read(&file).unwrap_or_else(|e| panic!("{}: {e}", file.display()));
+        index.push(format!(
+            r#"{{"path":"{path}","offset":{},"len":{},"sha256":"{sha256}"}}"#,
+            blob.len(),
+            bytes.len()
+        ));
+        blob.extend_from_slice(&bytes);
+    }
+    (blob, format!("[{}]", index.join(",")))
 }
 
 // The distribution guard (T-STORE-08), shared with the app as `crate::distribution`.

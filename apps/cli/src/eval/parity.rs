@@ -49,7 +49,7 @@ pub const LANGS: &[&str] = &["en", "de"];
 pub const MAX_FILE_BYTES: u64 = 256 * 1024;
 const DEFAULT_MAX_STEPS: u32 = 8;
 /// Until R1 moves the app's prompt into the shared runtime.
-const STAND_IN_SYSTEM: &str = "You are Demios, a helpful assistant. Answer clearly and \
+const STAND_IN_SYSTEM: &str = "You are Almend, a helpful assistant. Answer clearly and \
                                accurately. Use the tools you are given when they help.";
 const DECLINED: &str = "The user declined this action.";
 
@@ -980,6 +980,7 @@ pub fn history(set: &Set, root: &SetRoot, case: &Case) -> Result<Vec<ChatMessage
             end_line: text.lines().count().max(1) as u32,
             text,
             score: 1.0,
+            origins: Default::default(),
         });
     }
     let (block, _) = dn_knowledge::context_block(&hits);
@@ -1111,6 +1112,24 @@ struct Item {
     turn: Turn,
 }
 
+/// Answers one case as `dn eval parity` does: the case's history, its mock tools, the
+/// eval loop settings. Shared with `dn eval references`, so references get the same input.
+pub async fn answer_case<'a>(
+    model: &dyn dn_core::chat::ChatModel,
+    model_ref: &dn_core::model::ModelRef,
+    caller: &str,
+    set: &'a Set,
+    case: &'a Case,
+    root: &'a SetRoot,
+    max_tokens: u32,
+) -> Result<(Turn, MockTools), String> {
+    let mut cfg = eval_config(caller, model_ref, Some(max_tokens));
+    cfg.max_steps = case.max_steps.unwrap_or(DEFAULT_MAX_STEPS);
+    let tools = MockTools::new(set, case, root);
+    let t = turn_with(model, &tools, &cfg, history(set, root, case)?).await;
+    Ok((t, tools))
+}
+
 pub async fn run(a: ParityArgs) -> Result<(), String> {
     if let Some(h) = &a.holdout {
         if in_git_work_tree(&h.join("prompts")) {
@@ -1140,10 +1159,16 @@ pub async fn run(a: ParityArgs) -> Result<(), String> {
     let n = cases.len();
     let mut items = Vec::with_capacity(n);
     for (i, (case, root)) in cases.into_iter().enumerate() {
-        let mut cfg = eval_config("eval.parity", &m.model_ref, Some(a.max_tokens));
-        cfg.max_steps = case.max_steps.unwrap_or(DEFAULT_MAX_STEPS);
-        let tools = MockTools::new(&set, case, root);
-        let t = turn_with(&m.chat, &tools, &cfg, history(&set, root, case)?).await;
+        let (t, tools) = answer_case(
+            &m.chat,
+            &m.model_ref,
+            "eval.parity",
+            &set,
+            case,
+            root,
+            a.max_tokens,
+        )
+        .await?;
         let calls = tools.calls();
         let check = check_tools(&case.expect.tool_calls, &calls);
         let data_check = check_data(&t.text, &case.expect, &tools.sheets());

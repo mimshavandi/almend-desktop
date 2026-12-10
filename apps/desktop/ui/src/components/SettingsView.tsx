@@ -1,6 +1,7 @@
-import { Blocks, Boxes, Cpu, ExternalLink, KeyRound, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
-import { Fragment, useCallback, useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
+import { AlmendLockup } from "./AlmendLogo";
 import {
   errorMessage,
   type AddModelLink,
@@ -32,22 +33,27 @@ import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
+import { SandboxPermissionCard } from "./SandboxPermission";
 import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
+import { MemoryPage } from "./Memory";
 import { Updates } from "./Updates";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
+import { ContextSize, ContextSizeTarget } from "./ContextSize";
 import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
-import { NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT } from "./privacyText";
+import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT } from "./privacyText";
 import { useToast } from "./toast";
 
-export type SettingsSection = "general" | "models" | "tools" | "skills" | "node" | "addons";
+export type SettingsSection = "general" | "models" | "tools" | "skills" | "memory" | "node" | "addons";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
 export interface SettingsRoute {
   section: SettingsSection;
   tab?: ModelsTab;
+  /** A model whose context size field to focus (a chat's "Set context size"). */
+  focus?: string;
 }
 
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
@@ -55,6 +61,7 @@ const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "models", label: "Models", icon: Boxes },
   { id: "tools", label: "Tools", icon: Wrench },
   { id: "skills", label: "Skills", icon: Sparkles },
+  { id: "memory", label: "Memory", icon: BookMarked },
   { id: "node", label: "Node", icon: Server },
   // Only in a build with add-ons (ADR-0013); the regular build never shows it.
   { id: "addons", label: "Add-ons", icon: Blocks },
@@ -88,9 +95,9 @@ function rememberRoute(r: SettingsRoute) {
   }
 }
 
-/** The privacy policy and accessibility statement on demios.io (T-STORE-05, T-STORE-13). */
-export const PRIVACY_URL = "https://demios.io/privacy";
-export const ACCESSIBILITY_URL = "https://demios.io/accessibility";
+/** The privacy policy and accessibility statement on almend.ai (T-STORE-05, T-STORE-13). */
+export const PRIVACY_URL = "https://almend.ai/privacy";
+export const ACCESSIBILITY_URL = "https://almend.ai/accessibility";
 
 interface Props {
   api: Api;
@@ -101,11 +108,13 @@ interface Props {
   onCatalog: (c: ModelCatalog) => void;
   /** MCP tool servers and their connection state. */
   servers: McpServerStatus[];
-  /** A demios:// link waiting for confirmation (T-INF-12). */
+  /** An almend:// link waiting for confirmation (T-INF-12). */
   addLink?: AddModelLink | null;
   onAddLinkClosed?: () => void;
   /** A newer version the launch check found (#95), shown in About › Updates. */
   launchUpdate?: UpdateCheck | null;
+  /** A model's context size was saved (a chat waiting on it offers Retry). */
+  onContextSizeSaved?: (modelRef: string) => void;
   /** Bring About › Updates into view (opened from the launch notice). */
   revealUpdates?: boolean;
 }
@@ -128,7 +137,12 @@ export function SettingsView({
   onAddLinkClosed,
   launchUpdate = null,
   revealUpdates = false,
+  onContextSizeSaved,
 }: Props) {
+  const contextTarget = useMemo(
+    () => ({ focus: route.focus ?? null, onSaved: (m: string) => onContextSizeSaved?.(m) }),
+    [route.focus, onContextSizeSaved],
+  );
   const toast = useToast();
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   // Settings › Tools: Connect and Tool servers reload when the other changes the servers.
@@ -246,6 +260,7 @@ export function SettingsView({
   );
 
   return (
+    <ContextSizeTarget.Provider value={contextTarget}>
     <section className="settings" aria-labelledby="settings-h">
       <div className="settings-layout">
         <nav className="settings-nav" aria-label="Settings sections">
@@ -318,16 +333,20 @@ export function SettingsView({
             <>
               <ConnectCard api={api} live={servers} version={toolsVersion} onChanged={toolsChanged} />
               <McpServersCard api={api} live={servers} version={toolsVersion} onChanged={toolsChanged} />
+              <SandboxPermissionCard api={api} onChanged={toolsChanged} />
             </>
           )}
 
           {section === "skills" && <SkillsCard api={api} />}
+
+          {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings api={api} />}
           {section === "addons" && <AddonsPage api={api} />}
         </div>
       </div>
     </section>
+    </ContextSizeTarget.Provider>
   );
 }
 
@@ -364,7 +383,7 @@ function ModelsPage({
         toast({ tone: "error", title: `Couldn't refresh the model list. ${errorMessage(e)}` }),
       );
   }, [api, onCatalog, toast]);
-  // A demios:// add-model link opens On this device, where the add panel is.
+  // An almend:// add-model link opens On this device, where the add panel is.
   const shown: ModelsTab = addLink !== null ? "device" : tab;
   const defaults: Defaults = {
     catalog,
@@ -439,7 +458,7 @@ function ModelsPage({
             {catalog.providers.map((p) => (
               <Fragment key={p.id}>
                 <ProviderRow api={api} provider={p} onCatalog={onCatalog} />
-                {p.key === "saved" && <ProviderModels catalog={catalog} provider={p} />}
+                {p.key === "saved" && <ProviderModels api={api} catalog={catalog} provider={p} />}
               </Fragment>
             ))}
           </section>
@@ -523,7 +542,7 @@ export function KeychainNotice({
   };
   const message =
     status.state === "checking"
-      ? "Your system keychain is locked or not answering, so Demios can't tell which API keys are saved. If it asked for a password, answer it, then choose Retry."
+      ? "Your system keychain is locked or not answering, so Almend can't tell which API keys are saved. If it asked for a password, answer it, then choose Retry."
       : status.message;
   return (
     <InlineMessage
@@ -605,7 +624,15 @@ function SlotRow({
 }
 
 /** A provider's models, once its key is saved, each with "Set as default" (#219). */
-function ProviderModels({ catalog, provider }: { catalog: ModelCatalog; provider: ProviderInfo }) {
+function ProviderModels({
+  api,
+  catalog,
+  provider,
+}: {
+  api: Api;
+  catalog: ModelCatalog;
+  provider: ProviderInfo;
+}) {
   const models = catalog.models.filter((m) => m.model_ref.startsWith(`byok:${provider.id}:`));
   if (models.length === 0) return null;
   return (
@@ -617,6 +644,7 @@ function ProviderModels({ catalog, provider }: { catalog: ModelCatalog; provider
             <div className="row-main">
               <span className="row-title">{name}</span>
               {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
+              {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
             </div>
             <span className="row-actions">
               <SetDefault modelRef={m.model_ref} name={name} />
@@ -808,7 +836,10 @@ function GeneralPage({
         <h2 id="about-h">About</h2>
         <div className="row">
           <div className="row-main">
-            <span className="row-title">Demios Desktop {info?.version ?? ""}</span>
+            <span className="row-title about-brand">
+              <AlmendLockup height="var(--dn-space-6)" />
+              <span>Desktop {info?.version ?? ""}</span>
+            </span>
             {(info?.channel != null || info?.commit != null) && (
               <span className="dn-help">
                 {[info.channel === "preview" ? "Preview build (unsigned)" : info.channel, info.commit && `commit ${info.commit}`]
@@ -817,7 +848,7 @@ function GeneralPage({
               </span>
             )}
             <span className="dn-help">
-              Answers come from the AI model you choose, on this computer or from a provider you add a key for. Demios
+              Answers come from the AI model you choose, on this computer or from a provider you add a key for. Almend
               doesn't check them: they can be wrong or made up, so verify anything important.
             </span>
           </div>
@@ -829,7 +860,7 @@ function GeneralPage({
 
       <section className="card" aria-labelledby="privacy-h">
         <h2 id="privacy-h">Privacy</h2>
-        <p className="dn-help">Demios collects no usage data. There is no Demios account and no Demios server.</p>
+        <p className="dn-help">Almend collects no usage data. There is no Almend account and no Almend server.</p>
         <h3 id="data-flow-h" className="card-subhead">
           Where your data goes
         </h3>
@@ -845,7 +876,7 @@ function GeneralPage({
             <span className="row-title">Model providers you add a key for</span>
             <span className="dn-help">
               Messages in chats that use a provider's models are sent to that provider under your account with them, and
-              their terms apply. {PROJECT_INSTRUCTIONS_SENT}
+              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT}
             </span>
           </li>
           <li>
@@ -868,7 +899,7 @@ function GeneralPage({
             <li>
               <span className="row-title">GitHub, for updates</span>
               <span className="dn-help">
-                When you select Check for updates, once when Demios starts if you turned that on, and the download after
+                When you select Check for updates, once when Almend starts if you turned that on, and the download after
                 you confirm an update. Nothing else is sent.
               </span>
             </li>
@@ -892,16 +923,16 @@ function GeneralPage({
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(PRIVACY_URL)}>
               Privacy policy
             </Button>
-            <span className="dn-help">What Demios does with your data, on demios.io.</span>
+            <span className="dn-help">What Almend does with your data, on almend.ai.</span>
           </li>
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(ACCESSIBILITY_URL)}>
               Accessibility statement
             </Button>
-            <span className="dn-help">How accessible Demios is and how to report a barrier, on demios.io.</span>
+            <span className="dn-help">How accessible Almend is and how to report a barrier, on almend.ai.</span>
           </li>
         </ul>
-        <p className="dn-help">Demios asks before it opens a page in your browser.</p>
+        <p className="dn-help">Almend asks before it opens a page in your browser.</p>
         <Licences />
       </section>
 
@@ -910,7 +941,7 @@ function GeneralPage({
         <div className="row">
           <div className="row-main">
             <span className="dn-help">
-              Chats, projects, settings, tool history, downloaded models, and the keys and sign-ins Demios saved in your
+              Chats, projects, settings, tool history, downloaded models, and the keys and sign-ins Almend saved in your
               keychain. You can't undo this.
             </span>
           </div>

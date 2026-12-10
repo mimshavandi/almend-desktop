@@ -1,7 +1,7 @@
 // npm run test:scripts (T-STORE-07): the licence checks that gate CI.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { acceptedIds, applyOverrides, build, dedupe, excludeNpm, listRequired, missingRequired, npmExceptions, satisfied } from "./licenses.mjs";
+import { acceptedIds, applyOverrides, applyTexts, build, dedupe, excludeNpm, listRequired, missingRequired, npmExceptions, satisfied } from "./licenses.mjs";
 import { npmLs } from "./npm-licenses.mjs";
 
 const accepted = new Set(["MIT", "Apache-2.0", "ISC", "Apache-2.0 WITH LLVM-exception"]);
@@ -53,9 +53,9 @@ test("texts are stored once and referenced by index", () => {
   assert.deepEqual(data.packages.map((p) => p.texts), [[0], [0, 1]]);
 });
 
-test("llama.cpp and SQLite must be listed", () => {
+test("llama.cpp, SQLite, SQLCipher and OpenSSL must be listed", () => {
   const data = { packages: [{ name: "SQLite" }], texts: [] };
-  assert.deepEqual(missingRequired(data), ["llama.cpp and ggml"]);
+  assert.deepEqual(missingRequired(data), ["llama.cpp and ggml", "SQLCipher", "OpenSSL"]);
 });
 
 test("release builds require the list; dev and debug builds may skip it", () => {
@@ -109,6 +109,21 @@ test("licence overrides fill only a missing field, for the exact version", () =>
     { name: "x", version: "1", licence: "GPL-3.0", texts: ["t"] },
   ];
   assert.deepEqual(applyOverrides(list, [...o, { name: "x", version: "1", licence: "MIT" }]).map((p) => p.licence), ["MIT", "", "GPL-3.0"]);
+});
+
+test("npm licence texts fill only a missing text, for the pinned version, with a reason", () => {
+  const list = [
+    { name: "seedrandom", version: "3.0.5", licence: "MIT", texts: [] },
+    { name: "seedrandom", version: "3.0.6", licence: "MIT", texts: [] },
+    { name: "has-file", version: "1", licence: "MIT", texts: ["its own"] },
+  ];
+  const e = [
+    { name: "seedrandom", version: "3.0.5", text_files: ["licenses/seedrandom.txt"], reason: "from its source" },
+    { name: "has-file", version: "1", text_files: ["licenses/other.txt"], reason: "r" },
+  ];
+  const out = applyTexts(list, e, (f) => `text of ${f}`);
+  assert.deepEqual(out.map((p) => p.texts), [["text of licenses/seedrandom.txt"], [], ["its own"]]);
+  assert.throws(() => applyTexts(list, [{ name: "x", version: "1", text_files: [] }], String), /need a name, version, text_files and a reason/);
 });
 
 test("a dependency that isn't installed fails instead of being skipped", async () => {

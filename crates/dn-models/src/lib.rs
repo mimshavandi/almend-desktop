@@ -6,8 +6,11 @@
 //! No llama.cpp dependency: the fit estimator works from the GGUF header alone, so it runs
 //! in CI and in the UI before a model is ever loaded.
 
+pub mod adapter;
+pub mod adapter_store;
 pub mod cache;
 pub mod catalog;
+pub mod check;
 pub mod compute;
 pub mod download;
 pub mod fit;
@@ -15,11 +18,14 @@ pub mod gguf;
 pub mod hub;
 pub mod kind;
 pub mod link;
+pub mod official;
 pub mod template;
 #[cfg(test)]
 mod testserver;
+#[cfg(windows)]
+mod winfile;
 
-pub use catalog::{Catalog, CatalogEntry, Recommendation};
+pub use catalog::{Catalog, CatalogEntry, EffectiveContext, LoadPin, Recommendation};
 pub use fit::{FitReport, Machine, MemoryKind, ModelFootprint, fit};
 pub use gguf::Gguf;
 
@@ -39,4 +45,10 @@ pub fn detect_machine() -> Machine {
     } else {
         Machine::cpu_only(ram)
     }
+}
+
+/// Schema migrations for this crate (the `adapter_` tables, #589), in order; new ones are
+/// only appended. `dn-store` runs them.
+pub fn migrations() -> &'static [&'static str] {
+    &[adapter_store::MIGRATION]
 }

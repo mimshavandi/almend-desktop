@@ -33,6 +33,7 @@ Docs for people who use, build or contribute to Demios Desktop. Start with the [
 | [design/design-system.md](design/design-system.md) | Tokens, components, states, writing and accessibility rules |
 | [design/preview.html](design/preview.html) | A preview of the tokens and components |
 | [design/dn-sync.md](design/dn-sync.md) | How devices and a Demios Node keep one data set: records, clock, deletes, conflicts, the group key, and Relay mailboxes (draft) |
+| [design/data-origin.md](design/data-origin.md) | How content from a connected service carries its origin, expires after 30 days and is purged when access ends; the contract each storing crate implements |
 
 ## Security and privacy
 
@@ -46,7 +47,7 @@ Docs for people who use, build or contribute to Demios Desktop. Start with the [
 
 | Doc | What it covers |
 |---|---|
-| [store/](store/README.md) | Store and signing readiness: the audit, its findings and the proposed fixes. Store submissions are deferred; the first releases are installers on GitHub Releases and demios.io |
+| [store/](store/README.md) | Store and signing readiness: the audit, its findings and the proposed fixes. Store submissions are deferred; the first releases are installers on GitHub Releases and almend.ai |
 | [store/review-notes.md](store/review-notes.md) | Draft notes for store reviewers |
 | [store/updates.md](store/updates.md) | Signed updates for direct downloads: how they work, the key setup and what a release publishes |
 | [../packaging/msix/README.md](../packaging/msix/README.md) | Building the Microsoft Store (MSIX) package (submission deferred) |
