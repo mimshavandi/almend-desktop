@@ -73,6 +73,17 @@ pub enum ToolFlag {
     Changed,
 }
 
+/// Who marked a tool "always ask first" (ADR-0013 §9.4).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ApprovalMark {
+    /// The person did, and can undo it.
+    You,
+    /// The Connect catalogue's entry for the server says so; only removing the server
+    /// (or a catalogue that no longer says it) ends it.
+    Catalogue,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize)]
 pub struct ToolView {
     /// Capability id, `mcp.<server>.<tool>`.
@@ -93,6 +104,9 @@ pub struct ToolView {
     /// It sends, answers or pays: it always asks and every call is recorded; only "Ask
     /// every time" and "Off" can be chosen.
     pub approval_required: bool,
+    /// Who marked it (`approval_required`): the person, or the Connect catalogue (which
+    /// can't be undone here). None when it isn't marked.
+    pub approval_required_by: Option<ApprovalMark>,
     pub flag: Option<ToolFlag>,
     /// Sent back by "Mark reviewed", so only the version the user saw is recorded.
     pub fingerprint: String,
@@ -461,6 +475,7 @@ pub fn views(
                 disabled: c.disabled,
                 choice: ToolChoice::of(settings.tool_overrides.get(&c.spec.id)),
                 approval_required: c.spec.approval_required,
+                approval_required_by: marked_by(settings, c),
                 flag: flag(settings, c, &fp),
                 fingerprint: fp,
             }
@@ -474,6 +489,30 @@ pub fn views(
             .then_with(|| a.name.cmp(&b.name))
     });
     rows
+}
+
+/// Whether the Connect catalogue's rules for `c`'s server mark the tool "always ask first".
+fn catalogue_marks(settings: &Settings, c: &McpCapability) -> bool {
+    settings
+        .connect_tools
+        .get(&c.server_id)
+        .and_then(|r| r.tool(&c.tool_name))
+        .is_some_and(|t| t.approval_required)
+}
+
+/// Who marked the tool: the catalogue (which wins, as it can't be undone) or the person.
+fn marked_by(settings: &Settings, c: &McpCapability) -> Option<ApprovalMark> {
+    if catalogue_marks(settings, c) {
+        Some(ApprovalMark::Catalogue)
+    } else if settings
+        .tool_overrides
+        .get(&c.spec.id)
+        .is_some_and(|o| o.approval_required)
+    {
+        Some(ApprovalMark::You)
+    } else {
+        None
+    }
 }
 
 /// A tool the user marked reviewed, with the fingerprint the screen showed them.
@@ -576,6 +615,41 @@ impl crate::state::AppState {
         self.mcp_tools_view(server_id)
     }
 
+    /// Marks a tool "always ask first", or takes the person's own mark off (#330). A mark
+    /// from the Connect catalogue can't be taken off here. The person's stored choice
+    /// stays, but isn't used while the mark is on. Blocking (settings).
+    pub fn set_mcp_tool_always_ask(
+        &self,
+        server_id: &str,
+        tool: &str,
+        on: bool,
+    ) -> IpcResult<ServerToolsView> {
+        let exec = self.tools_executor()?;
+        let mut settings = self.settings()?;
+        if !settings.mcp_servers.iter().any(|s| s.id == server_id) {
+            return Err(IpcError::new("not_found", "That server no longer exists."));
+        }
+        let caps = exec.capabilities();
+        let id = dn_tools::capability::capability_id(server_id, tool);
+        let cap = caps
+            .iter()
+            .find(|c| c.spec.id == id)
+            .ok_or_else(|| IpcError::new("not_found", "That tool isn't offered any more."))?;
+        if !on && catalogue_marks(&settings, cap) {
+            return Err(IpcError::invalid(
+                "The Connect list marks this tool, so it can't be turned off here.",
+            ));
+        }
+        let mut ov = settings.tool_overrides.remove(&id).unwrap_or_default();
+        ov.approval_required = on;
+        if ov != CapabilityOverride::default() {
+            settings.tool_overrides.insert(id, ov);
+        }
+        self.save_settings(&settings)?;
+        self.apply_tool_policy(exec, None)?;
+        self.mcp_tools_view(server_id)
+    }
+
     /// Marks tools reviewed, each only if it is still the version the user was shown (its
     /// fingerprint matches the connected tool). Blocking (settings).
     pub fn mark_mcp_tools_reviewed(
@@ -675,6 +749,54 @@ mod tests {
         for c in [ToolChoice::AlwaysAsk, ToolChoice::Off, ToolChoice::Default] {
             assert!(allowed_choice(true, c).is_ok());
         }
+    }
+
+    /// The person's own mark shows as theirs and ignores a stored "run without asking"; the
+    /// catalogue's wins and is shown as the catalogue's (#330).
+    #[test]
+    fn who_marked_a_tool_is_shown_and_a_stored_run_without_asking_is_ignored() {
+        let mut settings = Settings::default();
+        let send = tool("send", "Sends mail", read_only());
+        // Not marked.
+        let caps = connect(&settings, "mail", std::slice::from_ref(&send), true);
+        assert_eq!(
+            views(&settings, "mail", true, &caps)[0].approval_required_by,
+            None
+        );
+
+        // The person's mark, over a stored "Run without asking".
+        settings.tool_overrides.insert(
+            "mcp.mail.send".into(),
+            CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                approval_required: true,
+                ..Default::default()
+            },
+        );
+        let caps = connect(&settings, "mail", std::slice::from_ref(&send), true);
+        let v = &views(&settings, "mail", true, &caps)[0];
+        assert_eq!(v.approval_required_by, Some(ApprovalMark::You));
+        assert_eq!(v.choice, ToolChoice::RunWithoutAsking, "the choice is kept");
+        assert_eq!(v.approval, ApprovalPolicy::AlwaysAsk, "but not used");
+        assert!(!v.runs_without_asking);
+
+        // The catalogue's mark wins, even with the person's own.
+        settings.connect_tools.insert(
+            "mail".into(),
+            crate::connect::ToolRules {
+                tools: vec![crate::connect::Tool {
+                    name: "send".into(),
+                    risk: RiskTier::ExternalWrite,
+                    approval_required: true,
+                }],
+                only_listed: false,
+            },
+        );
+        let caps = connect(&settings, "mail", &[send], true);
+        assert_eq!(
+            views(&settings, "mail", true, &caps)[0].approval_required_by,
+            Some(ApprovalMark::Catalogue)
+        );
     }
 
     #[test]
