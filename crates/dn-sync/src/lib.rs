@@ -16,7 +16,9 @@
 //! - [`session`]: a sync round between a device and its Node on the direct route (step 4).
 //! - [`snapshot`]: snapshots and compaction, so a new device doesn't replay the whole
 //!   history (#294).
-//! - [`signed`]: the nonce table every signed message to a Node shares (ADR-0014 §6a).
+//! - [`signed`]: the envelope every signed message to a Node shares (ADR-0014 §6a), signed
+//!   on the sending device and verified on the Node, its nonce table, and the transaction
+//!   that applies one.
 
 pub mod at_rest;
 pub mod b64;
