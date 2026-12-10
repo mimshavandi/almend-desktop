@@ -7,6 +7,14 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "dn_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dn"
+path = "src/main.rs"
+
 [features]
 cuda = ["dn-inference/cuda"]
 vulkan = ["dn-inference/vulkan"]
@@ -31,6 +39,7 @@ dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["cli
 dn-licence.workspace = true
 dn-jobs.workspace = true
 dn-plugin-api.workspace = true
+dn-addons.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true

@@ -1091,14 +1091,18 @@ async fn thinking_switch_follows_policy_per_server_family() {
     assert_eq!(on["think"], true);
     assert!(on.get("chat_template_kwargs").is_none() && on.get("reasoning_effort").is_none());
     assert_eq!(body_sent(Ollama, "extract.fields").await["think"], false);
-    // Unknown servers and LM Studio get nothing server-specific.
-    for fam in [Unknown, LmStudio] {
-        let b = body_sent(fam, "chat.reply").await;
-        assert!(
-            b.get("chat_template_kwargs").is_none() && b.get("think").is_none(),
-            "{fam:?}"
-        );
-    }
+    // LM Studio gets nothing server-specific.
+    let b = body_sent(LmStudio, "chat.reply").await;
+    assert!(b.get("chat_template_kwargs").is_none() && b.get("think").is_none());
+    // A server we don't recognise (#696) gets the same switch as llama.cpp.
+    assert_eq!(
+        body_sent(Unknown, "chat.reply").await["chat_template_kwargs"],
+        json!({"enable_thinking": true})
+    );
+    assert_eq!(
+        body_sent(Unknown, "extract.fields").await["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
 }
 
 #[tokio::test]
@@ -1238,4 +1242,125 @@ async fn detection_skips_non_compatible_providers() {
     let c = cfg("openai", ProviderKind::OpenAi, &srv.base);
     assert_eq!(detect_server_family(&c).await, ServerFamily::Unknown);
     assert!(srv.requests().is_empty());
+}
+
+/// #369: Anthropic's own web search. The request carries the web_search tool; its search
+/// runs on Anthropic's side (no tool call for us); the pages the answer cited come once
+/// each, web addresses only, before `Done`.
+#[tokio::test]
+async fn anthropic_native_web_search_sends_the_tool_and_returns_citations() {
+    let srv = serve(vec![Reply::sse("anthropic/web_search.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-4-5", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    let evs = collect(&*p, req).await.unwrap();
+    assert_eq!(text(&evs), "Rust 1.99 is out.");
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, StreamEvent::ToolCall { .. }))
+    );
+    let cites: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::WebCitations { citations } => Some(citations.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cites.len(), 1, "one event");
+    assert_eq!(
+        cites[0],
+        vec![dn_core::chat::WebCitation {
+            url: "https://example.org/rust".into(),
+            title: Some("Rust release".into()),
+            cited_text: Some("Rust 1.99 is out.".into()),
+        }]
+    );
+    let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
+    assert!(
+        at(|e| matches!(e, StreamEvent::WebCitations { .. }))
+            < at(|e| matches!(e, StreamEvent::Done { .. }))
+    );
+    let b = &srv.requests()[0].body;
+    let tool = b["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "web_search")
+        .expect("the web_search tool");
+    assert_eq!(tool["type"], "web_search_20250305");
+    assert_eq!(tool["max_uses"], 3);
+}
+
+#[tokio::test]
+async fn without_native_search_no_search_tool_is_sent() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    collect(
+        &*p,
+        request("byok:anthropic:claude-sonnet-4-5", "chat.reply"),
+    )
+    .await
+    .unwrap();
+    assert!(srv.requests()[0].body.get("tools").is_none());
+}
+
+/// A search that paused can't be resumed from a chat: it fails clearly, never ends
+/// mid-answer as if complete.
+#[tokio::test]
+async fn a_paused_anthropic_search_fails_clearly() {
+    let srv = serve(vec![Reply::sse("anthropic/web_search_paused.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-4-5", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    match collect(&*p, req).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => {
+            assert!(
+                user_message.contains("web search took too long"),
+                "{user_message}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// OpenAI's and Gemini's own search aren't wired yet: asked for, the request is refused
+/// before anything is sent, never answered without searching.
+#[tokio::test]
+async fn native_search_on_a_provider_without_it_is_refused_before_sending() {
+    for (kind, id, model) in [
+        (ProviderKind::OpenAi, "openai", "byok:openai:gpt-test"),
+        (ProviderKind::Gemini, "gemini", "byok:gemini:gemini-test"),
+    ] {
+        let srv = serve(vec![]).await;
+        let p = build(cfg(id, kind, &srv.base)).unwrap();
+        let mut req = request(model, "chat.reply");
+        req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+        match collect(&*p, req).await {
+            Err(CoreError::ModelUnavailable { user_message, .. }) => {
+                assert!(
+                    user_message.contains("can't search the web"),
+                    "{user_message}"
+                )
+            }
+            other => panic!("{id}: {other:?}"),
+        }
+        assert!(srv.requests().is_empty(), "{id}: nothing sent");
+    }
+}
+
+/// A search Anthropic reports as failed ends the call with a clear error, never an
+/// unsearched answer.
+#[tokio::test]
+async fn a_failed_anthropic_search_fails_clearly() {
+    let srv = serve(vec![Reply::sse("anthropic/web_search_failed.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-4-5", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    match collect(&*p, req).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
+            user_message.contains("web search failed (too_many_requests)"),
+            "{user_message}"
+        ),
+        other => panic!("{other:?}"),
+    }
 }
