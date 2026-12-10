@@ -41,9 +41,11 @@ impl signed::Kind for AddonConsent {
     }
 }
 
-/// The most a consent message may be. A real one is a few KiB (a handful of requests); the
-/// cap keeps a member who has no valid signature from making the Node parse megabytes.
-pub const MAX_MESSAGE: usize = 64 * 1024;
+/// The most a consent message may be: 16 KiB, the most an inner call over the Relay may be
+/// (ADR-0016), so a consent is accepted or refused the same on the direct route and the
+/// Relay. A real one is a few KiB (a handful of requests); the cap also keeps a member who
+/// has no valid signature from making the Node parse more.
+pub const MAX_MESSAGE: usize = 16 * 1024;
 
 /// A consent as a desktop sends it in `AddonConsent`: the label and `body` (the signed
 /// fields, ADR-0014 §6a "What's signed") in canonical JSON, and its Ed25519 signature by
