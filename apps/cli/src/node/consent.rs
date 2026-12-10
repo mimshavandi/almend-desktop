@@ -117,7 +117,7 @@ pub(crate) mod tests {
     /// The laptop's consent, applied as the Node does, and its stored row.
     fn applied(w: &World) -> StoredConsent {
         let v = w.check().unwrap();
-        dn_addons::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
+        dn_addons::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}).unwrap();
         dn_addons::consent::signed_consent(&w.conn, &w.addons[0].id)
             .unwrap()
             .unwrap()

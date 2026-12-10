@@ -101,9 +101,10 @@ impl World {
                 replaces: env.replaces,
             },
             NOW,
-            || signer_holds::<Ping>(&self.conn, env.signer, env.signed_at).unwrap(),
+            |tx| signer_holds::<Ping>(tx, env.signer, env.signed_at).unwrap(),
             |_| Ok(None),
             |_| Ok(()),
+            || {},
         )
         .map_err(|e| e.code().unwrap_or("storage").to_string())?;
         Ok(payload)
@@ -142,7 +143,7 @@ fn a_nonce_used_under_one_label_is_replayed_under_another() {
         addons: std::slice::from_ref(&twin),
     };
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
-    crate::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
+    crate::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}).unwrap();
     assert_eq!(
         w.apply_ping(&w.laptop, &w.ping(&w.laptop, 7, "x")),
         Err("replayed".into())
@@ -154,7 +155,7 @@ fn a_nonce_used_under_one_label_is_replayed_under_another() {
     let (m, s) = test_util::signed(&w.laptop, &body);
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
     assert_eq!(
-        crate::consent::apply_consent(&w.conn, &v.consent, NOW, || true),
+        crate::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}),
         Err(crate::consent::ConsentRefusal::Replayed)
     );
     // Another signer may draw the same bytes under either label.
@@ -180,7 +181,7 @@ fn the_caps_count_every_kind_together() {
         addons: std::slice::from_ref(&twin),
     };
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
-    crate::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
+    crate::consent::apply_consent(&w.conn, &v.consent, NOW, |_| true, || {}).unwrap();
     assert_eq!(
         w.apply_ping(&w.laptop, &w.ping(&w.laptop, 1, "x")),
         Err("too_many".into())

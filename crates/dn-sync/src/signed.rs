@@ -228,8 +228,8 @@ pub fn check_signer<K: Kind>(
     Ok(())
 }
 
-/// Step 3's membership again, for [`apply`]'s `still_valid`, through the transaction's own
-/// connection: `signer` is still a member of a kind in `K::SIGNERS`, and joined no later
+/// Step 3's membership again, for [`apply`]'s `still_valid`, through the open transaction
+/// it's handed: `signer` is still a member of a kind in `K::SIGNERS`, and joined no later
 /// than `signed_at`. An error is a device list that can't be read.
 pub fn signer_holds<K: Kind>(
     conn: &Connection,
@@ -383,9 +383,9 @@ pub fn prune_nonces(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
 
 /// Applies a verified message in one `BEGIN IMMEDIATE` transaction, in this order:
 /// - the signer must be in its canonical form ([`ApplyRefusal::Malformed`]);
-/// - `still_valid` (the caller checks membership and the pairing floor again, through the
-///   same `conn`: it runs inside the transaction, so it must not lock the connection again)
-///   refuses with [`ApplyRefusal::NotAMember`];
+/// - `still_valid` (the caller checks membership and the pairing floor again, on the open
+///   transaction it's handed, e.g. with [`signer_holds`]; it must not lock the connection
+///   again) refuses with [`ApplyRefusal::NotAMember`];
 /// - `replaces` must equal what `last_nonce` reads (the caller's own record of the last
 ///   applied nonce, `None` if there's none) ([`ApplyRefusal::Superseded`]);
 /// - expired nonces are pruned; the pair (signer, nonce) mustn't be recorded under any label
@@ -394,13 +394,20 @@ pub fn prune_nonces(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
 ///
 /// Then it records the nonce for [`NONCE_KEPT_MS`], runs `write` and commits. All of it, or
 /// none: an error from `write` rolls back the nonce too.
+///
+/// `in_force` puts the message's effect on the caller's live state (what it holds in memory
+/// beside the database). It runs once the commit succeeded, never on a refusal or a failed
+/// commit, and before `apply` returns: while `conn` is still borrowed, so a caller holding
+/// the connection's lock still holds it, and nothing else that takes that lock (a removal,
+/// say) can come between the commit and the live state.
 pub fn apply<E: From<ApplyRefusal>>(
     conn: &Connection,
     nonce: &Nonce<'_>,
     now_ms: i64,
-    still_valid: impl FnOnce() -> bool,
+    still_valid: impl FnOnce(&Connection) -> bool,
     last_nonce: impl FnOnce(&Connection) -> rusqlite::Result<Option<[u8; 16]>>,
     write: impl FnOnce(&Connection) -> Result<(), E>,
+    in_force: impl FnOnce(),
 ) -> Result<(), E> {
     let r = |e: rusqlite::Error| E::from(ApplyRefusal::from(e));
     let tx =
@@ -415,7 +422,7 @@ pub fn apply<E: From<ApplyRefusal>>(
     {
         return Err(ApplyRefusal::Malformed.into());
     }
-    if !still_valid() {
+    if !still_valid(&tx) {
         return Err(ApplyRefusal::NotAMember.into());
     }
     if last_nonce(&tx).map_err(r)? != nonce.replaces {
@@ -470,6 +477,7 @@ pub fn apply<E: From<ApplyRefusal>>(
     .map_err(r)?;
     write(&tx)?;
     tx.commit().map_err(r)?;
+    in_force();
     Ok(())
 }
 
@@ -511,7 +519,7 @@ mod tests {
             c,
             &nonce,
             now,
-            || true,
+            |_| true,
             |tx| {
                 use rusqlite::OptionalExtension;
                 tx.query_row("SELECT nonce FROM t", [], |r| r.get::<_, Vec<u8>>(0))
@@ -526,6 +534,7 @@ mod tests {
                 )?;
                 Ok(())
             },
+            || {},
         )
     }
 
@@ -577,21 +586,73 @@ mod tests {
             replaces: None,
         };
         let none = |_: &Connection| Ok(None);
-        let e = apply::<ApplyRefusal>(&c, &n, 10, || false, none, |_| Ok(())).unwrap_err();
+        let never = || panic!("in_force ran without a commit");
+        let e = apply::<ApplyRefusal>(&c, &n, 10, |_| false, none, |_| Ok(()), never).unwrap_err();
         assert_eq!(e.code(), Some("not_a_member"));
         let e = apply(
             &c,
             &n,
             10,
-            || true,
+            |_| true,
             none,
             |_| Err(ApplyRefusal::Storage("the caller's write failed".into())),
+            never,
         )
         .unwrap_err();
         assert_eq!(e.code(), None);
         assert_eq!(nonces(&c), 0, "the write's failure rolled the nonce back");
-        apply::<ApplyRefusal>(&c, &n, 10, || true, none, |_| Ok(())).unwrap();
-        assert_eq!(nonces(&c), 1);
+        // `in_force` runs once, after the commit: the nonce is there for it to see.
+        let mut seen = None;
+        apply::<ApplyRefusal>(
+            &c,
+            &n,
+            10,
+            |_| true,
+            none,
+            |_| Ok(()),
+            || {
+                seen = Some(nonces(&c));
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, Some(1), "in_force saw the committed nonce");
+        // A refusal after a commit (the replay) doesn't run it.
+        let e = apply::<ApplyRefusal>(&c, &n, 11, |_| true, none, |_| Ok(()), never).unwrap_err();
+        assert_eq!(e, ApplyRefusal::Replayed);
+    }
+
+    /// `still_valid` is handed the open transaction: it sees the transaction's own writes
+    /// (here a row inserted by a check that then holds), and what it reads is the state the
+    /// writes commit against.
+    #[test]
+    fn still_valid_runs_on_the_open_transaction() {
+        let c = with_table();
+        let signer = device("aa");
+        let n = Nonce {
+            signer: &signer,
+            nonce: [1; 16],
+            replaces: None,
+        };
+        let e = apply::<ApplyRefusal>(
+            &c,
+            &n,
+            10,
+            |tx| {
+                assert!(!tx.is_autocommit(), "inside the transaction");
+                tx.execute("INSERT INTO t (nonce) VALUES (x'00')", [])
+                    .unwrap();
+                false
+            },
+            |_| Ok(None),
+            |_| Ok(()),
+            || panic!("refused"),
+        )
+        .unwrap_err();
+        assert_eq!(e, ApplyRefusal::NotAMember);
+        let rows: i64 = c
+            .query_row("SELECT COUNT(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(rows, 0, "its write rolled back with the refusal");
     }
 
     /// The caps: 128 per signer and 4,096 in all, refused with when room frees up, and no
@@ -750,9 +811,10 @@ mod kind_tests {
                     replaces: env.replaces,
                 },
                 NOW,
-                || signer_holds::<Ping>(&self.conn, env.signer, env.signed_at).unwrap(),
+                |tx| signer_holds::<Ping>(tx, env.signer, env.signed_at).unwrap(),
                 |_| Ok(None),
                 |_| Ok(()),
+                || {},
             )
             .map_err(|e| e.code().unwrap_or("storage").to_string())?;
             Ok(payload)
