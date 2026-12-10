@@ -688,6 +688,14 @@ fn start(
     // model measured with `dn eval context` reads up to its measured context (#350); any
     // other model, Hub and cache copies included, keeps the 60% default.
     let measured = measured_context(&state, &model);
+    // The ids of the sources this run gives the model: the only citation markers an answer
+    // may show (#531).
+    let given: std::collections::HashSet<String> = history
+        .parts
+        .retrieved
+        .iter()
+        .map(|i| i.source.id.clone())
+        .collect();
     let compactor = Arc::new(ChatCompactor {
         state: Arc::clone(&state),
         conversation_id,
@@ -714,6 +722,7 @@ fn start(
     tauri::async_runtime::spawn(async move {
         let (result, mut calls, run_result) = run(
             &*backend, &*tools, &cfg, history, &builder, &cancel, &state, message_id, &*sink,
+            &given,
         )
         .await;
         calls.base = base_origins;
@@ -731,6 +740,7 @@ fn start(
                 result,
                 live,
                 &calls,
+                &given,
             )
         })
         .await;
@@ -770,23 +780,40 @@ async fn run(
     state: &AppState,
     message_id: Id,
     sink: &dyn EventSink,
+    given: &std::collections::HashSet<String>,
 ) -> (Result<RunOutcome, CoreError>, CallLog, RunResult) {
     // Tool calls that came back as errors (their stored result rows say so), and the
     // origins of each call's result.
     let mut failed = CallLog::default();
     // A run that ends in Err returns no outcome: its result comes from the events.
     let mut meter = RunMeter::start(Id::new(), cfg.caller.clone(), cfg.model.clone());
+    // Citation markers with no source behind them are dropped as the text streams (#531).
+    let mut markers = crate::citations::MarkerFilter::new(given.clone());
     let mut on_event = |ev: AgentEvent| {
         dn_agent::observe_event(&mut meter, &ev);
-        on_agent_event(ev, state, message_id, sink, &mut failed)
+        on_agent_event(ev, state, message_id, sink, &mut failed, &mut markers)
     };
     let result =
         dn_agent::run_loop_with(model, tools, cfg, history, builder, cancel, &mut on_event).await;
+    emit_text(state, message_id, sink, markers.finish());
     let run = match &result {
         Ok(o) => o.result.clone(),
         Err(_) => meter.finish(StopReason::Failed),
     };
     (result, failed, run)
+}
+
+/// Adds `text` to the answer being streamed and tells the UI. Nothing for an empty chunk.
+fn emit_text(state: &AppState, message_id: Id, sink: &dyn EventSink, text: String) {
+    if text.is_empty() {
+        return;
+    }
+    let offset = state.append_live(message_id, &text);
+    sink.send(ChatEvent::TextDelta {
+        message_id,
+        offset,
+        text,
+    });
 }
 
 /// What a run's tool calls left for storing their results: which failed, and where each
@@ -818,25 +845,17 @@ fn on_agent_event(
     message_id: Id,
     sink: &dyn EventSink,
     failed: &mut CallLog,
+    markers: &mut crate::citations::MarkerFilter,
 ) {
     match ev {
         AgentEvent::StepStarted { step } if step > 0 && state.live_len(message_id) > 0 => {
-            // Separate the text of successive steps (after tool results).
-            let text = "\n\n".to_string();
-            let offset = state.append_live(message_id, &text);
-            sink.send(ChatEvent::TextDelta {
-                message_id,
-                offset,
-                text,
-            });
+            // Separate the text of successive steps (after tool results); what the filter
+            // still holds from the step before comes first.
+            emit_text(state, message_id, sink, markers.finish());
+            emit_text(state, message_id, sink, "\n\n".to_string());
         }
         AgentEvent::TextDelta { text, .. } => {
-            let offset = state.append_live(message_id, &text);
-            sink.send(ChatEvent::TextDelta {
-                message_id,
-                offset,
-                text,
-            });
+            emit_text(state, message_id, sink, markers.push(&text));
         }
         AgentEvent::ReasoningDelta { text, .. } => {
             sink.send(ChatEvent::ReasoningDelta { message_id, text })
@@ -931,6 +950,7 @@ fn record_run(state: &AppState, conversation_id: Id, message_id: Id, run: &RunRe
 /// Stores the run: the first assistant turn goes into the placeholder, later turns and
 /// tool results follow as their own rows (every tool call keeps its result). Returns the
 /// final event for the UI. Blocking.
+#[allow(clippy::too_many_arguments)]
 fn persist(
     state: &AppState,
     conversation_id: Id,
@@ -939,6 +959,7 @@ fn persist(
     result: Result<RunOutcome, CoreError>,
     live_text: String,
     calls: &CallLog,
+    given: &std::collections::HashSet<String>,
 ) -> IpcResult<ChatEvent> {
     let db = state.db()?;
     // Every message the run writes inherits what it had read so far: the chat's content,
@@ -949,7 +970,17 @@ fn persist(
         step: 0,
     };
     let outcome = match result {
-        Ok(o) => o,
+        Ok(mut o) => {
+            // The stored text follows the same rule as the streamed text (#531).
+            for m in o.messages.iter_mut().filter(|m| m.role == Role::Assistant) {
+                for part in &mut m.content {
+                    if let ContentPart::Text { text } = part {
+                        *text = crate::citations::strip_unmatched(text, given);
+                    }
+                }
+            }
+            o
+        }
         Err(e) => {
             let err = model_error(e);
             // What streamed may quote anything the run read.
@@ -1415,6 +1446,60 @@ mod tests {
             .expect("a run record for the failed answer");
         assert_eq!((run.stop, run.steps), (StopReason::Failed, 1));
         assert!(run.first_token_ms.is_some());
+    }
+
+    /// #531: a model with no sources copies the `[S1]` example from the answer rules. The
+    /// marker points at nothing, so it is neither streamed nor stored (even when it arrives
+    /// split across chunks).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_citation_marker_with_no_source_is_neither_streamed_nor_stored() {
+        struct Cites;
+        impl ChatModel for Cites {
+            fn limits<'a>(
+                &'a self,
+                _model: &'a dn_core::model::ModelRef,
+            ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+                Box::pin(async {
+                    dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+                })
+            }
+            fn chat(&self, _: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+                use dn_core::chat::StreamEvent;
+                let chunk = |t: &str| Ok(StreamEvent::TextDelta { text: t.into() });
+                Box::pin(Iter(
+                    vec![
+                        chunk("Fast lookups ["),
+                        chunk("S1"),
+                        chunk("]. Keys are hashed [tool:x] ["),
+                        chunk("S2]."),
+                        Ok(StreamEvent::Done {
+                            finish_reason: FinishReason::Stop,
+                            usage: Usage::default(),
+                        }),
+                    ]
+                    .into_iter(),
+                ))
+            }
+        }
+        let st = artifact_state("local:cites", Arc::new(Cites), true);
+        let conv = st.create_conversation().unwrap();
+        let (started, evs) = turn(&st, conv.id, "how does a hash map work?").await;
+        let streamed: String = evs
+            .iter()
+            .filter_map(|e| match e {
+                ChatEvent::TextDelta { text, .. } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        let expected = "Fast lookups. Keys are hashed [tool:x].";
+        assert_eq!(streamed, expected);
+        let db = st.db().unwrap();
+        let msgs = store::list_messages(&db, conv.id).unwrap();
+        let stored = msgs
+            .iter()
+            .find(|m| m.id == started.assistant_message.id)
+            .unwrap();
+        assert_eq!(stored.text(), expected);
     }
 
     #[tokio::test(flavor = "multi_thread")]
