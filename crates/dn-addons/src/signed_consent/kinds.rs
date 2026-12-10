@@ -1,9 +1,10 @@
 //! The signed-message envelope's kinds together on a Node (ADR-0014 §6a): the add-on
 //! consent beside a kind for these tests only, sharing the nonce table and its caps. The
 //! envelope itself (`Kind`, `sign`, `verify`, `signer_holds`) is [`dn_sync::signed`], with
-//! its own tests; these need the consent, which is the app's. Test-only.
+//! its own tests; these need the consent, which is this crate's.
 
-use crate::node::consent;
+use crate::signed_consent as consent;
+use crate::signed_consent::test_util;
 use dn_store::{Connection, MigrationSet};
 use dn_sync::devices::{DeviceKind, DeviceList};
 use dn_sync::identity::DeviceKeys;
@@ -46,7 +47,7 @@ impl World {
     fn new() -> Self {
         let conn = dn_store::open_in_memory(&[
             MigrationSet::new("sync", dn_sync::migrations()),
-            MigrationSet::new("app_addons", dn_addons::store::migrations()),
+            MigrationSet::new("app_addons", crate::store::migrations()),
         ])
         .unwrap();
         let node = DeviceKeys::generate().unwrap();
@@ -130,10 +131,10 @@ fn another_kinds_label_is_malformed() {
 #[test]
 fn a_nonce_used_under_one_label_is_replayed_under_another() {
     let w = World::new();
-    let twin = consent::tests::twin();
-    let mut body = consent::tests::consent_body(w.node.id(), w.laptop.id(), &twin, NOW - 5_000);
+    let twin = test_util::twin();
+    let mut body = test_util::consent_body(w.node.id(), w.laptop.id(), &twin, NOW - 5_000);
     body["nonce"] = json!(hex(7));
-    let (m, s) = consent::tests::signed(&w.laptop, &body);
+    let (m, s) = test_util::signed(&w.laptop, &body);
     let ctx = consent::VerifyCtx {
         node: w.node.id(),
         devices: &w.conn,
@@ -141,7 +142,7 @@ fn a_nonce_used_under_one_label_is_replayed_under_another() {
         addons: std::slice::from_ref(&twin),
     };
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
-    dn_addons::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
+    crate::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
     assert_eq!(
         w.apply_ping(&w.laptop, &w.ping(&w.laptop, 7, "x")),
         Err("replayed".into())
@@ -150,11 +151,11 @@ fn a_nonce_used_under_one_label_is_replayed_under_another() {
     w.apply_ping(&w.laptop, &w.ping(&w.laptop, 8, "x")).unwrap();
     body["nonce"] = json!(hex(8));
     body["replaces"] = json!(hex(7));
-    let (m, s) = consent::tests::signed(&w.laptop, &body);
+    let (m, s) = test_util::signed(&w.laptop, &body);
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
     assert_eq!(
-        dn_addons::consent::apply_consent(&w.conn, &v.consent, NOW, || true),
-        Err(dn_addons::consent::ConsentRefusal::Replayed)
+        crate::consent::apply_consent(&w.conn, &v.consent, NOW, || true),
+        Err(crate::consent::ConsentRefusal::Replayed)
     );
     // Another signer may draw the same bytes under either label.
     w.apply_ping(&w.phone, &w.ping(&w.phone, 7, "x")).unwrap();
@@ -169,9 +170,9 @@ fn the_caps_count_every_kind_together() {
         w.apply_ping(&w.laptop, &w.ping(&w.laptop, 1_000 + n as u128, "x"))
             .unwrap();
     }
-    let twin = consent::tests::twin();
-    let body = consent::tests::consent_body(w.node.id(), w.laptop.id(), &twin, NOW - 5_000);
-    let (m, s) = consent::tests::signed(&w.laptop, &body);
+    let twin = test_util::twin();
+    let body = test_util::consent_body(w.node.id(), w.laptop.id(), &twin, NOW - 5_000);
+    let (m, s) = test_util::signed(&w.laptop, &body);
     let ctx = consent::VerifyCtx {
         node: w.node.id(),
         devices: &w.conn,
@@ -179,7 +180,7 @@ fn the_caps_count_every_kind_together() {
         addons: std::slice::from_ref(&twin),
     };
     let v = consent::verify_consent(&m, &s, &ctx).unwrap();
-    dn_addons::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
+    crate::consent::apply_consent(&w.conn, &v.consent, NOW, || true).unwrap();
     assert_eq!(
         w.apply_ping(&w.laptop, &w.ping(&w.laptop, 1, "x")),
         Err("too_many".into())

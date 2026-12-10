@@ -26,8 +26,6 @@ pub mod control;
 #[cfg(unix)]
 pub mod delete;
 pub mod licence;
-#[cfg(test)]
-mod signed;
 pub mod zone;
 
 use clap::Subcommand;
@@ -737,7 +735,7 @@ impl Node {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.manifest().clone())).ok()
             })
             .collect();
-        let signed = consent::stored_grants(&consent::VerifyCtx {
+        let signed = consent::stored_grants(&dn_addons::signed_consent::VerifyCtx {
             node: keys.id(),
             devices: &conn,
             now_ms: dn_store::now_ms(),
@@ -2309,7 +2307,7 @@ mod tests {
     async fn the_node_grants_at_start_from_the_stored_consents_that_hold() {
         let dir = TempDir::new("cload");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
-        let m = consent::tests::twin();
+        let m = dn_addons::signed_consent::test_util::twin();
         let start = || {
             Node::start_with_addons(
                 &dir.0,
@@ -2336,17 +2334,22 @@ mod tests {
             )
             .unwrap();
             let now = dn_store::now_ms();
-            let (msg, sig) = consent::tests::signed(
+            let (msg, sig) = dn_addons::signed_consent::test_util::signed(
                 &laptop,
-                &consent::tests::consent_body(node.device_id(), laptop.id(), &m, now),
+                &dn_addons::signed_consent::test_util::consent_body(
+                    node.device_id(),
+                    laptop.id(),
+                    &m,
+                    now,
+                ),
             );
-            let ctx = consent::VerifyCtx {
+            let ctx = dn_addons::signed_consent::VerifyCtx {
                 node: node.device_id(),
                 devices: &conn,
                 now_ms: now,
                 addons: std::slice::from_ref(&m),
             };
-            let v = consent::verify_consent(&msg, &sig, &ctx).unwrap();
+            let v = dn_addons::signed_consent::verify_consent(&msg, &sig, &ctx).unwrap();
             dn_addons::consent::apply_consent(&conn, &v.consent, now, || true).unwrap();
         }
         drop(node);
@@ -2383,7 +2386,7 @@ mod tests {
 
     impl Served {
         async fn new(tag: &str) -> Self {
-            Self::with_twin(tag, consent::tests::twin()).await
+            Self::with_twin(tag, dn_addons::signed_consent::test_util::twin()).await
         }
 
         /// As `new`, with `twin` as the add-on the tests send consents for.
@@ -2441,7 +2444,7 @@ mod tests {
 
         /// The laptop's consent for twin, signed now with `nonce`, replacing `replaces`.
         fn body(&self, nonce: &str, replaces: Option<&str>) -> serde_json::Value {
-            let mut b = consent::tests::consent_body(
+            let mut b = dn_addons::signed_consent::test_util::consent_body(
                 self.node_id,
                 self.laptop.id(),
                 &self.twin,
@@ -2458,7 +2461,7 @@ mod tests {
             signer: &DeviceKeys,
             body: &serde_json::Value,
         ) -> transport::ConsentAnswer {
-            let (m, s) = consent::sign_consent(signer, body).unwrap();
+            let (m, s) = dn_addons::signed_consent::sign_consent(signer, body).unwrap();
             let stream = TcpStream::connect(self.addr).await.unwrap();
             let mut ch = transport::connect(stream, &self.laptop, &self.node_key)
                 .await
@@ -2684,9 +2687,9 @@ mod tests {
                 &s.laptop,
                 with(&|b| {
                     b["permissions"][1]["request_sha256"] =
-                        serde_json::json!(consent::tests::request_hex(
-                            &consent::tests::twin(),
-                            &consent::tests::network("evil.example.com")
+                        serde_json::json!(dn_addons::signed_consent::test_util::request_hex(
+                            &dn_addons::signed_consent::test_util::twin(),
+                            &dn_addons::signed_consent::test_util::network("evil.example.com")
                         ))
                 }),
             ),
