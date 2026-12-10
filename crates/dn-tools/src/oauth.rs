@@ -476,6 +476,36 @@ impl OAuthManager {
         })
     }
 
+    /// Asks the service whether this server's sign-in still stands, without calling any of
+    /// its tools: the stored refresh token is used once (ADR-0022 §3, so access revoked at
+    /// the service is noticed even when nothing uses the server). Only a refusal of the
+    /// grant itself (`invalid_grant`, or no sign-in stored) is [`TokenCheck::Refused`]; a
+    /// network or server fault is [`TokenCheck::Unreachable`] and changes nothing.
+    pub async fn check_token(&self, config: &McpServerConfig) -> Result<TokenCheck, ToolError> {
+        let manager = match self.authorization_manager(config).await {
+            Ok(m) => m,
+            Err(e) => {
+                return match e.kind {
+                    ToolErrorKind::AuthRequired => Ok(TokenCheck::Refused),
+                    ToolErrorKind::Connection => Ok(TokenCheck::Unreachable),
+                    _ => Err(e),
+                };
+            }
+        };
+        match manager.refresh_token().await {
+            Ok(_) => Ok(TokenCheck::Valid),
+            Err(AuthError::AuthorizationRequired | AuthError::TokenRefreshRejected(_)) => {
+                Ok(TokenCheck::Refused)
+            }
+            Err(
+                AuthError::HttpError(_)
+                | AuthError::DiscoveryRequestFailed { .. }
+                | AuthError::TokenRefreshFailed(_),
+            ) => Ok(TokenCheck::Unreachable),
+            Err(e) => Err(auth_err(&source(config), e)),
+        }
+    }
+
     /// Whether tokens are stored for this server.
     pub fn has_credentials(&self, config: &McpServerConfig) -> Result<bool, ToolError> {
         let (_, settings) = http_oauth(config)?;
@@ -492,6 +522,17 @@ impl OAuthManager {
             .delete(&settings.credential_secret_id)
             .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))
     }
+}
+
+/// The answer of [`OAuthManager::check_token`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TokenCheck {
+    /// The service accepted the stored sign-in.
+    Valid,
+    /// The service refused it, or none is stored: access has ended.
+    Refused,
+    /// The service couldn't be asked (network, or a fault on its side). Nothing is known.
+    Unreachable,
 }
 
 /// An authorization server the app knows in advance, for a service the app reaches

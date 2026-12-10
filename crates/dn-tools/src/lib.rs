@@ -45,6 +45,8 @@ pub use executor::{
 pub use in_process::{InProcessTool, PluginTool};
 pub use ledger::migrations;
 pub use narrow::{CapabilityResolver, Narrowed, ToolAllowlist};
-pub use oauth::{FixedAuthServer, LoopbackRedirect, OAuthManager, PendingAuthorization};
+pub use oauth::{
+    FixedAuthServer, LoopbackRedirect, OAuthManager, PendingAuthorization, TokenCheck,
+};
 pub use secrets::{DnSecrets, MemorySecretStore, SecretStore};
 pub use token::ApprovalToken;

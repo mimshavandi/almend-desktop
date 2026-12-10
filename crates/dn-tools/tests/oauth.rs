@@ -12,7 +12,7 @@ use common::fixture::Fixture;
 use dn_tools::oauth::FixedAuthServer;
 use dn_tools::{
     ConnectionStatus, McpClient, McpServerConfig, McpTransport, MemorySecretStore, OAuthManager,
-    OAuthSettings, SecretStore,
+    OAuthSettings, SecretStore, TokenCheck,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -631,4 +631,63 @@ async fn sign_in_pinned_to_other_hosts_is_refused_before_the_secret_is_sent() {
         o.auth_hosts = vec!["accounts.google.com/evil".into()];
     }
     assert!(cfg.validate().is_err());
+}
+
+/// Signs in (dynamic registration, or the person's own client) and returns the config.
+async fn signed_in(
+    url: String,
+    secrets: &Arc<MemorySecretStore>,
+    oauth: &OAuthManager,
+    own: bool,
+) -> McpServerConfig {
+    let mut cfg = McpServerConfig::http("checked", url);
+    if let McpTransport::StreamableHttp { oauth: o, .. } = &mut cfg.transport {
+        *o = Some(OAuthSettings {
+            credential_secret_id: "mcp.checked.oauth".into(),
+            scopes: vec!["tools".into()],
+            client_id: own.then(|| "own-client".to_owned()),
+            client_secret_id: own.then(|| "mcp.checked.oauth_client".to_owned()),
+            auth_hosts: Vec::new(),
+        });
+    }
+    if own {
+        secrets
+            .set("mcp.checked.oauth_client", "own-secret")
+            .unwrap();
+    }
+    let redirect = "http://127.0.0.1:1/callback";
+    let pending = oauth.begin(&cfg, redirect).await.unwrap();
+    let csrf = pending.state().unwrap();
+    pending
+        .complete(&format!("{redirect}?code=the-code&state={csrf}"))
+        .await
+        .unwrap();
+    cfg
+}
+
+/// A stored sign-in the service still accepts checks as valid, with no tool called.
+#[tokio::test]
+async fn a_sign_in_the_service_accepts_checks_as_valid() {
+    let (url, _state) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, true).await;
+    assert_eq!(oauth.check_token(&cfg).await.unwrap(), TokenCheck::Valid);
+}
+
+/// `invalid_grant` on the refresh, or no sign-in stored, means access has ended.
+#[tokio::test]
+async fn a_refused_refresh_or_a_missing_sign_in_checks_as_refused() {
+    // This server refuses every refresh with invalid_grant.
+    let (url, _state) = spawn().await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, false).await;
+    assert_eq!(oauth.check_token(&cfg).await.unwrap(), TokenCheck::Refused);
+    oauth.sign_out(&cfg).unwrap();
+    assert_eq!(oauth.check_token(&cfg).await.unwrap(), TokenCheck::Refused);
 }
