@@ -79,6 +79,34 @@ pub fn migrations() -> &'static [&'static str] {
         // What a receipt's run had read (ADR-0022 Amendment A): its answer is a copy of that
         // content, and goes with it.
         "ALTER TABLE app_addon_receipts ADD COLUMN origins TEXT;",
+        // A Node's add-on consent, signed on a paired desktop (ADR-0014 §6a; see `consent`):
+        // the consent in force per add-on, the nonces of consents applied in the last 20
+        // minutes, and each add-on's last applied nonce. "Delete all" clears only the first.
+        "CREATE TABLE app_addon_signed_consent (
+            plugin_id       TEXT    PRIMARY KEY,
+            signer          TEXT    NOT NULL,
+            signed_at       INTEGER NOT NULL,
+            version         TEXT    NOT NULL,
+            manifest_sha256 BLOB    NOT NULL,
+            nonce           BLOB    NOT NULL,
+            message         BLOB    NOT NULL,
+            signature       BLOB    NOT NULL,
+            applied_at      INTEGER NOT NULL
+        );
+        CREATE TABLE app_addon_consent_nonces (
+            signer      TEXT    NOT NULL,
+            nonce       BLOB    NOT NULL,
+            recorded_at INTEGER NOT NULL,
+            expires_at  INTEGER NOT NULL,
+            PRIMARY KEY (signer, nonce)
+        );
+        CREATE INDEX app_addon_consent_nonces_signer_expiry
+            ON app_addon_consent_nonces (signer, expires_at);
+        CREATE INDEX app_addon_consent_nonces_expiry ON app_addon_consent_nonces (expires_at);
+        CREATE TABLE app_addon_consent_tombstone (
+            plugin_id TEXT PRIMARY KEY,
+            nonce     BLOB NOT NULL
+        );",
     ]
 }
 
@@ -575,9 +603,11 @@ pub fn receipt(
     .optional()
 }
 
-/// Removes everything stored for one add-on: ownership, state, consent and settings.
+/// Removes everything stored for one add-on: ownership, state, consent and settings. A
+/// Node's signed consent goes too; its nonces and tombstone stay (ADR-0014 §6a).
 pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     for table in [
+        "app_addon_signed_consent",
         "app_addon_owned",
         "app_addon_state",
         "app_addon_permissions",
@@ -662,10 +692,12 @@ pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// "Delete all local data".
+/// "Delete all local data". A Node's signed consent goes too; its nonces and tombstones
+/// stay, so no earlier consent, even an add-on's first, can be replayed (ADR-0014 §6a).
 pub fn delete_all(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
-        "DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
+        "DELETE FROM app_addon_signed_consent;
+         DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
          DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;
          DELETE FROM app_addon_origin_grants; DELETE FROM app_addon_pending_removals;
          DELETE FROM app_addon_receipts;",
