@@ -307,4 +307,83 @@ describe("artifacts", () => {
     await browser.pause(500);
     expect(await conversationCount()).toBe(conversationsBefore);
   });
+
+  // ADR-0024 §3: a TSX artifact imports from the library set, served at /lib/ by the app, on
+  // every platform. The artifact reports what rendered through the pane's issue list.
+  it("a React artifact renders with libraries from the set (recharts, lucide-react, Tailwind)", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a chart artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-libs "), { timeout: 60_000 })
+      .catch(async () => {
+        // What the artifact said instead (a library that didn't load, a refused import).
+        throw new Error(`the chart artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-libs ") + "dn-libs ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("chart artifact:", JSON.stringify(r));
+    // The app freezes Object.prototype in its own window only (FREEZE_PROTOTYPE_SCRIPT), never
+    // in an artifact frame, which behaves like a browser on every engine.
+    expect(r).toEqual({ origin: "null", frozenPrototype: false, charts: 1, icons: 1, tailwindPadding: "16px" });
+    expect(await browser.execute(() => Object.isFrozen(Object.prototype))).toBe(true);
+  });
+
+  // ADR-0024 §2: a multi-file artifact goes through the store and IPC with its file table, and
+  // the frame links its modules, JSON and CSS (on Windows, in the artifact webview).
+  it("a multi-file React artifact renders, its modules linked in the frame", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a multi-file artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-files "), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`the multi-file artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-files ") + "dn-files ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("multi-file artifact:", JSON.stringify(r));
+    expect(r).toEqual({ origin: "null", charts: 1, points: 3, color: "rgb(1, 2, 3)" });
+  });
+
+  // ADR-0024 §4: an artifact that asks for storage gets window.almend over its render's port,
+  // and every call goes through the app's checks in Rust (on Windows, through the artifact
+  // webview's relay). There's no way to allow it yet, so every call is refused.
+  it("window.almend is there, refuses storage until the person allows it in the pane, then works", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a storage artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-bridge "), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`the storage artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-bridge ") + "dn-bridge ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("storage artifact:", JSON.stringify(r));
+    expect(r).toEqual({ almend: "object", port: "undefined", set: "not_allowed", keys: "not_allowed" });
+
+    // The pane asks (outside the frame); Allow shows the artifact again, and storage works.
+    await (await byTestId("artifact-permission-allow-storage")).click();
+    await browser
+      .waitUntil(async () => (await issueText()).includes('"set":"ok"'), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`storage didn't work after Allow; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const after = await issueText();
+    const j = after.slice(after.lastIndexOf("dn-bridge ") + "dn-bridge ".length);
+    expect(JSON.parse(j.slice(0, j.indexOf("}") + 1))).toEqual({ almend: "object", port: "undefined", set: "ok", keys: "ok" });
+  });
 });

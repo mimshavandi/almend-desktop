@@ -12,6 +12,9 @@
 //! slot without them, because their prompts start differently. When R1's assembler sends a
 //! cache key, it can narrow the choice.
 //!
+//! A sequence computed with a LoRA adapter (#589) is kept under that adapter and its
+//! strength ([`Adapter`]), and only a prompt with the same one can reuse it.
+//!
 //! This module is the bookkeeping only. It never touches llama.cpp, so it's tested on its own.
 
 /// Tokens two sequences share from the start.
@@ -43,9 +46,22 @@ impl ByteLen for llama_cpp_2::SeqState {
     }
 }
 
-/// One saved sequence: its tokens and llama.cpp's state for them.
+/// The adapter a sequence was computed with: its id and the strength's bits. `None`: the
+/// model as it is.
+pub(super) type Adapter = Option<(String, u32)>;
+
+/// The key for a request's adapter. A strength of 0 changes nothing, so it's the model as
+/// it is.
+pub(super) fn adapter_key(a: Option<&dn_core::chat::AdapterRef>) -> Adapter {
+    a.filter(|a| a.scale != 0.0)
+        .map(|a| (a.id.clone(), a.scale.to_bits()))
+}
+
+/// One saved sequence: its tokens, the adapter they were computed with, and llama.cpp's
+/// state for them.
 pub(super) struct Saved<T, S> {
     pub tokens: Vec<T>,
+    pub adapter: Adapter,
     pub state: S,
 }
 
@@ -66,8 +82,8 @@ impl<T: PartialEq, S: ByteLen> SlotCache<T, S> {
     }
 
     /// Adds a sequence, evicting the least recently used until it fits. A state larger than
-    /// the whole cap isn't kept. An entry whose tokens are a prefix of the new one's (an
-    /// earlier turn of the same chat) is dropped: the new one covers it.
+    /// the whole cap isn't kept. An entry with the same adapter whose tokens are a prefix of
+    /// the new one's (an earlier turn of the same chat) is dropped: the new one covers it.
     pub fn put(&mut self, s: Saved<T, S>) {
         if s.state.byte_len() > self.cap {
             return;
@@ -75,7 +91,10 @@ impl<T: PartialEq, S: ByteLen> SlotCache<T, S> {
         let mut i = 0;
         while i < self.entries.len() {
             let e = &self.entries[i];
-            if e.tokens.len() <= s.tokens.len() && s.tokens.starts_with(&e.tokens) {
+            if e.adapter == s.adapter
+                && e.tokens.len() <= s.tokens.len()
+                && s.tokens.starts_with(&e.tokens)
+            {
                 self.bytes -= self.entries.remove(i).state.byte_len();
             } else {
                 i += 1;
@@ -88,11 +107,13 @@ impl<T: PartialEq, S: ByteLen> SlotCache<T, S> {
         self.entries.push(s);
     }
 
-    /// The longest prefix a saved sequence shares with `prompt`, and its index.
-    pub fn best(&self, prompt: &[T]) -> Option<(usize, usize)> {
+    /// The longest prefix a saved sequence with `adapter` shares with `prompt`, and its
+    /// index.
+    pub fn best(&self, prompt: &[T], adapter: &Adapter) -> Option<(usize, usize)> {
         self.entries
             .iter()
             .enumerate()
+            .filter(|(_, e)| e.adapter == *adapter)
             .map(|(i, e)| (i, common_prefix(&e.tokens, prompt)))
             .filter(|&(_, n)| n > 0)
             .max_by_key(|&(i, n)| (n, i))
@@ -140,14 +161,16 @@ pub(super) enum Source {
     Saved { index: usize, keep: usize },
 }
 
-/// Picks the source for `prompt`, given the live tokens and the cache.
+/// Picks the source for `prompt` with `adapter`, given the live tokens (computed with the
+/// same adapter) and the cache.
 pub(super) fn choose<T: PartialEq, S: ByteLen>(
     live: &[T],
     prompt: &[T],
+    adapter: &Adapter,
     cache: &SlotCache<T, S>,
 ) -> Source {
     let live_keep = common_prefix(live, prompt);
-    match cache.best(prompt) {
+    match cache.best(prompt, adapter) {
         Some((index, keep)) if keep >= live_keep + RESTORE_MARGIN => Source::Saved { index, keep },
         _ => Source::Live { keep: live_keep },
     }
@@ -178,6 +201,7 @@ mod tests {
     fn saved(tokens: &[u32], bytes: usize) -> Saved<u32, Vec<u8>> {
         Saved {
             tokens: tokens.to_vec(),
+            adapter: None,
             state: vec![0; bytes],
         }
     }
@@ -205,8 +229,8 @@ mod tests {
         c.put(saved(&[3, 3], 40));
         assert_eq!(c.len(), 2, "the oldest went");
         assert_eq!(c.bytes(), 80);
-        assert_eq!(c.best(&[1, 1, 5]), None);
-        assert_eq!(c.best(&[3, 3, 5]), Some((1, 2)));
+        assert_eq!(c.best(&[1, 1, 5], &None), None);
+        assert_eq!(c.best(&[3, 3, 5], &None), Some((1, 2)));
         assert_eq!(c.cap(), 100);
         c.put(saved(&[4], 101));
         assert_eq!(c.len(), 2, "a state larger than the cap isn't kept");
@@ -220,7 +244,7 @@ mod tests {
         c.put(saved(&[1, 2, 3, 4, 5], 50));
         assert_eq!(c.len(), 2);
         assert_eq!(c.bytes(), 70);
-        let s = c.take(c.best(&[1, 2, 3, 4, 5, 6]).unwrap().0);
+        let s = c.take(c.best(&[1, 2, 3, 4, 5, 6], &None).unwrap().0);
         assert_eq!(s.tokens, [1, 2, 3, 4, 5]);
         assert_eq!(c.bytes(), 20);
     }
@@ -232,13 +256,14 @@ mod tests {
         let b: Vec<u32> = (1000..1500).collect();
         c.put(Saved {
             tokens: a.clone(),
+            adapter: None,
             state: vec![0; 10],
         });
         // The live sequence is chat B; the prompt continues chat A.
         let mut prompt = a.clone();
         prompt.push(9999);
         assert_eq!(
-            choose(&b, &prompt, &c),
+            choose(&b, &prompt, &None, &c),
             Source::Saved {
                 index: 0,
                 keep: 500
@@ -247,10 +272,46 @@ mod tests {
         // The prompt continues the live chat: keep it.
         let mut prompt = b.clone();
         prompt.push(9999);
-        assert_eq!(choose(&b, &prompt, &c), Source::Live { keep: 500 });
+        assert_eq!(choose(&b, &prompt, &None, &c), Source::Live { keep: 500 });
         // A saved one sharing only a little more than the live one isn't worth a restore.
         let live: Vec<u32> = (0..480).collect();
-        assert_eq!(choose(&live, &a, &c), Source::Live { keep: 480 });
+        assert_eq!(choose(&live, &a, &None, &c), Source::Live { keep: 480 });
+    }
+
+    #[test]
+    fn a_saved_sequence_is_reused_only_with_the_same_adapter_and_strength() {
+        let a: Vec<u32> = (0..500).collect();
+        let cve = |scale: f32| Some(("cve".to_string(), scale.to_bits()));
+        let mut c = SlotCache::new(1 << 20);
+        c.put(Saved {
+            tokens: a.clone(),
+            adapter: cve(1.0),
+            state: vec![0; 10],
+        });
+        let mut prompt = a.clone();
+        prompt.push(9999);
+        assert_eq!(c.best(&prompt, &None), None, "computed with the adapter");
+        assert_eq!(c.best(&prompt, &cve(0.5)), None, "another strength");
+        assert_eq!(c.best(&prompt, &cve(1.0)), Some((0, 500)));
+        assert_eq!(
+            choose(&[], &prompt, &None, &c),
+            Source::Live { keep: 0 },
+            "nothing to reuse without the adapter"
+        );
+        // A later turn without the adapter doesn't replace the turn with it.
+        c.put(Saved {
+            tokens: prompt.clone(),
+            adapter: None,
+            state: vec![0; 10],
+        });
+        assert_eq!(c.len(), 2);
+        // A strength of 0 is the model as it is.
+        let zero = dn_core::chat::AdapterRef {
+            id: "cve".into(),
+            scale: 0.0,
+        };
+        assert_eq!(adapter_key(Some(&zero)), None);
+        assert_eq!(adapter_key(None), None);
     }
 
     #[test]

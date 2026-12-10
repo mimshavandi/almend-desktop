@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-restore-definition"
+description = "Enables the restore_definition command without any pre-configured scope."
+commands.allow = ["restore_definition"]
+
+[[permission]]
+identifier = "deny-restore-definition"
+description = "Denies the restore_definition command without any pre-configured scope."
+commands.deny = ["restore_definition"]

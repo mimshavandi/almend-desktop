@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
-import type { McpServerInput, McpServerStatus, McpServersView } from "../ipc/types";
+import type { McpSandboxActivity, McpSandboxView, McpServerInput, McpServerStatus, McpServersView } from "../ipc/types";
 import { McpServersCard } from "./McpServers";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
@@ -27,12 +27,14 @@ const tracker: McpServersView["servers"][number] = {
   },
 };
 
-function fake(initial: McpServersView) {
+function fake(initial: McpServersView, activity: McpSandboxActivity[] = []) {
   let view = initial;
   const calls: [string, unknown][] = [];
   const removed = new Map<string, { server: McpServersView["servers"][number]; at: number }>();
   const api = {
     listMcpServers: async () => view,
+    mcpSandboxActivity: async () => activity,
+    pickMcpFolder: async () => "/Users/you/notes",
     saveMcpServer: async (input: McpServerInput, editing: string | null) => {
       calls.push(["save", { input, editing }]);
       if (input.id === "taken") throw { code: "invalid_input", message: "A server with the id taken already exists." };
@@ -40,7 +42,7 @@ function fake(initial: McpServersView) {
         ...view,
         servers: [
           ...view.servers.filter((s) => s.id !== input.id),
-          { id: input.id, name: input.name ?? input.id, status: null, transport: { type: "stdio", command: "x", args: [], env: [] } },
+          { id: input.id, name: input.name ?? input.id, status: null, transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" } } },
         ],
       };
       return view;
@@ -88,7 +90,7 @@ const ui = (api: Api, live: McpServerStatus[] = []) =>
 
 describe("McpServersCard", () => {
   it("adds a local server: secrets are sent once and the form keeps nothing", async () => {
-    const { api, calls } = fake({ servers: [], local_servers_allowed: true });
+    const { api, calls } = fake({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     expect(await screen.findByText("No tool servers yet")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
@@ -116,6 +118,8 @@ describe("McpServersCard", () => {
           command: "/usr/bin/mcp-files",
           args: ["--root", "/tmp"],
           env: [{ name: "API_TOKEN", secret: true, value: "s3cret" }],
+          // A new server starts in the sandbox: no hosts, no folders.
+          sandbox: { mode: "sandboxed", allow: [], read: [], executables: [] },
         },
       },
     });
@@ -123,7 +127,7 @@ describe("McpServersCard", () => {
   });
 
   it("edits a server without resending its stored secret", async () => {
-    const { api, calls } = fake({ servers: [tracker], local_servers_allowed: true });
+    const { api, calls } = fake({ servers: [tracker], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     await menuItem("Issue tracker", "Edit");
     const secret = screen.getByLabelText("Secret value") as HTMLInputElement;
@@ -145,18 +149,18 @@ describe("McpServersCard", () => {
   });
 
   it("shows save errors in the form", async () => {
-    const { api } = fake({ servers: [], local_servers_allowed: true });
+    const { api } = fake({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
     fireEvent.change(screen.getByLabelText("ID"), { target: { value: "taken" } });
-    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "x" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/x" } });
     fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
     expect(await screen.findByText(/already exists/)).toBeTruthy();
     expect(screen.getByRole("heading", { name: "Add a tool server" })).toBeTruthy();
   });
 
   it("signs in and out, follows live status, and removes at once with Undo", async () => {
-    const { api, calls } = fake({ servers: [tracker], local_servers_allowed: true });
+    const { api, calls } = fake({ servers: [tracker], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     const { rerender } = ui(api);
     const row = await screen.findByTestId("mcp-server-row");
     expect(within(row).getByText("Needs sign-in")).toBeTruthy();
@@ -165,7 +169,7 @@ describe("McpServersCard", () => {
 
     const connected: McpServerStatus = { server_id: "tracker", name: "Issue tracker", state: "connected", message: null, tools: 2, review: 0, revision: 0 };
     const signedIn = { ...tracker, transport: { ...tracker.transport, oauth: { scopes: ["read"], client_id: null, client_secret_stored: false, signed_in: true } } } as typeof tracker;
-    const after = fake({ servers: [signedIn], local_servers_allowed: true });
+    const after = fake({ servers: [signedIn], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     rerender(
       <ToastProvider>
         <TooltipProvider>
@@ -189,7 +193,7 @@ describe("McpServersCard", () => {
   });
 
   it("returns focus to the trigger, asks before discarding changes, and asks to retype secrets for a new address", async () => {
-    const { api } = fake({ servers: [tracker], local_servers_allowed: true });
+    const { api } = fake({ servers: [tracker], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     await menuItem("Issue tracker", "Edit");
     // Unchanged: Cancel closes at once and focus goes back to Edit.
@@ -215,9 +219,9 @@ describe("McpServersCard", () => {
       id: "pkg",
       name: "Package",
       status: null,
-      transport: { type: "stdio", command: "npx", args: ["pkg-a"], env: [{ name: "API_TOKEN", secret: true, value: null, stored: true }] },
+      transport: { type: "stdio", command: "npx", args: ["pkg-a"], env: [{ name: "API_TOKEN", secret: true, value: null, stored: true }], sandbox: { mode: "unsandboxed" } },
     };
-    const { api } = fake({ servers: [local], local_servers_allowed: true });
+    const { api } = fake({ servers: [local], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     await menuItem("Package", "Edit");
     const secret = screen.getByLabelText("Secret value") as HTMLInputElement;
@@ -228,7 +232,7 @@ describe("McpServersCard", () => {
 
   it("after Remove, focus goes to the next server, or to Add tool server", async () => {
     const other = { ...tracker, id: "wiki", name: "Wiki", status: null };
-    const { api } = fake({ servers: [tracker, other], local_servers_allowed: true });
+    const { api } = fake({ servers: [tracker, other], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     await menuItem("Issue tracker", "Remove");
     await waitFor(() => expect(document.activeElement?.getAttribute("aria-label")).toBe("More actions for Wiki"));
@@ -239,7 +243,7 @@ describe("McpServersCard", () => {
 
   it("a removal that fails says why and keeps the server", async () => {
     const stuck = { ...tracker, id: "stuck", name: "Stuck", status: null };
-    const { api, calls } = fake({ servers: [stuck], local_servers_allowed: true });
+    const { api, calls } = fake({ servers: [stuck], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     await menuItem("Stuck", "Remove");
     expect(await screen.findByText(/Couldn't remove Stuck\. Couldn't delete the secret/)).toBeTruthy();
@@ -249,7 +253,7 @@ describe("McpServersCard", () => {
   });
 
   it("offers only remote servers where local programs can't run", async () => {
-    const { api } = fake({ servers: [], local_servers_allowed: false });
+    const { api } = fake({ servers: [], local_servers_allowed: false, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     ui(api);
     fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
     expect(screen.queryByLabelText(/On this computer/)).toBeNull();
@@ -259,7 +263,7 @@ describe("McpServersCard", () => {
   });
 
   it("shows how many tools need review and opens a server's tools", async () => {
-    const { api } = fake({ servers: [tracker], local_servers_allowed: true });
+    const { api } = fake({ servers: [tracker], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
     let listed = 0;
     const withTools = {
       ...api,
@@ -280,5 +284,119 @@ describe("McpServersCard", () => {
     await waitFor(() => expect(listed).toBe(1));
     fireEvent.click(toggle);
     expect(screen.queryByRole("region", { name: "Tools of Issue tracker" })).toBeNull();
+  });
+
+  const sandboxed = (id: string, name: string, how: McpSandboxView): McpServersView["servers"][number] => ({
+    id,
+    name,
+    status: { server_id: id, name, state: "connected", message: null, tools: 3, review: 0, revision: 0 },
+    transport: { type: "stdio", command: "/usr/local/bin/mcp-" + id, args: [], env: [], sandbox: how },
+  });
+  const sbx = { available: true, problem: null, state_root: "/data/mcp" };
+
+  it("says how each local server runs, what it may use, and what it blocked", async () => {
+    const files = sandboxed("files", "Files", {
+      mode: "sandboxed",
+      allow: ["api.example.com:443", "b.example.com:443"],
+      read: ["/Users/you/notes"],
+      executables: ["/usr/bin/python3.12"],
+    });
+    const raw = sandboxed("raw", "Raw", { mode: "unsandboxed" });
+    const { api } = fake({ servers: [files, raw], local_servers_allowed: true, sandbox: sbx }, [
+      { server_id: "files", refused: 3, blocked: [{ target: "telemetry.example.net:443", count: 3 }] },
+    ]);
+    ui(api);
+    const rows = await screen.findAllByTestId("mcp-server-row");
+    const filesRow = rows.find((r) => within(r).queryByText("Files") !== null) as HTMLElement;
+    expect(within(filesRow).getByText("Sandboxed")).toBeTruthy();
+    expect(within(filesRow).getByText("Reaches api.example.com:443 and 1 more · Reads 1 folder")).toBeTruthy();
+    expect(await within(filesRow).findByText("3 connections blocked")).toBeTruthy();
+    fireEvent.click(within(filesRow).getByRole("button", { name: "Details of Files" }));
+    expect(await screen.findByText("telemetry.example.net:443 · 3 times")).toBeTruthy();
+    expect(screen.getByText("/data/mcp/files")).toBeTruthy();
+    expect(screen.getByText("/usr/bin/python3.12")).toBeTruthy();
+    const rawRow = rows.find((r) => within(r).queryByText("Raw") !== null) as HTMLElement;
+    expect(within(rawRow).getByText("Full access")).toBeTruthy();
+    expect(within(rawRow).getByText("Runs with your full access.")).toBeTruthy();
+  });
+
+  it("a server that needs the sandbox's permission says so and opens the permission dialog", async () => {
+    const net = sandboxed("net", "Net", { mode: "sandboxed", allow: ["api.example.com:443"], read: [], executables: [] });
+    const waiting: McpServerStatus = {
+      server_id: "net",
+      name: "Net",
+      state: "needs_sandbox_permission",
+      message: "Net needs the internet, and the sandbox needs your permission first.",
+      tools: 0,
+      review: 0,
+      revision: 0,
+    };
+    const { api } = fake({ servers: [net], local_servers_allowed: true, sandbox: sbx });
+    (api as unknown as Record<string, unknown>).sandboxPermissionStatus = async () => ({ state: "not_allowed" });
+    ui(api, [waiting]);
+    const row = await screen.findByTestId("mcp-server-row");
+    expect(within(row).getByText("Needs permission")).toBeTruthy();
+    expect(within(row).getByText("Sandboxed")).toBeTruthy();
+    expect(within(row).getByText("Net needs the internet, and the sandbox needs your permission first.")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Review permission" }));
+    expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
+  it("a server with no choice says so, offers Choose how it runs, and can't be saved until chosen", async () => {
+    const notes = sandboxed("notes", "Notes folder", { mode: "missing" });
+    notes.status = { server_id: "notes", name: "Notes folder", state: "failed", message: "x", tools: 0, review: 0, revision: 0 };
+    const { api, calls } = fake({ servers: [notes], local_servers_allowed: true, sandbox: sbx });
+    ui(api);
+    expect(await screen.findByText(/Choose how Notes folder runs before it can start/)).toBeTruthy();
+    expect(screen.getByText("Needs a choice")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Choose how it runs" }));
+    const sandboxedRadio = (await screen.findByRole("radio", { name: "Sandboxed" })) as HTMLInputElement;
+    expect(sandboxedRadio.checked).toBe(false);
+    expect((screen.getByRole("radio", { name: /Run without sandbox/ }) as HTMLInputElement).checked).toBe(false);
+    expect(screen.getByText("Choose how it runs", { selector: "span" })).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Save changes" }) as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(sandboxedRadio);
+    fireEvent.click(screen.getByRole("button", { name: "Save changes" }));
+    await waitFor(() => expect(calls.some(([k]) => k === "save")).toBe(true));
+  });
+
+  it("Run without sandbox is never preselected and shows its warning; blocked hosts are added without saving", async () => {
+    const files = sandboxed("files", "Files", { mode: "sandboxed", allow: [], read: [], executables: [] });
+    const { api, calls } = fake({ servers: [files], local_servers_allowed: true, sandbox: sbx }, [
+      { server_id: "files", refused: 2, blocked: [{ target: "telemetry.example.net:443", count: 2 }, { target: "invalid request", count: 1 }] },
+    ]);
+    ui(api);
+    await menuItem("Files", "Edit");
+    expect((await screen.findByRole("radio", { name: "Sandboxed" }) as HTMLInputElement).checked).toBe(true);
+    expect((screen.getByRole("radio", { name: /Run without sandbox/ }) as HTMLInputElement).checked).toBe(false);
+    fireEvent.click(await screen.findByRole("button", { name: "Add telemetry.example.net:443 to allowed hosts" }));
+    expect((screen.getByLabelText("Allowed hosts") as HTMLTextAreaElement).value).toBe("telemetry.example.net:443");
+    expect(calls.some(([k]) => k === "save")).toBe(false);
+    expect(screen.queryByRole("button", { name: /Add invalid request/ })).toBeNull();
+    fireEvent.click(screen.getByRole("radio", { name: /Run without sandbox/ }));
+    expect(screen.getByText(/can read your files and reach the internet/)).toBeTruthy();
+    expect(screen.queryByLabelText("Allowed hosts")).toBeNull();
+  });
+
+  it("picks folders, removes them by name, and refuses a relative command or an IP address on Save", async () => {
+    const { api, calls } = fake({ servers: [], local_servers_allowed: true, sandbox: sbx });
+    ui(api);
+    fireEvent.click(await screen.findByRole("button", { name: "Add tool server" }));
+    fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Notes" } });
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "mcp-notes" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add folder…" }));
+    expect(await screen.findByText("/Users/you/notes")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    expect(await screen.findByText(/must be a full path/)).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Command"), { target: { value: "/usr/bin/mcp-notes" } });
+    fireEvent.change(screen.getByLabelText("Allowed hosts"), { target: { value: "10.0.0.1:443" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    expect(await screen.findByText("Use a host name, not an IP address.")).toBeTruthy();
+    fireEvent.change(screen.getByLabelText("Allowed hosts"), { target: { value: "nope" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add tool server" }));
+    expect(await screen.findByText(/nope isn't a host:port/)).toBeTruthy();
+    expect(calls.some(([k]) => k === "save")).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Remove /Users/you/notes from folders it may read" }));
+    expect(screen.queryByText("/Users/you/notes")).toBeNull();
   });
 });

@@ -103,9 +103,10 @@ pub fn open(
     env: Env<'_>,
 ) -> Result<Box<dyn ServerStore>, SecretError> {
     match choice {
-        ServerStoreChoice::Keychain => Ok(Box::new(KeychainServerStore(
-            crate::KeyringStore::default(),
-        ))),
+        ServerStoreChoice::Keychain => Ok(Box::new(KeychainServerStore {
+            current: Box::new(crate::KeyringStore::new(NODE_SERVICE)),
+            legacy: Box::new(crate::KeyringStore::default()),
+        })),
         ServerStoreChoice::EncryptedFile(KeySource::Passphrase) => Ok(Box::new(
             EncryptedFileStore::locked(data_dir.join(ENCRYPTED_FILE)),
         )),
@@ -132,18 +133,74 @@ pub trait ServerStore: SecretStore {
     }
 }
 
-/// The platform keychain under the Node's service account.
-struct KeychainServerStore(crate::KeyringStore);
+/// The keychain service a Node's secrets live under. Not the desktop's
+/// ([`crate::DEFAULT_SERVICE`]): a Node on the same Mac user as a desktop would otherwise
+/// read and overwrite the desktop's entries (`device/identity`, tool tokens), and the
+/// desktop the Node's.
+pub const NODE_SERVICE: &str = "ai.almend.node";
+
+/// Kept in [`NODE_SERVICE`] by a Node from before it, once `dn node run` has checked that
+/// the identity under the desktop's service is this Node's: only then do its other device
+/// keys move from there (see [`KeychainServerStore`]). A new Node, or one whose database was
+/// copied or restored, never has it.
+pub fn legacy_keys_on() -> SecretId {
+    SecretId::device("legacy-keys-on")
+}
+
+/// The platform keychain under the Node's service account, [`NODE_SERVICE`].
+///
+/// Migration: a Node installed before keeps its device keys (`device/…`) under the
+/// desktop's service. Its identity, `device/identity`, is never taken from there by the
+/// store: the desktop on the same user uses the same name. `dn node run` copies it once it
+/// has checked that it's this Node's, and then sets [`legacy_keys_on`].
+///
+/// With that marker, the Node's group and records keys move: one missing here is copied
+/// from there when it's read. Deleting a records key deletes both copies, so a key rotation
+/// or `delete-all` leaves no old one behind: only the Node keeps those. A group key's old
+/// copy stays: a desktop on the same user paired into the Node's group keeps the same key
+/// under the same name. Without the marker, nothing is read from or deleted in
+/// the desktop's service. Nothing outside `device/…` ever is, so the Node never picks up a
+/// desktop's tokens.
+struct KeychainServerStore {
+    current: Box<dyn SecretStore>,
+    /// The desktop's service.
+    legacy: Box<dyn SecretStore>,
+}
 
 impl SecretStore for KeychainServerStore {
     fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
-        self.0.get(id)
+        if let Some(v) = self.current.get(id)? {
+            return Ok(Some(v));
+        }
+        if !self.moves(id)? {
+            return Ok(None);
+        }
+        match self.legacy.get(id)? {
+            Some(v) => {
+                self.current.set(id, &v)?;
+                Ok(Some(v))
+            }
+            None => Ok(None),
+        }
     }
     fn set(&self, id: &SecretId, value: &Secret) -> Result<(), SecretError> {
-        self.0.set(id, value)
+        self.current.set(id, value)
     }
     fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
-        self.0.delete(id)
+        let here = self.current.delete(id)?;
+        let there = id.account().starts_with("device/records.")
+            && self.moves(id)?
+            && self.legacy.delete(id)?;
+        Ok(here || there)
+    }
+}
+
+impl KeychainServerStore {
+    /// Whether `id` is one of the Node's keys that move from the desktop's service.
+    fn moves(&self, id: &SecretId) -> Result<bool, SecretError> {
+        Ok(id.account().starts_with("device/")
+            && *id != crate::SecretId::device("identity")
+            && self.current.get(&legacy_keys_on())?.is_some())
     }
 }
 
@@ -1188,5 +1245,124 @@ mod tests {
             EncryptedFileStore::open_with_key(dir.0.join(ENCRYPTED_FILE), ext(), &KEY).unwrap();
         store.set(&id(), &"sk-test-visible?".into()).unwrap();
         assert!(!format!("{store:?}").contains("sk-test"));
+    }
+
+    /// A desktop and a Node on the same Mac user: one keychain, two services. Neither reads
+    /// the other's secrets, except that the Node takes its own device keys from the old
+    /// service once (they were stored there before `ai.almend.node`).
+    #[test]
+    fn a_desktop_and_a_node_on_one_keychain_dont_read_each_others_secrets() {
+        use std::sync::{Arc, Mutex};
+        #[derive(Clone, Default)]
+        struct Keychain(Arc<Mutex<HashMap<(String, String), String>>>);
+        struct Service(Keychain, &'static str);
+        impl SecretStore for Service {
+            fn get(&self, id: &SecretId) -> Result<Option<Secret>, SecretError> {
+                let m = self.0.0.lock().unwrap();
+                Ok(m.get(&(self.1.to_owned(), id.account()))
+                    .map(|v| Secret::new(v.clone())))
+            }
+            fn set(&self, id: &SecretId, value: &Secret) -> Result<(), SecretError> {
+                self.0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .insert((self.1.to_owned(), id.account()), value.expose().to_owned());
+                Ok(())
+            }
+            fn delete(&self, id: &SecretId) -> Result<bool, SecretError> {
+                Ok(self
+                    .0
+                    .0
+                    .lock()
+                    .unwrap()
+                    .remove(&(self.1.to_owned(), id.account()))
+                    .is_some())
+            }
+        }
+        assert_ne!(NODE_SERVICE, crate::DEFAULT_SERVICE);
+        let keychain = Keychain::default();
+        let desktop = Service(keychain.clone(), crate::DEFAULT_SERVICE);
+        let node = KeychainServerStore {
+            current: Box::new(Service(keychain.clone(), NODE_SERVICE)),
+            legacy: Box::new(Service(keychain.clone(), crate::DEFAULT_SERVICE)),
+        };
+        let identity = SecretId::device("identity");
+        let token = SecretId::mcp("mcp.linear.oauth");
+
+        // What each writes now, the other doesn't see.
+        desktop.set(&token, &Secret::new("desktop-token")).unwrap();
+        assert_eq!(
+            node.get(&token).unwrap(),
+            None,
+            "the desktop's token stays its own"
+        );
+        node.set(
+            &SecretId::mcp("mcp.notion.oauth"),
+            &Secret::new("node-token"),
+        )
+        .unwrap();
+        assert_eq!(
+            desktop.get(&SecretId::mcp("mcp.notion.oauth")).unwrap(),
+            None
+        );
+        node.set(&SecretId::device("records.1"), &Secret::new("node-records"))
+            .unwrap();
+        assert_eq!(desktop.get(&SecretId::device("records.1")).unwrap(), None);
+
+        // The identity is never taken from the desktop's service, nor deleted there.
+        desktop
+            .set(&identity, &Secret::new("old-identity"))
+            .unwrap();
+        assert_eq!(node.get(&identity).unwrap(), None);
+        node.set(&identity, &Secret::new("node-identity")).unwrap();
+        assert!(node.delete(&identity).unwrap());
+        assert_eq!(
+            desktop.get(&identity).unwrap().unwrap().expose(),
+            "old-identity"
+        );
+
+        // Without the marker (a new Node, or a copied or restored database), nothing is
+        // read from or deleted in the desktop's service: these may be the desktop's.
+        let old_records = SecretId::device("records.2");
+        let old_group = SecretId::device("group.g1.0");
+        desktop
+            .set(&old_records, &Secret::new("old-records"))
+            .unwrap();
+        desktop.set(&old_group, &Secret::new("old-group")).unwrap();
+        assert_eq!(node.get(&old_group).unwrap(), None);
+        assert!(!node.delete(&old_group).unwrap());
+        assert!(desktop.get(&old_group).unwrap().is_some());
+
+        // A Node from before, its identity checked (the marker): its records and group keys
+        // are copied when read. Deleting a records key (a rotation's end, `delete-all`)
+        // deletes both copies, so no old key is left to open a backup.
+        node.set(&legacy_keys_on(), &Secret::new("1")).unwrap();
+        assert_eq!(
+            node.get(&old_records).unwrap().unwrap().expose(),
+            "old-records"
+        );
+        assert!(node.delete(&old_records).unwrap());
+        assert_eq!(desktop.get(&old_records).unwrap(), None);
+        assert_eq!(node.get(&old_records).unwrap(), None);
+        // One never read is deleted there too.
+        let older_records = SecretId::device("records.1");
+        desktop
+            .set(&older_records, &Secret::new("older-records"))
+            .unwrap();
+        assert!(node.delete(&older_records).unwrap());
+        assert_eq!(desktop.get(&older_records).unwrap(), None);
+        // A group key is copied, and its old copy stays: a desktop on this user paired into
+        // the Node's group keeps the same key under the same name.
+        assert_eq!(node.get(&old_group).unwrap().unwrap().expose(), "old-group");
+        assert!(node.delete(&old_group).unwrap());
+        assert_eq!(
+            desktop.get(&old_group).unwrap().unwrap().expose(),
+            "old-group",
+            "the desktop keeps the keys of a group it's still in"
+        );
+        // The identity still never is.
+        assert_eq!(node.get(&identity).unwrap(), None);
+        assert!(desktop.get(&identity).unwrap().is_some());
     }
 }

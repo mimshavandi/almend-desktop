@@ -3,13 +3,13 @@
 
 mod common;
 
-use common::{call, executor, fixture_server_path};
+use common::{call, executor};
 use dn_agent::{CancelToken, ToolContext, ToolExecutor};
 use dn_core::Id;
 use dn_core::capability::ApprovalPolicy;
 use dn_tools::{
-    ApprovalDecision, CapabilityOverride, Executor, McpClient, McpServerConfig, MemorySecretStore,
-    Narrowed, ToolAllowlist,
+    ApprovalDecision, CapabilityOverride, Executor, McpClient, MemorySecretStore, Narrowed,
+    ToolAllowlist,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -25,13 +25,14 @@ fn ctx() -> ToolContext {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito: false,
+        origins: Default::default(),
     }
 }
 
 async fn with_fixture(ex: &Arc<Executor>) {
     ex.add_server(
         McpClient::new(
-            McpServerConfig::stdio("fixture", fixture_server_path().to_string_lossy(), vec![]),
+            common::trusted_fixture(),
             Arc::new(MemorySecretStore::new()),
         )
         .unwrap(),

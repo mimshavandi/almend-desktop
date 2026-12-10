@@ -67,9 +67,16 @@ pub struct PublicKey {
     pub ed25519: [u8; 32],
 }
 
-/// The keys this build trusts. Empty until the owner makes the signing key offline
-/// (demios-desktop#377): until then no licence checks out, and nothing in the app relies on one.
-pub const TRUSTED: &[PublicKey] = &[];
+/// The keys this build trusts. Only the public halves: the signing keys stay with the owner,
+/// outside every repository (#377).
+pub const TRUSTED: &[PublicKey] = &[PublicKey {
+    id: "2026-1",
+    ed25519: [
+        0xeb, 0x43, 0xe8, 0x7b, 0x34, 0x63, 0x7b, 0xe7, 0x78, 0xa0, 0xfa, 0x77, 0xa7, 0x16, 0x55,
+        0xe2, 0x7e, 0x34, 0x7e, 0x42, 0x9a, 0x6f, 0x1b, 0xc1, 0x0b, 0x8f, 0xfb, 0x5f, 0x56, 0xa6,
+        0x69, 0x82,
+    ],
+}];
 
 /// What a licence is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

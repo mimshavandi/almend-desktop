@@ -1,0 +1,9 @@
+{
+  "target": "evasion/user_object_dunder_dict",
+  "score": 0,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": []
+}

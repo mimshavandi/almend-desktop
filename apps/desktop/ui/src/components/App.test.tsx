@@ -14,6 +14,7 @@ import type {
   ProjectFile,
   Settings,
   StoredMessage,
+  ChatSummary,
   LocalModelEvent,
   LocalModelRow,
   ToolEvent,
@@ -37,6 +38,8 @@ const noAddons = {
   addonConsent: async () => null,
   addonSetPermission: async () => null,
   addonSetEnabled: async () => null,
+  addonCloudConsentBegin: async () => "consent",
+  addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
   addonsSetPaused: async () => null,
@@ -160,6 +163,7 @@ function fakeApi() {
     },
   ];
   const msgs = new Map<string, StoredMessage[]>();
+  const summaries = new Map<string, ChatSummary>();
   const artifacts: ArtifactDetail[] = [];
   // As the backend leaves it: the only chat model filled the empty Chat slot (#219).
   let settings: Settings = { slots: { chat: "local:dev-fake" }, slots_filled: ["chat"], telemetry_enabled: false };
@@ -198,6 +202,8 @@ function fakeApi() {
     compute: null,
   });
   const api: Api = {
+    mcpSandboxActivity: async () => [],
+    pickMcpFolder: async () => null,
     // The Windows artifact webview has no browser equivalent.
     artifactChildOpen: async () => {
       throw { code: "invalid", message: "the artifact webview is only used on Windows" };
@@ -228,15 +234,22 @@ function fakeApi() {
     hfTokenStatus: async () => false,
     setHfToken: async () => true,
     deleteHfToken: async () => false,
-    listMcpServers: async () => ({ servers: [], local_servers_allowed: true }),
-    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
-    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    listMcpServers: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
+    sandboxPermissionStatus: async () => ({ state: "not_needed" }),
+    sandboxPermissionAllow: async () => ({ state: "allowed", since_ms: 0 }),
+    sandboxPermissionRemove: async () => ({ state: "not_allowed" }),
+    sandboxPermissionCancel: async () => null,
+    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
+    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     connectCatalogue: async () => ({ entries: [] }),
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "not in the list" };
+    },
     connectService: async () => ({ entries: [] }),
-    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     reconnectMcpServer: async () => null,
     signInMcpServer: async () => null,
-    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     markMcpToolsReviewed: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
@@ -326,6 +339,112 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listDefinitions: async () => ({ definitions: [], files: [] }),
+    saveDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setDefinitionStatus: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    getMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setMemorySettings: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listPendingMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryWhy: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    editMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoDismissMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    exportMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listWaitingMap: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepEntitiesSeparate: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    mergeMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     addProjectFiles: async (pid) => {
       const added = project.pick.map((x) => ({
         id: id(),
@@ -366,6 +485,7 @@ function fakeApi() {
       return null;
     },
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
+    getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
       { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], source: "builtin" },
       { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], source: "builtin" },
@@ -454,6 +574,12 @@ function fakeApi() {
       if (!a) throw { code: "not_found", message: "gone" };
       return structuredClone(a);
     },
+    artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false }),
+    artifactSetGrant: async (_cid, _aid, capability, allowed) => ({ capability, allowed, decided_at: "" }),
+    artifactClearStorage: async () => 0,
+    artifactRenderOpen: async () => ({ render: "r", token: "t" }),
+    artifactRenderClose: async () => null,
+    artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
     rollbackArtifact: async (_cid, aid, to) => {
       const a = artifacts.find((x) => x.id === aid);
       const src = a?.versions.find((v) => v.n === to);
@@ -478,6 +604,7 @@ function fakeApi() {
     convs,
     emit: (ev: ChatEvent) => listener?.(ev),
     msgs,
+    summaries,
     approve: (e: ToolEvent) => approvalSink?.(e),
     responses,
     resolved,
@@ -580,6 +707,59 @@ describe("App", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Hello" })).toBeTruthy());
     // The model badge says where the answer ran.
     expect(screen.getAllByText(/On this device/).length).toBeGreaterThan(0);
+  });
+
+  it("marks where the earlier messages were summarised and shows the summary word for word", async () => {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Where was I?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const [userId, assistantId] = ["id-2", "id-3"];
+    act(() => {
+      emit({ type: "summarising", message_id: assistantId });
+    });
+    expect(await screen.findByText("Summarising earlier messages…")).toBeTruthy();
+    act(() => {
+      emit({
+        type: "summarised",
+        message_id: assistantId,
+        first_verbatim: userId,
+        summary: "The person's flight is LH 2024.",
+      });
+    });
+    const marker = await screen.findByRole("separator", { name: "Earlier messages summarised for the model" });
+    expect(marker).toBeTruthy();
+    const show = screen.getByRole("button", { name: "Show summary" });
+    expect(show.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("The person's flight is LH 2024.")).toBeNull();
+    fireEvent.click(show);
+    expect(show.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("The person's flight is LH 2024.")).toBeTruthy();
+    // Every message stays on screen.
+    expect(screen.getByTestId("message-user").textContent).toBe("Where was I?");
+
+    // A chat still too long: the error offers a new chat; the message is kept.
+    const failed =
+      "This chat is too long for Dev fake, and summarising the earlier messages failed: the model stopped.";
+    for (const list of msgs.values()) {
+      for (const m of list) {
+        if (m.id === assistantId) Object.assign(m, { status: "error", error: failed });
+      }
+    }
+    act(() => {
+      emit({
+        type: "error",
+        message_id: assistantId,
+        message: failed,
+        recovery: [{ action: "retry", after_seconds: null }, { action: "new_chat" }],
+      });
+    });
+    expect(await screen.findByText(/summarising the earlier messages failed/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
   });
 
   it("picks a skill in the composer with the keyboard and keeps it with the new chat", async () => {
@@ -1825,10 +2005,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Node"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Memory", "Node"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -1851,6 +2031,7 @@ describe("Settings sections (#174)", () => {
         needs_consent: false,
         waiting: 0,
         has_jobs: false,
+        cloud_refused: null,
       },
     ];
     render(<App api={api} />);
@@ -1862,6 +2043,7 @@ describe("Settings sections (#174)", () => {
         "Models",
         "Tools",
         "Skills",
+        "Memory",
         "Node",
         "Add-ons",
       ]),

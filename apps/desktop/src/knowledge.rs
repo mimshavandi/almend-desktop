@@ -296,19 +296,41 @@ pub fn prefix(model_id: &str, kind: EmbedKind) -> &'static str {
         })
 }
 
-/// The local embedding model, loaded: its id and vector size, and a blocking `embed`.
+/// The local embedding model, loaded: its id, its file's SHA-256 (the catalogue's, verified
+/// at download; `None` for a model from elsewhere) and vector size, and a blocking `embed`.
 pub struct LocalEmbedder {
     model_id: String,
+    sha256: Option<String>,
     dimension: usize,
     model: Arc<dn_inference::LoadedModel<dn_inference::LlamaCppBackend>>,
 }
 
 impl LocalEmbedder {
+    /// The SHA-256 of the model's file: the catalogue's, which the download verified the file
+    /// against. `None` for a model from elsewhere.
+    pub fn sha256(&self) -> Option<&str> {
+        self.sha256.as_deref()
+    }
+
+    fn input(&self, texts: &[String], kind: EmbedKind) -> Vec<String> {
+        let p = prefix(&self.model_id, kind);
+        texts.iter().map(|t| format!("{p}{t}")).collect()
+    }
+
     /// Embeds `texts` (with the model's task prefix). Blocks; call it off the async workers.
     pub fn embed_now(&self, texts: &[String], kind: EmbedKind) -> Result<Vec<Vec<f32>>, String> {
-        let p = prefix(&self.model_id, kind);
-        let input: Vec<String> = texts.iter().map(|t| format!("{p}{t}")).collect();
+        let input = self.input(texts, kind);
         tauri::async_runtime::block_on(self.model.embed(&input)).map_err(err)
+    }
+
+    /// Per text, whether [`Self::embed_now`] reads only its start (it takes more of the
+    /// model's tokens, prefix included, than one embedding reads).
+    /// Per text: the tokens the model reads from it, and whether that cuts it short.
+    pub fn lengths(&self, texts: &[String], kind: EmbedKind) -> Result<Vec<(usize, bool)>, String> {
+        self.model
+            .backend()
+            .embed_lengths(self.model.handle(), &self.input(texts, kind))
+            .map_err(err)
     }
 }
 
@@ -370,13 +392,13 @@ pub fn fill_embed_slot(state: &AppState, settings: &mut Settings) -> Result<bool
 }
 
 /// The embedding model, loaded on first use. `Ok(None)`: none is downloaded (keyword only).
-/// A model that is downloaded but fails to load is an error, not keyword search.
-fn embedder(state: &AppState) -> Result<Option<LocalEmbedder>, String> {
+/// A model that is downloaded but fails to load is an error, not keyword search. Blocking.
+pub(crate) fn embedder(state: &AppState) -> Result<Option<LocalEmbedder>, String> {
     let Some(id) = embed_model_id(state)? else {
         return Ok(None);
     };
     let local = state.models.local.as_ref().ok_or("no local models")?;
-    let model = tauri::async_runtime::block_on(local.embedding_model(&id))
+    let (model, sha256) = tauri::async_runtime::block_on(local.embedding_model(&id))
         .map_err(|e| format!("the embedding model couldn't be loaded: {e}"))?;
     // The vector size, from the model itself (it fixes the index's dimension guard).
     let probe = tauri::async_runtime::block_on(model.embed(&["dimension probe".to_owned()]))
@@ -387,9 +409,32 @@ fn embedder(state: &AppState) -> Result<Option<LocalEmbedder>, String> {
     }
     Ok(Some(LocalEmbedder {
         model_id: format!("local:{id}"),
+        sha256,
         dimension,
         model,
     }))
+}
+
+/// The embedding of `text` as a search query, made with the "Project search" model without
+/// holding the database. `Ok(None)` with no embedding model downloaded (keyword search) or
+/// an empty text. A model that's there but fails is an error, never keyword search instead.
+/// Blocking.
+pub fn query_vector(state: &AppState, text: &str) -> Result<Option<QueryVector>, String> {
+    vector_for(embedder(state)?.as_ref(), text)
+}
+
+fn vector_for(emb: Option<&LocalEmbedder>, text: &str) -> Result<Option<QueryVector>, String> {
+    match emb {
+        Some(e) if !text.trim().is_empty() => Ok(Some(QueryVector {
+            model_id: e.model_id.clone(),
+            values: e
+                .embed_now(&[text.to_owned()], EmbedKind::Query)?
+                .into_iter()
+                .next()
+                .ok_or("no vector for the question")?,
+        })),
+        _ => Ok(None),
+    }
 }
 
 /// For a chat in a project: the question's excerpts, as untrusted items for the turn's
@@ -414,18 +459,7 @@ pub fn context_for(
         )
     };
     let emb = embedder(state).map_err(fail)?;
-    let query_vector = match &emb {
-        Some(e) if !question.trim().is_empty() => Some(QueryVector {
-            model_id: e.model_id.clone(),
-            values: e
-                .embed_now(&[question.to_owned()], EmbedKind::Query)
-                .map_err(fail)?
-                .into_iter()
-                .next()
-                .ok_or_else(|| fail("no vector for the question".into()))?,
-        }),
-        _ => None,
-    };
+    let query_vector = vector_for(emb.as_ref(), question).map_err(fail)?;
     let hits = Index::new(db)
         .search_with(
             &[&project_id.to_string()],

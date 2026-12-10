@@ -45,6 +45,8 @@ fn req(prompt: &str, tools: Vec<ToolSpec>) -> ChatRequest {
         response_schema: None,
         reasoning: Default::default(),
         caller: "test".into(),
+        cache_prefix: None,
+        adapter: None,
     }
 }
 
@@ -134,6 +136,35 @@ async fn embeds_normalised_vectors() {
     assert_eq!(v[0].len(), v[1].len());
     let norm: f32 = v[0].iter().map(|x| x * x).sum::<f32>().sqrt();
     assert!((norm - 1.0).abs() < 1e-3);
+}
+
+/// A text past what one embedding reads (one batch here) is reported cut, a short one isn't,
+/// and two texts that differ only past the cut get the same vector.
+#[tokio::test]
+#[ignore = "needs DN_TEST_GGUF"]
+async fn says_which_texts_an_embedding_cuts_short() {
+    let m = model().await;
+    let long = "word ".repeat(2000);
+    let input = vec![
+        "hello".to_owned(),
+        format!("{long}one"),
+        format!("{long}two"),
+    ];
+    let cut = m.backend().embed_truncates(m.handle(), &input).unwrap();
+    assert_eq!(cut, [false, true, true]);
+    let v = m.embed(&input).await.unwrap();
+    assert_eq!(v[1], v[2]);
+    // The tokens read, capped at what one embedding reads: emoji take more than one token
+    // each, far more than four characters a token.
+    let emoji = "\u{1F600}\u{1F680}\u{1F9E0}".repeat(40);
+    let lengths = m
+        .backend()
+        .embed_lengths(m.handle(), &[emoji.clone(), long.clone()])
+        .unwrap();
+    assert!(lengths[0].0 > emoji.chars().count() / 4, "{lengths:?}");
+    assert!(lengths[1].1, "the long text is cut short");
+    let cut = m.backend().embed_truncates(m.handle(), &[long]).unwrap();
+    assert_eq!(cut, [lengths[1].1]);
 }
 
 /// Runs `r` to the end: (text, usage).

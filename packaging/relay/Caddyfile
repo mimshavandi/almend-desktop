@@ -1,0 +1,35 @@
+# Caddy's own log would still name client addresses in TLS and proxy errors, so it goes off too.
+{
+	# No admin endpoint: nothing here is changed while it runs.
+	admin off
+	log {
+		output discard
+	}
+	# Slow clients are cut off here, before they reach the Relay.
+	servers {
+		timeouts {
+			read_header 10s
+			read_body 10s
+		}
+	}
+}
+
+# TLS for the Relay. Caddy gets and renews the certificate by itself.
+# Replace relay.example.org with the Relay's name once its DNS record points here.
+relay.example.org {
+	# No request logs: the Relay promises counts and errors only (ADR-0016 §6).
+	log {
+		output discard
+	}
+	# The largest thing the Relay takes is a 1 MiB message, and a little room for the rest.
+	request_body {
+		max_size 1100KiB
+	}
+	# Caddy sets X-Forwarded-For to the sender's address; almend-relay reads it only from this machine.
+	reverse_proxy 127.0.0.1:8787 {
+		flush_interval -1
+		transport http {
+			response_header_timeout 40s
+		}
+	}
+}

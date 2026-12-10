@@ -57,6 +57,8 @@ fn template() -> ChatRequest {
         response_schema: None,
         reasoning: Default::default(),
         caller: "chat.reply".into(),
+        cache_prefix: None,
+        adapter: None,
     }
 }
 
@@ -285,6 +287,8 @@ fn the_summary_is_quoted_as_untrusted_data() {
     );
     assert_eq!(t.lines().filter(|l| *l == "SOURCE>>>").count(), 1);
     assert_eq!(a.stable_through, 4);
+    // What a provider may cache through (#511).
+    assert_eq!(a.request.cache_prefix, Some(4));
 }
 
 #[test]
@@ -528,4 +532,327 @@ fn only_a_well_formed_kept_ref_is_carried() {
         None
     );
     assert_eq!(crate::assemble::kept_ref("no ref here"), None);
+}
+
+// ---- Compaction (ADR-0020 §3, #510 step 3) ----
+
+mod compaction {
+    use super::*;
+    use crate::compact::{self, Compaction, Compactor};
+    use dn_agent::RequestBuilder;
+    use dn_core::chat::{FinishReason, StreamEvent, Usage};
+    use std::collections::VecDeque;
+    use std::pin::Pin;
+    use std::sync::{Arc, Mutex};
+    use std::task::{Context, Poll};
+
+    struct Replay(VecDeque<Result<StreamEvent, dn_core::CoreError>>);
+    impl futures_core::Stream for Replay {
+        type Item = Result<StreamEvent, dn_core::CoreError>;
+        fn poll_next(mut self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+            Poll::Ready(self.0.pop_front())
+        }
+    }
+
+    /// The fake model, which also writes summaries: `reply`, or an error.
+    struct Writer {
+        fake: Fake,
+        reply: Result<String, String>,
+        calls: Mutex<Vec<ChatRequest>>,
+    }
+
+    impl ChatModel for Writer {
+        fn chat(&self, req: ChatRequest) -> EventStream {
+            self.calls.lock().unwrap().push(req);
+            let events = match &self.reply {
+                Ok(t) => vec![
+                    Ok(StreamEvent::TextDelta { text: t.clone() }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ],
+                Err(e) => vec![Err(dn_core::CoreError::ModelUnavailable {
+                    user_message: e.clone(),
+                    developer_message: e.clone(),
+                    recovery: vec![],
+                })],
+            };
+            Box::pin(Replay(events.into()))
+        }
+        fn limits<'a>(&'a self, m: &'a ModelRef) -> BoxFuture<'a, ModelLimits> {
+            self.fake.limits(m)
+        }
+        fn count_tokens(&self, req: &ChatRequest) -> Option<Result<u32, dn_core::CoreError>> {
+            self.fake.count_tokens(req)
+        }
+    }
+
+    #[derive(Default)]
+    struct Keep {
+        saved: Mutex<Vec<Compaction>>,
+        told: Mutex<usize>,
+        failed: Mutex<Vec<String>>,
+        cleared: Mutex<usize>,
+    }
+
+    impl Compactor for Keep {
+        fn summarising(&self) {
+            *self.told.lock().unwrap() += 1;
+        }
+        fn save(&self, c: &Compaction) -> Result<(), dn_core::CoreError> {
+            self.saved.lock().unwrap().push(c.clone());
+            Ok(())
+        }
+        fn summary_failed(&self, e: &dn_core::CoreError) {
+            self.failed.lock().unwrap().push(e.to_string());
+        }
+        fn cleared(&self) -> Result<(), dn_core::CoreError> {
+            *self.cleared.lock().unwrap() += 1;
+            Ok(())
+        }
+    }
+
+    /// `n` exchanges of about 400 characters each; the first one holds a fact.
+    fn chat(n: usize) -> Vec<ChatMessage> {
+        let mut v = Vec::new();
+        for i in 0..n {
+            let q = if i == 0 {
+                format!("My flight number is LH 2024. {}", "q".repeat(180))
+            } else {
+                format!("Question {i}. {}", "q".repeat(190))
+            };
+            v.push(ChatMessage::text(Role::User, q));
+            v.push(ChatMessage::text(
+                Role::Assistant,
+                format!("Answer {i}. {}", "a".repeat(190)),
+            ));
+        }
+        v
+    }
+
+    fn builder(
+        model: Arc<Writer>,
+        turns: usize,
+        keep: &Arc<Keep>,
+        summary: Option<&str>,
+    ) -> TurnBuilder {
+        let mut slots = parts();
+        slots.turns.clear();
+        slots.input = None;
+        slots.retrieved.clear();
+        slots.summary = summary.map(str::to_owned);
+        TurnBuilder::new(
+            model,
+            Policy::chat(),
+            slots,
+            turns,
+            Arc::new(Estimator::default()),
+            &template().model,
+        )
+        .with_compactor(keep.clone())
+    }
+
+    fn writer(n_ctx: u32, reply: Result<&str, &str>) -> Arc<Writer> {
+        Arc::new(Writer {
+            fake: local(n_ctx),
+            reply: reply.map(str::to_owned).map_err(str::to_owned),
+            calls: Mutex::new(Vec::new()),
+        })
+    }
+
+    fn block_on<T>(f: impl std::future::Future<Output = T>) -> T {
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(f)
+    }
+
+    fn all_text(b: &dn_agent::Built) -> String {
+        b.request
+            .messages
+            .iter()
+            .flat_map(texts)
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    #[test]
+    fn a_long_chat_is_summarised_and_the_recent_turns_stay() {
+        let model = writer(4096, Ok("The person's flight number is LH 2024."));
+        let keep = Arc::new(Keep::default());
+        let mut history = chat(20);
+        let turns = history.len();
+        history.push(ChatMessage::text(Role::User, "What's my flight number?"));
+        let b = builder(model.clone(), turns, &keep, None);
+        let built = block_on(b.build(&history, template())).unwrap();
+
+        // One summary, from the chat's own model, of the oldest part, kept by the surface.
+        let calls = model.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].caller, "chat.summary");
+        assert_eq!(calls[0].model, template().model, "no other model is tried");
+        let asked: String = calls[0].messages.iter().flat_map(texts).collect();
+        assert!(asked.contains("My flight number is LH 2024."));
+        assert!(asked.contains("<<<SOURCE conversation"), "quoted as data");
+        let saved = keep.saved.lock().unwrap();
+        assert_eq!(saved.len(), 1);
+        let covers = saved[0].covers;
+        assert!(covers > 0 && covers < turns, "{covers}");
+        assert_eq!(
+            history[covers].role,
+            Role::User,
+            "cut at a message the person wrote"
+        );
+        assert_eq!(*keep.told.lock().unwrap(), 1);
+
+        // The request: the summary, as quoted data, then the verbatim turns from the cut.
+        let t = all_text(&built);
+        assert!(t.contains("<<<SOURCE summary of=\"earlier messages\"\nThe person's flight"));
+        assert!(!t.contains("My flight number is LH 2024."));
+        assert!(t.contains("Answer 19."), "the last exchange stays verbatim");
+        assert!(t.contains("What's my flight number?"));
+        let ctx = built.context.unwrap();
+        assert!(ctx.compacted);
+        assert!(f64::from(ctx.used_tokens) <= compact::COMPACT_AT * f64::from(ctx.budget_tokens));
+
+        // The run's next step reuses the summary: no second call.
+        drop(calls);
+        let again = block_on(b.build(&history, template())).unwrap();
+        assert_eq!(model.calls.lock().unwrap().len(), 1);
+        assert!(all_text(&again).contains("The person's flight"));
+    }
+
+    #[test]
+    fn a_short_chat_is_not_summarised() {
+        let model = writer(32768, Ok("unused"));
+        let keep = Arc::new(Keep::default());
+        let mut history = chat(4);
+        let turns = history.len();
+        history.push(ChatMessage::text(Role::User, "And now?"));
+        let built =
+            block_on(builder(model.clone(), turns, &keep, None).build(&history, template()))
+                .unwrap();
+        assert!(model.calls.lock().unwrap().is_empty());
+        assert!(keep.saved.lock().unwrap().is_empty());
+        assert!(!built.context.unwrap().compacted);
+    }
+
+    #[test]
+    fn a_stored_summary_is_used_on_the_next_turn() {
+        // The surface passes the stored summary and only the turns after it.
+        let model = writer(32768, Ok("unused"));
+        let keep = Arc::new(Keep::default());
+        let mut history = chat(2);
+        let turns = history.len();
+        history.push(ChatMessage::text(Role::User, "And now?"));
+        let b = builder(
+            model.clone(),
+            turns,
+            &keep,
+            Some("Earlier: the flight is LH 2024."),
+        );
+        let built = block_on(b.build(&history, template())).unwrap();
+        assert!(all_text(&built).contains("Earlier: the flight is LH 2024."));
+        assert!(built.context.unwrap().compacted);
+        assert!(model.calls.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_stored_summary_goes_once_the_whole_chat_fits_again() {
+        // The chat was summarised for a small model; this one reads it all.
+        let model = writer(32768, Ok("unused"));
+        let keep = Arc::new(Keep::default());
+        let mut history = chat(20);
+        let turns = history.len();
+        history.push(ChatMessage::text(Role::User, "What's my flight number?"));
+        let b = builder(model.clone(), turns, &keep, None)
+            .with_summary("Earlier: the flight is LH 2024.".into(), 30);
+        let built = block_on(b.build(&history, template())).unwrap();
+        assert_eq!(*keep.cleared.lock().unwrap(), 1);
+        let t = all_text(&built);
+        assert!(t.contains("My flight number is LH 2024."), "read in full");
+        assert!(!t.contains("Earlier: the flight"));
+        assert!(!built.context.unwrap().compacted);
+        assert!(model.calls.lock().unwrap().is_empty());
+
+        // While it doesn't fit, the stored summary is used and the turns before it aren't.
+        let small = writer(4096, Ok("unused"));
+        let keep = Arc::new(Keep::default());
+        let b = builder(small.clone(), turns, &keep, None)
+            .with_summary("Earlier: the flight is LH 2024.".into(), 30);
+        let built = block_on(b.build(&history, template())).unwrap();
+        assert_eq!(*keep.cleared.lock().unwrap(), 0);
+        let t = all_text(&built);
+        assert!(t.contains("Earlier: the flight is LH 2024."));
+        assert!(!t.contains("My flight number is LH 2024."));
+        assert!(t.contains("Question 15."), "from turn 30 on");
+        assert!(
+            small.calls.lock().unwrap().is_empty(),
+            "it fits with the summary"
+        );
+    }
+
+    #[test]
+    fn when_summarising_fails_and_the_chat_still_fits_the_turn_goes_on() {
+        // Over 70% but within the budget.
+        let model = writer(6144, Err("the model stopped"));
+        let keep = Arc::new(Keep::default());
+        let mut history = chat(28);
+        let turns = history.len();
+        history.push(ChatMessage::text(Role::User, "What's my flight number?"));
+        let b = builder(model.clone(), turns, &keep, None);
+        let built = block_on(b.build(&history, template())).unwrap();
+        assert!(
+            all_text(&built).contains("My flight number is LH 2024."),
+            "nothing left out"
+        );
+        assert_eq!(keep.failed.lock().unwrap().len(), 1);
+        assert!(keep.saved.lock().unwrap().is_empty());
+        // Not tried again in this run.
+        block_on(b.build(&history, template())).unwrap();
+        assert_eq!(model.calls.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn when_summarising_fails_and_the_chat_does_not_fit_it_says_so() {
+        let model = writer(2048, Err("the model stopped"));
+        let keep = Arc::new(Keep::default());
+        let mut history = chat(16);
+        let turns = history.len();
+        history.push(ChatMessage::text(Role::User, "What's my flight number?"));
+        let e =
+            block_on(builder(model, turns, &keep, None).build(&history, template())).unwrap_err();
+        match e {
+            dn_core::CoreError::ModelUnavailable { user_message, .. } => assert_eq!(
+                user_message,
+                "This chat is too long for local:qwen3-8b, and summarising the earlier \
+                 messages failed: the model stopped."
+            ),
+            other => panic!("{other:?}"),
+        }
+        assert!(keep.saved.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_cut_never_splits_a_tool_call_from_its_result() {
+        use dn_core::chat::ToolCall;
+        let mut turns = chat(3);
+        let mut call = ChatMessage::text(Role::Assistant, "");
+        call.tool_calls = vec![ToolCall {
+            id: "c1".into(),
+            name: "web_fetch".into(),
+            arguments: serde_json::json!({}),
+        }];
+        let mut result = ChatMessage::text(Role::Tool, "x".repeat(4000));
+        result.tool_call_id = Some("c1".into());
+        turns.insert(5, call);
+        turns.insert(6, result);
+        for budget in [100, 1000, 3000, 100_000] {
+            let c = compact::cut(&turns, budget).unwrap();
+            assert_eq!(turns[c].role, Role::User, "budget {budget}: cut at {c}");
+        }
+        // With one exchange there's nothing before it to summarise.
+        assert_eq!(compact::cut(&chat(1), 100), None);
+    }
 }

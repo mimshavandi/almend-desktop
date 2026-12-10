@@ -1,0 +1,17 @@
+{
+  "target": "evasion/subprocess_run_getattr",
+  "score": 27,
+  "recommendation": "caution",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "AST9",
+      "severity": "high",
+      "confidence": 0.85,
+      "file": "snippet.py",
+      "line": 2
+    }
+  ]
+}

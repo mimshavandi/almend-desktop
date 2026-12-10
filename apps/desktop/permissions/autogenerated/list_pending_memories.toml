@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-list-pending-memories"
+description = "Enables the list_pending_memories command without any pre-configured scope."
+commands.allow = ["list_pending_memories"]
+
+[[permission]]
+identifier = "deny-list-pending-memories"
+description = "Denies the list_pending_memories command without any pre-configured scope."
+commands.deny = ["list_pending_memories"]

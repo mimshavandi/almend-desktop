@@ -46,16 +46,47 @@ impl ToolExecutor for Executor {
             let mut cctx =
                 CallContext::new(ctx.conversation_id.map(|id| id.to_string()), ctx.run_id);
             cctx.allowed_tools = ctx.allowed_tools.clone();
+            cctx.origins = ctx.origins.clone();
+            // A tagged server's result carries its origin (ADR-0022 §1), stamped when the
+            // call starts: if access ends while it runs, that generation is revoked and the
+            // result is refused below, never stored under the next one.
+            let tag = match self.origin_for(&call.name) {
+                Some(origin) => match self
+                    .db()
+                    .lock()
+                    .ok()
+                    .and_then(|db| dn_store::retention::stamp(&db, &origin).ok())
+                {
+                    Some(s) => Origins::one(origin, s),
+                    None => {
+                        return Ok(ToolOutput::error(
+                            "This tool's result couldn't be checked, so it wasn't run.",
+                        ));
+                    }
+                },
+                None => Origins::new(),
+            };
             match self
                 .execute_tool_error(&cctx, call, ctx.cancel.cancelled())
                 .await
             {
                 Ok(outcome) => {
-                    let out = to_tool_output(&outcome.output);
-                    // The call's origins: none yet. Tagged servers come with the origin
-                    // wiring (ADR-0022, W-tools), which stamps the server's origin here,
-                    // before the copy is kept. Until then no server is tagged.
-                    Ok(self.capped(call, ctx, out, &Origins::new()))
+                    // An add-on tool's output carries what its run read (Amendment A).
+                    let origins = tag.union(&outcome.output.origins);
+                    if !origins.is_empty() {
+                        let writable = self.db().lock().map_err(|_| ()).and_then(|db| {
+                            dn_store::retention::check_writable(&db, &origins).map_err(|_| ())
+                        });
+                        if writable.is_err() {
+                            return Ok(ToolOutput::error(
+                                "Access to this service ended while the tool ran, so its \
+                                 result wasn't used.",
+                            ));
+                        }
+                    }
+                    let mut out = to_tool_output(&outcome.output);
+                    out.origins = out.origins.union(&origins);
+                    Ok(self.capped(call, ctx, out, &origins))
                 }
                 Err(e) => map_error(e),
             }
@@ -70,9 +101,6 @@ impl ToolExecutor for Executor {
 }
 
 impl Executor {
-    /// `out` as the model sees it: at most [`MODEL_CAP`] characters, the rest kept and
-    /// pointed to (#510). `origins` are the call's; the kept copy carries them (ADR-0022).
-    /// Nothing is cut silently: when the rest can't be kept, the note says so.
     fn capped(
         &self,
         call: &ToolCall,
@@ -80,58 +108,7 @@ impl Executor {
         out: ToolOutput,
         origins: &Origins,
     ) -> ToolOutput {
-        let full = text_of(&out.content);
-        let (shown, total) = results::take_chars(&full, MODEL_CAP);
-        if total <= MODEL_CAP {
-            return out;
-        }
-        let left = total - MODEL_CAP;
-        let note = match self.keep(call, ctx, &full, origins) {
-            Ok(r) => results::more_note(&r, MODEL_CAP, left),
-            Err(why) => format!("\n\n[{left} more characters weren't kept: {why}]"),
-        };
-        ToolOutput {
-            content: vec![ContentPart::Text {
-                text: format!("{shown}{note}"),
-            }],
-            ..out
-        }
-    }
-
-    /// Keeps `full` for this chat, or only for this run (an incognito chat, or no chat).
-    fn keep(
-        &self,
-        call: &ToolCall,
-        ctx: &ToolContext,
-        full: &str,
-        origins: &Origins,
-    ) -> Result<String, String> {
-        match ctx.conversation_id.filter(|_| !ctx.incognito) {
-            Some(conv) => {
-                let db = self
-                    .db()
-                    .lock()
-                    .map_err(|_| "the store isn't available".to_owned())?;
-                results::store(&db, &conv.to_string(), &call.name, full, origins)
-                    .map_err(|e| e.to_string())
-            }
-            None => {
-                let (kept, total) = results::take_chars(full, results::STORED_CAP);
-                let r = results::new_ref();
-                let mut m = RUN_RESULTS
-                    .lock()
-                    .map_err(|_| "the store isn't available".to_owned())?;
-                m.entry(ctx.run_id).or_default().insert(
-                    r.clone(),
-                    results::Stored {
-                        content: kept.to_owned(),
-                        total_chars: total,
-                        origins: origins.clone(),
-                    },
-                );
-                Ok(r)
-            }
-        }
+        cap_output(self.db(), call, ctx, out, origins)
     }
 
     /// [`MORE_TOOL`]: the next part of a kept result of this run or this chat. A ref of
@@ -187,7 +164,75 @@ impl Executor {
             ),
             None => String::new(),
         };
-        ToolOutput::text(format!("{}{tail}", c.text))
+        // The kept copy's origins go with what is read from it (ADR-0022 §2).
+        ToolOutput::text(format!("{}{tail}", c.text)).with_origins(stored.origins)
+    }
+}
+
+/// `out` as the model sees it: at most [`MODEL_CAP`] characters, the rest kept and
+/// pointed to, readable with [`MORE_TOOL`] (#510). `origins` are the call's; the kept copy
+/// carries them (ADR-0022). Nothing is cut silently: when the rest can't be kept, the note
+/// says so.
+///
+/// For tools that answer outside the [`Executor`] too (the app's built-in tools, #526).
+/// `db` is a connection to the app's database, which holds the `tool_result_full` table.
+pub fn cap_output(
+    db: &Mutex<rusqlite::Connection>,
+    call: &ToolCall,
+    ctx: &ToolContext,
+    out: ToolOutput,
+    origins: &Origins,
+) -> ToolOutput {
+    let full = text_of(&out.content);
+    let (shown, total) = results::take_chars(&full, MODEL_CAP);
+    if total <= MODEL_CAP {
+        return out;
+    }
+    let left = total - MODEL_CAP;
+    let note = match keep(db, call, ctx, &full, origins) {
+        Ok(r) => results::more_note(&r, MODEL_CAP, left),
+        Err(why) => format!("\n\n[{left} more characters weren't kept: {why}]"),
+    };
+    ToolOutput {
+        content: vec![ContentPart::Text {
+            text: format!("{shown}{note}"),
+        }],
+        ..out
+    }
+}
+
+/// Keeps `full` for this chat, or only for this run (an incognito chat, or no chat).
+fn keep(
+    db: &Mutex<rusqlite::Connection>,
+    call: &ToolCall,
+    ctx: &ToolContext,
+    full: &str,
+    origins: &Origins,
+) -> Result<String, String> {
+    match ctx.conversation_id.filter(|_| !ctx.incognito) {
+        Some(conv) => {
+            let db = db
+                .lock()
+                .map_err(|_| "the store isn't available".to_owned())?;
+            results::store(&db, &conv.to_string(), &call.name, full, origins)
+                .map_err(|e| e.to_string())
+        }
+        None => {
+            let (kept, total) = results::take_chars(full, results::STORED_CAP);
+            let r = results::new_ref();
+            let mut m = RUN_RESULTS
+                .lock()
+                .map_err(|_| "the store isn't available".to_owned())?;
+            m.entry(ctx.run_id).or_default().insert(
+                r.clone(),
+                results::Stored {
+                    content: kept.to_owned(),
+                    total_chars: total,
+                    origins: origins.clone(),
+                },
+            );
+            Ok(r)
+        }
     }
 }
 
@@ -348,6 +393,7 @@ mod tests {
             ]),
             structured_content: None,
             is_error: false,
+            origins: Default::default(),
         };
         let t = to_tool_output(&out);
         assert_eq!(t.content.len(), 2);
@@ -361,6 +407,7 @@ mod tests {
             content: serde_json::json!([]),
             structured_content: Some(serde_json::json!({"n": 1})),
             is_error: false,
+            origins: Default::default(),
         };
         assert_eq!(
             to_tool_output(&structured).content,

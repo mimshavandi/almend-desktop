@@ -25,13 +25,23 @@ pub enum MemoryError {
     /// The call breaks a rule (trust, kind, status); the message says which.
     #[error("{0}")]
     Invalid(String),
+    /// An address or a domain another entity in the same scope already has (ADR-0020 §4.3).
+    #[error("{value} already belongs to {name}")]
+    AliasTaken {
+        value: String,
+        entity_id: String,
+        name: String,
+    },
+    /// Undo for something whose project or add-on was deleted since.
+    #[error("this belonged to something that has since been deleted ({0})")]
+    ScopeGone(String),
 }
 
 pub type Result<T> = std::result::Result<T, MemoryError>;
 
 /// Runs `f` as one unit: a savepoint, so it nests inside a caller's transaction or another
 /// memory operation, and nothing is left half done when a step fails.
-fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
+pub(crate) fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     conn.execute_batch("SAVEPOINT memory_op")?;
     match f() {
         Ok(v) => {
@@ -45,7 +55,7 @@ fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
     }
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
@@ -101,10 +111,10 @@ macro_rules! str_enum {
             pub fn as_str(self) -> &'static str {
                 match self { $(Self::$v => $s),+ }
             }
-            pub fn parse(s: &str) -> Result<Self> {
+            pub fn parse(s: &str) -> $crate::Result<Self> {
                 match s {
                     $($s => Ok(Self::$v),)+
-                    _ => Err(MemoryError::Invalid(format!(concat!("bad ", stringify!($name), " {:?}"), s))),
+                    _ => Err($crate::MemoryError::Invalid(format!(concat!("bad ", stringify!($name), " {:?}"), s))),
                 }
             }
         }
@@ -147,7 +157,7 @@ pub enum Trust {
 }
 
 impl Trust {
-    fn from_i64(n: i64) -> Result<Self> {
+    pub(crate) fn from_i64(n: i64) -> Result<Self> {
         Ok(match n {
             0 => Self::ThirdParty,
             1 => Self::OwnContent,
@@ -276,7 +286,7 @@ const COLS: &str = "id, scope, kind, subject, text, status, trust, third_party, 
                     valid_from, valid_to, superseded_by, last_used_at, last_used_in, created_at, \
                     updated_at, origins";
 
-fn conv<T>(r: Result<T>) -> rusqlite::Result<T> {
+pub(crate) fn conv<T>(r: Result<T>) -> rusqlite::Result<T> {
     r.map_err(|e| {
         rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
     })
@@ -307,7 +317,7 @@ fn item_from(row: &Row<'_>) -> rusqlite::Result<Item> {
     })
 }
 
-fn clean(field: &str, s: &str) -> Result<String> {
+pub(crate) fn clean(field: &str, s: &str) -> Result<String> {
     let t = s.trim();
     if t.is_empty() {
         return Err(MemoryError::Invalid(format!("{field} is empty")));
@@ -960,15 +970,70 @@ pub fn restore(
     })
 }
 
-/// "Delete all memories": account and project memories and the suggestions waiting; add-on
+/// What "Delete all memories" deleted, held by the app for Undo ([`restore_all`]).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeletedAll {
+    pub items: Vec<Deleted>,
+    /// The people, organisations and projects, with their aliases, links and the links and
+    /// merges waiting (ADR-0020 §4.3).
+    pub entities: Vec<crate::map::DeletedEntity>,
+    /// What the person had removed from what the mail made, so an Undo keeps it removed.
+    #[serde(default)]
+    pub removed: Vec<crate::map::RemovalRecord>,
+}
+
+/// "Delete all memories": account and project memories, the suggestions waiting, and the
+/// map of people, organisations and projects with its waiting links and merges; add-on
 /// memories stay (each add-on's page deletes its own). Returns copies for Undo.
-pub fn delete_all_memories(conn: &Connection) -> Result<Vec<Deleted>> {
+pub fn delete_all_memories(conn: &Connection) -> Result<DeletedAll> {
     atomic(conn, || {
         let ids: Vec<String> = conn
             .prepare("SELECT id FROM memory_items WHERE scope NOT LIKE 'addon:%'")?
             .query_map([], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        ids.iter().map(|id| delete(conn, id)).collect()
+        let items = ids
+            .iter()
+            .map(|id| delete(conn, id))
+            .collect::<Result<_>>()?;
+        let (entities, removed) = crate::map::delete_all(conn)?;
+        Ok(DeletedAll {
+            items,
+            entities,
+            removed,
+        })
+    })
+}
+
+/// What an Undo of "Delete all memories" couldn't bring back.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RestoredAll {
+    /// Items refused (their sources deleted for good, or their origin removed), with why.
+    pub left_out_items: Vec<(String, String)>,
+    pub map: crate::map::Restored,
+}
+
+/// Undo "Delete all memories": each item and entity that may come back does, and the rest
+/// is reported, not silently dropped.
+pub fn restore_all(
+    conn: &Connection,
+    d: &DeletedAll,
+    still_allowed: impl Fn(&Origins) -> bool,
+    scope_exists: impl Fn(&Scope) -> bool,
+) -> Result<RestoredAll> {
+    atomic(conn, || {
+        let mut out = RestoredAll::default();
+        for it in &d.items {
+            match restore(conn, it, &still_allowed) {
+                Ok(()) => {}
+                Err(e @ (MemoryError::SourcesGone | MemoryError::OriginRemoved)) => out
+                    .left_out_items
+                    .push((it.detail.item.id.clone(), e.to_string())),
+                Err(e) => return Err(e),
+            }
+        }
+        out.map = crate::map::restore_set(conn, &d.entities, &still_allowed, &scope_exists, false)?;
+        out.map.left_out_removals = crate::map::restore_removals(conn, &d.removed, &still_allowed)?;
+        Ok(out)
     })
 }
 
@@ -982,6 +1047,7 @@ pub fn delete_addon(conn: &Connection, addon_id: &str) -> Result<usize> {
         for id in &ids {
             remove(conn, id)?;
         }
+        crate::map::delete_scope(conn, &Scope::Addon(addon_id.into()))?;
         Ok(ids.len())
     })
 }
@@ -998,7 +1064,10 @@ pub fn delete_all_local(conn: &Connection) -> Result<()> {
             "memory_settings",
             "memory_forgotten",
             "memory_tombstones",
-        ] {
+        ]
+        .into_iter()
+        .chain(crate::map::TABLES)
+        {
             conn.execute(&format!("DELETE FROM {t}"), [])?;
         }
         Ok(())
@@ -1064,6 +1133,7 @@ pub fn forget(conn: &Connection, what: Forget<'_>) -> Result<Vec<String>> {
                 gone.push(id);
             }
         }
+        crate::map::forget_sources(conn, what)?;
         Ok(gone)
     })
 }
@@ -1078,12 +1148,168 @@ pub fn export(conn: &Connection) -> Result<serde_json::Value> {
         .iter()
         .map(|id| detail(conn, id)?.ok_or_else(|| MemoryError::NotFound(id.clone())))
         .collect::<Result<Vec<_>>>()?;
-    Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items }))
+    let entities = crate::map::export_entities(conn)?;
+    Ok(serde_json::json!({ "format": "demios.memories.v1", "items": items, "entities": entities }))
+}
+
+// ---- an add-on's own memory (ADR-0013 §5, ADR-0020 R6)
+//
+// An add-on keeps a small store of its own items: text and the chats they came from. They
+// live in `Scope::Addon(id)`, which no chat ever reads, so they never reach the person's
+// profile or recall. Each carries the add-on's origin (`plugin:<id>`, ADR-0022), so
+// revoking or removing the add-on removes them. The add-on can only reach its own items.
+
+/// The most active items one add-on keeps.
+pub const MAX_ADDON_ITEMS: i64 = 1_000;
+/// The longest add-on item, in characters.
+pub const MAX_ADDON_TEXT: usize = 2_000;
+
+fn addon_text(text: &str) -> Result<String> {
+    let t = clean("text", text)?;
+    if t.chars().count() > MAX_ADDON_TEXT {
+        return Err(MemoryError::Invalid(format!(
+            "a memory item can be at most {MAX_ADDON_TEXT} characters"
+        )));
+    }
+    Ok(t)
+}
+
+pub(crate) fn writable(conn: &Connection, origins: &Origins) -> Result<()> {
+    dn_store::retention::check_writable(conn, origins).map_err(|e| match e {
+        dn_store::StoreError::OriginRemoved(_) => MemoryError::OriginRemoved,
+        dn_store::StoreError::Sqlite(e) => MemoryError::Sqlite(e),
+        other => MemoryError::Invalid(other.to_string()),
+    })
+}
+
+/// The refusal for an item that isn't `addon_id`'s (another add-on's, or the person's).
+fn not_the_addons(id: &str) -> MemoryError {
+    MemoryError::NotFound(id.into())
+}
+
+/// `id`, when it is one of `addon_id`'s items.
+fn addon_item(conn: &Connection, addon_id: &str, id: &str) -> Result<Item> {
+    let it = get(conn, id)?.ok_or_else(|| not_the_addons(id))?;
+    if it.scope != Scope::Addon(addon_id.into()) {
+        return Err(not_the_addons(id));
+    }
+    Ok(it)
+}
+
+/// An item the add-on remembers, with the chats it came from (`chats`, which may be
+/// empty). When every one of those chats is purged, the item goes ([`forget`]). Refused while
+/// memory is off, and for content of an origin revoked meanwhile (`origins`: at least the
+/// add-on's own stamp).
+pub fn addon_add(
+    conn: &Connection,
+    addon_id: &str,
+    text: &str,
+    chats: &[String],
+    origins: Origins,
+) -> Result<Item> {
+    atomic(conn, || {
+        if !enabled(conn)? {
+            return Err(MemoryError::Off);
+        }
+        writable(conn, &origins)?;
+        let scope = Scope::Addon(addon_id.into());
+        let held: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM memory_items WHERE scope = ?1 AND status = 'active'",
+            [scope.to_string()],
+            |r| r.get(0),
+        )?;
+        if held >= MAX_ADDON_ITEMS {
+            return Err(MemoryError::Invalid(format!(
+                "an add-on keeps at most {MAX_ADDON_ITEMS} memories; it must delete some first"
+            )));
+        }
+        // A chat already purged can't be a source: its item would never be purged with it.
+        for c in chats {
+            let forgotten: bool = conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM memory_forgotten WHERE kind = 'conversation' AND ref_id = ?1)",
+                [c],
+                |r| r.get(0),
+            )?;
+            if forgotten {
+                return Err(MemoryError::Invalid(format!("chat {c} was deleted")));
+            }
+        }
+        let mut it = new_item(scope, Kind::Fact, addon_id.to_owned(), addon_text(text)?);
+        // Derived from the person's own data by a tool they installed; never in a profile.
+        it.trust = Trust::OwnContent;
+        it.created_by = format!("addon:{addon_id}");
+        it.origins = origins;
+        let sources: Vec<Source> = chats
+            .iter()
+            .map(|c| Source {
+                kind: SourceKind::Addon,
+                ref_id: c.clone(),
+                conversation_id: Some(c.clone()),
+                title: String::new(),
+                at: it.created_at,
+            })
+            .collect();
+        insert(conn, &it, &sources)?;
+        Ok(it)
+    })
+}
+
+/// Everything `addon_id` remembers, newest first, each with the chats it came from.
+pub fn addon_list(conn: &Connection, addon_id: &str) -> Result<Vec<(Item, Vec<String>)>> {
+    let items = list(
+        conn,
+        &Filter {
+            scope: Some(Scope::Addon(addon_id.into())),
+            ..Default::default()
+        },
+    )?;
+    let mut st = conn.prepare(
+        "SELECT conversation_id FROM memory_sources \
+         WHERE item_id = ?1 AND conversation_id IS NOT NULL ORDER BY at, conversation_id",
+    )?;
+    items
+        .into_iter()
+        .map(|it| {
+            let chats = st
+                .query_map([&it.id], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            Ok((it, chats))
+        })
+        .collect()
+}
+
+/// Changes what one of `addon_id`'s items says. Another add-on's item, or the person's, is
+/// "not found". Refused while memory is off, and for an item of a revoked generation.
+pub fn addon_update(conn: &Connection, addon_id: &str, id: &str, text: &str) -> Result<Item> {
+    atomic(conn, || {
+        if !enabled(conn)? {
+            return Err(MemoryError::Off);
+        }
+        let old = addon_item(conn, addon_id, id)?;
+        // A change after its origin was revoked mustn't keep it (ADR-0022).
+        writable(conn, &old.origins)?;
+        let text = addon_text(text)?;
+        conn.execute(
+            "UPDATE memory_items SET text = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, text, now_ms()],
+        )?;
+        let it = must(conn, id)?;
+        index(conn, &it)?;
+        Ok(it)
+    })
+}
+
+/// Forgets one of `addon_id`'s items for good (an add-on's delete has no Undo).
+pub fn addon_delete(conn: &Connection, addon_id: &str, id: &str) -> Result<()> {
+    atomic(conn, || {
+        addon_item(conn, addon_id, id)?;
+        remove(conn, id)
+    })
 }
 
 // ---- data origin (ADR-0022)
 
-fn to_sql(e: MemoryError) -> rusqlite::Error {
+pub(crate) fn to_sql(e: MemoryError) -> rusqlite::Error {
     match e {
         MemoryError::Sqlite(e) => e,
         other => rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(
@@ -1135,7 +1361,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
             )?;
             remove(conn, &it.id)?;
         }
-        Ok(items.len())
+        Ok(items.len() + crate::map::remove_by_origin_rows(conn, removal)?)
     })
     .map_err(to_sql)
 }
@@ -1151,6 +1377,7 @@ pub fn origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Sta
         })?;
         all = all.union(&o);
     }
+    let all = all.union(&crate::map::origins_in_rows(conn)?);
     Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
 }
 
@@ -1194,7 +1421,7 @@ pub fn seed_sentinel_for_tests(
             "INSERT INTO memory_used (message_id, item_id, how) VALUES ('seed', ?1, 'retrieved')",
             [&it.id],
         )?;
-        Ok(())
+        crate::map::seed_sentinel(conn, origin, text, it.created_at)
     })
     .map_err(to_sql)
 }

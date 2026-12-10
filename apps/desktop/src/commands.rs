@@ -103,7 +103,7 @@ pub async fn report_problem(
         tracing::warn!("could not open the browser: {e}");
         IpcError::new(
             "unavailable",
-            "Couldn't open your browser. Report at github.com/mimshavandi/demios-desktop/issues.",
+            "Couldn't open your browser. Report at github.com/mimshavandi/almend-desktop/issues.",
         )
     })
 }
@@ -342,6 +342,24 @@ pub async fn list_messages(
     conversation_id: Id,
 ) -> IpcResult<Vec<StoredMessage>> {
     blocking(&state, move |s| s.list_messages(conversation_id)).await
+}
+
+/// The chat's running summary, if its earlier messages were summarised for the model
+/// (ADR-0020 §3): where the marker goes and the summary word for word (design SummaryMarker).
+#[tauri::command]
+pub async fn get_chat_summary(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<chat::SummaryView>> {
+    blocking(&state, move |s| {
+        Ok(
+            dn_store::summary::get(&*s.db()?, conversation_id)?.map(|x| chat::SummaryView {
+                first_verbatim: x.first_verbatim,
+                text: x.text,
+            }),
+        )
+    })
+    .await
 }
 
 fn channel_sink(ch: Channel<ChatEvent>) -> impl chat::EventSink {
@@ -695,6 +713,47 @@ pub async fn rollback_artifact(
     .await
 }
 
+/// An artifact's permissions, for the pane (ADR-0024 §4).
+#[tauri::command]
+pub async fn artifact_permissions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<crate::artifacts::PermissionsView> {
+    blocking(&state, move |s| {
+        crate::artifacts::permissions(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// The person's answer for one item of an artifact (Allow, Don't allow, Turn off, Undo).
+#[tauri::command]
+pub async fn artifact_set_grant(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    capability: dn_core::artifact::ArtifactCapability,
+    allowed: bool,
+) -> IpcResult<dn_artifacts::Grant> {
+    blocking(&state, move |s| {
+        crate::artifacts::set_grant(s, conversation_id, artifact_id, capability, allowed)
+    })
+    .await
+}
+
+/// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
+#[tauri::command]
+pub async fn artifact_clear_storage(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<usize> {
+    blocking(&state, move |s| {
+        crate::artifacts::clear_storage(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
 /// Whether `conversation_id` was purged (a soft-deleted chat can still come back).
 fn conversation_purged(s: &AppState, conversation_id: &str) -> bool {
     s.db()
@@ -887,6 +946,47 @@ pub async fn list_mcp_servers(state: AppStateRef<'_>) -> IpcResult<crate::mcp::S
     blocking(&state, |s| s.mcp_servers_view()).await
 }
 
+/// What each connected sandboxed server tried to reach and was refused (for its row's details).
+#[tauri::command]
+pub async fn mcp_sandbox_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<crate::mcp::SandboxActivity>> {
+    Ok(state.inner().mcp_sandbox_activity().await)
+}
+
+/// Opens the system folder picker for a sandboxed server's "Folders it may read". The path
+/// is the person's pick, but it is not a trust boundary: the page can send any string to
+/// `save_mcp_server`, which checks and resolves every folder itself (and the app checks again
+/// when the server starts). `None` when the person closes the picker.
+#[tauri::command]
+pub async fn pick_mcp_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+) -> IpcResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a folder the tool server may read")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The folder picker closed unexpectedly. Try again.",
+        )
+    })?;
+    match picked {
+        None => Ok(None),
+        Some(p) => p
+            .into_path()
+            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map_err(|_| IpcError::invalid("That isn't a folder on this computer.")),
+    }
+}
+
 /// Adds a server (`editing: null`) or saves changes to one, then (re)connects it.
 #[tauri::command]
 pub async fn save_mcp_server(
@@ -894,12 +994,36 @@ pub async fn save_mcp_server(
     input: crate::mcp::ServerInput,
     editing: Option<String>,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let cfg = blocking(&state, move |s| {
-        s.save_mcp_server(&input, editing.as_deref())
-    })
-    .await?;
     let st = Arc::clone(state.inner());
     let exec = tools_executor(&st)?;
+    // An edit stops the server first: a call still running would otherwise return after a
+    // move removed what came from it (ADR-0022). It connects again below, as saved, or as
+    // it was when the save is refused.
+    let before = match &editing {
+        Some(id) => {
+            let id = id.clone();
+            let old = blocking(&state, move |s| s.mcp_server(&id)).await?;
+            exec.remove_server(&old.id).await;
+            Some(old)
+        }
+        None => None,
+    };
+    let saved = blocking(&state, move |s| {
+        s.save_mcp_server(&input, editing.as_deref())
+    })
+    .await;
+    let cfg = match (saved, before) {
+        (Ok(cfg), _) => cfg,
+        (Err(e), Some(old)) => {
+            let (st, exec) = (Arc::clone(&st), Arc::clone(&exec));
+            let epoch = st.mcp_epoch_now();
+            tauri::async_runtime::spawn(async move {
+                st.connect_mcp_server(&exec, old, epoch).await;
+            });
+            return Err(e);
+        }
+        (Err(e), None) => return Err(e),
+    };
     let epoch = st.mcp_epoch_now();
     tauri::async_runtime::spawn(async move {
         st.connect_mcp_server(&exec, cfg, epoch).await;
@@ -967,6 +1091,32 @@ pub async fn connect_service(
     blocking(&state, |s| s.connect_view()).await
 }
 
+/// Adds a catalogue entry that signs in with the person's own app (#478): the pasted app,
+/// or `None` for the app already set up for its provider. Sign-in follows with
+/// [`sign_in_mcp_server`].
+#[tauri::command]
+pub async fn connect_own_app(
+    state: AppStateRef<'_>,
+    entry_id: String,
+    app: Option<crate::connect::OwnAppInput>,
+) -> IpcResult<crate::connect::ConnectView> {
+    let cat = crate::connect::load().map_err(|e| crate::connect::unavailable(&e))?;
+    let cfg = {
+        let st = Arc::clone(state.inner());
+        let cat = cat.clone();
+        tauri::async_runtime::spawn_blocking(move || st.connect_own_app(&cat, &entry_id, app))
+            .await
+            .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??
+    };
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    let epoch = st.mcp_epoch_now();
+    tauri::async_runtime::spawn(async move {
+        st.connect_mcp_server(&exec, cfg, epoch).await;
+    });
+    blocking(&state, |s| s.connect_view()).await
+}
+
 #[tauri::command]
 pub async fn reconnect_mcp_server(state: AppStateRef<'_>, server_id: String) -> IpcResult<()> {
     let cfg = blocking(&state, move |s| s.mcp_server(&server_id)).await?;
@@ -983,11 +1133,12 @@ pub async fn sign_out_mcp_server(
     state: AppStateRef<'_>,
     server_id: String,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let id = server_id.clone();
-    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
+    // Stopped first: a call still running would otherwise return after the purge.
     if let Some(exec) = &state.executor {
         exec.remove_server(&server_id).await;
     }
+    let id = server_id.clone();
+    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
     state.set_mcp_status(crate::state::McpServerStatus {
         server_id: cfg.id.clone(),
         name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
@@ -1373,6 +1524,8 @@ mod tests {
             tool_support: None,
             template_sha256: None,
             tokenizer_sha256: None,
+            load: None,
+            upstream: None,
         }
     }
 

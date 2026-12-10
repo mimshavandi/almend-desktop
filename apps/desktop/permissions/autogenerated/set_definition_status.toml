@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-definition-status"
+description = "Enables the set_definition_status command without any pre-configured scope."
+commands.allow = ["set_definition_status"]
+
+[[permission]]
+identifier = "deny-set-definition-status"
+description = "Denies the set_definition_status command without any pre-configured scope."
+commands.deny = ["set_definition_status"]

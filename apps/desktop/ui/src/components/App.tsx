@@ -109,6 +109,8 @@ function Shell({ api }: { api: Api }) {
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
   const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
+  /** Failed answers whose chat is too long for the model: they offer a new chat. */
+  const [newChatFor, setNewChatFor] = useState<Id[]>([]);
   const [contextSaved, setContextSaved] = useState<string[]>([]);
   const contextSizeSaved = useCallback(
     (ref: string) => setContextSaved((s) => (s.includes(ref) ? s : [...s, ref])),
@@ -404,7 +406,11 @@ function Shell({ api }: { api: Api }) {
       } else {
         setLoadingMessages(true);
         try {
-          dispatch({ kind: "open", conversationId: id, messages: await api.listMessages(id) });
+          const [messages, summary] = await Promise.all([
+            api.listMessages(id),
+            api.getChatSummary(id),
+          ]);
+          dispatch({ kind: "open", conversationId: id, messages, summary });
         } catch (e) {
           setError(errorMessage(e));
         } finally {
@@ -505,6 +511,9 @@ function Shell({ api }: { api: Api }) {
       }
       dispatch({ kind: "event", event });
       if (event.type === "error") {
+        if (event.recovery.some((r) => r.action === "new_chat")) {
+          setNewChatFor((ids) => [...ids, event.message_id]);
+        }
         const need = event.recovery.find((r) => r.action === "set_context_size");
         if (need !== undefined && need.action === "set_context_size") {
           setContextNeeded((m) => ({ ...m, [event.message_id]: need.model_ref }));
@@ -1029,6 +1038,8 @@ function Shell({ api }: { api: Api }) {
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}
+            newChatFor={newChatFor}
+            onNewChat={() => newChat()}
             contextSaved={contextSaved}
             onSetContextSize={(ref) =>
               goSettings({
@@ -1121,6 +1132,7 @@ function Shell({ api }: { api: Api }) {
       </main>
       {showArtifacts && (
         <ArtifactPane
+          api={api}
           artifacts={artifacts}
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}
@@ -1130,6 +1142,7 @@ function Shell({ api }: { api: Api }) {
           modelName={(ref) => modelName(ref, catalog)}
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
+          onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}
           notice={catalog?.chat_model_tools === false ? NO_ARTIFACT_TOOLS : null}
         />
       )}

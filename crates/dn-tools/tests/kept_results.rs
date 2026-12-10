@@ -27,6 +27,7 @@ impl InProcessTool for Long {
                 content: serde_json::json!([{"type": "text", "text": text}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }
@@ -77,6 +78,7 @@ fn ctx(conv: Option<Id>, run: Id, incognito: bool) -> ToolContext {
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
         incognito,
+        origins: Default::default(),
     }
 }
 
@@ -272,4 +274,105 @@ async fn reading_on_in_a_removed_result_says_its_no_longer_available() {
     assert!(gone.is_error);
     let t = text(&gone);
     assert!(t.contains("no longer kept") && !t.trim().is_empty(), "{t}");
+}
+
+/// #526: a tool that answers outside the executor (the app's built-in tools) is cut the same
+/// way through `cap_output`; its kept copy carries the origins it gives, and the executor's
+/// `tool_result_more` reads it on.
+#[tokio::test]
+async fn a_result_capped_outside_the_executor_is_kept_with_its_origins_and_read_on() {
+    use dn_core::origin::{OriginId, Origins};
+    let (ex, db) = executor(10);
+    let exec: &dyn ToolExecutor = &*ex;
+    let conv = new_chat(&db);
+    let mail = OriginId::mcp("gmail").unwrap();
+    let tag = Origins::one(
+        mail.clone(),
+        dn_store::retention::stamp(&db.lock().unwrap(), &mail).unwrap(),
+    );
+    let long: String = (0..30_000)
+        .map(|i| char::from(b'a' + (i % 26) as u8))
+        .collect();
+    let c = ctx(Some(conv), Id::new(), false);
+    let search = call("search_chats", serde_json::json!({"query": "x"}));
+    let out = dn_tools::agent::cap_output(
+        &db,
+        &search,
+        &c,
+        dn_agent::ToolOutput::text(long.clone()),
+        &tag,
+    );
+    let t = text(&out);
+    assert!(
+        t.contains("14000 more characters: call tool_result_more"),
+        "{}",
+        &t[MODEL_CAP..]
+    );
+    let r = ref_in(&t);
+    let kept = results::get(&db.lock().unwrap(), &conv.to_string(), &r)
+        .unwrap()
+        .expect("kept for the chat");
+    assert_eq!(
+        kept.origins, tag,
+        "the kept copy carries the found rows' origins"
+    );
+    let more = exec
+        .execute(
+            &call(
+                MORE_TOOL,
+                serde_json::json!({"ref": r, "offset": MODEL_CAP}),
+            ),
+            &ctx(Some(conv), Id::new(), false),
+        )
+        .await
+        .unwrap();
+    assert!(!more.is_error);
+    assert!(text(&more).starts_with(&long[MODEL_CAP..MODEL_CAP + 100]));
+
+    // A short result goes through unchanged and keeps nothing.
+    let short =
+        dn_tools::agent::cap_output(&db, &search, &c, dn_agent::ToolOutput::text("hi"), &tag);
+    assert_eq!(text(&short), "hi");
+    assert_eq!(kept_rows(&db), 1);
+}
+
+#[tokio::test]
+async fn an_incognito_result_capped_outside_the_executor_keeps_nothing_after_the_run() {
+    let (ex, db) = executor(10);
+    let exec: &dyn ToolExecutor = &*ex;
+    let conv = new_chat(&db);
+    let run = Id::new();
+    let c = ctx(Some(conv), run, true);
+    let out = dn_tools::agent::cap_output(
+        &db,
+        &call("data_profile", serde_json::json!({})),
+        &c,
+        dn_agent::ToolOutput::text("y".repeat(20_000)),
+        &dn_core::origin::Origins::new(),
+    );
+    let r = ref_in(&text(&out));
+    assert_eq!(kept_rows(&db), 0, "nothing written for an incognito chat");
+    let read = |c: ToolContext| {
+        let r = r.clone();
+        async move {
+            exec.execute(
+                &call(
+                    MORE_TOOL,
+                    serde_json::json!({"ref": r, "offset": MODEL_CAP}),
+                ),
+                &c,
+            )
+            .await
+            .unwrap()
+        }
+    };
+    assert!(
+        !read(ctx(Some(conv), run, true)).await.is_error,
+        "readable in the run"
+    );
+    exec.run_finished(run);
+    assert!(
+        read(ctx(Some(conv), run, true)).await.is_error,
+        "gone after the run"
+    );
 }
