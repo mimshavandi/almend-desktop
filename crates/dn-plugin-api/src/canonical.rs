@@ -4,12 +4,16 @@
 //! written here, once, with no dependency beyond SHA-256. Only what a manifest and a consent
 //! message hold is supported: objects, arrays, strings, integers, booleans and null. A
 //! number that isn't an integer is refused, since no manifest field is one and RFC 8785's
-//! number formatting isn't needed for any other.
+//! number formatting isn't needed for any other. An integer beyond ±(2^53 − 1) is refused
+//! too, since a peer that reads numbers as doubles would differ from one that doesn't.
 
 use crate::error::PluginError;
 use crate::manifest::{PermissionRequest, PluginManifest};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+/// The largest integer a canonical form holds, 2^53 − 1: every JSON reader gets it exactly.
+pub const MAX_SAFE_INTEGER: u128 = 9_007_199_254_740_991;
 
 /// `value` as RFC 8785 canonical JSON: object keys sorted by UTF-16 code units, no
 /// whitespace, strings escaped as in RFC 8785 §3.2.2.2. Integers only.
@@ -25,13 +29,14 @@ fn write(value: &Value, out: &mut Vec<u8>) -> Result<(), PluginError> {
         Value::Bool(true) => out.extend_from_slice(b"true"),
         Value::Bool(false) => out.extend_from_slice(b"false"),
         Value::Number(n) => {
-            if let Some(i) = n.as_i64() {
+            let safe = |i: i128| i.unsigned_abs() <= MAX_SAFE_INTEGER;
+            if let Some(i) = n.as_i64().filter(|i| safe(i128::from(*i))) {
                 out.extend_from_slice(i.to_string().as_bytes());
-            } else if let Some(u) = n.as_u64() {
+            } else if let Some(u) = n.as_u64().filter(|u| safe(i128::from(*u))) {
                 out.extend_from_slice(u.to_string().as_bytes());
             } else {
                 return Err(PluginError::invalid(
-                    "a canonical form holds integers only, and this number isn't one",
+                    "a canonical form holds integers up to 2^53 - 1 only, and this number isn't one",
                 ));
             }
         }
