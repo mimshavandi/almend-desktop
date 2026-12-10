@@ -30,6 +30,10 @@ struct AuthState {
     base: Arc<Mutex<String>>,
     challenge: Arc<Mutex<Option<String>>>,
     token_requests: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    /// Like a provider that rotates refresh tokens: each refresh returns a new one and the
+    /// old one stops working. The current one is kept here.
+    rotate: bool,
+    current_refresh: Arc<Mutex<Option<(String, u32)>>>,
 }
 
 async fn protected_resource(State(s): State<AuthState>) -> impl IntoResponse {
@@ -128,6 +132,44 @@ async fn token(
     seen.insert("seen_client_id".into(), client_id.clone());
     seen.insert("seen_client_secret".into(), client_secret.clone());
     s.token_requests.lock().unwrap().push(seen);
+    if s.rotate {
+        let grant = form.get("grant_type").map(String::as_str);
+        let mut current = s.current_refresh.lock().unwrap();
+        let (refresh, n) = match grant {
+            Some("authorization_code") => ("rt-0".to_owned(), 0),
+            Some("refresh_token") => {
+                let Some((cur, n)) = current.clone() else {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": "invalid_grant"})),
+                    );
+                };
+                if form.get("refresh_token") != Some(&cur) {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(serde_json::json!({"error": "invalid_grant"})),
+                    );
+                }
+                (format!("rt-{}", n + 1), n + 1)
+            }
+            _ => {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({"error": "unsupported_grant_type"})),
+                );
+            }
+        };
+        *current = Some((refresh.clone(), n));
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "access_token": ACCESS_TOKEN,
+                "token_type": "Bearer",
+                "expires_in": 3600,
+                "refresh_token": refresh,
+            })),
+        );
+    }
     if s.own_client && (client_id != "own-client" || client_secret != "own-secret") {
         return (
             StatusCode::UNAUTHORIZED,
@@ -744,4 +786,36 @@ async fn a_sign_out_waits_for_the_lock_of_its_sign_in() {
     drop(held);
     sign_out.await.unwrap().unwrap();
     assert!(secrets.get("mcp.locked.oauth").unwrap().is_none());
+}
+
+/// The running client and the check both refresh, and the provider rotates refresh tokens
+/// (the old one stops working). The refresh guard makes the second one reload what the first
+/// saved, so neither is refused and nothing would be purged (#713).
+#[tokio::test]
+async fn refreshes_that_race_on_a_rotating_provider_are_not_refused() {
+    let (url, state) = spawn_with(AuthState {
+        rotate: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, false).await;
+    // Several at once: each has loaded the same stored token before any has refreshed.
+    let (a, b, c) = tokio::join!(
+        oauth.check_token(&cfg),
+        oauth.check_token(&cfg),
+        oauth.check_token(&cfg)
+    );
+    for answer in [a, b, c] {
+        assert_eq!(answer.unwrap(), TokenCheck::Valid);
+    }
+    let refreshes = state
+        .token_requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r.get("grant_type").map(String::as_str) == Some("refresh_token"))
+        .count();
+    assert_eq!(refreshes, 3, "each check refreshed, one after the other");
 }
