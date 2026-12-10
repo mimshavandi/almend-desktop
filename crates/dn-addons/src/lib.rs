@@ -13,6 +13,7 @@
 //! - [`NotRunning`] and [`not_offered`]: why an add-on isn't running, and the refusal for a
 //!   host service that isn't offered, in the person's words.
 
+pub mod budget;
 pub mod db;
 pub mod load;
 pub mod store;
