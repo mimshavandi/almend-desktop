@@ -279,7 +279,7 @@ In this order. A message that fails any step is **acknowledged and deleted**, so
 
 **The seen table** is persistent, holds an `id` for 20 minutes, is capped at 128 per sender and 4,096 in all, and **refuses at the cap**: a call that would exceed it is dropped, and nothing already in it is evicted.
 
-**Crash recovery.** The `id` is recorded only after the answer is delivered, so a crash before that leaves the call unseen and the Relay delivers it again. A consent handled twice is safe: when the same signer's consent arrives with a nonce that is now **in force**, the Node answers `AddonConsentApplied` with the current state, not `replayed` (§6a). Anything else a repeat could do is read-only.
+**Crash recovery.** The `id` is recorded only after the answer is delivered, so a crash before that leaves the call unseen and the Relay delivers it again. A consent handled twice is safe: when the same signer's consent arrives with a nonce that is now **in force**, the Node answers `AddonConsentApplied` with the current state, not `replayed` (§6a). Anything else a repeat could do is read-only. A new call kind with side effects must be idempotent under redelivery (keyed by its inner nonce or the call's hash) and say so in its own section.
 
 ### B5. Answers, correlation and time
 - **Who an answer goes to.** The Node seals and delivers an answer only to the key and call mailbox of `from` **as its own device list has them**, never to a key or mailbox carried in the request.
