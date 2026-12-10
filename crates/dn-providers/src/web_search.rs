@@ -13,6 +13,10 @@ use serde_json::Value;
 /// The longest title or cited passage kept from a provider's citation. They come from web
 /// pages: untrusted, shown as text and quoted as untrusted when given to a model again.
 const MAX_FIELD: usize = 2_000;
+/// The longest address kept; a longer one is dropped.
+const MAX_URL: usize = 2_048;
+/// The most pages kept from one answer; later ones are dropped.
+pub(crate) const MAX_CITATIONS: usize = 50;
 
 /// The request asked for the provider's own search, and this provider can't do it here.
 pub(crate) fn unsupported(provider_id: &str) -> CoreError {
@@ -38,11 +42,16 @@ pub(crate) fn field(v: &Value, key: &str) -> Option<String> {
 pub(crate) struct Citations(Vec<WebCitation>);
 
 impl Citations {
-    /// Adds a citation of `url` (an `http(s)` address; anything else isn't a page).
+    /// Adds a citation of `url` (an `http(s)` address of at most 2,048 characters; anything
+    /// else isn't kept), up to [`MAX_CITATIONS`] pages.
     pub(crate) fn add(&mut self, url: &str, title: Option<String>, cited_text: Option<String>) {
         let url = url.trim();
         let web = url.starts_with("https://") || url.starts_with("http://");
-        if !web || self.0.iter().any(|c| c.url == url) {
+        if !web
+            || url.len() > MAX_URL
+            || self.0.len() >= MAX_CITATIONS
+            || self.0.iter().any(|c| c.url == url)
+        {
             return;
         }
         self.0.push(WebCitation {
@@ -58,5 +67,28 @@ impl Citations {
             return Ok(());
         }
         emit(tx, StreamEvent::WebCitations { citations: self.0 }).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_pages_are_kept_once_each_within_the_caps() {
+        let mut c = Citations::default();
+        c.add("https://a.example/", None, None);
+        c.add("https://a.example/", None, None);
+        c.add("javascript:alert(1)", None, None);
+        c.add(
+            &format!("https://b.example/{}", "x".repeat(MAX_URL)),
+            None,
+            None,
+        );
+        assert_eq!(c.0.len(), 1);
+        for i in 0..100 {
+            c.add(&format!("https://p{i}.example/"), None, None);
+        }
+        assert_eq!(c.0.len(), MAX_CITATIONS);
     }
 }
