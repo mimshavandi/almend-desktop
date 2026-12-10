@@ -115,18 +115,52 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             json!({"parts": [{"text": system.join("\n\n")}]}),
         );
     }
+    let mut tools = Vec::new();
     if !req.tools.is_empty() {
         let decls: Vec<Value> = req
             .tools
             .iter()
             .map(|t| json!({"name": t.name, "description": t.description, "parametersJsonSchema": t.input_schema}))
             .collect();
-        o.insert("tools".into(), json!([{"functionDeclarations": decls}]));
+        tools.push(json!({"functionDeclarations": decls}));
+    }
+    // Its own search (#369): grounding with Google Search, which takes no limit on
+    // searches, so `max_uses` isn't sent. A model that can't ground rejects it: shown.
+    if req.native_web_search.is_some() {
+        tools.push(json!({"google_search": {}}));
+    }
+    if !tools.is_empty() {
+        o.insert("tools".into(), json!(tools));
     }
     if !gc.is_empty() {
         o.insert("generationConfig".into(), Value::Object(gc));
     }
     b
+}
+
+/// The pages a grounded answer cited, each with the first passage that cites it.
+fn citations(g: &Value) -> crate::web_search::Citations {
+    let mut out = crate::web_search::Citations::default();
+    let supports = g["groundingSupports"].as_array();
+    for (i, chunk) in g["groundingChunks"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let web = &chunk["web"];
+        let Some(uri) = web["uri"].as_str() else {
+            continue;
+        };
+        let passage = supports.into_iter().flatten().find(|s| {
+            s["groundingChunkIndices"]
+                .as_array()
+                .is_some_and(|ix| ix.iter().any(|x| x.as_u64() == Some(i as u64)))
+        });
+        let cited = passage.and_then(|s| crate::web_search::field(&s["segment"], "text"));
+        out.add(uri, crate::web_search::field(web, "title"), cited);
+    }
+    out
 }
 
 async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
@@ -151,6 +185,8 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let mut finish = FinishReason::Stop;
         let mut n_calls = 0u32;
         let mut finished = false;
+        // Gemini sends the answer's grounding with its later chunks; the last one is whole.
+        let mut grounding = Value::Null;
         let mut sse = http::SseReader::new(&id, resp, &inner.cfg);
         while let Some(ev) = sse.next().await? {
             let v: Value = serde_json::from_str(&ev.data).map_err(|e| bad_response(&id, e))?;
@@ -171,6 +207,9 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             let Some(cand) = v["candidates"].get(0) else {
                 continue;
             };
+            if let Some(g) = cand.get("groundingMetadata") {
+                grounding = g.clone();
+            }
             for part in cand["content"]["parts"].as_array().into_iter().flatten() {
                 if let Some(fc) = part.get("functionCall") {
                     let mut call_id = fc["id"]
@@ -218,6 +257,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         if n_calls > 0 && finish == FinishReason::Stop {
             finish = FinishReason::ToolCalls;
         }
+        citations(&grounding).send(&tx).await?;
         send_done(&tx, finish, usage).await;
         Ok(())
     }
