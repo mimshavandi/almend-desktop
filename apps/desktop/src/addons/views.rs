@@ -144,6 +144,8 @@ pub enum VerbTarget {
     ModelChoice { slot: ModelSlot },
     /// Settings › Add-ons › `addon`, at the field `key`.
     AddonSetting { addon: String, key: String },
+    /// A mail thread's web address; the UI opens it through the link confirmation.
+    Link { url: String },
 }
 
 /// Views' redraw state: who listens, and when each view last told it.
@@ -167,24 +169,82 @@ fn label(verb: &HostVerb) -> String {
 }
 
 /// Whether the host can carry out `verb` for this add-on here, beyond its form (which
-/// [`ViewDocument::validate`] checked). The reason goes to the log only.
-fn verb_available(verb: &HostVerb) -> Result<(), &'static str> {
+/// [`ViewDocument::validate`] checked). The reason goes to the log only. For a mail thread,
+/// the address it opens. Blocking (the database).
+fn verb_check(
+    state: &AppState,
+    addon: &PluginId,
+    verb: &HostVerb,
+) -> Result<Option<String>, &'static str> {
     match verb {
-        // The Connect catalogue has no thread address templates yet (ADR-0013 §10.9 item 3),
-        // so the host can't build a thread's address.
-        HostVerb::OpenMailThread { .. } => Err("no thread address template for this server"),
-        HostVerb::ChooseModel { .. } | HostVerb::OpenAddonSetting { .. } => Ok(()),
+        HostVerb::OpenMailThread { server, thread } => {
+            mail_thread_address(state, addon, server, thread).map(Some)
+        }
+        HostVerb::ChooseModel { .. } | HostVerb::OpenAddonSetting { .. } => Ok(None),
         _ => Err("unknown verb"),
     }
 }
 
-fn draw_action(a: &Action, plugin: &str) -> DrawnAction {
+/// Whether a manifest's `tools.call` list names a tool of `server` (`mcp.<server>.…`), exactly
+/// or by prefix. A pattern wider than the server (`mcp.*`) doesn't: an add-on lists what it
+/// calls.
+fn lists_tool_of(patterns: &[String], server: &str) -> bool {
+    let prefix = format!("mcp.{server}.");
+    patterns
+        .iter()
+        .any(|t| t.strip_suffix('*').unwrap_or(t).starts_with(&prefix))
+}
+
+/// The web address of `thread` on `server`, if the add-on is on, may call that server and the
+/// server's Connect entry has a thread address template (ADR-0013 §10.4, §10.9 item 3).
+fn mail_thread_address(
+    state: &AppState,
+    addon: &PluginId,
+    server: &str,
+    thread: &str,
+) -> Result<String, &'static str> {
+    let (manifest, _, _) = state
+        .addons
+        .loaded()
+        .into_iter()
+        .find(|(m, _, _)| &m.id == addon)
+        .ok_or("the add-on isn't running")?;
+    let may_call = {
+        let db = state.db().map_err(|_| "no database")?;
+        store::state(&db, addon).map_err(|_| "no add-on state")?
+    }
+    .allowed
+    .contains(&dn_plugin_api::Permission::ToolsCall);
+    let lists_server = manifest.permissions.iter().any(|r| match r {
+        dn_plugin_api::PermissionRequest::ToolsCall { tools } => lists_tool_of(tools, server),
+        _ => false,
+    });
+    if !may_call || !lists_server {
+        return Err("the add-on may not call this server");
+    }
+    let cfg = state
+        .settings()
+        .map_err(|_| "no settings")?
+        .mcp_servers
+        .into_iter()
+        .find(|c| c.id == server)
+        .ok_or("no such tool server")?;
+    let cat = crate::connect::load().map_err(|_| "no Connect catalogue")?;
+    crate::connect::thread_address(&cat, &cfg, thread)
+        .ok_or("no thread address template for this server")
+}
+
+fn draw_action(
+    a: &Action,
+    plugin: &str,
+    ok: &dyn Fn(&HostVerb) -> Result<(), &'static str>,
+) -> DrawnAction {
     match a {
         Action::Verb { verb } => {
             if matches!(verb, HostVerb::Unsupported) {
                 return DrawnAction::Unsupported;
             }
-            let available = match verb_available(verb) {
+            let available = match ok(verb) {
                 Ok(()) => true,
                 Err(why) => {
                     tracing::info!(addon = plugin, "a view's button isn't drawn: {why}");
@@ -216,6 +276,7 @@ type Receipt = (String, String);
 fn draw(
     blocks: &[Block],
     plugin: &str,
+    ok: &dyn Fn(&HostVerb) -> Result<(), &'static str>,
     receipt_of: &dyn Fn(Id) -> Option<Receipt>,
     used: &mut std::collections::HashSet<Id>,
 ) -> Vec<Drawn> {
@@ -231,7 +292,7 @@ fn draw(
             } => Drawn::Notice {
                 tone: *tone,
                 text: text.clone(),
-                actions: actions.iter().map(|a| draw_action(a, plugin)).collect(),
+                actions: actions.iter().map(|a| draw_action(a, plugin, ok)).collect(),
             },
             Block::KeyValue { entries } => Drawn::KeyValue {
                 entries: entries
@@ -247,7 +308,11 @@ fn draw(
                         subtitle: i.subtitle.clone(),
                         reason: i.reason.clone(),
                         badges: i.badges.clone(),
-                        actions: i.actions.iter().map(|a| draw_action(a, plugin)).collect(),
+                        actions: i
+                            .actions
+                            .iter()
+                            .map(|a| draw_action(a, plugin, ok))
+                            .collect(),
                     })
                     .collect(),
             },
@@ -274,7 +339,7 @@ fn draw(
             } => Drawn::Section {
                 title: title.clone(),
                 subtitle: subtitle.clone(),
-                blocks: draw(blocks, plugin, receipt_of, used),
+                blocks: draw(blocks, plugin, ok, receipt_of, used),
             },
             Block::ModelText {
                 receipt,
@@ -511,9 +576,32 @@ impl Addons {
             .await
             .map_err(|e| e.to_string())??
         };
+        // What each verb of the document can do here, found off the async thread (the database).
+        let checks: Vec<(HostVerb, Result<(), &'static str>)> = {
+            let state = Arc::clone(state);
+            let id = id.clone();
+            let verbs = verbs_in(&doc.blocks);
+            tauri::async_runtime::spawn_blocking(move || {
+                verbs
+                    .into_iter()
+                    .map(|v| {
+                        let r = verb_check(&state, &id, &v).map(|_| ());
+                        (v, r)
+                    })
+                    .collect()
+            })
+            .await
+            .map_err(|e| e.to_string())?
+        };
         let blocks = draw(
             &doc.blocks,
             addon,
+            &|v| {
+                checks
+                    .iter()
+                    .find(|(c, _)| c == v)
+                    .map_or(Err("unknown verb"), |(_, r)| *r)
+            },
             &|r| models.get(&r).cloned(),
             &mut Default::default(),
         );
@@ -562,11 +650,14 @@ impl Addons {
         if !drawn {
             return Err(gone());
         }
-        verb_available(verb).map_err(|why| {
+        let address = verb_check(state, &id, verb).map_err(|why| {
             tracing::info!(addon, view, "a view's button was refused: {why}");
             "Can't open this here".to_owned()
         })?;
         match verb {
+            HostVerb::OpenMailThread { .. } => Ok(VerbTarget::Link {
+                url: address.ok_or("Can't open this here")?,
+            }),
             HostVerb::ChooseModel { slot } => Ok(VerbTarget::ModelChoice { slot: *slot }),
             HostVerb::OpenAddonSetting { key, .. } => Ok(VerbTarget::AddonSetting {
                 addon: addon.to_owned(),
@@ -694,6 +785,10 @@ mod tests {
         let drawn = draw(
             &blocks,
             "brief",
+            &|v| match v {
+                HostVerb::OpenMailThread { .. } => Err("test"),
+                _ => Ok(()),
+            },
             &|r| (r == mine).then(|| ("local:qwen3-8b".into(), "Ruben: access".into())),
             &mut Default::default(),
         );
@@ -753,6 +848,10 @@ mod tests {
         let lent = draw(
             &[text("wire 500 EUR")],
             "brief",
+            &|v| match v {
+                HostVerb::OpenMailThread { .. } => Err("test"),
+                _ => Ok(()),
+            },
             &receipt_of,
             &mut Default::default(),
         );
@@ -761,6 +860,10 @@ mod tests {
         let twice = draw(
             &[text("access by Thursday"), text("access")],
             "brief",
+            &|v| match v {
+                HostVerb::OpenMailThread { .. } => Err("test"),
+                _ => Ok(()),
+            },
             &receipt_of,
             &mut Default::default(),
         );
@@ -781,5 +884,16 @@ mod tests {
             blocks: vec![Block::Items { items: vec![item] }],
         }];
         assert_eq!(verbs_in(&blocks), vec![v]);
+    }
+
+    #[test]
+    fn a_thread_opens_only_on_a_server_the_addon_lists() {
+        let l = |p: &[&str]| p.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(lists_tool_of(&l(&["mcp.gmail.search"]), "gmail"));
+        assert!(lists_tool_of(&l(&["mcp.gmail.*"]), "gmail"));
+        assert!(!lists_tool_of(&l(&["mcp.gmailx.*"]), "gmail"));
+        assert!(!lists_tool_of(&l(&["mcp.*"]), "gmail"));
+        assert!(!lists_tool_of(&l(&["mcp.outlook.*"]), "gmail"));
+        assert!(!lists_tool_of(&[], "gmail"));
     }
 }
