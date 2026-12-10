@@ -94,9 +94,21 @@ pub fn profile(
     cap: f64,
     measure: impl Fn(&str) -> f64,
 ) -> Result<Option<Profile>> {
+    profile_with(conn, scopes, cap, measure, |_| true)
+}
+
+/// [`profile`] with only the items `keep` accepts, for example leaving out those whose
+/// origin may not go to the chat's model (ADR-0022 §4).
+pub fn profile_with(
+    conn: &Connection,
+    scopes: &[Scope],
+    cap: f64,
+    measure: impl Fn(&str) -> f64,
+    keep: impl Fn(&Item) -> bool,
+) -> Result<Option<Profile>> {
     let mut items: Vec<Item> = in_scope(conn, scopes)?
         .into_iter()
-        .filter(|i| i.trust >= Trust::UserConfirmed && !i.third_party)
+        .filter(|i| i.trust >= Trust::UserConfirmed && !i.third_party && keep(i))
         .collect();
     items.sort_by(|a, b| {
         (kind_rank(a.kind), &a.subject, &a.id).cmp(&(kind_rank(b.kind), &b.subject, &b.id))
