@@ -421,6 +421,8 @@ export interface ProviderInfo {
   id: string;
   name: string;
   key: KeyState;
+  /** The provider's own terms. */
+  terms_url?: string;
 }
 
 /** Where a catalogue model is (design-system §4, Download row). */
@@ -598,6 +600,8 @@ export interface RemoteServerView {
   name: string;
   base_url: string;
   key: KeyState;
+  /** Chats on it can reach a cloud (not a local server that answers by itself). */
+  cloud?: boolean;
   models: RemoteModelView[];
 }
 

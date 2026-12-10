@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage } from "../ipc/types";
 import { Dialog } from "./Dialog";
-import { Button, InlineMessage } from "./primitives";
+import { Button, ICON, InlineMessage } from "./primitives";
+import { ExternalLink } from "lucide-react";
 import { useToast } from "./toast";
 
 /**
@@ -29,10 +30,27 @@ export function CloudConsentDialog({
   const toast = useToast();
   const [busy, setBusy] = useState<"allow" | "later" | null>(null);
   const [error, setError] = useState<string | null>(null);
+  // The cloud providers set up now, so the question names who would receive the content.
+  const [providers, setProviders] = useState<{ name: string; terms: string | null }[] | null>(null);
 
   useEffect(() => {
-    if (open) setError(null);
-  }, [open]);
+    if (!open) return;
+    setError(null);
+    let alive = true;
+    api
+      .listModels()
+      .then((c) => {
+        if (!alive) return;
+        setProviders([
+          ...c.providers.filter((p) => p.key === "saved").map((p) => ({ name: p.name, terms: p.terms_url ?? null })),
+          ...c.remote_servers.filter((r) => r.cloud === true).map((r) => ({ name: r.name, terms: null })),
+        ]);
+      })
+      .catch(() => alive && setProviders(null));
+    return () => {
+      alive = false;
+    };
+  }, [api, open]);
 
   const answer = async (allowed: boolean) => {
     setBusy(allowed ? "allow" : "later");
@@ -73,6 +91,37 @@ export function CloudConsentDialog({
           {service}'s tools read your data. When you chat with a model on this computer, nothing leaves it. When you chat with
           a cloud model, what the tools read is sent to that model's provider with your message.
         </p>
+        {providers !== null && providers.length === 0 && (
+          <p data-testid="cloud-providers">
+            You haven't set up a cloud model, so this applies to any cloud model you choose later. If a chat on one is
+            refused, you can answer here again.
+          </p>
+        )}
+        {providers !== null && providers.length > 0 && (
+          <div data-testid="cloud-providers">
+            <p>Your cloud models are run by:</p>
+            <ul className="cloud-consent-providers">
+              {providers.map((p) => (
+                <li key={p.name}>
+                  {p.name}
+                  {p.terms !== null ? (
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      icon={<ExternalLink {...ICON} aria-hidden="true" />}
+                      aria-label={`${p.name}'s terms (opens in your browser)`}
+                      onClick={() => void api.openLink(p.terms ?? "").catch(() => undefined)}
+                    >
+                      Terms
+                    </Button>
+                  ) : (
+                    <span className="dn-help"> (its own terms apply)</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
         <p>The provider keeps requests under its own terms, including any caches and logs. Almend never asks it to keep them longer.</p>
         <p>In Almend, what came from {service} is kept 30 days, and removed when you disconnect {service}.</p>
         {error !== null && <InlineMessage tone="error">{error}</InlineMessage>}

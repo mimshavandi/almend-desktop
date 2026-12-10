@@ -316,18 +316,25 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
             else {
                 return Locality::Cloud;
             };
-            let local_address = url::Url::parse(&server.base_url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .is_some_and(|h| dn_providers::is_local_host(&h));
-            if local_address && server.forwards == Some(false) {
-                Locality::LocalNetwork
-            } else {
+            if server_is_cloud(server) {
                 Locality::Cloud
+            } else {
+                Locality::LocalNetwork
             }
         }
         ModelRef::Byok { .. } => Locality::Cloud,
     }
+}
+
+/// Whether a chat on `server` can reach a cloud: it is not at a local address, or hasn't
+/// been answered as answering by itself, or lists a model Ollama runs on its cloud.
+pub fn server_is_cloud(server: &crate::settings::RemoteServer) -> bool {
+    let local_address = url::Url::parse(&server.base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .is_some_and(|h| dn_providers::is_local_host(&h));
+    !(local_address && server.forwards == Some(false))
+        || server.models.iter().any(|m| is_ollama_cloud(&m.id))
 }
 
 /// A model Ollama runs on its own cloud: `gpt-oss:120b-cloud`, `qwen3-coder:cloud`, in any

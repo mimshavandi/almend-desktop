@@ -405,6 +405,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .approval-actions kbd { color: inherit; opacity: 0.75; }
 .cloud-consent { display: grid; gap: var(--dn-space-3); }
 .cloud-consent p { margin: 0; }
+.cloud-consent-providers { margin: 0; padding-left: var(--dn-space-5); display: grid; gap: var(--dn-space-1); }
 .cloud-consent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); }
 .consent-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); margin-top: var(--dn-space-2); }
 .unknown-card { border-color: var(--dn-color-border-strong); }

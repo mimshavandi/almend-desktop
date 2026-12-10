@@ -7,13 +7,22 @@ import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
 
-function ui(setCloudConsent: (id: string, allowed: boolean) => Promise<unknown>) {
+const catalog = (providers: { name: string; key: string; terms_url: string }[], remote: { name: string; cloud: boolean }[] = []) => ({
+  providers: providers.map((p) => ({ id: p.name, ...p })),
+  remote_servers: remote.map((r) => ({ id: r.name, base_url: "x", key: "none", models: [], ...r })),
+});
+
+function ui(
+  setCloudConsent: (id: string, allowed: boolean) => Promise<unknown>,
+  models: unknown = catalog([]),
+  opened: string[] = [],
+) {
   const log: string[] = [];
   render(
     <TooltipProvider>
       <ToastProvider>
         <CloudConsentDialog
-          api={{ setCloudConsent } as unknown as Api}
+          api={{ setCloudConsent, listModels: async () => models, openLink: async (u: string) => (opened.push(u), true) } as unknown as Api}
           serverId="gmail"
           service="Gmail"
           open
@@ -61,5 +70,35 @@ describe("CloudConsentDialog (#478)", () => {
     ui(async (id, a) => void calls.push([id, a]));
     fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(calls).toEqual([["gmail", false]]));
+  });
+
+  it("names the cloud providers it would go to, with a link to each one's terms", async () => {
+    const opened: string[] = [];
+    ui(
+      async () => undefined,
+      catalog(
+        [
+          { name: "Anthropic", key: "saved", terms_url: "https://example.test/anthropic-terms" },
+          { name: "OpenAI", key: "none", terms_url: "https://example.test/openai-terms" },
+        ],
+        [
+          { name: "Hosted Llama", cloud: true },
+          { name: "My Ollama", cloud: false },
+        ],
+      ),
+      opened,
+    );
+    const list = await screen.findByTestId("cloud-providers");
+    await waitFor(() => expect(list.textContent).toContain("Anthropic"));
+    expect(list.textContent).toContain("Hosted Llama");
+    expect(list.textContent).not.toContain("OpenAI");
+    expect(list.textContent).not.toContain("My Ollama");
+    fireEvent.click(screen.getByRole("button", { name: "Anthropic's terms (opens in your browser)" }));
+    expect(opened).toEqual(["https://example.test/anthropic-terms"]);
+  });
+
+  it("with no cloud model set up, says it applies to any cloud model chosen later", async () => {
+    ui(async () => undefined);
+    expect((await screen.findByTestId("cloud-providers")).textContent).toContain("any cloud model you choose later");
   });
 });
