@@ -170,6 +170,8 @@ const COMMANDS: &[&str] = &[
     "addons_paused",
     "addons_set_paused",
     "addon_set_job_enabled",
+    "addons_budget",
+    "addons_set_budget",
     "addon_set_missed_rule",
     "addon_answer_question",
     "addon_answer_held",
