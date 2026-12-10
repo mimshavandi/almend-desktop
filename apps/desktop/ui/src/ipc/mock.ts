@@ -1286,7 +1286,7 @@ export function createMockApi(): Api {
       let conversationId = cid;
       if (conversationId === null) {
         if (projectId !== null) liveProject(projectId);
-        const c = { id: id(), title: "New chat", model: null, project_id: projectId, created_at: now(), updated_at: now() };
+        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
         convs.push(c);
         msgs.set(c.id, []);
         conversationId = c.id;

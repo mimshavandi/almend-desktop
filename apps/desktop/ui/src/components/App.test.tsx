@@ -491,7 +491,7 @@ function fakeApi() {
       }
       let conversationId = cid;
       if (conversationId === null) {
-        const c = { id: id(), title: "New chat", model: null, project_id: projectId, created_at: n, updated_at: n };
+        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
         convs.unshift(c);
         msgs.set(c.id, []);
         conversationId = c.id;
