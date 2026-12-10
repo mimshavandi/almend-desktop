@@ -271,11 +271,18 @@ fn the_clock_window_is_ten_minutes_either_way() {
 #[test]
 fn a_message_over_the_cap_is_refused_unparsed() {
     let w = World::new();
-    let big = vec![b'{'; MAX_MESSAGE + 1];
+    // 16 KiB, as over the Relay (ADR-0016): one byte more is refused.
+    assert_eq!(MAX_MESSAGE, 16 * 1024);
+    let big = vec![b'{'; 16 * 1024 + 1];
     let s = w.laptop.sign(&big);
     let e = verify_consent(&big, &s, &w.ctx()).unwrap_err();
     assert_eq!(e.code(), "malformed");
     assert!(e.to_string().contains("the most is"), "{e}");
+    // At the cap it is parsed (and refused for what it is, not for its size).
+    let at_cap = vec![b'{'; 16 * 1024];
+    let s = w.laptop.sign(&at_cap);
+    let e = verify_consent(&at_cap, &s, &w.ctx()).unwrap_err();
+    assert!(!e.to_string().contains("the most is"), "{e}");
 }
 
 /// The hash fixes a request's kind: naming another permission for it is `malformed`,
