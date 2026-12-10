@@ -610,7 +610,7 @@ struct AddonEntry {
 /// them until Connect and cloud models are there, but they follow the grants exactly.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SignedExtras {
-    origins: Vec<dn_core::origin::OriginId>,
+    origins: Vec<dn_addons::load::GrantedOrigin>,
     models_cloud: bool,
 }
 
@@ -2578,7 +2578,10 @@ mod tests {
         let gmail = dn_core::origin::OriginId::mcp("google-gmail").unwrap();
         assert_eq!(
             s.twin_extras().origins,
-            vec![gmail],
+            vec![dn_addons::load::GrantedOrigin {
+                origin: gmail,
+                cloud: true
+            }],
             "the origin is live too"
         );
 
@@ -2873,7 +2876,10 @@ mod tests {
             not_running: None,
         };
         let on = SignedExtras {
-            origins: vec![dn_core::origin::OriginId::mcp("google-gmail").unwrap()],
+            origins: vec![dn_addons::load::GrantedOrigin {
+                origin: dn_core::origin::OriginId::mcp("google-gmail").unwrap(),
+                cloud: true,
+            }],
             models_cloud: true,
         };
         entry.set_in_force(dn_plugin_api::Grants::none(), on.clone());
