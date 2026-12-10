@@ -616,6 +616,7 @@ fn count(model: &dyn ChatModel, model_ref: &ModelRef, h: &[ChatMessage]) -> Opti
         caller: "eval.context".into(),
         cache_prefix: None,
         adapter: None,
+        native_web_search: None,
     };
     model.count_tokens(&req)?.ok()
 }

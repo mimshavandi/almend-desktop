@@ -47,6 +47,7 @@ fn req(prompt: &str, tools: Vec<ToolSpec>) -> ChatRequest {
         caller: "test".into(),
         cache_prefix: None,
         adapter: None,
+        native_web_search: None,
     }
 }
 
@@ -66,7 +67,7 @@ async fn streams_tokens_then_done() {
                 assert!(usage.input_tokens > 0 && usage.output_tokens > 0);
                 done = Some(finish_reason);
             }
-            StreamEvent::ToolCall { .. } => {}
+            StreamEvent::ToolCall { .. } | StreamEvent::WebCitations { .. } => {}
         }
     }
     assert!(deltas > 1, "expected several deltas, got {deltas}");
@@ -177,7 +178,7 @@ async fn run(m: &LoadedModel<LlamaCppBackend>, r: ChatRequest) -> (String, dn_co
                 text.push_str(&t)
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
-            StreamEvent::ToolCall { .. } => {}
+            StreamEvent::ToolCall { .. } | StreamEvent::WebCitations { .. } => {}
         }
     }
     (text, usage.expect("done"))
