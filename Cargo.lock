@@ -1504,6 +1504,7 @@ dependencies = [
 name = "dn"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "clap",
  "dn-addons",
  "dn-agent",
@@ -1512,6 +1513,7 @@ dependencies = [
  "dn-inference",
  "dn-jobs",
  "dn-knowledge",
+ "dn-licence",
  "dn-memory",
  "dn-models",
  "dn-plugin-api",
@@ -1730,6 +1732,7 @@ dependencies = [
  "dn-core",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
 ]
 
 [[package]]
@@ -1834,6 +1837,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "dn-core",
+ "dn-licence",
  "dn-secrets",
  "dn-store",
  "hpke",

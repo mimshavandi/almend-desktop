@@ -11,6 +11,7 @@ import type {
   EntityRow,
   MergeProposalView,
   MemoryItem,
+  NodeLicence,
   NodeOverview,
   ConnectEntryView,
   ConnectView,
@@ -42,6 +43,7 @@ import type {
   HubRepoView,
   HubSearchPage,
   Project,
+  ChatFile,
   ProjectFile,
   DefinitionInput,
   DefinitionTarget,
@@ -64,6 +66,18 @@ function noNode(): NodeOverview {
  * A link with "outside" in it pairs a Node reachable from outside its network; one with
  * "offline" pairs a Node that then stops answering.
  */
+/**
+ * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise Pro.
+ */
+function mockLicence(link: string): NodeLicence {
+  const secs = Math.floor(Date.now() / 1000);
+  if (link.includes("trialend")) return { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: secs + 2 * 86_400 };
+  if (link.includes("trial")) return { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: secs + 9 * 86_400 };
+  if (link.includes("ended")) return { state: "ended", kind: "pro", licensee: "Jo Rivera", ended_at: secs - 3 * 86_400 };
+  return { state: "valid", kind: "pro", licensee: "Jo Rivera", expires_at: null };
+}
+
 function mockPairedNode(link = ""): NodeOverview {
   const now = Date.now();
   const outside = link.includes("outside");
@@ -78,6 +92,7 @@ function mockPairedNode(link = ""): NodeOverview {
       protected_at_rest: true,
       devices: 3,
       reachable_from_outside: outside,
+      licence: mockLicence(link),
     },
     devices: [
       { id: "a1", name: "Home server", kind: "node", last_synced_at: now - 120_000, this_device: false },
@@ -93,6 +108,7 @@ export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
+  const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
   const definitions: (DefinitionView & { project_id: Id })[] = [];
   const heldDefinitions = new Map<Id, DefinitionView & { project_id: Id }>();
@@ -1275,6 +1291,65 @@ export function createMockApi(): Api {
     removeProjectFile: async (pid, fid) => {
       const f = projectFiles.find((x) => x.id === fid && x.project_id === pid);
       if (f !== undefined) f.deleted = true;
+      return null;
+    },
+    listChatFiles: async (cid) =>
+      chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
+    // The mock has no file picker: each call "picks" two tables and a PDF.
+    addChatFiles: async (cid, projectId, onProgress) => {
+      let conversationId = cid;
+      if (conversationId === null) {
+        if (projectId !== null) liveProject(projectId);
+        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+        convs.push(c);
+        msgs.set(c.id, []);
+        conversationId = c.id;
+      }
+      const here = chatFiles.filter((f) => f.conversation_id === conversationId && !f.deleted);
+      const picked = [
+        { name: "orders.csv", size: 676 },
+        { name: "budget-2026.xlsx", size: 2_458 },
+        { name: "notes.pdf", size: 81_920 },
+      ];
+      const added: ChatFile[] = [];
+      const skipped: { name: string; reason: string }[] = [];
+      for (const x of picked) {
+        onProgress({ conversation_id: conversationId, name: x.name, state: "copying" });
+        await new Promise((r) => setTimeout(r, 400));
+        const refused = x.name.endsWith(".pdf") || here.some((f) => f.name === x.name);
+        onProgress({ conversation_id: conversationId, name: x.name, state: refused ? "skipped" : "attached" });
+        if (x.name.endsWith(".pdf")) {
+          skipped.push({ name: x.name, reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." });
+        } else if (here.some((f) => f.name === x.name)) {
+          skipped.push({
+            name: x.name,
+            reason: "a file with this name is already attached. Remove it first, or rename the new one.",
+          });
+        } else {
+          const f = {
+            id: id(),
+            conversation_id: conversationId,
+            name: x.name,
+            media_type: x.name.endsWith(".csv") ? "text/csv" : "application/vnd.ms-excel",
+            size: x.size,
+            sha256: "0".repeat(64),
+            created_at: now(),
+            missing: false,
+          };
+          chatFiles.push({ ...f, deleted: false });
+          added.push(f);
+        }
+      }
+      return { cancelled: false, added, skipped, conversation_id: conversationId };
+    },
+    removeChatFile: async (cid, fid) => {
+      const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
+      if (f !== undefined) f.deleted = true;
+      return null;
+    },
+    restoreChatFile: async (cid, fid) => {
+      const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
+      if (f !== undefined) f.deleted = false;
       return null;
     },
     restoreProjectFile: async (pid, fid) => {

@@ -1243,3 +1243,215 @@ async fn detection_skips_non_compatible_providers() {
     assert_eq!(detect_server_family(&c).await, ServerFamily::Unknown);
     assert!(srv.requests().is_empty());
 }
+
+/// #369: Anthropic's own web search. The request carries the web_search tool; its search
+/// runs on Anthropic's side (no tool call for us); the pages the answer cited come once
+/// each, web addresses only, before `Done`.
+#[tokio::test]
+async fn anthropic_native_web_search_sends_the_tool_and_returns_citations() {
+    let srv = serve(vec![Reply::sse("anthropic/web_search.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-4-5", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    let evs = collect(&*p, req).await.unwrap();
+    assert_eq!(text(&evs), "Rust 1.99 is out.");
+    assert!(
+        !evs.iter()
+            .any(|e| matches!(e, StreamEvent::ToolCall { .. }))
+    );
+    let cites: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::WebCitations { citations } => Some(citations.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(cites.len(), 1, "one event");
+    assert_eq!(
+        cites[0],
+        vec![dn_core::chat::WebCitation {
+            url: "https://example.org/rust".into(),
+            title: Some("Rust release".into()),
+            cited_text: Some("Rust 1.99 is out.".into()),
+        }]
+    );
+    let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
+    assert!(
+        at(|e| matches!(e, StreamEvent::WebCitations { .. }))
+            < at(|e| matches!(e, StreamEvent::Done { .. }))
+    );
+    let b = &srv.requests()[0].body;
+    let tool = b["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "web_search")
+        .expect("the web_search tool");
+    assert_eq!(tool["type"], "web_search_20250305");
+    assert_eq!(tool["max_uses"], 3);
+}
+
+#[tokio::test]
+async fn without_native_search_no_search_tool_is_sent() {
+    let srv = serve(vec![Reply::sse("anthropic/text.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    collect(
+        &*p,
+        request("byok:anthropic:claude-sonnet-4-5", "chat.reply"),
+    )
+    .await
+    .unwrap();
+    assert!(srv.requests()[0].body.get("tools").is_none());
+}
+
+/// A search that paused can't be resumed from a chat: it fails clearly, never ends
+/// mid-answer as if complete.
+#[tokio::test]
+async fn a_paused_anthropic_search_fails_clearly() {
+    let srv = serve(vec![Reply::sse("anthropic/web_search_paused.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-4-5", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    match collect(&*p, req).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => {
+            assert!(
+                user_message.contains("web search took too long"),
+                "{user_message}"
+            )
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A compatible server has no search of its own: asked for, the request is refused before
+/// anything is sent, never answered without searching.
+#[tokio::test]
+async fn native_search_on_a_provider_without_it_is_refused_before_sending() {
+    for (kind, id, model) in [(
+        ProviderKind::OpenAiCompatible,
+        "local",
+        "byok:local:some-model",
+    )] {
+        let srv = serve(vec![]).await;
+        let p = build(cfg(id, kind, &srv.base)).unwrap();
+        let mut req = request(model, "chat.reply");
+        req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+        match collect(&*p, req).await {
+            Err(CoreError::ModelUnavailable { user_message, .. }) => {
+                assert!(
+                    user_message.contains("can't search the web"),
+                    "{user_message}"
+                )
+            }
+            other => panic!("{id}: {other:?}"),
+        }
+        assert!(srv.requests().is_empty(), "{id}: nothing sent");
+    }
+}
+
+/// A search Anthropic reports as failed ends the call with a clear error, never an
+/// unsearched answer.
+#[tokio::test]
+async fn a_failed_anthropic_search_fails_clearly() {
+    let srv = serve(vec![Reply::sse("anthropic/web_search_failed.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-4-5", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    match collect(&*p, req).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
+            user_message.contains("web search failed (too_many_requests)"),
+            "{user_message}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// #369: OpenAI's own web search. The request carries `web_search_options`; the pages its
+/// annotations cite come once each, web addresses only, with the passage they point at,
+/// before `Done`.
+#[tokio::test]
+async fn openai_native_web_search_asks_for_search_and_returns_citations() {
+    let srv = serve(vec![Reply::sse("openai/web_search.sse")]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let mut req = request("byok:openai:gpt-4o-search-preview", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    let evs = collect(&*p, req).await.unwrap();
+    assert_eq!(text(&evs), "Rust 1.99 is out.");
+    let cites: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::WebCitations { citations } => Some(citations.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cites,
+        vec![vec![dn_core::chat::WebCitation {
+            url: "https://example.org/rust".into(),
+            title: Some("Rust release".into()),
+            cited_text: Some("Rust 1.99 is out.".into()),
+        }]]
+    );
+    let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
+    assert!(
+        at(|e| matches!(e, StreamEvent::WebCitations { .. }))
+            < at(|e| matches!(e, StreamEvent::Done { .. }))
+    );
+    assert_eq!(srv.requests()[0].body["web_search_options"], json!({}));
+}
+
+#[tokio::test]
+async fn openai_without_native_search_sends_no_search_options() {
+    let srv = serve(vec![Reply::sse("openai/text.sse")]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    collect(&*p, request("byok:openai:gpt-test", "chat.reply"))
+        .await
+        .unwrap();
+    assert!(srv.requests()[0].body.get("web_search_options").is_none());
+}
+
+/// #369: Gemini's grounding with Google Search. The request carries the google_search
+/// tool; each cited page comes once, with the first passage citing it, before `Done`.
+#[tokio::test]
+async fn gemini_native_web_search_grounds_and_returns_citations() {
+    let srv = serve(vec![Reply::sse("gemini/web_search.sse")]).await;
+    let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
+    let mut req = request("byok:gemini:gemini-2.5-flash", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    let evs = collect(&*p, req).await.unwrap();
+    assert_eq!(text(&evs), "Rust 1.99 is out.");
+    let cites: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::WebCitations { citations } => Some(citations.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        cites,
+        vec![vec![dn_core::chat::WebCitation {
+            url: "https://example.org/rust".into(),
+            title: Some("example.org".into()),
+            cited_text: Some("Rust 1.99 is out.".into()),
+        }]]
+    );
+    let at = |f: fn(&StreamEvent) -> bool| evs.iter().position(f).unwrap();
+    assert!(
+        at(|e| matches!(e, StreamEvent::WebCitations { .. }))
+            < at(|e| matches!(e, StreamEvent::Done { .. }))
+    );
+    assert_eq!(
+        srv.requests()[0].body["tools"],
+        json!([{"google_search": {}}])
+    );
+}
+
+#[tokio::test]
+async fn gemini_without_native_search_sends_no_search_tool() {
+    let srv = serve(vec![Reply::sse("gemini/text.sse")]).await;
+    let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
+    collect(&*p, request("byok:gemini:gemini-test", "chat.reply"))
+        .await
+        .unwrap();
+    assert!(srv.requests()[0].body.get("tools").is_none());
+}
