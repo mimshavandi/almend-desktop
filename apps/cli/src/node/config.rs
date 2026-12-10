@@ -143,6 +143,27 @@ pub struct NodeConfig {
     /// before this setting read the same.
     #[serde(default, skip_serializing_if = "Reach::is_default")]
     pub reach: Reach,
+    /// The models add-ons may use on this Node, per slot (#641). Left out while none is set.
+    #[serde(default, skip_serializing_if = "AddonModels::is_empty")]
+    pub addon_models: AddonModels,
+}
+
+/// The models a Node's add-ons use (temporary, #641: replaced by choosing the Node's models
+/// from a paired device). Each is a catalogue id or a GGUF path, as for `dn run --model`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddonModels {
+    /// `ModelSlot::Background`: background jobs such as a morning brief. A catalogue id, or
+    /// a GGUF file's absolute path. Whatever uses it (the Node's `run_model`, #349) resolves
+    /// and checks it again when it loads the model: the file may have changed since.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+}
+
+impl AddonModels {
+    fn is_empty(&self) -> bool {
+        self.background.is_none()
+    }
 }
 
 impl NodeConfig {
@@ -159,6 +180,7 @@ impl NodeConfig {
             secrets,
             time_zone,
             reach: Reach::LocalNetwork,
+            addon_models: AddonModels::default(),
         };
         config.check()?;
         Ok(config)
@@ -212,6 +234,63 @@ impl NodeConfig {
             .map_err(|e| format!("{} isn't valid: {e}", path.display()))?;
         config.check()?;
         Ok(config)
+    }
+
+    /// Replaces `node.json` with this one: written owner-only to a new file next to it, then
+    /// moved over it, so a crash leaves the old file or the new one, never half of one. The
+    /// new file's name is unique and it's created with `create_new` (O_EXCL), which never
+    /// follows a link already at that name. Leftovers of an earlier crash are removed first.
+    pub fn replace(&self, data_dir: &Path) -> Result<(), String> {
+        self.check()?;
+        check_private_dir(data_dir)?;
+        let path = Self::path(data_dir);
+        let prefix = format!("{CONFIG_FILE}.");
+        if let Ok(dir) = std::fs::read_dir(data_dir) {
+            for e in dir.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name.starts_with(&prefix) && name.ends_with(".new") {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
+        // Unique enough with `create_new` behind it: a name already there is refused.
+        let unique = format!(
+            "{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        );
+        let tmp = data_dir.join(format!("{prefix}{unique}.new"));
+        let text = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options
+            .open(&tmp)
+            .map_err(|e| format!("couldn't write {}: {e}", tmp.display()))?;
+        let written = std::io::Write::write_all(&mut file, text.as_bytes())
+            .and_then(|()| file.sync_all())
+            .map_err(|e| format!("couldn't write {}: {e}", tmp.display()))
+            .and_then(|()| {
+                std::fs::rename(&tmp, &path)
+                    .map_err(|e| format!("couldn't replace {}: {e}", path.display()))
+            });
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written?;
+        // The rename itself, on disk.
+        #[cfg(unix)]
+        std::fs::File::open(data_dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| format!("couldn't save {}: {e}", data_dir.display()))?;
+        Ok(())
     }
 
     /// Writes `node.json`. Refuses to replace an existing one.
@@ -467,5 +546,49 @@ mod tests {
             secret_env_vars(vars),
             ["DEMIOS_PROVIDER_KEY", "OPENAI_API_KEY"]
         );
+    }
+
+    #[test]
+    fn the_background_model_is_saved_without_touching_the_rest() {
+        let dir = std::env::temp_dir().join(format!("dn-node-config-{}", dn_core::Id::new()));
+        create_private_dir(&dir).unwrap();
+        let config = NodeConfig::new(
+            "Home".into(),
+            "127.0.0.1:7600".parse().unwrap(),
+            SecretsConfig::InsecurePlaintext,
+            "Europe/Berlin".into(),
+        )
+        .unwrap();
+        config.create(&dir).unwrap();
+        // A node.json from before the setting reads, and doesn't gain the key.
+        let text = std::fs::read_to_string(NodeConfig::path(&dir)).unwrap();
+        assert!(!text.contains("addon_models"));
+        let mut c = NodeConfig::load(&dir).unwrap();
+        assert_eq!(c.addon_models.background, None);
+        c.addon_models.background = Some("qwen3-4b".into());
+        c.replace(&dir).unwrap();
+        let back = NodeConfig::load(&dir).unwrap();
+        assert_eq!(back.addon_models.background.as_deref(), Some("qwen3-4b"));
+        assert_eq!(
+            (back.name.as_str(), back.time_zone.as_str()),
+            ("Home", "Europe/Berlin")
+        );
+        // A leftover of an earlier crash goes with the next replace; none is left after.
+        std::fs::write(dir.join("node.json.123-456.new"), "stale").unwrap();
+        back.replace(&dir).unwrap();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| n.ends_with(".new"))
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let mode = std::fs::metadata(NodeConfig::path(&dir)).unwrap().mode();
+            assert_eq!(mode & 0o077, 0, "owner-only");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
