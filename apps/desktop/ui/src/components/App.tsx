@@ -1132,6 +1132,7 @@ function Shell({ api }: { api: Api }) {
       </main>
       {showArtifacts && (
         <ArtifactPane
+          api={api}
           artifacts={artifacts}
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}

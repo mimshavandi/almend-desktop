@@ -37,6 +37,7 @@ async fn read_capped(r: &mut reqwest::Response, cap: usize) -> Option<Vec<u8>> {
 /// A message is fetched with no waiting: the pairing flow polls on its own timer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
+#[derive(Clone)]
 pub struct HttpRelay {
     base: String,
     http: Client,

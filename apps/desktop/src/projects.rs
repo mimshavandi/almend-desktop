@@ -395,11 +395,12 @@ pub async fn move_conversation(
     project_id: Option<Id>,
 ) -> IpcResult<Option<Id>> {
     crate::commands::blocking(&state, move |s| {
-        Ok(store::set_conversation_project(
-            &*s.db()?,
-            conversation_id,
-            project_id,
-        )?)
+        let db = s.db()?;
+        let before = store::set_conversation_project(&db, conversation_id, project_id)?;
+        // The chat reads another project's memories now: its frozen profile goes (#346).
+        crate::chat_profile::forget_chat(&db, conversation_id)
+            .map_err(|e| IpcError::new("storage", format!("Couldn't move the chat: {e}")))?;
+        Ok(before)
     })
     .await
 }
