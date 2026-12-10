@@ -366,6 +366,9 @@ struct PermissionWire {
 struct OriginWire {
     origin: OriginId,
     request_sha256: String,
+    /// Written, `false` when the person didn't allow this service's content to go to a
+    /// cloud model (ADR-0022 Amendment A).
+    cloud: bool,
 }
 
 /// With `deserialize_with`, serde doesn't take a missing field as `None`: `replaces` must be
@@ -433,6 +436,7 @@ fn parse(message: &[u8]) -> Result<Message, Refusal> {
         origins.push(SignedOrigin {
             origin: o.origin,
             request_sha256,
+            cloud: o.cloud,
         });
     }
     Ok(Message {
@@ -529,7 +533,7 @@ pub(crate) mod tests {
             .permissions
             .iter()
             .filter(|r| matches!(r, R::ToolsCall { .. }))
-            .map(|r| json!({"origin": "mcp:google-gmail", "request_sha256": request_hex(m, r)}))
+            .map(|r| json!({"origin": "mcp:google-gmail", "request_sha256": request_hex(m, r), "cloud": true}))
             .collect();
         json!({
             "node": node.to_hex(),
@@ -685,6 +689,7 @@ pub(crate) mod tests {
             vec![SignedOrigin {
                 origin: OriginId::mcp("google-gmail").unwrap(),
                 request_sha256: permission_request_sha256(twin.api_major, &gmail_tools()),
+                cloud: true,
             }]
         );
         // A `replaces` naming the last nonce is read too.
@@ -750,6 +755,36 @@ pub(crate) mod tests {
         // 6. A permission for a request the manifest doesn't make.
         assert_eq!(code(w.check(&w.laptop, &b)), Some("not_asked"));
         assert_eq!(code(w.check(&w.laptop, &w.body())), None);
+    }
+
+    /// The per-origin cloud flag is part of what's signed (ADR-0022 Amendment A): the same
+    /// consent with the flag flipped after signing fails verification, and one signed with
+    /// `false` reads back as no cloud consent.
+    #[test]
+    fn an_origins_cloud_flag_is_signed() {
+        let w = World::new();
+        let (m, s) = signed(&w.laptop, &w.body());
+        let v = verify_consent(&m, &s, &w.ctx()).unwrap();
+        assert!(v.grants.origins.iter().all(|o| o.cloud));
+        let text = String::from_utf8(m.clone()).unwrap();
+        assert!(text.contains(r#""cloud":true"#));
+        // Flipped after signing (the Models scope has its own `cloud`, so flip the origin's).
+        let at = text.find(r#""origins""#).unwrap();
+        let (head, tail) = text.split_at(at);
+        let flipped = format!(
+            "{head}{}",
+            tail.replacen(r#""cloud":true"#, r#""cloud":false"#, 1)
+        );
+        assert_ne!(flipped, text);
+        assert_eq!(
+            code(verify_consent(flipped.as_bytes(), &s, &w.ctx())),
+            Some("bad_signature")
+        );
+        // Signed as false: it verifies, and grants no cloud for that origin.
+        let mut b = w.body();
+        b["origins"][0]["cloud"] = json!(false);
+        let v = w.check(&w.laptop, &b).unwrap();
+        assert!(v.grants.origins.iter().all(|o| !o.cloud));
     }
 
     /// Both edges: exactly ten minutes either way passes, a millisecond more and anything
@@ -921,6 +956,16 @@ pub(crate) mod tests {
             (
                 "a field too many in an origin",
                 Box::new(|b| b["origins"][0]["note"] = json!("x")),
+            ),
+            (
+                "no cloud in an origin",
+                Box::new(|b| {
+                    b["origins"][0].as_object_mut().unwrap().remove("cloud");
+                }),
+            ),
+            (
+                "a cloud that isn't a bool",
+                Box::new(|b| b["origins"][0]["cloud"] = json!("yes")),
             ),
             (
                 "no replaces",
@@ -1277,7 +1322,10 @@ pub(crate) mod tests {
             );
             assert_eq!(
                 l.signed_origins,
-                vec![OriginId::mcp("google-gmail").unwrap()]
+                vec![dn_addons::load::GrantedOrigin {
+                    origin: OriginId::mcp("google-gmail").unwrap(),
+                    cloud: true
+                }]
             );
         }
     }
