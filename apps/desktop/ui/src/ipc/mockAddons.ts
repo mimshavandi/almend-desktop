@@ -3,7 +3,7 @@
 // an add-on build adds them.
 
 import type { Api } from "./commands";
-import type { AddonJob, AddonPermissionView, AddonSummary, HeldCall } from "./types";
+import type { AddonJob, AddonPermissionView, AddonSummary, HeldCall, RenderedView } from "./types";
 
 type AddonApi = Pick<
   Api,
@@ -23,6 +23,10 @@ type AddonApi = Pick<
   | "addonSetMissedRule"
   | "addonAnswerQuestion"
   | "addonAnswerHeld"
+  | "addonViews"
+  | "addonViewRender"
+  | "addonViewPress"
+  | "addonViewsWatch"
 >;
 
 export function mockAddons(): AddonApi {
@@ -157,5 +161,67 @@ export function mockAddons(): AddonApi {
       watch?.();
       return null;
     },
+    addonViews: async () => [
+      { addon: "brief", addon_name: "Brief", view: "today", title: "Morning brief", placement: "sidebar" },
+    ],
+    addonViewRender: async () => meetingBrief,
+    addonViewPress: async (_addon, _view, verb) =>
+      verb.verb === "choose_model"
+        ? { open: "model_choice", slot: verb.slot }
+        : verb.verb === "open_mail_thread"
+          ? { open: "link", url: `https://mail.example/t/${verb.thread}` }
+          : { open: "addon_setting", addon: "brief", key: verb.verb === "open_addon_setting" ? verb.key : "" },
+    addonViewsWatch: async () => null,
   };
 }
+
+/** The morning brief as the app draws it: one meeting, as AddonView's blocks (made-up names). */
+const meetingBrief: RenderedView = {
+  title: "Morning brief",
+  blocks: [
+    {
+      kind: "section",
+      title: "H2 roadmap workshop",
+      subtitle: "Wed 19 May \u00b7 10:00\u201313:00 \u00b7 Harbourline office",
+      blocks: [
+        {
+          kind: "items",
+          items: [
+            {
+              title: "Ruben Osei",
+              subtitle: "Last mail: Driver app staging access \u00b7 12 May",
+              reason: null,
+              badges: ["Organiser"],
+              actions: [
+                {
+                  kind: "verb",
+                  verb: { verb: "open_mail_thread", server: "gmail", thread: "18c2f" },
+                  label: "Open",
+                  available: true,
+                },
+              ],
+            },
+            {
+              title: "Anja Kowalski",
+              subtitle: "No mail with them in the last 7 days",
+              reason: null,
+              badges: ["Not answered"],
+              actions: [],
+            },
+          ],
+        },
+        {
+          kind: "model_text",
+          model: "local:qwen3-8b",
+          local: true,
+          source: "your mail",
+          complete: false,
+          lines: [
+            ["Ruben Osei, you're waiting for", "access to the driver-app staging environment, needed by Thursday"],
+            ["Anja Kowalski, waiting for you", "whether the legal changes fit into v2 before Monday"],
+          ],
+        },
+      ],
+    },
+  ],
+};

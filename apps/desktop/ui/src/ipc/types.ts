@@ -1342,3 +1342,59 @@ export interface EntityQuery {
   query?: string;
   scope?: string;
 }
+
+// ---- Add-on views (ADR-0013 §9.3 and §10): what the host sends the UI to draw. All text is the
+// add-on's, drawn as plain text.
+
+export interface AddonViewSummary {
+  addon: string;
+  addon_name: string;
+  view: string;
+  title: string;
+  placement: "sidebar" | "settings";
+}
+
+export type HostVerb =
+  | { verb: "open_mail_thread"; server: string; thread: string }
+  | { verb: "choose_model"; slot: "chat" | "background" }
+  | { verb: "open_addon_setting"; key: string; label: string }
+  | { verb: "unsupported" };
+
+export type DrawnAction =
+  | { kind: "verb"; verb: HostVerb; label: string; available: boolean }
+  | { kind: "view"; view: string; label: string }
+  | { kind: "tool"; label: string }
+  | { kind: "unsupported" };
+
+export interface DrawnItem {
+  title: string;
+  subtitle: string | null;
+  reason: string | null;
+  badges: string[];
+  actions: DrawnAction[];
+}
+
+export type Drawn =
+  | { kind: "heading"; text: string }
+  | { kind: "text"; text: string }
+  | { kind: "notice"; tone: "info" | "warning" | "error"; text: string; actions: DrawnAction[] }
+  | { kind: "key_value"; entries: [string, string][] }
+  | { kind: "items"; items: DrawnItem[] }
+  | { kind: "draft"; fields: [string, string][]; body: string; previous_body: string | null }
+  | { kind: "empty"; title: string; text: string | null }
+  | { kind: "section"; title: string; subtitle: string | null; blocks: Drawn[] }
+  | { kind: "model_text"; model: string; local: boolean; source: string; complete: boolean; lines: [string, string][] }
+  | { kind: "model_unknown" }
+  | { kind: "loading"; label: string; lines: number | null }
+  | { kind: "unsupported" };
+
+export interface RenderedView {
+  title: string;
+  blocks: Drawn[];
+}
+
+/** Where a pressed verb takes the person. A `link` is opened only through `open_link`. */
+export type VerbTarget =
+  | { open: "model_choice"; slot: "chat" | "background" }
+  | { open: "addon_setting"; addon: string; key: string }
+  | { open: "link"; url: string };

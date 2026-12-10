@@ -1,6 +1,6 @@
 import { Folder, FolderInput, FolderPlus, MessageSquarePlus, MoreHorizontal, Pencil, Settings, Trash2 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { errorMessage, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
+import { errorMessage, type AddonViewSummary, type Conversation, type Id, type ProjectSummary } from "../ipc/types";
 import { mod } from "../platform";
 import { DropdownMenu } from "./DropdownMenu";
 import { Button, EmptyState, ICON, IconButton, InlineMessage, Skeleton } from "./primitives";
@@ -18,6 +18,10 @@ interface Props {
   onNewProject: () => void;
   onOpenProject: (id: Id) => void;
   onRetryProjects: () => void;
+  /** Add-on views that have their own sidebar entry, and the one open (ADR-0013 §9.3). */
+  addonViews?: AddonViewSummary[];
+  activeAddonView?: { addon: string; view: string } | null;
+  onOpenAddonView?: (addon: string, view: string) => void;
   /** Settings is open (any page). */
   settingsOpen: boolean;
   onNew: () => void;
@@ -148,6 +152,33 @@ export function Sidebar(p: Props) {
               />
             ))}
           </ul>
+        )}
+
+        {(p.addonViews ?? []).length > 0 && (
+          <>
+            <h2 className="group" id="addon-views-h">
+              Add-ons
+            </h2>
+            <ul className="conv-list" aria-labelledby="addon-views-h">
+              {(p.addonViews ?? []).map((v) => {
+                const active = p.activeAddonView?.addon === v.addon && p.activeAddonView.view === v.view;
+                return (
+                  <li key={`${v.addon}/${v.view}`} className={active ? "conv active" : "conv"}>
+                    <button
+                      type="button"
+                      className="conv-open"
+                      data-testid="addon-view-item"
+                      aria-current={active ? "page" : undefined}
+                      onClick={() => p.onOpenAddonView?.(v.addon, v.view)}
+                      title={`${v.title}, from ${v.addon_name}`}
+                    >
+                      {v.title}
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
+          </>
         )}
       </div>
 
