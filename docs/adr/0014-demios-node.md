@@ -269,13 +269,21 @@ The Node adds where the approval happens:
 - `signer`: the desktop's device id;
 - `addon`, `version` and `manifest_sha256`: the manifest the person was shown;
 - `enabled`;
-- `permissions`: every permission the person decided, each with its `request_sha256`, `allowed`, and its scope;
+- `permissions`: every permission the person decided, each `{"permission", "request_sha256", "allowed", "scope"}` with the scope as below;
 - `origins`: the services whose content the add-on may read (ADR-0022), each with the `request_sha256` of the request that declares it;
 - `signed_at`: Unix milliseconds on the desktop's clock;
 - `nonce`: 128 random bits, hex;
 - `replaces`: the `last_nonce` the list showed, or `null` when it showed none.
 
 Every hex string in it (device ids, hashes, the nonce) is lowercase, and no permission or origin appears twice.
+
+A scope is a tagged object, one form for each permission, and any other pairing is `malformed`:
+- `{"kind":"none"}` for `memory`, `notify`, `network`, `jobs` and `tools_call`, whose reach is in the request itself;
+- `{"kind":"chats","scope":"all"}` or `{"kind":"chats","scope":"projects","projects":[ids]}` for `chats_read`;
+- `{"kind":"knowledge","projects":[ids]}` for `knowledge_search`;
+- `{"kind":"models","cloud":true}` or `{"kind":"models","cloud":false}` for `models`.
+
+Project ids are the strings the records use, sorted and without repeats.
 
 The desktop signs it with its Ed25519 device key (§2). It signs only what its own consent dialog showed, built from the manifest in the list and in its own words for each permission. Nothing asks a desktop to sign bytes it's handed.
 
@@ -290,14 +298,14 @@ In this order, each with its refusal code. A refusal changes nothing.
 5. The add-on is in the Node's build (`unknown_addon`), and `version` and `manifest_sha256` are those it runs now (`manifest_changed`).
 6. Every permission is one the manifest asks for, with the same `request_sha256`, and every origin is declared by the request whose hash it names (`not_asked`).
 7. `replaces` is the add-on's last applied nonce, from its tombstone (below). `null` passes only if the Node never applied a consent for this add-on (`superseded`: another desktop changed it meanwhile, and the desktop reads the list again).
-8. The nonce isn't in the nonce table (`replayed`), and the signer has room there (`too_many`).
+8. The pair (`signer`, `nonce`) isn't in the nonce table (`replayed`), and the signer has room there (`too_many`).
 
 Steps 7 and 8 run in one transaction. It first checks step 3's membership and `added_at` again, so a removal that committed after step 3 refuses the consent (`not_a_member`). Then it records the nonce, replaces the consent and writes the tombstone. The new grants take effect when it commits, before `AddonConsentApplied` is sent.
 
 Strict verification means S below the group order, and neither the key nor R of small order, so one consent has one valid signature per key. Whatever dn-sync's Ed25519 check (aws-lc-rs) doesn't refuse itself is checked before it, with no new crate: S against the order, and the key and R against the known small-order encodings.
 
 #### The nonce table
-`app_addon_consent_nonces`, in dn-addons' migrations: `signer` (device id), `nonce` (16 bytes), `recorded_at` and `expires_at` (Unix milliseconds), with (`signer`, `nonce`) as the key.
+`app_addon_consent_nonces`, in dn-addons' migrations: `signer` (device id), `nonce` (16 bytes), `recorded_at` and `expires_at` (Unix milliseconds), with the pair (`signer`, `nonce`) as the key. A nonce counts as used when that pair is in the table: two signers may draw the same bytes.
 - **A nonce is recorded only for a consent that passed every other check,** as the Relay takes a slot only for a request that can work.
 - **It's kept for 20 minutes after it's recorded:** two windows, as the Relay keeps its nonces for twice its skew. After that, `signed_at` is outside the window, so a replay fails step 4. Step 7 refuses it too, once any later consent was applied, and so does the tombstone after "Delete all".
 - **Rows past `expires_at` are deleted** at start and before each insert.
@@ -310,7 +318,7 @@ Strict verification means S below the group order, and neither the key nor R of 
 - **The Node never grants from `app_addon_permissions` or the answers in `app_addon_state`.** Those are the app's.
 - **`Consent::Signed` is dn-addons' third load mode,** next to `Stored` and `NotYet`:
   - At every load, the Node reads its rows through dn-addons' `store` and checks each again: the signature over `message` under strict verification, with the signer's key from dn-sync's device list; the signer a current desktop member; `signed_at` not before its `added_at`; `node` this Node. It passes the rows that hold to `load`.
-  - `load` parses the grants from `message` alone. It grants a permission only if the consent allows it and the running manifest asks for it with the same `request_sha256`, which covers the API major. It grants an origin only while the request that declares it has the hash the consent names. With `enabled: false` it grants nothing.
+  - `load` parses the grants from `message` alone. It grants a permission only if the consent allows it and the running manifest asks for it with the same `request_sha256`, which covers the API major. It grants an origin only while the request that declares it has the hash the consent names and that request's permission is itself granted. With `enabled: false` it grants nothing.
   - A row that fails a check grants nothing, and neither does an add-on with no row.
   - `NotYet` then has no user, and is removed.
 - **This slice runs no add-on jobs on a Node,** whatever `app_addon_state` says. A consent can allow the `jobs` permission, but the Node schedules jobs only from the next slice, which adds each job's on or off to the signed envelope.
@@ -323,12 +331,13 @@ Strict verification means S below the group order, and neither the key nor R of 
   - The person allows them again from a current desktop.
 - **Pairing again always means a new device id.** dn-sync derives the id from the device's keys, and today refuses to add again any id or signing key the group ever listed, removed ones included (`DeviceList::add`, the membership chain's `Add`). So a removed desktop pairs again only with new keys. This ADR relies on that within a group. Where it can't hold, as after "Delete all" clears the Node's device list, `before_pairing` and the tombstone still refuse a consent signed before the device joined.
 - **The Node's terminal is read-only for add-ons:** `dn node addons` lists them, what each may do, their jobs and today's usage. It changes nothing.
-- **"Delete all" on the Node** (§8) clears `app_addon_signed_consent` with the rest. It never clears `app_addon_consent_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
+- **"Delete all" for add-ons** (one add-on's data, or all add-ons' data, §8) clears `app_addon_signed_consent` with the rest. It never clears `app_addon_consent_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
+- **A wipe of the Node** (`dn node delete-all`) deletes the whole database, these tables with it, and the Node's device keys. It relies on something else: the Node comes back with new device keys, so a consent signed before names a Node id that no longer exists and is refused (`wrong_node`).
 
 #### Security review
 - **Replay:** three checks refuse it. The nonce table remembers a nonce for 20 minutes, the time window refuses anything older, and `replaces` refuses any consent but the one that follows the last one applied. The last holds even if the Node's clock is set back. `replaces: null` passes only for an add-on that never had a consent, and "Delete all" keeps the tombstone and the nonce table, so even the first consent can't be replayed after it.
 - **Wrong version:** the manifest hash and version signed must be those running. The request hash per permission keeps a consent given for one request (its hosts, its tools) from covering another.
-- **Widening:** the request hash covers the plugin API major, so a consent given under one API doesn't carry over to a later one where the same request may reach more. Each origin is bound to its declaring request's hash, and carries over only while that hash is unchanged.
+- **Widening:** the request hash covers the plugin API major, so a consent given under one API doesn't carry over to a later one where the same request may reach more. Each origin is bound to its declaring request's hash, and carries over only while that hash is unchanged and the permission that declares it is granted.
 - **Wrong host:** the message names the Node. Any other Node refuses it (`wrong_node`).
 - **Removed device:** its consents are refused from the moment it's removed, and stop granting at once and at every load. The transaction that applies a consent checks membership again, so a removal can't slip in between the check and the apply.
 - **Pairing again:** a consent signed before its device joined the group is refused at apply and at every load (`before_pairing`). Pairing again means a new device id, and even where an id comes back, its earlier consents don't.
