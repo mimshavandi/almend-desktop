@@ -2944,6 +2944,7 @@ mod tests {
             content: vec![ContentPart::Text { text: text.into() }],
             tool_calls: vec![],
             tool_call_id: Some(id.into()),
+            web_citations: Vec::new(),
         };
         let answer = ChatMessage {
             role: Role::Assistant,
@@ -2952,6 +2953,7 @@ mod tests {
             }],
             tool_calls: vec![],
             tool_call_id: None,
+            web_citations: Vec::new(),
         };
         let mut w = Writing {
             calls: &calls,

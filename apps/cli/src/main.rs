@@ -779,6 +779,8 @@ async fn run(a: RunArgs) -> Result<(), String> {
             StreamEvent::ToolCall { call } => {
                 let _ = writeln!(out, "\n[tool call] {} {}", call.name, call.arguments);
             }
+            // `dn run` never asks for the provider's own search.
+            StreamEvent::WebCitations { .. } => {}
             StreamEvent::Done {
                 finish_reason,
                 usage,
@@ -827,6 +829,7 @@ fn chat<B: InferenceBackend>(
         caller: "chat.reply".into(),
         cache_prefix: None,
         adapter: None,
+        native_web_search: None,
     })
 }
 
