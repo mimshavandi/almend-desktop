@@ -35,6 +35,7 @@ pub fn request(model: ModelRef) -> ChatRequest {
         caller: "tool_probe".into(),
         cache_prefix: None,
         adapter: None,
+        native_web_search: None,
     }
 }
 

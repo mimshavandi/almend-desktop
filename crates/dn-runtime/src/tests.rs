@@ -59,6 +59,7 @@ fn template() -> ChatRequest {
         caller: "chat.reply".into(),
         cache_prefix: None,
         adapter: None,
+        native_web_search: None,
     }
 }
 

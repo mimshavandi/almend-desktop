@@ -895,6 +895,7 @@ mod tests {
             caller: "chat.reply".into(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: None,
         });
         let mut text = String::new();
         let mut calls = vec![];
