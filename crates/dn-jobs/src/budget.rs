@@ -193,6 +193,25 @@ pub(crate) fn delete_plugin(conn: &Connection, plugin: &dn_plugin_api::PluginId)
     Ok(())
 }
 
+/// When today's usage reached `budget`, as the time (Unix seconds) the run that took it over
+/// finished (or started, if it hasn't finished). `None` while usage is under the budget.
+pub fn reached_at(conn: &Connection, day: i64, budget: u64) -> Result<Option<i64>> {
+    let mut st = conn.prepare(
+        "SELECT u.tokens, COALESCE(r.finished_at, r.started_at)
+         FROM jobs_usage u JOIN jobs_runs r ON r.id = u.run_id
+         WHERE u.day = ?1 ORDER BY COALESCE(r.finished_at, r.started_at), u.run_id",
+    )?;
+    let mut total: u64 = 0;
+    for row in st.query_map([day], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (tokens, at) = row?;
+        total = total.saturating_add(u64::try_from(tokens).unwrap_or(0));
+        if total >= budget {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
+}
+
 /// Deletes the usage of runs older than `before_day`, which the budget no longer needs
 /// beyond the expected need of recent runs. Returns how many rows went.
 pub fn forget_before(conn: &Connection, before_day: i64) -> Result<usize> {
@@ -319,6 +338,25 @@ mod tests {
         assert_eq!(used(&conn, 7).unwrap(), 600);
         assert_eq!(forget_before(&conn, 8).unwrap(), 2);
         assert_eq!(used(&conn, 7).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_budget_is_reached_when_the_run_that_took_it_over_ended() {
+        let conn = db();
+        let (a, b) = (key("brief"), key("triage"));
+        for k in [&a, &b] {
+            store::set_enabled(&conn, k, true, 1).unwrap();
+        }
+        let ra = store::start_run(&conn, &a, 5, false, 1, 100).unwrap();
+        record_usage(&conn, ra, 7, 300).unwrap();
+        let rb = store::start_run(&conn, &b, 5, false, 1, 200).unwrap();
+        record_usage(&conn, rb, 7, 300).unwrap();
+        assert_eq!(reached_at(&conn, 7, 700).unwrap(), None);
+        // The second run took the day to 600, and 500 was already passed there.
+        assert_eq!(reached_at(&conn, 7, 500).unwrap(), Some(200));
+        assert_eq!(reached_at(&conn, 7, 300).unwrap(), Some(100));
+        // Another day's usage doesn't count.
+        assert_eq!(reached_at(&conn, 8, 1).unwrap(), None);
     }
 
     #[test]

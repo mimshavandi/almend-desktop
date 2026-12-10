@@ -146,6 +146,23 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// What a job needs before it can be turned on and the words the UI shows for it.
+pub const BUDGET_REQUIRED: &str = "Set a daily token budget before turning on a job, so background jobs can't use more than you planned.";
+
+/// The daily token budget as Settings › Add-ons shows it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct BudgetView {
+    /// The limit, or `None` when none is set.
+    pub tokens: Option<u64>,
+    /// Tokens all jobs used today (the person's local day).
+    pub used_today: u64,
+    /// The most the jobs used on one day in the last 7 days, shown as a hint; `None` when
+    /// they used nothing.
+    pub suggested: Option<u64>,
+    /// Unix seconds when today's use reached the limit, once it has.
+    pub reached_at: Option<i64>,
+}
+
 fn jobs_db(state: &AppState) -> Result<Arc<Mutex<Connection>>, String> {
     state
         .jobs_db
@@ -309,9 +326,62 @@ impl Jobs {
         store::paused(&lock(&db)).map_err(err)
     }
 
+    /// The daily token budget (ADR-0013, #314) and today's use of it.
+    pub fn budget(&self, state: &AppState) -> Result<BudgetView, String> {
+        let db = jobs_db(state)?;
+        let conn = lock(&db);
+        let tokens = dn_jobs::budget::daily_budget(&conn).map_err(err)?;
+        // Days are the person's local days; before the job clock runs there is no usage.
+        let Some(today) = self.local_day_now() else {
+            return Ok(BudgetView {
+                tokens,
+                used_today: 0,
+                suggested: None,
+                reached_at: None,
+            });
+        };
+        let used_today = dn_jobs::budget::used(&conn, today).map_err(err)?;
+        let mut most = 0;
+        for day in today - 6..=today {
+            most = most.max(dn_jobs::budget::used(&conn, day).map_err(err)?);
+        }
+        let reached_at = match tokens {
+            Some(t) if used_today >= t => {
+                dn_jobs::budget::reached_at(&conn, today, t).map_err(err)?
+            }
+            _ => None,
+        };
+        Ok(BudgetView {
+            tokens,
+            used_today,
+            suggested: (most > 0).then_some(most),
+            reached_at,
+        })
+    }
+
+    /// Sets the daily token budget, or removes it with `None` (jobs already on keep running
+    /// without a limit; turning one on again needs a budget).
+    pub fn set_budget(&self, state: &AppState, tokens: Option<u64>) -> Result<(), String> {
+        if tokens == Some(0) {
+            return Err("The daily token budget must be at least 1 token.".to_owned());
+        }
+        let db = jobs_db(state)?;
+        dn_jobs::budget::set_daily_budget(&lock(&db), tokens).map_err(err)?;
+        if let Some(s) = self.scheduler() {
+            s.wake();
+        }
+        self.changed();
+        Ok(())
+    }
+
     /// Turn one job on or off.
     pub fn set_enabled(&self, state: &AppState, key: &JobKey, on: bool) -> Result<(), String> {
         owned_job(state, key)?;
+        // One rule for every add-on: no job runs without a daily token budget, so background
+        // jobs can't use more than the person planned. Turning one off needs none.
+        if on && self.budget(state)?.tokens.is_none() {
+            return Err(BUDGET_REQUIRED.to_owned());
+        }
         match self.scheduler() {
             Some(s) => s.set_enabled(key, on).map_err(err)?,
             None => {
