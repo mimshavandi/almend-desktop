@@ -432,20 +432,32 @@ pub(crate) fn hidden(c: char) -> bool {
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{2069}'
                 | '\u{FEFF}'
+                // Hangul fillers: they draw as blanks.
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{3164}'
+                | '\u{FFA0}'
         )
 }
 
 /// Text as compared with [`RESERVED_BADGE_WORDS`], so look-alikes of the host's marks match
-/// them: NFKC (fullwidth and compatibility forms become plain ones), lower case, combining
-/// marks dropped (precomposed accents too), the UTS #39 confusables skeleton (Cyrillic "С" is "C"), any run of any kind
-/// of space as one space (a page collapses them, so "On  this device" looks like the host's
-/// mark), and the dots that look like "·" as "·". The words are put through the same
-/// skeleton, so both sides fold the same way.
-fn badge_skeleton(badge: &str) -> String {
-    // The skeleton goes first: it maps capital "I" to "l" (so it must see the capitals) and
-    // leaves its output decomposed, so the accents of precomposed letters are marks by then.
+/// them. NFKC (fullwidth and compatibility forms become plain ones), then the UTS #39
+/// confusables skeleton (Cyrillic "С" is "C"), combining marks dropped (precomposed accents
+/// too), lower case, any run of any kind of space as one space (a page collapses them, so
+/// "On  this device" looks like the host's mark), and the dots that look like "·" as "·".
+///
+/// The skeleton reads capitals and lower case differently ("I" is "l", "i" isn't; "m" is "rn",
+/// "M" isn't), so a text gets two forms, lower-cased before the skeleton and after it, and
+/// matches if either holds a word. The words are folded the first way.
+fn badge_skeletons(badge: &str) -> [String; 2] {
     let normal: String = badge.nfkc().collect();
-    let folded: String = skeleton(&normal)
+    let lower_first: String = normal.chars().flat_map(char::to_lowercase).collect();
+    let skeleton_first: String = skeleton(&normal).flat_map(char::to_lowercase).collect();
+    [fold(&lower_first), fold(&skeleton_first)]
+}
+
+fn fold(s: &str) -> String {
+    let folded: String = skeleton(s)
         .flat_map(char::to_lowercase)
         .filter(|c| !is_combining_mark(*c))
         .map(|c| match c {
@@ -459,11 +471,11 @@ fn badge_skeleton(badge: &str) -> String {
 /// Refuses text that says one of the host's own marks ([`RESERVED_BADGE_WORDS`]), so a badge
 /// or a label can't pass for the model's badge drawn beside it.
 fn no_host_marks(what: &str, s: &str) -> Result<(), PluginError> {
-    let lower = badge_skeleton(s);
-    match RESERVED_BADGE_WORDS
-        .iter()
-        .find(|w| lower.contains(&badge_skeleton(w)))
-    {
+    let forms = badge_skeletons(s);
+    match RESERVED_BADGE_WORDS.iter().find(|w| {
+        let word = badge_skeletons(w)[0].clone();
+        forms.iter().any(|f| f.contains(&word))
+    }) {
         Some(w) => Err(PluginError::invalid(format!(
             "{what} says \"{w}\", which only the app's own marks say"
         ))),
@@ -813,6 +825,10 @@ mod tests {
             "a\u{200F}b",
             "Cl\u{200B}oud",
             "a\u{2028}b",
+            "a\u{3164}b",
+            "a\u{115F}b",
+            "a\u{1160}b",
+            "a\u{FFA0}b",
         ] {
             let e = check(vec![text(bad)]).unwrap_err();
             assert!(
@@ -913,6 +929,13 @@ mod tests {
             "Verif\u{00ED}ed",
             "CIoud",
             "aImend",
+            // Capitals the skeleton leaves alone (it maps "m" to "rn" but not "M").
+            "Model",
+            "MODEL",
+            "ALMEND",
+            "DEMIOS",
+            // Hangul fillers draw as blanks.
+            "On\u{3164}this device",
         ] {
             assert!(check(vec![block(bad)]).is_err(), "{bad}");
             // The note's source is drawn beside the badge too.
