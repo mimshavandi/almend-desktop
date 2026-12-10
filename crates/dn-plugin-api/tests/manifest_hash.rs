@@ -1,0 +1,115 @@
+//! Fixed vectors for the canonical form and the manifest hashes (ADR-0014 §6a). The digests
+//! were computed apart from this crate, over the literal bytes below.
+
+use dn_plugin_api::{
+    PermissionRequest, PluginId, PluginManifest, canonical_json, manifest_sha256,
+    permission_request_sha256,
+};
+use serde_json::json;
+
+fn hex(b: [u8; 32]) -> String {
+    b.iter().map(|x| format!("{x:02x}")).collect()
+}
+
+fn canon(v: serde_json::Value) -> String {
+    String::from_utf8(canonical_json(&v).unwrap()).unwrap()
+}
+
+#[test]
+fn a_manifest_with_no_permissions() {
+    let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.2.0");
+    let v = serde_json::to_value(&m).unwrap();
+    assert_eq!(
+        canon(v),
+        r#"{"api_major":1,"id":"twin","name":"Twin","permissions":[],"version":"1.2.0"}"#
+    );
+    assert_eq!(
+        hex(manifest_sha256(&m)),
+        "f2f29b5fbec07db4b2abc380ea7c4afce26c24e5b1eb6c31efb35d01e6161a2f"
+    );
+}
+
+/// Every permission, a non-ASCII name, a control character, a quote and a backslash.
+#[test]
+fn a_manifest_with_every_permission() {
+    let m = PluginManifest::new(
+        PluginId::new("brief").unwrap(),
+        "Brïef \u{1}\"\\ 😀",
+        "2.0.0",
+    )
+    .with_permission(PermissionRequest::ChatsRead)
+    .with_permission(PermissionRequest::Memory)
+    .with_permission(PermissionRequest::KnowledgeSearch)
+    .with_permission(PermissionRequest::ToolsCall {
+        tools: vec!["mcp.files.*".into(), "mcp.a.b".into()],
+    })
+    .with_permission(PermissionRequest::Notify)
+    .with_permission(PermissionRequest::Network {
+        hosts: vec!["api.example.com".into()],
+    })
+    .with_permission(PermissionRequest::Jobs)
+    .with_permission(PermissionRequest::Models);
+    let v = serde_json::to_value(&m).unwrap();
+    assert_eq!(
+        canon(v),
+        concat!(
+            r#"{"api_major":1,"id":"brief","name":"Brïef \u0001\"\\ 😀","permissions":["#,
+            r#"{"permission":"chats_read"},{"permission":"memory"},"#,
+            r#"{"permission":"knowledge_search"},"#,
+            r#"{"permission":"tools_call","tools":["mcp.files.*","mcp.a.b"]},"#,
+            r#"{"permission":"notify"},"#,
+            r#"{"hosts":["api.example.com"],"permission":"network"},"#,
+            r#"{"permission":"jobs"},{"permission":"models"}],"version":"2.0.0"}"#
+        )
+    );
+    assert_eq!(
+        hex(manifest_sha256(&m)),
+        "1926df7742e58e1237107bc310836cb3e7769ec5f3319e7d3d6be039ace26441"
+    );
+    assert_eq!(
+        hex(permission_request_sha256(&m.permissions[3])),
+        "e432387115a4a64cca1d0a9ae5ac5fb85af405e3cbd8129a191ee9f3f54edc8f"
+    );
+}
+
+/// A permission's hash doesn't move when another one is added: a new version that asks for
+/// more keeps the earlier answers.
+#[test]
+fn a_request_hash_does_not_depend_on_the_rest_of_the_manifest() {
+    let a = PluginManifest::new(PluginId::new("x").unwrap(), "X", "1")
+        .with_permission(PermissionRequest::Jobs);
+    let b = a.clone().with_permission(PermissionRequest::Models);
+    assert_ne!(manifest_sha256(&a), manifest_sha256(&b));
+    assert_eq!(
+        permission_request_sha256(&a.permissions[0]),
+        permission_request_sha256(&b.permissions[0])
+    );
+}
+
+/// Keys sort by UTF-16 code units, not code points: U+10000 (a surrogate pair, 0xD800 ..)
+/// comes before U+FF5E.
+#[test]
+fn keys_sort_by_utf16_code_units() {
+    assert_eq!(
+        canon(json!({"\u{ff5e}": 1, "\u{10000}": 2, "b": 3, "a": {"z": [], "y": null}})),
+        "{\"a\":{\"y\":null,\"z\":[]},\"b\":3,\"\u{10000}\":2,\"\u{ff5e}\":1}"
+    );
+}
+
+#[test]
+fn strings_escape_as_rfc_8785() {
+    assert_eq!(
+        canon(json!("\u{8}\t\n\u{c}\r\u{1f}\u{7f}/é")),
+        "\"\\b\\t\\n\\f\\r\\u001f\u{7f}/é\""
+    );
+}
+
+#[test]
+fn integers_only() {
+    assert_eq!(
+        canon(json!([0, -7, 9007199254740993_i64, u64::MAX, true, false])),
+        "[0,-7,9007199254740993,18446744073709551615,true,false]"
+    );
+    assert!(canonical_json(&json!(1.5)).is_err());
+    assert!(canonical_json(&json!({"a": [1e3]})).is_err());
+}
