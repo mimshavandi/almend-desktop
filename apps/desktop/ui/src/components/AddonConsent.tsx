@@ -7,7 +7,7 @@ import {
   type Id,
   type ProjectSummary,
 } from "../ipc/types";
-import { permissionHelp, permissionLabel, sortPermissions } from "./addonText";
+import { originHelp, permissionHelp, permissionLabel, sortPermissions } from "./addonText";
 import { Dialog } from "./Dialog";
 import { Button, InlineMessage, Select } from "./primitives";
 import { useToast } from "./toast";
@@ -31,6 +31,8 @@ export function AddonConsent({
   const base = useId();
   const perms = sortPermissions(request.permissions);
   const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set());
+  // Services with data rules whose content it may read, chosen here (ADR-0022 Amendment A).
+  const [origins, setOrigins] = useState<Set<string>>(new Set());
   const [chatsAll, setChatsAll] = useState(false);
   const [chatProjects, setChatProjects] = useState<Set<Id>>(new Set());
   const [knowledge, setKnowledge] = useState<Set<Id>>(new Set());
@@ -69,7 +71,11 @@ export function AddonConsent({
           knowledge_projects: [...knowledge],
         },
       );
-      if (allowed.size === 0) toast({ tone: "info", title: `${request.name} runs without extra permissions.` });
+      // Each ticked service is its own grant, after the permissions are saved.
+      for (const o of request.origins ?? []) {
+        if (origins.has(o.origin)) await api.addonSetOriginGrant(request.id, o.origin, true);
+      }
+      if (allowed.size === 0 && origins.size === 0) toast({ tone: "info", title: `${request.name} runs without extra permissions.` });
       onDone(true);
     } catch (e) {
       setError(`Couldn't save your choices. Try again. ${errorMessage(e)}`);
@@ -160,6 +166,33 @@ export function AddonConsent({
                 )}
                 {v.permission === "knowledge.search" && on &&
                   projectBoxes(knowledge, setKnowledge, "Projects it may search")}
+              </div>
+            </li>
+          );
+        })}
+        {(request.origins ?? []).map((o) => {
+          const id = `${base}-origin-${o.origin}`;
+          return (
+            <li key={o.origin} className="addon-check-item">
+              <input
+                type="checkbox"
+                id={id}
+                checked={origins.has(o.origin)}
+                aria-describedby={`${id}-d`}
+                onChange={(e) =>
+                  setOrigins((s) => {
+                    const n = new Set(s);
+                    if (e.target.checked) n.add(o.origin);
+                    else n.delete(o.origin);
+                    return n;
+                  })
+                }
+              />
+              <label htmlFor={id}>Read what {o.service} returns</label>
+              <div className="addon-check-more">
+                <span id={`${id}-d`} className="dn-help">
+                  {originHelp(request.name, o.service, false)}
+                </span>
               </div>
             </li>
           );

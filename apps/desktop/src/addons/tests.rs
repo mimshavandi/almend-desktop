@@ -405,6 +405,55 @@ fn mail_chat(st: &AppState, text: &str) -> Id {
     c.id
 }
 
+/// The consent dialog and the add-on's page show a switch for each ruled service its tools
+/// reach: not for one they don't, and a grant already held can always be taken away.
+#[test]
+fn a_ruled_service_its_tools_reach_has_a_row_and_a_grant_keeps_its_row() {
+    with_state(async |st| {
+        let a = TestAddon::new(
+            "brief",
+            vec![PermissionRequest::ToolsCall {
+                tools: vec!["mcp.gmail.*".into(), "mcp.notes.read".into()],
+            }],
+            Does::Nothing,
+        );
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        s.data_rules
+            .insert("mcp:calendar".into(), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+
+        let rows = |st: &AppState| st.addons.detail(st, "brief").unwrap().origins;
+        let asked = st.addons.pending_consent(&st).unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(
+            asked[0].origins.len(),
+            1,
+            "only the service its tools reach"
+        );
+        assert_eq!(asked[0].origins[0].origin, "mcp:gmail");
+        assert!(!asked[0].origins[0].granted);
+        assert_eq!(rows(&st).len(), 1);
+
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        assert!(rows(&st)[0].granted);
+        // A grant for a service the tools no longer list is still shown, to take away.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:calendar", true)
+            .unwrap();
+        let shown: Vec<String> = rows(&st).into_iter().map(|r| r.origin).collect();
+        assert!(shown.contains(&"mcp:calendar".to_string()), "{shown:?}");
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:calendar", false)
+            .unwrap();
+        assert_eq!(rows(&st).len(), 1);
+    });
+}
+
 /// ADR-0022 Amendment A: an add-on reads Gmail only with its grant; what its run then
 /// keeps carries Gmail's origin, a setting can't hold it, and taking the grant away
 /// removes what it kept.

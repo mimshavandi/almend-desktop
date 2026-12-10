@@ -589,6 +589,7 @@ impl Addons {
             },
             knowledge_projects: st.knowledge.clone(),
             permissions,
+            origins: origin_rows(state, &e.manifest, true)?,
             jobs,
             held: jobs::held_for(state, &e.manifest.id)?,
             models_local_only,
@@ -630,6 +631,11 @@ impl Addons {
                         },
                     })
                     .collect(),
+                origins: if new.contains(&Permission::ToolsCall) {
+                    origin_rows(state, &e.manifest, false)?
+                } else {
+                    Vec::new()
+                },
             });
         }
         Ok(out)
@@ -956,6 +962,8 @@ pub struct PermissionView {
 pub struct AddonDetail {
     pub summary: AddonSummary,
     pub permissions: Vec<PermissionView>,
+    /// The connected services whose content it may read: one switch each (Amendment A).
+    pub origins: Vec<OriginView>,
     pub chats_all: bool,
     pub chats_projects: Vec<dn_core::Id>,
     pub knowledge_projects: Vec<dn_core::Id>,
@@ -974,6 +982,73 @@ pub struct ConsentRequest {
     /// First start (true) or a new version asking for more (false).
     pub first: bool,
     pub permissions: Vec<PermissionView>,
+    /// Services with data rules that its tools reach, to be asked with the rest.
+    pub origins: Vec<OriginView>,
+}
+
+/// A connected service with data rules whose content an add-on may be allowed to read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OriginView {
+    pub origin: String,
+    pub service: String,
+    pub granted: bool,
+}
+
+/// Whether the tool pattern `pattern` (an exact id or a prefix ending in `*`) can match a
+/// tool of tool server `server`.
+fn pattern_reaches(pattern: &str, server: &str) -> bool {
+    let probe = format!("mcp.{server}.");
+    match pattern.strip_suffix('*') {
+        Some(prefix) => prefix.starts_with(&probe) || probe.starts_with(prefix),
+        None => pattern.starts_with(&probe),
+    }
+}
+
+/// The ruled services (`data_rules`) whose tools `manifest` lists, plus any it holds a grant
+/// for, so a grant can always be taken away. `reached_only` is false for the consent
+/// dialog, which lists only what its tools reach.
+fn origin_rows(
+    state: &AppState,
+    manifest: &dn_plugin_api::PluginManifest,
+    with_granted: bool,
+) -> Result<Vec<OriginView>, String> {
+    let settings = state.settings().map_err(|e| e.message)?;
+    let patterns: Vec<&String> = manifest
+        .permissions
+        .iter()
+        .filter_map(|r| match r {
+            dn_plugin_api::PermissionRequest::ToolsCall { tools } => Some(tools),
+            _ => None,
+        })
+        .flatten()
+        .collect();
+    let db = state.db().map_err(|e| e.message)?;
+    let held: Vec<String> = if with_granted {
+        store::origin_grants(&db, &manifest.id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(o, _)| o.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out: Vec<OriginView> = Vec::new();
+    for origin in settings.data_rules.keys() {
+        let Some(server) = origin.strip_prefix("mcp:") else {
+            continue;
+        };
+        let reached = patterns.iter().any(|p| pattern_reaches(p, server));
+        if !reached && !held.contains(origin) {
+            continue;
+        }
+        let id = dn_core::origin::OriginId::new(origin).map_err(|e| e.to_string())?;
+        out.push(OriginView {
+            origin: origin.clone(),
+            service: crate::origins::service_name(&settings, &id),
+            granted: store::has_origin_grant(&db, &manifest.id, &id).map_err(|e| e.to_string())?,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

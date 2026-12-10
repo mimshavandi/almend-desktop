@@ -70,6 +70,32 @@ describe("AddonConsent", () => {
     expect(onDone).not.toHaveBeenCalled();
   });
 
+  it("asks to read what Gmail returns, unticked, and grants it only after the permissions are saved", async () => {
+    const order: string[] = [];
+    const addonConsent = vi.fn(async () => (order.push("consent"), null));
+    const addonSetOriginGrant = vi.fn(async () => (order.push("grant"), null));
+    const withGmail: AddonConsentRequest = {
+      ...request,
+      permissions: [{ permission: "tools.call", asked: false, allowed: false, tools: ["mcp.gmail.*"], hosts: [] }],
+      origins: [{ origin: "mcp:gmail", service: "Gmail", granted: false }],
+    };
+    wrap(<AddonConsent api={api({ addonConsent, addonSetOriginGrant })} request={withGmail} onDone={() => {}} />);
+    const box = screen.getByLabelText("Read what Gmail returns") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(screen.getByText(/removed after 30 days, and when you disconnect Gmail or take this away/)).toBeTruthy();
+    expect(screen.getByText(/only if you've allowed that for Gmail/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Allow selected" }));
+    await waitFor(() => expect(addonConsent).toHaveBeenCalled());
+    expect(addonSetOriginGrant).not.toHaveBeenCalled();
+
+    cleanup();
+    wrap(<AddonConsent api={api({ addonConsent, addonSetOriginGrant })} request={withGmail} onDone={() => {}} />);
+    fireEvent.click(screen.getByLabelText("Read what Gmail returns"));
+    fireEvent.click(screen.getByRole("button", { name: "Allow selected" }));
+    await waitFor(() => expect(addonSetOriginGrant).toHaveBeenCalledWith("brief", "mcp:gmail", true));
+    expect(order.slice(-2)).toEqual(["consent", "grant"]);
+  });
+
   it("Not now allows nothing", () => {
     const addonConsent = vi.fn(async () => null);
     const onDone = vi.fn();
@@ -93,6 +119,25 @@ describe("Settings › Add-ons", () => {
     const job = within(page).getByTestId("addon-job-morning");
     expect(within(job).getByText("Every day at 07:00")).toBeTruthy();
     expect(within(job).getByText(/Missed at .* · Ran late at /)).toBeTruthy();
+  });
+
+  it("the page has a switch to read what Gmail returns, and turning it off says what was removed", async () => {
+    const base = mockAddons();
+    const addonSetOriginGrant = vi.fn(async () => null);
+    const addonDetail = async (id: string) => ({
+      ...(await base.addonDetail!(id)),
+      permissions: [{ permission: "tools.call" as const, asked: true, allowed: true, tools: ["mcp.gmail.*"], hosts: [] }],
+      origins: [{ origin: "mcp:gmail", service: "Gmail", granted: true }],
+    });
+    wrap(<AddonsPage api={api({ addonDetail, addonSetOriginGrant })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+    const page = await screen.findByTestId("addon-page-brief");
+    const sw = within(page).getByRole("switch", { name: "Read what Gmail returns" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+    expect(within(page).getByText(/Turning this off removes what it kept from Gmail/)).toBeTruthy();
+    fireEvent.click(sw);
+    await waitFor(() => expect(addonSetOriginGrant).toHaveBeenCalledWith("brief", "mcp:gmail", false));
+    expect(await screen.findAllByText("Daily brief no longer reads Gmail. What it kept from Gmail was removed.")).not.toHaveLength(0);
   });
 
   it("a held call shows the add-on, the job and the exact arguments, and Allow once sends their hash", async () => {
