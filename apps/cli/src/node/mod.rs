@@ -1514,9 +1514,9 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
                 }
             },
             Message::RemoveDevice { id } => remove_device(shared, &device, &id),
-            Message::AddonsRequest => addons::list(shared),
+            Message::AddonsRequest => addon_messages::list(shared),
             Message::AddonConsent { message, signature } => {
-                addons::apply(shared, &device, &message, &signature)
+                addon_messages::apply(shared, &device, &message, &signature)
             }
             Message::HeldRequest => match held_items(db) {
                 Ok(items) => Message::Held { items },
