@@ -16,8 +16,8 @@
 //! Pairing from the Node (`dn node pair`, #254) comes next. Until then, only devices
 //! already in the list are accepted.
 
-pub mod addons;
 mod addon_messages;
+pub mod addons;
 pub mod config;
 pub mod consent;
 // The control channel is a Unix socket; Windows has none yet (#261).
@@ -2988,12 +2988,15 @@ mod tests {
                 name: node.name.clone(),
                 store: node.store.clone(),
                 reach: node.reach,
+                licence: node.licence.clone(),
             }),
             #[cfg(unix)]
             pairing: node.pairing.clone(),
             secrets: node.secrets.clone(),
             group: node.group.clone(),
             records: node.records.clone(),
+            #[cfg(unix)]
+            recheck: node.recheck.clone(),
             addon_grants: node.addon_grants.clone(),
         }
     }
@@ -3119,7 +3122,7 @@ mod tests {
             let answer = std::thread::scope(|sc| {
                 let applying = sc.spawn(|| {
                     start.wait();
-                    addons::apply(&shared, &device, &m, &s)
+                    addon_messages::apply(&shared, &device, &m, &s)
                 });
                 let removing = sc.spawn(|| {
                     start.wait();
