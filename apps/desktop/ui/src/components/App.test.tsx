@@ -1614,7 +1614,7 @@ describe("Data files attached to a chat (#370)", () => {
     expect(await screen.findByText("orders.csv")).toBeTruthy();
     expect(convs).toHaveLength(1);
     expect(screen.getByText("Files in this chat")).toBeTruthy();
-    expect(screen.getByText(/Demios keeps a copy in this chat/)).toBeTruthy();
+    expect(screen.getByText(/Almend keeps a copy in this chat/)).toBeTruthy();
     expect(screen.getByText("676 B")).toBeTruthy();
     expect(screen.getByTestId("attach-status").textContent).toBe("orders.csv attached");
     expect(screen.queryByText("676 B")?.closest("li")?.getAttribute("aria-busy")).toBeNull();
