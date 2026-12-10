@@ -221,8 +221,8 @@ The Node adds where the approval happens:
 
 | Message | Sent by | Fields | Answered with |
 |---|---|---|---|
-| `AddonsRequest` | a current member | none | `Addons` |
-| `Addons` | the Node | `node` (its name), `protocol_minor`, `addons` (a `NodeAddon` each) | |
+| `AddonsRequest` | a current member | `addon` (an id, optional) | `Addons` |
+| `Addons` | the Node | `node` (its name), `protocol_minor`, and `addons`: a summary each (`id`, `name`, `version`, `manifest_sha256`, `enabled`, and a `needs_consent` count), or, when the request named an `addon`, that add-on's full `NodeAddon` | |
 | `AddonConsent` | a current desktop member | `message` (the signed bytes) and `signature` (Ed25519), both base64 | `AddonConsentApplied` or `AddonConsentRefused` |
 | `AddonConsentApplied` | the Node | `addon`: its `NodeAddon` as now in force | |
 | `AddonConsentRefused` | the Node | `reason` (a code below) and `detail` (one plain sentence naming what didn't match) | |
@@ -234,7 +234,7 @@ The Node adds where the approval happens:
   - From minor 2, a peer that gets a message it can't read answers `Refused`, naming its own protocol version, and keeps the channel open.
 - **Through the Relay** (§4a), the same messages travel in a wrapper made the way Relay pairing messages are (dn-sync §10.4):
   - signed by the sender's device key under `dn-node-call v1 request` (or `dn-node-call v1 answer`);
-  - sealed with HPKE to the receiver's X25519 key, padded to the Relay's size buckets, and delivered to the receiver's sync mailbox (dn-sync §10.2);
+  - sealed with HPKE to the receiver's X25519 key, padded to one 64 KiB bucket, and delivered to the receiver's **call mailbox**, a restricted mailbox for calls only, made and rotated like its sync mailbox (ADR-0016 Amendment B);
   - the wrapper carries a random request id, the sender's device id, its protocol minor and the time. An answer names the request's id and hash;
   - the receiver checks the signature against the device list before it reads anything else, and drops a call more than 10 minutes old.
 
@@ -242,7 +242,7 @@ The Node adds where the approval happens:
 - **Nothing is queued.** The desktop keeps no request to send again, and the Node refuses a consent more than 10 minutes old.
 
 #### The list of a Node's add-ons
-`Addons` names the Node, and holds one `NodeAddon` per add-on in its build:
+`Addons` names the Node and lists its add-ons as a summary. An `AddonsRequest` that names one add-on gets that add-on's full `NodeAddon`, which is paged by add-on so each answer fits a call through the Relay (ADR-0016 Amendment B); one over 16 KiB gets "too large to manage remotely" and is managed at a desktop connected directly. A full `NodeAddon` holds:
 - `id`, `name`, `version`, `api_major` and `manifest_sha256` (hex);
 - `permissions`: each request as the manifest declares it, with the tools or hosts it names, and its `request_sha256`;
 - `enabled`, as the consent in force says (`false` when there's none);
@@ -287,7 +287,7 @@ Project ids are the strings the records use, sorted and without repeats.
 
 The desktop signs it with its Ed25519 device key (§2). It signs only what its own consent dialog showed, built from the manifest in the list and in its own words for each permission. Nothing asks a desktop to sign bytes it's handed.
 
-The desktop computes `manifest_sha256` and each `request_sha256` itself, from the manifest and requests its dialog shows. If one differs from the hash in the `Addons` answer, it sends nothing and says "‹Node› reported an add-on that doesn't match itself. Nothing changed."
+The desktop computes `manifest_sha256` and each `request_sha256` itself, from the manifest and requests its dialog shows. If one differs from the hash in the add-on's full `Addons` answer, it sends nothing and says "‹Node› reported an add-on that doesn't match itself. Nothing changed."
 
 #### What the Node checks
 In this order, each with its refusal code. A refusal changes nothing.
