@@ -1841,6 +1841,7 @@ dependencies = [
  "aws-lc-rs",
  "dn-core",
  "dn-licence",
+ "dn-plugin-api",
  "dn-secrets",
  "dn-store",
  "hpke",

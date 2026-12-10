@@ -26,7 +26,8 @@ pub mod control;
 #[cfg(unix)]
 pub mod delete;
 pub mod licence;
-pub mod signed;
+#[cfg(test)]
+mod signed;
 pub mod zone;
 
 use clap::Subcommand;
@@ -2664,7 +2665,7 @@ mod tests {
                 &s.laptop,
                 with(&|b| {
                     b["signed_at"] =
-                        serde_json::json!(dn_store::now_ms() - signed::WINDOW_MS - 60_000)
+                        serde_json::json!(dn_store::now_ms() - dn_sync::signed::WINDOW_MS - 60_000)
                 }),
             ),
             // `brief` is in the build but doesn't run.
