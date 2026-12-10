@@ -61,6 +61,7 @@
     "allow-update-settings",
     "allow-model-context",
     "allow-set-model-context-size",
+    "allow-set-native-web-search",
     "allow-list-models",
     "allow-check-keys",
     "allow-node-overview",

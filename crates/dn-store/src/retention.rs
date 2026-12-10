@@ -293,6 +293,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                  tool_calls = (SELECT coalesce(json_group_array(json_set(value, '$.arguments', json('{{}}'))), '[]')
                                FROM json_each(store_messages.tool_calls)),
                  error = NULL,
+                 web_citations = '[]',
                  redacted_at = ?4,
                  updated_at = ?4
              WHERE {msg_where} AND redacted_at IS NULL"
@@ -512,6 +513,11 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: None,
                 error: None,
+                web_citations: vec![dn_core::chat::WebCitation {
+                    url: "https://example.org/".into(),
+                    title: None,
+                    cited_text: Some(SENTINEL.into()),
+                }],
             },
         )
         .unwrap();
@@ -561,6 +567,11 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: None,
                 error: None,
+                web_citations: vec![dn_core::chat::WebCitation {
+                    url: "https://example.org/".into(),
+                    title: None,
+                    cited_text: Some(SENTINEL.into()),
+                }],
             },
             &old,
         )
@@ -698,6 +709,11 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: None,
                 error: Some(format!("partly: {SENTINEL}")),
+                web_citations: vec![dn_core::chat::WebCitation {
+                    url: "https://example.org/".into(),
+                    title: None,
+                    cited_text: Some(SENTINEL.into()),
+                }],
             },
             &gmail,
         )
@@ -809,6 +825,11 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: None,
                 error: None,
+                web_citations: vec![dn_core::chat::WebCitation {
+                    url: "https://example.org/".into(),
+                    title: None,
+                    cited_text: Some(SENTINEL.into()),
+                }],
             },
         )
         .unwrap();

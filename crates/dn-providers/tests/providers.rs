@@ -1410,9 +1410,28 @@ async fn openai_without_native_search_sends_no_search_options() {
     assert!(srv.requests()[0].body.get("web_search_options").is_none());
 }
 
+/// #707: until Google's Search Suggestions are shown, a request for Gemini's own search is
+/// refused before anything is sent, whatever the settings say.
+#[tokio::test]
+async fn gemini_native_search_is_refused_until_its_suggestions_are_shown() {
+    let srv = serve(vec![]).await;
+    let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
+    let mut req = request("byok:gemini:gemini-test", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    match collect(&*p, req).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
+            user_message.contains("search suggestions be shown"),
+            "{user_message}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert!(srv.requests().is_empty(), "nothing sent");
+}
+
 /// #369: Gemini's grounding with Google Search. The request carries the google_search
 /// tool; each cited page comes once, with the first passage citing it, before `Done`.
 #[tokio::test]
+#[ignore = "Gemini's own search is refused until its Search Suggestions are shown (#707)"]
 async fn gemini_native_web_search_grounds_and_returns_citations() {
     let srv = serve(vec![Reply::sse("gemini/web_search.sse")]).await;
     let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
