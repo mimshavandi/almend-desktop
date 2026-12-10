@@ -300,6 +300,8 @@ impl NodeBackend {
         let cancel = dn_agent::CancelToken::new();
         // The job's token stops the call; the watcher ends with the call.
         let done = Arc::new(AtomicBool::new(false));
+        // Set when the call ends however it ends, so the watcher can't outlive a panic.
+        let _ends = DoneOnDrop(Arc::clone(&done));
         if let Some(j) = &job {
             let (cancel, done, token) = (cancel.clone(), Arc::clone(&done), j.cancel.clone());
             tokio::spawn(async move {
@@ -332,9 +334,12 @@ impl NodeBackend {
                     },
                 )
                 .await;
-                done.store(true, Ordering::Relaxed);
-                if let (Ok(o), Some(day)) = (&outcome, day) {
-                    let used = tokens_so_far(&o.result, streamed.load(Ordering::Relaxed));
+                if let Some(day) = day {
+                    let used = match &outcome {
+                        Ok(o) => tokens_so_far(&o.result, streamed.load(Ordering::Relaxed)),
+                        // A failed run still used what it streamed.
+                        Err(_) => streamed.load(Ordering::Relaxed).div_ceil(4),
+                    };
                     let db = lock(&db);
                     if let Err(e) = budget::record_usage(&db, run, day, used) {
                         eprintln!("dn node: couldn't count an add-on job's model run: {e}");
@@ -691,6 +696,15 @@ pub struct NodeJobHost {
     addons: Vec<AddonJobs>,
 }
 
+/// Sets its flag when dropped.
+struct DoneOnDrop(Arc<AtomicBool>);
+
+impl Drop for DoneOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
 impl NodeJobHost {
     /// The host for the loaded add-ons' jobs, and the jobs that may be scheduled now: of
     /// add-ons that loaded, are turned on and were allowed `jobs`.
@@ -702,8 +716,10 @@ impl NodeJobHost {
             let Some(regs) = &l.registrations else {
                 continue;
             };
-            let may = store::state(&db, &l.manifest.id)
-                .is_ok_and(|s| s.enabled && s.allowed.contains(&Permission::Jobs));
+            // The grants the add-on's `Host` uses, not the saved rows: on a Node a row is not
+            // consent (ADR-0014 §6a).
+            let may = l.grants.allows(Permission::Jobs)
+                && store::state(&db, &l.manifest.id).is_ok_and(|s| s.enabled);
             if !may {
                 continue;
             }
@@ -925,6 +941,16 @@ mod tests {
             )
             .unwrap();
         }
+        // A saved row is not consent on a Node: still nothing.
+        let (_, jobs) = NodeJobHost::new(Arc::clone(&b), &loaded);
+        assert!(jobs.is_empty(), "a saved row doesn't schedule a job");
+        loaded[0].grants.replace(
+            dn_plugin_api::Grants::new(
+                &loaded[0].manifest,
+                dn_plugin_api::Consent::new([Permission::Jobs]),
+            )
+            .unwrap(),
+        );
         let (_, jobs) = NodeJobHost::new(b, &loaded);
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].key.job, "daily");
