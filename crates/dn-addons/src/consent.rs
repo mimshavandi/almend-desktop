@@ -354,6 +354,43 @@ mod tests {
         apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
     }
 
+    /// A removed device's consents go, and only its own; the nonces and tombstones stay, so
+    /// none of them can be applied again.
+    #[test]
+    fn forgetting_a_signer_deletes_only_its_consents() {
+        let c = db();
+        apply_consent(&c, &consent("twin", "aa", 1, None), 10, || true).unwrap();
+        apply_consent(&c, &consent("brief", "aa", 2, None), 10, || true).unwrap();
+        apply_consent(&c, &consent("notes", "bb", 3, None), 10, || true).unwrap();
+        let mut gone = store::forget_signer(&c, "aa").unwrap();
+        gone.sort_by(|a, b| a.as_str().cmp(b.as_str()));
+        assert_eq!(gone, vec![id("brief"), id("twin")]);
+        assert_eq!(signed_consent(&c, &id("twin")).unwrap(), None);
+        assert_eq!(signed_consent(&c, &id("brief")).unwrap(), None);
+        assert_eq!(
+            signed_consent(&c, &id("notes")).unwrap().unwrap().signer,
+            "bb"
+        );
+        assert_eq!(nonces(&c), 3);
+        for (plugin, nonce) in [("twin", 1u128), ("brief", 2), ("notes", 3)] {
+            assert_eq!(
+                last_nonce(&c, &id(plugin)).unwrap(),
+                Some(nonce.to_be_bytes())
+            );
+        }
+        // The same consent again is refused: its tombstone and its nonce are kept.
+        assert_eq!(
+            apply_consent(&c, &consent("twin", "aa", 1, None), 11, || true),
+            Err(ConsentRefusal::Superseded)
+        );
+        assert_eq!(
+            apply_consent(&c, &consent("twin", "aa", 1, Some(1)), 11, || true),
+            Err(ConsentRefusal::Replayed)
+        );
+        // A signer with none is nothing to forget.
+        assert!(store::forget_signer(&c, "cc").unwrap().is_empty());
+    }
+
     /// Fills `signer`'s nonces directly, expiring from `expires_from` on, one ms apart.
     fn fill(c: &Connection, signer: &str, count: i64, base: u128, expires_from: i64) {
         for i in 0..count {

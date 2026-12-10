@@ -15,6 +15,7 @@ use dn_plugin_api::{
     permission_request_sha256,
 };
 use rusqlite::Connection;
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 /// One add-on, loaded or with the reason it isn't.
@@ -70,15 +71,167 @@ pub struct SignedPermission {
     pub scope: SignedScope,
 }
 
-/// A permission's scope. Each permission has its own kind: `chats.read` its chats,
-/// `knowledge.search` its projects, `models` local or cloud, the rest none. A scope of
-/// another kind than its permission's grants nothing.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// A permission's scope, in the one signed form each permission has (ADR-0014 §6a, "What's
+/// signed"): `{"kind":"none"}` for `memory`, `notify`, `network`, `jobs` and `tools_call`;
+/// `{"kind":"chats","scope":"all"}` or `{"kind":"chats","scope":"projects","projects":[ids]}`
+/// for `chats_read`; `{"kind":"knowledge","projects":[ids]}` for `knowledge_search`; and
+/// `{"kind":"models","cloud":bool}` for `models`. Project ids are the records' strings,
+/// sorted and without repeats. Reading one refuses any other field, a missing one and ids
+/// out of order; [`parse_scope_for`] also refuses a form of another permission's kind.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "ScopeWire")]
 pub enum SignedScope {
     None,
     Chats(ChatScope),
     KnowledgeProjects(Vec<Id>),
     Models { cloud: bool },
+}
+
+/// A scope that isn't the signed form for its permission: the consent is `malformed`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MalformedScope(pub String);
+
+impl std::fmt::Display for MalformedScope {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for MalformedScope {}
+
+/// The scope `value` signs for `permission`: one of the forms [`SignedScope`] lists, of
+/// that permission's kind. Anything else is [`MalformedScope`].
+pub fn parse_scope_for(
+    permission: Permission,
+    value: &serde_json::Value,
+) -> Result<SignedScope, MalformedScope> {
+    let scope = SignedScope::deserialize(value)
+        .map_err(|e| MalformedScope(format!("the scope of {permission:?} is malformed: {e}")))?;
+    if !scope_fits(permission, &scope) {
+        return Err(MalformedScope(format!(
+            "{permission:?} can't have a scope of kind {}",
+            ScopeWire::try_from(&scope).map_or("unknown", |w| w.kind())
+        )));
+    }
+    Ok(scope)
+}
+
+/// Whether `scope` is the kind `permission` has. A permission this version doesn't know has
+/// none.
+fn scope_fits(permission: Permission, scope: &SignedScope) -> bool {
+    matches!(
+        (permission, scope),
+        (Permission::ChatsRead, SignedScope::Chats(_))
+            | (
+                Permission::KnowledgeSearch,
+                SignedScope::KnowledgeProjects(_)
+            )
+            | (Permission::Models, SignedScope::Models { .. })
+            | (
+                Permission::Memory
+                    | Permission::Notify
+                    | Permission::Network
+                    | Permission::Jobs
+                    | Permission::ToolsCall,
+                SignedScope::None,
+            )
+    )
+}
+
+/// [`SignedScope`] as it's signed.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+enum ScopeWire {
+    None {},
+    Chats(ChatsWire),
+    Knowledge { projects: Vec<String> },
+    Models { cloud: bool },
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+enum ChatsWire {
+    All {},
+    Projects { projects: Vec<String> },
+}
+
+impl ScopeWire {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::None {} => "none",
+            Self::Chats(_) => "chats",
+            Self::Knowledge { .. } => "knowledge",
+            Self::Models { .. } => "models",
+        }
+    }
+}
+
+/// Project ids as signed: each in its canonical form, sorted, no repeats.
+fn ids_from(projects: Vec<String>) -> Result<Vec<Id>, MalformedScope> {
+    if projects.windows(2).any(|w| w[0] >= w[1]) {
+        return Err(MalformedScope(
+            "project ids must be sorted, without repeats".into(),
+        ));
+    }
+    projects
+        .into_iter()
+        .map(|s| {
+            serde_json::from_value::<Id>(serde_json::Value::String(s.clone()))
+                .ok()
+                .filter(|id| id.to_string() == s)
+                .ok_or_else(|| MalformedScope(format!("`{s}` isn't a project id")))
+        })
+        .collect()
+}
+
+fn ids_to(ids: &[Id]) -> Vec<String> {
+    ids.iter().map(Id::to_string).collect()
+}
+
+impl TryFrom<ScopeWire> for SignedScope {
+    type Error = MalformedScope;
+    fn try_from(w: ScopeWire) -> Result<Self, MalformedScope> {
+        Ok(match w {
+            ScopeWire::None {} => Self::None,
+            ScopeWire::Chats(ChatsWire::All {}) => Self::Chats(ChatScope::All),
+            ScopeWire::Chats(ChatsWire::Projects { projects }) => {
+                Self::Chats(ChatScope::Projects(ids_from(projects)?))
+            }
+            ScopeWire::Knowledge { projects } => Self::KnowledgeProjects(ids_from(projects)?),
+            ScopeWire::Models { cloud } => Self::Models { cloud },
+        })
+    }
+}
+
+impl TryFrom<&SignedScope> for ScopeWire {
+    type Error = MalformedScope;
+    fn try_from(s: &SignedScope) -> Result<Self, MalformedScope> {
+        Ok(match s {
+            SignedScope::None => Self::None {},
+            SignedScope::Chats(ChatScope::All) => Self::Chats(ChatsWire::All {}),
+            SignedScope::Chats(ChatScope::Projects(ids)) => Self::Chats(ChatsWire::Projects {
+                projects: ids_to(ids),
+            }),
+            SignedScope::Chats(other) => {
+                return Err(MalformedScope(format!(
+                    "the chats scope {other:?} has no signed form"
+                )));
+            }
+            SignedScope::KnowledgeProjects(ids) => Self::Knowledge {
+                projects: ids_to(ids),
+            },
+            SignedScope::Models { cloud } => Self::Models { cloud: *cloud },
+        })
+    }
+}
+
+/// Written as held: a caller that signs one keeps its project ids sorted, without repeats.
+impl Serialize for SignedScope {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        ScopeWire::try_from(self)
+            .map_err(serde::ser::Error::custom)?
+            .serialize(s)
+    }
 }
 
 /// A service whose content the add-on may read, with the hash of the request declaring it.
@@ -89,9 +242,10 @@ pub struct SignedOrigin {
 }
 
 /// The grants, origins and cloud-models choice of `signed` for the running `manifest`: a
-/// permission only if it's allowed and the manifest makes a request with the same hash
-/// (which covers the API major); an origin only while its declaring request's hash is
-/// unchanged. Nothing when there's no consent, or it's off.
+/// permission only if it's allowed with its permission's kind of scope and the manifest makes
+/// a request with the same hash (which covers the API major); an origin only while its
+/// declaring request's hash is unchanged and that request's permission is itself granted.
+/// Nothing when there's no consent, or it's off.
 fn from_signed(
     manifest: &PluginManifest,
     signed: Option<&SignedGrants>,
@@ -110,6 +264,8 @@ fn from_signed(
         })
         .collect();
     let mut allowed = Vec::new();
+    // The requests whose permission is granted: only these can declare an origin.
+    let mut granted = Vec::new();
     let mut chats = ChatScope::Projects(Vec::new());
     let mut knowledge = Vec::new();
     let mut cloud = false;
@@ -117,33 +273,22 @@ fn from_signed(
         let Some((_, perm)) = requests.iter().find(|(h, _)| *h == p.request_sha256) else {
             continue;
         };
-        let fits = match (&p.scope, perm) {
-            (SignedScope::Chats(c), Permission::ChatsRead) => {
-                chats = c.clone();
-                true
-            }
-            (SignedScope::KnowledgeProjects(k), Permission::KnowledgeSearch) => {
-                knowledge = k.clone();
-                true
-            }
-            (SignedScope::Models { cloud: c }, Permission::Models) => {
-                cloud = *c;
-                true
-            }
-            (SignedScope::None, p) => !matches!(
-                p,
-                Permission::ChatsRead | Permission::KnowledgeSearch | Permission::Models
-            ),
-            _ => false,
-        };
-        if fits {
-            allowed.push(*perm);
+        if !scope_fits(*perm, &p.scope) {
+            continue;
         }
+        match &p.scope {
+            SignedScope::Chats(c) => chats = c.clone(),
+            SignedScope::KnowledgeProjects(k) => knowledge = k.clone(),
+            SignedScope::Models { cloud: c } => cloud = *c,
+            SignedScope::None => {}
+        }
+        allowed.push(*perm);
+        granted.push(p.request_sha256);
     }
     let origins = signed
         .origins
         .iter()
-        .filter(|o| requests.iter().any(|(h, _)| *h == o.request_sha256))
+        .filter(|o| granted.contains(&o.request_sha256))
         .map(|o| o.origin.clone())
         .collect();
     let consent = dn_plugin_api::Consent::new(allowed)
@@ -586,6 +731,260 @@ mod tests {
             ..signed
         };
         assert!(!from_signed(&given, Some(&odd)).0.allows(Permission::Memory));
+    }
+
+    /// ADR-0014 §6a: an origin counts only while the permission whose request declares it is
+    /// itself granted, at that request's hash.
+    #[test]
+    fn an_origin_is_granted_only_with_its_declaring_permission() {
+        let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+            .with_permission(tools("mcp.gmail.*"))
+            .with_permission(dn_plugin_api::PermissionRequest::Memory);
+        let gmail = OriginId::mcp("google-gmail").unwrap();
+        let origin = SignedOrigin {
+            origin: gmail.clone(),
+            request_sha256: req_hash(&m, &tools("mcp.gmail.*")),
+        };
+        let with = |permissions: Vec<SignedPermission>| SignedGrants {
+            plugin: m.id.clone(),
+            enabled: true,
+            permissions,
+            origins: vec![origin.clone()],
+        };
+        let memory = allow(&m, &dn_plugin_api::PermissionRequest::Memory);
+        let granted = with(vec![allow(&m, &tools("mcp.gmail.*")), memory.clone()]);
+        let refused = with(vec![
+            SignedPermission {
+                allowed: false,
+                ..allow(&m, &tools("mcp.gmail.*"))
+            },
+            memory.clone(),
+        ]);
+        let undecided = with(vec![memory.clone()]);
+        // Allowed with a scope of another kind: not granted, so neither is its origin.
+        let odd = with(vec![
+            SignedPermission {
+                scope: SignedScope::Models { cloud: true },
+                ..allow(&m, &tools("mcp.gmail.*"))
+            },
+            memory,
+        ]);
+        assert_eq!(
+            from_signed(&m, Some(&granted)).1,
+            std::slice::from_ref(&gmail)
+        );
+        for s in [&refused, &undecided, &odd] {
+            let (g, origins, _) = from_signed(&m, Some(s));
+            assert!(g.allows(Permission::Memory) && !g.allows(Permission::ToolsCall));
+            assert!(origins.is_empty(), "{s:?}");
+        }
+
+        // Through `load`, the same.
+        let c = db();
+        let addon: Arc<dyn Plugin> = Arc::new(Addon {
+            m: m.clone(),
+            panics: false,
+        });
+        for (s, want) in [
+            (granted, vec![gmail]),
+            (refused, vec![]),
+            (undecided, vec![]),
+        ] {
+            let l = load(
+                || Some(&c),
+                vec![Arc::clone(&addon)],
+                Consent::Signed(vec![s]),
+            );
+            assert!(l[0].loaded(), "{:?}", l[0].not_running);
+            assert_eq!(l[0].signed_origins, want);
+        }
+    }
+
+    const P1: &str = "0190a5b0-0000-7000-8000-000000000001";
+    const P2: &str = "0190a5b0-0000-7000-8000-000000000002";
+
+    fn pid(s: &str) -> Id {
+        serde_json::from_value(serde_json::json!(s)).unwrap()
+    }
+
+    /// Every signed form, read for its permission and written back to the same JSON.
+    #[test]
+    fn each_scope_has_one_signed_form() {
+        use serde_json::json;
+        let forms = [
+            (
+                Permission::Memory,
+                json!({"kind": "none"}),
+                SignedScope::None,
+            ),
+            (
+                Permission::Notify,
+                json!({"kind": "none"}),
+                SignedScope::None,
+            ),
+            (
+                Permission::Network,
+                json!({"kind": "none"}),
+                SignedScope::None,
+            ),
+            (Permission::Jobs, json!({"kind": "none"}), SignedScope::None),
+            (
+                Permission::ToolsCall,
+                json!({"kind": "none"}),
+                SignedScope::None,
+            ),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "all"}),
+                SignedScope::Chats(ChatScope::All),
+            ),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "projects", "projects": [P1, P2]}),
+                SignedScope::Chats(ChatScope::Projects(vec![pid(P1), pid(P2)])),
+            ),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "projects", "projects": []}),
+                SignedScope::Chats(ChatScope::Projects(vec![])),
+            ),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": [P1, P2]}),
+                SignedScope::KnowledgeProjects(vec![pid(P1), pid(P2)]),
+            ),
+            (
+                Permission::Models,
+                json!({"kind": "models", "cloud": true}),
+                SignedScope::Models { cloud: true },
+            ),
+            (
+                Permission::Models,
+                json!({"kind": "models", "cloud": false}),
+                SignedScope::Models { cloud: false },
+            ),
+        ];
+        for (permission, json, scope) in forms {
+            assert_eq!(
+                parse_scope_for(permission, &json),
+                Ok(scope.clone()),
+                "{json}"
+            );
+            assert_eq!(serde_json::to_value(&scope).unwrap(), json);
+        }
+        // The canonical bytes, as signed.
+        let chats = SignedScope::Chats(ChatScope::Projects(vec![pid(P1)]));
+        assert_eq!(
+            dn_plugin_api::canonical_json(&serde_json::to_value(&chats).unwrap()).unwrap(),
+            format!(r#"{{"kind":"chats","projects":["{P1}"],"scope":"projects"}}"#).into_bytes()
+        );
+    }
+
+    #[test]
+    fn any_other_scope_is_malformed() {
+        use serde_json::json;
+        let refused = [
+            // Another permission's kind.
+            (Permission::Memory, json!({"kind": "chats", "scope": "all"})),
+            (
+                Permission::Network,
+                json!({"kind": "models", "cloud": false}),
+            ),
+            (
+                Permission::ToolsCall,
+                json!({"kind": "knowledge", "projects": []}),
+            ),
+            (Permission::ChatsRead, json!({"kind": "none"})),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "knowledge", "projects": []}),
+            ),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "chats", "scope": "all"}),
+            ),
+            (Permission::KnowledgeSearch, json!({"kind": "none"})),
+            (Permission::Models, json!({"kind": "none"})),
+            // A field too many.
+            (Permission::Memory, json!({"kind": "none", "scope": "all"})),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "all", "projects": []}),
+            ),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "projects", "projects": [], "all": true}),
+            ),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": [], "scope": "all"}),
+            ),
+            (
+                Permission::Models,
+                json!({"kind": "models", "cloud": true, "local": false}),
+            ),
+            // A field missing, null or of another type.
+            (Permission::Models, json!({"kind": "models"})),
+            (Permission::Models, json!({"kind": "models", "cloud": null})),
+            (
+                Permission::Models,
+                json!({"kind": "models", "cloud": "true"}),
+            ),
+            (Permission::ChatsRead, json!({"kind": "chats"})),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "projects"}),
+            ),
+            (Permission::KnowledgeSearch, json!({"kind": "knowledge"})),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": null}),
+            ),
+            // No kind, or one there isn't.
+            (Permission::Memory, json!({})),
+            (Permission::Memory, json!({"kind": "all"})),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "some"}),
+            ),
+            (Permission::Memory, json!("none")),
+            (Permission::Memory, json!(null)),
+            // Project ids out of order, repeated, or not in the records' form.
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": [P2, P1]}),
+            ),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": [P1, P1]}),
+            ),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "projects", "projects": [P2, P1]}),
+            ),
+            (
+                Permission::ChatsRead,
+                json!({"kind": "chats", "scope": "projects", "projects": [P1, P1]}),
+            ),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": [P1.to_uppercase()]}),
+            ),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": [P1.replace('-', "")]}),
+            ),
+            (
+                Permission::KnowledgeSearch,
+                json!({"kind": "knowledge", "projects": ["work"]}),
+            ),
+        ];
+        for (permission, json) in refused {
+            assert!(
+                parse_scope_for(permission, &json).is_err(),
+                "{permission:?} {json} was read"
+            );
+        }
     }
 
     #[test]

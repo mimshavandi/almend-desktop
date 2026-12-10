@@ -583,7 +583,12 @@ pub struct Node {
     licence: Arc<licence::Gate>,
     /// Asks the licence loop to check again now (after `dn node licence add`).
     recheck: Arc<Notify>,
+    addon_grants: AddonGrants,
 }
+
+/// The live grants of each loaded add-on, shared with every `Host` it's handed. Removing a
+/// device sets those of the add-ons whose consent it signed to none (ADR-0014 §6a).
+type AddonGrants = Arc<[(dn_plugin_api::PluginId, dn_plugin_api::GrantsHandle)]>;
 
 fn lock(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
     db.lock().unwrap_or_else(|p| p.into_inner())
@@ -685,7 +690,8 @@ impl Node {
         dn_addons::consent::prune_nonces(&conn, dn_store::now_ms())
             .map_err(|e| format!("couldn't clear old add-on consent nonces: {e}"))?;
         let signed = dn_addons::load::Consent::Signed(Vec::new());
-        for a in &dn_addons::load::load(|| Some(&conn), addons, signed) {
+        let loaded = dn_addons::load::load(|| Some(&conn), addons, signed);
+        for a in &loaded {
             let (name, version) = (&a.manifest.name, &a.manifest.version);
             match &a.not_running {
                 None => eprintln!(
@@ -699,6 +705,11 @@ impl Node {
                 ),
             }
         }
+        let addon_grants: AddonGrants = loaded
+            .iter()
+            .filter(|a| a.loaded())
+            .map(|a| (a.manifest.id.clone(), a.grants.clone()))
+            .collect();
         let records = Arc::new(NodeRecords::new(Arc::new(
             RecordsKeys::load(&conn, store_ref)
                 .map_err(|e| format!("couldn't load the key for the synced records: {e}"))?,
@@ -775,6 +786,7 @@ impl Node {
             scheduler,
             licence: Arc::new(licence::Gate::new(licence_status)),
             recheck: Arc::new(Notify::new()),
+            addon_grants,
         })
     }
 
@@ -817,6 +829,7 @@ impl Node {
                 group: self.group.clone(),
                 records: self.records.clone(),
                 recheck: self.recheck.clone(),
+                addon_grants: self.addon_grants.clone(),
             });
             tokio::spawn(control::serve(
                 self.control,
@@ -871,6 +884,7 @@ impl Node {
                 records: self.records.clone(),
                 #[cfg(unix)]
                 recheck: self.recheck.clone(),
+                addon_grants: self.addon_grants.clone(),
             };
             tokio::spawn(async move {
                 handle(stream, peer, &shared).await;
@@ -965,6 +979,7 @@ struct Shared {
     records: Arc<NodeRecords>,
     #[cfg(unix)]
     recheck: Arc<Notify>,
+    addon_grants: AddonGrants,
 }
 
 /// Loads the group (creating it on first start), and brings it in line with the device
@@ -1150,7 +1165,10 @@ fn remove_device(shared: &Shared, asking: &dn_sync::Device, id: &str) -> Message
 }
 
 /// Removes a member from the device list and the group together (the key rotates), as
-/// asked by `by`. Returns the removed device's name.
+/// asked by `by`, and in the same transaction deletes the add-on consents it signed
+/// (ADR-0014 §6a). Once that commits, and before the removal is confirmed, those add-ons'
+/// grants are set to none, so their next host call is refused. Returns the removed
+/// device's name.
 fn remove_member(
     shared: &Shared,
     id: dn_sync::DeviceId,
@@ -1164,15 +1182,16 @@ fn remove_member(
     let removed = {
         let mut group = lock_group(&shared.group);
         let conn = lock(db);
-        // Both lists change together, or neither does.
+        // Both lists and the consents change together, or none does.
         let done = conn
             .unchecked_transaction()
             .map_err(SyncError::from)
             .and_then(|tx| {
                 DeviceList::remove(&tx, id, dn_store::now_ms())?;
+                let forgotten = dn_addons::store::forget_signer(&tx, &id.to_hex())?;
                 group.remove(&tx, &*shared.secrets, keys, id, by)?;
                 tx.commit()?;
-                Ok(())
+                Ok(forgotten)
             });
         if done.is_err() {
             // The chain in memory may be ahead of the database: read it again.
@@ -1183,7 +1202,20 @@ fn remove_member(
         }
         done
     };
-    removed.map(|()| name)
+    let forgotten = removed?;
+    for (plugin, grants) in shared.addon_grants.iter() {
+        if forgotten.contains(plugin) {
+            grants.replace(dn_plugin_api::Grants::none());
+        }
+    }
+    if !forgotten.is_empty() {
+        let names: Vec<&str> = forgotten.iter().map(|p| p.as_str()).collect();
+        eprintln!(
+            "dn node: the add-on consent device {id} signed no longer counts, for: {}",
+            names.join(", ")
+        );
+    }
+    Ok(name)
 }
 
 /// `dn node devices` and `dn node remove-device`, from the control channel. Only the
@@ -2061,6 +2093,193 @@ mod tests {
         );
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
+    }
+
+    fn remembering(id: &str) -> dn_plugin_api::PluginManifest {
+        dn_plugin_api::PluginManifest::new(dn_plugin_api::PluginId::new(id).unwrap(), id, "1.0.0")
+            .with_permission(dn_plugin_api::PermissionRequest::Memory)
+    }
+
+    /// Whether the add-on may use its memory, asked through a real `Host`.
+    async fn may_remember(node_grants: &AddonGrants, m: &dn_plugin_api::PluginManifest) -> bool {
+        let grants = &node_grants.iter().find(|(p, _)| *p == m.id).unwrap().1;
+        let host = dn_plugin_api::Host::new(
+            Arc::new(dn_plugin_api::testing::FakeBackend::new()),
+            grants.clone(),
+            dn_plugin_api::Caller::for_job(m, "daily", dn_core::Id::new()),
+        );
+        host.memory().list().await.is_ok()
+    }
+
+    /// A Node with the add-ons `twin` and `brief`, and the desktops `laptop` and `desk`
+    /// paired: `laptop` signed twin's consent and `desk` brief's. The Node doesn't grant
+    /// from its stored consents yet, so the grants they'd give are set here.
+    async fn node_with_consents(
+        dir: &Path,
+    ) -> (
+        Node,
+        DeviceKeys,
+        DeviceKeys,
+        [dn_plugin_api::PluginManifest; 2],
+    ) {
+        init(dir, SecretsConfig::InsecurePlaintext);
+        let manifests = [remembering("twin"), remembering("brief")];
+        let node = Node::start_with_addons(
+            dir,
+            Vec::new(),
+            &no_env,
+            manifests
+                .iter()
+                .map(|m| Arc::new(Addon(m.clone())) as Arc<dyn Plugin>)
+                .collect(),
+        )
+        .await
+        .unwrap();
+        let (laptop, desk) = (
+            DeviceKeys::generate().unwrap(),
+            DeviceKeys::generate().unwrap(),
+        );
+        {
+            let conn = lock(&node.db);
+            for (keys, name) in [(&laptop, "Laptop"), (&desk, "Desk")] {
+                DeviceList::add(&conn, &keys.public(), name, DeviceKind::Desktop, None, 1).unwrap();
+            }
+            for (m, signer, nonce) in [(&manifests[0], &laptop, 1u128), (&manifests[1], &desk, 2)] {
+                dn_addons::consent::apply_consent(
+                    &conn,
+                    &dn_addons::consent::SignedConsent {
+                        plugin: m.id.clone(),
+                        signer: signer.id().to_hex(),
+                        signed_at: 1,
+                        version: m.version.clone(),
+                        manifest_sha256: dn_plugin_api::manifest_sha256(m),
+                        nonce: nonce.to_be_bytes(),
+                        replaces: None,
+                        message: b"dn-addon-consent v1\n{}".to_vec(),
+                        signature: vec![1; 64],
+                    },
+                    2,
+                    || true,
+                )
+                .unwrap();
+                let (_, grants) = node.addon_grants.iter().find(|(p, _)| *p == m.id).unwrap();
+                grants.replace(
+                    dn_plugin_api::Grants::new(
+                        m,
+                        dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
+                    )
+                    .unwrap(),
+                );
+            }
+        }
+        let regrouped =
+            node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+        *lock_group(&node.group) = regrouped;
+        (node, laptop, desk, manifests)
+    }
+
+    fn consent_signer(db: &Mutex<Connection>, m: &dn_plugin_api::PluginManifest) -> Option<String> {
+        dn_addons::consent::signed_consent(&lock(db), &m.id)
+            .unwrap()
+            .map(|c| c.signer)
+    }
+
+    /// ADR-0014 §6a: removing a desktop deletes the consents it signed with the removal, and
+    /// their add-ons' next host call is refused. Another desktop's consent stays.
+    #[tokio::test]
+    async fn removing_a_desktop_ends_the_add_on_consent_it_signed() {
+        let dir = TempDir::new("cgone");
+        let (node, laptop, desk, [twin, brief]) = node_with_consents(&dir.0).await;
+        let node_key = node.keys.public().ed25519;
+        let (db, grants) = (node.db.clone(), node.addon_grants.clone());
+        assert!(may_remember(&grants, &twin).await && may_remember(&grants, &brief).await);
+        let addr = node.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        let replies = request(
+            addr,
+            &desk,
+            &node_key,
+            &[Message::RemoveDevice {
+                id: laptop.id().to_hex(),
+            }],
+        )
+        .await
+        .unwrap();
+        assert_eq!(replies[0], Message::Done);
+        assert_eq!(consent_signer(&db, &twin), None);
+        assert!(
+            !may_remember(&grants, &twin).await,
+            "twin's grants are none"
+        );
+        assert_eq!(consent_signer(&db, &brief), Some(desk.id().to_hex()));
+        assert!(may_remember(&grants, &brief).await);
+        // Its nonce and tombstone stay.
+        assert!(
+            dn_addons::consent::last_nonce(&lock(&db), &twin.id)
+                .unwrap()
+                .is_some()
+        );
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// A removal that fails changes nothing: the device stays, and so do the consents it
+    /// signed and their grants.
+    #[tokio::test]
+    async fn a_removal_that_fails_leaves_the_consent_in_place() {
+        /// Reads from the Node's store; writing the rotated group key fails.
+        struct NoWrites(Arc<dyn SecretStore>);
+        impl SecretStore for NoWrites {
+            fn get(
+                &self,
+                id: &dn_secrets::SecretId,
+            ) -> Result<Option<dn_secrets::Secret>, dn_secrets::SecretError> {
+                self.0.get(id)
+            }
+            fn set(
+                &self,
+                _: &dn_secrets::SecretId,
+                _: &dn_secrets::Secret,
+            ) -> Result<(), dn_secrets::SecretError> {
+                Err(dn_secrets::SecretError::Unavailable("full".into()))
+            }
+            fn delete(&self, _: &dn_secrets::SecretId) -> Result<bool, dn_secrets::SecretError> {
+                Err(dn_secrets::SecretError::Unavailable("full".into()))
+            }
+        }
+        let dir = TempDir::new("ckept");
+        let (node, laptop, _, [twin, _]) = node_with_consents(&dir.0).await;
+        let shared = |secrets: Arc<dyn SecretStore>| Shared {
+            keys: node.keys.clone(),
+            db: node.db.clone(),
+            base: Arc::new(StatusBase {
+                name: node.name.clone(),
+                store: node.store.clone(),
+                reach: node.reach,
+            }),
+            #[cfg(unix)]
+            pairing: node.pairing.clone(),
+            secrets,
+            group: node.group.clone(),
+            records: node.records.clone(),
+            addon_grants: node.addon_grants.clone(),
+        };
+        let failing = shared(Arc::new(NoWrites(node.secrets.clone())));
+        assert!(remove_member(&failing, laptop.id(), node.keys.id()).is_err());
+        assert!(
+            DeviceList::get(&lock(&node.db), laptop.id())
+                .unwrap()
+                .unwrap()
+                .is_member()
+        );
+        assert_eq!(consent_signer(&node.db, &twin), Some(laptop.id().to_hex()));
+        assert!(may_remember(&node.addon_grants, &twin).await);
+        // Once it can, the same removal goes through, consent and grants with it.
+        remove_member(&shared(node.secrets.clone()), laptop.id(), node.keys.id()).unwrap();
+        assert_eq!(consent_signer(&node.db, &twin), None);
+        assert!(!may_remember(&node.addon_grants, &twin).await);
     }
 
     #[tokio::test]
