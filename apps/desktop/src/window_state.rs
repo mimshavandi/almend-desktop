@@ -63,6 +63,22 @@ fn frame<R: Runtime>(w: &WebviewWindow<R>) -> tauri::Result<Rect> {
     })
 }
 
+/// Tauri's `freezePrototype` script, verbatim: `scripts/freeze_prototype.js` in the tauri crate,
+/// version 2.11.6 (Apache-2.0 OR MIT). Tauri's setting is off because WebView2 also ran it in
+/// Windows artifact frames, where it broke ordinary code; the app adds it to the main webview
+/// itself (threat model S3).
+pub const FREEZE_PROTOTYPE_SCRIPT: &str =
+    "// Copyright 2019-2024 Tauri Programme within The Commons Conservancy
+// SPDX-License-Identifier: Apache-2.0
+// SPDX-License-Identifier: MIT
+
+Object.freeze(Object.prototype)
+";
+
+/// Webviews that get [`FREEZE_PROTOTYPE_SCRIPT`]. Every webview a capability names must be here
+/// (a test checks it). Artifact webviews have no capability and don't get it.
+pub const FROZEN_WEBVIEWS: &[&str] = &[MAIN];
+
 /// Creates the main window hidden, places it, then shows it (#195). The window is
 /// `create: false` in every config, so Tauri doesn't build it before setup: it would
 /// load the page while the database opens, and a later placement would undo any resize
@@ -75,13 +91,14 @@ pub fn open<R: Runtime>(app: &tauri::AppHandle<R>, state: &AppState) -> tauri::R
         return Err(tauri::Error::WindowNotFound);
     };
     let w = WebviewWindowBuilder::from_config(app, config)?
+        .initialization_script(FREEZE_PROTOTYPE_SCRIPT)
         .visible(false)
         .build()?;
     if let Err(e) = place(&w, state) {
-        eprintln!("could not fit the window to the screen: {e}");
+        tracing::warn!("could not fit the window to the screen: {e}");
     }
     if let Err(e) = w.show().and_then(|()| w.set_focus()) {
-        eprintln!("could not show the window: {e}");
+        tracing::warn!("could not show the window: {e}");
     }
     Ok(())
 }
@@ -92,7 +109,7 @@ fn place<R: Runtime>(w: &WebviewWindow<R>, state: &AppState) -> Result<(), Strin
         .map_err(|e| e.message)
         .and_then(|db| crate::settings::load_window(&db).map_err(|e| e.to_string()))
         .unwrap_or_else(|e| {
-            eprintln!("could not read the saved window position: {e}");
+            tracing::warn!("could not read the saved window position: {e}");
             None
         });
     let (list, here) = screens(w).map_err(|e| e.to_string())?;
@@ -107,9 +124,13 @@ fn place<R: Runtime>(w: &WebviewWindow<R>, state: &AppState) -> Result<(), Strin
     };
     let f = p.frame;
     #[cfg(debug_assertions)]
-    eprintln!(
+    tracing::info!(
         "window: {:?} on {:?} (work area {:?}, scale {}), saved {:?}",
-        p, list[p.screen].name, list[p.screen].work_area, list[p.screen].scale, saved
+        p,
+        list[p.screen].name,
+        list[p.screen].work_area,
+        list[p.screen].scale,
+        saved
     );
     // Move first, then size, then move again: crossing to a monitor with another scale
     // makes Windows rescale the window, so it is sized where it ends up (and the second
@@ -182,9 +203,9 @@ pub fn persist<R: Runtime>(app: &tauri::AppHandle<R>) {
     match state.db() {
         Ok(db) => {
             if let Err(e) = crate::settings::save_window(&db, &saved) {
-                eprintln!("could not save the window position: {e}");
+                tracing::warn!("could not save the window position: {e}");
             }
         }
-        Err(e) => eprintln!("could not save the window position: {}", e.message),
+        Err(e) => tracing::warn!("could not save the window position: {}", e.message),
     }
 }

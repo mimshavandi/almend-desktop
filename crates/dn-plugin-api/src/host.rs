@@ -21,16 +21,71 @@
 //! target tool's tier, the chats in scope, and holding a background job's calls for the user.
 
 use crate::data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse,
-    KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue, ToolResult,
+    ChatMessage, ConversationSummary, Embedding, HeldCall, HttpMethod, HttpRequest, HttpResponse,
+    JobUsage, KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Row, SqlValue,
+    ToolResult,
 };
 use crate::error::{ErrorKind, PluginError};
 use crate::id::{PluginId, check_name};
 use crate::manifest::{Permission, PluginManifest, check_host};
 use crate::pattern::matches_any;
-use crate::{BoxFuture, Id, RiskTier, Untrusted};
-use std::collections::BTreeSet;
-use std::sync::{Arc, RwLock};
+use crate::view::ReceiptId;
+use crate::{BoxFuture, Id, Quoted, RiskTier, Untrusted};
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::sync::{Arc, LazyLock, Mutex, PoisonError, RwLock};
+use std::time::{Duration, Instant};
+
+/// The most texts one [`Model::embed`] call takes.
+pub const MAX_EMBED_INPUTS: usize = 64;
+/// The longest text [`Model::embed`] takes, in characters. The model may read less of it
+/// (see [`Embedding::truncated`]).
+pub const MAX_EMBED_CHARS: usize = 8192;
+/// The most [`Model::embed`] calls one add-on makes in a minute.
+pub const EMBED_CALLS_PER_MINUTE: usize = 60;
+
+/// When each add-on's [`Model::embed`] calls of the last minute were made. Process-wide and
+/// keyed by add-on, so every `Host` of one add-on counts against the same limit.
+static EMBED_CALLS: LazyLock<Mutex<HashMap<PluginId, VecDeque<Instant>>>> =
+    LazyLock::new(Default::default);
+
+/// Counts one embed call of `plugin`. False when it already made [`EMBED_CALLS_PER_MINUTE`]
+/// in the last minute (that call isn't counted).
+fn take_embed_call(plugin: &PluginId) -> bool {
+    let now = Instant::now();
+    let mut all = EMBED_CALLS.lock().unwrap_or_else(PoisonError::into_inner);
+    let calls = all.entry(plugin.clone()).or_default();
+    while calls
+        .front()
+        .is_some_and(|t| now.duration_since(*t) >= Duration::from_secs(60))
+    {
+        calls.pop_front();
+    }
+    if calls.len() >= EMBED_CALLS_PER_MINUTE {
+        return false;
+    }
+    calls.push_back(now);
+    true
+}
+
+/// The longest memory item an add-on may store, in characters.
+pub const MAX_MEMORY_TEXT: usize = 2_000;
+/// The most chats one memory item may name as its sources.
+pub const MAX_MEMORY_SOURCES: usize = 50;
+
+fn check_memory_text(text: &str) -> Result<(), PluginError> {
+    if text.trim().is_empty() {
+        return Err(PluginError::invalid("A memory item can't be empty"));
+    }
+    if text.chars().count() > MAX_MEMORY_TEXT {
+        return Err(PluginError::invalid(format!(
+            "A memory item can be at most {MAX_MEMORY_TEXT} characters"
+        )));
+    }
+    Ok(())
+}
+
+/// The most days [`Usage::jobs`] covers: the host keeps job usage this long.
+pub const MAX_USAGE_DAYS: u32 = 30;
 
 /// The longest path in an add-on's file area, in bytes.
 pub const MAX_PATH_LEN: usize = 255;
@@ -84,6 +139,11 @@ pub enum Origin {
     Job {
         /// The job's id.
         job_id: String,
+    },
+    /// A view's render handler (ADR-0013 §9.3).
+    View {
+        /// The view's id.
+        view_id: String,
     },
     /// `Plugin::forget_conversation` or `Plugin::delete_all`.
     Deletion,
@@ -167,6 +227,22 @@ impl Caller {
             },
             access,
             max_tool_tier,
+            allowed_tools: Vec::new(),
+        }
+    }
+
+    /// The caller for a view's render handler: always the `read` tier (ADR-0013 §9.3), so it
+    /// reads the add-on's own data and runs its models, and changes nothing.
+    pub fn for_view(manifest: &PluginManifest, view_id: impl Into<String>, run: Id) -> Self {
+        Self {
+            plugin_id: manifest.id.clone(),
+            plugin_name: manifest.name.clone(),
+            run,
+            origin: Origin::View {
+                view_id: view_id.into(),
+            },
+            access: Access::ReadOnly,
+            max_tool_tier: RiskTier::Read,
             allowed_tools: Vec::new(),
         }
     }
@@ -391,10 +467,13 @@ pub trait HostBackend: Send + Sync {
         caller: &'a Caller,
     ) -> BoxFuture<'a, Result<Vec<MemoryItem>, PluginError>>;
 
-    /// Adds a memory item and returns its id.
+    /// Adds a memory item and returns its id. `chats` is what the add-on's `chats.read`
+    /// covers (`None` when the item names no chats). Must refuse a source chat outside it, one
+    /// that doesn't exist, and one already purged.
     fn memory_add<'a>(
         &'a self,
         caller: &'a Caller,
+        chats: Option<&'a ChatScope>,
         item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>>;
 
@@ -435,6 +514,57 @@ pub trait HostBackend: Send + Sync {
         prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<String, PluginError>>;
 
+    /// Whether the model the user chose for `slot` runs on this computer. The add-on learns
+    /// nothing else about the model. Backends that don't offer models to add-ons keep this
+    /// default, which says so.
+    fn model_is_local<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        let _ = slot;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{} can't use your models: this version doesn't offer them to add-ons yet",
+            caller.plugin_name
+        )))))
+    }
+
+    /// Embeds `texts` with the user's local embedding model, run inside the host process on
+    /// this computer, and names that model (see [`Embedding`]). Never another model in its
+    /// place: no local embedding model is an `Unavailable` error. The backend must also
+    /// refuse (`NotAllowed`) an add-on whose models aren't kept to this computer, since its
+    /// model runs could pass the vectors on to a cloud model. [`Model::embed`] has already
+    /// checked the permission, the network rule, the size limits and
+    /// [`EMBED_CALLS_PER_MINUTE`]. Backends that don't offer embeddings keep this default,
+    /// which says so.
+    fn embed_texts<'a>(
+        &'a self,
+        caller: &'a Caller,
+        texts: Vec<String>,
+    ) -> BoxFuture<'a, Result<Embedding, PluginError>> {
+        let _ = texts;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{} can't embed text: this version doesn't offer embeddings to add-ons yet",
+            caller.plugin_name
+        )))))
+    }
+
+    /// What the caller's add-on's jobs used over the last `days` local days, today included
+    /// (1 to [`MAX_USAGE_DAYS`]). The backend must take the add-on from `caller`, never
+    /// from anything else, so an add-on only ever sees its own usage. Backends that don't
+    /// run jobs keep this default, which says so.
+    fn job_usage<'a>(
+        &'a self,
+        caller: &'a Caller,
+        days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        let _ = days;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{}'s usage isn't available: this version doesn't run add-on jobs",
+            caller.plugin_name
+        )))))
+    }
+
     /// Calls a tool through the executor, so the approval gate always runs. The backend must
     /// use [`Caller::approval_scope`] for grants, refuse a tool above
     /// [`Caller::max_tool_tier`], keep [`Caller::allowed_tools`] for any nested call, and
@@ -447,6 +577,39 @@ pub trait HostBackend: Send + Sync {
         capability_id: String,
         arguments: serde_json::Value,
     ) -> BoxFuture<'a, Result<ToolResult, PluginError>>;
+
+    /// Like [`HostBackend::run_model`], and records the run: the backend keeps the model and
+    /// where it ran under the returned receipt, owned by `caller`'s add-on, for as long as
+    /// the add-on's data is kept (ADR-0013 §10.3). Backends that don't draw add-on views keep
+    /// this default, which says so.
+    fn run_model_with_receipt<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> BoxFuture<'a, Result<(String, ReceiptId), PluginError>> {
+        let _ = (slot, prompt);
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{} can't record model runs: this version doesn't draw add-on views",
+            caller.plugin_name
+        )))))
+    }
+
+    /// Asks for `view` of `caller`'s add-on to be drawn again (ADR-0013 §10.5). [`Views::changed`]
+    /// has already checked that the add-on registered it; the backend coalesces calls to at
+    /// most one redraw every [`CHANGED_MIN_INTERVAL_SECS`](crate::view::CHANGED_MIN_INTERVAL_SECS) per view. Backends that don't draw
+    /// add-on views keep this default, which says so.
+    fn view_changed<'a>(
+        &'a self,
+        caller: &'a Caller,
+        view: String,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        let _ = view;
+        Box::pin(std::future::ready(Err(PluginError::unavailable(format!(
+            "{}'s views aren't drawn by this version",
+            caller.plugin_name
+        )))))
+    }
 
     /// Shows an OS notification (on a Node, on the user's paired devices).
     fn notify<'a>(
@@ -715,9 +878,20 @@ impl Host {
         Knowledge(self)
     }
 
-    /// The user's chosen models.
+    /// What the add-on's own jobs used, per job and local day. Like its own data, it needs
+    /// no permission, and it never covers another add-on.
+    pub fn usage(&self) -> Usage<'_> {
+        Usage(self)
+    }
+
+    /// The user's chosen models (`models`).
     pub fn model(&self) -> Model<'_> {
         Model(self)
+    }
+
+    /// The add-on's views (ADR-0013 §10.5).
+    pub fn views(&self) -> Views<'_> {
+        Views(self)
     }
 
     /// Tool calls through the executor.
@@ -750,7 +924,24 @@ impl Host {
         Files(self)
     }
 
-    /// The add-on's own database file.
+    /// The add-on's own database: one SQLite file per add-on, which an add-on can rely on
+    /// for data derived from mail or other personal content.
+    ///
+    /// - **Where:** on the runtime it runs on (this computer, or the Node), opened by the
+    ///   host for this add-on only. It's never synced to paired devices: each runtime has
+    ///   its own.
+    /// - **Encrypted at rest** (SQLCipher) with its own key in the runtime's secret store,
+    ///   which the add-on never sees.
+    /// - **The schema is the add-on's migrations** (`Plugin::migrations`), run once each, in
+    ///   order. `execute` changes rows only: CREATE, ALTER and DROP are refused there. Every
+    ///   table needs an `INTEGER PRIMARY KEY`, without AUTOINCREMENT.
+    /// - **Refused:** `ATTACH`, temporary tables, triggers, virtual tables, transactions the
+    ///   add-on opens itself (each call is its own), `PRAGMA` beyond a read-only list,
+    ///   `ANALYZE` and `load_extension`.
+    /// - **Content from a service with its own rules** (Gmail, Google Calendar; ADR-0022) is
+    ///   tracked per row: it's removed when those rules say so, and reading it adds the
+    ///   service to the run, as any other read does.
+    /// - **Deleted** with "Delete all local data"; it stays when the add-on leaves the build.
     pub fn db(&self) -> Db<'_> {
         Db(self)
     }
@@ -797,21 +988,33 @@ impl Memory<'_> {
         Ok(v.into_iter().map(Untrusted::new).collect())
     }
 
-    /// Remembers something. `sources` are the chats it came from.
+    /// Remembers something. `sources` are the chats it came from: naming any needs
+    /// `chats.read`, and only chats it covers are accepted.
     pub async fn add(&self, item: NewMemory) -> Result<Id, PluginError> {
         let h = self.0;
         h.gate(Some(Permission::Memory), Op::WriteOwn)?;
-        if item.text.trim().is_empty() {
-            return Err(PluginError::invalid("A memory item can't be empty"));
+        check_memory_text(&item.text)?;
+        if item.sources.len() > MAX_MEMORY_SOURCES {
+            return Err(PluginError::invalid(format!(
+                "A memory item names at most {MAX_MEMORY_SOURCES} chats"
+            )));
         }
-        h.backend.memory_add(&h.caller, item).await
+        let chats = if item.sources.is_empty() {
+            None
+        } else {
+            h.gate(Some(Permission::ChatsRead), Op::ReadOwn)?;
+            Some(h.scope(|g| g.chats.clone())?)
+        };
+        h.backend.memory_add(&h.caller, chats.as_ref(), item).await
     }
 
     /// Changes what an item says.
     pub async fn update(&self, id: Id, text: impl Into<String>) -> Result<(), PluginError> {
         let h = self.0;
         h.gate(Some(Permission::Memory), Op::WriteOwn)?;
-        h.backend.memory_update(&h.caller, id, text.into()).await
+        let text = text.into();
+        check_memory_text(&text)?;
+        h.backend.memory_update(&h.caller, id, text).await
     }
 
     /// Forgets one item.
@@ -850,6 +1053,21 @@ impl Knowledge<'_> {
     }
 }
 
+/// See [`Host::views`].
+pub struct Views<'h>(&'h Host);
+
+impl Views<'_> {
+    /// Asks for `view` to be drawn again, because what it shows changed. At most one redraw
+    /// every [`CHANGED_MIN_INTERVAL_SECS`](crate::view::CHANGED_MIN_INTERVAL_SECS) per view; calls in between are coalesced. Needs no
+    /// permission; the host refuses a view the add-on didn't register.
+    pub async fn changed(&self, view: &str) -> Result<(), PluginError> {
+        let h = self.0;
+        h.gate(None, Op::ReadOwn)?;
+        check_name("view id", view)?;
+        h.backend.view_changed(&h.caller, view.to_owned()).await
+    }
+}
+
 /// See [`Host::model`].
 pub struct Model<'h>(&'h Host);
 
@@ -862,11 +1080,116 @@ impl Model<'_> {
         prompt: ModelPrompt,
     ) -> Result<Untrusted<String>, PluginError> {
         let h = self.0;
-        h.gate(None, Op::Reach)?;
+        h.gate(Some(Permission::Models), Op::Reach)?;
         h.backend
             .run_model(&h.caller, slot, prompt)
             .await
             .map(Untrusted::new)
+    }
+
+    /// Like [`Model::run`], and returns a receipt for the run, which a view's
+    /// [`Block::ModelText`](crate::view::Block::ModelText) names so the host can draw the
+    /// model's badge (ADR-0013 §10.3). The host keeps the receipt and the answer for as long
+    /// as the add-on's data is kept. A receipt badges one block per document, and only lines
+    /// whose text is part of this answer: the add-on may split the answer into lines, not
+    /// change it.
+    pub async fn run_with_receipt(
+        &self,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> Result<(Untrusted<String>, ReceiptId), PluginError> {
+        let h = self.0;
+        h.gate(Some(Permission::Models), Op::Reach)?;
+        let (text, receipt) = h
+            .backend
+            .run_model_with_receipt(&h.caller, slot, prompt)
+            .await?;
+        Ok((Untrusted::new(text), receipt))
+    }
+
+    /// Whether the model the user chose for `slot` runs on this computer, so an add-on can
+    /// leave out what it shouldn't send off it. Nothing else about the model is shared.
+    pub async fn is_local(&self, slot: ModelSlot) -> Result<bool, PluginError> {
+        let h = self.0;
+        h.gate(Some(Permission::Models), Op::Reach)?;
+        h.backend.model_is_local(&h.caller, slot).await
+    }
+
+    /// Embeds `texts` (1 to [`MAX_EMBED_INPUTS`], each at most [`MAX_EMBED_CHARS`]
+    /// characters, at most [`EMBED_CALLS_PER_MINUTE`] calls a minute per add-on) with the
+    /// user's local embedding model, and names the model so vectors from two models are
+    /// never mixed. A text longer than the model reads is embedded from its start only, and
+    /// [`Embedding::truncated`] says so.
+    ///
+    /// The vectors come only from a local model, run inside the host process on this
+    /// computer; nothing is sent anywhere. Embed needs the add-on's models to be local only
+    /// (the host refuses it otherwise), so its model runs can't pass the vectors on to a
+    /// cloud model either. They are as sensitive as their input, since the text can largely
+    /// be rebuilt from them, so an add-on that asks for or holds `network`, or `tools.call`
+    /// (another add-on's or a server's tool could send them on), can't get them. Taking [`Quoted`] marks the input as untrusted; that alone isn't a control.
+    ///
+    /// The check is made at each call, against the add-on's permissions then. A permission
+    /// granted later, for example by an update that adds `network`, isn't checked against
+    /// vectors (or any other data) the add-on already received and kept.
+    pub async fn embed(&self, texts: &[Quoted]) -> Result<Embedding, PluginError> {
+        let h = self.0;
+        h.gate(Some(Permission::Models), Op::Reach)?;
+        let name = &h.caller.plugin_name;
+        if h.scope(|g| g.allows(Permission::Network) || !g.hosts.is_empty())? {
+            return Err(PluginError::not_allowed(format!(
+                "{name} can't embed text: it can reach the network, and text can largely be \
+                 rebuilt from its vectors"
+            )));
+        }
+        // Tools that aren't its own can reach the network for it, so they count too.
+        if h.scope(|g| g.allows(Permission::ToolsCall) || !g.tools.is_empty())? {
+            return Err(PluginError::not_allowed(format!(
+                "{name} can't embed text: it can call other tools, which could send its vectors \
+                 on, and text can largely be rebuilt from them"
+            )));
+        }
+        if texts.is_empty() || texts.len() > MAX_EMBED_INPUTS {
+            return Err(PluginError::invalid(format!(
+                "embed takes 1 to {MAX_EMBED_INPUTS} texts, not {}",
+                texts.len()
+            )));
+        }
+        if let Some(i) = texts
+            .iter()
+            .position(|q| q.text.as_ref().into_inner().chars().count() > MAX_EMBED_CHARS)
+        {
+            return Err(PluginError::invalid(format!(
+                "text {} is longer than {MAX_EMBED_CHARS} characters",
+                i + 1
+            )));
+        }
+        if !take_embed_call(&h.caller.plugin_id) {
+            return Err(PluginError::unavailable(format!(
+                "{name} embedded text {EMBED_CALLS_PER_MINUTE} times in the last minute: try \
+                 again in a moment"
+            )));
+        }
+        let texts = texts.iter().map(|q| q.text.clone().into_inner()).collect();
+        h.backend.embed_texts(&h.caller, texts).await
+    }
+}
+
+/// See [`Host::usage`].
+pub struct Usage<'h>(&'h Host);
+
+impl Usage<'_> {
+    /// Tokens and runs of each of the add-on's jobs over the last `days` local days, today
+    /// included (1 to [`MAX_USAGE_DAYS`]), by job then day. A day a job neither ran nor
+    /// used tokens is left out.
+    pub async fn jobs(&self, days: u32) -> Result<Vec<JobUsage>, PluginError> {
+        let h = self.0;
+        if !(1..=MAX_USAGE_DAYS).contains(&days) {
+            return Err(PluginError::invalid(format!(
+                "days must be between 1 and {MAX_USAGE_DAYS}"
+            )));
+        }
+        h.gate(None, Op::ReadOwn)?;
+        h.backend.job_usage(&h.caller, days).await
     }
 }
 
@@ -992,7 +1315,7 @@ impl Secrets<'_> {
 }
 
 fn no_held_queue() -> PluginError {
-    PluginError::unavailable("Held calls aren't available in this version of Demios")
+    PluginError::unavailable("Held calls aren't available in this version of Almend")
 }
 
 /// See [`Host::held`].
@@ -1062,7 +1385,7 @@ impl Http<'_> {
             h.backend.hold_http(&h.caller, request).await?;
             return Err(PluginError::new(
                 ErrorKind::Held,
-                format!("The request to {host} waits for your answer in Demios before it is sent"),
+                format!("The request to {host} waits for your answer in Almend before it is sent"),
             ));
         }
         h.backend.http(&h.caller, request).await.map(Untrusted::new)

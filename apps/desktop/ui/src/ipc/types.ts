@@ -6,6 +6,7 @@
 
 import type { ApprovalPolicy } from "@dn-core/ApprovalPolicy";
 import type { ApprovalRequester } from "@dn-core/ApprovalRequester";
+import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
@@ -22,6 +23,7 @@ import type { Usage } from "@dn-core/Usage";
 export type {
   ApprovalPolicy,
   ArtifactType,
+  ArtifactCapability,
   ArtifactVersion,
   Capability,
   ContentPart,
@@ -43,6 +45,8 @@ export interface Conversation {
   model: string | null;
   /** The project this chat belongs to, if any. */
   project_id: Id | null;
+  /** Incognito (#346): set at creation, never changed; no memory, search, index or sync. */
+  incognito: boolean;
   created_at: number;
   updated_at: number;
 }
@@ -64,6 +68,72 @@ export interface ProjectSummary extends Project {
 }
 
 /** A file added to a project: a copy kept in the app data folder. */
+// ---- data definitions (apps/desktop/src/definitions.rs, dn-data definitions)
+
+export type DefinitionStatus = "draft" | "confirmed";
+export type AggregateOp = "sum" | "mean" | "median" | "min" | "max" | "count";
+export type FilterOp = "is" | "is_not" | "contains" | "at_least" | "at_most" | "above" | "below";
+
+export interface DefinitionFilter {
+  column: string;
+  op: FilterOp;
+  value: string;
+}
+
+export interface ColumnRef {
+  file: string;
+  column: string;
+}
+
+/** What a definition holds: `dn_data::definitions::Target`. */
+export type DefinitionTarget =
+  | { kind: "term"; column?: ColumnRef }
+  | { kind: "metric"; file: string; query: { op: AggregateOp; measure?: string; filters?: DefinitionFilter[] } }
+  | { kind: "join"; from: ColumnRef; to: ColumnRef };
+
+export interface DefinitionView {
+  id: Id;
+  kind: "term" | "metric" | "join";
+  name: string;
+  synonyms: string[];
+  description: string | null;
+  /** In plain words, from the backend: "Sum of amount in orders.csv, where status is not refund". */
+  words: string;
+  status: DefinitionStatus;
+  set_at_ms: number;
+  source: {
+    kind: "added" | "correction" | "imported";
+    conversation_id?: Id;
+    conversation_title?: string;
+    quote?: string;
+    /** The file an imported definition came from. */
+    file?: string;
+  };
+  /** Why it no longer fits its files, if it doesn't. */
+  unusable: string | null;
+  target: DefinitionTarget;
+  versions: { name: string; words: string; status: DefinitionStatus; set_at_ms: number }[];
+}
+
+export interface DefinitionFileView {
+  file: string;
+  columns: { name: string; kind: "number" | "date" | "yes_no" | "text" | "mixed" | "empty" }[];
+}
+
+export interface DefinitionsView {
+  definitions: DefinitionView[];
+  files: DefinitionFileView[];
+}
+
+/** What the form sends; who, when and where from are the backend's to fill in. */
+export interface DefinitionInput {
+  name: string;
+  synonyms: string[];
+  description: string | null;
+  target: DefinitionTarget;
+  status: DefinitionStatus;
+}
+
 export interface ProjectFile {
   id: Id;
   project_id: Id;
@@ -161,6 +231,12 @@ export type ChatEvent =
       stop?: "completed" | "length" | "step_limit" | "cancelled";
     }
   | { type: "error"; message_id: Id; message: string; recovery: RecoveryAction[] }
+  /** The earlier messages are being summarised before the answer (ADR-0020 §3). */
+  | { type: "summarising"; message_id: Id }
+  /** They were: the model now reads `summary` instead of the messages before `first_verbatim`. */
+  | { type: "summarised"; message_id: Id; first_verbatim: Id; summary: string }
+  /** The whole chat fits the model again: the summary isn't used any more. */
+  | { type: "summary_cleared"; message_id: Id }
   /** An artifact was created or got a new version in this turn. */
   | {
       type: "artifact_changed";
@@ -170,6 +246,13 @@ export type ChatEvent =
       title: string;
       version: number;
     };
+
+/** A chat's running summary (design SummaryMarker): the marker goes before `first_verbatim`. */
+export interface ChatSummary {
+  first_verbatim: Id;
+  /** What the model reads instead of the messages above the marker, word for word. */
+  text: string;
+}
 
 export interface TurnStarted {
   user_message: StoredMessage | null;
@@ -208,7 +291,7 @@ export interface ApprovalPrompt {
 export interface McpServerStatus {
   server_id: string;
   name: string;
-  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed";
+  state: "connecting" | "connected" | "needs_auth" | "signing_in" | "failed" | "needs_sandbox_permission";
   message: string | null;
   tools: number;
   /** Tools that are new or changed since they were reviewed; they always ask meanwhile. */
@@ -248,7 +331,7 @@ export interface Settings {
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
-  /** Check for updates once when Demios starts (#95). Off by default. */
+  /** Check for updates once when Almend starts (#95). Off by default. */
   check_updates_at_launch?: boolean;
   /** The one-time question about the launch check was answered. */
   launch_check_offered?: boolean;
@@ -419,7 +502,7 @@ export interface HubRepoView {
   license: HubLicense;
   card_url: string;
   variants: HubVariant[];
-  /** The variant a demios:// link chose, if it chose exactly one. */
+  /** The variant an almend:// link chose, if it chose exactly one. */
   selected: string | null;
   /** The fit couldn't be worked out (header unreadable). */
   fit_unknown: boolean;
@@ -427,7 +510,7 @@ export interface HubRepoView {
   traits: ModelTraits | null;
 }
 
-/** A demios://models/add link, validated by the backend (T-INF-12). */
+/** An almend://models/add link, validated by the backend (T-INF-12). */
 export interface AddModelLink {
   repo: string;
   file: string | null;
@@ -470,6 +553,12 @@ export interface RemoteServerView {
   base_url: string;
   key: KeyState;
   models: RemoteModelView[];
+}
+
+/** How much a model reads at once, and who said so (ADR-0020 §2.1, design ContextSize). */
+export interface ModelContext {
+  tokens: number | null;
+  source: "loaded" | "provider" | "published" | "user" | null;
 }
 
 export interface ModelCatalog {
@@ -535,13 +624,52 @@ export interface McpValueView {
   stored: boolean;
 }
 
+/** How a local server runs (ADR-0021 Amendment A). `missing`: no choice yet, it doesn't start. */
+export type McpSandboxView =
+  | { mode: "missing" }
+  | { mode: "unsandboxed" }
+  | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
+
+/** The choice from the form. */
+export type McpSandboxInput =
+  | { mode: "unsandboxed" }
+  | { mode: "sandboxed"; allow: string[]; read: string[]; executables: string[] };
+
+/** Whether the sandbox can be used on this computer. */
+export interface McpSandboxStatus {
+  available: boolean;
+  /** Why not, in words for the person. */
+  problem: string | null;
+  /** A sandboxed server's own folder is `<this>/<server id>`, the only place it writes. */
+  state_root: string | null;
+}
+
+/** One connection a sandboxed server's proxy refused, newest first. */
+export interface McpBlocked {
+  /** `host:port`, or "invalid request". */
+  target: string;
+  count: number;
+}
+
+export interface McpSandboxActivity {
+  server_id: string;
+  refused: number;
+  blocked: McpBlocked[];
+}
+
 export type McpTransportView =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueView[] }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueView[]; sandbox: McpSandboxView }
   | {
       type: "streamable_http";
       url: string;
       headers: McpValueView[];
-      oauth: { scopes: string[]; client_id: string | null; signed_in: boolean } | null;
+      oauth: {
+        scopes: string[];
+        client_id: string | null;
+        /** A client secret is saved for this client (never the secret itself). */
+        client_secret_stored: boolean;
+        signed_in: boolean;
+      } | null;
     };
 
 export interface McpServerView {
@@ -566,8 +694,20 @@ export interface ConnectEntryView {
   review_source: string;
   /** False: no longer reviewed (shown only when added, to offer removal). */
   reviewed: boolean;
+  /** Connect offers it now. A reviewed entry for the person's own app isn't offered yet (#484). */
+  offered: boolean;
+  /** `oauth`, or where the person's own app is made (#478). */
+  sign_in: "oauth" | "google" | "microsoft";
+  /** An app of this provider is already set up on another server and can be used again. */
+  own_app_ready: boolean;
   /** The tool server it is added as, if it is. */
   server_id: string | null;
+}
+
+/** The person's own app, pasted in the guided setup (#478). The secret goes to the keychain. */
+export interface OwnAppInput {
+  client_id: string;
+  client_secret: string | null;
 }
 
 export interface ConnectView {
@@ -578,6 +718,7 @@ export interface McpServersView {
   servers: McpServerView[];
   /** False in builds that can't start local programs (Flatpak): HTTP servers only. */
   local_servers_allowed: boolean;
+  sandbox: McpSandboxStatus;
 }
 
 /** A value from the form. For a secret, `value: null` keeps the stored one. */
@@ -588,7 +729,7 @@ export interface McpValueInput {
 }
 
 export type McpTransportInput =
-  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[] }
+  | { type: "stdio"; command: string; args: string[]; env: McpValueInput[]; sandbox?: McpSandboxInput }
   | {
       type: "streamable_http";
       url: string;
@@ -596,6 +737,8 @@ export type McpTransportInput =
       oauth: boolean;
       scopes: string[];
       client_id: string | null;
+      /** The pre-registered client's secret; omitted or null keeps a stored one. */
+      client_secret?: string | null;
     };
 
 export interface McpServerInput {
@@ -691,6 +834,17 @@ export interface LocalDataSummary {
   keychain: { entries: string[]; problem: string | null };
 }
 
+/**
+ * Settings › Tools › Sandbox on this computer (Linux): the person's permission for the
+ * sandbox to give tool servers their own network (`sandbox_permission.rs`).
+ */
+export type SandboxPermission =
+  | { state: "not_needed" }
+  | { state: "no_package" }
+  | { state: "not_allowed" }
+  | { state: "allowed"; since_ms: number }
+  | { state: "needs_review" };
+
 export interface IpcError {
   code: string;
   message: string;
@@ -731,17 +885,35 @@ export interface McpToolView {
   id: string;
   name: string;
   title: string | null;
-  /** From the server: plain text, never rendered as Markdown or HTML. */
+  /** From the server: plain text, never rendered as Markdown or HTML. Exactly what the model reads. */
   description: string;
+  /** Its inputs and the text about them the model reads (#567), from the cleaned schema. */
+  inputs: McpInputView[];
   seeded_risk: RiskTier;
   /** In force now, after the user's choice and any review flag. */
   approval: ApprovalPolicy;
   runs_without_asking: boolean;
   disabled: boolean;
   choice: ToolChoice;
+  /** It sends, answers or pays: it always asks and every call is recorded. Only "Ask every
+   * time" and "Off" can be chosen. */
+  approval_required: boolean;
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;
+}
+
+/** One input of a tool as the model sees it (tool_review.rs `InputView`). */
+export interface McpInputView {
+  /** `path`, `options.mode`, `files[]`; empty for text about all the inputs. */
+  name: string;
+  /** JSON type(s), `/`-separated; empty when the schema doesn't say. */
+  kind: string;
+  required: boolean;
+  /** Its title and description, cleaned. Plain text. */
+  text: string[];
+  /** The values it may take, if listed. */
+  values: string[];
 }
 
 export interface McpServerToolsView {
@@ -806,6 +978,24 @@ export interface ArtifactSummary {
   updated_at: string;
 }
 
+/** The person's answer for one item of one artifact (`dn_artifacts::Grant`, ADR-0024 §4). */
+export interface ArtifactGrant {
+  capability: ArtifactCapability;
+  allowed: boolean;
+  /** RFC 3339. */
+  decided_at: string;
+}
+
+/** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */
+export interface ArtifactPermissionsView {
+  grants: ArtifactGrant[];
+  /** Bytes stored, keys and values together. */
+  storage_used: number;
+  storage_max: number;
+  /** Nothing is asked in an incognito chat: storage is refused there anyway. */
+  incognito: boolean;
+}
+
 /** A version plus the model that made it (`null` for the user's own restores). */
 export type ArtifactVersionView = ArtifactVersion & { model: string | null };
 
@@ -828,7 +1018,8 @@ export type AddonPermission =
   | "tools.call"
   | "notify"
   | "network"
-  | "jobs";
+  | "jobs"
+  | "models";
 
 /** A row of Settings › Add-ons. */
 export interface AddonSummary {
@@ -843,6 +1034,8 @@ export interface AddonSummary {
   /** Held calls and "Run it now?" questions. */
   waiting: number;
   has_jobs: boolean;
+  /** Set when "Local models only" refused its last model run: the warning on its page and row. */
+  cloud_refused: string | null;
 }
 
 export interface AddonPermissionView {
@@ -911,6 +1104,8 @@ export interface AddonDetail {
   knowledge_projects: Id[];
   jobs: AddonJob[];
   held: HeldCall[];
+  /** "Local models only" for its use of the person's models. */
+  models_local_only: boolean;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */
@@ -928,4 +1123,176 @@ export interface AddonConsentAnswer {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+}
+
+// ---- Settings › Memory (MemorySettings)
+
+export type MemoryKind = "preference" | "fact" | "person" | "commitment" | "project" | "style" | "correction";
+
+/** A place memories apply: `account` (Everywhere) or `project:<id>`. */
+export interface MemoryScope {
+  scope: string;
+  label: string;
+}
+
+export interface MemoryOverview {
+  enabled: boolean;
+  remember_automatically: boolean;
+  /** Everywhere first, then each project. */
+  scopes: MemoryScope[];
+}
+
+export interface MemorySource {
+  kind: "message" | "file" | "item" | "addon" | "settings";
+  title: string;
+  at: number;
+  conversation_id?: string;
+}
+
+export interface MemoryItem {
+  id: string;
+  text: string;
+  kind: MemoryKind;
+  subject: string;
+  scope: string;
+  scope_label: string;
+  status: "pending" | "active" | "superseded" | "retracted";
+  /** A claim about its source, from someone else's content. */
+  third_party: boolean;
+  said_by_you: boolean;
+  kept_by_you: boolean;
+  /** `user`, or `model:<id>@<prompt version>`. */
+  created_by: string;
+  valid_from: number;
+  updated_at: number;
+  source?: MemorySource;
+}
+
+export interface MemoryList {
+  items: MemoryItem[];
+  /** How many there are without the filters. */
+  total: number;
+}
+
+export interface MemoryFilter {
+  query?: string;
+  kind?: MemoryKind;
+  subject?: string;
+  /** None: Everywhere (the account and every project). */
+  scope?: string;
+}
+
+export interface MemoryInput {
+  text: string;
+  kind: MemoryKind;
+  subject: string;
+  scope: string;
+}
+
+export interface MemoryWhy {
+  memory: MemoryItem;
+  sources: MemorySource[];
+  versions: { text: string; kind: MemoryKind; subject: string; valid_from: number; valid_to: number }[];
+  valid_to?: number;
+  last_used_at?: number;
+}
+
+/** What an Undo needs, and how many memories the action covered. */
+export interface MemoryUndo {
+  undo: Id;
+  count: number;
+}
+
+// ---- Settings › Memory: people, organisations and projects (MemoryMap)
+
+export type EntityKind = "person" | "organisation" | "project";
+export type AliasKind = "email" | "name" | "domain";
+export type LinkKind = "works_at" | "member_of" | "about" | "owes_user" | "owed_by_user";
+
+export interface CommitmentView {
+  link_id: string;
+  /** The person owes the entity (otherwise the entity owes the person). */
+  you_owe: boolean;
+  text: string;
+  due_at: number | null;
+  memory_id: string | null;
+}
+
+export interface EntityRow {
+  id: string;
+  kind: EntityKind;
+  name: string;
+  scope: string;
+  scope_label: string;
+  /** The person themselves. */
+  is_self: boolean;
+  works_at: string[];
+  projects: string[];
+  people: number;
+  organisations: number;
+  threads: number;
+  domains: string[];
+  commitments: CommitmentView[];
+  /** Suggestions and merge proposals about it, in Waiting for you. */
+  waiting: number;
+}
+
+export interface EntityAlias {
+  id: string;
+  kind: AliasKind;
+  value: string;
+  /** `user`, `headers`, or the model that proposed it. */
+  created_by: string;
+  at: number;
+}
+
+export interface EntityLink {
+  id: string;
+  kind: LinkKind;
+  entity_id: string;
+  entity_name: string;
+  other_id: string | null;
+  other_name: string | null;
+  target: string | null;
+  status: "pending" | "active" | "superseded" | "retracted";
+  third_party: boolean;
+  trust: "third_party" | "own_content" | "user_confirmed" | "user_stated";
+  created_by: string;
+  updated_at: number;
+  due_at: number | null;
+  source?: MemorySource;
+}
+
+export interface EntityPanelView {
+  row: EntityRow;
+  aliases: EntityAlias[];
+  links: EntityLink[];
+  /** How many memories name it as their subject. */
+  memories: number;
+}
+
+export interface EntityRef {
+  id: string;
+  name: string;
+  kind: EntityKind;
+}
+
+export interface MergeProposalView {
+  id: string;
+  into: EntityRef;
+  from: EntityRef;
+  reason: string;
+  from_aliases: number;
+  from_links: number;
+}
+
+export interface WaitingMap {
+  links: EntityLink[];
+  merges: MergeProposalView[];
+}
+
+export interface EntityQuery {
+  kind?: EntityKind;
+  query?: string;
+  scope?: string;
 }

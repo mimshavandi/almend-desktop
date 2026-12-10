@@ -103,6 +103,11 @@ pub enum NodeCmd {
         /// listen address when that is a specific address.
         #[arg(long)]
         address: Option<String>,
+        /// Pair through this Relay (an https address) instead of the Node's own address,
+        /// for a device that can't reach the Node directly, such as a Node on a rented
+        /// server. The link works once, for ten minutes.
+        #[arg(long)]
+        relay: Option<String>,
     },
     /// List the devices paired with the running Node, with their ids.
     Devices {
@@ -198,7 +203,11 @@ pub async fn command(cmd: NodeCmd) -> Result<(), String> {
             tokio::spawn(on_signal);
             node.serve(stop).await
         }
-        NodeCmd::Pair { data_dir, address } => pair_command(&data_dir, address).await,
+        NodeCmd::Pair {
+            data_dir,
+            address,
+            relay,
+        } => pair_command(&data_dir, address, relay).await,
         NodeCmd::Devices { data_dir } => devices_command(&data_dir).await,
         NodeCmd::RemoveDevice { data_dir, id } => remove_command(&data_dir, &id).await,
         NodeCmd::DeleteAll { data_dir, confirm } => delete_all_command(&data_dir, confirm).await,
@@ -348,9 +357,12 @@ fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, 
 }
 
 #[cfg(unix)]
-async fn pair_command(data_dir: &Path, address: Option<String>) -> Result<(), String> {
+async fn pair_command(
+    data_dir: &Path,
+    address: Option<String>,
+    relay: Option<String>,
+) -> Result<(), String> {
     let config = NodeConfig::load(data_dir)?;
-    let address = pair_address(&config, address)?;
     let ask = |name: &str, kind: &str, numbers: &str| -> bool {
         eprintln!(
             "\n{name} ({kind}) wants to join.\nCheck numbers: {numbers}\n\
@@ -359,13 +371,26 @@ async fn pair_command(data_dir: &Path, address: Option<String>) -> Result<(), St
         let mut line = String::new();
         std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
     };
-    let name = control::client_pair(data_dir, address, ask, |text| eprintln!("{text}")).await?;
+    let show = |text: &str| eprintln!("{text}");
+    let name = match relay {
+        // Through a Relay the direct address is optional: a Node on a rented server has
+        // no address that devices can reach.
+        Some(relay) => control::client_pair_relay(data_dir, relay, address, ask, show).await?,
+        None => {
+            let address = pair_address(&config, address)?;
+            control::client_pair(data_dir, address, ask, show).await?
+        }
+    };
     eprintln!("Paired with {name}.");
     Ok(())
 }
 
 #[cfg(not(unix))]
-async fn pair_command(_data_dir: &Path, _address: Option<String>) -> Result<(), String> {
+async fn pair_command(
+    _data_dir: &Path,
+    _address: Option<String>,
+    _relay: Option<String>,
+) -> Result<(), String> {
     Err("dn node pair isn't available on Windows yet (#261)".into())
 }
 
@@ -427,6 +452,10 @@ impl Clock for ZoneClock {
     fn now(&self) -> i64 {
         now_secs()
     }
+
+    fn time_zone(&self) -> Option<String> {
+        self.0.name().map(str::to_owned)
+    }
 }
 
 impl dn_plugin_api::LocalTime for ZoneClock {
@@ -448,7 +477,7 @@ impl JobHost for NoAddOns {
         &'a self,
         job: &'a JobKey,
         _ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         let message = format!("{job} belongs to an add-on this build doesn't have");
         Box::pin(async move { Err(PluginError::unavailable(message)) })
     }
@@ -532,8 +561,6 @@ impl Node {
         if let Some(notice) = licence::ended_notice(&licence_status) {
             eprintln!("{notice}");
         }
-        let keys = DeviceKeys::load_or_create(store_ref)
-            .map_err(|e| format!("couldn't load this Node's keys: {e}"))?;
         let conn = dn_store::open(
             &data_dir.join(config::DATABASE_FILE),
             &[
@@ -542,6 +569,11 @@ impl Node {
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
+        if config.secrets == SecretsConfig::Keychain {
+            legacy_identity(store_ref, &dn_secrets::KeyringStore::default(), &conn)?;
+        }
+        let keys = DeviceKeys::load_or_create(store_ref)
+            .map_err(|e| format!("couldn't load this Node's keys: {e}"))?;
         match DeviceList::by_signing_key(&conn, &keys.public().ed25519) {
             Ok(Some(me)) if me.is_member() => {}
             Ok(Some(_)) => return Err("this Node's own keys are marked removed".into()),
@@ -845,6 +877,63 @@ fn node_group(
     Ok(group)
 }
 
+/// A Node from before [`server::NODE_SERVICE`] kept its identity under the desktop's
+/// service, `legacy`, where a desktop on the same user keeps its own under the same name.
+/// Only when the database lists it as this Node is it copied to the Node's store, and
+/// [`server::legacy_keys_on`] set so the Node's other keys move too. Otherwise the Node
+/// makes its own identity and takes nothing: a copied or restored database alone never
+/// makes the Node a desktop, nor lets it touch the desktop's keys.
+pub(super) fn legacy_identity(
+    store: &dyn SecretStore,
+    legacy: &dyn SecretStore,
+    conn: &Connection,
+) -> Result<(), String> {
+    let id = dn_sync::identity::secret_id();
+    let read = |e: dn_secrets::SecretError| format!("couldn't read the keychain: {e}");
+    if store.get(&id).map_err(read)?.is_some() {
+        return Ok(());
+    }
+    let devices = |e: SyncError| format!("couldn't read the device list: {e}");
+    // A database listing no Node is a new one: the desktop's service isn't read at all.
+    if !DeviceList::members(conn)
+        .map_err(devices)?
+        .iter()
+        .any(|d| d.kind == DeviceKind::Node)
+    {
+        return Ok(());
+    }
+    let Some(old) = legacy.get(&id).map_err(read)? else {
+        return Ok(());
+    };
+    // Read from a copy in memory: nothing is written to the desktop's service.
+    let ours = match DeviceKeys::load_or_create(&dn_secrets::MemoryStore::with([(
+        id.clone(),
+        old.clone(),
+    )])) {
+        Ok(keys) => DeviceList::by_signing_key(conn, &keys.public().ed25519)
+            .map_err(devices)?
+            .is_some_and(|d| d.kind == DeviceKind::Node && d.is_member()),
+        Err(_) => false,
+    };
+    let moved = |e: dn_secrets::SecretError| format!("couldn't move this Node's keys: {e}");
+    if ours {
+        // The marker first: a start that stops between the two finds the identity missing
+        // and checks again.
+        store
+            .set(&server::legacy_keys_on(), &dn_secrets::Secret::new("1"))
+            .map_err(moved)?;
+        store.set(&id, &old).map_err(moved)?;
+    } else {
+        // The database lists a Node, but not with this identity: it was copied or restored.
+        eprintln!(
+            "dn node: the keychain item device/identity under {} isn't this Node's, so it \
+             isn't used",
+            dn_secrets::DEFAULT_SERVICE
+        );
+    }
+    Ok(())
+}
+
 fn lock_group(group: &Mutex<NodeGroup>) -> std::sync::MutexGuard<'_, NodeGroup> {
     group.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -868,6 +957,24 @@ fn status(base: &StatusBase, db: &Mutex<Connection>) -> Result<NodeStatus, SyncE
         reachable_from_outside: Some(base.reach == Reach::Outside),
         licence: Some(base.licence.get()),
     })
+}
+
+/// The held calls waiting for a person, for a paired device's list (ADR-0019, read-only).
+fn held_items(db: &Mutex<Connection>) -> Result<Vec<transport::HeldItem>, dn_jobs::JobsError> {
+    Ok(dn_jobs::held::waiting(&lock(db), now_secs())?
+        .into_iter()
+        .map(|h| transport::HeldItem {
+            id: h.id.to_string(),
+            plugin: h.job.plugin.to_string(),
+            job: h.job.job,
+            tool: h.tool,
+            summary: h.summary,
+            arguments: h.arguments,
+            arguments_sha256: h.arguments_sha256,
+            created_at: h.created_at,
+            expires_at: h.expires_at,
+        })
+        .collect())
 }
 
 fn devices(
@@ -957,6 +1064,35 @@ fn remove_member(
 /// Node's own user reaches it (control.rs).
 #[cfg(unix)]
 impl control::NodeOps for Shared {
+    fn node_keys(&self) -> Arc<DeviceKeys> {
+        self.keys.clone()
+    }
+
+    fn node_db(&self) -> Arc<Mutex<Connection>> {
+        self.db.clone()
+    }
+
+    fn add_to_group(&self, device: &dn_sync::devices::Device) -> Result<(), String> {
+        let added = {
+            let mut group = lock_group(&self.group);
+            let conn = lock(&self.db);
+            group.add(
+                &conn,
+                &*self.secrets,
+                &self.keys,
+                &device.keys,
+                &device.name,
+                device.kind,
+                device.approved_by,
+            )
+        };
+        added.map_err(|e| {
+            eprintln!("dn node: couldn't add {} to the group: {e}", device.id);
+            let _ = DeviceList::remove(&lock(&self.db), device.id, dn_store::now_ms());
+            format!("couldn't add the device to the group: {e}")
+        })
+    }
+
     fn add_licence(&self, text: &str) -> Result<String, String> {
         let message = licence::add(&*self.secrets, licence::trusted(), text, now_secs())?;
         eprintln!("dn node: {message}");
@@ -1129,6 +1265,15 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
                 }
             },
             Message::RemoveDevice { id } => remove_device(shared, &device, &id),
+            Message::HeldRequest => match held_items(db) {
+                Ok(items) => Message::Held { items },
+                Err(e) => {
+                    eprintln!("dn node: reading held calls failed: {e}");
+                    Message::Refused {
+                        reason: "The Node couldn't read what's waiting. Try again.".into(),
+                    }
+                }
+            },
             _ => {
                 eprintln!(
                     "dn node: {} ({}) sent a message this Node doesn't expect",
@@ -1213,29 +1358,12 @@ async fn pair_device(
     let outcome = match finished {
         Ok(Some(device)) => {
             // The device joins the group: the chain gives it every epoch's key.
-            let added = {
-                let mut group = lock_group(&shared.group);
-                let conn = lock(db);
-                group.add(
-                    &conn,
-                    &*shared.secrets,
-                    keys,
-                    &device.keys,
-                    &device.name,
-                    device.kind,
-                    device.approved_by,
-                )
-            };
-            match added {
+            match control::NodeOps::add_to_group(shared, &device) {
                 Ok(()) => {
                     eprintln!("dn node: paired {} ({})", device.name, device.id);
                     Ok(device.name)
                 }
-                Err(e) => {
-                    eprintln!("dn node: couldn't add {} to the group: {e}", device.id);
-                    let _ = DeviceList::remove(&lock(db), device.id, dn_store::now_ms());
-                    Err(format!("couldn't add the device to the group: {e}"))
-                }
+                Err(e) => Err(e),
             }
         }
         Ok(None) => Err("declined".to_owned()),
@@ -1249,6 +1377,82 @@ async fn pair_device(
 mod tests {
     use super::*;
     use dn_sync::identity::PublicIdentity;
+
+    #[test]
+    fn an_identity_under_the_desktops_service_is_taken_only_when_its_this_nodes() {
+        use dn_secrets::MemoryStore;
+        let id = dn_sync::identity::secret_id();
+        let db = || {
+            dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap()
+        };
+
+        // A new Node (no Node in its database) doesn't read the desktop's service at all.
+        struct NoReads;
+        impl SecretStore for NoReads {
+            fn get(
+                &self,
+                _: &dn_secrets::SecretId,
+            ) -> Result<Option<dn_secrets::Secret>, dn_secrets::SecretError> {
+                panic!("the desktop's service was read")
+            }
+            fn set(
+                &self,
+                _: &dn_secrets::SecretId,
+                _: &dn_secrets::Secret,
+            ) -> Result<(), dn_secrets::SecretError> {
+                panic!("the desktop's service was written")
+            }
+            fn delete(&self, _: &dn_secrets::SecretId) -> Result<bool, dn_secrets::SecretError> {
+                panic!("the desktop's service was written")
+            }
+        }
+        legacy_identity(&MemoryStore::new(), &NoReads, &db()).unwrap();
+
+        // A restored or copied database, with the desktop's identity under the old service:
+        // the Node doesn't become the desktop.
+        let conn = db();
+        let node = DeviceKeys::generate().unwrap();
+        DeviceList::add(&conn, &node.public(), "Node", DeviceKind::Node, None, 1).unwrap();
+        let desktop = MemoryStore::new();
+        DeviceKeys::load_or_create(&desktop).unwrap();
+        let store = MemoryStore::new();
+        legacy_identity(&store, &desktop, &conn).unwrap();
+        assert_eq!(store.get(&id).unwrap(), None);
+        assert_eq!(
+            store.get(&server::legacy_keys_on()).unwrap(),
+            None,
+            "nothing moves"
+        );
+        // Nor when the database lists that identity as a desktop.
+        let as_desktop = DeviceKeys::load_or_create(&desktop).unwrap();
+        DeviceList::add(
+            &conn,
+            &as_desktop.public(),
+            "Mac",
+            DeviceKind::Desktop,
+            None,
+            1,
+        )
+        .unwrap();
+        legacy_identity(&store, &desktop, &conn).unwrap();
+        assert_eq!(store.get(&id).unwrap(), None);
+
+        // A Node from before: its own identity is copied, and the old entry stays.
+        let conn = db();
+        let old = MemoryStore::new();
+        let keys = DeviceKeys::load_or_create(&old).unwrap();
+        DeviceList::add(&conn, &keys.public(), "Node", DeviceKind::Node, None, 1).unwrap();
+        legacy_identity(&store, &old, &conn).unwrap();
+        assert_eq!(store.get(&id).unwrap(), old.get(&id).unwrap());
+        assert_eq!(
+            DeviceKeys::load_or_create(&store).unwrap().id(),
+            keys.id(),
+            "the same device"
+        );
+
+        // With it, the Node's other keys move.
+        assert!(store.get(&server::legacy_keys_on()).unwrap().is_some());
+    }
 
     struct TempDir(PathBuf);
     impl TempDir {
@@ -1363,6 +1567,63 @@ mod tests {
         let stranger = DeviceKeys::generate().unwrap();
         assert!(ask_status(addr, &stranger, &node_key).await.is_err());
 
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// ADR-0019 (read-only): a paired device reads the held calls, with their exact
+    /// arguments; a stranger can't.
+    #[tokio::test]
+    async fn a_paired_device_reads_what_is_waiting() {
+        let dir = TempDir::new("held");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let node_key = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            dn_jobs::held::hold(
+                &conn,
+                &dn_jobs::held::HoldRequest {
+                    job: dn_jobs::JobKey::new(
+                        dn_plugin_api::PluginId::new("brief").unwrap(),
+                        "morning",
+                    ),
+                    run: dn_core::Id::new(),
+                    tool: "plugin.brief.send_mail".into(),
+                    arguments: serde_json::json!({"to": ["ana@example.com"], "subject": "Today"}),
+                    summary: "Send an email to 1 person".into(),
+                },
+                None,
+                now_secs(),
+            )
+            .unwrap();
+            DeviceList::members(&conn).unwrap()[0].keys.ed25519
+        };
+        let phone = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &phone.public(), "Work phone");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        let replies = request(addr, &phone, &node_key, &[Message::HeldRequest])
+            .await
+            .unwrap();
+        let Message::Held { items } = &replies[0] else {
+            panic!("expected the held calls, got {replies:?}");
+        };
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].plugin, "brief");
+        assert_eq!(items[0].job, "morning");
+        assert_eq!(items[0].summary, "Send an email to 1 person");
+        assert!(items[0].arguments.contains("ana@example.com"));
+        assert_eq!(items[0].arguments_sha256.len(), 64);
+
+        let stranger = DeviceKeys::generate().unwrap();
+        assert!(
+            request(addr, &stranger, &node_key, &[Message::HeldRequest])
+                .await
+                .is_err()
+        );
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
     }
@@ -1680,7 +1941,7 @@ mod tests {
                     if let Some(link) = text
                         .lines()
                         .map(str::trim)
-                        .find(|l| l.starts_with("demios://"))
+                        .find(|l| l.starts_with("almend://"))
                     {
                         let _ = link_tx.send(link.to_owned());
                     }

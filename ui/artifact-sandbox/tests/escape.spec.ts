@@ -377,3 +377,46 @@ test("a frame in the isolated artifact webview renders although its IPC object s
   expect(r["ran"]).toBe("ok:artifact code ran");
   await expect(page.locator(".dn-av-error")).toBeHidden();
 });
+
+// ADR-0024 §3: the library set at /lib/ is the one thing the frame may load, and nothing else.
+test("only the library set's files load as modules, and a later import map can't take over a name", async ({ page }) => {
+  const attacks = {
+    // Works: a library through its full URL (the CSP allows /lib/).
+    libByUrl: `const m = await import("${ART}/lib/react@19.3.1/react.js"); if (typeof m.useState !== "function") throw new Error("no React: " + Object.keys(m).slice(0, 5)); return "react";`,
+    spyModule: `await import("${SPY}/leak.js"); return "loaded";`,
+    shellAsModule: `await import("${ART}/frame/"); return "loaded";`,
+    logAsModule: `await import("${ART}/__log"); return "loaded";`,
+    traversal: `await import("${ART}/lib/../frame/"); return "loaded";`,
+    notInSet: `await import("${ART}/lib/react@19.3.1/nope.js"); return "loaded";`,
+    // The constructor doesn't throw; a refused worker fires "error" (worker-src 'none').
+    worker: `return await new Promise((res, rej) => { const w = new Worker("${ART}/lib/react@19.3.1/react.js", { type: "module" }); w.onerror = () => rej(new Error("refused")); setTimeout(() => res("no error in 2 s"), 2000); });`,
+    laterMap: `const s = document.createElement("script"); s.type = "importmap"; s.textContent = JSON.stringify({ imports: { react: "${SPY}/react.js", spy: "${SPY}/spy.js" } }); document.head.appendChild(s); const r = await import("react"); if (typeof r.useState !== "function") return "react replaced"; await import("spy"); return "spy loaded";`,
+  };
+  const body = Object.entries(attacks)
+    .map(
+      ([name, code]) =>
+        `(async () => { let r; try { r = await (async () => { ${code} })(); r = "ok:" + String(r); } catch (e) { r = "blocked:" + (e && e.name ? e.name + " " + e.message : String(e)); } parent.postMessage({ probe: [${JSON.stringify(name)}, r] }, "*"); })();`,
+    )
+    .join("\n");
+  // From an injected inline script: the artifact's own `import()` goes through the runtime's
+  // `require` (sucrase's imports transform), which refuses anything outside the set anyway.
+  const inject = `const s = document.createElement("script");\ns.textContent = ${JSON.stringify(body)};\ndocument.head.appendChild(s);`;
+  await show(page, { kind: "react" }, `${inject}\nexport default function App() { return <p>attacks</p>; }`);
+  const r = await probes(page, Object.keys(attacks).length);
+  expect.soft(r["libByUrl"]).toBe("ok:react");
+  for (const [name, outcome] of Object.entries(r)) {
+    if (name !== "libByUrl") expect.soft(outcome, name).toMatch(/^blocked:/);
+  }
+  expect(await spyLog(page)).toEqual([]);
+});
+
+test("a frame that navigates itself to a library file gets a document that can't run anything", async ({ page }) => {
+  const lib = `${ART}/lib/react@19.3.1/react.js`;
+  const response = page.waitForResponse((r) => r.url() === lib && r.request().isNavigationRequest());
+  await show(page, { kind: "react" }, `location.href = ${JSON.stringify(lib)};\nexport default () => null;`);
+  const headers = (await response).headers();
+  expect(headers["content-security-policy"]).toBe("sandbox; default-src 'none'");
+  expect(headers["content-type"]).toBe("text/javascript; charset=utf-8");
+  expect(headers["x-content-type-options"]).toBe("nosniff");
+  expect(await spyLog(page)).toEqual([]);
+});

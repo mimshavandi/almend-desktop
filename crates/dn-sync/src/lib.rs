@@ -50,6 +50,7 @@ pub fn migrations() -> &'static [&'static str] {
         session::MIGRATION,
         at_rest::MIGRATION,
         snapshot::MIGRATION,
+        devices::MIGRATION_NODE_LINK_RELAY,
     ]
 }
 
@@ -64,7 +65,7 @@ pub enum SyncError {
     Crypto(&'static str),
     #[error("this isn't a valid pairing link: {0}")]
     BadLink(&'static str),
-    #[error("this pairing link is for a newer version of Demios; update this app")]
+    #[error("this pairing link is for a newer version of Almend; update this app")]
     NewerLinkVersion,
     #[error("this pairing code has expired or was already used")]
     OfferClosed,
@@ -100,6 +101,9 @@ pub enum SyncError {
     Equivocation(DeviceId),
     #[error("the Node refused the sync: {0}")]
     Refused(String),
+    /// A Relay refused a request or couldn't be reached; its own sentence, shown as is.
+    #[error("{0}")]
+    Relay(String),
     #[error("the local store refused a synced record: {0}")]
     Store(String),
     #[error("not yet: {0}; the next sync tries again")]

@@ -9,6 +9,7 @@
 //! - [`executor`]: ties it together; the agent loop's `ToolExecutor` adapter wraps this.
 //! - [`oauth`]: OAuth 2.1 (code + PKCE, discovery) for remote servers.
 //! - [`agent`]: `dn_agent::ToolExecutor` for [`Executor`].
+//! - [`contrast`]: the `contrast_check` tool, a WCAG contrast ratio worked out in code.
 //!
 //! Errors leave the crate as [`dn_core::CoreError::Capability`]. Threat model:
 //! `docs/security/mcp-tools.md`.
@@ -18,6 +19,7 @@ pub mod approval;
 pub mod capability;
 pub mod client;
 pub mod config;
+pub mod contrast;
 pub mod error;
 pub mod executor;
 pub mod in_process;
@@ -26,19 +28,23 @@ pub mod injection;
 pub mod ledger;
 pub mod narrow;
 pub mod oauth;
+pub mod results;
 pub mod secrets;
+pub mod server_text;
 pub mod token;
 
 pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest};
 pub use capability::{CapabilityOverride, McpCapability};
 pub use client::{ConnectionStatus, McpCallOutput, McpClient, McpTool};
-pub use config::{McpServerConfig, McpTransport, OAuthSettings, ValueRef};
+pub use config::{
+    McpServerConfig, McpTransport, OAuthSettings, SandboxSettings, StdioSandbox, ValueRef,
+};
 pub use executor::{
     CallContext, CallOrigin, Executor, JobCall, PluginCall, RetryPolicy, ToolOutcome,
 };
 pub use in_process::{InProcessTool, PluginTool};
 pub use ledger::migrations;
 pub use narrow::{CapabilityResolver, Narrowed, ToolAllowlist};
-pub use oauth::{LoopbackRedirect, OAuthManager, PendingAuthorization};
+pub use oauth::{FixedAuthServer, LoopbackRedirect, OAuthManager, PendingAuthorization};
 pub use secrets::{DnSecrets, MemorySecretStore, SecretStore};
 pub use token::ApprovalToken;

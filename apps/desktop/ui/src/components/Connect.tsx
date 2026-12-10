@@ -1,7 +1,8 @@
-import { Check, ChevronDown, ChevronRight, ExternalLink, LogIn, Plug, RotateCcw, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ExternalLink, KeyRound, LogIn, Plug, RotateCcw, TriangleAlert } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
-import { errorMessage, type ConnectEntryView, type ConnectView, type McpServerStatus } from "../ipc/types";
+import { errorMessage, type ConnectEntryView, type ConnectView, type McpServerStatus, type OwnAppInput } from "../ipc/types";
+import { OwnAppSetup } from "./OwnAppSetup";
 import { Badge, Button, ICON, InlineMessage, Skeleton } from "./primitives";
 
 /**
@@ -27,6 +28,8 @@ export function ConnectCard({
   const [busy, setBusy] = useState<string | null>(null);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  // The entry whose own-app setup (#478) is open.
+  const [setup, setSetup] = useState<string | null>(null);
   // Connects the person cancelled: their sign-in ends later with an error nobody needs to see.
   const cancelled = useRef(new Set<string>());
 
@@ -101,6 +104,22 @@ export function ConnectCard({
     }
   };
 
+  /** Adds a service with the person's own app and signs in; errors go to the setup dialog. */
+  const connectOwnApp = async (e: ConnectEntryView, app: OwnAppInput | null) => {
+    setError(e.id, null);
+    let serverId = e.server_id;
+    if (serverId === null) {
+      const v = await api.connectOwnApp(e.id, app);
+      setView(v);
+      onChanged();
+      serverId = v.entries.find((x) => x.id === e.id)?.server_id ?? null;
+    }
+    if (serverId !== null) {
+      cancelled.current.delete(serverId);
+      await api.signInMcpServer(serverId);
+    }
+  };
+
   const cancel = async (e: ConnectEntryView) => {
     if (e.server_id === null) return;
     cancelled.current.add(e.server_id);
@@ -157,7 +176,7 @@ export function ConnectCard({
     <>
       <h2 id="connect-h">Connect</h2>
       {loadError === null && (
-        <p className="dn-help">Services that run their own tool server, reviewed by Demios. Connecting adds it to your tool servers.</p>
+        <p className="dn-help">Services that run their own tool server, reviewed by Almend. Connecting adds it to your tool servers.</p>
       )}
     </>
   );
@@ -217,7 +236,9 @@ export function ConnectCard({
             Show in tool servers
           </Button>
         );
-        const meta = `Run by ${e.vendor} · Sign in with ${e.vendor} · Reviewed ${formatDate(e.review_date)}`;
+        const ownApp = e.sign_in === "oauth" ? null : e.sign_in === "google" ? "Google" : "Microsoft";
+        const meta = `Run by ${e.vendor} · ${ownApp === null ? `Sign in with ${e.vendor}` : `Uses your own ${ownApp} app`} · Reviewed ${formatDate(e.review_date)}`;
+        const startSetup = () => setSetup(e.id);
 
         let body: React.ReactNode;
         let actions: React.ReactNode;
@@ -230,7 +251,7 @@ export function ConnectCard({
                   No longer reviewed
                 </Badge>
               </span>
-              <span className="dn-help">Demios no longer reviews this server. It keeps working; remove it if you'd rather not use it.</span>
+              <span className="dn-help">Almend no longer reviews this server. It keeps working; remove it if you'd rather not use it.</span>
               {error !== undefined && <InlineMessage tone="error">{error}</InlineMessage>}
             </>
           );
@@ -250,7 +271,7 @@ export function ConnectCard({
               <Button
                 icon={<RotateCcw {...ICON} aria-hidden="true" />}
                 aria-label={`Try connecting ${e.service} again`}
-                onClick={() => void connect(e)}
+                onClick={() => (ownApp === null ? void connect(e) : startSetup())}
               >
                 Try again
               </Button>
@@ -320,9 +341,19 @@ export function ConnectCard({
             actions = (
               <>
                 {details}
-                <Button icon={<Plug {...ICON} aria-hidden="true" />} aria-label={`Connect ${e.service}`} onClick={() => void connect(e)}>
-                  Connect
-                </Button>
+                {ownApp === null ? (
+                  <Button icon={<Plug {...ICON} aria-hidden="true" />} aria-label={`Connect ${e.service}`} onClick={() => void connect(e)}>
+                    Connect
+                  </Button>
+                ) : (
+                  <Button
+                    icon={<KeyRound {...ICON} aria-hidden="true" />}
+                    aria-label={`Use your own ${ownApp} app for ${e.service}`}
+                    onClick={startSetup}
+                  >
+                    Use your own {ownApp} app
+                  </Button>
+                )}
               </>
             );
           }
@@ -347,7 +378,7 @@ export function ConnectCard({
                   <code>{e.url}</code>
                 </dd>
                 <dt>Sign-in</dt>
-                <dd>In your browser, with {e.vendor}. Demios holds no secret for this server.</dd>
+                <dd>In your browser, with {e.vendor}. Almend holds no secret for this server.</dd>
                 <dt>Your data</dt>
                 <dd>{e.data}</dd>
                 <dt>Asks for</dt>
@@ -375,6 +406,18 @@ export function ConnectCard({
           </Fragment>
         );
       })}
+      {view.entries
+        .filter((e) => e.id === setup)
+        .map((e) => (
+          <OwnAppSetup
+            key={e.id}
+            entry={e}
+            open
+            onOpenChange={(o) => !o && setSetup(null)}
+            onOpenLink={(url) => void openPage(e, url)}
+            onConnect={(app) => connectOwnApp(e, app)}
+          />
+        ))}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>

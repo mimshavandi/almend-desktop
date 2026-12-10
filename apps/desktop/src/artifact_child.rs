@@ -84,6 +84,25 @@ struct Doc {
     nonce: String,
     net: bool,
     title: String,
+    /// The render's bridge ticket (ADR-0024 §4): the host page relays the frame's port with it
+    /// to `/host/bridge`. The frame never sees it.
+    bridge: Option<BridgeTicket>,
+}
+
+/// A render's id and token, from `artifact_render_open`.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct BridgeTicket {
+    render: String,
+    token: String,
+}
+
+/// One bridge request from the host page.
+#[derive(serde::Deserialize)]
+struct BridgeRequest {
+    render: String,
+    token: String,
+    method: String,
+    params: serde_json::Value,
 }
 
 #[derive(Default)]
@@ -228,7 +247,7 @@ pub async fn artifact_child_open(
             .on_navigation(|url| {
                 let ok = allowed_navigation(url);
                 if !ok {
-                    eprintln!("artifact webview: blocked navigation to {url}");
+                    tracing::warn!("artifact webview: blocked navigation to {url}");
                 }
                 ok
             })
@@ -273,6 +292,7 @@ fn render_call(seq: u64, token: &str) -> String {
 
 /// Hands the child one document to render (built and nonce'd by the main UI's sandbox code).
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn artifact_child_render(
     app: tauri::AppHandle,
     state: tauri::State<'_, ChildState>,
@@ -281,12 +301,19 @@ pub async fn artifact_child_render(
     nonce: String,
     net: bool,
     title: String,
+    bridge: Option<BridgeTicket>,
 ) -> IpcResult<()> {
     if !cfg!(windows) {
         return Err(not_windows());
     }
     if html.len() > MAX_DOC || nonce.len() > 64 || title.len() > 1024 {
         return Err(IpcError::invalid("artifact document too large"));
+    }
+    if bridge
+        .as_ref()
+        .is_some_and(|b| b.render.len() > 64 || b.token.len() > 128)
+    {
+        return Err(IpcError::invalid("bad bridge ticket"));
     }
     let mut s = state.lock();
     let token = s
@@ -304,6 +331,7 @@ pub async fn artifact_child_render(
             nonce,
             net,
             title,
+            bridge,
         },
     ));
     if !s.loaded {
@@ -412,6 +440,35 @@ fn token_ok(req: &Request<Vec<u8>>, state: &ChildState) -> bool {
 }
 
 /// What the host page reported, if it is well formed.
+fn bridge_response<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &[u8]) -> Response<Vec<u8>> {
+    use tauri::Manager;
+    if body.len() > crate::artifact_bridge::MAX_PARAMS_BYTES + 1024 {
+        return empty(StatusCode::PAYLOAD_TOO_LARGE);
+    }
+    let Ok(r) = serde_json::from_slice::<BridgeRequest>(body) else {
+        return empty(StatusCode::BAD_REQUEST);
+    };
+    let (Some(state), Some(renders)) = (
+        app.try_state::<std::sync::Arc<crate::state::AppState>>(),
+        app.try_state::<std::sync::Arc<crate::artifact_bridge::Renders>>(),
+    ) else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let reply = match crate::artifact_bridge::call(
+        &state, &renders, LABEL, &r.render, &r.token, &r.method, &r.params,
+    ) {
+        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
+        Err(error) => serde_json::json!({ "ok": false, "error": error }),
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header("X-Content-Type-Options", "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(serde_json::to_vec(&reply).unwrap_or_default())
+        .expect("static response")
+}
+
 fn parse_event(body: &[u8]) -> Option<ChildEvent> {
     if body.len() > MAX_EVENT {
         return None;
@@ -499,6 +556,9 @@ pub fn host_response<R: tauri::Runtime>(
             }
             None => empty(StatusCode::BAD_REQUEST),
         },
+        // The frame's bridge requests (ADR-0024 §4), checked in Rust as for the main window's,
+        // with this webview's label: a ticket made for the main window doesn't work here.
+        "/host/bridge" if post && token_ok(req, &state) => bridge_response(app, req.body()),
         #[cfg(fake_model)]
         "/host/probe-report" if post => probe::record(req),
         _ => empty(StatusCode::NOT_FOUND),

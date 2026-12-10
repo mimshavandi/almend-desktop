@@ -93,7 +93,7 @@ impl AppClock {
             Err(e) => {
                 let mut failed = lock(&self.failed);
                 if failed.as_deref() != Some(e.as_str()) {
-                    eprintln!("add-on jobs: {e}; keeping the time zone read last");
+                    tracing::warn!("add-on jobs: {e}; keeping the time zone read last");
                     *failed = Some(e);
                 }
             }
@@ -109,6 +109,10 @@ impl Clock for AppClock {
     fn now(&self) -> i64 {
         self.refresh();
         now()
+    }
+
+    fn time_zone(&self) -> Option<String> {
+        self.zone().name().map(str::to_owned)
     }
 }
 
@@ -155,11 +159,43 @@ fn err(e: dn_jobs::JobsError) -> String {
 
 impl Jobs {
     /// Tells the UI something changed (set by the app at start).
+    /// The cancel token of `key`'s current run, if it's running.
+    pub fn cancel_token(&self, key: &JobKey) -> Option<dn_plugin_api::CancelToken> {
+        self.scheduler()?.current_cancel(key)
+    }
+
+    /// Today as the job budget counts days (the person's time zone), once the job clock runs.
+    pub fn local_day_now(&self) -> Option<i64> {
+        self.clock
+            .get()
+            .map(|c| dn_jobs::budget::local_day(now(), c.as_ref()))
+    }
+
+    /// What `plugin`'s jobs used over the last `days` local days, today included, in the
+    /// person's time zone; `None` until the job clock runs.
+    pub fn usage_of(
+        &self,
+        conn: &rusqlite::Connection,
+        plugin: &dn_plugin_api::PluginId,
+        days: u32,
+    ) -> Option<dn_jobs::Result<Vec<dn_jobs::budget::DayUsage>>> {
+        let clock = self.clock.get()?;
+        let today = dn_jobs::budget::local_day(now(), clock.as_ref());
+        let from = today - i64::from(days.max(1)) + 1;
+        Some(dn_jobs::budget::usage_for_plugin(
+            conn,
+            plugin,
+            from,
+            today,
+            clock.as_ref(),
+        ))
+    }
+
     pub fn on_change(&self, f: Arc<dyn Fn() + Send + Sync>) {
         *lock(&self.notify_ui) = Some(f);
     }
 
-    fn changed(&self) {
+    pub(crate) fn changed(&self) {
         if let Some(f) = lock(&self.notify_ui).clone() {
             f();
         }
@@ -240,7 +276,7 @@ impl Jobs {
         });
         tauri::async_runtime::spawn(async move {
             if let Err(e) = scheduler.run(&stop).await {
-                eprintln!("background jobs stopped: {e}");
+                tracing::warn!("background jobs stopped: {e}");
             }
         });
     }
@@ -411,6 +447,28 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         .executor
         .clone()
         .ok_or_else(|| "Tools aren't available.".to_owned())?;
+    // A connected service's tool runs for an add-on only while it has the grant (ADR-0022
+    // Amendment A): taken away since the call was held, it doesn't run.
+    {
+        let settings = state.settings().map_err(|e| e.message)?;
+        let db = state.db().map_err(|e| e.message)?;
+        if let Some(origin) = exec.origin_for(&call.tool)
+            && !super::store::has_origin_grant(&db, plugin, &origin).map_err(|e| e.to_string())?
+        {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name, call.tool
+            ));
+        }
+        // Its arguments hold what the run that queued it read: that needs the grant still.
+        if let Some(o) = backend::missing_grant(&db, &settings, plugin, &call.origins) {
+            return Err(format!(
+                "{} may no longer read {}, so the call wasn't run.",
+                manifest.name,
+                crate::origins::service_name(&settings, &o)
+            ));
+        }
+    }
     let name = state
         .addons
         .with_entry(&call.job.plugin, |e| e.manifest.name.clone())
@@ -446,7 +504,9 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
         },
         Vec::new(),
     )
-    .with_approval(token);
+    .with_approval(token)
+    // An add-on tool it calls starts with what the run that queued it read.
+    .with_origins(call.origins.clone());
     let result = exec
         .execute(&ctx, &tc)
         .await
@@ -457,6 +517,35 @@ async fn run_approved(state: &Arc<AppState>, approved: held::Approved) -> Result
     result
 }
 
+/// Refuses to hold a call whose arguments hold content of a ruled service the add-on has
+/// no grant for (any more), or of a revoked generation. Run it in the write's transaction,
+/// so a grant taken away meanwhile can't slip between the check and the write.
+fn holdable(
+    conn: &rusqlite::Connection,
+    caller: &Caller,
+    taint: &dn_core::origin::Origins,
+) -> Result<(), PluginError> {
+    if taint.is_empty() {
+        return Ok(());
+    }
+    let settings = crate::settings::load(conn).map_err(|e| PluginError::failed(e.to_string()))?;
+    if let Some(o) = backend::missing_grant(conn, &settings, &caller.plugin_id, taint) {
+        return Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}, so this wasn't held",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        )));
+    }
+    dn_store::retention::check_writable(conn, taint).map_err(|_| {
+        PluginError::not_allowed("Access to a service this run read from ended, so it wasn't held")
+    })
+}
+
+fn immediate(conn: &rusqlite::Connection) -> Result<rusqlite::Transaction<'_>, PluginError> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+        .map_err(|e| PluginError::failed(e.to_string()))
+}
+
 /// Holds a job's tool call for the person (the app's part of `HostBackend::call_tool`).
 pub(crate) fn hold_tool(
     state: &AppState,
@@ -464,6 +553,7 @@ pub(crate) fn hold_tool(
     job_id: &str,
     tool: &str,
     arguments: &serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<(), PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let summary = state
@@ -472,8 +562,12 @@ pub(crate) fn hold_tool(
         .and_then(|e| e.resolve(tool))
         .map(|c| c.title.unwrap_or(c.tool_name))
         .unwrap_or_else(|| tool.to_owned());
-    held::hold(
-        &lock(&db),
+    // The call keeps what its run read (ADR-0022 §2), checked in the same transaction.
+    let conn = lock(&db);
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
+    held::hold_tagged(
+        &tx,
         &HoldRequest {
             job: JobKey::new(caller.plugin_id.clone(), job_id),
             run: caller.run,
@@ -481,10 +575,14 @@ pub(crate) fn hold_tool(
             arguments: arguments.clone(),
             summary,
         },
+        taint,
         None,
         now(),
     )
     .map_err(|e| PluginError::failed(e.to_string()))?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
+    drop(conn);
     state.addons.jobs.changed();
     Ok(())
 }
@@ -515,17 +613,21 @@ fn held_error(e: dn_jobs::JobsError) -> PluginError {
     }
 }
 
-/// The add-on's own calls waiting for the person's answer.
+/// The add-on's own calls waiting for the person's answer, each with the origins of what
+/// its arguments hold.
 pub(crate) fn held_of_addon(
     state: &AppState,
     plugin: &PluginId,
-) -> Result<Vec<dn_plugin_api::HeldCall>, PluginError> {
+) -> Result<Vec<(dn_plugin_api::HeldCall, dn_core::origin::Origins)>, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
     held::waiting_for(&lock(&db), plugin, now)
         .map_err(held_error)?
         .into_iter()
-        .map(held_call)
+        .map(|h| {
+            let origins = h.origins.clone();
+            held_call(h).map(|c| (c, origins))
+        })
         .collect()
 }
 
@@ -549,6 +651,7 @@ pub(crate) fn replace_held(
     caller: &Caller,
     id: dn_core::Id,
     arguments: serde_json::Value,
+    taint: &dn_core::origin::Origins,
 ) -> Result<dn_plugin_api::HeldCall, PluginError> {
     let db = jobs_db(state).map_err(PluginError::unavailable)?;
     let now = now();
@@ -571,7 +674,12 @@ pub(crate) fn replace_held(
             ),
         ));
     }
-    let new = held::replace(&conn, &caller.plugin_id, id, &arguments, now).map_err(held_error)?;
+    let tx = immediate(&conn)?;
+    holdable(&tx, caller, taint)?;
+    let new = held::replace_tagged(&tx, &caller.plugin_id, id, &arguments, taint, now)
+        .map_err(held_error)?;
+    tx.commit()
+        .map_err(|e| PluginError::failed(e.to_string()))?;
     drop(conn);
     state.addons.jobs.changed();
     held_call(new)
@@ -705,12 +813,12 @@ impl JobHost for AppJobHost {
         &'a self,
         job: &'a JobKey,
         ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>> {
+    ) -> BoxFuture<'a, Result<dn_plugin_api::JobOutcome, PluginError>> {
         Box::pin(async move {
             let state = self
                 .state
                 .upgrade()
-                .ok_or_else(|| PluginError::unavailable("Demios is closing"))?;
+                .ok_or_else(|| PluginError::unavailable("Almend is closing"))?;
             let found = state
                 .addons
                 .loaded()
@@ -725,13 +833,17 @@ impl JobHost for AppJobHost {
             let Some((manifest, grants, tier, handler)) = found else {
                 return Err(PluginError::unavailable("The add-on isn't running"));
             };
-            let host = Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
+            let (host, backend) =
+                Addons::job_host(&state, &manifest, grants, &job.job, tier, ctx.run);
             match backend::guarded(handler.run(&host, ctx)).await {
+                // The run's error is kept with the run (`jobs_runs`), which holds no origins:
+                // a run that read a ruled service keeps no text of it there.
+                Some(Err(e)) => Err(backend.masked(host.caller(), e)),
                 Some(r) => r,
                 None => {
                     state.addons.stop_after_panic(&manifest.id);
                     Err(PluginError::failed(format!(
-                        "{} stopped after an error and is off until Demios restarts.",
+                        "{} stopped after an error and is off until Almend restarts.",
                         manifest.name
                     )))
                 }

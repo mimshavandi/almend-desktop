@@ -1,7 +1,14 @@
 // Builds the artifact document the frame shell writes into itself. The host never parses or
 // executes artifact content; it only places it into this document, escaped where it is data.
 
-import type { ArtifactType } from "./types";
+import importMap from "runtime:importmap";
+import type { ArtifactFile, ArtifactType } from "./types";
+
+/**
+ * Where the library set is served (ADR-0024 §3): the artifact origin's `/lib/`, as
+ * `artifact://localhost` (macOS, Linux) and `http://artifact.localhost` (Windows).
+ */
+export const APP_LIB_SOURCES = "artifact://localhost/lib/ http://artifact.localhost/lib/";
 
 export interface DocumentOptions {
   /** Per-render token echoed by the bridge so stale frames' messages are dropped. */
@@ -11,6 +18,10 @@ export interface DocumentOptions {
    * response header (chosen by the server from `?net=1`); this meta copy can only narrow it.
    */
   allowNetwork?: boolean;
+  /** CSP source of the library set; the app's by default ([`APP_LIB_SOURCES`]). */
+  libSources?: string;
+  /** A multi-file React version's files (ADR-0024 §2), delivered with the document. */
+  files?: ArtifactFile[];
 }
 
 /** Inline runtime scripts, loaded lazily per artifact type (see runtimes.ts). */
@@ -21,13 +32,14 @@ export interface Runtimes {
 
 /**
  * Content-Security-Policy of every artifact document. No network: nothing may be fetched from
- * anywhere (not even the app origin); only inline script/style and data:/blob: media.
+ * anywhere; only inline script/style, data:/blob: media, and scripts from the library set's
+ * `/lib/` (which serves only the approved libraries' built files).
  */
-export function artifactCsp(allowNetwork = false): string {
+export function artifactCsp(allowNetwork = false, libSources = APP_LIB_SOURCES): string {
   const net = allowNetwork ? " https:" : "";
   return [
     "default-src 'none'",
-    "script-src 'unsafe-inline'",
+    `script-src 'unsafe-inline' ${libSources}`,
     `style-src 'unsafe-inline'${net}`,
     `img-src data: blob:${net}`,
     `font-src data:${net}`,
@@ -119,7 +131,9 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
   const head = [
     "<!doctype html>",
     '<html><head><meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(artifactCsp(opts.allowNetwork ?? false))}">`,
+    `<meta http-equiv="Content-Security-Policy" content="${escapeHtml(artifactCsp(opts.allowNetwork ?? false, opts.libSources))}">`,
+    // The library set's import map (ADR-0024 §3), React artifacts only, before any script.
+    type.kind === "react" ? `<script type="importmap">${jsonForHtml({ imports: importMap })}</script>` : "",
     '<meta name="referrer" content="no-referrer">',
     '<meta name="viewport" content="width=device-width, initial-scale=1">',
     `<style>${ERROR_CSS}</style>`,
@@ -127,6 +141,10 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
   ].join("");
 
   const data = (): string => `<script type="application/json" id="dn-src">${jsonForHtml(content)}</script>`;
+  const files = (): string =>
+    opts.files && opts.files.length > 0
+      ? `<script type="application/json" id="dn-files">${jsonForHtml(opts.files)}</script>`
+      : "";
   const renderer = (): string => {
     if (!rt.renderer) throw new Error(`missing renderer for ${type.kind}`);
     return inlineScript(rt.renderer);
@@ -148,6 +166,6 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
     case "mermaid":
       return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":
-      return `${head}</head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
+      return `${head}</head><body><div id="root"></div>${data()}${files()}${renderer()}</body></html>`;
   }
 }

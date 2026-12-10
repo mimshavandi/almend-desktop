@@ -41,7 +41,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     let mut system = Vec::new();
     let mut messages: Vec<Value> = Vec::new();
     // Anthropic wants alternating user/assistant turns; tool results are user content.
-    let mut push = |role: &str, blocks: Vec<Value>| {
+    fn push(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
         if let Some(last) = messages.last_mut()
             && last["role"] == role
         {
@@ -52,12 +52,28 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             return;
         }
         messages.push(json!({"role": role, "content": blocks}));
-    };
-    for m in &req.messages {
+    }
+    // Prompt caching (ADR-0020 §6, #511): the system text of the stable prefix, and the
+    // last block of the stable prefix, become cache breakpoints.
+    let stable = req.cache_prefix.map(|n| n as usize);
+    let mut stable_system = 0;
+    let mut prefix_mark: Option<(usize, usize)> = None;
+    for (i, m) in req.messages.iter().enumerate() {
         let text = text_of(&m.content);
+        let in_prefix = stable.is_some_and(|n| i < n);
         match m.role {
-            Role::System => system.push(text),
-            Role::User => push("user", vec![json!({"type": "text", "text": text})]),
+            Role::System => {
+                system.push(text);
+                if in_prefix {
+                    stable_system = system.len();
+                }
+                continue;
+            }
+            Role::User => push(
+                &mut messages,
+                "user",
+                vec![json!({"type": "text", "text": text})],
+            ),
             Role::Assistant => {
                 let mut blocks = Vec::new();
                 if !text.is_empty() {
@@ -66,14 +82,32 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
                 for c in &m.tool_calls {
                     blocks.push(json!({"type": "tool_use", "id": c.id, "name": c.name, "input": c.arguments}));
                 }
-                push("assistant", blocks);
+                push(&mut messages, "assistant", blocks);
             }
             Role::Tool => push(
+                &mut messages,
                 "user",
                 vec![json!({"type": "tool_result",
                     "tool_use_id": m.tool_call_id.clone().unwrap_or_default(),
                     "content": text})],
             ),
+        }
+        if in_prefix && let Some(last) = messages.last() {
+            let n = last["content"].as_array().map_or(0, Vec::len);
+            if n > 0 {
+                prefix_mark = Some((messages.len() - 1, n - 1));
+            }
+        }
+    }
+    if stable.is_some() {
+        // Also the last block: the run's next step, and the next turn, start with this
+        // whole request.
+        let last = messages.len().checked_sub(1).and_then(|i| {
+            let n = messages[i]["content"].as_array().map_or(0, Vec::len);
+            n.checked_sub(1).map(|b| (i, b))
+        });
+        for (i, b) in prefix_mark.into_iter().chain(last) {
+            messages[i]["content"][b]["cache_control"] = json!({"type": "ephemeral"});
         }
     }
     // Thinking blocks carry signatures that dn-core messages can't hold yet, so a
@@ -93,7 +127,19 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         "stream": true,
     });
     let o = b.as_object_mut().expect("object");
-    if !system.is_empty() {
+    if stable_system > 0 {
+        // The stable system text (and, before it, the tools) is cached; any later system
+        // text isn't.
+        let mut blocks = vec![json!({
+            "type": "text",
+            "text": system[..stable_system].join("\n\n"),
+            "cache_control": {"type": "ephemeral"},
+        })];
+        if stable_system < system.len() {
+            blocks.push(json!({"type": "text", "text": system[stable_system..].join("\n\n")}));
+        }
+        o.insert("system".into(), json!(blocks));
+    } else if !system.is_empty() {
         o.insert("system".into(), json!(system.join("\n\n")));
     }
     if !req.tools.is_empty() {
@@ -145,7 +191,6 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             headers: headers(&inner, "text/event-stream"),
             body: Some(body(&inner, &model, &req)),
             optional: OPTIONAL.to_vec(),
-            secret: inner.key(),
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
@@ -160,10 +205,14 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             match v["type"].as_str().unwrap_or(ev.event.as_str()) {
                 "message_start" => {
                     let u = &v["message"]["usage"];
-                    usage.input_tokens = (u["input_tokens"].as_u64().unwrap_or(0)
-                        + u["cache_read_input_tokens"].as_u64().unwrap_or(0)
-                        + u["cache_creation_input_tokens"].as_u64().unwrap_or(0))
-                        as u32;
+                    // `input_tokens` is the whole prompt; the cached and written parts are
+                    // also reported on their own (ADR-0020 §8).
+                    let read = u["cache_read_input_tokens"].as_u64().unwrap_or(0);
+                    let write = u["cache_creation_input_tokens"].as_u64().unwrap_or(0);
+                    usage.input_tokens =
+                        (u["input_tokens"].as_u64().unwrap_or(0) + read + write) as u32;
+                    usage.cached_input_tokens = read as u32;
+                    usage.cache_write_tokens = write as u32;
                     usage.output_tokens = u["output_tokens"].as_u64().unwrap_or(0) as u32;
                 }
                 "content_block_start" => {
@@ -232,7 +281,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                     break;
                 }
                 "error" => {
-                    return Err(stream_error(&id, &v["error"].to_string(), inner.key()));
+                    return Err(stream_error(&id, &v["error"].to_string()));
                 }
                 _ => {} // ping
             }
@@ -290,7 +339,6 @@ impl ProviderAdapter for Anthropic {
                 headers: headers(&self.0, "application/json"),
                 body: None,
                 optional: vec![],
-                secret: self.0.key(),
                 first_byte: self.0.cfg.first_byte_timeout,
             })
             .await?;

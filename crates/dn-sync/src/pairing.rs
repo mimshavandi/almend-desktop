@@ -31,24 +31,26 @@ pub const MAX_WRONG_PROOFS: u32 = 5;
 pub const LINK_VERSION: u32 = 1;
 /// Version of a link that pairs through the Relay (`r` and `m` fields, `a` optional).
 pub const RELAY_LINK_VERSION: u32 = 2;
-const LINK_PREFIX: &str = "demios://pair?";
+const LINK_PREFIX: &str = "almend://pair?";
 const PROOF_LABEL: &[u8] = b"dn-pair v1 proof";
 const CHECK_LABEL: &[u8] = b"dn-pair v1 check";
 const MAX_ADDRESS_LEN: usize = 261; // a 253-character host, ':' and a 5-digit port, plus brackets
 const MAX_RELAY_URL_LEN: usize = 512;
-const MAILBOX_LABEL: &[u8] = b"dn-relay v1 mailbox";
+const MAILBOX_LABEL: &[u8] = b"dn-relay v2 mailbox";
 
-/// A Relay mailbox's id: a hash of the X25519 public key whose private key only the
-/// mailbox's owner holds (ADR-0016 §1).
+/// A Relay mailbox's id: a hash of both public keys of its owner, the X25519 key that
+/// messages are sealed to and the Ed25519 key that signs the owner's requests (ADR-0016 §1).
+/// Binding both means nobody can create someone else's mailbox under a key of their own.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct MailboxId(pub [u8; 32]);
 
 impl MailboxId {
-    /// The id of the mailbox owned by the holder of `x25519`'s private key.
-    pub fn of(x25519: &[u8; 32]) -> Self {
-        let mut input = Vec::with_capacity(MAILBOX_LABEL.len() + 32);
+    /// The id of the mailbox owned by the holder of these keys.
+    pub fn of(owner: &PublicIdentity) -> Self {
+        let mut input = Vec::with_capacity(MAILBOX_LABEL.len() + 64);
         input.extend_from_slice(MAILBOX_LABEL);
-        input.extend_from_slice(x25519);
+        input.extend_from_slice(&owner.x25519);
+        input.extend_from_slice(&owner.ed25519);
         let mut out = [0u8; 32];
         out.copy_from_slice(digest(&SHA256, &input).as_ref());
         Self(out)
@@ -155,7 +157,7 @@ fn valid_address(address: &str) -> bool {
 
 impl PairingLink {
     /// The link text, also the QR code's payload:
-    /// `demios://pair?v=1&a=<host:port>&n=<node keys>&s=<secret>&e=<expiry>`, or with a
+    /// `almend://pair?v=1&a=<host:port>&n=<node keys>&s=<secret>&e=<expiry>`, or with a
     /// Relay route `v=2`, `r=<relay url>&m=<pairing mailbox>` and `a` only if there is one.
     pub fn to_url(&self) -> Zeroizing<String> {
         let mut text = match &self.relay {
@@ -184,7 +186,7 @@ impl PairingLink {
         let query = text
             .trim()
             .strip_prefix(LINK_PREFIX)
-            .ok_or(SyncError::BadLink("it doesn't start with demios://pair"))?;
+            .ok_or(SyncError::BadLink("it doesn't start with almend://pair"))?;
         let (mut v, mut a, mut n, mut s, mut e) = (None, None, None, None, None);
         let (mut r, mut m) = (None, None);
         for pair in query.split('&') {
@@ -643,7 +645,7 @@ mod tests {
         for address in [None, Some("node.example.net:7443")] {
             let offer = relay_offer(address);
             let url = offer.link().to_url();
-            assert!(url.starts_with("demios://pair?v=2&r=https://relay.example.net/demios&m="));
+            assert!(url.starts_with("almend://pair?v=2&r=https://relay.example.net/demios&m="));
             let link = PairingLink::parse(&url, NOW).unwrap();
             assert_eq!(&link, offer.link());
             assert_eq!(link.address.as_deref(), address);

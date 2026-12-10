@@ -21,10 +21,20 @@ function newest(dir) {
 
 const built = join(pkg, "dist", "frame", "index.html");
 const force = process.argv.includes("--force");
-const inputs = Math.max(newest(join(pkg, "src")), statSync(join(pkg, "package-lock.json")).mtimeMs, statSync(join(pkg, "scripts", "build.mjs")).mtimeMs);
+const inputs = Math.max(
+  newest(join(pkg, "src")),
+  newest(join(pkg, "scripts")),
+  statSync(join(pkg, "package-lock.json")).mtimeMs,
+  statSync(join(pkg, "lib.lock.json")).mtimeMs,
+);
 if (!force && existsSync(built) && statSync(built).mtimeMs >= inputs) {
   console.log("artifact sandbox is up to date");
 } else {
-  if (!existsSync(join(pkg, "node_modules"))) run("ci", "--no-audit", "--no-fund");
+  // npm writes node_modules/.package-lock.json on every install: older than package-lock.json
+  // means the dependencies changed since (the library set, #619), so install them again.
+  const installed = join(pkg, "node_modules", ".package-lock.json");
+  if (!existsSync(installed) || statSync(installed).mtimeMs < statSync(join(pkg, "package-lock.json")).mtimeMs) {
+    run("ci", "--no-audit", "--no-fund");
+  }
   run("run", "build");
 }

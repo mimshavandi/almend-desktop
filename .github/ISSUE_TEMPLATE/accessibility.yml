@@ -1,0 +1,26 @@
+name: Report an accessibility barrier
+description: Something in Almend Desktop is hard or impossible to use.
+labels: ["accessibility"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for telling us. This issue is **public**: don't paste API keys, tokens, or private chat content.
+        You don't need to tell us about any disability, and you don't need screenshots or recordings. A plain description is enough.
+        You can also email hello@almend.ai. How we deal with reports: [ACCESSIBILITY.md](https://github.com/mimshavandi/almend-desktop/blob/main/.github/ACCESSIBILITY.md).
+  - type: textarea
+    id: what
+    attributes:
+      label: What was hard or impossible to do?
+      description: What you were trying to do, and what got in the way.
+    validations:
+      required: true
+  - type: input
+    id: tech
+    attributes:
+      label: Assistive technology (optional)
+      description: For example a screen reader, magnification, voice control or a keyboard-only setup.
+  - type: input
+    id: os
+    attributes:
+      label: Operating system (optional)

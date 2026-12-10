@@ -52,7 +52,7 @@ Hugging Face (huggingface.co, or an HF_ENDPOINT mirror) / browsing and downloadi
 The user's own AI provider (OpenAI, Anthropic, Google Gemini, or a custom OpenAI-compatible URL) / chat replies, sent with the user's own key
 MCP servers the user adds (HTTP, or local programs the user installed) / tools, called only after the approval rules above
 OAuth servers of those MCP servers / sign-in to the user's own account there; the redirect comes back to 127.0.0.1 on a random port
-This package has no self-updater: it is built without the `updater` feature, and the build fails if that feature is turned on for a Store or Flathub build. (Direct downloads from GitHub check https://github.com/mimshavandi/demios-desktop/releases/latest/download/latest.json, only when the user asks, or once per launch if the user turned on "Check for updates when Demios starts", which is off by default.)
+This package has no self-updater: it is built without the `updater` feature, and the build fails if that feature is turned on for a Store or Flathub build. (Direct downloads from GitHub check https://github.com/mimshavandi/almend-desktop/releases/latest/download/latest.json, only when the user asks, or once per launch if the user turned on "Check for updates when Demios starts", which is off by default.)
 
 How code and content run (for questions about dynamic code):
 - The app never downloads or runs executables by itself. Model files are data (GGUF weights) read by the built-in engine.
@@ -75,7 +75,7 @@ and can be wrong; the app says so next to the message box.
 
 - Restricted capability `runFullTrust`. Reason: "Win32 desktop app (Tauri/WebView2). It needs full trust to start local AI inference and the local tool servers (MCP) the user configures."
 - Age rating (IARC): answer honestly that the app shows unfiltered text from user-chosen AI models and can display links. There is no user-to-user communication.
-- Privacy policy URL: https://demios.io/privacy (live once the owner publishes it). Support contact: mahdi@demios.io (DigiNote, Inc.).
+- Privacy policy URL: https://almend.ai/privacy (live once the owner publishes it). Support contact: hello@almend.ai (DigiNote, Inc.).
 
 **Flathub** (one `finish-args` justification per line in the PR)
 
@@ -83,7 +83,7 @@ and can be wrong; the app says so next to the message box.
 - `--socket=wayland` and `--socket=fallback-x11`, `--share=ipc`, `--device=dri`: WebKitGTK UI and GPU inference.
 - `--talk-name=org.freedesktop.secrets`: store provider keys in the user's keyring (the keyring library has no Secret-portal support yet).
 - `--env=DEMIOS_SKILLS_DIR=/app/share/demios-desktop/skills`: where the bundled agent prompts are installed (not a permission).
-- No `--filesystem`: data stays in `~/.var/app/io.demios.app/`; links open through the OpenURI portal.
+- No `--filesystem`: data stays in `~/.var/app/ai.almend.app/`; links open through the OpenURI portal.
 - MCP: the Flathub build connects to remote (HTTPS) tool servers only. It can't start programs on the host and doesn't ask for `org.freedesktop.Flatpak`. The app says so where servers are added (`flatpak` cargo feature, plus a `FLATPAK_ID` check at run time).
 
 The manifest, metainfo and build steps are in [packaging/flatpak/](../../packaging/flatpak/README.md).

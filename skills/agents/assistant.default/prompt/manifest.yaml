@@ -1,6 +1,12 @@
 id: assistant.default.system
-active_version: v1
+active_version: v3
 versions:
   - version: v1
     file: v1.md
     variables: [user_name, today]
+  - version: v2
+    file: v2.md
+    variables: [user_name]
+  - version: v3
+    file: v3.md
+    variables: [user_name]

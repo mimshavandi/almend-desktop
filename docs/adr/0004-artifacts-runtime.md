@@ -1,6 +1,6 @@
 # ADR-0004: Claude-style artifacts runtime
 
-**Status:** Proposed · **Date:** 2026-11-24 · **Deciders:** project owner
+**Status:** Accepted (owner, 2026-11-30), as amended by [ADR-0024](0024-artifacts-target-architecture.md) · **Date:** 2026-11-24 · **Deciders:** project owner
 
 ## Context
 Demios artifacts are proprietary JSON (PenDocument, Excalidraw elements) rendered by bespoke editors, keep only the latest snapshot, and have no artifact identity across messages. The user wants them to behave like Claude artifacts: the model writes a self-contained thing, it renders next to the chat, it is versioned, and the model can edit it.
@@ -42,3 +42,12 @@ The fenced-block fallback for models without tool calling is removed. This follo
   - the fenced wording of "Ask to fix".
 - **What stays:** the `artifact_artifacts.alias` column is kept, always NULL, so existing databases need no migration.
 
+
+## Amendment (2026-11-30): the target architecture is ADR-0024
+The owner accepted this ADR as amended by [ADR-0024](0024-artifacts-target-architecture.md). That ADR replaces parts of the decision above:
+- React with TypeScript is the default format;
+- multi-file artifacts;
+- a fixed, offline library set resolved through an import map, which replaces "an allow-listed CDN set" above: no CDN, ever;
+- the `window.almend` permission bridge (storage, model, files, network through the egress proxy);
+- installed apps.
+The per-artifact "allow network" toggle above is replaced by per-host network through the egress proxy (ADR-0024 §4), which closes residual R6 in the [threat model](../security/artifact-sandbox.md).

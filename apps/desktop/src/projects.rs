@@ -60,7 +60,7 @@ pub fn media_type(name: &str) -> &'static str {
 
 /// A display name from a picked path: its last component, without control or bidi
 /// characters, at most [`FILE_NAME_MAX`] characters.
-fn display_name(src: &Path) -> String {
+pub(crate) fn display_name(src: &Path) -> String {
     let raw = src
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
@@ -134,6 +134,29 @@ pub fn import(
     src: &Path,
 ) -> Result<ProjectFile, ImportError> {
     project::get_project(conn, project_id).map_err(ImportError::Store)?;
+    let dir = project::project_dir(root, project_id);
+    let (id, size, sha256) = copy_in(&dir, src)?;
+    let fin = dir.join(id.to_string());
+    let name = display_name(src);
+    let new = NewProjectFile {
+        id,
+        media_type: media_type(&name).into(),
+        name,
+        size,
+        sha256,
+        source_path: Some(src.display().to_string()),
+    };
+    project::add_file(conn, project_id, new, MAX_FILES).map_err(|e| {
+        let _ = std::fs::remove_file(&fin);
+        ImportError::Store(e)
+    })
+}
+
+/// Copies `src` into `dir` (created `0700`) under a new id, checking the opened handle, at
+/// most [`MAX_FILE_BYTES`]: written to `<id>.part` and renamed when complete, so a crash
+/// never leaves a half file under a real id. Returns the id, size and SHA-256. Shared by
+/// project files and chat files (#370).
+pub(crate) fn copy_in(dir: &Path, src: &Path) -> Result<(Id, u64, String), ImportError> {
     let mut input = std::fs::File::open(src).map_err(ImportError::Unreadable)?;
     // Check the opened handle, not the path, so the file can't be swapped in between.
     let meta = input.metadata().map_err(ImportError::Unreadable)?;
@@ -143,8 +166,7 @@ pub fn import(
     if meta.len() > MAX_FILE_BYTES {
         return Err(ImportError::TooLarge);
     }
-    let dir = project::project_dir(root, project_id);
-    private_dir(&dir).map_err(ImportError::Unreadable)?;
+    private_dir(dir).map_err(ImportError::Unreadable)?;
     let id = Id::new();
     let part = dir.join(format!("{id}.part"));
     let fin = dir.join(id.to_string());
@@ -171,26 +193,13 @@ pub fn import(
         std::fs::rename(&part, &fin).map_err(ImportError::Unreadable)?;
         Ok((total, hex(&hash.finalize())))
     })();
-    let (size, sha256) = match copied {
-        Ok(v) => v,
+    match copied {
+        Ok((size, sha256)) => Ok((id, size, sha256)),
         Err(e) => {
             let _ = std::fs::remove_file(&part);
-            return Err(e);
+            Err(e)
         }
-    };
-    let name = display_name(src);
-    let new = NewProjectFile {
-        id,
-        media_type: media_type(&name).into(),
-        name,
-        size,
-        sha256,
-        source_path: Some(src.display().to_string()),
-    };
-    project::add_file(conn, project_id, new, MAX_FILES).map_err(|e| {
-        let _ = std::fs::remove_file(&fin);
-        ImportError::Store(e)
-    })
+    }
 }
 
 /// Deletes the local copies of purged files and the folders of purged projects.
@@ -200,14 +209,14 @@ pub fn remove_copies(root: &Path, purged: &project::Purged) {
         match std::fs::remove_file(&path) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => eprintln!("could not delete a project file copy: {e}"),
+            Err(e) => tracing::warn!("could not delete a project file copy: {e}"),
         }
     }
     for p in &purged.projects {
         match std::fs::remove_dir_all(project::project_dir(root, *p)) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => eprintln!("could not delete a project's files folder: {e}"),
+            Err(e) => tracing::warn!("could not delete a project's files folder: {e}"),
         }
     }
 }
@@ -237,7 +246,7 @@ pub fn sweep(conn: &Connection, root: &Path) -> dn_store::Result<()> {
                 std::fs::remove_file(&path)
             };
             if let Err(e) = r {
-                eprintln!("could not remove a stray project file: {e}");
+                tracing::warn!("could not remove a stray project file: {e}");
             }
             continue;
         };
@@ -255,7 +264,7 @@ pub fn sweep(conn: &Connection, root: &Path) -> dn_store::Result<()> {
                     std::fs::remove_file(&p)
                 };
                 if let Err(e) = r {
-                    eprintln!("could not remove a stray project file: {e}");
+                    tracing::warn!("could not remove a stray project file: {e}");
                 }
             }
         }
@@ -268,6 +277,12 @@ pub fn sweep(conn: &Connection, root: &Path) -> dn_store::Result<()> {
 pub fn purge_on_start(conn: &Connection, root: &Path) -> dn_store::Result<()> {
     let purged = project::purge_deleted(conn, dn_store::now_ms())?;
     remove_copies(root, &purged);
+    // Their data definitions go with them (kept until now, so Undo of a delete keeps them).
+    for p in &purged.projects {
+        if let Err(e) = dn_data::definitions::store::delete_project(conn, *p) {
+            tracing::warn!("could not delete a purged project's definitions: {e}");
+        }
+    }
     sweep(conn, root)
 }
 
@@ -380,11 +395,12 @@ pub async fn move_conversation(
     project_id: Option<Id>,
 ) -> IpcResult<Option<Id>> {
     crate::commands::blocking(&state, move |s| {
-        Ok(store::set_conversation_project(
-            &*s.db()?,
-            conversation_id,
-            project_id,
-        )?)
+        let db = s.db()?;
+        let before = store::set_conversation_project(&db, conversation_id, project_id)?;
+        // The chat reads another project's memories now: its frozen profile goes (#346).
+        crate::chat_profile::forget_chat(&db, conversation_id)
+            .map_err(|e| IpcError::new("storage", format!("Couldn't move the chat: {e}")))?;
+        Ok(before)
     })
     .await
 }
@@ -435,7 +451,7 @@ pub fn add_files(s: &AppState, project_id: Id, paths: &[PathBuf]) -> IpcResult<A
             }
             Err(e) => {
                 if let ImportError::Unreadable(io) = &e {
-                    eprintln!("could not add a project file: {io}");
+                    tracing::warn!("could not add a project file: {io}");
                 }
                 let reason = match e {
                     ImportError::Store(dn_store::StoreError::Invalid(w)) => w,

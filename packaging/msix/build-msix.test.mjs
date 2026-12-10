@@ -42,7 +42,7 @@ test("the placeholder identity builds a test package but not a store one", () =>
   const id = resolveIdentity(placeholders, real, { store: true });
   assert.equal(id.identityName, real.MSIX_IDENTITY_NAME);
   assert.equal(id.publisher, real.MSIX_PUBLISHER);
-  assert.equal(id.displayName, "Demios Desktop");
+  assert.equal(id.displayName, "Almend Desktop");
 });
 
 test("bad identity values are refused", () => {
@@ -70,10 +70,10 @@ test("the manifest is filled, escaped and declares only the agreed capabilities"
   assert.match(xml, /Name="12345DigiNoteInc\.DemiosDesktop"/);
   assert.match(xml, /Publisher="CN=1A2B3C4D-1111-2222-3333-444455556666"/);
   assert.match(xml, /Version="0\.1\.0\.0"/);
-  assert.match(xml, /Executable="demios-desktop\.exe"/);
+  assert.match(xml, /Executable="almend-desktop\.exe"/);
   assert.match(xml, /<DisplayName>A &amp; B &lt;x&gt;<\/DisplayName>/);
   assert.match(xml, /EntryPoint="Windows\.FullTrustApplication"/);
-  assert.match(xml, /<uap:Protocol Name="demios">/);
+  assert.match(xml, /<uap:Protocol Name="almend">/);
   const caps = [...xml.matchAll(/<(?:\w+:)?Capability Name="([^"]+)"/g)].map((m) => m[1]);
   assert.deepEqual(caps.sort(), ["internetClient", "runFullTrust"]);
   assert.doesNotMatch(xml.replace(/<!--[\s\S]*?-->/g, ""), /\{\{|\}\}/);

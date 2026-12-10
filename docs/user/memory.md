@@ -1,0 +1,30 @@
+# Memory
+
+**Settings › Memory** lists everything Almend remembers about you and your projects. It is a short list you can read in full and change; past chats aren't memory.
+
+## The switches
+
+- **Use memory** turns memory on or off. Off, chats neither read nor add memories. What's in the list stays until you delete it, and you can still edit it.
+- **Remember without asking** saves what Almend learns from your own messages straight away. Anything learned from mail, web pages or files other people wrote always waits for you.
+- Almend never saves health details, money matters, ID numbers or passwords.
+
+## Waiting for you
+
+Suggestions appear here with where each came from. **Keep** adds it, **Edit** changes the text and keeps it, and **Dismiss** removes it (with Undo). There is no "Keep all": each one gets a look. A suggestion learned from someone else's content is marked **From someone else** and is written as what they said, not as a fact.
+
+## The list
+
+Search, filter by kind, subject or place (everywhere, or one project), add a memory, or edit and delete one. **Why** shows where a memory came from, who wrote it, its earlier versions and when it was last used.
+
+## People, organisations and projects
+
+The tabs **People**, **Organisations** and **Projects** list who and what your memories are about. Open one to see its other names (an address, a spelling, a domain), its links ("Works at", "Member of", threads) and where each came from. Things made from your mail's headers are shown at once, marked "From your mail", and you can remove them; a removed one isn't made again from the same mail.
+
+- **Merge with…** moves one entry's names, links and memories into another of the same kind, with Undo.
+- **Delete** removes the entry and its links. The memories about it stay, with the name as plain text.
+- **Waiting for you** also holds link suggestions and possible merges. Two entries with the same name are only merged if you say so. A link learned from someone else's content is shown as what they said.
+
+## Export and delete all
+
+- **Export memories** saves the memories, their sources and earlier versions, and the people, organisations and projects, as a JSON file. The file isn't encrypted.
+- **Delete all memories** deletes the memories, the suggestions waiting, and the people, organisations and projects in them, for the account and your projects. You can undo it for a few seconds. Add-on memories stay: each add-on's page deletes its own, and neither the export nor this page includes them.

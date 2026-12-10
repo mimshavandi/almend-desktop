@@ -6,7 +6,11 @@
 // Runs against the dev fake model (debug build, `--features dev-fake-model`).
 
 import { $, $$, browser, expect } from "@wdio/globals";
+import { finalAnswer } from "./answers.mjs";
 import http from "node:http";
+
+// What the dev fake model says once an artifact tool call worked (apps/desktop/src/fake.rs).
+const DONE = "Done. The artifact is open next to the chat.";
 
 const byTestId = (id) => $(`[data-testid="${id}"]`);
 const textOf = (el) => browser.execute((e) => e.textContent ?? "", el);
@@ -55,23 +59,36 @@ function spyServer() {
   return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, hits, port: server.address().port })));
 }
 
+/** Below 1024 CSS px the artifact pane is a full overlay over the chat (design system §3),
+ *  which is what a person on a small screen sees. CI runners' screens vary (#392: one couldn't
+ *  hold the 1280×820 window, so the window was clamped and the narrow layout was used). */
+function paneIsOverlay() {
+  return browser.execute(() => {
+    const p = document.querySelector('[data-testid="artifact-pane"]');
+    return p !== null && getComputedStyle(p).position === "fixed";
+  });
+}
+
+/** Shows or hides the artifact pane with the title bar's button, as a person would. */
+async function setPane(open) {
+  const label = open ? "Show artifacts" : "Hide artifacts";
+  const button = await $(`button[aria-label="${label}"]`);
+  if (await button.isExisting()) await button.click();
+  await browser.waitUntil(
+    async () => (await $('[data-testid="artifact-pane"]').isExisting()) === open,
+    { timeout: 10_000, timeoutMsg: `the artifact pane didn't ${open ? "open" : "close"}` },
+  );
+}
+
+/** Sends a message. With the pane over the chat (narrow window), it's hidden first to reach the
+ *  message box, and the caller shows it again with `setPane(true)` when it needs it. */
 async function send(text) {
+  if (await paneIsOverlay()) await setPane(false);
   const box = await byTestId("composer-input");
   await box.waitForEnabled({ timeout: 30_000, timeoutMsg: "composer stayed disabled (no model?)" });
   await box.click();
   await box.setValue(text);
   await browser.keys("Enter");
-}
-
-async function lastAnswerDone(count) {
-  await browser.waitUntil(
-    async () => {
-      const list = await $$('[data-testid="message-assistant"]');
-      if (list.length < count) return false;
-      return (await list[list.length - 1].getAttribute("data-status")) === "complete";
-    },
-    { timeout: 60_000, timeoutMsg: `answer ${count} never completed` },
-  );
 }
 
 /** Runs `fn` with the shown artifact frame as the browsing context, then switches back. */
@@ -123,10 +140,11 @@ describe("artifacts", () => {
 
   it("Windows: creates, renders (in the artifact webview), updates and restores an artifact", async function () {
     if (!WINDOWS) this.skip();
+    console.log("viewport:", JSON.stringify(await browser.execute(() => [innerWidth, innerHeight, devicePixelRatio])));
     await (await byTestId("new-chat")).waitForExist({ timeout: 60_000 });
     await (await byTestId("new-chat")).click();
     await send("Make an HTML artifact");
-    await lastAnswerDone(1);
+    await finalAnswer(1, DONE);
     const card = await byTestId("artifact-card");
     await card.waitForExist({ timeout: 30_000, timeoutMsg: "no artifact card in the answer" });
     expect(await textOf(card)).toContain("Fake artifact");
@@ -149,7 +167,8 @@ describe("artifacts", () => {
     expect(Math.abs(st.shown.y - r.y)).toBeLessThan(2);
 
     await send("Please update the artifact");
-    await lastAnswerDone(2);
+    await finalAnswer(2, DONE);
+    await setPane(true);
     await browser.waitUntil(async () => /^v2 · model/.test(await versionLabel()), { timeout: 20_000 });
     await frameReady();
     await (await byTestId("version-prev")).click();
@@ -168,7 +187,7 @@ describe("artifacts", () => {
 
     // 1. Ask for an HTML artifact: a card in the answer, the pane renders v1 in the sandbox.
     await send("Make an HTML artifact");
-    await lastAnswerDone(1);
+    await finalAnswer(1, DONE);
     const card = await byTestId("artifact-card");
     await card.waitForExist({ timeout: 30_000, timeoutMsg: "no artifact card in the answer" });
     expect(await textOf(card)).toContain("Fake artifact");
@@ -180,7 +199,8 @@ describe("artifacts", () => {
 
     // 2. Update → v2 (an exact-match patch through artifact_update).
     await send("Please update the artifact");
-    await lastAnswerDone(2);
+    await finalAnswer(2, DONE);
+    await setPane(true);
     await frameHeading("Version two");
     expect(await versionLabel()).toMatch(/^v2 · model/);
 
@@ -286,5 +306,84 @@ describe("artifacts", () => {
     // ...and no IPC call went through (the raw handler message created no conversation).
     await browser.pause(500);
     expect(await conversationCount()).toBe(conversationsBefore);
+  });
+
+  // ADR-0024 §3: a TSX artifact imports from the library set, served at /lib/ by the app, on
+  // every platform. The artifact reports what rendered through the pane's issue list.
+  it("a React artifact renders with libraries from the set (recharts, lucide-react, Tailwind)", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a chart artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-libs "), { timeout: 60_000 })
+      .catch(async () => {
+        // What the artifact said instead (a library that didn't load, a refused import).
+        throw new Error(`the chart artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-libs ") + "dn-libs ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("chart artifact:", JSON.stringify(r));
+    // The app freezes Object.prototype in its own window only (FREEZE_PROTOTYPE_SCRIPT), never
+    // in an artifact frame, which behaves like a browser on every engine.
+    expect(r).toEqual({ origin: "null", frozenPrototype: false, charts: 1, icons: 1, tailwindPadding: "16px" });
+    expect(await browser.execute(() => Object.isFrozen(Object.prototype))).toBe(true);
+  });
+
+  // ADR-0024 §2: a multi-file artifact goes through the store and IPC with its file table, and
+  // the frame links its modules, JSON and CSS (on Windows, in the artifact webview).
+  it("a multi-file React artifact renders, its modules linked in the frame", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a multi-file artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-files "), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`the multi-file artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-files ") + "dn-files ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("multi-file artifact:", JSON.stringify(r));
+    expect(r).toEqual({ origin: "null", charts: 1, points: 3, color: "rgb(1, 2, 3)" });
+  });
+
+  // ADR-0024 §4: an artifact that asks for storage gets window.almend over its render's port,
+  // and every call goes through the app's checks in Rust (on Windows, through the artifact
+  // webview's relay). There's no way to allow it yet, so every call is refused.
+  it("window.almend is there, refuses storage until the person allows it in the pane, then works", async () => {
+    await (await byTestId("new-chat")).click();
+    await send("Make a storage artifact");
+    await finalAnswer(1, DONE);
+    await setPane(true);
+    const issues = await byTestId("artifact-issues");
+    const issueText = () => browser.execute((e) => e.textContent ?? "", issues);
+    await browser
+      .waitUntil(async () => (await issueText()).includes("dn-bridge "), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`the storage artifact never reported; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const text = await issueText();
+    const json = text.slice(text.indexOf("dn-bridge ") + "dn-bridge ".length);
+    const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
+    console.log("storage artifact:", JSON.stringify(r));
+    expect(r).toEqual({ almend: "object", port: "undefined", set: "not_allowed", keys: "not_allowed" });
+
+    // The pane asks (outside the frame); Allow shows the artifact again, and storage works.
+    await (await byTestId("artifact-permission-allow-storage")).click();
+    await browser
+      .waitUntil(async () => (await issueText()).includes('"set":"ok"'), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`storage didn't work after Allow; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const after = await issueText();
+    const j = after.slice(after.lastIndexOf("dn-bridge ") + "dn-bridge ".length);
+    expect(JSON.parse(j.slice(0, j.indexOf("}") + 1))).toEqual({ almend: "object", port: "undefined", set: "ok", keys: "ok" });
   });
 });

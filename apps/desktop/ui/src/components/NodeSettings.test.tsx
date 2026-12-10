@@ -117,14 +117,14 @@ describe("Settings › Node (ADR-0014)", () => {
     const connect = within(dialog).getByRole("button", { name: "Connect" }) as HTMLButtonElement;
     expect(connect.disabled).toBe(true);
     fireEvent.change(within(dialog).getByLabelText("Pairing link"), {
-      target: { value: "  demios://pair?v=1&a=nas:7443  " },
+      target: { value: "  almend://pair?v=1&a=nas:7443  " },
     });
     fireEvent.click(connect);
     const numbers = await within(dialog).findByTestId("check-numbers");
     expect(numbers.textContent).toBe("4821 0937 5512");
     expect(numbers.getAttribute("aria-label")).toBe("4821, 0937, 5512");
     expect(within(dialog).getByText("Waiting for you to confirm on the Node…")).toBeTruthy();
-    expect(f.calls[0]).toEqual(["begin", "demios://pair?v=1&a=nas:7443"]);
+    expect(f.calls[0]).toEqual(["begin", "almend://pair?v=1&a=nas:7443"]);
     f.confirmOnNode(paired);
     expect(await screen.findByRole("heading", { name: /Home server/ })).toBeTruthy();
     expect(screen.queryByTestId("join-node-dialog")).toBeNull();
@@ -135,11 +135,32 @@ describe("Settings › Node (ADR-0014)", () => {
     show(f.api);
     fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
     const dialog = await screen.findByTestId("join-node-dialog");
-    fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "demios://pair?x" } });
+    fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "almend://pair?x" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     fireEvent.click(await within(dialog).findByRole("button", { name: "They don't match" }));
     expect(await within(dialog).findByText(/Pairing stopped. Nothing was shared/)).toBeTruthy();
     expect(f.calls).toContainEqual(["cancel"]);
+  });
+
+  it("Cancel while connecting stops the join on this computer too", async () => {
+    let finish: (v: JoinStarted) => void = () => {};
+    const f = fake(none, {
+      nodeJoinBegin: () =>
+        new Promise<JoinStarted>((resolve) => {
+          finish = resolve;
+        }),
+    });
+    show(f.api);
+    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    const dialog = await screen.findByTestId("join-node-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Pairing link"), {
+      target: { value: "almend://pair?v=1&a=nas:7443" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    await within(dialog).findByText("Connecting…");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(f.calls).toContainEqual(["cancel"]));
+    finish({ numbers: ["1", "2", "3"], address: "nas:7443" });
   });
 
   it("a bad link shows the reason in the dialog, which stays open", async () => {
@@ -151,7 +172,7 @@ describe("Settings › Node (ADR-0014)", () => {
     show(f.api);
     fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
     const dialog = await screen.findByTestId("join-node-dialog");
-    fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "demios://pair?old" } });
+    fireEvent.change(within(dialog).getByLabelText("Pairing link"), { target: { value: "almend://pair?old" } });
     fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
     expect(await within(dialog).findByRole("alert")).toBeTruthy();
     expect(within(dialog).getByText(/expired or was already used/)).toBeTruthy();

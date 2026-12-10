@@ -1,0 +1,46 @@
+#!/bin/sh
+# almend-sandbox-remove: unloads and removes the sandbox launcher's AppArmor profile, when the
+# person removes the permission in Settings › Tools (ADR-0021 Amendment B).
+#
+# Run as root by pkexec, through the polkit action ai.almend.sandbox.remove. It takes no
+# arguments and uses nothing from its environment.
+#
+# Exit codes:
+#   0   removed (or there was nothing to remove)
+#   13  the file is gone, but AppArmor still has the rule loaded
+#   64  called with arguments
+#   77  not run as root
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH
+umask 022
+
+if [ "$#" -ne 0 ]; then
+    echo "almend-sandbox-remove: takes no arguments" >&2
+    exit 64
+fi
+if [ "$(id -u)" -ne 0 ]; then
+    echo "almend-sandbox-remove: must run as root (through pkexec)" >&2
+    exit 77
+fi
+
+PROFILE=usr.bin.dn-sandbox-launch
+NAME=dn-sandbox-launch
+DST=/etc/apparmor.d/$PROFILE
+
+if [ -d /sys/kernel/security/apparmor ]; then
+    if [ -e "$DST" ] && command -v apparmor_parser >/dev/null 2>&1; then
+        apparmor_parser -R "$DST" >/dev/null 2>&1 || true
+    fi
+    # Still loaded (the file was already gone): unload it by its name.
+    if grep -qx "$NAME (unconfined)" /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+        printf '%s' "$NAME" > /sys/kernel/security/apparmor/.remove || true
+    fi
+fi
+rm -f "$DST" "$DST.almend-new" "$DST.almend-old"
+rm -f /var/cache/apparmor/*/"$PROFILE" 2>/dev/null || true
+# Removed means unloaded too: say so if the kernel still has it.
+if grep -q "^$NAME " /sys/kernel/security/apparmor/profiles 2>/dev/null; then
+    exit 13
+fi
+exit 0

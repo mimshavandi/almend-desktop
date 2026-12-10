@@ -10,10 +10,17 @@ model_slots:
     user_configurable: true
 skills: [text.summarize, notes.find_and_read, clock.now]
 tools:
-  - "mcp.filesystem.*"
+  # Every tool server the person added or connected (#530). Each tool still has its risk level,
+  # approvals and the person's per-tool choice in the executor; a chat's skill only narrows.
+  - "mcp.*"
   - artifact.create
   - artifact.update
   - artifact.rewrite
+  # Built in: a WCAG contrast ratio worked out in code; offered only with a skill that names it.
+  - contrast.check
+  # Fact sheets and computed figures for a project's CSV and spreadsheet files (#366); read-only.
+  - data.profile
+  - data.aggregate
   # Tools of the add-ons built into this copy (ADR-0013). They still ask per their tier.
   - "plugin.*"
 policies:

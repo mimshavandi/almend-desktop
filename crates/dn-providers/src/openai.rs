@@ -168,7 +168,6 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             headers: OpenAi(inner.clone()).headers(),
             body: Some(body(&inner, &model, &req)),
             optional: OPTIONAL.to_vec(),
-            secret: inner.key(),
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
@@ -185,11 +184,16 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             }
             let v: Value = serde_json::from_str(&ev.data).map_err(|e| bad_response(&id, e))?;
             if let Some(err) = v.get("error") {
-                return Err(stream_error(&id, &err.to_string(), inner.key()));
+                return Err(stream_error(&id, &err.to_string()));
             }
             if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
                 usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0) as u32;
                 usage.output_tokens = u["completion_tokens"].as_u64().unwrap_or(0) as u32;
+                // Part of `prompt_tokens` (OpenAI caches automatically; servers that don't
+                // report it leave 0).
+                usage.cached_input_tokens = u["prompt_tokens_details"]["cached_tokens"]
+                    .as_u64()
+                    .unwrap_or(0) as u32;
             }
             let Some(choice) = v["choices"].get(0) else {
                 continue;
@@ -299,7 +303,6 @@ impl ProviderAdapter for OpenAi {
                 headers,
                 body: None,
                 optional: vec![],
-                secret: self.0.key(),
                 first_byte: self.0.cfg.first_byte_timeout,
             })
             .await?;

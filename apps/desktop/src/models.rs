@@ -712,6 +712,7 @@ mod tests {
             base_url: base_url.into(),
             family: dn_providers::ServerFamily::Unknown,
             models,
+            forwards: None,
         }
     }
 
@@ -892,6 +893,8 @@ mod tests {
             response_schema: None,
             reasoning: Default::default(),
             caller: "chat.reply".into(),
+            cache_prefix: None,
+            adapter: None,
         });
         let mut text = String::new();
         let mut calls = vec![];

@@ -292,7 +292,7 @@ impl RelayOffer {
         let mailbox = DeviceKeys::generate()?;
         let route = RelayRoute {
             url: relay_url.to_owned(),
-            mailbox: MailboxId::of(&mailbox.public().x25519),
+            mailbox: MailboxId::of(&mailbox.public()),
         };
         let offer = PairingOffer::with_route(address, Some(route), node, now)?;
         relay.create(&mailbox, now + OFFER_TTL_SECS).await?;
@@ -308,7 +308,7 @@ impl RelayOffer {
     }
 
     fn mailbox_id(&self) -> MailboxId {
-        MailboxId::of(&self.mailbox.public().x25519)
+        MailboxId::of(&self.mailbox.public())
     }
 
     /// Fetches the pairing mailbox. `Ok(None)` while nothing has come (call again until
@@ -488,7 +488,7 @@ pub async fn join_through_relay(
         return Err(SyncError::OfferClosed);
     }
     let reply = DeviceKeys::generate()?;
-    let reply_id = MailboxId::of(&reply.public().x25519);
+    let reply_id = MailboxId::of(&reply.public());
     relay.create(&reply, link.expires_at).await?;
     let me = keys.public();
     let proof = join_proof(link, &me, &relay_binding(&link.node, &route.mailbox));
@@ -532,7 +532,7 @@ impl RelayJoinPending {
     }
 
     fn check(&self, keys: &DeviceKeys, sealed: &[u8]) -> Result<()> {
-        let mailbox = MailboxId::of(&self.reply.public().x25519);
+        let mailbox = MailboxId::of(&self.reply.public());
         let signed = open(keys, &mailbox, ANSWER_INFO, sealed)?;
         let (body_bytes, sig) = unpack(&signed)?;
         self.node
@@ -610,7 +610,7 @@ pub(crate) mod memory {
 
     impl PairingRelay for MemoryRelay {
         async fn create(&self, owner: &DeviceKeys, expires_at: u64) -> Result<()> {
-            let id = MailboxId::of(&owner.public().x25519);
+            let id = MailboxId::of(&owner.public());
             let mut boxes = self.boxes.lock().unwrap();
             if boxes.contains_key(&id) {
                 return Err(refused("that mailbox exists"));
@@ -643,14 +643,14 @@ pub(crate) mod memory {
         }
 
         async fn fetch(&self, owner: &DeviceKeys) -> Result<Option<Vec<u8>>> {
-            let id = MailboxId::of(&owner.public().x25519);
+            let id = MailboxId::of(&owner.public());
             let boxes = self.boxes.lock().unwrap();
             let b = boxes.get(&id).ok_or_else(|| refused("no such mailbox"))?;
             Ok(if b.closed { None } else { b.message.clone() })
         }
 
         async fn close(&self, owner: &DeviceKeys) -> Result<()> {
-            let id = MailboxId::of(&owner.public().x25519);
+            let id = MailboxId::of(&owner.public());
             if let Some(b) = self.boxes.lock().unwrap().get_mut(&id) {
                 b.closed = true;
                 b.message = None;
@@ -959,7 +959,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
-        let reply = MailboxId::of(&pending.reply.public().x25519);
+        let reply = MailboxId::of(&pending.reply.public());
         let answer = |signer: &DeviceKeys, request: [u8; 32]| {
             let body = serde_json::to_vec(&AnswerBody {
                 mailbox: reply.to_b64(),
@@ -1039,6 +1039,6 @@ mod tests {
             .await
             .unwrap();
         assert_ne!(a.mailbox_id(), b.mailbox_id());
-        assert_ne!(a.mailbox_id(), MailboxId::of(&node.public().x25519));
+        assert_ne!(a.mailbox_id(), MailboxId::of(&node.public()));
     }
 }

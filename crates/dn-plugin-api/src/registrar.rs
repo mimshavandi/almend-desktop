@@ -5,8 +5,9 @@ use crate::error::{ErrorKind, PluginError};
 use crate::host::Host;
 use crate::id::check_name;
 use crate::manifest::{Permission, PluginManifest, risk_floor};
-use crate::schedule::{MissedRunRule, Schedule};
+use crate::schedule::{LocalNow, MissedRunRule, Schedule};
 use crate::settings::SettingsPanel;
+use crate::view::{ViewDecl, ViewHandler};
 use crate::{BoxFuture, Id, RiskTier, ToolResult, Untrusted};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -208,6 +209,18 @@ pub struct JobContext {
     pub deadline: i64,
     /// Cancelled when the run must stop.
     pub cancel: CancelToken,
+    /// The scheduler's time when the run started, Unix seconds: the same clock that decided
+    /// the run was due. A job uses it for "now" rather than reading its own.
+    pub now: i64,
+    /// The person's time zone as an IANA name (`Europe/Berlin`), the one the scheduler and
+    /// the usage by local day follow: on desktop this computer's, on a Node its configured
+    /// zone. `None` when the system's zone has no IANA name.
+    pub time_zone: Option<String>,
+    /// `now` on the person's clock: local date, weekday and time of day, computed by the
+    /// host with its time zone database exactly as the scheduler computes due times. Known
+    /// even when the zone has no IANA name (its rules are still known). `None` only when the
+    /// host gave no time ([`JobContext::with_time`]).
+    pub local: Option<LocalNow>,
 }
 
 impl JobContext {
@@ -232,8 +245,37 @@ impl JobContext {
             covers_runs,
             deadline,
             cancel,
+            now: scheduled_for,
+            time_zone: None,
+            local: None,
         }
     }
+
+    /// With the scheduler's time, the person's time zone and the local time (set by the
+    /// host; until then `now` is the scheduled time and the zone and local time unknown).
+    pub fn with_time(mut self, now: i64, time_zone: Option<String>, local: LocalNow) -> Self {
+        self.now = now;
+        self.time_zone = time_zone;
+        self.local = Some(local);
+        self
+    }
+}
+
+/// How a job's run ended, when it didn't fail.
+#[non_exhaustive]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JobOutcome {
+    /// It did its work.
+    Done,
+    /// "Not now": the job couldn't do its work yet (the mail it waits for hasn't arrived,
+    /// say). It isn't a run and isn't a failure. The same scheduled time runs again, late,
+    /// at `until` (Unix seconds), or as soon as quiet hours and pause-all allow after it.
+    /// The host moves `until` to at least a minute from now, and never past the job's next
+    /// scheduled time: that one runs instead.
+    Defer {
+        /// When to try again, Unix seconds.
+        until: i64,
+    },
 }
 
 /// Runs a background job.
@@ -243,7 +285,7 @@ pub trait JobHandler: Send + Sync {
         &'a self,
         host: &'a Host,
         ctx: &'a JobContext,
-    ) -> BoxFuture<'a, Result<(), PluginError>>;
+    ) -> BoxFuture<'a, Result<JobOutcome, PluginError>>;
 }
 
 /// A skill, as `SKILL.md` text. The host parses it with the same parser and rules as the
@@ -285,6 +327,18 @@ pub struct RegisteredJob {
     pub handler: Arc<dyn JobHandler>,
 }
 
+/// A registered view.
+#[derive(Clone)]
+pub struct RegisteredView {
+    /// The declaration.
+    pub decl: ViewDecl,
+    /// The handler, run at the `read` tier.
+    pub handler: Arc<dyn ViewHandler>,
+}
+
+/// The most views one add-on can register.
+pub const MAX_VIEWS: usize = 10;
+
 /// Everything one add-on registered.
 #[derive(Clone, Default)]
 pub struct Registrations {
@@ -296,6 +350,8 @@ pub struct Registrations {
     pub jobs: Vec<RegisteredJob>,
     /// Its settings panel, if any.
     pub settings: Option<SettingsPanel>,
+    /// Its views (ADR-0013 §9.3).
+    pub views: Vec<RegisteredView>,
 }
 
 /// Collects an add-on's registrations, checking each one as it comes.
@@ -421,6 +477,39 @@ impl Registrar {
         }
         panel.validate()?;
         self.out.settings = Some(panel);
+        Ok(())
+    }
+
+    /// Registers a view (ADR-0013 §9.3). Its handler runs at the `read` tier. Refuses a bad
+    /// or repeated id, an empty or long title, and more than [`MAX_VIEWS`] views.
+    pub fn view(
+        &mut self,
+        decl: ViewDecl,
+        handler: Arc<dyn ViewHandler>,
+    ) -> Result<(), PluginError> {
+        check_name("view id", &decl.id)?;
+        if self.out.views.iter().any(|v| v.decl.id == decl.id) {
+            return Err(PluginError::invalid(format!(
+                "The view `{}` is registered twice",
+                decl.id
+            )));
+        }
+        if decl.title.trim().is_empty()
+            || decl.title.chars().count() > 60
+            || decl.title.chars().any(crate::view::hidden)
+        {
+            return Err(PluginError::invalid(format!(
+                "The view `{}` needs a title of 1 to 60 characters, with no control or \
+                 text-direction characters",
+                decl.id
+            )));
+        }
+        if self.out.views.len() >= MAX_VIEWS {
+            return Err(PluginError::invalid(format!(
+                "An add-on can register at most {MAX_VIEWS} views"
+            )));
+        }
+        self.out.views.push(RegisteredView { decl, handler });
         Ok(())
     }
 

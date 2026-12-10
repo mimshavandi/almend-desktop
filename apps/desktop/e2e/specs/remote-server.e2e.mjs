@@ -4,6 +4,7 @@
 
 import { $, $$, browser, expect } from "@wdio/globals";
 import http from "node:http";
+import { finalAnswer } from "./answers.mjs";
 
 const byTestId = (id) => $(`[data-testid="${id}"]`);
 const textOf = (el) => browser.execute((e) => e.textContent ?? "", el);
@@ -24,7 +25,8 @@ function sse(res, chunks, finish) {
   res.end(out);
 }
 
-/** A mock Ollama: `/v1/models`, `/api/version`, `/api/show`, streaming chat with a tool call. */
+/** A mock Ollama: `/v1/models`, `/api/version`, `/api/show`, `/api/ps` (the model is loaded,
+ * so Demios knows its context size, ADR-0020 §2.1), streaming chat with a tool call. */
 function mockServer() {
   const chats = [];
   const server = http.createServer((req, res) => {
@@ -38,6 +40,9 @@ function mockServer() {
       } else if (req.method === "GET" && req.url === "/api/version") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ version: "0.12.0" }));
+      } else if (req.method === "GET" && req.url === "/api/ps") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "mock-chat", model: "mock-chat", context_length: 8192 }] }));
       } else if (req.method === "POST" && req.url === "/api/show") {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ capabilities: ["completion", "tools"] }));
@@ -84,19 +89,6 @@ async function send(text) {
   await box.click();
   await box.setValue(text);
   await browser.keys("Enter");
-}
-
-async function lastAnswer(count) {
-  await browser.waitUntil(
-    async () => {
-      const list = await $$('[data-testid="message-assistant"]');
-      if (list.length < count) return false;
-      return (await list[list.length - 1].getAttribute("data-status")) === "complete";
-    },
-    { timeout: 60_000, timeoutMsg: `answer ${count} never completed` },
-  );
-  const list = await $$('[data-testid="message-assistant"]');
-  return textOf(list[list.length - 1]);
 }
 
 describe("OpenAI-compatible server", () => {
@@ -181,7 +173,7 @@ describe("OpenAI-compatible server", () => {
     // Chat streams from the server.
     await (await byTestId("new-chat")).click();
     await send("Hello there");
-    expect(await lastAnswer(1)).toContain("Hello from the mock server.");
+    await finalAnswer(1, "Hello from the mock server.");
     const first = mock.chats[0];
     expect(first.model).toBe("mock-chat");
     expect(first.stream).toBe(true);
@@ -190,7 +182,7 @@ describe("OpenAI-compatible server", () => {
 
     // A tool call from the server runs: the artifact opens, and the result goes back.
     await send("Please make an artifact");
-    expect(await lastAnswer(2)).toContain("The artifact is open.");
+    await finalAnswer(1, "The artifact is open.");
     const card = await byTestId("artifact-card");
     await card.waitForExist({ timeout: 30_000, timeoutMsg: "no artifact card for the server's tool call" });
     expect(await textOf(card)).toContain("Mock server artifact");

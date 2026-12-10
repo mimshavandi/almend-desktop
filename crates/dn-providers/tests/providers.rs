@@ -33,6 +33,8 @@ fn request(model: &str, caller: &str) -> ChatRequest {
         response_schema: None,
         reasoning: Reasoning::Auto,
         caller: caller.into(),
+        cache_prefix: None,
+        adapter: None,
     }
 }
 
@@ -124,6 +126,30 @@ fn text_deltas(evs: &[StreamEvent]) -> usize {
         .count()
 }
 
+// ---------- Adapters ----------
+
+/// A LoRA adapter can't be applied by a provider: the request is refused before anything is
+/// sent, never answered without it (#589).
+#[tokio::test]
+async fn every_provider_refuses_an_adapter() {
+    for (kind, model) in [
+        (ProviderKind::OpenAi, "byok:p:gpt-4o-mini"),
+        (ProviderKind::Anthropic, "byok:p:claude"),
+        (ProviderKind::Gemini, "byok:p:gemini"),
+    ] {
+        let srv = serve(vec![]).await;
+        let p = build(cfg("p", kind, &srv.base)).unwrap();
+        let mut req = request(model, "chat.reply");
+        req.adapter = Some(dn_core::chat::AdapterRef {
+            id: "cve".into(),
+            scale: 1.0,
+        });
+        let err = collect(&*p, req).await.unwrap_err();
+        assert!(err.to_string().contains("adapter"), "{kind:?}: {err}");
+        assert!(srv.requests().is_empty(), "{kind:?}: nothing is sent");
+    }
+}
+
 // ---------- OpenAI ----------
 
 #[tokio::test]
@@ -141,7 +167,8 @@ async fn openai_streams_text() {
             FinishReason::Stop,
             Usage {
                 input_tokens: 12,
-                output_tokens: 4
+                output_tokens: 4,
+                ..Default::default()
             }
         )
     );
@@ -163,6 +190,24 @@ async fn openai_streams_text() {
     );
     // Not a reasoning model: no reasoning_effort.
     assert!(r.body.get("reasoning_effort").is_none());
+}
+
+#[tokio::test]
+async fn openai_reports_cached_prompt_tokens() {
+    let srv = serve(vec![Reply::sse("openai/cached.sse")]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let evs = collect(&*p, request("byok:openai:gpt-4o-mini", "chat.reply"))
+        .await
+        .unwrap();
+    assert_eq!(
+        done(&evs).1,
+        Usage {
+            input_tokens: 2048,
+            output_tokens: 4,
+            cached_input_tokens: 1920,
+            ..Default::default()
+        }
+    );
 }
 
 #[tokio::test]
@@ -370,7 +415,8 @@ async fn anthropic_streams_text_and_thinking() {
             FinishReason::Stop,
             Usage {
                 input_tokens: 21,
-                output_tokens: 18
+                output_tokens: 18,
+                ..Default::default()
             }
         )
     );
@@ -387,6 +433,92 @@ async fn anthropic_streams_text_and_thinking() {
     );
     // Thinking requires default temperature.
     assert!(r.body.get("temperature").is_none());
+}
+
+/// Prompt caching: cached and written tokens are part of `input_tokens` and reported on
+/// their own (ADR-0020 §8).
+#[tokio::test]
+async fn anthropic_reports_cache_reads_and_writes() {
+    let srv = serve(vec![Reply::sse("anthropic/cached.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let evs = collect(
+        &*p,
+        request("byok:anthropic:claude-sonnet-4-5", "chat.reply"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        done(&evs).1,
+        Usage {
+            input_tokens: 21 + 3400 + 1200,
+            output_tokens: 18,
+            cached_input_tokens: 3400,
+            cache_write_tokens: 1200,
+            ..Default::default()
+        }
+    );
+}
+
+/// The assembler's stable prefix becomes cache breakpoints (#511): the stable system text
+/// (and the tools before it), the last block of the prefix, and the last message. Later
+/// system text isn't cached; nothing is marked without a prefix.
+#[tokio::test]
+async fn anthropic_marks_the_stable_prefix_for_caching() {
+    let srv = serve(vec![
+        Reply::sse("anthropic/text.sse"),
+        Reply::sse("anthropic/text.sse"),
+    ])
+    .await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = with_tool_history(
+        request("byok:anthropic:claude-sonnet-4-5", "chat.reply"),
+        "toolu_1",
+    );
+    // System, user, assistant (tool call), tool result | a later system note, the input.
+    req.messages
+        .push(ChatMessage::text(Role::System, "Today is 2027-03-10."));
+    req.messages
+        .push(ChatMessage::text(Role::User, "Thanks. And tomorrow?"));
+    req.cache_prefix = Some(4);
+    collect(&*p, req.clone()).await.unwrap();
+    let b = &srv.requests()[0].body;
+    assert_eq!(b["system"][0]["text"], "Be brief.");
+    assert_eq!(b["system"][0]["cache_control"]["type"], "ephemeral");
+    assert_eq!(b["system"][1]["text"], "Today is 2027-03-10.");
+    assert!(
+        b["system"][1].get("cache_control").is_none(),
+        "the volatile part isn't cached"
+    );
+    let marks: Vec<(usize, usize)> = b["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .flat_map(|(i, m)| {
+            m["content"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .enumerate()
+                .filter(|(_, c)| c.get("cache_control").is_some())
+                .map(move |(j, _)| (i, j))
+        })
+        .collect();
+    // Messages: user, assistant (tool_use), user (tool_result + the new input, merged).
+    // The prefix ends at the tool result; the request ends at the new input.
+    assert_eq!(marks, vec![(2, 0), (2, 1)], "{b}");
+    assert_eq!(b["messages"][2]["content"][0]["type"], "tool_result");
+    assert!(
+        marks.len() < 4,
+        "at most four breakpoints, with the system one"
+    );
+
+    // Without a prefix, nothing is marked and the system stays one string.
+    req.cache_prefix = None;
+    collect(&*p, req).await.unwrap();
+    let b = &srv.requests()[1].body;
+    assert_eq!(b["system"], "Be brief.\n\nToday is 2027-03-10.");
+    assert!(!b.to_string().contains("cache_control"));
 }
 
 #[tokio::test]
@@ -413,7 +545,8 @@ async fn anthropic_tool_call_round_trip() {
             FinishReason::ToolCalls,
             Usage {
                 input_tokens: 402,
-                output_tokens: 54
+                output_tokens: 54,
+                ..Default::default()
             }
         )
     );
@@ -477,7 +610,8 @@ async fn gemini_streams_text_and_thoughts() {
             FinishReason::Stop,
             Usage {
                 input_tokens: 8,
-                output_tokens: 24
+                output_tokens: 24,
+                ..Default::default()
             }
         )
     );

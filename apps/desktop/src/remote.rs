@@ -50,6 +50,9 @@ pub async fn add_remote_server(
         base_url: url.to_string(),
         family,
         models,
+        // Not answered yet: it counts as cloud until the person says (ADR-0022 §4a). The
+        // answer is about this address: a future "edit address" must reset it to None.
+        forwards: None,
     };
     blocking(&state, move |s| save_new_server(s, server, key)).await
 }
@@ -398,7 +401,7 @@ async fn blocking<T: Send + 'static>(
     tauri::async_runtime::spawn_blocking(move || f(&st))
         .await
         .map_err(|e| {
-            eprintln!("blocking task failed: {e}");
+            tracing::warn!("blocking task failed: {e}");
             IpcError::new("internal", "Something went wrong. Try again.")
         })?
 }
@@ -414,6 +417,7 @@ mod tests {
             base_url: "http://localhost:11434/v1".into(),
             family: ServerFamily::Unknown,
             models: vec![],
+            forwards: None,
         }
     }
 

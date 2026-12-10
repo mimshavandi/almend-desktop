@@ -13,11 +13,20 @@ vulkan = ["dn-inference/vulkan"]
 
 [dependencies]
 dn-core.workspace = true
+dn-agent.workspace = true
+dn-runtime.workspace = true
+dn-data.workspace = true
+dn-tools = { path = "../../crates/dn-tools", version = "0.1.0" }
+tracing-subscriber.workspace = true
+dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
+dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-inference = { workspace = true, features = ["llamacpp"] }
 dn-models.workspace = true
 dn-secrets.workspace = true
+dn-providers.workspace = true
 dn-store.workspace = true
 dn-sync.workspace = true
+dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client"] }
 # The Node's licence check (ADR-0014 §9a, #377).
 dn-licence.workspace = true
 dn-jobs.workspace = true
@@ -25,10 +34,15 @@ dn-plugin-api.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+serde_yaml_ng.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util", "net", "signal"] }
 sysinfo.workspace = true
+sha2.workspace = true
+url = "2"
 
 [dev-dependencies]
+dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client", "server"] }
+futures-core.workspace = true
 # Tests sign licence files with a key made for the run (never stored).
 aws-lc-rs.workspace = true
 
