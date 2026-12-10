@@ -3,7 +3,7 @@ import type { Api } from "../ipc/commands";
 import { errorMessage, type McpServerToolsView, type McpToolView, type RiskTier, type ToolChoice } from "../ipc/types";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { Badge, Button, ICON, InlineMessage, Select, Skeleton } from "./primitives";
+import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch } from "./primitives";
 import { useToast } from "./toast";
 import { RiskBadge } from "./ToolCards";
 
@@ -76,6 +76,9 @@ export function McpToolsPanel({
   // A risky choice waiting for its confirm; focus goes back to its select afterwards.
   const [pending, setPending] = useState<{ tool: McpToolView; choice: ToolChoice } | null>(null);
   const pendingTrigger = useRef<HTMLElement | null>(null);
+  // Turning off the person's own "always ask first" waits for a confirm.
+  const [stopAsking, setStopAsking] = useState<McpToolView | null>(null);
+  const stopTrigger = useRef<HTMLElement | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -119,6 +122,9 @@ export function McpToolsPanel({
 
   const save = (t: McpToolView, choice: ToolChoice) =>
     act(`choice:${t.name}`, "Couldn't save that.", () => api.setMcpToolChoice(serverId, t.name, choice));
+
+  const setAlwaysAsk = (t: McpToolView, on: boolean) =>
+    act(`ask:${t.name}`, "Couldn't save that.", () => api.setMcpToolAlwaysAsk(serverId, t.name, on));
 
   const pendingRisk = pending === null ? undefined : RISK_TEXT[pending.tool.seeded_risk];
   const pendingLabel = pending?.choice === "ask_once_per_chat" ? "Ask once per chat" : "Run without asking";
@@ -178,6 +184,14 @@ export function McpToolsPanel({
                 }
               }}
               onReview={() => void review([t])}
+              onAlwaysAsk={(on, trigger) => {
+                if (on) {
+                  void setAlwaysAsk(t, true);
+                } else {
+                  stopTrigger.current = trigger;
+                  setStopAsking(t);
+                }
+              }}
             />
           ))}
         </ul>
@@ -211,6 +225,26 @@ export function McpToolsPanel({
           You can change this back at any time.
         </p>
       </ConfirmDialog>
+      <ConfirmDialog
+        open={stopAsking !== null}
+        onOpenChange={(o) => {
+          if (!o) setStopAsking(null);
+        }}
+        title={`Stop always asking for ${stopAsking?.name ?? ""}?`}
+        confirmLabel="Stop always asking"
+        cancelLabel="Keep asking"
+        onConfirm={() => {
+          const t = stopAsking;
+          setStopAsking(null);
+          if (t !== null) void setAlwaysAsk(t, false);
+        }}
+        returnFocusTo={stopTrigger}
+      >
+        <p>
+          After this it can ask once per chat or run without asking, and a job can use it without you. Each use is still
+          recorded.
+        </p>
+      </ConfirmDialog>
     </div>
   );
 }
@@ -220,12 +254,15 @@ function ToolRow({
   busy,
   onChoice,
   onReview,
+  onAlwaysAsk,
 }: {
   tool: McpToolView;
   busy: string | null;
   onChoice: (c: ToolChoice, trigger: HTMLElement | null) => void;
   onReview: () => void;
+  onAlwaysAsk: (on: boolean, trigger: HTMLElement | null) => void;
 }) {
+  const askId = useId();
   const selectId = useId();
   const helpId = useId();
   const inputsId = useId();
@@ -306,7 +343,9 @@ function ToolRow({
         {busy === `choice:${t.name}` && <span className="dn-help">Saving…</span>}
         {t.approval_required && t.flag === null && (
           <span id={helpId} className="dn-help">
-            It sends, answers or pays, so it asks every time and each use is recorded.
+            {t.choice === "ask_once_per_chat" || t.choice === "run_without_asking"
+              ? `Your choice, ${t.choice === "run_without_asking" ? "Run without asking" : "Ask once per chat"}, is ignored while this is on.`
+              : "It sends, answers or pays, so it asks every time and each use is recorded."}
           </span>
         )}
         {t.flag !== null && (
@@ -319,6 +358,21 @@ function ToolRow({
             </Button>
           </>
         )}
+      </div>
+      <div className="mcp-tool-always" id={askId}>
+        <Switch
+          label="Always ask first"
+          ariaLabel={`Always ask first for ${t.name}`}
+          description={
+            t.approval_required_by === "catalogue"
+              ? "Set by the Connect list. It can't be turned off here."
+              : "For tools that send, answer or pay. Every use asks you and is recorded."
+          }
+          checked={t.approval_required_by !== null}
+          disabled={t.approval_required_by === "catalogue" || busy === `ask:${t.name}`}
+          onCheckedChange={(on) => onAlwaysAsk(on, document.getElementById(askId)?.querySelector<HTMLElement>("[role=switch]") ?? null)}
+        />
+        {busy === `ask:${t.name}` && <span className="dn-help">Saving…</span>}
       </div>
     </li>
   );
