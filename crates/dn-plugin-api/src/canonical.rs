@@ -94,11 +94,10 @@ fn string(s: &str, out: &mut Vec<u8>) {
     out.push(b'"');
 }
 
-fn sha256_of<T: serde::Serialize>(what: &T) -> [u8; 32] {
-    // A manifest holds strings, integers and lists of them: serialising it and writing its
-    // canonical form can't fail.
-    let value = serde_json::to_value(what).expect("a manifest serialises to JSON");
-    let bytes = canonical_json(&value).expect("a manifest holds only integers");
+fn sha256_of(value: Value) -> [u8; 32] {
+    // A manifest holds strings, integers and lists of them: writing its canonical form
+    // can't fail.
+    let bytes = canonical_json(&value).expect("a manifest holds only small integers");
     Sha256::digest(bytes).into()
 }
 
@@ -106,10 +105,15 @@ fn sha256_of<T: serde::Serialize>(what: &T) -> [u8; 32] {
 /// signature). A field added to the manifest later must be left out of its JSON at its
 /// default, so the hashes of existing manifests hold.
 pub fn manifest_sha256(manifest: &PluginManifest) -> [u8; 32] {
-    sha256_of(manifest)
+    sha256_of(serde_json::to_value(manifest).expect("a manifest serialises to JSON"))
 }
 
-/// SHA-256 of one permission request's canonical JSON, the way it sits in the manifest.
-pub fn permission_request_sha256(request: &PermissionRequest) -> [u8; 32] {
-    sha256_of(request)
+/// SHA-256 of the canonical JSON of `{"api_major": N, "request": R}`: one permission
+/// request under the API major it was built for, so the same request means the same thing
+/// to the person only under the interface version it was shown with.
+pub fn permission_request_sha256(api_major: u32, request: &PermissionRequest) -> [u8; 32] {
+    sha256_of(serde_json::json!({
+        "api_major": api_major,
+        "request": request,
+    }))
 }

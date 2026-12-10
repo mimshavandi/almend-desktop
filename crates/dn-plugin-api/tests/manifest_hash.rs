@@ -67,8 +67,8 @@ fn a_manifest_with_every_permission() {
         "1926df7742e58e1237107bc310836cb3e7769ec5f3319e7d3d6be039ace26441"
     );
     assert_eq!(
-        hex(permission_request_sha256(&m.permissions[3])),
-        "e432387115a4a64cca1d0a9ae5ac5fb85af405e3cbd8129a191ee9f3f54edc8f"
+        hex(permission_request_sha256(m.api_major, &m.permissions[3])),
+        "c6db266447b4821941a13f6f6e88db40a4bd65cdd94919509e952dbe2f1f31df"
     );
 }
 
@@ -81,13 +81,27 @@ fn a_request_hash_does_not_depend_on_the_rest_of_the_manifest() {
     let b = a.clone().with_permission(PermissionRequest::Models);
     assert_ne!(manifest_sha256(&a), manifest_sha256(&b));
     assert_eq!(
-        permission_request_sha256(&a.permissions[0]),
-        permission_request_sha256(&b.permissions[0])
+        permission_request_sha256(a.api_major, &a.permissions[0]),
+        permission_request_sha256(b.api_major, &b.permissions[0])
     );
 }
 
 /// Keys sort by UTF-16 code units, not code points: U+10000 (a surrogate pair, 0xD800 ..)
 /// comes before U+FF5E.
+/// The same request under another API major hashes differently.
+#[test]
+fn a_request_hash_covers_the_api_major() {
+    let r = PermissionRequest::Jobs;
+    assert_ne!(
+        permission_request_sha256(1, &r),
+        permission_request_sha256(2, &r)
+    );
+    assert_eq!(
+        canon(json!({"api_major": 1, "request": r})),
+        r#"{"api_major":1,"request":{"permission":"jobs"}}"#
+    );
+}
+
 #[test]
 fn keys_sort_by_utf16_code_units() {
     assert_eq!(
