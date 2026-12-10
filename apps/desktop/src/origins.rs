@@ -859,14 +859,29 @@ mod tests {
                 auth_hosts: vec![],
             },
         };
+        st.set_cloud_consent("gmail", true).unwrap();
         st.save_mcp_server(&edit(Some("Mail"), "gmail.example.test"), Some("gmail"))
             .unwrap();
+        assert!(
+            st.settings().unwrap().cloud_consent.contains("mcp:gmail"),
+            "a rename keeps the answer"
+        );
         assert_eq!(
             tables_holding(&st.db().unwrap(), MAIL),
             vec!["store_messages".to_owned()]
         );
         st.save_mcp_server(&edit(Some("Mail"), "elsewhere.example.test"), Some("gmail"))
             .unwrap();
+        let after = st.settings().unwrap();
+        assert!(!after.cloud_consent.contains("mcp:gmail"));
+        assert!(!after.cloud_consent_asked.contains("mcp:gmail"));
+        let view = consent_view(&after, "gmail").unwrap();
+        assert!(!view.allowed && !view.asked, "Connect asks again");
+        assert_eq!(
+            missing_consent(&after, &tagged("mcp:gmail"), Locality::Cloud).map(|o| o.to_string()),
+            Some("mcp:gmail".to_owned()),
+            "and chat refuses"
+        );
         assert_eq!(
             tables_holding(&st.db().unwrap(), MAIL),
             Vec::<String>::new()

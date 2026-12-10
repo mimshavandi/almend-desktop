@@ -941,6 +941,14 @@ impl AppState {
             // The sign-in and "allow in this chat" grants were for the old destination.
             self.forget_mcp_sign_in(&cfg.id)?;
             self.clear_mcp_grants(&cfg.id);
+            // So was the person's answer about cloud models: a new address asks again.
+            let mut settings = self.settings()?;
+            let origin = format!("mcp:{}", cfg.id);
+            let allowed = settings.cloud_consent.remove(&origin);
+            let asked = settings.cloud_consent_asked.remove(&origin);
+            if allowed || asked {
+                self.save_settings(&settings)?;
+            }
         }
         Ok(cfg)
     }
