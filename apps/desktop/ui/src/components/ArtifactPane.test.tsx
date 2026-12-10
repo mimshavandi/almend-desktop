@@ -1,10 +1,12 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
+import type { Api } from "../ipc/commands";
 import { ArtifactPane, NO_ARTIFACT_TOOLS, sha256Hex } from "./ArtifactPane";
 
 afterEach(cleanup);
 
 const props = {
+  api: {} as Api,
   artifacts: [],
   detail: null,
   frameUrl: "http://localhost:4175/frame/",

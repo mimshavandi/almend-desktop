@@ -49,6 +49,8 @@ export interface ArtifactViewOptions {
    * `window.almend` requests. Without it, artifacts get no `window.almend` at all.
    */
   bridge?: (artifact: Artifact, v: ArtifactVersion) => Promise<BridgeSession>;
+  /** A version is about to be shown (the host's permissions follow the version on screen). */
+  onShow?: (artifact: Artifact, v: ArtifactVersion) => void;
 }
 
 const CSS = `
@@ -58,10 +60,12 @@ const CSS = `
 .dn-av-kind { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); background: var(--dn-color-surface-sunken); border-radius: var(--dn-radius-full); padding: 0 var(--dn-space-2); }
 .dn-av-by { flex-basis: 100%; order: 9; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-muted); }
 .dn-av-versions { display: flex; align-items: center; gap: var(--dn-space-1); }
-.dn-av button, .dn-av select { font: inherit; font-size: var(--dn-text-sm); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-3); border-radius: var(--dn-radius-md); border: 1px solid var(--dn-color-border-strong); background: var(--dn-color-surface); color: var(--dn-color-text); cursor: pointer; transition: background var(--dn-motion-fast) var(--dn-motion-ease); }
-.dn-av button:hover:not(:disabled), .dn-av select:hover { background: var(--dn-color-surface-sunken); }
-.dn-av button:disabled { color: var(--dn-color-text-subtle); cursor: default; }
-.dn-av button:focus-visible, .dn-av select:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
+.dn-av-slot:empty { display: none; }
+/* The host's slots (barSlot, noticeSlot) are drawn with the app's own buttons, not these. */
+.dn-av button:not(.dn-av-slot *), .dn-av select { font: inherit; font-size: var(--dn-text-sm); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-3); border-radius: var(--dn-radius-md); border: 1px solid var(--dn-color-border-strong); background: var(--dn-color-surface); color: var(--dn-color-text); cursor: pointer; transition: background var(--dn-motion-fast) var(--dn-motion-ease); }
+.dn-av button:not(.dn-av-slot *):hover:not(:disabled), .dn-av select:hover { background: var(--dn-color-surface-sunken); }
+.dn-av button:not(.dn-av-slot *):disabled { color: var(--dn-color-text-subtle); cursor: default; }
+.dn-av button:not(.dn-av-slot *):focus-visible, .dn-av select:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .dn-av-icon { min-width: var(--dn-hit-target); padding: 0 !important; }
 .dn-av button.dn-av-primary { background: var(--dn-color-accent); border-color: var(--dn-color-accent); color: var(--dn-color-text-on-accent); }
 .dn-av button.dn-av-primary:hover:not(:disabled) { background: var(--dn-color-accent-hover); }
@@ -118,6 +122,12 @@ export function versionLabel(v: ArtifactVersion): string {
 
 export class ArtifactView {
   readonly element: HTMLElement;
+  /**
+   * Host-drawn parts, outside the frame (ADR-0024 §4): one in the bar (after the versions) and
+   * one under it. The artifact can't reach either; the host fills them.
+   */
+  readonly barSlot: HTMLElement;
+  readonly noticeSlot: HTMLElement;
   private artifact: Artifact | null = null;
   private shown = 0;
   private issues: SandboxIssue[] = [];
@@ -164,7 +174,9 @@ export class ArtifactView {
     versions.append(prev, select, next);
     const by = el("span", { class: "dn-av-by", "data-testid": "artifact-made-by" });
     by.hidden = true;
-    bar.append(title, kind, versions, by);
+    this.barSlot = el("div", { class: "dn-av-slot", "data-testid": "artifact-bar-slot" });
+    this.noticeSlot = el("div", { class: "dn-av-slot", "data-testid": "artifact-notice-slot" });
+    bar.append(title, kind, versions, this.barSlot, by);
 
     const old = el("div", { class: "dn-av-notice dn-av-old", "data-testid": "old-version-banner" });
     const oldText = el("span");
@@ -199,7 +211,7 @@ export class ArtifactView {
     error.append(errorText, fix, details);
     error.hidden = true;
 
-    this.element.append(bar, old, net, body, error);
+    this.element.append(bar, this.noticeSlot, old, net, body, error);
     container.appendChild(this.element);
 
     const frameOpts: ArtifactFrameOptions = {
@@ -264,6 +276,11 @@ export class ArtifactView {
     return this.show(latest(a).n);
   }
 
+  /** Shows the same version again, with a new render (after the person changed a permission). */
+  reload(): Promise<void> {
+    return this.show(this.shown);
+  }
+
   /** The iframe currently shown (for tests and the embedding shell). */
   get iframe(): HTMLIFrameElement | null {
     return this.frame.frame;
@@ -287,6 +304,7 @@ export class ArtifactView {
     const v = this.version(n);
     if (!a || !v) return;
     this.shown = n;
+    this.opts.onShow?.(a, v);
     const newest = latest(a).n;
     const t = a.artifact_type;
     this.ui.title.textContent = a.title;

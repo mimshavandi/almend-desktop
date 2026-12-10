@@ -226,9 +226,9 @@ fn holds(text: &str, expected: &str) -> bool {
 }
 
 /// The model with a context size the assembler reads (the eval loads it with `full_ctx`).
-struct Sized {
-    inner: Arc<super::Loaded>,
-    n_ctx: u32,
+pub(super) struct Sized {
+    pub(super) inner: Arc<super::Loaded>,
+    pub(super) n_ctx: u32,
 }
 
 impl ChatModel for Sized {
