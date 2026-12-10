@@ -32,6 +32,7 @@ const SCHEMA_PATHS: &[&str] = &[
     "response_format",
     "generationConfig.responseJsonSchema",
     "output_config.format",
+    "text.format",
 ];
 
 /// Words in a 400 body that point at the response schema.
