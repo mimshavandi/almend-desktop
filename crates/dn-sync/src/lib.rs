@@ -31,6 +31,7 @@ pub mod membership;
 pub mod pairing;
 pub mod records;
 pub mod relay_pair;
+pub mod seal;
 pub mod session;
 pub mod snapshot;
 pub mod transport;

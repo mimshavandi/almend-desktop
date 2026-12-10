@@ -25,10 +25,6 @@ use crate::envelope::GroupKey;
 use crate::identity::{DeviceId, DeviceKeys, PublicIdentity};
 use crate::{Result, SyncError};
 use aws_lc_rs::digest::{SHA256, digest};
-use hpke::aead::AesGcm256;
-use hpke::kdf::HkdfSha256;
-use hpke::kem::X25519HkdfSha256;
-use hpke::{Deserializable, OpModeR, OpModeS, Serializable};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
@@ -37,8 +33,6 @@ const CHAIN_VERSION: u32 = 1;
 const WRAP_INFO: &[u8] = b"dn-sync v1 group key";
 /// Most entries a chain may hold, to bound what a device keeps and checks.
 const MAX_ENTRIES: usize = 100_000;
-
-type Kem = X25519HkdfSha256;
 
 /// A group key wrapped to one device.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,21 +156,12 @@ fn wrap_info(group: &GroupId, epoch: u32) -> Vec<u8> {
 
 /// Wraps `key` (of `epoch`) to `to` with HPKE.
 fn wrap(group: &GroupId, key: &GroupKey, to: &PublicIdentity) -> Result<Wrapped> {
-    let pk = <Kem as hpke::Kem>::PublicKey::from_bytes(&to.x25519)
-        .map_err(|_| SyncError::Crypto("hpke public key"))?;
     let id = to.id();
-    let (enc, ct) = hpke::single_shot_seal::<AesGcm256, HkdfSha256, Kem>(
-        &OpModeS::Base,
-        &pk,
-        &wrap_info(group, key.epoch),
-        key.bytes(),
-        &id.0,
-    )
-    .map_err(|_| SyncError::Crypto("hpke seal"))?;
+    let sealed = crate::seal::seal_to_device(to, &wrap_info(group, key.epoch), &id.0, key.bytes())?;
     Ok(Wrapped {
         device: id.to_hex(),
-        enc: b64::encode(&enc.to_bytes()),
-        ciphertext: b64::encode(&ct),
+        enc: b64::encode(&sealed.enc),
+        ciphertext: b64::encode(&sealed.ciphertext),
     })
 }
 
@@ -185,25 +170,11 @@ fn unwrap(group: &GroupId, epoch: u32, w: &Wrapped, me: &DeviceKeys) -> Result<G
     if device(&w.device)? != me.id() {
         return Err(SyncError::Protocol("that key isn't wrapped to this device"));
     }
-    let secret = me.agreement_secret()?;
-    let sk = <Kem as hpke::Kem>::PrivateKey::from_bytes(secret.as_ref())
-        .map_err(|_| SyncError::Crypto("hpke private key"))?;
-    let enc = <Kem as hpke::Kem>::EncappedKey::from_bytes(
-        &b64::decode(&w.enc).ok_or(SyncError::Protocol("bad wrapped key"))?,
-    )
-    .map_err(|_| SyncError::Protocol("bad wrapped key"))?;
-    let ct = b64::decode(&w.ciphertext).ok_or(SyncError::Protocol("bad wrapped key"))?;
-    let plain = Zeroizing::new(
-        hpke::single_shot_open::<AesGcm256, HkdfSha256, Kem>(
-            &OpModeR::Base,
-            &sk,
-            &enc,
-            &wrap_info(group, epoch),
-            &ct,
-            &me.id().0,
-        )
-        .map_err(|_| SyncError::Protocol("the wrapped key doesn't open"))?,
-    );
+    let sealed = crate::seal::Sealed {
+        enc: b64::decode(&w.enc).ok_or(SyncError::Protocol("bad wrapped key"))?,
+        ciphertext: b64::decode(&w.ciphertext).ok_or(SyncError::Protocol("bad wrapped key"))?,
+    };
+    let plain = crate::seal::open_from(me, &wrap_info(group, epoch), &me.id().0, &sealed)?;
     let bytes: [u8; 32] = plain
         .as_slice()
         .try_into()
