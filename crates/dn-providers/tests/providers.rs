@@ -1343,3 +1343,20 @@ async fn native_search_on_a_provider_without_it_is_refused_before_sending() {
         assert!(srv.requests().is_empty(), "{id}: nothing sent");
     }
 }
+
+/// A search Anthropic reports as failed ends the call with a clear error, never an
+/// unsearched answer.
+#[tokio::test]
+async fn a_failed_anthropic_search_fails_clearly() {
+    let srv = serve(vec![Reply::sse("anthropic/web_search_failed.sse")]).await;
+    let p = build(cfg("anthropic", ProviderKind::Anthropic, &srv.base)).unwrap();
+    let mut req = request("byok:anthropic:claude-sonnet-4-5", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    match collect(&*p, req).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
+            user_message.contains("web search failed (too_many_requests)"),
+            "{user_message}"
+        ),
+        other => panic!("{other:?}"),
+    }
+}

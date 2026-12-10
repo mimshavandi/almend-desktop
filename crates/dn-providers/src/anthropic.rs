@@ -235,6 +235,24 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                             json: String::new(),
                         },
                         Some("thinking") | Some("redacted_thinking") => Block::Thinking,
+                        // A search that failed (`web_search_tool_result_error`): the person
+                        // asked for search, so the answer doesn't go on without it.
+                        Some("web_search_tool_result")
+                            if cb["content"]["type"] == "web_search_tool_result_error" =>
+                        {
+                            let code = web_search::field(&cb["content"], "error_code")
+                                .filter(|c| {
+                                    c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                                })
+                                .unwrap_or_else(|| "unknown".into());
+                            return Err(crate::http::unavailable(
+                                format!("{id}'s web search failed ({code}). Try again shortly."),
+                                format!("{id}: web search error {code}"),
+                                vec![dn_core::RecoveryAction::Retry {
+                                    after_seconds: None,
+                                }],
+                            ));
+                        }
                         Some("server_tool_use") | Some("web_search_tool_result") => Block::Search,
                         _ => {
                             for c in cb["citations"].as_array().into_iter().flatten() {
