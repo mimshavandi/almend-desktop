@@ -26,6 +26,8 @@ dn-secrets.workspace = true
 dn-jobs.workspace = true
 # Stdio servers in the OS sandbox with the egress proxy (ADR-0021 Amendment A, #515).
 dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
+# Ed25519 check of the Connect catalogue's signature (`catalogue::verify`).
+aws-lc-rs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
