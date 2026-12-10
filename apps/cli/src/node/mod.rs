@@ -624,14 +624,19 @@ impl Node {
             Err(e) => return Err(format!("couldn't read the device list: {e}")),
         }
         // After the Node's own keys are checked, so a Node that won't start writes no
-        // ownership claims. On a Node nothing is allowed until consent comes from a paired
-        // desktop (ADR-0014 §6a): rows already in node.db don't become grants.
-        for a in &dn_addons::load::load(|| Some(&conn), addons, dn_addons::load::Consent::NotYet) {
+        // ownership claims. On a Node only consent signed on a paired desktop grants
+        // (ADR-0014 §6a), never the app's rows in node.db. Until the Node checks the signed
+        // consents it stores, it passes none, so nothing is allowed.
+        dn_addons::consent::prune_nonces(&conn, dn_store::now_ms())
+            .map_err(|e| format!("couldn't clear old add-on consent nonces: {e}"))?;
+        let signed = dn_addons::load::Consent::Signed(Vec::new());
+        for a in &dn_addons::load::load(|| Some(&conn), addons, signed) {
             let (name, version) = (&a.manifest.name, &a.manifest.version);
             match &a.not_running {
                 None => eprintln!(
-                    "dn node: add-on {name} {version} is loaded. Its tools and jobs don't run \
-                     on a Node yet."
+                    "dn node: add-on {name} {version} is loaded with nothing allowed: on a \
+                     Node, consent comes from a paired desktop, which this version can't send \
+                     yet. Its tools and jobs don't run on a Node yet."
                 ),
                 Some(why) => eprintln!(
                     "dn node: add-on {name} {version} isn't running: {}",
@@ -1512,7 +1517,7 @@ mod tests {
 
     /// `dn node run` loads its build's add-ons with the app's checks (`dn_addons::load`):
     /// a loaded one's tool is claimed in the Node's database; one whose id overlaps is
-    /// refused, and the Node starts anyway.
+    /// refused, and the Node starts anyway. Expired consent nonces are deleted at start.
     #[tokio::test]
     async fn the_node_loads_its_builds_add_ons_with_the_apps_checks() {
         let dir = TempDir::new("addons");
@@ -1528,6 +1533,13 @@ mod tests {
                     .as_deref(),
                 Some("twin")
             );
+            // A consent nonce past its expiry, to be cleared at the next start.
+            conn.execute(
+                "INSERT INTO app_addon_consent_nonces (signer, nonce, recorded_at, expires_at)
+                 VALUES ('aa', x'00', 0, 1)",
+                [],
+            )
+            .unwrap();
         }
         drop(node);
         let node = Node::start_with_addons(
@@ -1538,6 +1550,12 @@ mod tests {
         )
         .await
         .unwrap();
+        let left: i64 = lock(&node.db)
+            .query_row("SELECT COUNT(*) FROM app_addon_consent_nonces", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(left, 0, "expired nonces are deleted at start");
         drop(node);
     }
 

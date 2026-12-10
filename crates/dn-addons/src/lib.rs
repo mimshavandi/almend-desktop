@@ -1,6 +1,7 @@
 //! dn-addons: the add-on host's parts that don't depend on where it runs (ADR-0013), shared
 //! by the desktop app and, next, the Node.
 //!
+//! - [`consent`]: a Node's add-on consent, signed on a paired desktop (ADR-0014 §6a).
 //! - [`db`]: each add-on's own database, encrypted with SQLCipher, with the host's tags on
 //!   rows that hold content from a service with its own rules (ADR-0022).
 //! - [`load`]: loading a build's add-ons, the same checks on every runtime.
@@ -13,6 +14,7 @@
 //! - [`NotRunning`] and [`not_offered`]: why an add-on isn't running, and the refusal for a
 //!   host service that isn't offered, in the person's words.
 
+pub mod consent;
 pub mod db;
 pub mod load;
 pub mod store;
