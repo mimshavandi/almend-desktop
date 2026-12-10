@@ -2096,9 +2096,13 @@ mod tests {
 
     impl Served {
         async fn new(tag: &str) -> Self {
+            Self::with_twin(tag, consent::tests::twin()).await
+        }
+
+        /// As `new`, with `twin` as the add-on the tests send consents for.
+        async fn with_twin(tag: &str, twin: dn_plugin_api::PluginManifest) -> Self {
             let dir = TempDir::new(tag);
             init(&dir.0, SecretsConfig::InsecurePlaintext);
-            let twin = consent::tests::twin();
             let node = Node::start_with_addons(
                 &dir.0,
                 Vec::new(),
@@ -2527,6 +2531,42 @@ mod tests {
         );
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
+    }
+
+    /// A consent that allows cloud models turns the choice on at once, through the handler,
+    /// and removing the desktop that signed it turns it off again with the grants.
+    #[tokio::test]
+    async fn an_applied_consent_turns_cloud_models_on_and_removal_turns_them_off() {
+        let twin = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("twin").unwrap(),
+            "Twin",
+            "1.0.0",
+        )
+        .with_permission(dn_plugin_api::PermissionRequest::Memory)
+        .with_permission(dn_plugin_api::PermissionRequest::Models);
+        let s = Served::with_twin("ccloud", twin).await;
+        assert!(!s.twin_extras().models_cloud);
+        let answer = s.send(&s.laptop, &s.body(N1, None)).await;
+        assert!(
+            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            "{answer:?}"
+        );
+        assert!(s.twin_extras().models_cloud, "cloud is on at once");
+        assert!(s.may(dn_plugin_api::Permission::Memory));
+        // Another member removes the desktop that signed it.
+        let stream = TcpStream::connect(s.addr).await.unwrap();
+        let mut ch = transport::connect(stream, &s.phone, &s.node_key)
+            .await
+            .unwrap();
+        ch.send(&Message::RemoveDevice {
+            id: s.laptop.id().to_hex(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(ch.recv().await.unwrap(), Message::Done);
+        assert!(!s.twin_extras().models_cloud, "and off again");
+        assert!(!s.may(dn_plugin_api::Permission::Memory));
+        s.stop().await;
     }
 
     /// Putting a consent in force and taking it away change the grants, the origins and the
