@@ -18,6 +18,10 @@
 
 pub mod addons;
 pub mod config;
+// Only the load half runs yet: `verify_consent` answers `AddonConsent` on the paired
+// channel, which comes with protocol minor 2.
+#[cfg_attr(not(test), allow(dead_code))]
+pub mod consent;
 // The control channel is a Unix socket; Windows has none yet (#261).
 #[cfg(unix)]
 pub mod control;
@@ -685,19 +689,38 @@ impl Node {
         }
         // After the Node's own keys are checked, so a Node that won't start writes no
         // ownership claims. On a Node only consent signed on a paired desktop grants
-        // (ADR-0014 §6a), never the app's rows in node.db. Until the Node checks the signed
-        // consents it stores, it passes none, so nothing is allowed.
+        // (ADR-0014 §6a), never the app's rows in node.db: each stored consent is checked
+        // again against the device list, and only those that hold are passed to `load`.
         dn_addons::consent::prune_nonces(&conn, dn_store::now_ms())
             .map_err(|e| format!("couldn't clear old add-on consent nonces: {e}"))?;
-        let signed = dn_addons::load::Consent::Signed(Vec::new());
+        // The manifests are the add-ons' own code: one that panics is left out here, and
+        // `load` says why it isn't running.
+        let manifests: Vec<_> = addons
+            .iter()
+            .filter_map(|p| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.manifest().clone())).ok()
+            })
+            .collect();
+        let signed = consent::stored_grants(&consent::VerifyCtx {
+            node: keys.id(),
+            devices: &conn,
+            now_ms: dn_store::now_ms(),
+            addons: &manifests,
+        });
+        let consented: Vec<_> = signed.iter().map(|s| s.plugin.clone()).collect();
+        let signed = dn_addons::load::Consent::Signed(signed);
         let loaded = dn_addons::load::load(|| Some(&conn), addons, signed);
         for a in &loaded {
             let (name, version) = (&a.manifest.name, &a.manifest.version);
             match &a.not_running {
+                None if consented.contains(&a.manifest.id) => eprintln!(
+                    "dn node: add-on {name} {version} is loaded with the consent signed on a \
+                     paired desktop. Its tools and jobs don't run on a Node yet."
+                ),
                 None => eprintln!(
                     "dn node: add-on {name} {version} is loaded with nothing allowed: on a \
-                     Node, consent comes from a paired desktop, which this version can't send \
-                     yet. Its tools and jobs don't run on a Node yet."
+                     Node, consent comes from a paired desktop. Its tools and jobs don't run on \
+                     a Node yet."
                 ),
                 Some(why) => eprintln!(
                     "dn node: add-on {name} {version} isn't running: {}",
@@ -2145,8 +2168,9 @@ mod tests {
     }
 
     /// A Node with the add-ons `twin` and `brief`, and the desktops `laptop` and `desk`
-    /// paired: `laptop` signed twin's consent and `desk` brief's. The Node doesn't grant
-    /// from its stored consents yet, so the grants they'd give are set here.
+    /// paired: `laptop` signed twin's consent and `desk` brief's. Applying a consent doesn't
+    /// change a running Node's grants yet (only a start does), so the grants they'd give are
+    /// set here.
     async fn node_with_consents(
         dir: &Path,
     ) -> (
@@ -2209,6 +2233,67 @@ mod tests {
             node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
         *lock_group(&node.group) = regrouped;
         (node, laptop, desk, manifests)
+    }
+
+    /// ADR-0014 §6a: at start, the Node grants from each stored consent that holds again,
+    /// and nothing from one whose signer was removed since, though its row is still there.
+    #[tokio::test]
+    async fn the_node_grants_at_start_from_the_stored_consents_that_hold() {
+        let dir = TempDir::new("cload");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let m = consent::tests::twin();
+        let start = || {
+            Node::start_with_addons(
+                &dir.0,
+                Vec::new(),
+                &no_env,
+                vec![Arc::new(Addon(m.clone())) as Arc<dyn Plugin>],
+            )
+        };
+        let node = start().await.unwrap();
+        assert!(
+            !may_remember(&node.addon_grants, &m).await,
+            "no consent yet"
+        );
+        let laptop = DeviceKeys::generate().unwrap();
+        {
+            let conn = lock(&node.db);
+            DeviceList::add(
+                &conn,
+                &laptop.public(),
+                "Laptop",
+                DeviceKind::Desktop,
+                None,
+                1,
+            )
+            .unwrap();
+            let now = dn_store::now_ms();
+            let (msg, sig) = consent::tests::signed(
+                &laptop,
+                &consent::tests::consent_body(node.device_id(), laptop.id(), &m, now),
+            );
+            let ctx = consent::VerifyCtx {
+                node: node.device_id(),
+                devices: &conn,
+                now_ms: now,
+                addons: std::slice::from_ref(&m),
+            };
+            let v = consent::verify_consent(&msg, &sig, &ctx).unwrap();
+            dn_addons::consent::apply_consent(&conn, &v.consent, now, || true).unwrap();
+        }
+        drop(node);
+        let node = start().await.unwrap();
+        assert!(may_remember(&node.addon_grants, &m).await);
+        // Removed in the device list alone: the row stays, and fails the member check.
+        DeviceList::remove(&lock(&node.db), laptop.id(), dn_store::now_ms()).unwrap();
+        drop(node);
+        let node = start().await.unwrap();
+        assert!(
+            dn_addons::consent::signed_consent(&lock(&node.db), &m.id)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!may_remember(&node.addon_grants, &m).await);
     }
 
     fn consent_signer(db: &Mutex<Connection>, m: &dn_plugin_api::PluginManifest) -> Option<String> {

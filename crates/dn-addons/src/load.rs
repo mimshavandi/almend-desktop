@@ -266,7 +266,7 @@ pub fn cloud_allowed(models_cloud: bool, origins: &[GrantedOrigin], origin: &Ori
 /// Whether `request` declares `origin` (ADR-0014 §6a, ADR-0022 Amendment A): a `tools_call`
 /// naming tools of that connected service, `mcp.<server>.…` for `mcp:<server>`. A request
 /// that names no tool of the service can't be the one that lets an add-on read its content.
-fn declares(request: &dn_plugin_api::PermissionRequest, origin: &OriginId) -> bool {
+pub fn declares(request: &dn_plugin_api::PermissionRequest, origin: &OriginId) -> bool {
     let (dn_plugin_api::PermissionRequest::ToolsCall { tools }, Some(server)) =
         (request, origin.as_str().strip_prefix("mcp:"))
     else {
