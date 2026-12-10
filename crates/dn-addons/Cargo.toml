@@ -15,6 +15,7 @@ test-util = []
 [dependencies]
 dn-core.workspace = true
 dn-plugin-api.workspace = true
+dn-jobs.workspace = true
 # SQLCipher for add-on databases (approved by the owner, 2026-12-02): bundled, with OpenSSL's
 # libcrypto built from source. "hooks" for the authorizer and the update hook, "limits" for
 # the bounds on values and statements (lead, 2026-12-02).

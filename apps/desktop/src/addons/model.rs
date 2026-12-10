@@ -117,27 +117,16 @@ fn job_run(app: &AppState, caller: &Caller) -> Result<Option<JobRun>, PluginErro
     }))
 }
 
-/// Refuses a job's model call once today's daily token budget is used up: the scheduler
-/// checks the budget only when a run starts. Blocking (database).
+/// Refuses a job's model call once today's daily token budget is used up (the shared check,
+/// `dn_addons::budget`). Blocking (database).
 fn check_budget(app: &AppState, caller: &Caller, job: Option<&JobRun>) -> Result<(), PluginError> {
     let Some(j) = job else { return Ok(()) };
     let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
-    let failed =
-        |e: dn_jobs::JobsError| PluginError::failed(format!("the local database failed: {e}"));
-    if let Some(budget) = dn_jobs::budget::daily_budget(&db).map_err(failed)?
-        && dn_jobs::budget::used(&db, j.day).map_err(failed)? >= budget
-    {
-        return Err(PluginError::unavailable(format!(
-            "{} can't use your models from this job: the daily token budget is used up",
-            caller.plugin_name
-        )));
-    }
-    Ok(())
+    dn_addons::budget::check(&db, &caller.plugin_name, j.day)
 }
 
 /// Inside a job, reserves `tokens` of the day's budget for a call whose cost is known up
-/// front (an embed), or refuses when they don't fit. The check and the record happen under
-/// one lock of the database, so concurrent calls can't all pass before any of them counts.
+/// front (an embed), or refuses when they don't fit (`dn_addons::budget::reserve`).
 fn reserve_budget(
     app: &AppState,
     caller: &Caller,
@@ -146,20 +135,7 @@ fn reserve_budget(
 ) -> Result<(), PluginError> {
     let Some(j) = job else { return Ok(()) };
     let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
-    let failed =
-        |e: dn_jobs::JobsError| PluginError::failed(format!("the local database failed: {e}"));
-    if let Some(budget) = dn_jobs::budget::daily_budget(&db).map_err(failed)?
-        && dn_jobs::budget::used(&db, j.day)
-            .map_err(failed)?
-            .saturating_add(tokens)
-            > budget
-    {
-        return Err(PluginError::unavailable(format!(
-            "{} can't use your models from this job: the daily token budget is used up",
-            caller.plugin_name
-        )));
-    }
-    dn_jobs::budget::record_usage(&db, caller.run, j.day, tokens).map_err(failed)
+    dn_addons::budget::reserve(&db, &caller.plugin_name, caller.run, j.day, tokens)
 }
 
 /// Runs the add-on's prompt and returns the answer's text.
