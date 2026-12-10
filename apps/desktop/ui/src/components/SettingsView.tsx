@@ -41,8 +41,9 @@ import { MemoryPage } from "./Memory";
 import { Updates } from "./Updates";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
+import { NativeSearch } from "./NativeSearch";
 import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
-import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT } from "./privacyText";
+import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
 
 export type SettingsSection = "general" | "models" | "tools" | "skills" | "memory" | "node" | "addons";
@@ -453,7 +454,8 @@ function ModelsPage({
             <h2 id="keys-h">Provider keys</h2>
             <p className="dn-help">
               Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages
-              in chats that use a provider's models are sent to that provider under your account with them.
+              in chats that use a provider's models are sent to that provider under your account with them.{" "}
+              {WEB_SEARCH_SENT}
             </p>
             {catalog.providers.map((p) => (
               <Fragment key={p.id}>
@@ -645,6 +647,7 @@ function ProviderModels({
               <span className="row-title">{name}</span>
               {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
               {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
+              {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} provider={provider} />}
             </div>
             <span className="row-actions">
               <SetDefault modelRef={m.model_ref} name={name} />
@@ -876,7 +879,7 @@ function GeneralPage({
             <span className="row-title">Model providers you add a key for</span>
             <span className="dn-help">
               Messages in chats that use a provider's models are sent to that provider under your account with them, and
-              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT}
+              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT} {WEB_SEARCH_SENT}
             </span>
           </li>
           <li>

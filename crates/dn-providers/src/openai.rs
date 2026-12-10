@@ -230,8 +230,11 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             }
             for a in delta["annotations"].as_array().into_iter().flatten() {
                 let c = &a["url_citation"];
+                // Kept to the pages a message can show; a repeat of one page isn't counted.
                 if a["type"] == "url_citation"
                     && let Some(url) = c["url"].as_str()
+                    && cites.len() < crate::web_search::MAX_CITATIONS
+                    && !cites.iter().any(|(u, ..)| u == url)
                 {
                     let at = |k: &str| c[k].as_u64().unwrap_or(0) as usize;
                     let title = crate::web_search::field(c, "title");

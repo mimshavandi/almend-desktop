@@ -5,7 +5,7 @@
 
 use crate::{Result, StoreError, now_ms};
 use dn_core::Id;
-use dn_core::chat::{ChatMessage, ContentPart, FinishReason, Role, ToolCall};
+use dn_core::chat::{ChatMessage, ContentPart, FinishReason, Role, ToolCall, WebCitation};
 use dn_core::origin::Origins;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -61,6 +61,8 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::sync_rows::INCOGNITO_MIGRATION,
     crate::retention::MIGRATION,
     crate::summary::MIGRATION,
+    // #369: the web pages a cloud model's own search cited, shown with the answer.
+    "ALTER TABLE store_messages ADD COLUMN web_citations TEXT NOT NULL DEFAULT '[]';",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +127,9 @@ pub struct StoredMessage {
     /// Its content was removed (expired or its service disconnected) and replaced by a
     /// marker.
     pub redacted: bool,
+    /// The web pages the model's own search cited (#369): untrusted, shown as text.
+    #[serde(default)]
+    pub web_citations: Vec<WebCitation>,
 }
 
 impl StoredMessage {
@@ -216,6 +221,8 @@ pub struct MessageOutcome {
     pub status: MessageStatus,
     pub finish_reason: Option<FinishReason>,
     pub error: Option<String>,
+    /// The pages the model's own search cited (#369); not kept if the message is redacted.
+    pub web_citations: Vec<WebCitation>,
 }
 
 fn enum_str<T: Serialize>(v: &T) -> Result<String> {
@@ -562,6 +569,7 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
         updated_at: now,
         origins: m.origins,
         redacted: false,
+        web_citations: vec![],
     };
     let inserted = tx.execute(
         // `incognito` is copied from the chat (a trigger checks it matches).
@@ -622,7 +630,7 @@ pub fn finish_message_with_origins(
                 }
                 o.error = None;
                 tx.execute(
-                    "UPDATE store_messages SET content = ?3, redacted_at = coalesce(redacted_at, ?2)
+                    "UPDATE store_messages SET content = ?3, web_citations = '[]', redacted_at = coalesce(redacted_at, ?2)
                      WHERE id = ?1",
                     params![id.to_string(), now, serde_json::to_string(&o.content)?],
                 )?;
@@ -653,6 +661,7 @@ pub fn finish_message_with_origins(
              tool_calls = CASE WHEN redacted_at IS NULL THEN ?3 ELSE tool_calls END,
              status = ?4, finish_reason = ?5,
              error = CASE WHEN redacted_at IS NULL THEN ?6 ELSE NULL END,
+             web_citations = CASE WHEN redacted_at IS NULL THEN ?8 ELSE '[]' END,
              updated_at = ?7
          WHERE id = ?1",
         params![
@@ -663,6 +672,7 @@ pub fn finish_message_with_origins(
             finish,
             o.error,
             now,
+            serde_json::to_string(&o.web_citations)?,
         ],
     )?;
     if n == 0 {
@@ -707,7 +717,7 @@ pub fn get_message(conn: &Connection, message_id: Id) -> Result<StoredMessage> {
 pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
     let mut stmt = conn.prepare(
         "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-                finish_reason, error, created_at, updated_at, origins, redacted_at
+                finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations
          FROM store_messages WHERE conversation_id = ?1 ORDER BY created_at, id",
     )?;
     let mut rows = stmt.query([conversation_id.to_string()])?;
@@ -734,6 +744,7 @@ pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<Store
             origins: Origins::from_json(r.get::<_, Option<String>>(12)?.as_deref())
                 .map_err(|e| StoreError::Invalid(e.to_string()))?,
             redacted: r.get::<_, Option<i64>>(13)?.is_some(),
+            web_citations: serde_json::from_str(&r.get::<_, String>(14)?)?,
         });
     }
     Ok(out)
@@ -764,6 +775,7 @@ pub fn add_message_origins(conn: &Connection, message_id: Id, origins: &Origins)
                  tool_calls = (SELECT coalesce(json_group_array(json_set(value, '$.arguments', json('{}'))), '[]')
                                FROM json_each(store_messages.tool_calls)),
                  error = NULL,
+                 web_citations = '[]',
                  redacted_at = coalesce(redacted_at, ?3),
                  updated_at = ?3
              WHERE id = ?1",
@@ -891,6 +903,7 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: Some(FinishReason::Stop),
                 error: None,
+                web_citations: vec![],
             },
         )
         .unwrap();
@@ -902,7 +915,32 @@ mod tests {
         assert_eq!(msgs[1].finish_reason, Some(FinishReason::Stop));
         assert_eq!(msgs[1].to_chat_message().role, Role::Assistant);
 
-        assert_eq!(truncate_from(&c, conv.id, a.id).unwrap(), 1);
+        // #369: the pages its search cited are kept with it, and never sent back to a model.
+        let cited = dn_core::chat::WebCitation {
+            url: "https://example.org/".into(),
+            title: Some("Example".into()),
+            cited_text: None,
+        };
+        let b = add_message(&c, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
+        finish_message(
+            &c,
+            b.id,
+            MessageOutcome {
+                content: text("cited"),
+                tool_calls: vec![],
+                status: MessageStatus::Complete,
+                finish_reason: Some(FinishReason::Stop),
+                error: None,
+                web_citations: vec![cited.clone()],
+            },
+        )
+        .unwrap();
+        let got = list_messages(&c, conv.id).unwrap();
+        assert_eq!(got[2].web_citations, vec![cited]);
+        assert!(got[2].to_chat_message().web_citations.is_empty());
+        assert!(got[1].web_citations.is_empty());
+
+        assert_eq!(truncate_from(&c, conv.id, a.id).unwrap(), 2);
         assert_eq!(list_messages(&c, conv.id).unwrap().len(), 1);
     }
 
