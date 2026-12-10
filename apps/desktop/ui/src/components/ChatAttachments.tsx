@@ -26,7 +26,7 @@ export function middleCut(name: string, max = 28): string {
 
 export const MISSING_HELP = "This file can't be read any more. Remove it and attach it again.";
 
-export const COPY_HELP = "Demios keeps a copy in this chat. Changes to the original file don't show here.";
+export const COPY_HELP = "Almend keeps a copy in this chat. Changes to the original file don't show here.";
 
 /** What a provider gets from the chat's files (approved wording, DS ChatAttachments). */
 export function providerHelp(provider: string): string {
