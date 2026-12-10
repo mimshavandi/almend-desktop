@@ -2010,6 +2010,18 @@ mod tests {
         st.mcp_statuses().get(id).cloned()
     }
 
+    /// The state settles a moment after a connect returns: wait for it, never assert at once
+    /// (#687). Up to 20 s, so a slow CI machine still gets there.
+    async fn wait_connected(st: &AppState, id: &str) {
+        for _ in 0..800 {
+            if state_of(st, id).is_some_and(|s| s.state == "connected") {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{id} did not connect");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_local_server_starts_only_after_a_native_yes_per_command_line() {
         let (st, exec, _keys, _rx) = app_with_exec();
@@ -2357,6 +2369,7 @@ mod tests {
             .unsandboxed();
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        wait_connected(&st, "tracker").await;
         let status = state_of(&st, "tracker").unwrap();
         assert_eq!(status.state, "connected");
         assert!(status.tools > 0);
@@ -2479,6 +2492,7 @@ mod tests {
             .insert("mcp:tracker".into(), "provider_mail".into());
         st.save_settings(&settings).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        wait_connected(&st, "tracker").await;
         let origin = OriginId::new("mcp:tracker").unwrap();
         let echo = exec
             .capabilities()
@@ -2624,7 +2638,7 @@ mod tests {
         cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
-        assert_eq!(state_of(&st, "fx").unwrap().state, "connected");
+        wait_connected(&st, "fx").await;
         review_all(&st, "fx");
 
         let ctx = dn_tools::CallContext::new(Some("c".into()), dn_core::Id::new());
