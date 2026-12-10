@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-addon-cloud-consent-begin"
+description = "Enables the addon_cloud_consent_begin command without any pre-configured scope."
+commands.allow = ["addon_cloud_consent_begin"]
+
+[[permission]]
+identifier = "deny-addon-cloud-consent-begin"
+description = "Denies the addon_cloud_consent_begin command without any pre-configured scope."
+commands.deny = ["addon_cloud_consent_begin"]

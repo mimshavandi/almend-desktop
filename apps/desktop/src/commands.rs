@@ -103,7 +103,7 @@ pub async fn report_problem(
         tracing::warn!("could not open the browser: {e}");
         IpcError::new(
             "unavailable",
-            "Couldn't open your browser. Report at github.com/mimshavandi/demios-desktop/issues.",
+            "Couldn't open your browser. Report at github.com/mimshavandi/almend-desktop/issues.",
         )
     })
 }
@@ -188,8 +188,13 @@ pub async fn list_conversations(state: AppStateRef<'_>) -> IpcResult<Vec<Convers
 pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
+    incognito: Option<bool>,
 ) -> IpcResult<Conversation> {
-    blocking(&state, move |s| s.create_conversation_in(project_id)).await
+    let incognito = incognito.unwrap_or(false);
+    blocking(&state, move |s| {
+        s.create_conversation_with(project_id, incognito)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -203,11 +208,9 @@ pub async fn rename_conversation(
         return Err(IpcError::invalid("Title must be 1–200 characters."));
     }
     blocking(&state, move |s| {
-        Ok(store::rename_conversation(
-            &*s.db()?,
-            conversation_id,
-            &title,
-        )?)
+        store::rename_conversation(&*s.db()?, conversation_id, &title)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -315,7 +318,10 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
     blocking(&state, move |s| {
-        Ok(store::delete_conversation(&*s.db()?, conversation_id)?)
+        store::delete_conversation(&*s.db()?, conversation_id)?;
+        // Out of the chat search at once, not only when it's purged at the next start.
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -323,7 +329,9 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
 #[tauri::command]
 pub async fn restore_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     blocking(&state, move |s| {
-        Ok(store::restore_conversation(&*s.db()?, conversation_id)?)
+        store::restore_conversation(&*s.db()?, conversation_id)?;
+        crate::knowledge::chat_changed(conversation_id);
+        Ok(())
     })
     .await
 }
@@ -334,6 +342,24 @@ pub async fn list_messages(
     conversation_id: Id,
 ) -> IpcResult<Vec<StoredMessage>> {
     blocking(&state, move |s| s.list_messages(conversation_id)).await
+}
+
+/// The chat's running summary, if its earlier messages were summarised for the model
+/// (ADR-0020 §3): where the marker goes and the summary word for word (design SummaryMarker).
+#[tauri::command]
+pub async fn get_chat_summary(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+) -> IpcResult<Option<chat::SummaryView>> {
+    blocking(&state, move |s| {
+        Ok(
+            dn_store::summary::get(&*s.db()?, conversation_id)?.map(|x| chat::SummaryView {
+                first_verbatim: x.first_verbatim,
+                text: x.text,
+            }),
+        )
+    })
+    .await
 }
 
 fn channel_sink(ch: Channel<ChatEvent>) -> impl chat::EventSink {
@@ -687,6 +713,47 @@ pub async fn rollback_artifact(
     .await
 }
 
+/// An artifact's permissions, for the pane (ADR-0024 §4).
+#[tauri::command]
+pub async fn artifact_permissions(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<crate::artifacts::PermissionsView> {
+    blocking(&state, move |s| {
+        crate::artifacts::permissions(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
+/// The person's answer for one item of an artifact (Allow, Don't allow, Turn off, Undo).
+#[tauri::command]
+pub async fn artifact_set_grant(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    capability: dn_core::artifact::ArtifactCapability,
+    allowed: bool,
+) -> IpcResult<dn_artifacts::Grant> {
+    blocking(&state, move |s| {
+        crate::artifacts::set_grant(s, conversation_id, artifact_id, capability, allowed)
+    })
+    .await
+}
+
+/// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
+#[tauri::command]
+pub async fn artifact_clear_storage(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+) -> IpcResult<usize> {
+    blocking(&state, move |s| {
+        crate::artifacts::clear_storage(s, conversation_id, artifact_id)
+    })
+    .await
+}
+
 /// Whether `conversation_id` was purged (a soft-deleted chat can still come back).
 fn conversation_purged(s: &AppState, conversation_id: &str) -> bool {
     s.db()
@@ -739,7 +806,7 @@ pub const LOCAL_REMOVE_UNDO: std::time::Duration = std::time::Duration::from_sec
 /// Removes a downloaded model with Undo (#176). At once: the model is no longer offered or
 /// loaded, and every task it was the model for is emptied (the task then asks for a choice
 /// instead of quietly using another model). When the undo window ends, its files are deleted
-/// (everything Demios wrote for it, nothing else). Refused, with a user message and nothing
+/// (everything Almend wrote for it, nothing else). Refused, with a user message and nothing
 /// changed, for Hugging Face cache models and a folder the user chose (the row's
 /// `remove_blocked` says why). Row updates arrive through `watch_local_models`.
 #[tauri::command]
@@ -879,6 +946,47 @@ pub async fn list_mcp_servers(state: AppStateRef<'_>) -> IpcResult<crate::mcp::S
     blocking(&state, |s| s.mcp_servers_view()).await
 }
 
+/// What each connected sandboxed server tried to reach and was refused (for its row's details).
+#[tauri::command]
+pub async fn mcp_sandbox_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<Vec<crate::mcp::SandboxActivity>> {
+    Ok(state.inner().mcp_sandbox_activity().await)
+}
+
+/// Opens the system folder picker for a sandboxed server's "Folders it may read". The path
+/// is the person's pick, but it is not a trust boundary: the page can send any string to
+/// `save_mcp_server`, which checks and resolves every folder itself (and the app checks again
+/// when the server starts). `None` when the person closes the picker.
+#[tauri::command]
+pub async fn pick_mcp_folder(
+    app: tauri::AppHandle,
+    window: tauri::Window,
+) -> IpcResult<Option<String>> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Choose a folder the tool server may read")
+        .set_parent(&window)
+        .pick_folder(move |picked| {
+            let _ = tx.send(picked);
+        });
+    let picked = rx.await.map_err(|_| {
+        IpcError::new(
+            "internal",
+            "The folder picker closed unexpectedly. Try again.",
+        )
+    })?;
+    match picked {
+        None => Ok(None),
+        Some(p) => p
+            .into_path()
+            .map(|path| Some(path.to_string_lossy().into_owned()))
+            .map_err(|_| IpcError::invalid("That isn't a folder on this computer.")),
+    }
+}
+
 /// Adds a server (`editing: null`) or saves changes to one, then (re)connects it.
 #[tauri::command]
 pub async fn save_mcp_server(
@@ -886,12 +994,36 @@ pub async fn save_mcp_server(
     input: crate::mcp::ServerInput,
     editing: Option<String>,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let cfg = blocking(&state, move |s| {
-        s.save_mcp_server(&input, editing.as_deref())
-    })
-    .await?;
     let st = Arc::clone(state.inner());
     let exec = tools_executor(&st)?;
+    // An edit stops the server first: a call still running would otherwise return after a
+    // move removed what came from it (ADR-0022). It connects again below, as saved, or as
+    // it was when the save is refused.
+    let before = match &editing {
+        Some(id) => {
+            let id = id.clone();
+            let old = blocking(&state, move |s| s.mcp_server(&id)).await?;
+            exec.remove_server(&old.id).await;
+            Some(old)
+        }
+        None => None,
+    };
+    let saved = blocking(&state, move |s| {
+        s.save_mcp_server(&input, editing.as_deref())
+    })
+    .await;
+    let cfg = match (saved, before) {
+        (Ok(cfg), _) => cfg,
+        (Err(e), Some(old)) => {
+            let (st, exec) = (Arc::clone(&st), Arc::clone(&exec));
+            let epoch = st.mcp_epoch_now();
+            tauri::async_runtime::spawn(async move {
+                st.connect_mcp_server(&exec, old, epoch).await;
+            });
+            return Err(e);
+        }
+        (Err(e), None) => return Err(e),
+    };
     let epoch = st.mcp_epoch_now();
     tauri::async_runtime::spawn(async move {
         st.connect_mcp_server(&exec, cfg, epoch).await;
@@ -959,6 +1091,32 @@ pub async fn connect_service(
     blocking(&state, |s| s.connect_view()).await
 }
 
+/// Adds a catalogue entry that signs in with the person's own app (#478): the pasted app,
+/// or `None` for the app already set up for its provider. Sign-in follows with
+/// [`sign_in_mcp_server`].
+#[tauri::command]
+pub async fn connect_own_app(
+    state: AppStateRef<'_>,
+    entry_id: String,
+    app: Option<crate::connect::OwnAppInput>,
+) -> IpcResult<crate::connect::ConnectView> {
+    let cat = crate::connect::load().map_err(|e| crate::connect::unavailable(&e))?;
+    let cfg = {
+        let st = Arc::clone(state.inner());
+        let cat = cat.clone();
+        tauri::async_runtime::spawn_blocking(move || st.connect_own_app(&cat, &entry_id, app))
+            .await
+            .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))??
+    };
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    let epoch = st.mcp_epoch_now();
+    tauri::async_runtime::spawn(async move {
+        st.connect_mcp_server(&exec, cfg, epoch).await;
+    });
+    blocking(&state, |s| s.connect_view()).await
+}
+
 #[tauri::command]
 pub async fn reconnect_mcp_server(state: AppStateRef<'_>, server_id: String) -> IpcResult<()> {
     let cfg = blocking(&state, move |s| s.mcp_server(&server_id)).await?;
@@ -975,11 +1133,12 @@ pub async fn sign_out_mcp_server(
     state: AppStateRef<'_>,
     server_id: String,
 ) -> IpcResult<crate::mcp::ServersView> {
-    let id = server_id.clone();
-    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
+    // Stopped first: a call still running would otherwise return after the purge.
     if let Some(exec) = &state.executor {
         exec.remove_server(&server_id).await;
     }
+    let id = server_id.clone();
+    let cfg = blocking(&state, move |s| s.sign_out_mcp_server(&id)).await?;
     state.set_mcp_status(crate::state::McpServerStatus {
         server_id: cfg.id.clone(),
         name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
@@ -1040,7 +1199,11 @@ pub async fn sign_in_mcp_server(
                 tracing::warn!("oauth begin for `{}`: {e}", cfg.id);
                 IpcError::new(
                     "sign_in",
-                    "The server didn't offer a way to sign in. Check its address, then try again.",
+                    e.person_message.unwrap_or_else(|| {
+                        "The server didn't offer a way to sign in. Check its address, then try \
+                         again."
+                            .into()
+                    }),
                 )
             })?;
         let url = pending.authorize_url().to_owned();
@@ -1048,20 +1211,28 @@ pub async fn sign_in_mcp_server(
             tracing::warn!("refusing to open a non-https sign-in URL for `{}`", cfg.id);
             return Err(IpcError::new(
                 "sign_in",
-                "The server's sign-in page isn't a secure (https) address, so Demios didn't open it.",
+                "The server's sign-in page isn't a secure (https) address, so Almend didn't open it.",
             ));
         }
         app.opener().open_url(url, None::<&str>).map_err(|e| {
             tracing::warn!("could not open the browser: {e}");
             IpcError::new("unavailable", "Couldn't open your browser.")
         })?;
+        let state = pending.state().ok_or_else(|| {
+            tracing::warn!("sign-in URL for `{}` has no state", cfg.id);
+            IpcError::new("sign_in", "Sign-in couldn't start safely. Try again.")
+        })?;
         let callback = redirect
-            .wait_timeout(SIGN_IN_TIMEOUT)
+            .wait_timeout(&state, SIGN_IN_TIMEOUT)
             .await
             .map_err(|_| IpcError::new("timeout", "Sign-in took too long. Try again."))?;
         pending.complete(&callback).await.map_err(|e| {
             tracing::warn!("oauth complete for `{}`: {e}", cfg.id);
-            IpcError::new("sign_in", "Sign-in didn't finish. Try again.")
+            IpcError::new(
+                "sign_in",
+                e.person_message
+                    .unwrap_or_else(|| "Sign-in didn't finish. Try again.".into()),
+            )
         })?;
         // The token is for the server as it was when sign-in started. If it was removed or
         // changed meanwhile, throw the token away instead of connecting.
@@ -1298,7 +1469,7 @@ pub async fn delete_hf_token(state: AppStateRef<'_>) -> IpcResult<bool> {
     .await
 }
 
-// ---- demios://models/add links (T-INF-12)
+// ---- almend://models/add links (T-INF-12)
 
 /// The add-model screen subscribes to links from the OS; returns one that arrived first.
 #[tauri::command]
@@ -1337,6 +1508,7 @@ mod tests {
     fn chat_entry(id: &str) -> dn_models::CatalogEntry {
         dn_models::CatalogEntry {
             recommended: None,
+            effective_context: None,
             id: id.into(),
             name: format!("Model {id}"),
             repo: "o/r".into(),
@@ -1350,6 +1522,10 @@ mod tests {
             license: "mit".into(),
             notes: String::new(),
             tool_support: None,
+            template_sha256: None,
+            tokenizer_sha256: None,
+            load: None,
+            upstream: None,
         }
     }
 
@@ -1460,4 +1636,81 @@ pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::Nod
 #[tauri::command]
 pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
     crate::node::forget(state.inner()).await
+}
+
+/// How much a model reads at once, and who said so (ADR-0020 §2.1, design ContextSize).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModelContext {
+    pub tokens: Option<u32>,
+    pub source: Option<dn_core::chat::LimitSource>,
+}
+
+/// A provider's or server's model: local models report the size they were loaded with,
+/// and asking would load the weights.
+fn remote_ref(model_ref: &str) -> IpcResult<dn_core::model::ModelRef> {
+    let m: dn_core::model::ModelRef = model_ref
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("`{model_ref}` isn't a model.")))?;
+    match m {
+        dn_core::model::ModelRef::Byok { .. } | dn_core::model::ModelRef::Remote { .. } => Ok(m),
+        _ => Err(IpcError::invalid(
+            "Only a provider's or server's model has a context size to set.",
+        )),
+    }
+}
+
+/// What Almend knows about `model`'s size: from the provider or server, its table of
+/// published sizes, or the person. Blocking: may read a key and ask the provider.
+fn model_context_of(s: &AppState, model: &dn_core::model::ModelRef) -> IpcResult<ModelContext> {
+    let backend = s
+        .models
+        .get(model, &s.keys)
+        .map_err(crate::agent::model_error)?;
+    let size = s.settings()?.context_sizes.get(&model.to_string()).copied();
+    let sized = dn_runtime::WithUserSize {
+        inner: backend,
+        size,
+    };
+    let l = tauri::async_runtime::block_on(dn_core::chat::ChatModel::limits(&sized, model));
+    Ok(ModelContext {
+        tokens: l.context_tokens,
+        source: l.source,
+    })
+}
+
+#[tauri::command]
+pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResult<ModelContext> {
+    let model = remote_ref(&model_ref)?;
+    blocking(&state, move |s| model_context_of(s, &model)).await
+}
+
+/// Sets (or with `None` clears) the context size of a model nobody else knows the size of.
+#[tauri::command]
+pub async fn set_model_context_size(
+    state: AppStateRef<'_>,
+    model_ref: String,
+    tokens: Option<u32>,
+) -> IpcResult<ModelContext> {
+    let model = remote_ref(&model_ref)?;
+    if let Some(n) = tokens
+        && !dn_runtime::USER_SIZE.contains(&n)
+    {
+        return Err(IpcError::invalid(
+            "Enter a whole number of tokens, from 1,024 to 10,000,000.",
+        ));
+    }
+    blocking(&state, move |s| {
+        // Only for a provider or server that's set up: nothing is stored for one that isn't.
+        s.models
+            .get(&model, &s.keys)
+            .map_err(crate::agent::model_error)?;
+        let mut settings = s.settings()?;
+        match tokens {
+            Some(n) => settings.context_sizes.insert(model.to_string(), n),
+            None => settings.context_sizes.remove(&model.to_string()),
+        };
+        s.save_settings(&settings)?;
+        model_context_of(s, &model)
+    })
+    .await
 }

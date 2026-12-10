@@ -39,6 +39,7 @@ impl InProcessTool for Recorder {
                 content: serde_json::json!([{"type": "text", "text": "done"}]),
                 structured_content: None,
                 is_error: false,
+                origins: Default::default(),
             })
         })
     }
@@ -335,6 +336,8 @@ async fn narrowing_is_inherited_by_an_add_ons_handler_and_enforced_by_the_execut
         step: 0,
         cancel: CancelToken::new(),
         allowed_tools: Vec::new(),
+        incognito: false,
+        origins: Default::default(),
     };
     let out = narrowed
         .execute(

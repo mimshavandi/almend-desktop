@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-memory-settings"
+description = "Enables the set_memory_settings command without any pre-configured scope."
+commands.allow = ["set_memory_settings"]
+
+[[permission]]
+identifier = "deny-set-memory-settings"
+description = "Denies the set_memory_settings command without any pre-configured scope."
+commands.deny = ["set_memory_settings"]

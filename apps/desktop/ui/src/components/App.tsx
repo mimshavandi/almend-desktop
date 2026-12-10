@@ -69,7 +69,7 @@ function readPref(key: string, fallback: boolean): boolean {
 
 // Below this width the artifact pane covers the whole window instead of sitting beside the
 // chat (the `max-width: 1023px` rule in styles.css). There it opens only when asked or when an
-// artifact arrives, never at launch, so Demios doesn't start behind an empty pane.
+// artifact arrives, never at launch, so Almend doesn't start behind an empty pane.
 const ARTIFACT_OVERLAY_QUERY = "(max-width: 1023px)";
 
 function artifactPaneAtLaunch(): boolean {
@@ -107,6 +107,16 @@ function Shell({ api }: { api: Api }) {
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // Answers that failed because nobody knows the model's context size (design ContextSize):
+  // message id → model ref; and the models whose size was saved since.
+  const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
+  /** Failed answers whose chat is too long for the model: they offer a new chat. */
+  const [newChatFor, setNewChatFor] = useState<Id[]>([]);
+  const [contextSaved, setContextSaved] = useState<string[]>([]);
+  const contextSizeSaved = useCallback(
+    (ref: string) => setContextSaved((s) => (s.includes(ref) ? s : [...s, ref])),
+    [],
+  );
   const [announce, setAnnounce] = useState("");
   const [sidebarOpen, setSidebarOpen] = useState(() => readPref("dn.sidebar", true));
   const [artifactsOpen, setArtifactsOpen] = useState(artifactPaneAtLaunch);
@@ -189,7 +199,7 @@ function Shell({ api }: { api: Api }) {
   // The composer's draft survives a switch to Settings (a link, ⌘,) and back.
   const [draft, setDraft] = useState("");
 
-  // demios://models/add links from the OS open the add-model confirmation (T-INF-12).
+  // almend://models/add links from the OS open the add-model confirmation (T-INF-12).
   const [addLink, setAddLink] = useState<AddModelLink | null>(null);
   const addLinkRef = useRef<AddModelLink | null>(null);
   addLinkRef.current = addLink;
@@ -207,7 +217,7 @@ function Shell({ api }: { api: Api }) {
         if (pending !== null) show(pending);
       })
       .catch((e: unknown) => {
-        if (alive) toast({ tone: "error", title: `demios:// links can't open in this window. ${errorMessage(e)}` });
+        if (alive) toast({ tone: "error", title: `almend:// links can't open in this window. ${errorMessage(e)}` });
       });
     return () => {
       alive = false;
@@ -218,7 +228,7 @@ function Shell({ api }: { api: Api }) {
     void api
       .addLinkDone()
       .catch((e: unknown) =>
-        toast({ tone: "error", title: `Couldn't close the link. Restart Demios before opening another one. ${errorMessage(e)}` }),
+        toast({ tone: "error", title: `Couldn't close the link. Restart Almend before opening another one. ${errorMessage(e)}` }),
       );
   }, [api, toast]);
 
@@ -397,7 +407,11 @@ function Shell({ api }: { api: Api }) {
       } else {
         setLoadingMessages(true);
         try {
-          dispatch({ kind: "open", conversationId: id, messages: await api.listMessages(id) });
+          const [messages, summary] = await Promise.all([
+            api.listMessages(id),
+            api.getChatSummary(id),
+          ]);
+          dispatch({ kind: "open", conversationId: id, messages, summary });
         } catch (e) {
           setError(errorMessage(e));
         } finally {
@@ -497,6 +511,16 @@ function Shell({ api }: { api: Api }) {
         return;
       }
       dispatch({ kind: "event", event });
+      if (event.type === "error") {
+        if (event.recovery.some((r) => r.action === "new_chat")) {
+          setNewChatFor((ids) => [...ids, event.message_id]);
+        }
+        const need = event.recovery.find((r) => r.action === "set_context_size");
+        if (need !== undefined && need.action === "set_context_size") {
+          setContextNeeded((m) => ({ ...m, [event.message_id]: need.model_ref }));
+          setContextSaved((s) => s.filter((r) => r !== need.model_ref));
+        }
+      }
       if (event.type === "done" || event.type === "error") {
         const msg =
           event.type === "error"
@@ -959,7 +983,7 @@ function Shell({ api }: { api: Api }) {
                 </Button>
               }
             >
-              Demios couldn't load its assistant instructions, so chats can't start. Reinstall Demios, or report a
+              Almend couldn't load its assistant instructions, so chats can't start. Reinstall Almend, or report a
               problem. ({info.agent_error})
             </InlineMessage>
           </div>
@@ -1015,7 +1039,7 @@ function Shell({ api }: { api: Api }) {
                 </span>
               }
             >
-              Demios {launchUpdate.version} is available.
+              Almend {launchUpdate.version} is available.
             </InlineMessage>
           </div>
         )}
@@ -1032,6 +1056,17 @@ function Shell({ api }: { api: Api }) {
             onSend={send}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
+            contextNeeded={contextNeeded}
+            newChatFor={newChatFor}
+            onNewChat={() => newChat()}
+            contextSaved={contextSaved}
+            onSetContextSize={(ref) =>
+              goSettings({
+                section: "models",
+                tab: ref.startsWith("remote:") ? "servers" : "providers",
+                focus: ref,
+              })
+            }
             onConnect={() => goSettings({ section: "models", tab: "device" })}
             onKeychain={() => goSettings({ section: "models", tab: "providers" })}
             approvals={approvals.filter((a) => a.scope === `conv:${chat.conversationId ?? ""}`)}
@@ -1111,11 +1146,13 @@ function Shell({ api }: { api: Api }) {
             onAddLinkClosed={closeAddLink}
             launchUpdate={launchUpdate}
             revealUpdates={revealUpdates}
+            onContextSizeSaved={contextSizeSaved}
           />
         )}
       </main>
       {showArtifacts && (
         <ArtifactPane
+          api={api}
           artifacts={artifacts}
           detail={openArtifact === null ? null : (artifactDetails[openArtifact] ?? null)}
           frameUrl={frameUrl}
@@ -1125,6 +1162,7 @@ function Shell({ api }: { api: Api }) {
           modelName={(ref) => modelName(ref, catalog)}
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
+          onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}
           notice={catalog?.chat_model_tools === false ? NO_ARTIFACT_TOOLS : null}
         />
       )}

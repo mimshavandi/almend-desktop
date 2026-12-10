@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/mimshavandi/demios-desktop/crates/dn-agent/schemas/prompt-manifest.schema.json",
+  "$id": "https://github.com/mimshavandi/almend-desktop/crates/dn-agent/schemas/prompt-manifest.schema.json",
   "title": "prompts/<id>/manifest.yaml",
   "description": "A versioned prompt. Each version is a Markdown file next to the manifest; `{name}` placeholders are filled at render time (ADR-0005).",
   "type": "object",
