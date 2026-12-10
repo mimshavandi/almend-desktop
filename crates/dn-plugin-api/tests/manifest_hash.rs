@@ -107,9 +107,19 @@ fn strings_escape_as_rfc_8785() {
 #[test]
 fn integers_only() {
     assert_eq!(
-        canon(json!([0, -7, 9007199254740993_i64, u64::MAX, true, false])),
-        "[0,-7,9007199254740993,18446744073709551615,true,false]"
+        canon(json!([
+            0,
+            -7,
+            9007199254740991_i64,
+            -9007199254740991_i64,
+            true,
+            false
+        ])),
+        "[0,-7,9007199254740991,-9007199254740991,true,false]"
     );
+    assert!(canonical_json(&json!(9007199254740992_i64)).is_err());
+    assert!(canonical_json(&json!(-9007199254740992_i64)).is_err());
+    assert!(canonical_json(&json!(u64::MAX)).is_err());
     assert!(canonical_json(&json!(1.5)).is_err());
     assert!(canonical_json(&json!({"a": [1e3]})).is_err());
 }
