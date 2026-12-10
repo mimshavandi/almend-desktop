@@ -159,7 +159,18 @@ pub fn thread_address(
         .find(|e| is_at(cfg, &e.server.url))?
         .thread_url
         .as_ref()?;
-    Some(template.replace(THREAD, thread))
+    let address = template.replace(THREAD, thread);
+    // The address is https at the template's own host and port, whatever the id held.
+    let (built, base) = (
+        url::Url::parse(&address).ok()?,
+        url::Url::parse(&template.replace(THREAD, "a")).ok()?,
+    );
+    (built.scheme() == "https"
+        && built.host_str() == base.host_str()
+        && built.port_or_known_default() == base.port_or_known_default()
+        && built.username().is_empty()
+        && built.password().is_none())
+    .then_some(address)
 }
 
 /// What Settings › Tools › Connect shows: each entry that is offered, or that the person
@@ -596,6 +607,26 @@ mod tests {
             }
             other => panic!("{other:?}"),
         }
+    }
+
+    #[test]
+    fn a_thread_address_is_checked_whatever_the_template() {
+        // The catalogue's own checks refuse these templates; the address is checked again
+        // so a template that got past them still can't move the host.
+        let mut cat = parse_json(&sample()).unwrap();
+        let added =
+            dn_tools::McpServerConfig::http("northwind", "https://mcp.northwind.example/mcp");
+        for template in [
+            "https://{thread}.northwind.example/",
+            "http://mail.northwind.example/{thread}",
+            "https://{thread}@northwind.example/",
+            "https://u:p@mail.northwind.example/{thread}",
+        ] {
+            cat.entries[0].thread_url = Some(template.into());
+            assert_eq!(thread_address(&cat, &added, "evil"), None, "{template}");
+        }
+        cat.entries[0].thread_url = Some("https://mail.northwind.example/t/{thread}".into());
+        assert!(thread_address(&cat, &added, "evil").is_some());
     }
 
     #[test]
