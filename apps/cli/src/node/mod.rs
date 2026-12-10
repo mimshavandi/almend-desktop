@@ -634,6 +634,11 @@ impl Node {
             db.clone(),
             store.clone() as Arc<dyn SecretStore>,
             clock.clone(),
+            config
+                .addon_models
+                .background
+                .clone()
+                .map(|m| Arc::new(addons::GgufBackground(m)) as Arc<dyn addons::ModelSource>),
         );
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
