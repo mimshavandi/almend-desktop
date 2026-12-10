@@ -302,7 +302,7 @@ async fn pkce_flow_stores_tokens_and_connects() {
     assert!(tools.iter().any(|t| t.name == "echo"));
     assert_eq!(client.status(), ConnectionStatus::Connected);
 
-    oauth.sign_out(&cfg).unwrap();
+    oauth.sign_out(&cfg).await.unwrap();
     assert!(!oauth.has_credentials(&cfg).unwrap());
 }
 
@@ -539,7 +539,7 @@ async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
         "the token was refreshed, with the scopes again"
     );
 
-    oauth.sign_out_fixed(&server).unwrap();
+    oauth.sign_out_fixed(&server).await.unwrap();
     assert!(!oauth.has_credentials_fixed(&server).unwrap());
 
     // Another app id: Microsoft's AADSTS code in the description says what to fix.
@@ -681,13 +681,67 @@ async fn a_sign_in_the_service_accepts_checks_as_valid() {
 
 /// `invalid_grant` on the refresh, or no sign-in stored, means access has ended.
 #[tokio::test]
-async fn a_refused_refresh_or_a_missing_sign_in_checks_as_refused() {
+async fn a_refused_refresh_is_refused_and_a_missing_sign_in_needs_signing_in() {
     // This server refuses every refresh with invalid_grant.
     let (url, _state) = spawn().await;
     let secrets = Arc::new(MemorySecretStore::new());
     let oauth = OAuthManager::new(secrets.clone());
     let cfg = signed_in(url, &secrets, &oauth, false).await;
     assert_eq!(oauth.check_token(&cfg).await.unwrap(), TokenCheck::Refused);
-    oauth.sign_out(&cfg).unwrap();
-    assert_eq!(oauth.check_token(&cfg).await.unwrap(), TokenCheck::Refused);
+    // No sign-in stored is not a revocation: the person signs in again, nothing is removed.
+    oauth.sign_out(&cfg).await.unwrap();
+    assert_eq!(
+        oauth.check_token(&cfg).await.unwrap(),
+        TokenCheck::NeedsSignIn
+    );
+}
+
+/// Another client's stored sign-in (the person changed their own Google client ID) is not a
+/// revocation either.
+#[tokio::test]
+async fn another_clients_stored_sign_in_needs_signing_in_and_is_not_refused() {
+    let (url, _state) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let mut cfg = signed_in(url, &secrets, &oauth, true).await;
+    if let McpTransport::StreamableHttp { oauth: Some(o), .. } = &mut cfg.transport {
+        o.client_id = Some("a-new-client".into());
+    }
+    assert_eq!(
+        oauth.check_token(&cfg).await.unwrap(),
+        TokenCheck::NeedsSignIn
+    );
+}
+
+/// A sign-out waits for a refresh that holds the sign-in's lock, so the refresh can't write
+/// the token back after it.
+#[tokio::test]
+async fn a_sign_out_waits_for_the_lock_of_its_sign_in() {
+    let held = dn_tools::sign_in_lock("mcp.locked.oauth").await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    secrets.set("mcp.locked.oauth", "{}").unwrap();
+    let oauth = OAuthManager::new(secrets.clone());
+    let mut cfg = McpServerConfig::http("locked", "https://locked.example.test/mcp".to_owned());
+    if let McpTransport::StreamableHttp { oauth: o, .. } = &mut cfg.transport {
+        *o = Some(OAuthSettings {
+            credential_secret_id: "mcp.locked.oauth".into(),
+            scopes: vec![],
+            client_id: None,
+            client_secret_id: None,
+            auth_hosts: Vec::new(),
+        });
+    }
+    let sign_out = tokio::spawn(async move { oauth.sign_out(&cfg).await });
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    assert!(
+        secrets.get("mcp.locked.oauth").unwrap().is_some(),
+        "the sign-out has to wait"
+    );
+    drop(held);
+    sign_out.await.unwrap().unwrap();
+    assert!(secrets.get("mcp.locked.oauth").unwrap().is_none());
 }

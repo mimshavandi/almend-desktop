@@ -177,8 +177,14 @@ fn sweep_files(state: &crate::state::AppState, settings: &Settings) -> usize {
 /// stored (#713): at least this often, so access revoked there is noticed without a call.
 pub const TOKEN_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// How long a refused sign-in check waits before asking again (#713).
-const CONFIRM_REFUSAL_AFTER: std::time::Duration = std::time::Duration::from_secs(30);
+/// Whether a server's sign-in check is due: never checked, 24 hours or more since (wall-clock
+/// time, so a sleeping or suspended computer counts), or the clock went backwards.
+fn check_due(last: Option<std::time::SystemTime>, now: std::time::SystemTime) -> bool {
+    match last.map(|t| now.duration_since(t)) {
+        None | Some(Err(_)) => true,
+        Some(Ok(elapsed)) => elapsed >= TOKEN_CHECK_EVERY,
+    }
+}
 
 /// How often the age sweep runs while the app is open (it also runs at start-up).
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
@@ -298,7 +304,7 @@ impl crate::state::AppState {
     /// tool (#713). A refusal ends access like a refused sign-in at connect does.
     pub(crate) async fn check_ruled_sign_ins(
         self: &std::sync::Arc<Self>,
-        last: &mut std::collections::HashMap<String, std::time::Instant>,
+        last: &mut std::collections::HashMap<String, std::time::SystemTime>,
     ) {
         let st = std::sync::Arc::clone(self);
         let servers =
@@ -317,25 +323,15 @@ impl crate::state::AppState {
             };
         last.retain(|id, _| servers.iter().any(|s| &s.id == id));
         for cfg in servers {
-            if last
-                .get(&cfg.id)
-                .is_some_and(|t| t.elapsed() < TOKEN_CHECK_EVERY)
-            {
+            if !check_due(last.get(&cfg.id).copied(), std::time::SystemTime::now()) {
                 continue;
             }
             let oauth = dn_tools::OAuthManager::new(self.mcp_secret_store());
-            let mut answer = oauth.check_token(&cfg).await;
-            if matches!(answer, Ok(dn_tools::TokenCheck::Refused)) {
-                // A refusal is acted on only if it holds a moment later: the running client
-                // may have been refreshing the same token (a provider that rotates refresh
-                // tokens refuses the loser).
-                tokio::time::sleep(CONFIRM_REFUSAL_AFTER).await;
-                answer = oauth.check_token(&cfg).await;
-            }
+            let answer = oauth.check_token(&cfg).await;
             match answer {
                 Ok(check) => {
                     if check != dn_tools::TokenCheck::Unreachable {
-                        last.insert(cfg.id.clone(), std::time::Instant::now());
+                        last.insert(cfg.id.clone(), std::time::SystemTime::now());
                     }
                     self.apply_token_check(&cfg, check).await;
                 }
@@ -351,11 +347,32 @@ impl crate::state::AppState {
         cfg: &dn_tools::McpServerConfig,
         check: dn_tools::TokenCheck,
     ) {
-        if check != dn_tools::TokenCheck::Refused {
+        if matches!(
+            check,
+            dn_tools::TokenCheck::Valid | dn_tools::TokenCheck::Unreachable
+        ) {
             return;
         }
         // Only a server still saved as it was checked.
         if self.mcp_server(&cfg.id).ok().as_ref() != Some(cfg) {
+            return;
+        }
+        let name = cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone());
+        if check == dn_tools::TokenCheck::NeedsSignIn {
+            // Nothing says the service revoked anything (another client ID, no refresh
+            // token, a changed issuer): the sign-in state shows, and nothing is removed.
+            if let Some(exec) = &self.executor {
+                exec.remove_server(&cfg.id).await;
+            }
+            self.set_mcp_status(crate::state::McpServerStatus {
+                server_id: cfg.id.clone(),
+                name,
+                state: "needs_auth",
+                message: Some("Sign in to use this server's tools.".to_owned()),
+                tools: 0,
+                review: 0,
+                revision: 0,
+            });
             return;
         }
         // The client stops first, so a call still running can't write after the removal.
@@ -366,7 +383,6 @@ impl crate::state::AppState {
         let id = cfg.id.clone();
         let removed =
             tauri::async_runtime::spawn_blocking(move || st.purge_server_content(&id)).await;
-        let name = cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone());
         let message = match removed {
             Ok(Ok(0)) => "Sign in to use this server's tools.".to_owned(),
             Ok(Ok(_)) => format!(
@@ -954,6 +970,21 @@ mod tests {
         );
     }
 
+    /// The sign-in check is due when never done, 24 hours or more ago by the wall clock (a
+    /// sleeping computer counts), or when the clock went backwards.
+    #[test]
+    fn the_sign_in_check_is_due_by_wall_clock() {
+        use std::time::{Duration, SystemTime};
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let ago = |s: u64| Some(now - Duration::from_secs(s));
+        assert!(check_due(None, now));
+        assert!(!check_due(ago(60), now));
+        assert!(!check_due(ago(24 * 3600 - 1), now));
+        assert!(check_due(ago(24 * 3600), now));
+        assert!(check_due(ago(3 * 24 * 3600), now));
+        assert!(check_due(Some(now + Duration::from_secs(5)), now));
+    }
+
     /// #713: only a ruled OAuth server with content stored is asked about; one refused by the
     /// service loses its content with no tool called, and one that couldn't be asked, or was
     /// accepted, keeps it.
@@ -976,6 +1007,8 @@ mod tests {
         for kept in [
             dn_tools::TokenCheck::Valid,
             dn_tools::TokenCheck::Unreachable,
+            // Another client ID, no refresh token, a changed issuer: no revocation.
+            dn_tools::TokenCheck::NeedsSignIn,
         ] {
             st.apply_token_check(&cfg, kept).await;
             assert_ne!(

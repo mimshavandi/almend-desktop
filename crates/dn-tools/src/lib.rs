@@ -47,6 +47,7 @@ pub use ledger::migrations;
 pub use narrow::{CapabilityResolver, Narrowed, ToolAllowlist};
 pub use oauth::{
     FixedAuthServer, LoopbackRedirect, OAuthManager, PendingAuthorization, TokenCheck,
+    sign_in_lock, sign_in_lock_blocking,
 };
 pub use secrets::{DnSecrets, MemorySecretStore, SecretStore};
 pub use token::ApprovalToken;
