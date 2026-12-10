@@ -8,7 +8,12 @@
 //! forgetting add-ons that left the build) stays the runtime's.
 
 use crate::{NotRunning, grants_for, register, store};
-use dn_plugin_api::{Grants, GrantsHandle, Plugin, PluginManifest, Registrations};
+use dn_core::Id;
+use dn_core::origin::OriginId;
+use dn_plugin_api::{
+    ChatScope, Grants, GrantsHandle, Permission, Plugin, PluginId, PluginManifest, Registrations,
+    permission_request_sha256,
+};
 use rusqlite::Connection;
 use std::sync::Arc;
 
@@ -19,6 +24,13 @@ pub struct Loaded {
     pub grants: GrantsHandle,
     pub registrations: Option<Registrations>,
     pub not_running: Option<NotRunning>,
+    /// With [`Consent::Signed`]: the services whose content it may read (ADR-0022), each
+    /// declared by a request the running manifest still makes. Empty with
+    /// [`Consent::Stored`], where the app reads its own table.
+    pub signed_origins: Vec<OriginId>,
+    /// With [`Consent::Signed`]: `models` was allowed with cloud models. `false` with
+    /// [`Consent::Stored`], where the app reads its own switch.
+    pub signed_models_cloud: bool,
 }
 
 impl Loaded {
@@ -29,13 +41,118 @@ impl Loaded {
 }
 
 /// Where an add-on's grants come from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Consent {
     /// What the person allowed on this runtime, as stored (the app).
     Stored,
-    /// Nothing yet: on a Node consent comes from a paired desktop (ADR-0014 §6a), so rows
-    /// already in its database don't become grants.
-    NotYet,
+    /// On a Node: the consents signed on a paired desktop (ADR-0014 §6a), one per add-on,
+    /// each parsed from a stored consent's message after its checks held again at this
+    /// load. An add-on with no entry is allowed nothing. The app's consent tables never
+    /// grant here.
+    Signed(Vec<SignedGrants>),
+}
+
+/// What one signed consent allows, as its message says.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedGrants {
+    pub plugin: PluginId,
+    /// `false` grants nothing.
+    pub enabled: bool,
+    pub permissions: Vec<SignedPermission>,
+    pub origins: Vec<SignedOrigin>,
+}
+
+/// One permission the person decided, for the request with `request_sha256`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedPermission {
+    pub request_sha256: [u8; 32],
+    pub allowed: bool,
+    pub scope: SignedScope,
+}
+
+/// A permission's scope. Each permission has its own kind: `chats.read` its chats,
+/// `knowledge.search` its projects, `models` local or cloud, the rest none. A scope of
+/// another kind than its permission's grants nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignedScope {
+    None,
+    Chats(ChatScope),
+    KnowledgeProjects(Vec<Id>),
+    Models { cloud: bool },
+}
+
+/// A service whose content the add-on may read, with the hash of the request declaring it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedOrigin {
+    pub origin: OriginId,
+    pub request_sha256: [u8; 32],
+}
+
+/// The grants, origins and cloud-models choice of `signed` for the running `manifest`: a
+/// permission only if it's allowed and the manifest makes a request with the same hash
+/// (which covers the API major); an origin only while its declaring request's hash is
+/// unchanged. Nothing when there's no consent, or it's off.
+fn from_signed(
+    manifest: &PluginManifest,
+    signed: Option<&SignedGrants>,
+) -> (Grants, Vec<OriginId>, bool) {
+    let Some(signed) = signed.filter(|s| s.enabled) else {
+        return (Grants::none(), Vec::new(), false);
+    };
+    let requests: Vec<([u8; 32], Permission)> = manifest
+        .permissions
+        .iter()
+        .map(|r| {
+            (
+                permission_request_sha256(manifest.api_major, r),
+                r.permission(),
+            )
+        })
+        .collect();
+    let mut allowed = Vec::new();
+    let mut chats = ChatScope::Projects(Vec::new());
+    let mut knowledge = Vec::new();
+    let mut cloud = false;
+    for p in signed.permissions.iter().filter(|p| p.allowed) {
+        let Some((_, perm)) = requests.iter().find(|(h, _)| *h == p.request_sha256) else {
+            continue;
+        };
+        let fits = match (&p.scope, perm) {
+            (SignedScope::Chats(c), Permission::ChatsRead) => {
+                chats = c.clone();
+                true
+            }
+            (SignedScope::KnowledgeProjects(k), Permission::KnowledgeSearch) => {
+                knowledge = k.clone();
+                true
+            }
+            (SignedScope::Models { cloud: c }, Permission::Models) => {
+                cloud = *c;
+                true
+            }
+            (SignedScope::None, p) => !matches!(
+                p,
+                Permission::ChatsRead | Permission::KnowledgeSearch | Permission::Models
+            ),
+            _ => false,
+        };
+        if fits {
+            allowed.push(*perm);
+        }
+    }
+    let origins = signed
+        .origins
+        .iter()
+        .filter(|o| requests.iter().any(|(h, _)| *h == o.request_sha256))
+        .map(|o| o.origin.clone())
+        .collect();
+    let consent = dn_plugin_api::Consent::new(allowed)
+        .with_chats(chats)
+        .with_knowledge_projects(knowledge);
+    // Every permission comes from the manifest's own requests, so it can't be refused; if
+    // it were, nothing is granted.
+    let grants = Grants::new(manifest, consent).unwrap_or_else(|_| Grants::none());
+    (grants, origins, cloud)
 }
 
 /// Loads `plugins` against the runtime's database, which `db` opens (`None` when it can't
@@ -72,6 +189,8 @@ pub fn load<D: std::ops::Deref<Target = Connection>>(
                 grants: GrantsHandle::new(Grants::none()),
                 registrations: None,
                 not_running,
+                signed_origins: Vec::new(),
+                signed_models_cloud: false,
             })
         })
         .collect();
@@ -147,14 +266,22 @@ pub fn load<D: std::ops::Deref<Target = Connection>>(
             e.not_running = Some(NotRunning::FailedToStart { message });
             continue;
         }
-        match store::state(db, &e.manifest.id) {
-            Ok(_) if consent == Consent::NotYet => {}
-            Ok(st) => e.grants = GrantsHandle::new(grants_for(&e.manifest, &st)),
-            Err(err) => {
-                e.not_running = Some(NotRunning::FailedToStart {
-                    message: format!("its saved choices can't be read ({err})"),
-                });
-                continue;
+        match &consent {
+            Consent::Stored => match store::state(db, &e.manifest.id) {
+                Ok(st) => e.grants = GrantsHandle::new(grants_for(&e.manifest, &st)),
+                Err(err) => {
+                    e.not_running = Some(NotRunning::FailedToStart {
+                        message: format!("its saved choices can't be read ({err})"),
+                    });
+                    continue;
+                }
+            },
+            Consent::Signed(all) => {
+                let ours = all.iter().find(|s| s.plugin == e.manifest.id);
+                let (grants, origins, cloud) = from_signed(&e.manifest, ours);
+                e.grants = GrantsHandle::new(grants);
+                e.signed_origins = origins;
+                e.signed_models_cloud = cloud;
             }
         }
         e.registrations = Some(regs);
@@ -327,14 +454,153 @@ mod tests {
         .unwrap();
         let app = load(|| Some(&c), vec![Arc::clone(&a)], Consent::Stored);
         assert!(may_remember(&app[0]), "the app's stored consent is a grant");
-        // On a Node, rows in its database aren't consent: nothing is allowed.
-        let node = load(|| Some(&c), vec![Arc::clone(&a)], Consent::NotYet);
+        // On a Node, the app's rows in its database aren't consent: with no signed consent
+        // nothing is allowed.
+        let node = load(|| Some(&c), vec![Arc::clone(&a)], Consent::Signed(vec![]));
         assert!(node[0].loaded());
         assert!(!may_remember(&node[0]));
         // Turned off: no grants, whatever was allowed.
         store::set_enabled(&c, &m.id, false).unwrap();
         let off = load(|| Some(&c), vec![a], Consent::Stored);
         assert!(!may_remember(&off[0]));
+    }
+
+    fn req_hash(m: &PluginManifest, r: &dn_plugin_api::PermissionRequest) -> [u8; 32] {
+        permission_request_sha256(m.api_major, r)
+    }
+
+    fn allow(m: &PluginManifest, r: &dn_plugin_api::PermissionRequest) -> SignedPermission {
+        SignedPermission {
+            request_sha256: req_hash(m, r),
+            allowed: true,
+            scope: SignedScope::None,
+        }
+    }
+
+    fn network(hosts: &[&str]) -> dn_plugin_api::PermissionRequest {
+        dn_plugin_api::PermissionRequest::Network {
+            hosts: hosts.iter().map(|h| h.to_string()).collect(),
+        }
+    }
+
+    fn tools(t: &str) -> dn_plugin_api::PermissionRequest {
+        dn_plugin_api::PermissionRequest::ToolsCall {
+            tools: vec![t.into()],
+        }
+    }
+
+    #[test]
+    fn a_signed_consent_grants_only_for_requests_with_the_same_hash() {
+        use dn_plugin_api::PermissionRequest as R;
+        let given = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+            .with_permission(R::Memory)
+            .with_permission(network(&["api.example.com"]))
+            .with_permission(tools("mcp.gmail.*"))
+            .with_permission(R::ChatsRead)
+            .with_permission(R::Models)
+            .with_permission(R::Notify);
+        let gmail = OriginId::mcp("google-gmail").unwrap();
+        let signed = SignedGrants {
+            plugin: given.id.clone(),
+            enabled: true,
+            permissions: vec![
+                allow(&given, &R::Memory),
+                allow(&given, &network(&["api.example.com"])),
+                allow(&given, &tools("mcp.gmail.*")),
+                SignedPermission {
+                    scope: SignedScope::Chats(ChatScope::All),
+                    ..allow(&given, &R::ChatsRead)
+                },
+                SignedPermission {
+                    scope: SignedScope::Models { cloud: true },
+                    ..allow(&given, &R::Models)
+                },
+                SignedPermission {
+                    allowed: false,
+                    ..allow(&given, &R::Notify)
+                },
+            ],
+            origins: vec![SignedOrigin {
+                origin: gmail.clone(),
+                request_sha256: req_hash(&given, &tools("mcp.gmail.*")),
+            }],
+        };
+        let (g, origins, cloud) = from_signed(&given, Some(&signed));
+        for p in [
+            Permission::Memory,
+            Permission::Network,
+            Permission::ToolsCall,
+            Permission::ChatsRead,
+            Permission::Models,
+        ] {
+            assert!(g.allows(p), "{p:?}");
+        }
+        assert!(!g.allows(Permission::Notify), "decided no");
+        assert_eq!(origins, std::slice::from_ref(&gmail));
+        assert!(cloud);
+
+        // A new version with another host and other tools: only those two go, and the
+        // origin their tools request declared goes with them.
+        let next = PluginManifest::new(given.id.clone(), "Twin", "1.1.0")
+            .with_permission(R::Memory)
+            .with_permission(network(&["evil.example.com"]))
+            .with_permission(tools("mcp.*"))
+            .with_permission(R::ChatsRead)
+            .with_permission(R::Models)
+            .with_permission(R::Notify);
+        let (g, origins, cloud) = from_signed(&next, Some(&signed));
+        assert!(g.allows(Permission::Memory) && g.allows(Permission::ChatsRead));
+        assert!(!g.allows(Permission::Network) && !g.allows(Permission::ToolsCall));
+        assert!(origins.is_empty());
+        assert!(cloud);
+
+        // A later API major changes every request's hash: nothing is granted.
+        let mut later = given.clone();
+        later.api_major += 1;
+        let (g, origins, _) = from_signed(&later, Some(&signed));
+        assert!(Permission::ALL.iter().all(|p| !g.allows(*p)));
+        assert!(origins.is_empty());
+
+        // Turned off, or no consent at all: nothing.
+        let off = SignedGrants {
+            enabled: false,
+            ..signed.clone()
+        };
+        for s in [Some(&off), None] {
+            let (g, origins, cloud) = from_signed(&given, s);
+            assert!(Permission::ALL.iter().all(|p| !g.allows(*p)));
+            assert!(origins.is_empty() && !cloud);
+        }
+
+        // A scope of another kind than its permission's grants nothing.
+        let odd = SignedGrants {
+            permissions: vec![SignedPermission {
+                scope: SignedScope::Chats(ChatScope::All),
+                ..allow(&given, &R::Memory)
+            }],
+            ..signed
+        };
+        assert!(!from_signed(&given, Some(&odd)).0.allows(Permission::Memory));
+    }
+
+    #[test]
+    fn load_grants_from_the_signed_consent_of_each_add_on_only() {
+        let c = db();
+        let (m, a) = remembering("twin");
+        let (_, other) = remembering("brief");
+        let signed = SignedGrants {
+            plugin: m.id.clone(),
+            enabled: true,
+            permissions: vec![allow(&m, &dn_plugin_api::PermissionRequest::Memory)],
+            origins: Vec::new(),
+        };
+        let l = load(|| Some(&c), vec![a, other], Consent::Signed(vec![signed]));
+        assert!(l.iter().all(Loaded::loaded));
+        assert!(may_remember(&l[0]));
+        assert!(
+            !may_remember(&l[1]),
+            "an add-on with no consent gets nothing"
+        );
     }
 
     #[test]
