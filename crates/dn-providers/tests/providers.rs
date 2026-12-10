@@ -39,6 +39,13 @@ fn request(model: &str, caller: &str) -> ChatRequest {
     }
 }
 
+const COMPAT_MODEL: &str = "remote:ollama:qwen3:8b";
+
+/// An OpenAI-compatible server (Chat Completions) at `base`.
+fn chat_completions(base: &str) -> ProviderConfig {
+    ProviderConfig::new("ollama", ProviderKind::OpenAiCompatible).with_base_url(base)
+}
+
 fn weather_tool() -> ToolSpec {
     ToolSpec {
         name: "get_weather".into(),
@@ -176,41 +183,69 @@ async fn openai_streams_text() {
         )
     );
     let r = &srv.requests()[0];
-    assert_eq!(
-        (r.method.as_str(), r.path.as_str()),
-        ("POST", "/chat/completions")
-    );
+    // OpenAI itself goes through its Responses API (#699), and nothing is kept there.
+    assert_eq!((r.method.as_str(), r.path.as_str()), ("POST", "/responses"));
     assert_eq!(
         r.header("authorization"),
         Some(&*format!("Bearer {FAKE_KEY}"))
     );
     assert_eq!(r.body["model"], "gpt-4o-mini");
     assert_eq!(r.body["stream"], true);
-    assert_eq!(r.body["max_completion_tokens"], 256);
+    assert_eq!(r.body["store"], false);
+    assert_eq!(r.body["max_output_tokens"], 256);
+    assert_eq!(r.body["temperature"], 0.2);
+    assert_eq!(
+        r.body["input"],
+        json!([
+            {"role": "system", "content": "Be brief."},
+            {"role": "user", "content": "Say hello."}
+        ])
+    );
+    // Not a reasoning model: no reasoning effort.
+    assert!(r.body.get("reasoning").is_none());
+}
+
+/// Compatible servers stay on Chat Completions.
+#[tokio::test]
+async fn compatible_streams_text_through_chat_completions() {
+    let srv = serve(vec![Reply::sse("openai_compat/text.sse")]).await;
+    let p = build(chat_completions(&srv.base)).unwrap();
+    let evs = collect(&*p, request(COMPAT_MODEL, "chat.reply"))
+        .await
+        .unwrap();
+    assert_eq!(text(&evs), "Hello from OpenAI.");
+    assert_eq!(done(&evs).0, FinishReason::Stop);
+    let r = &srv.requests()[0];
+    assert_eq!(r.path, "/v1/chat/completions");
+    assert_eq!(r.body["max_tokens"], 256);
     assert_eq!(
         r.body["messages"][0],
         json!({"role": "system", "content": "Be brief."})
     );
-    // Not a reasoning model: no reasoning_effort.
-    assert!(r.body.get("reasoning_effort").is_none());
 }
 
 #[tokio::test]
-async fn openai_reports_cached_prompt_tokens() {
-    let srv = serve(vec![Reply::sse("openai/cached.sse")]).await;
-    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
-    let evs = collect(&*p, request("byok:openai:gpt-4o-mini", "chat.reply"))
-        .await
-        .unwrap();
-    assert_eq!(
-        done(&evs).1,
-        Usage {
-            input_tokens: 2048,
-            output_tokens: 4,
-            cached_input_tokens: 1920,
-            ..Default::default()
-        }
-    );
+async fn openai_and_compatible_report_cached_prompt_tokens() {
+    let srv = serve(vec![
+        Reply::sse("openai/cached.sse"),
+        Reply::sse("openai_compat/cached.sse"),
+    ])
+    .await;
+    let oa = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let cp = build(chat_completions(&srv.base)).unwrap();
+    for (p, model) in [(&oa, "byok:openai:gpt-4o-mini"), (&cp, COMPAT_MODEL)] {
+        let evs = collect(&**p, request(model, "chat.reply")).await.unwrap();
+        assert_eq!(
+            done(&evs).1,
+            Usage {
+                input_tokens: 2048,
+                output_tokens: 4,
+                cached_input_tokens: 1920,
+                ..Default::default()
+            },
+            "{model}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -232,12 +267,32 @@ async fn openai_tool_call_round_trip() {
     );
     assert_eq!(done(&evs).0, FinishReason::ToolCalls);
     let b = &srv.requests()[0].body;
+    assert_eq!(b["tools"][0]["type"], "function");
+    assert_eq!(b["tools"][0]["name"], "get_weather");
+    // An assistant turn with no text is only its call; the result is an item of its own.
+    assert_eq!(
+        b["input"][2],
+        json!({"type": "function_call", "call_id": "call_prev", "name": "get_weather",
+            "arguments": r#"{"city":"Paris"}"#})
+    );
+    assert_eq!(
+        b["input"][3],
+        json!({"type": "function_call_output", "call_id": "call_prev", "output": "18°C, cloudy"})
+    );
+    assert_eq!(b["input"].as_array().unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn compatible_tool_call_round_trip() {
+    let srv = serve(vec![Reply::sse("openai_compat/tool_call.sse")]).await;
+    let p = build(chat_completions(&srv.base)).unwrap();
+    let req = with_tool_history(request(COMPAT_MODEL, "chat.reply"), "call_prev");
+    let evs = collect(&*p, req).await.unwrap();
+    assert_eq!(calls(&evs)[0].arguments, json!({"city": "Berlin"}));
+    assert_eq!(done(&evs).0, FinishReason::ToolCalls);
+    let b = &srv.requests()[0].body;
     assert_eq!(b["tools"][0]["function"]["name"], "get_weather");
     assert_eq!(b["messages"][2]["tool_calls"][0]["id"], "call_prev");
-    assert_eq!(
-        b["messages"][2]["tool_calls"][0]["function"]["arguments"],
-        r#"{"city":"Paris"}"#
-    );
     assert_eq!(
         b["messages"][3],
         json!({"role": "tool", "tool_call_id": "call_prev", "content": "18°C, cloudy"})
@@ -266,11 +321,14 @@ async fn openai_reasoning_model_policy() {
     r.response_schema = Some(json!({"type": "object"}));
     collect(&*p, r).await.unwrap();
     let reqs = srv.requests();
-    assert_eq!(reqs[0].body["reasoning_effort"], "medium");
+    assert_eq!(reqs[0].body["reasoning"], json!({"effort": "medium"}));
     assert!(reqs[0].body.get("temperature").is_none());
-    assert_eq!(reqs[1].body["reasoning_effort"], "minimal");
-    assert_eq!(reqs[2].body["reasoning_effort"], "minimal");
-    assert_eq!(reqs[2].body["response_format"]["type"], "json_schema");
+    assert_eq!(reqs[1].body["reasoning"], json!({"effort": "minimal"}));
+    assert_eq!(reqs[2].body["reasoning"], json!({"effort": "minimal"}));
+    assert_eq!(
+        reqs[2].body["text"]["format"],
+        json!({"type": "json_schema", "name": "response", "schema": {"type": "object"}})
+    );
 }
 
 #[tokio::test]
@@ -316,11 +374,11 @@ async fn openai_list_models_and_validate() {
 #[tokio::test]
 async fn stream_is_incremental_and_drop_cancels() {
     let gate = Arc::new(tokio::sync::Notify::new());
-    let mut reply = Reply::sse("openai/text.sse");
+    let mut reply = Reply::sse("openai_compat/text.sse");
     reply.gate = Some(gate.clone());
     let srv = serve(vec![reply]).await;
-    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
-    let mut s = p.chat(request("byok:openai:gpt-4o-mini", "chat.reply"));
+    let p = build(chat_completions(&srv.base)).unwrap();
+    let mut s = p.chat(request(COMPAT_MODEL, "chat.reply"));
     // The server holds the rest of the body until `gate` fires, so getting an event now
     // proves we parse while the response is still open.
     let first = tokio::time::timeout(std::time::Duration::from_secs(5), next_event(&mut s))
@@ -758,22 +816,30 @@ fn assert_retryable_unavailable(err: CoreError) {
 
 #[tokio::test]
 async fn openai_parallel_tool_calls_keep_order_and_ids() {
-    let srv = serve(vec![Reply::sse("openai/parallel_tool_calls.sse")]).await;
-    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
-    let mut req = request("byok:openai:gpt-4o-mini", "chat.reply");
-    req.tools = vec![weather_tool()];
-    let evs = collect(&*p, req).await.unwrap();
-    let c = calls(&evs);
-    let got: Vec<(&str, &serde_json::Value)> =
-        c.iter().map(|c| (c.id.as_str(), &c.arguments)).collect();
-    assert_eq!(
-        got,
-        [
-            ("call_REDACTED_A", &json!({"city": "Berlin"})),
-            ("call_REDACTED_B", &json!({"city": "Paris"}))
-        ]
-    );
-    assert_eq!(done(&evs).0, FinishReason::ToolCalls);
+    let srv = serve(vec![
+        Reply::sse("openai/parallel_tool_calls.sse"),
+        Reply::sse("openai_compat/parallel_tool_calls.sse"),
+    ])
+    .await;
+    let oa = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let cp = build(chat_completions(&srv.base)).unwrap();
+    for (p, model) in [(&oa, "byok:openai:gpt-4o-mini"), (&cp, COMPAT_MODEL)] {
+        let mut req = request(model, "chat.reply");
+        req.tools = vec![weather_tool()];
+        let evs = collect(&**p, req).await.unwrap();
+        let c = calls(&evs);
+        let got: Vec<(&str, &serde_json::Value)> =
+            c.iter().map(|c| (c.id.as_str(), &c.arguments)).collect();
+        assert_eq!(
+            got,
+            [
+                ("call_REDACTED_A", &json!({"city": "Berlin"})),
+                ("call_REDACTED_B", &json!({"city": "Paris"}))
+            ],
+            "{model}"
+        );
+        assert_eq!(done(&evs).0, FinishReason::ToolCalls);
+    }
 }
 
 #[tokio::test]
@@ -819,13 +885,16 @@ async fn missing_call_ids_get_unique_ids_across_calls() {
 async fn mid_stream_errors_surface_after_partial_text() {
     let srv = serve(vec![
         Reply::sse("openai/midstream_error.sse"),
+        Reply::sse("openai_compat/midstream_error.sse"),
         Reply::sse("gemini/midstream_error.sse"),
     ])
     .await;
     let oa = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let cp = build(chat_completions(&srv.base)).unwrap();
     let gm = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
     for (p, model) in [
         (&oa, "byok:openai:gpt-4o-mini"),
+        (&cp, COMPAT_MODEL),
         (&gm, "byok:gemini:gemini-2.5-flash"),
     ] {
         let mut s = p.chat(request(model, "chat.reply"));
@@ -842,12 +911,14 @@ async fn mid_stream_errors_surface_after_partial_text() {
 async fn clean_eof_without_end_marker_is_an_error_for_every_provider() {
     let srv = serve(vec![
         Reply::sse("openai/truncated.sse"),
+        Reply::sse("openai_compat/truncated.sse"),
         Reply::sse("anthropic/truncated.sse"),
         Reply::sse("gemini/truncated.sse"),
     ])
     .await;
     for (id, kind, model) in [
         ("openai", ProviderKind::OpenAi, "byok:openai:gpt-4o-mini"),
+        ("ollama", ProviderKind::OpenAiCompatible, COMPAT_MODEL),
         (
             "anthropic",
             ProviderKind::Anthropic,
@@ -880,13 +951,18 @@ async fn clean_eof_without_end_marker_is_an_error_for_every_provider() {
 
 #[tokio::test]
 async fn length_finish_keeps_length_and_drops_partial_tool_calls() {
-    let srv = serve(vec![Reply::sse("openai/length_tool_call.sse")]).await;
-    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
-    let evs = collect(&*p, request("byok:openai:gpt-4o-mini", "chat.reply"))
-        .await
-        .unwrap();
-    assert!(calls(&evs).is_empty());
-    assert_eq!(done(&evs).0, FinishReason::Length);
+    let srv = serve(vec![
+        Reply::sse("openai/length_tool_call.sse"),
+        Reply::sse("openai_compat/length_tool_call.sse"),
+    ])
+    .await;
+    let oa = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let cp = build(chat_completions(&srv.base)).unwrap();
+    for (p, model) in [(&oa, "byok:openai:gpt-4o-mini"), (&cp, COMPAT_MODEL)] {
+        let evs = collect(&**p, request(model, "chat.reply")).await.unwrap();
+        assert!(calls(&evs).is_empty(), "{model}");
+        assert_eq!(done(&evs).0, FinishReason::Length, "{model}");
+    }
 }
 
 #[tokio::test]
@@ -948,7 +1024,7 @@ async fn a_rejected_response_schema_is_a_clear_error_and_never_retried_without_i
     // One request per provider: none was retried without the schema.
     let reqs = srv.requests();
     assert_eq!(reqs.len(), 3);
-    assert_eq!(reqs[0].body["response_format"]["type"], "json_schema");
+    assert_eq!(reqs[0].body["text"]["format"]["type"], "json_schema");
     assert!(reqs[1].body["generationConfig"]["responseJsonSchema"].is_object());
     assert_eq!(
         reqs[2].body["output_config"]["format"]["type"],
@@ -1366,14 +1442,14 @@ async fn a_failed_anthropic_search_fails_clearly() {
     }
 }
 
-/// #369: OpenAI's own web search. The request carries `web_search_options`; the pages its
-/// annotations cite come once each, web addresses only, with the passage they point at,
-/// before `Done`.
+/// #369, #699: OpenAI's own web search, on any current model. The request carries the
+/// `web_search` tool with the search limit; the pages its annotations cite come once each,
+/// web addresses only, with the passage they point at, before `Done`.
 #[tokio::test]
 async fn openai_native_web_search_asks_for_search_and_returns_citations() {
     let srv = serve(vec![Reply::sse("openai/web_search.sse")]).await;
     let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
-    let mut req = request("byok:openai:gpt-4o-search-preview", "chat.reply");
+    let mut req = request("byok:openai:gpt-5-mini", "chat.title");
     req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
     let evs = collect(&*p, req).await.unwrap();
     assert_eq!(text(&evs), "Rust 1.99 is out.");
@@ -1397,17 +1473,96 @@ async fn openai_native_web_search_asks_for_search_and_returns_citations() {
         at(|e| matches!(e, StreamEvent::WebCitations { .. }))
             < at(|e| matches!(e, StreamEvent::Done { .. }))
     );
-    assert_eq!(srv.requests()[0].body["web_search_options"], json!({}));
+    let b = &srv.requests()[0].body;
+    assert_eq!(b["tools"], json!([{"type": "web_search"}]));
+    assert_eq!(b["max_tool_calls"], 3);
+    // gpt-5 can't search at `minimal`, so thinking off is `low` here.
+    assert_eq!(b["reasoning"], json!({"effort": "low"}));
 }
 
 #[tokio::test]
-async fn openai_without_native_search_sends_no_search_options() {
+async fn openai_without_native_search_sends_no_search_tool() {
     let srv = serve(vec![Reply::sse("openai/text.sse")]).await;
     let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
     collect(&*p, request("byok:openai:gpt-test", "chat.reply"))
         .await
         .unwrap();
-    assert!(srv.requests()[0].body.get("web_search_options").is_none());
+    let b = &srv.requests()[0].body;
+    assert!(b.get("tools").is_none(), "{b}");
+    assert!(b.get("max_tool_calls").is_none(), "{b}");
+}
+
+/// Pages that aren't web addresses don't count toward the cap: after 60 of them, a real
+/// page is still kept (#699).
+#[tokio::test]
+async fn openai_invalid_citations_dont_crowd_out_a_real_one() {
+    let ann = |url: &str| {
+        let a = json!({"type": "response.output_text.annotation.added", "item_id": "msg_1",
+            "output_index": 0, "content_index": 0,
+            "annotation": {"type": "url_citation", "url": url, "title": "t",
+                "start_index": 0, "end_index": 4}});
+        format!("data: {a}\n\n")
+    };
+    let mut body = String::from(
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"Rust\"}\n\n",
+    );
+    for i in 0..60 {
+        body.push_str(&ann(&format!("javascript:alert({i})")));
+    }
+    body.push_str(&ann("https://example.org/rust"));
+    body.push_str("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{}}}\n\n");
+    let srv = serve(vec![Reply::inline(200, "text/event-stream", &body)]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let mut req = request("byok:openai:gpt-5-mini", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    let evs = collect(&*p, req).await.unwrap();
+    let urls: Vec<String> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::WebCitations { citations } => Some(citations.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|c| c.url)
+        .collect();
+    assert_eq!(urls, ["https://example.org/rust"]);
+}
+
+/// A reasoning effort OpenAI refuses fails clearly, naming the model and the effort; it's
+/// never retried without it, where OpenAI's default could turn thinking back on (#699).
+#[tokio::test]
+async fn openai_refused_reasoning_effort_fails_clearly_without_a_retry() {
+    let srv = serve(vec![Reply::inline(
+        400,
+        "application/json",
+        r#"{"error":{"message":"Unsupported value: 'reasoning.effort' does not support 'minimal' with this model.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"}}"#,
+    )])
+    .await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    match collect(&*p, request("byok:openai:gpt-5-mini", "chat.title")).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
+            user_message.contains("gpt-5-mini") && user_message.contains("`minimal`"),
+            "{user_message}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(srv.requests().len(), 1, "not retried");
+}
+
+/// A search OpenAI reports as failed ends the call with a clear error, never an
+/// unsearched answer.
+#[tokio::test]
+async fn a_failed_openai_search_fails_clearly() {
+    let srv = serve(vec![Reply::sse("openai/web_search_failed.sse")]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let mut req = request("byok:openai:gpt-5-mini", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    match collect(&*p, req).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => {
+            assert!(user_message.contains("web search failed"), "{user_message}")
+        }
+        other => panic!("{other:?}"),
+    }
 }
 
 /// #707: until Google's Search Suggestions are shown, a request for Gemini's own search is
