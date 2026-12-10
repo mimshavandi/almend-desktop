@@ -127,6 +127,7 @@ interface Commands {
   sign_out_mcp_server: { args: { serverId: string }; ret: McpServersView };
   list_mcp_tools: { args: { serverId: string }; ret: McpServerToolsView };
   set_cloud_consent: { args: { serverId: string; allowed: boolean }; ret: CloudConsent };
+  set_mcp_tool_always_ask: { args: { serverId: string; tool: string; on: boolean }; ret: McpServerToolsView };
   set_mcp_tool_choice: { args: { serverId: string; tool: string; choice: ToolChoice }; ret: McpServerToolsView };
   mark_mcp_tools_reviewed: {
     args: { serverId: string; tools: { name: string; fingerprint: string }[] };
@@ -376,6 +377,9 @@ export const api = {
   /** Saves the user's choice for one tool and applies it now. */
   setMcpToolChoice: (serverId: string, tool: string, choice: ToolChoice) =>
     call("set_mcp_tool_choice", { serverId, tool, choice }),
+  /** Marks a tool "always ask first", or takes the person's own mark off. */
+  setMcpToolAlwaysAsk: (serverId: string, tool: string, on: boolean) =>
+    call("set_mcp_tool_always_ask", { serverId, tool, on }),
   /** Marks new or changed tools reviewed (only the versions the user was shown). */
   markMcpToolsReviewed: (serverId: string, tools: { name: string; fingerprint: string }[]) =>
     call("mark_mcp_tools_reviewed", { serverId, tools }),

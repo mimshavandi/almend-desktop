@@ -26,6 +26,7 @@ const COMMANDS: &[&str] = &[
     "list_mcp_tools",
     "set_mcp_tool_choice",
     "set_cloud_consent",
+    "set_mcp_tool_always_ask",
     "mark_mcp_tools_reviewed",
     "sign_out_mcp_server",
     "hub_search",

@@ -1305,6 +1305,20 @@ pub async fn set_cloud_consent(
     blocking(&state, move |s| s.set_cloud_consent(&server_id, allowed)).await
 }
 
+/// Marks a tool "always ask first", or takes the person's own mark off (#330).
+#[tauri::command]
+pub async fn set_mcp_tool_always_ask(
+    state: AppStateRef<'_>,
+    server_id: String,
+    tool: String,
+    on: bool,
+) -> IpcResult<crate::tool_review::ServerToolsView> {
+    blocking(&state, move |s| {
+        s.set_mcp_tool_always_ask(&server_id, &tool, on)
+    })
+    .await
+}
+
 /// Marks new or changed tools as reviewed, so they follow their usual approval again.
 #[tauri::command]
 pub async fn mark_mcp_tools_reviewed(

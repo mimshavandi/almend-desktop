@@ -325,6 +325,8 @@ export interface ApprovalPrompt {
   description: string;
   risk: RiskTier;
   policy: ApprovalPolicy;
+  /** The tool always needs a fresh approval (ADR-0013 §9.4): Allow once and Deny only. */
+  approval_required?: boolean;
   /** Exactly what the tool will receive; always shown. */
   arguments: unknown;
   /** Who asked: the chat's model, or an add-on (ADR-0013). */
@@ -958,6 +960,8 @@ export interface McpToolView {
   /** It sends, answers or pays: it always asks and every call is recorded. Only "Ask every
    * time" and "Off" can be chosen. */
   approval_required: boolean;
+  /** Who marked it: you (can be taken off), or the Connect list (can't, here). Null when unmarked. */
+  approval_required_by: "you" | "catalogue" | null;
   flag: "new" | "changed" | null;
   /** Sent back with "Mark reviewed". */
   fingerprint: string;

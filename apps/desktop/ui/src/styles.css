@@ -402,6 +402,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .approval-head { display: flex; align-items: center; justify-content: space-between; gap: var(--dn-space-2); }
 .approval-head h3, .approval-head h4 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+.approval-why { display: flex; align-items: center; gap: var(--dn-space-1); margin: 0; }
 .approval-actions kbd { color: inherit; opacity: 0.75; }
 .cloud-consent { display: grid; gap: var(--dn-space-3); }
 .cloud-consent p { margin: 0; }

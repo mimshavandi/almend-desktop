@@ -472,6 +472,7 @@ export function createMockApi(): Api {
     disabled: false,
     choice: "default",
     approval_required: false,
+    approval_required_by: null,
     flag,
     fingerprint: `fp-${name}`,
   });
@@ -1719,6 +1720,14 @@ export function createMockApi(): Api {
     },
     setMcpToolChoice: async (id, tool, choice) => {
       mcpTools = mcpTools.map((t) => (t.name === tool ? { ...t, choice } : t));
+      return mcpToolsView(id);
+    },
+    setMcpToolAlwaysAsk: async (id, tool, on) => {
+      const t = mcpTools.find((x) => x.name === tool);
+      if (t?.approval_required_by === "catalogue") throw new Error("The Connect list marks this tool, so it can't be turned off here.");
+      mcpTools = mcpTools.map((x) =>
+        x.name === tool ? { ...x, approval_required: on, approval_required_by: on ? ("you" as const) : null } : x,
+      );
       return mcpToolsView(id);
     },
     markMcpToolsReviewed: async (id, tools) => {
