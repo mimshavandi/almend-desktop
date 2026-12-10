@@ -824,6 +824,7 @@ mod unix {
             }
             fn pairing_refused(&self) -> Option<String> {
                 None
+            }
             fn undo_pairing(&self, id: dn_sync::DeviceId) {
                 self.undone.lock().unwrap().push(id);
                 let _ = DeviceList::remove(&self.db.lock().unwrap(), id, dn_store::now_ms());

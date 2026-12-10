@@ -2316,9 +2316,12 @@ mod tests {
                 name: node.name.clone(),
                 store: node.store.clone(),
                 reach: node.reach,
+                licence: node.licence.clone(),
             }),
             #[cfg(unix)]
             pairing: node.pairing.clone(),
+            #[cfg(unix)]
+            recheck: node.recheck.clone(),
             secrets,
             group: node.group.clone(),
             records: node.records.clone(),
