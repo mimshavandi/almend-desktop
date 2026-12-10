@@ -3,6 +3,7 @@
 //!
 //! - [`db`]: each add-on's own database, encrypted with SQLCipher, with the host's tags on
 //!   rows that hold content from a service with its own rules (ADR-0022).
+//! - [`load`]: loading a build's add-ons, the same checks on every runtime.
 //! - [`store`]: the add-ons' tables (ownership, consent, settings namespaces). The table
 //!   names keep their `app_addon_` prefix from when they lived in the app, so existing
 //!   databases need no migration.
@@ -13,6 +14,7 @@
 //!   host service that isn't offered, in the person's words.
 
 pub mod db;
+pub mod load;
 pub mod store;
 
 use dn_plugin_api::{
@@ -55,8 +57,13 @@ impl NotRunning {
 }
 
 /// Grants from what was stored, limited to what this version asks for (a permission the
-/// add-on no longer asks for is dropped, never carried over).
+/// add-on no longer asks for is dropped, never carried over); none for an add-on that's
+/// turned off.
 pub fn grants_for(manifest: &PluginManifest, st: &store::AddonState) -> Grants {
+    // An add-on the person turned off may do nothing.
+    if !st.enabled {
+        return Grants::none();
+    }
     let allowed: Vec<Permission> = st
         .allowed
         .iter()
