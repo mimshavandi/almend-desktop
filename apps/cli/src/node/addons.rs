@@ -3,10 +3,10 @@
 //! checked, stored and put in force on the running add-on in one step. The connection loop
 //! has already checked that the sender is a current member.
 
-use super::consent::{self, Refusal, VerifyCtx, hex};
 use super::{AddonEntry, Shared, lock};
 use dn_addons::consent::{ConsentRefusal, StoredConsent};
 use dn_addons::load::SignedGrants;
+use dn_addons::signed_consent::{self as consent, Refusal, VerifyCtx, hex};
 use dn_store::Connection;
 use dn_sync::devices::DeviceList;
 use dn_sync::identity::DeviceId;
