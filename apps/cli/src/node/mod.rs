@@ -754,6 +754,7 @@ impl Node {
                 secrets: self.secrets.clone(),
                 group: self.group.clone(),
                 records: self.records.clone(),
+                #[cfg(unix)]
                 recheck: self.recheck.clone(),
             };
             tokio::spawn(async move {
@@ -847,6 +848,7 @@ struct Shared {
     secrets: Arc<dyn SecretStore>,
     group: Arc<Mutex<NodeGroup>>,
     records: Arc<NodeRecords>,
+    #[cfg(unix)]
     recheck: Arc<Notify>,
 }
 
