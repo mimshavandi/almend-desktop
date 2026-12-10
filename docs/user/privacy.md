@@ -30,7 +30,7 @@ On the project's page, **Delete project** deletes it with its chats and files, a
 **Settings → General → Delete all local data** removes everything Almend stored on this computer:
 
 - The database: every chat (including recently deleted ones) and its artifacts, every project with its instructions, your settings and tool history.
-- The copies of files you added to projects or attached to chats, and the search index made from them.
+- The copies of files you added to projects (and the search index made from them) and of files you attached to chats.
 - Downloaded models, including the ones the `dn` command-line tool uses. Models in your own Hugging Face cache are left alone.
 - The keys and tokens Almend saved in your system keychain, including your Hugging Face token.
 - The app window's own storage.
