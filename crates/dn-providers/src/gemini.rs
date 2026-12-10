@@ -132,6 +132,10 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
 async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result: Result<(), CoreError> = async {
+        // Its own search isn't supported here yet (#369): refused, never answered without.
+        if req.native_web_search.is_some() {
+            return Err(crate::web_search::unsupported(&id));
+        }
         let model = inner.model_id(&req)?;
         let resp = http::send(Call {
             client: &inner.client,
