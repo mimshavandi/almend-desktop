@@ -61,6 +61,14 @@ return dn-data's fact sheet, or one computed figure (a filtered or grouped sum, 
 median, minimum, maximum or count), exactly as the app does for a project's files. When it ran, the report also checks
 that every number in the answer traces to a fact sheet (`data_check`).
 
+### The stand-in system prompt: record of changes
+
+Results from before and after a change to it aren't directly comparable, so each change is recorded with the numbers it was measured with. The same model, the same set and the same settings were run before and after (greedy decoding, so a run repeats exactly).
+
+| Change | Wording | Run | Result |
+|---|---|---|---|
+| #553 (2026-12-02) | "You are Demios, a helpful assistant. …" became "You are Almend, a helpful assistant. …". The rest of the sentence is unchanged. | `dn eval parity --set evals/golden --max-tokens 512` with Llama 3.2 3B Instruct Q4_K_M, 376 cases, `dn` 0.1 debug build on macOS arm64 | Tool checks failed 42 before, 41 after; number checks failed 16 and 16; no case failed to run. Answers: 196 of 376 are word for word the same. Five cases changed their tool check, three for the better (multistep-020, research-002, research-022) and two for the worse (multistep-006, research-001), which is the size of the effect any one-word change has on a small model. Not judged: the judge's endpoint and key weren't available for this run, so the judged scores weren't compared. |
+
 The report keeps every answer, its tool calls and its run result. It checks
 `tool_calls.required` and `forbidden` itself; `must` and `must_not` are for the judge.
 
@@ -221,6 +229,119 @@ says so on stderr. Calibrate on the public set: a calibration with holdout cases
 quotes them, so it and its labels stay outside any git work tree, and `dn eval judge` never
 quotes it.
 
+## Context: how much of its window a model uses well
+
+```bash
+dn eval context <model> [--lengths 4096,8192,...] [--samples 5] [--tasks multihop,count] [--reasoning] [--answer-tokens N] [--out report.json]
+```
+
+Measures how far into its context a local model still finds what it's asked for, so the
+assembler's effective-context default (60% of the loaded context until measured, #350) can be
+set per model. The documents are synthetic and generated in the runner, the same every run,
+so there's nothing to download. Lengths are counted with the model's own tokenizer, from 4k
+up to its training context. At each length:
+
+- **needle:** one fact (an access code) at five depths, two documents each;
+- **multikey:** four similar facts, asked for one (`--samples` documents);
+- **multihop:** a chain of three notes (`KESTREL = 48213`, `JUNIPER = KESTREL`,
+  `OBSIDIAN = JUNIPER`) spread through the document, with two decoy chains, asked for the last
+  one's value: two hops (`--samples` documents);
+- **count:** 2–5 delivery lines for one dock spread through the document, among lines for
+  two other docks, asked how many arrived there (`--samples` documents).
+
+Four hops and counts up to 9 were too hard for 8B models even at 4k, so they measured the task
+rather than the context.
+
+An answer is right when it states the expected number. A length is **effective** when its
+accuracy, and every shorter length's, is at least 0.85. Finding one fact is easier than
+using a whole document, so the effective length rests on the harder tasks, multihop and count,
+pooled. The report gives, per length, the accuracy and the number of cases behind it for the
+hard tasks, each task and all tasks, the effective length of each, and the effective length's
+share of the training context.
+
+**The 2k gate.** Multihop and count first run at 2,048 tokens, on at least 10 documents each. A
+task under 0.85 there is reported as too hard for this model (`too_hard`): it isn't run at
+longer lengths, gets no effective length, and isn't pooled.
+
+**track** (only with `--tasks track`) checks this runner against a known benchmark's setup:
+RULER-style variable tracking, with one chain of four hops (`VAR A = 12345`, `VAR B = VAR A`, …)
+in one short passage repeated, asked forward ("which variables hold 12345?"). The start of the
+answer is given at the end of the question, and the score is the share of the five names found.
+It's much easier than multihop (no decoy chains, no real prose, a forward question), so a
+model that does well on track and poorly on multihop finds the harder task hard, not the runner.
+
+`--tasks` runs only some tasks. `--reasoning` lets the model think before answering (only the
+answer is scored), with 1,024 answer tokens unless `--answer-tokens` says otherwise.
+`empty_answers` counts answers that ran out of tokens before saying anything. It loads the model with a
+context just above the longest length, so long lengths need memory and time.
+
+## Cache: how much of each turn Anthropic reads from its cache
+
+```bash
+ANTHROPIC_API_KEY=… dn eval cache <anthropic model id> [--turns 4] [--profile none|frozen|changing] [--provider anthropic|local] [--anthropic-key-env NAME] [--out report.json]
+```
+
+Runs a synthetic chat through the app's own path: the chat policy, and the context
+assembler, whose stable prefix becomes the cache breakpoints (#511). The chat has a long
+stable system prompt and project knowledge (several thousand tokens), then `--turns` short
+questions, each answer kept for the next turn.
+
+Per turn, the report gives:
+- the input tokens;
+- the tokens read from the cache and written to it;
+- the share read from the cache;
+- the input cost relative to no caching, with Anthropic's multipliers: reads cost 0.1 and
+  writes 1.25 of the input price.
+
+`hit_after_first` is the share read from the cache on every turn after the first.
+
+`--profile frozen` adds a core profile that's the same on every turn, as the app keeps it
+(#346). `--profile changing` adds a memory to it each turn, as a profile rebuilt every turn
+would. Comparing the two shows what freezing the profile is worth.
+
+It sends the chat to Anthropic with your key, and only when you run it. With `--provider
+local` and a GGUF in place of the model id, it runs a local model instead. The local model's own
+prompt cache reports what it reused, and nothing is sent. There's no price, so the cost column
+is the share it had to process again.
+## Compaction: whether a long chat keeps working once it's summarised
+
+```bash
+dn eval compaction <model> [--small-ctx 8192] [--full-ctx 16384] [--cases 10] [--seed 1] [--out report.json]
+```
+
+Measures what a long chat keeps after its earlier messages become a running summary
+(ADR-0020 §3, #510). The chats are synthetic and generated in the runner, the same for a
+seed. A person gives six facts early in the chat (a flight number, a name, a budget, a
+street, a code, a weekday), among longer filler exchanges, until the chat is about 1.6 times
+what the model reads at `--small-ctx`. Through the app's own path (the chat policy, the
+context assembler and a compactor):
+
+- **compacted:** the chat is read at `--small-ctx`, so its oldest part is summarised once,
+  on the first question. Each fact is then asked for, with the summary and the recent turns;
+- **whole:** the same questions over the whole chat at `--full-ctx`, where it fits. This is
+  the upper bound.
+
+A fact counts when its value appears, ignoring case and spacing:
+
+| Score | The value appears in |
+|---|---|
+| `retained` | the summary |
+| `recall_compacted` | the answer, from the summary |
+| `recall_whole` | the answer, from the whole chat |
+
+The model is loaded once, at `--full-ctx`.
+
+Measured on 2026-11-29 (10 chats, 60 facts, `--small-ctx 8192`, Q4_K_M except the 3B at Q8_0):
+
+| Model | retained | recall, compacted | recall, whole |
+|---|---|---|---|
+| Qwen3 8B | 1.00 | 0.92 | 0.83 |
+| Llama 3.1 8B | 0.98 | 0.98 | 1.00 |
+| Llama 3.2 3B | 0.78 | 0.67 | 0.97 |
+
+The 8B models keep the facts through a summary. The 3B model loses about a fifth of them in
+the summary and a third in its answers.
+
 ## Speed
 
 ```bash
@@ -234,6 +355,67 @@ prompt each time, so nothing can be reused) and warm (the same prompt after a pr
 so a backend that reuses prefixes can; `cached_input_tokens` shows whether it did). Cases are
 data (`dn.speed.v1`), so new ones are added to a file.
 
+Two kinds time what prompt reuse is for:
+
+- `next_turn`: a chat's second turn after a 2k, 8k or 16k-token first message;
+- `switch_back`: going back to a chat after another one.
+
+Whether those are cold or warm is the model's setting, not the case's. Prompt reuse is on by
+default, so run the suite twice to compare:
+
+```bash
+dn eval speed <model> --no-prompt-cache
+dn eval speed <model>
+dn eval speed <model> --draft <smaller model of the same family>
+```
+
+With `--draft`, each run's result also counts the drafted and accepted tokens.
+
+## Keyword or hybrid search for past chats and memory
+
+```bash
+dn bench-search <embedding model>
+```
+
+Embeddings are derived data that ADR-0022 makes us tag and purge, so past-chat search and
+memory recall use them only if they clearly beat keyword search (BM25) alone (#517). The
+command runs two sets through the real code, and each question has one right document:
+
+- **passages** ([search_passages_set.json](../../apps/cli/src/search_passages_set.json)): 40
+  chat-like excerpts in English, German, French and Spanish, like the chunks `search_chats`
+  searches, through the knowledge index;
+- **memory** ([search_memory_set.json](../../apps/cli/src/search_memory_set.json)): 50 short
+  facts in the same four languages, through the knowledge index and through the memory store's
+  own keyword search.
+
+Each set has about 100 questions. Some use the text's words and some paraphrase them; most
+are in the text's language and about a fifth in another one. The report gives recall@1,
+recall@3, MRR and "not found" per mode and language pair, and the questions each mode missed
+(`dn.bench-search.v1`).
+
+Result on 2026-11-29, nomic-embed-text-v2-moe Q8_0, Apple M3 Ultra:
+
+| Set | Mode | R@1 | R@3 | MRR | Not found |
+| --- | --- | --- | --- | --- | --- |
+| memory (94) | keyword (memory store; the index scores the same) | 0.48 | 0.59 | 0.54 | 34 |
+| memory (94) | hybrid | 0.61 | 0.72 | 0.70 | 0 |
+| passages (92) | keyword (the chat-search path) | 0.66 | 0.75 | 0.71 | 17 |
+| passages (92) | hybrid | 0.76 | 0.82 | 0.81 | 0 |
+
+By language (MRR):
+
+| Set | Mode | Same language | Another language |
+| --- | --- | --- | --- |
+| memory | keyword | 0.68 (72) | 0.05 (22) |
+| memory | hybrid | 0.82 (72) | 0.30 (22) |
+| passages | keyword | 0.88 (74) | 0.04 (18) |
+| passages | hybrid | 0.95 (74) | 0.20 (18) |
+
+Hybrid wins on both sets, in the same language too. Keyword search finds nothing for a third
+of the memory questions, mostly paraphrases and other languages. Questions in another
+language stay weak in both modes, so the model's cross-language matching is the next thing to
+measure. (An earlier, smaller run, 30 and 36 questions in two languages, pointed the same way.)
+
 ## Not yet
 
 These are tracked as issues:
@@ -242,5 +424,4 @@ These are tracked as issues:
 - earlier sessions in memory cases (with memory, R3);
 - embeddings in LongMemEval's retrieval mode (keyword search only for now);
 - the app's own system prompt in `dn eval parity` (it moves into the shared runtime in R1);
-- speed cases for long prefixes, switching chats, restarts with restored slots and draft
-  models (with R2).
+- a speed case for a restart with restored slots (with the Node's saved slots, R2).

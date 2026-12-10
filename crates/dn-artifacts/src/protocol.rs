@@ -4,7 +4,7 @@
 use crate::error::{ArtifactError, Result};
 use crate::store::{Applied, ArtifactStore, OpContext, check_content, check_title};
 use dn_core::Id;
-use dn_core::artifact::{ArtifactOp, ArtifactType};
+use dn_core::artifact::{ArtifactCapability, ArtifactFile, ArtifactOp, ArtifactType, FileBody};
 use dn_core::chat::{ToolCall, ToolSpec};
 use serde_json::{Value, json};
 
@@ -15,18 +15,58 @@ pub const TOOL_REWRITE: &str = "artifact_rewrite";
 /// Type names the tools accept (`type` field).
 pub const TYPE_NAMES: [&str; 6] = ["html", "react", "svg", "mermaid", "markdown", "code"];
 
+/// The libraries a React artifact may import (ADR-0024 §3): the bare names of the sandbox's
+/// library set, `LIBS` in ui/artifact-sandbox/scripts/libs.mjs. Change both together.
+pub const ARTIFACT_LIBRARIES: [&str; 13] = [
+    "react",
+    "react/jsx-runtime",
+    "react-dom",
+    "react-dom/client",
+    "recharts",
+    "lucide-react",
+    "d3",
+    "three",
+    "papaparse",
+    "xlsx",
+    "mathjs",
+    "date-fns",
+    "tailwindcss",
+];
+
+const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained document shown \
+    next to the chat (web page, React component, SVG, Mermaid diagram, Markdown document or code \
+    file). Use it for substantial content the user may reuse or iterate on, not for short \
+    answers. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
+    file that `export default`s a component. Use `html` only for a simple, mostly static page. \
+    Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
+    A React artifact may import only these libraries, which are bundled offline: react, \
+    react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
+    (SheetJS spreadsheets), mathjs and date-fns. For Tailwind CSS classes, add `import \"tailwindcss\";`. \
+    Any other import fails. A larger React app can be several files: give `files` instead of \
+    `content`, with `index.tsx` (the entry) plus other modules, imported by relative path \
+    (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
+    and images or fonts in Base64. A React artifact that should remember things between visits \
+    asks for `capabilities: [\"storage\"]` and uses `window.almend.storage` (`get(key)`, \
+    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). \
+    The person decides whether to allow it, and each call can fail (`error.code` \
+    `not_allowed`), so the artifact must still work without it. Returns the artifact id.";
+
+/// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
+pub const CAPABILITY_NAMES: [&str; 1] = ["storage"];
+
+fn parse_capability(name: &str) -> Option<ArtifactCapability> {
+    match name {
+        "storage" => Some(ArtifactCapability::Storage),
+        _ => None,
+    }
+}
+
 /// Tool specs to expose to every model.
 pub fn tool_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: TOOL_CREATE.into(),
-            description: "Create an artifact: a self-contained document shown next to the chat \
-                (web page, React component, SVG, Mermaid diagram, Markdown document or code file). \
-                Use it for substantial content the user may reuse or iterate on, not for short \
-                answers. HTML and React run in a sandbox without network access, so inline all \
-                CSS and JS; React artifacts are one JSX file that `export default`s a component \
-                and may import only `react` and `react-dom`. Returns the artifact id."
-                .into(),
+            description: ARTIFACT_CREATE_DESCRIPTION.into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
@@ -40,9 +80,28 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                         "description": "Programming language, required when type is `code` (e.g. `python`)."
                     },
                     "title": { "type": "string", "description": "Short human-readable title." },
-                    "content": { "type": "string", "description": "Full content of the artifact." }
+                    "content": { "type": "string", "description": "Full content of the artifact (one file)." },
+                    "files": {
+                        "type": "array",
+                        "description": "Instead of `content`, for a React artifact of several files: `index.tsx` and the files it imports (at most 64, 5 MB in all). Paths are relative, using letters, digits, `.`, `-`, `_` and `/`.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "path": { "type": "string", "description": "e.g. `index.tsx`, `components/chart.tsx`, `data/sales.csv`, `img/logo.png`." },
+                                "content": { "type": "string", "description": "The file's text, or its Base64 for an image or font." },
+                                "encoding": { "type": "string", "enum": ["text", "base64"], "description": "`base64` for .png, .jpg, .jpeg, .gif, .webp and .woff2; `text` (the default) otherwise." }
+                            },
+                            "required": ["path", "content"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "capabilities": {
+                        "type": "array",
+                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB).",
+                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
+                    }
                 },
-                "required": ["type", "title", "content"],
+                "required": ["type", "title"],
                 "additionalProperties": false
             }),
         },
@@ -52,12 +111,14 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 `old_str` must appear exactly once in the latest version, character for \
                 character including whitespace; include enough surrounding text to make it \
                 unique. Prefer this for small changes; use artifact_rewrite for large ones or \
-                when an update fails twice."
+                when an update fails twice. For an artifact of several files, give the `path` of \
+                the file to edit."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
+                    "path": { "type": "string", "description": "The file to edit, for an artifact of several files." },
                     "old_str": { "type": "string", "description": "Exact text to replace (must occur once)." },
                     "new_str": { "type": "string", "description": "Replacement text (may be empty to delete)." }
                 },
@@ -67,12 +128,20 @@ pub fn tool_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TOOL_REWRITE.into(),
-            description: "Replace the whole content of an existing artifact with a new version."
+            description: "Replace the whole content of an existing artifact with a new version. \
+                For an artifact of several files, give the `path` of one text file to replace \
+                (a new path adds the file)."
                 .into(),
             input_schema: json!({
                 "type": "object",
                 "properties": {
                     "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
+                    "path": { "type": "string", "description": "The file to replace or add, for an artifact of several files." },
+                    "capabilities": {
+                        "type": "array",
+                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB).",
+                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
+                    },
                     "content": { "type": "string", "description": "New full content." }
                 },
                 "required": ["id", "content"],
@@ -132,6 +201,31 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             ))
         })
     };
+    let capabilities = || -> Result<Option<Vec<ArtifactCapability>>> {
+        match args.get("capabilities") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::Array(list)) => list
+                .iter()
+                .map(|v| {
+                    v.as_str().and_then(parse_capability).ok_or_else(|| {
+                        bad(format!(
+                            "unknown capability {v}; artifacts can ask for {}",
+                            CAPABILITY_NAMES.join(", ")
+                        ))
+                    })
+                })
+                .collect::<Result<Vec<_>>>()
+                .map(Some),
+            Some(_) => Err(bad("`capabilities` must be an array of names".into())),
+        }
+    };
+    let path = || -> Result<Option<String>> {
+        match args.get("path") {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(p)) => Ok(Some(p.clone())),
+            Some(_) => Err(bad("`path` must be a string".into())),
+        }
+    };
     if !args.is_object() {
         return Err(bad("arguments must be a JSON object".into()));
     }
@@ -150,23 +244,75 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
                 return Err(bad("`title` must not be empty".into()));
             }
             check_title(title.trim())?;
+            let (content, files) = match (args.get("content"), args.get("files")) {
+                (Some(_), Some(_)) => {
+                    return Err(bad("give either `content` or `files`, not both".into()));
+                }
+                (None, Some(f)) => {
+                    let files = files_arg(f).map_err(bad)?;
+                    if files.is_empty() {
+                        return Err(bad("`files` must not be empty".into()));
+                    }
+                    (String::new(), files)
+                }
+                _ => (field("content")?, Vec::new()),
+            };
             Ok(ArtifactOp::Create {
                 artifact_type,
                 title: title.trim().to_owned(),
-                content: field("content")?,
+                content,
+                files,
+                capabilities: capabilities()?.unwrap_or_default(),
             })
         }
         TOOL_UPDATE => Ok(ArtifactOp::Update {
             id: id()?,
+            path: path()?,
             old_str: field("old_str")?,
             new_str: field("new_str")?,
         }),
         TOOL_REWRITE => Ok(ArtifactOp::Rewrite {
             id: id()?,
+            path: path()?,
             content: field("content")?,
+            capabilities: capabilities()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
     }
+}
+
+/// The `files` argument: `[{path, content, encoding?}]`. The rules on paths and sizes are
+/// checked by the store ([`crate::files::check_files`]).
+fn files_arg(v: &Value) -> std::result::Result<Vec<ArtifactFile>, String> {
+    let list = v.as_array().ok_or("`files` must be an array")?;
+    if list.len() > crate::files::MAX_FILES {
+        return Err(format!(
+            "{} files; at most {}",
+            list.len(),
+            crate::files::MAX_FILES
+        ));
+    }
+    list.iter()
+        .map(|f| {
+            let str_of = |k: &str| f.get(k).and_then(Value::as_str);
+            let path = str_of("path").ok_or("each file needs a string `path`")?;
+            let content = str_of("content").ok_or("each file needs a string `content`")?;
+            check_content("a file", content).map_err(|e| e.to_string())?;
+            let body = match str_of("encoding").unwrap_or("text") {
+                "text" => FileBody::Text(content.to_owned()),
+                "base64" => FileBody::Base64(content.to_owned()),
+                other => {
+                    return Err(format!(
+                        "unknown `encoding` `{other}`; use `text` or `base64`"
+                    ));
+                }
+            };
+            Ok(ArtifactFile {
+                path: path.to_owned(),
+                body,
+            })
+        })
+        .collect()
 }
 
 /// Run an artifact tool call against the store.
@@ -183,11 +329,18 @@ pub fn execute_tool_call(
 /// JSON to send back to the model as the tool result.
 pub fn tool_result(result: &Result<Applied>) -> Value {
     match result {
+        Ok(a) if a.version.files.is_empty() => json!({
+            "ok": true,
+            "id": a.artifact_id.to_string(),
+            "title": a.title,
+            "version": a.version.n,
+        }),
         Ok(a) => json!({
             "ok": true,
             "id": a.artifact_id.to_string(),
             "title": a.title,
             "version": a.version.n,
+            "files": a.version.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         }),
         Err(e) => json!({ "ok": false, "error": e.to_string() }),
     }
@@ -319,5 +472,145 @@ mod tests {
         ))
         .unwrap_err();
         assert!(matches!(err, ArtifactError::TitleTooLong { .. }));
+    }
+}
+
+#[cfg(test)]
+mod multi_file_protocol_tests {
+    use super::*;
+    use crate::store::tests::db;
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn files_and_paths_drive_the_store() {
+        let conn = db();
+        let store = ArtifactStore::new(&conn);
+        let conv = Id::new();
+        let ctx = OpContext::model(None);
+        let created = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_CREATE,
+                json!({"type": "react", "title": "App", "files": [
+                    {"path": "index.tsx", "content": "import C from './c';\nexport default C;"},
+                    {"path": "c.tsx", "content": "export default () => <p>one</p>;"},
+                    {"path": "logo.png", "content": "iVBORw==", "encoding": "base64"}
+                ]}),
+            ),
+            &ctx,
+        );
+        let out = tool_result(&created);
+        assert_eq!(out["ok"], true, "{out}");
+        assert_eq!(out["files"], json!(["index.tsx", "c.tsx", "logo.png"]));
+        let id = out["id"].as_str().unwrap().to_owned();
+        let upd = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_UPDATE,
+                json!({"id": id, "path": "c.tsx", "old_str": "one", "new_str": "two"}),
+            ),
+            &ctx,
+        );
+        assert_eq!(tool_result(&upd)["version"], 2);
+        let missing = tool_result(&execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_UPDATE,
+                json!({"id": id, "old_str": "two", "new_str": "3"}),
+            ),
+            &ctx,
+        ));
+        assert!(
+            missing["error"]
+                .as_str()
+                .unwrap()
+                .contains("give the `path`"),
+            "{missing}"
+        );
+        let added = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_REWRITE,
+                json!({"id": id, "path": "data.json", "content": "{\"a\":1}"}),
+            ),
+            &ctx,
+        );
+        assert_eq!(tool_result(&added)["files"].as_array().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn bad_files_arguments_are_refused() {
+        for args in [
+            json!({"type": "react", "title": "A", "content": "x", "files": []}),
+            json!({"type": "react", "title": "A", "files": []}),
+            json!({"type": "react", "title": "A", "files": "index.tsx"}),
+            json!({"type": "react", "title": "A", "files": [{"path": "index.tsx"}]}),
+            json!({"type": "react", "title": "A", "files": [{"path": "index.tsx", "content": "", "encoding": "hex"}]}),
+        ] {
+            assert!(
+                op_from_tool_call(&call(TOOL_CREATE, args.clone())).is_err(),
+                "{args}"
+            );
+        }
+        assert!(
+            op_from_tool_call(&call(
+                TOOL_UPDATE,
+                json!({"id": Id::new().to_string(), "path": 3, "old_str": "a", "new_str": "b"})
+            ))
+            .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod capability_protocol_tests {
+    use super::*;
+
+    fn call(name: &str, args: Value) -> ToolCall {
+        ToolCall {
+            id: "c".into(),
+            name: name.into(),
+            arguments: args,
+        }
+    }
+
+    #[test]
+    fn capabilities_are_parsed_and_unknown_ones_refused() {
+        let op = op_from_tool_call(&call(
+            TOOL_CREATE,
+            json!({"type": "react", "title": "A", "content": "x", "capabilities": ["storage"]}),
+        ))
+        .unwrap();
+        assert!(
+            matches!(op, ArtifactOp::Create { ref capabilities, .. } if capabilities == &[ArtifactCapability::Storage])
+        );
+        let id = Id::new().to_string();
+        let keep =
+            op_from_tool_call(&call(TOOL_REWRITE, json!({"id": id, "content": "x"}))).unwrap();
+        assert!(matches!(
+            keep,
+            ArtifactOp::Rewrite {
+                capabilities: None,
+                ..
+            }
+        ));
+        for bad in [json!(["network"]), json!("storage"), json!([1])] {
+            let r = op_from_tool_call(&call(
+                TOOL_CREATE,
+                json!({"type": "react", "title": "A", "content": "x", "capabilities": bad}),
+            ));
+            assert!(r.is_err(), "{bad}");
+        }
     }
 }

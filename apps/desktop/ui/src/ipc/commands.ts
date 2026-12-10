@@ -3,14 +3,19 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ChatSummary,
   JoinStarted,
   NodeOverview,
   ConnectView,
+  OwnAppInput,
   KnowledgeStatus,
   MessageSources,
   AppInfo,
   ApprovalDecision,
+  ArtifactCapability,
   ArtifactDetail,
+  ArtifactGrant,
+  ArtifactPermissionsView,
   ArtifactSummary,
   LocalModelEvent,
   LocalModelRow,
@@ -26,8 +31,26 @@ import type {
   AddedFiles,
   Project,
   ProjectFile,
+  DefinitionInput,
+  DefinitionStatus,
+  DefinitionView,
+  AliasKind,
+  DefinitionsView,
+  EntityKind,
+  EntityPanelView,
+  EntityQuery,
+  EntityRow,
+  WaitingMap,
+  MemoryFilter,
+  MemoryInput,
+  MemoryItem,
+  MemoryList,
+  MemoryOverview,
+  MemoryUndo,
+  MemoryWhy,
   ProjectSummary,
   ModelCatalog,
+  ModelContext,
   RemoteServerStatus,
   Settings,
   StoredMessage,
@@ -35,7 +58,9 @@ import type {
   LocalDataSummary,
   ReportKind,
   McpServerInput,
+  McpSandboxActivity,
   McpServersView,
+  SandboxPermission,
   McpServerToolsView,
   ToolChoice,
   HubPullEvent,
@@ -63,6 +88,8 @@ interface Commands {
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
+  addon_cloud_consent_begin: { args: { id: string }; ret: string };
+  addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
   addons_set_paused: { args: { paused: boolean }; ret: null };
@@ -79,10 +106,17 @@ interface Commands {
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
   list_mcp_servers: { args: Record<string, never>; ret: McpServersView };
+  sandbox_permission_status: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_allow: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_remove: { args: Record<string, never>; ret: SandboxPermission };
+  sandbox_permission_cancel: { args: Record<string, never>; ret: null };
+  mcp_sandbox_activity: { args: Record<string, never>; ret: McpSandboxActivity[] };
+  pick_mcp_folder: { args: Record<string, never>; ret: string | null };
   save_mcp_server: { args: { input: McpServerInput; editing: string | null }; ret: McpServersView };
   remove_mcp_server: { args: { serverId: string }; ret: McpServersView };
   connect_catalogue: { args: Record<string, never>; ret: ConnectView };
   connect_service: { args: { entryId: string }; ret: ConnectView };
+  connect_own_app: { args: { entryId: string; app: OwnAppInput | null }; ret: ConnectView };
   restore_mcp_server: { args: { serverId: string }; ret: McpServersView };
   reconnect_mcp_server: { args: { serverId: string }; ret: null };
   sign_in_mcp_server: { args: { serverId: string }; ret: null };
@@ -113,6 +147,43 @@ interface Commands {
   restore_project: { args: { projectId: Id }; ret: null };
   move_conversation: { args: { conversationId: Id; projectId: Id | null }; ret: Id | null };
   list_project_files: { args: { projectId: Id }; ret: ProjectFile[] };
+  list_definitions: { args: { projectId: Id }; ret: DefinitionsView };
+  save_definition: { args: { projectId: Id; id: Id | null; input: DefinitionInput }; ret: DefinitionView };
+  set_definition_status: { args: { projectId: Id; id: Id; status: DefinitionStatus }; ret: DefinitionView };
+  delete_definition: { args: { projectId: Id; id: Id }; ret: { undo: Id } };
+  restore_definition: { args: { projectId: Id; undo: Id }; ret: DefinitionView };
+  get_memory: { args: Record<string, never>; ret: MemoryOverview };
+  set_memory_settings: { args: { enabled: boolean; rememberAutomatically: boolean }; ret: MemoryOverview };
+  list_memories: { args: { filter: MemoryFilter }; ret: MemoryList };
+  list_pending_memories: { args: Record<string, never>; ret: MemoryItem[] };
+  memory_why: { args: { id: string }; ret: MemoryWhy };
+  add_memory: { args: { input: MemoryInput }; ret: MemoryItem };
+  edit_memory: { args: { id: string; input: MemoryInput }; ret: MemoryItem };
+  keep_memory: { args: { id: string }; ret: MemoryItem };
+  dismiss_memory: { args: { id: string }; ret: MemoryUndo };
+  dismiss_all_memories: { args: Record<string, never>; ret: MemoryUndo };
+  undo_dismiss_memories: { args: { undo: Id }; ret: number };
+  delete_memory: { args: { id: string }; ret: MemoryUndo };
+  restore_memory: { args: { undo: Id }; ret: MemoryItem };
+  delete_all_memories: { args: Record<string, never>; ret: MemoryUndo };
+  restore_all_memories: { args: { undo: Id }; ret: { left_out: number } };
+  /** The person's chosen file, or null when they cancelled. */
+  export_memories: { args: Record<string, never>; ret: string | null };
+  list_memory_entities: { args: { query: EntityQuery }; ret: EntityRow[] };
+  memory_entity: { args: { id: string }; ret: EntityPanelView };
+  list_waiting_map: { args: Record<string, never>; ret: WaitingMap };
+  add_memory_entity: { args: { kind: EntityKind; name: string; scope: string }; ret: EntityRow };
+  add_memory_alias: { args: { entityId: string; kind: AliasKind; value: string }; ret: EntityPanelView };
+  remove_memory_alias: { args: { entityId: string; aliasId: string }; ret: EntityPanelView };
+  remove_memory_link: { args: { id: string }; ret: null };
+  keep_memory_link: { args: { id: string }; ret: null };
+  dismiss_memory_link: { args: { id: string }; ret: null };
+  keep_entities_separate: { args: { id: string }; ret: null };
+  dismiss_memory_merge: { args: { id: string }; ret: null };
+  merge_memory_entities: { args: { from: string; into: string }; ret: MemoryUndo };
+  undo_memory_merge: { args: { undo: Id }; ret: { left_out: number } };
+  delete_memory_entity: { args: { id: string }; ret: MemoryUndo };
+  restore_memory_entity: { args: { undo: Id }; ret: { left_out: number } };
   add_project_files: { args: { projectId: Id }; ret: AddedFiles };
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
@@ -127,6 +198,7 @@ interface Commands {
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
+  get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
   send_message: {
     args: { conversationId: Id; text: string; onEvent: Channel<ChatEvent> };
     ret: TurnStarted;
@@ -135,6 +207,8 @@ interface Commands {
   stop_generation: { args: { conversationId: Id }; ret: boolean };
   get_settings: { args: Record<string, never>; ret: Settings };
   update_settings: { args: { settings: Settings }; ret: Settings };
+  model_context: { args: { modelRef: string }; ret: ModelContext };
+  set_model_context_size: { args: { modelRef: string; tokens: number | null }; ret: ModelContext };
   list_models: { args: Record<string, never>; ret: ModelCatalog };
   check_keys: { args: Record<string, never>; ret: ModelCatalog };
   node_overview: { args: Record<string, never>; ret: NodeOverview };
@@ -164,6 +238,20 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; toVersion: number };
     ret: ArtifactDetail;
   };
+  // The pane's permissions (ADR-0024 §4).
+  artifact_permissions: { args: { conversationId: Id; artifactId: Id }; ret: ArtifactPermissionsView };
+  artifact_set_grant: {
+    args: { conversationId: Id; artifactId: Id; capability: ArtifactCapability; allowed: boolean };
+    ret: ArtifactGrant;
+  };
+  artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
+  // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
+  artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
+  artifact_render_close: { args: { render: string; token: string; inChild: boolean }; ret: null };
+  artifact_bridge_call: {
+    args: { render: string; token: string; method: string; params: unknown };
+    ret: { Ok: unknown } | { Err: { code: string; message: string } };
+  };
   watch_local_models: { args: { onEvent: Channel<LocalModelEvent> }; ret: LocalModelRow[] };
   download_model: { args: { modelId: string }; ret: null };
   pause_download: { args: { modelId: string }; ret: null };
@@ -173,7 +261,10 @@ interface Commands {
   check_model_tools: { args: { modelId: string }; ret: ModelTraits };
   // Windows artifact webview (artifactWebview.ts, ADR-0012).
   artifact_child_open: { args: { token: string; background: string | null; events: Channel<ChildEvent> }; ret: null };
-  artifact_child_render: { args: { seq: number; html: string; nonce: string; net: boolean; title: string }; ret: null };
+  artifact_child_render: {
+    args: { seq: number; html: string; nonce: string; net: boolean; title: string; bridge: { render: string; token: string } | null };
+    ret: null;
+  };
   artifact_child_bounds: { args: { bounds: ChildBounds | null }; ret: null };
   artifact_child_focus: { args: Record<string, never>; ret: null };
   artifact_child_close: { args: Record<string, never>; ret: null };
@@ -237,6 +328,18 @@ export const api = {
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
   listMcpServers: () => call("list_mcp_servers", {}),
+  /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
+  sandboxPermissionStatus: () => call("sandbox_permission_status", {}),
+  /** Asks the system for the password, then adds the rule. */
+  sandboxPermissionAllow: () => call("sandbox_permission_allow", {}),
+  /** Asks the system for the password, then removes the rule. */
+  sandboxPermissionRemove: () => call("sandbox_permission_remove", {}),
+  /** Not now while the system waits for the password. */
+  sandboxPermissionCancel: () => call("sandbox_permission_cancel", {}),
+  /** What each connected sandboxed server tried to reach and was refused. */
+  mcpSandboxActivity: () => call("mcp_sandbox_activity", {}),
+  /** The system folder picker; `null` when the person closes it. */
+  pickMcpFolder: () => call("pick_mcp_folder", {}),
   /** Adds (`editing: null`) or updates a server, then connects it. */
   saveMcpServer: (input: McpServerInput, editing: string | null) => call("save_mcp_server", { input, editing }),
   /** Deletes the server with its secrets and sign-in. Can't be undone. */
@@ -247,6 +350,8 @@ export const api = {
   connectCatalogue: () => call("connect_catalogue", {}),
   /** Adds a reviewed service as an ordinary tool server; sign in with `signInMcpServer`. */
   connectService: (entryId: string) => call("connect_service", { entryId }),
+  /** Adds a service that signs in with the person's own app (`null`: the one already set up). */
+  connectOwnApp: (entryId: string, app: OwnAppInput | null) => call("connect_own_app", { entryId, app }),
   /** Opens the server's sign-in page in the browser and waits (up to 5 minutes). */
   signInMcpServer: (serverId: string) => call("sign_in_mcp_server", { serverId }),
   /** Deletes the server's stored sign-in tokens. */
@@ -268,7 +373,7 @@ export const api = {
   hubCancel: (repo: string, sha: string, variant: string) => call("hub_cancel", { repo, sha, variant }),
   /** Progress of running downloads of these variants (for a screen that came back). */
   hubPullStatus: (repo: string, sha: string, variants: string[]) => call("hub_pull_status", { repo, sha, variants }),
-  /** demios://models/add links from the OS; resolves to one that arrived before subscribing. */
+  /** almend://models/add links from the OS; resolves to one that arrived before subscribing. */
   watchAddLinks: (onEvent: (l: AddModelLink) => void) => call("watch_add_links", { onEvent: channel(onEvent) }),
   /** The link's confirmation closed: the next link may open it. */
   addLinkDone: () => call("add_link_done", {}),
@@ -298,6 +403,51 @@ export const api = {
   moveConversation: (conversationId: Id, projectId: Id | null) =>
     call("move_conversation", { conversationId, projectId }),
   listProjectFiles: (projectId: Id) => call("list_project_files", { projectId }),
+  /** The project's definitions, and its data files' columns for the form. */
+  listDefinitions: (projectId: Id) => call("list_definitions", { projectId }),
+  /** Adds (`id` null) or edits a definition the person wrote. */
+  saveDefinition: (projectId: Id, id: Id | null, input: DefinitionInput) =>
+    call("save_definition", { projectId, id, input }),
+  setDefinitionStatus: (projectId: Id, id: Id, status: DefinitionStatus) =>
+    call("set_definition_status", { projectId, id, status }),
+  /** Deletes a definition; the returned token puts it back (Undo) for a short time. */
+  deleteDefinition: (projectId: Id, id: Id) => call("delete_definition", { projectId, id }),
+  restoreDefinition: (projectId: Id, undo: Id) => call("restore_definition", { projectId, undo }),
+  /** Settings › Memory: the switches and the places memories apply. */
+  getMemory: () => call("get_memory", {}),
+  setMemorySettings: (enabled: boolean, rememberAutomatically: boolean) =>
+    call("set_memory_settings", { enabled, rememberAutomatically }),
+  listMemories: (filter: MemoryFilter) => call("list_memories", { filter }),
+  listPendingMemories: () => call("list_pending_memories", {}),
+  memoryWhy: (id: string) => call("memory_why", { id }),
+  addMemory: (input: MemoryInput) => call("add_memory", { input }),
+  editMemory: (id: string, input: MemoryInput) => call("edit_memory", { id, input }),
+  keepMemory: (id: string) => call("keep_memory", { id }),
+  dismissMemory: (id: string) => call("dismiss_memory", { id }),
+  dismissAllMemories: () => call("dismiss_all_memories", {}),
+  undoDismissMemories: (undo: Id) => call("undo_dismiss_memories", { undo }),
+  deleteMemory: (id: string) => call("delete_memory", { id }),
+  restoreMemory: (undo: Id) => call("restore_memory", { undo }),
+  /** Deletes the account's and projects' memories and the people, organisations and projects in them. */
+  deleteAllMemories: () => call("delete_all_memories", {}),
+  restoreAllMemories: (undo: Id) => call("restore_all_memories", { undo }),
+  /** Asks where to save, then writes the export there. */
+  exportMemories: () => call("export_memories", {}),
+  listMemoryEntities: (query: EntityQuery) => call("list_memory_entities", { query }),
+  memoryEntity: (id: string) => call("memory_entity", { id }),
+  listWaitingMap: () => call("list_waiting_map", {}),
+  addMemoryEntity: (kind: EntityKind, name: string, scope: string) => call("add_memory_entity", { kind, name, scope }),
+  addMemoryAlias: (entityId: string, kind: AliasKind, value: string) => call("add_memory_alias", { entityId, kind, value }),
+  removeMemoryAlias: (entityId: string, aliasId: string) => call("remove_memory_alias", { entityId, aliasId }),
+  removeMemoryLink: (id: string) => call("remove_memory_link", { id }),
+  keepMemoryLink: (id: string) => call("keep_memory_link", { id }),
+  dismissMemoryLink: (id: string) => call("dismiss_memory_link", { id }),
+  keepEntitiesSeparate: (id: string) => call("keep_entities_separate", { id }),
+  dismissMemoryMerge: (id: string) => call("dismiss_memory_merge", { id }),
+  mergeMemoryEntities: (from: string, into: string) => call("merge_memory_entities", { from, into }),
+  undoMemoryMerge: (undo: Id) => call("undo_memory_merge", { undo }),
+  deleteMemoryEntity: (id: string) => call("delete_memory_entity", { id }),
+  restoreMemoryEntity: (undo: Id) => call("restore_memory_entity", { undo }),
   /** Opens the system file picker (shown by the backend) and copies the picked files in. */
   addProjectFiles: (projectId: Id) => call("add_project_files", { projectId }),
   removeProjectFile: (projectId: Id, fileId: Id) => call("remove_project_file", { projectId, fileId }),
@@ -307,6 +457,8 @@ export const api = {
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
   restoreConversation: (conversationId: Id) => call("restore_conversation", { conversationId }),
   listMessages: (conversationId: Id) => call("list_messages", { conversationId }),
+  /** The chat's running summary, if its earlier messages were summarised for the model. */
+  getChatSummary: (conversationId: Id) => call("get_chat_summary", { conversationId }),
   listSkills: () => call("list_skills", {}),
   /** Which answers of a chat were written with a skill, with its label then. */
   listAnswerSkills: (conversationId: Id) => call("list_answer_skills", { conversationId }),
@@ -326,6 +478,9 @@ export const api = {
   stopGeneration: (conversationId: Id) => call("stop_generation", { conversationId }),
   getSettings: () => call("get_settings", {}),
   updateSettings: (settings: Settings) => call("update_settings", { settings }),
+  modelContext: (modelRef: string) => call("model_context", { modelRef }),
+  setModelContextSize: (modelRef: string, tokens: number | null) =>
+    call("set_model_context_size", { modelRef, tokens }),
   listModels: () => call("list_models", {}),
   /** The catalog once the keychain has answered, however long that takes (an unlock prompt). */
   checkKeys: () => call("check_keys", {}),
@@ -367,6 +522,19 @@ export const api = {
     call("get_artifact", { conversationId, artifactId }),
   rollbackArtifact: (conversationId: Id, artifactId: Id, toVersion: number) =>
     call("rollback_artifact", { conversationId, artifactId, toVersion }),
+  artifactPermissions: (conversationId: Id, artifactId: Id) =>
+    call("artifact_permissions", { conversationId, artifactId }),
+  artifactSetGrant: (conversationId: Id, artifactId: Id, capability: ArtifactCapability, allowed: boolean) =>
+    call("artifact_set_grant", { conversationId, artifactId, capability, allowed }),
+  artifactClearStorage: (conversationId: Id, artifactId: Id) =>
+    call("artifact_clear_storage", { conversationId, artifactId }),
+  /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
+  artifactRenderOpen: (artifactId: Id, version: number, contentSha256: string, inChild: boolean) =>
+    call("artifact_render_open", { artifactId, version, contentSha256, inChild }),
+  artifactRenderClose: (render: string, token: string, inChild: boolean) =>
+    call("artifact_render_close", { render, token, inChild }),
+  artifactBridgeCall: (render: string, token: string, method: string, params: unknown) =>
+    call("artifact_bridge_call", { render, token, method, params }),
   watchLocalModels: (onEvent: (ev: LocalModelEvent) => void) =>
     call("watch_local_models", { onEvent: channel(onEvent) }),
   downloadModel: (modelId: string) => call("download_model", { modelId }),
@@ -400,6 +568,11 @@ export const api = {
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
+  /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
+  addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),
+  /** On needs nothing; off needs the consent from `addonCloudConsentBegin`. */
+  addonSetModelsLocalOnly: (id: string, on: boolean, consent: string | null = null) =>
+    call("addon_set_models_local_only", { id, on, consent }),
   /** The window's offset from UTC, in minutes; background jobs start once it is known. */
   addonsStartJobs: () => call("addons_start_jobs", {}),
   addonsPaused: () => call("addons_paused", {}),

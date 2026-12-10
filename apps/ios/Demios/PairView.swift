@@ -72,11 +72,11 @@ struct PairView: View {
     @ViewBuilder private var scan: some View {
         switch camera {
         case .denied, .restricted:
-            Text("Demios can't use the camera. Paste the link instead, or allow the camera in Settings.")
+            Text("Almend can't use the camera. Paste the link instead, or allow the camera in Settings.")
             pasteInstead
         default:
             Scanner { text in
-                guard step == .scan, text.hasPrefix("demios://pair") else { return }
+                guard step == .scan, text.hasPrefix("almend://pair") else { return }
                 link = text
                 connect()
             } failed: { reason in
@@ -108,7 +108,7 @@ struct PairView: View {
     // MARK: Paste
 
     @ViewBuilder private var paste: some View {
-        TextField("Pairing link", text: $link, prompt: Text("demios://pair?…"), axis: .vertical)
+        TextField("Pairing link", text: $link, prompt: Text("almend://pair?…"), axis: .vertical)
             .textFieldStyle(.roundedBorder)
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()

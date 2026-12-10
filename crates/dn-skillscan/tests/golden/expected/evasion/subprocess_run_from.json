@@ -1,0 +1,17 @@
+{
+  "target": "evasion/subprocess_run_from",
+  "score": 9,
+  "recommendation": "safe",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "AST4",
+      "severity": "medium",
+      "confidence": 0.7,
+      "file": "snippet.py",
+      "line": 2
+    }
+  ]
+}

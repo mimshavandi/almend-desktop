@@ -76,15 +76,32 @@ const udp = createSocket("udp4");
 udp.on("message", (_msg, rinfo) => spyHits.push(`UDP from ${rinfo.address}:${rinfo.port}`));
 udp.bind(SPY_PORT, "127.0.0.1");
 
-// Artifact origin: serves only the frame shell, with the artifact CSP as a header.
-const csp = JSON.parse(await readFile(join(root, "frame", "csp.json"), "utf8"));
+// Artifact origin: serves the frame shell, with the artifact CSP as a header, and the library
+// set at /lib/ as the app does (exact paths from the manifest; JavaScript only).
+const APP_LIB_SOURCES = "artifact://localhost/lib/ http://artifact.localhost/lib/";
+const appCsp = JSON.parse(await readFile(join(root, "frame", "csp.json"), "utf8"));
+const csp = Object.fromEntries(
+  Object.entries(appCsp).map(([k, v]) => [k, v.replace(APP_LIB_SOURCES, `${ART_ORIGIN}/lib/`)]),
+);
 const shell = await readFile(join(root, "frame", "index.html"));
+const libs = new Set((await readFile(join(root, "lib", "manifest.txt"), "utf8")).split("\n").filter(Boolean).map((l) => l.split(" ")[0]));
 const artHits = [];
-const artifactHandler = (req, res) => {
+const artifactHandler = async (req, res) => {
   const url = new URL(req.url ?? "/", "http://x");
   artHits.push(url.pathname + url.search);
   if (url.pathname === "/__log") {
     res.writeHead(200, { "content-type": "application/json", "access-control-allow-origin": "*" }).end(JSON.stringify(artHits));
+    return;
+  }
+  if (libs.has(url.pathname) && req.method === "GET") {
+    res.writeHead(200, {
+      "content-type": "text/javascript; charset=utf-8",
+      "content-security-policy": "sandbox; default-src 'none'",
+      "x-content-type-options": "nosniff",
+      "access-control-allow-origin": "*",
+      "cache-control": "no-store",
+    });
+    res.end(await readFile(join(root, url.pathname)));
     return;
   }
   if (url.pathname !== "/frame/" && url.pathname !== "/frame/index.html") return res.writeHead(404).end();

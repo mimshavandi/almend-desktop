@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-restore-all-memories"
+description = "Enables the restore_all_memories command without any pre-configured scope."
+commands.allow = ["restore_all_memories"]
+
+[[permission]]
+identifier = "deny-restore-all-memories"
+description = "Denies the restore_all_memories command without any pre-configured scope."
+commands.deny = ["restore_all_memories"]

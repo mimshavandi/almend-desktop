@@ -97,6 +97,9 @@ const READY: f64 = 0.80;
 const CAUTION: f64 = 0.95;
 const PRESSURE: f64 = 1.10;
 const MIN_GOOD_CTX: u32 = 4096;
+/// A context long enough for chats with tools and documents: a Caution config all on the
+/// GPU at this context or more beats a Ready one below it.
+const LONG_CTX: u32 = 16384;
 const CTX_LADDER: [u32; 5] = [32768, 16384, 8192, 4096, 2048];
 
 /// Approximate bits per weight of llama.cpp quant types (incl. block scales and the
@@ -169,6 +172,9 @@ pub struct ModelFootprint {
     #[serde(default)]
     pub sliding_window: u32,
     pub quant: Option<String>,
+    /// An embedding model: it never keeps a prompt cache.
+    #[serde(default)]
+    pub embedding: bool,
 }
 
 impl ModelFootprint {
@@ -239,6 +245,7 @@ impl ModelFootprint {
             swa_kv_elems_per_token: swa,
             sliding_window: if swa > 0 { window } else { 0 },
             quant: g.quant_name().map(str::to_string),
+            embedding: crate::template::is_embedding(g),
         }
     }
 
@@ -290,6 +297,22 @@ pub enum MemoryKind {
 pub struct Machine {
     pub total_ram: u64,
     pub memory: MemoryKind,
+    /// The prompt cache's RAM cap for other chats, when it isn't the default
+    /// ([`Machine::prompt_cache_bytes`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt_cache_cap: Option<u64>,
+}
+
+/// The prompt cache's default cap: the smaller of this and a twentieth of the RAM. The same
+/// policy as `dn_inference::PromptCache::for_ram`, which the app loads models with.
+const PROMPT_CACHE_DEFAULT_MAX: u64 = 2 * GIB;
+
+/// What the prompt cache costs a chat model at its peak: its cap, the RAM its saved states
+/// may use (#607). Measurements show more (about 1.8 GB held outside the saved states on Apple
+/// Metal, #611); until that's understood, the estimate counts only the known, bounded part,
+/// and pinned tiers add a margin measured for their pin.
+pub fn prompt_cache_cost(cap: u64) -> u64 {
+    cap
 }
 
 impl Machine {
@@ -297,6 +320,7 @@ impl Machine {
         Self {
             total_ram,
             memory: MemoryKind::Unified { gpu_budget: None },
+            prompt_cache_cap: None,
         }
     }
 
@@ -304,6 +328,7 @@ impl Machine {
         Self {
             total_ram,
             memory: MemoryKind::CpuOnly,
+            prompt_cache_cap: None,
         }
     }
 
@@ -311,7 +336,21 @@ impl Machine {
         Self {
             total_ram,
             memory: MemoryKind::Discrete { vram },
+            prompt_cache_cap: None,
         }
+    }
+
+    /// The same machine with the prompt cache capped at `bytes` (0: none).
+    pub fn with_prompt_cache_cap(mut self, bytes: u64) -> Self {
+        self.prompt_cache_cap = Some(bytes);
+        self
+    }
+
+    /// The prompt cache's RAM cap: [`Machine::prompt_cache_cap`], else the smaller of 2 GiB
+    /// and a twentieth of the RAM.
+    pub fn prompt_cache_bytes(&self) -> u64 {
+        self.prompt_cache_cap
+            .unwrap_or(PROMPT_CACHE_DEFAULT_MAX.min(self.total_ram / 20))
     }
 
     fn cpu_budget(&self) -> u64 {
@@ -372,6 +411,8 @@ pub struct Estimate {
     pub placement: Placement,
     pub weight_bytes: u64,
     pub kv_bytes: u64,
+    /// What the prompt cache costs at its peak ([`prompt_cache_cost`]).
+    pub prompt_cache_bytes: u64,
     pub overhead_bytes: u64,
     pub need_bytes: u64,
     /// Bytes on the GPU / unified budget.
@@ -434,12 +475,38 @@ fn experts_off(m: &ModelFootprint, need: u64, g_fill: u64) -> (u64, u64, Placeme
     )
 }
 
+/// The estimate at a catalogue entry's pinned load settings (#586), when they fit this
+/// machine (`Ready` or `Caution`) and the context is no longer than the model was trained
+/// for. `None` without a pin, or when it doesn't apply: then [`fit`] decides, as for any
+/// other model.
+pub fn pinned(
+    m: &ModelFootprint,
+    mach: &Machine,
+    pin: Option<crate::catalog::LoadPin>,
+) -> Option<Estimate> {
+    let pin = pin.filter(|p| p.n_ctx <= m.n_ctx_train)?;
+    // The pin's prompt cache cap, as the load uses it.
+    let mach = match pin.prompt_cache_mib {
+        Some(mib) => {
+            mach.with_prompt_cache_cap(mach.prompt_cache_bytes().min(u64::from(mib) << 20))
+        }
+        None => *mach,
+    };
+    let e = estimate(m, &mach, pin.n_ctx, pin.kv);
+    matches!(e.status, FitStatus::Ready | FitStatus::Caution).then_some(e)
+}
+
 /// Estimate one configuration.
 pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> Estimate {
     let w = m.weight_bytes;
     let kvb = m.kv_bytes(n_ctx, kv);
     let o = m.overhead_bytes();
-    let need = w + kvb + o;
+    let pc = if m.embedding {
+        0
+    } else {
+        prompt_cache_cost(mach.prompt_cache_bytes())
+    };
+    let need = w.saturating_add(kvb).saturating_add(o).saturating_add(pc);
     let full = Placement::FULL;
     let (budget, ratio, status, placement) = match mach.memory {
         MemoryKind::Unified { gpu_budget } => {
@@ -468,8 +535,10 @@ pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> E
         MemoryKind::Discrete { vram } => {
             let g = ((vram as f64 * 0.9) as u64).saturating_sub(GPU_DRIVER_RESERVE);
             let c = mach.cpu_budget();
+            // The prompt cache is in system RAM, not on the GPU.
+            let need = need.saturating_sub(pc);
             if need <= g {
-                let r = need as f64 / g as f64;
+                let r = (need as f64 / g as f64).max(pc as f64 / c as f64);
                 (g, r, status_of(r), full)
             } else {
                 let layers = m.n_layer.max(1) as u64;
@@ -491,7 +560,8 @@ pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> E
                         },
                     )
                 };
-                let r = (gpu_bytes as f64 / g as f64).max(cpu_bytes as f64 / c as f64);
+                let r = (gpu_bytes as f64 / g as f64)
+                    .max(cpu_bytes.saturating_add(pc) as f64 / c as f64);
                 (g, r, worse(status_of(r), FitStatus::Caution), placement)
             }
         }
@@ -503,6 +573,7 @@ pub fn estimate(m: &ModelFootprint, mach: &Machine, n_ctx: u32, kv: KvType) -> E
         placement,
         weight_bytes: w,
         kv_bytes: kvb,
+        prompt_cache_bytes: pc,
         overhead_bytes: o,
         need_bytes: need,
         budget_bytes: budget,
@@ -530,9 +601,21 @@ fn best(m: &ModelFootprint, mach: &Machine) -> Estimate {
         .map(|(c, kv)| estimate(m, mach, c, kv))
         .collect();
     let good_ctx = |e: &&Estimate| e.n_ctx >= MIN_GOOD_CTX.min(m.n_ctx_train);
+    let long_ctx = |e: &&Estimate| e.n_ctx >= LONG_CTX.min(m.n_ctx_train);
     all.iter()
-        .filter(good_ctx)
+        .filter(long_ctx)
         .find(|e| e.status == FitStatus::Ready)
+        // A long context all on the GPU, with less headroom, beats a short one with more.
+        .or_else(|| {
+            all.iter()
+                .filter(long_ctx)
+                .find(|e| e.status == FitStatus::Caution && !e.placement.is_split())
+        })
+        .or_else(|| {
+            all.iter()
+                .filter(good_ctx)
+                .find(|e| e.status == FitStatus::Ready)
+        })
         // Among Caution configs, all on the GPU (faster) beats a bigger context with a split.
         .or_else(|| {
             all.iter()
@@ -550,6 +633,13 @@ fn best(m: &ModelFootprint, mach: &Machine) -> Estimate {
         .clone()
 }
 
+/// Some setting of `m` with at least [`MIN_GOOD_CTX`] is Ready on `mach`.
+fn ready_at_good_ctx(m: &ModelFootprint, mach: &Machine) -> bool {
+    candidates(m).into_iter().any(|(c, kv)| {
+        c >= MIN_GOOD_CTX.min(m.n_ctx_train) && estimate(m, mach, c, kv).status == FitStatus::Ready
+    })
+}
+
 /// Recommend settings for `model` on `machine`.
 pub fn fit(model: &ModelFootprint, machine: &Machine) -> FitReport {
     let rec = best(model, machine);
@@ -564,10 +654,7 @@ pub fn fit(model: &ModelFootprint, machine: &Machine) -> FitReport {
             .iter()
             .filter(|(_, b)| *b < current - 0.05)
             .filter_map(|(q, _)| model.requantized(q))
-            .find(|alt| {
-                let e = best(alt, machine);
-                e.status == FitStatus::Ready && e.n_ctx >= MIN_GOOD_CTX.min(alt.n_ctx_train)
-            })
+            .find(|alt| ready_at_good_ctx(alt, machine))
             .and_then(|alt| alt.quant);
         if let Some(q) = &suggested_quant {
             notes.push(format!(
@@ -627,6 +714,7 @@ mod tests {
             quant: Some("Q4_K_M".into()),
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
+            embedding: false,
         }
     }
 
@@ -644,6 +732,7 @@ mod tests {
             quant: Some("Q4_K_M".into()),
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
+            embedding: false,
         }
     }
 
@@ -661,7 +750,43 @@ mod tests {
             quant: Some("Q4_K_M".into()),
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
+            embedding: false,
         }
+    }
+
+    /// Qwen3-30B-A3B IQ4_XS: 16.5 GB, the 32 GB default (#586).
+    fn qwen30b_iq4xs() -> ModelFootprint {
+        ModelFootprint {
+            weight_bytes: 16_458_000_000,
+            expert_bytes: 15_500_000_000,
+            quant: Some("IQ4_XS".into()),
+            ..qwen30b_moe()
+        }
+    }
+
+    #[test]
+    fn a_pinned_context_is_used_only_where_it_fits() {
+        let pin = crate::catalog::LoadPin {
+            n_ctx: 32768,
+            kv: KvType::Q8_0,
+            prompt_cache_mib: Some(1024),
+        };
+        let m = qwen30b_iq4xs();
+        // 32 GB of unified memory: the pin fits, at exactly its settings.
+        let e = pinned(&m, &Machine::unified(32 * GIB), Some(pin)).unwrap();
+        assert_eq!((e.n_ctx, e.kv), (32768, KvType::Q8_0));
+        assert!(matches!(e.status, FitStatus::Ready | FitStatus::Caution));
+        // Counted at the pin's prompt cache cap, as it's loaded.
+        assert_eq!(e.prompt_cache_bytes, GIB);
+        // 16 GB: it doesn't, so the estimator decides as for any model.
+        assert!(pinned(&m, &Machine::unified(16 * GIB), Some(pin)).is_none());
+        assert!(pinned(&m, &Machine::unified(32 * GIB), None).is_none());
+        // Never longer than the model was trained for.
+        let long = crate::catalog::LoadPin {
+            n_ctx: m.n_ctx_train + 1,
+            ..pin
+        };
+        assert!(pinned(&m, &Machine::unified(256 * GIB), Some(long)).is_none());
     }
 
     #[test]
@@ -771,9 +896,94 @@ mod tests {
             FitStatus::MemoryBlocked
         );
         let r32 = fit(&m, &Machine::unified(32 * GIB));
-        // 17.3 GiB weights in a 21.3 GiB budget: runs, without much headroom.
+        // 17.3 GiB weights in a 21.3 GiB budget: runs, without much headroom. With the
+        // 1.6 GiB prompt cache counted, IQ4_XS is only Caution too (measured at 93.6% of the
+        // budget, #607), so the comfortable suggestion is Q3_K_M.
         assert_eq!(r32.status, FitStatus::Caution);
-        assert_eq!(r32.suggested_quant.as_deref(), Some("IQ4_XS"));
+        assert_eq!(r32.suggested_quant.as_deref(), Some("Q3_K_M"));
+    }
+
+    #[test]
+    fn the_prompt_cache_cap_is_counted_for_chat_models_only() {
+        let mac16 = Machine::unified(16 * GIB);
+        // A twentieth of the RAM, at most 2 GiB.
+        assert_eq!(mac16.prompt_cache_bytes(), 16 * GIB / 20);
+        assert_eq!(Machine::unified(64 * GIB).prompt_cache_bytes(), 2 * GIB);
+        let none = mac16.with_prompt_cache_cap(0);
+        let chat = estimate(&llama8b(), &mac16, 8192, KvType::F16);
+        let without = estimate(&llama8b(), &none, 8192, KvType::F16);
+        assert_eq!(chat.prompt_cache_bytes, 16 * GIB / 20);
+        assert_eq!(chat.need_bytes, without.need_bytes + 16 * GIB / 20);
+        let embed = ModelFootprint {
+            embedding: true,
+            ..llama8b()
+        };
+        let e = estimate(&embed, &mac16, 8192, KvType::F16);
+        assert_eq!(
+            (e.prompt_cache_bytes, e.need_bytes),
+            (0, without.need_bytes)
+        );
+        // Qwen3-8B-sized models keep 32k on 16 GB with the default cap (#607).
+        assert_eq!(fit(&llama8b(), &mac16).recommended.n_ctx, 32768);
+    }
+
+    #[test]
+    fn a_huge_prompt_cache_cap_does_not_wrap() {
+        for mach in [
+            Machine::unified(16 * GIB),
+            Machine::cpu_only(16 * GIB),
+            Machine::discrete(16 * GIB, 24 * GIB),
+        ] {
+            let e = estimate(
+                &llama8b(),
+                &mach.with_prompt_cache_cap(u64::MAX),
+                8192,
+                KvType::F16,
+            );
+            assert_eq!(e.need_bytes, u64::MAX);
+            assert_eq!(e.status, FitStatus::MemoryBlocked, "{mach:?}");
+        }
+    }
+
+    #[test]
+    fn a_discrete_gpu_counts_the_prompt_cache_in_system_ram() {
+        let pc = |cap| {
+            estimate(
+                &llama8b(),
+                &Machine::discrete(8 * GIB, 24 * GIB).with_prompt_cache_cap(cap),
+                8192,
+                KvType::F16,
+            )
+        };
+        let (with, without) = (pc(4 * GIB), pc(0));
+        assert_eq!(with.need_bytes, without.need_bytes + 4 * GIB);
+        // Not on the GPU, where the model fits easily, but in the 6 GiB of system RAM
+        // models may use: 4 GiB is two thirds of it.
+        assert!(without.ratio < 0.5);
+        assert_eq!(with.placement, without.placement);
+        assert!((with.ratio - 4.0 / 6.0).abs() < 1e-9, "{}", with.ratio);
+    }
+
+    #[test]
+    fn a_long_context_with_caution_beats_a_short_one_that_is_ready() {
+        // A GPU budget where this model is Ready only below 16k, and Caution, all on the
+        // GPU, at 16k and above (gpt-oss-20b on a 24 GB Mac, #607).
+        let m = llama8b();
+        let mach = |b| Machine {
+            total_ram: 64 * GIB,
+            memory: MemoryKind::Unified {
+                gpu_budget: Some(b),
+            },
+            prompt_cache_cap: Some(0),
+        };
+        let at = |b, c| estimate(&m, &mach(b), c, KvType::Q8_0);
+        let b = (at(64 * GIB, 16384).need_bytes as f64 / 0.90) as u64;
+        assert_eq!(at(b, 4096).status, FitStatus::Ready);
+        assert_eq!(at(b, 16384).status, FitStatus::Caution);
+        let r = fit(&m, &mach(b));
+        assert!(r.recommended.n_ctx >= 16384, "{}", r.recommended.n_ctx);
+        assert_eq!(r.recommended.status, FitStatus::Caution);
+        assert!(!r.recommended.placement.is_split());
     }
 
     #[test]
@@ -880,6 +1090,7 @@ mod tests {
             memory: MemoryKind::Unified {
                 gpu_budget: Some(12 * GIB),
             },
+            prompt_cache_cap: None,
         };
         assert_eq!(
             estimate(&llama8b(), &mach, 8192, KvType::F16).budget_bytes,

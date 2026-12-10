@@ -20,6 +20,8 @@ dn-core.workspace = true
 futures-core.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Re-hashes a held LoRA adapter right before llama.cpp loads it (#589).
+sha2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "sync", "time", "fs", "io-util"] }
 dn-providers.workspace = true

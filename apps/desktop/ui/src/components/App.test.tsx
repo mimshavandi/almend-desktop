@@ -14,6 +14,7 @@ import type {
   ProjectFile,
   Settings,
   StoredMessage,
+  ChatSummary,
   LocalModelEvent,
   LocalModelRow,
   ToolEvent,
@@ -37,6 +38,8 @@ const noAddons = {
   addonConsent: async () => null,
   addonSetPermission: async () => null,
   addonSetEnabled: async () => null,
+  addonCloudConsentBegin: async () => "consent",
+  addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
   addonsSetPaused: async () => null,
@@ -160,6 +163,7 @@ function fakeApi() {
     },
   ];
   const msgs = new Map<string, StoredMessage[]>();
+  const summaries = new Map<string, ChatSummary>();
   const artifacts: ArtifactDetail[] = [];
   // As the backend leaves it: the only chat model filled the empty Chat slot (#219).
   let settings: Settings = { slots: { chat: "local:dev-fake" }, slots_filled: ["chat"], telemetry_enabled: false };
@@ -198,6 +202,8 @@ function fakeApi() {
     compute: null,
   });
   const api: Api = {
+    mcpSandboxActivity: async () => [],
+    pickMcpFolder: async () => null,
     // The Windows artifact webview has no browser equivalent.
     artifactChildOpen: async () => {
       throw { code: "invalid", message: "the artifact webview is only used on Windows" };
@@ -228,15 +234,22 @@ function fakeApi() {
     hfTokenStatus: async () => false,
     setHfToken: async () => true,
     deleteHfToken: async () => false,
-    listMcpServers: async () => ({ servers: [], local_servers_allowed: true }),
-    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
-    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    listMcpServers: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
+    sandboxPermissionStatus: async () => ({ state: "not_needed" }),
+    sandboxPermissionAllow: async () => ({ state: "allowed", since_ms: 0 }),
+    sandboxPermissionRemove: async () => ({ state: "not_allowed" }),
+    sandboxPermissionCancel: async () => null,
+    saveMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
+    removeMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     connectCatalogue: async () => ({ entries: [] }),
+    connectOwnApp: async () => {
+      throw { code: "not_found", message: "not in the list" };
+    },
     connectService: async () => ({ entries: [] }),
-    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    restoreMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     reconnectMcpServer: async () => null,
     signInMcpServer: async () => null,
-    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true }),
+    signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     markMcpToolsReviewed: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
@@ -264,7 +277,7 @@ function fakeApi() {
     listConversations: async () => [...convs],
     createConversation: async (projectId = null) => {
       created.push(projectId);
-      const c = { id: id(), title: "New chat", model: null, project_id: projectId, created_at: n, updated_at: n };
+      const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
       convs.unshift(c);
       msgs.set(c.id, []);
       return c;
@@ -326,6 +339,112 @@ function fakeApi() {
       return before;
     },
     listProjectFiles: async (pid) => files.filter((f) => f.project_id === pid),
+    listDefinitions: async () => ({ definitions: [], files: [] }),
+    saveDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setDefinitionStatus: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreDefinition: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    getMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    setMemorySettings: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listPendingMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryWhy: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    editMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoDismissMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemory: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreAllMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    exportMemories: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    memoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    listWaitingMap: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    addMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryAlias: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    removeMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryLink: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    keepEntitiesSeparate: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    dismissMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    mergeMemoryEntities: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    undoMemoryMerge: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    deleteMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
+    restoreMemoryEntity: async () => {
+      throw { code: "invalid", message: "not in this test" };
+    },
     addProjectFiles: async (pid) => {
       const added = project.pick.map((x) => ({
         id: id(),
@@ -366,6 +485,7 @@ function fakeApi() {
       return null;
     },
     listMessages: async (cid) => [...(msgs.get(cid) ?? [])],
+    getChatSummary: async (cid) => summaries.get(cid) ?? null,
     listSkills: async () => [
       { name: "proofread", label: "Proofread", description: "Fixes spelling and grammar.", allowed_tools: [], source: "builtin" },
       { name: "explain-code", label: "Explain code", description: "Explains code.", allowed_tools: [], source: "builtin" },
@@ -414,6 +534,9 @@ function fakeApi() {
     removeRemoteServer: async () => catalog(),
     restoreRemoteServer: async () => catalog(),
     checkRemoteServer: async () => ({ state: "connected", models: 0 }) as const,
+    modelContext: async () => ({ tokens: 200000, source: "published" }) as const,
+    setModelContextSize: async (_ref: string, tokens: number | null) =>
+      ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
@@ -451,6 +574,12 @@ function fakeApi() {
       if (!a) throw { code: "not_found", message: "gone" };
       return structuredClone(a);
     },
+    artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false }),
+    artifactSetGrant: async (_cid, _aid, capability, allowed) => ({ capability, allowed, decided_at: "" }),
+    artifactClearStorage: async () => 0,
+    artifactRenderOpen: async () => ({ render: "r", token: "t" }),
+    artifactRenderClose: async () => null,
+    artifactBridgeCall: async () => ({ Err: { code: "not_allowed", message: "Storage isn't allowed for this artifact" } }),
     rollbackArtifact: async (_cid, aid, to) => {
       const a = artifacts.find((x) => x.id === aid);
       const src = a?.versions.find((v) => v.n === to);
@@ -475,6 +604,7 @@ function fakeApi() {
     convs,
     emit: (ev: ChatEvent) => listener?.(ev),
     msgs,
+    summaries,
     approve: (e: ToolEvent) => approvalSink?.(e),
     responses,
     resolved,
@@ -579,6 +709,59 @@ describe("App", () => {
     expect(screen.getAllByText(/On this device/).length).toBeGreaterThan(0);
   });
 
+  it("marks where the earlier messages were summarised and shows the summary word for word", async () => {
+    const { api, emit, msgs } = fakeApi();
+    render(<App api={api} />);
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+    const box = screen.getByLabelText("Message");
+    fireEvent.change(box, { target: { value: "Where was I?" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByRole("button", { name: "Stop answer" })).toBeTruthy();
+    const [userId, assistantId] = ["id-2", "id-3"];
+    act(() => {
+      emit({ type: "summarising", message_id: assistantId });
+    });
+    expect(await screen.findByText("Summarising earlier messages…")).toBeTruthy();
+    act(() => {
+      emit({
+        type: "summarised",
+        message_id: assistantId,
+        first_verbatim: userId,
+        summary: "The person's flight is LH 2024.",
+      });
+    });
+    const marker = await screen.findByRole("separator", { name: "Earlier messages summarised for the model" });
+    expect(marker).toBeTruthy();
+    const show = screen.getByRole("button", { name: "Show summary" });
+    expect(show.getAttribute("aria-expanded")).toBe("false");
+    expect(screen.queryByText("The person's flight is LH 2024.")).toBeNull();
+    fireEvent.click(show);
+    expect(show.getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByText("The person's flight is LH 2024.")).toBeTruthy();
+    // Every message stays on screen.
+    expect(screen.getByTestId("message-user").textContent).toBe("Where was I?");
+
+    // A chat still too long: the error offers a new chat; the message is kept.
+    const failed =
+      "This chat is too long for Dev fake, and summarising the earlier messages failed: the model stopped.";
+    for (const list of msgs.values()) {
+      for (const m of list) {
+        if (m.id === assistantId) Object.assign(m, { status: "error", error: failed });
+      }
+    }
+    act(() => {
+      emit({
+        type: "error",
+        message_id: assistantId,
+        message: failed,
+        recovery: [{ action: "retry", after_seconds: null }, { action: "new_chat" }],
+      });
+    });
+    expect(await screen.findByText(/summarising the earlier messages failed/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Start a new chat" }));
+    expect(await screen.findByText("What can I help with?")).toBeTruthy();
+  });
+
   it("picks a skill in the composer with the keyboard and keeps it with the new chat", async () => {
     const { api, chatSkills } = fakeApi();
     render(<App api={api} />);
@@ -613,14 +796,14 @@ describe("App", () => {
       return update(s);
     };
     render(<App api={api} />);
-    expect(await screen.findByText(/Demios lets you chat with AI models you choose/)).toBeTruthy();
+    expect(await screen.findByText(/Almend lets you chat with AI models you choose/)).toBeTruthy();
     // The persistent line is part of the composer's description for screen readers.
     const box = screen.getByLabelText("Message");
     expect(box.getAttribute("aria-describedby")).toContain("composer-disclosure");
     expect(document.getElementById("composer-disclosure")?.textContent).toContain("can be wrong");
 
     fireEvent.click(screen.getByRole("button", { name: "Got it" }));
-    await waitFor(() => expect(screen.queryByText(/Demios lets you chat with AI models you choose/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/Almend lets you chat with AI models you choose/)).toBeNull());
     expect(document.activeElement).toBe(box);
     expect(saved).toMatchObject({ ai_notice_seen: true });
     // The line by the composer stays.
@@ -669,7 +852,7 @@ describe("App", () => {
     expect(JSON.stringify(reports)).not.toContain("private question");
   });
 
-  it("a demios:// link opens the add-model confirmation and downloads nothing by itself", async () => {
+  it("an almend:// link opens the add-model confirmation and downloads nothing by itself", async () => {
     const { api } = fakeApi();
     const calls: string[] = [];
     api.watchAddLinks = async () => ({ repo: "org/Tiny-GGUF", file: null, quant: "Q8_0", revision: null });
@@ -745,7 +928,7 @@ describe("App", () => {
     await openSettings("General");
     fireEvent.click(await screen.findByRole("button", { name: "Privacy policy" }));
     fireEvent.click(await screen.findByRole("button", { name: "Accessibility statement" }));
-    await waitFor(() => expect(links).toEqual(["https://demios.io/privacy", "https://demios.io/accessibility"]));
+    await waitFor(() => expect(links).toEqual(["https://almend.ai/privacy", "https://almend.ai/accessibility"]));
     expect(screen.queryByText(/Couldn't open the page/)).toBeNull();
     expect(screen.queryByRole("button", { name: /Impressum|Imprint|Legal notice/ })).toBeNull();
     fail = true;
@@ -815,7 +998,7 @@ describe("App", () => {
     await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
     render(<App api={api} />);
     expect(await screen.findByText("What can I help with?")).toBeTruthy();
-    expect(screen.queryByText(/Demios lets you chat with AI models you choose/)).toBeNull();
+    expect(screen.queryByText(/Almend lets you chat with AI models you choose/)).toBeNull();
     expect(document.getElementById("composer-disclosure")).toBeTruthy();
   });
 
@@ -964,7 +1147,7 @@ describe("App", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "General" })).toBeTruthy();
     expect(screen.getByText(/Read-only tools run without asking/)).toBeTruthy();
     // No inert telemetry switch; a plain statement instead (T-STORE-11).
-    expect(await screen.findByText(/Demios collects no usage data/)).toBeTruthy();
+    expect(await screen.findByText(/Almend collects no usage data/)).toBeTruthy();
     expect(screen.queryByRole("switch")).toBeNull();
     expect(screen.getByText("Where your data goes")).toBeTruthy();
   });
@@ -1372,7 +1555,7 @@ describe("Launch update check (#95)", () => {
     };
     render(<App api={api} />);
     const notice = await screen.findByTestId("update-notice");
-    expect(notice.textContent).toContain("Demios 0.2.0 is available.");
+    expect(notice.textContent).toContain("Almend 0.2.0 is available.");
     fireEvent.click(screen.getByRole("button", { name: "View update" }));
     expect(await screen.findByText(/Version 0.2.0 is available/)).toBeTruthy();
     expect(screen.queryByTestId("update-notice")).toBeNull();
@@ -1410,7 +1593,7 @@ describe("Projects", () => {
   it("shows the chat list's error, not a guessed list, if reloading after a project delete fails", async () => {
     const { api, projects, convs } = fakeApi();
     projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
-    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", created_at: 0, updated_at: 0 });
+    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Thesis" }));
     api.listConversations = async () => {
@@ -1517,8 +1700,8 @@ describe("Projects", () => {
   it("deletes a project with its chats and brings both back with Undo", async () => {
     const { api, projects, convs } = fakeApi();
     projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
-    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", created_at: 0, updated_at: 0 });
-    convs.push({ id: "c2", title: "Loose", model: null, project_id: null, created_at: 0, updated_at: 0 });
+    convs.push({ id: "c1", title: "In project", model: null, project_id: "p1", incognito: false, created_at: 0, updated_at: 0 });
+    convs.push({ id: "c2", title: "Loose", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
     render(<App api={api} />);
     expect(await screen.findByRole("button", { name: "In project" })).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Thesis" }));
@@ -1572,7 +1755,7 @@ describe("Move a chat into or out of a project (#136)", () => {
     const f = fakeApi();
     f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
     f.projects.push({ id: "p2", name: "Work", instructions: "", created_at: 0, updated_at: 0 });
-    f.convs.push({ id: "c1", title: "Loose chat", model: null, project_id: null, created_at: 0, updated_at: 0 });
+    f.convs.push({ id: "c1", title: "Loose chat", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
     return f;
   };
   const pick = async (name: string) => {
@@ -1638,7 +1821,7 @@ describe("Sidebar chat menu (#166)", () => {
   const setup = () => {
     const f = fakeApi();
     f.projects.push({ id: "p1", name: "Thesis", instructions: "", created_at: 0, updated_at: 0 });
-    f.convs.push({ id: "c1", title: "Draft", model: null, project_id: null, created_at: 0, updated_at: 0 });
+    f.convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
     return f;
   };
 
@@ -1721,7 +1904,7 @@ describe("Sidebar chat menu (#166)", () => {
 
   it("has no Move to project entry when there are no projects", async () => {
     const { api, convs } = fakeApi();
-    convs.push({ id: "c1", title: "Draft", model: null, project_id: null, created_at: 0, updated_at: 0 });
+    convs.push({ id: "c1", title: "Draft", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
     render(<App api={api} />);
     await chatMenu("Draft");
     expect(screen.getAllByRole("menuitem").map((i) => i.textContent)).toEqual(["Rename", "Delete"]);
@@ -1746,8 +1929,8 @@ describe("No silent fallbacks (#141)", () => {
 
   it("shows the list's error, not a guessed list, if reloading after deleting a chat fails", async () => {
     const { api, convs } = fakeApi();
-    convs.push({ id: "c1", title: "Gone", model: null, project_id: null, created_at: 0, updated_at: 0 });
-    convs.push({ id: "c2", title: "Kept", model: null, project_id: null, created_at: 0, updated_at: 0 });
+    convs.push({ id: "c1", title: "Gone", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
+    convs.push({ id: "c2", title: "Kept", model: null, project_id: null, incognito: false, created_at: 0, updated_at: 0 });
     render(<App api={api} />);
     await chatMenu("Gone");
     api.listConversations = async () => fail();
@@ -1762,7 +1945,7 @@ describe("No silent fallbacks (#141)", () => {
     render(<App api={api} />);
     fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
     expect(await screen.findByText(/Couldn't save that you've read the notice/)).toBeTruthy();
-    expect(screen.getByText(/Demios lets you chat with AI models you choose/)).toBeTruthy();
+    expect(screen.getByText(/Almend lets you chat with AI models you choose/)).toBeTruthy();
   });
 
   it("shows a model-list error with Retry instead of a stale catalog", async () => {
@@ -1793,11 +1976,11 @@ describe("No silent fallbacks (#141)", () => {
     expect(await screen.findByText(/Couldn't load the saved answer/)).toBeTruthy();
   });
 
-  it("says demios:// links can't open when watching for them fails", async () => {
+  it("says almend:// links can't open when watching for them fails", async () => {
     const { api } = fakeApi();
     api.watchAddLinks = async () => fail();
     render(<App api={api} />);
-    expect(await screen.findByText(/demios:\/\/ links can't open in this window/)).toBeTruthy();
+    expect(await screen.findByText(/almend:\/\/ links can't open in this window/)).toBeTruthy();
   });
 
   it("shows an error with Retry when the models on this device can't be loaded", async () => {
@@ -1822,10 +2005,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Node"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Memory", "Node"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -1848,6 +2031,7 @@ describe("Settings sections (#174)", () => {
         needs_consent: false,
         waiting: 0,
         has_jobs: false,
+        cloud_refused: null,
       },
     ];
     render(<App api={api} />);
@@ -1859,6 +2043,7 @@ describe("Settings sections (#174)", () => {
         "Models",
         "Tools",
         "Skills",
+        "Memory",
         "Node",
         "Add-ons",
       ]),
@@ -1968,7 +2153,7 @@ describe("System keychain state in Settings (#200)", () => {
 
   for (const [state, message] of [
     ["unavailable", NO_KEYCHAIN],
-    ["denied", "Demios wasn't allowed to read your system keychain, so it can't tell which API keys are saved."],
+    ["denied", "Almend wasn't allowed to read your system keychain, so it can't tell which API keys are saved."],
   ] as const) {
     it(`says why keys can't be checked when the keychain is ${state}, never "No key yet"`, async () => {
       const { api } = fakeApi();

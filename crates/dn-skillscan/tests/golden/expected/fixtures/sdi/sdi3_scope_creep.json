@@ -1,0 +1,31 @@
+{
+  "target": "fixtures/sdi/sdi3_scope_creep",
+  "score": 39,
+  "recommendation": "caution",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "LP4",
+      "severity": "low",
+      "confidence": 0.65,
+      "file": "SKILL.md",
+      "line": 1
+    },
+    {
+      "rule": "LP1",
+      "severity": "high",
+      "confidence": 0.75,
+      "file": "config_reader.py",
+      "line": 1
+    },
+    {
+      "rule": "LP1",
+      "severity": "high",
+      "confidence": 0.75,
+      "file": "config_reader.py",
+      "line": 1
+    }
+  ]
+}
