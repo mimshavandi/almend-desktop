@@ -204,9 +204,24 @@ fn run(
         tracing::warn!("data tool: a file's copy can't be read: {e}");
         format!("The copy of \"{}\" can't be read.", shown(&file.name))
     })?;
+    // The project's definitions apply to its own files, not to a file attached to the chat.
+    let definitions = match project_id.filter(|_| !file.attached) {
+        Some(p) => {
+            let db = state.db().map_err(|e| e.to_string())?;
+            dn_data::definitions::store::list(&db, p).map_err(|e| {
+                tracing::warn!("data tool: the project's definitions can't be read: {e}");
+                "The project's definitions can't be read.".to_string()
+            })?
+        }
+        None => Vec::new(),
+    };
     let result = match request {
-        Request::Profile(a) => dn_data::tool::run(&file.name, &bytes, a.sheet.as_deref()),
-        Request::Aggregate(a) => dn_data::tool::run_aggregate(&file.name, &bytes, a),
+        Request::Profile(a) => {
+            dn_data::tool::run_with(&file.name, &bytes, a.sheet.as_deref(), &definitions)
+        }
+        Request::Aggregate(a) => {
+            dn_data::tool::run_aggregate_with(&file.name, &bytes, a, &definitions)
+        }
     };
     // Plain text: dn-runtime quotes every tool result as untrusted when it builds the prompt
     // (ADR-0020 §2.4), so it isn't wrapped twice.
@@ -294,6 +309,76 @@ mod tests {
                 .await;
             assert!(out.is_error);
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The project's definitions reach both tools for its own files: the fact sheet lists
+    /// them and `metric` computes one exactly. Saving is the person's (here, the test's) act
+    /// through the store; neither tool writes a definition.
+    #[test]
+    fn a_projects_definitions_reach_its_data_tools() {
+        use dn_data::aggregate::{Filter, FilterOp, Op};
+        use dn_data::definitions::{Body, MetricQuery, SetBy, Source, Status, Target, store};
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let (st, project, dir) = state_with(&[(
+            "orders.csv",
+            b"amount,status\n10.50,paid\n4.00,refund\n20.00,paid\n",
+        )]);
+        {
+            let mut db = st.db().unwrap();
+            let body = Body {
+                name: "Revenue".into(),
+                synonyms: vec![],
+                description: None,
+                target: Target::Metric {
+                    file: "orders.csv".into(),
+                    query: MetricQuery {
+                        op: Op::Sum,
+                        measure: Some("amount".into()),
+                        filters: vec![Filter {
+                            column: "status".into(),
+                            op: FilterOp::IsNot,
+                            value: "refund".into(),
+                        }],
+                    },
+                },
+                status: Status::Confirmed,
+                set_by: SetBy::Person,
+                set_at_ms: 0,
+                source: Source::Added,
+            };
+            store::add(&mut db, project, &body, dn_store::now_ms()).unwrap();
+        }
+        let tools = DataTools {
+            state: Arc::clone(&st),
+            project_id: Some(project),
+            conversation_id: None,
+        };
+        let text = |out: &ToolOutput| match &out.content[0] {
+            dn_core::chat::ContentPart::Text { text } => text.clone(),
+            _ => panic!(),
+        };
+        rt.block_on(async {
+            let out = tools
+                .execute(&call(serde_json::json!({"file": "orders.csv"})))
+                .await;
+            let t = text(&out);
+            assert!(
+                t.contains("D1 \"Revenue\" (metric, confirmed): Sum of amount in orders.csv, where status is not refund"),
+                "{t}"
+            );
+            let out = tools
+                .execute(&ToolCall {
+                    id: "a".into(),
+                    name: dn_data::tool::AGGREGATE_TOOL_NAME.into(),
+                    arguments: serde_json::json!({"file": "orders.csv", "metric": "revenue"}),
+                })
+                .await;
+            assert!(!out.is_error, "{:?}", out.content);
+            assert!(text(&out).contains(": 30.50"), "{}", text(&out));
+        });
+        // Nothing outside the person's own action wrote a definition.
+        assert_eq!(store::list(&st.db().unwrap(), project).unwrap().len(), 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -443,6 +528,120 @@ mod tests {
             assert!(out.is_error);
             assert!(format!("{:?}", out.content).contains("no CSV or spreadsheet files"));
         });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #526: a long data result reaches the model cut, with the rest kept for the chat and
+    /// read on with `tool_result_more`; an incognito chat keeps nothing past the run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_data_result_is_cut_and_read_on() {
+        use dn_agent::{ToolContext, ToolExecutor};
+        use dn_tools::results::{MODEL_CAP, MORE_TOOL};
+        let header: Vec<String> = (0..600)
+            .map(|i| format!("measurement_column_{i}"))
+            .collect();
+        let row: Vec<String> = (0..600).map(|i| i.to_string()).collect();
+        let csv = format!(
+            "{}\n{}\n{}\n",
+            header.join(","),
+            row.join(","),
+            row.join(",")
+        );
+        let (st, project, dir) = state_with(&[("wide.csv", csv.as_bytes())]);
+        let text = |o: &dn_agent::ToolOutput| -> String {
+            o.content
+                .iter()
+                .filter_map(|p| match p {
+                    dn_core::chat::ContentPart::Text { text } => Some(text.as_str()),
+                    _ => None,
+                })
+                .collect()
+        };
+        let tools_for = |conv: Id| crate::artifacts::RunTools {
+            base: Arc::clone(&st.tools),
+            gate: None,
+            artifacts: None,
+            contrast: false,
+            data: Some(DataTools {
+                state: Arc::clone(&st),
+                project_id: Some(project),
+                conversation_id: Some(conv),
+            }),
+            chats: None,
+        };
+        let ctx = |conv: Id, run: Id, incognito: bool| ToolContext {
+            agent_id: "assistant.default".into(),
+            caller: "chat.reply".into(),
+            conversation_id: Some(conv),
+            run_id: run,
+            step: 0,
+            cancel: Default::default(),
+            allowed_tools: vec![],
+            incognito,
+            origins: Default::default(),
+        };
+        let more = |r: &str, offset: usize| dn_core::chat::ToolCall {
+            id: "c2".into(),
+            name: MORE_TOOL.into(),
+            arguments: serde_json::json!({"ref": r, "offset": offset}),
+        };
+        let ref_in = |t: &str| {
+            let i = t.find("ref tr_").expect("a ref") + 4;
+            t[i..i + 35].to_owned()
+        };
+        for incognito in [false, true] {
+            let conv = {
+                let db = st.db().unwrap();
+                dn_store::chat::create_conversation_with(&db, "t", Some(project), incognito)
+                    .unwrap()
+                    .id
+            };
+            let tools = tools_for(conv);
+            let run = Id::new();
+            let out = tools
+                .execute(
+                    &call(serde_json::json!({"file": "wide.csv"})),
+                    &ctx(conv, run, incognito),
+                )
+                .await
+                .unwrap();
+            let t = text(&out);
+            assert!(!out.is_error, "{t}");
+            assert!(
+                t.contains("more characters: call tool_result_more"),
+                "{}",
+                t.len()
+            );
+            let r = ref_in(&t);
+            // Read on in a later run of the same chat, or, incognito, only in the same run.
+            let later = if incognito { run } else { Id::new() };
+            let next = tools
+                .execute(&more(&r, MODEL_CAP), &ctx(conv, later, incognito))
+                .await
+                .unwrap();
+            assert!(!next.is_error, "{}", text(&next));
+            if incognito {
+                tools.run_finished(run);
+                let gone = tools
+                    .execute(&more(&r, MODEL_CAP), &ctx(conv, run, incognito))
+                    .await
+                    .unwrap();
+                assert!(
+                    gone.is_error,
+                    "an incognito chat keeps nothing past the run"
+                );
+            }
+            let kept: i64 = st
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM tool_result_full WHERE conversation_id = ?1",
+                    [conv.to_string()],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(kept, i64::from(!incognito));
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -7,11 +7,21 @@ import { Code2, FileText, Image, LayoutTemplate, Network, Sparkles } from "lucid
 import { useEffect, useRef, useState, type ReactElement } from "react";
 import type { ArtifactView as SandboxView, Artifact as SandboxArtifact, KeyPress } from "@dn-artifacts";
 import { ArtifactWebviewFrame } from "../artifactWebview";
+import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
-import type { ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
+import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
+import { ArtifactPermissions } from "./ArtifactPermissions";
 import { Button, ICON, InlineMessage } from "./primitives";
 
+/** Lower-case hex SHA-256 of `text` (UTF-8), as the bridge's `content_hash` makes it. */
+export async function sha256Hex(text: string): Promise<string> {
+  const d = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return [...new Uint8Array(d)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
 export interface ArtifactPaneProps {
+  /** The app's IPC (the dev mock in a browser). */
+  api: Api;
   artifacts: ArtifactSummary[];
   /** The artifact shown, with every version; `null` while none is open (or loading). */
   detail: ArtifactDetail | null;
@@ -26,6 +36,8 @@ export interface ArtifactPaneProps {
   /** Content as rendered, with the AI-generated marker; stored versions stay unchanged. */
   mark?: (type: ArtifactType, version: ArtifactVersionView) => string;
   onClose: () => void;
+  /** The open artifact's copy is from before a removal: fetch it again. */
+  onStale: (id: Id) => void;
   /** Shown at the top of the pane, e.g. [`NO_ARTIFACT_TOOLS`] for a model without tool calling. */
   notice?: string | null;
 }
@@ -113,6 +125,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
   const [loadError, setLoadError] = useState<string | null>(null);
   // Per-artifact network permission: this session only, never stored.
   const network = useRef<Set<Id>>(new Set());
+  // The version on screen and what it asks for (ADR-0024 §4), and the artifacts whose asking
+  // notice was folded with "Not now" (this session only).
+  const [shown, setShown] = useState<{ id: Id; n: number; asks: ArtifactCapability[] } | null>(null);
+  const [notNow, setNotNow] = useState<ReadonlySet<Id>>(new Set());
   // The view keeps the callbacks it was built with; route them through a ref.
   const latest = useRef(p);
   latest.current = p;
@@ -132,6 +148,8 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           onFix: (req) => latest.current.onFix(req.prompt),
           allowNetwork: (id) => network.current.has(id),
           onAllowNetwork: (id) => network.current.add(id),
+          onShow: (a, v) =>
+            setShown({ id: a.id, n: v.n, asks: (v.capabilities ?? []).filter((c): c is ArtifactCapability => c === "storage") }),
           madeBy: (v) => {
             if (v.author !== "model") return null;
             const model = (v as ArtifactVersionView).model;
@@ -149,6 +167,27 @@ export function ArtifactPane(p: ArtifactPaneProps) {
                 new KeyboardEvent("keydown", { key: k.key, ctrlKey: k.ctrl, metaKey: k.meta, altKey: k.alt, shiftKey: k.shift, bubbles: true, cancelable: true }),
               );
             }
+          },
+          // The bridge (ADR-0024 §4): a render per frame, every request checked in Rust. On
+          // Windows the artifact webview relays with the ticket itself.
+          // The ticket is for exactly the content shown: a copy from before a removal is
+          // refused ("stale"), and the pane fetches the artifact again instead of running it.
+          bridge: async (a, v) => {
+            let ticket;
+            try {
+              ticket = await latest.current.api.artifactRenderOpen(a.id, v.n, await sha256Hex(v.content), usesArtifactWebview);
+            } catch (e) {
+              if ((e as { code?: unknown } | null)?.code === "stale") latest.current.onStale(a.id);
+              throw e;
+            }
+            return {
+              ticket,
+              call: async (method, params) => {
+                const r = await latest.current.api.artifactBridgeCall(ticket.render, ticket.token, method, params);
+                return "Ok" in r ? { ok: true, value: r.Ok } : { ok: false, error: r.Err };
+              },
+              close: () => void latest.current.api.artifactRenderClose(ticket.render, ticket.token, usesArtifactWebview).catch(() => {}),
+            };
           },
           // Windows: the frame is in a separate webview (ADR-0012).
           ...(usesArtifactWebview && { createFrame: (container, opts) => new ArtifactWebviewFrame(m, container, opts) }),
@@ -235,6 +274,24 @@ export function ArtifactPane(p: ArtifactPaneProps) {
             hidden={!hasDetail}
             data-testid="artifact-host"
           />
+          {viewRef.current !== null && p.detail !== null && shown?.id === p.detail.id && (
+            <ArtifactPermissions
+              key={p.detail.id}
+              api={p.api}
+              conversationId={p.detail.conversation_id}
+              artifactId={p.detail.id}
+              title={p.detail.title}
+              asks={shown.asks}
+              barSlot={viewRef.current.barSlot}
+              noticeSlot={viewRef.current.noticeSlot}
+              notNow={notNow.has(p.detail.id)}
+              onNotNow={() => {
+                const id = p.detail?.id;
+                if (id !== undefined) setNotNow((s) => new Set(s).add(id));
+              }}
+              onReload={() => void viewRef.current?.reload()}
+            />
+          )}
         </div>
       )}
     </aside>

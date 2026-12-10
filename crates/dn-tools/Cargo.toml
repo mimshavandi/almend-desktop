@@ -12,13 +12,20 @@ description = "MCP client, capability wrapper, approval gate and side-effect led
 # `dn_tools::injection`: the prompt-injection harness for tool calls, for this crate's tests
 # and for add-ons' own tests (a private add-on runs its real reader through it).
 test-support = []
+# The workspace no-leftovers test seeds stored tool results through this (ADR-0022 §4);
+# never in a build.
+test-seams = []
 
 [dependencies]
 dn-core.workspace = true
 dn-agent.workspace = true
+# Stored full tool results refuse revoked origins (`retention::check_writable`, ADR-0022).
+dn-store.workspace = true
 dn-secrets.workspace = true
 # Only for `held::Approved`, the proof a person answered a held call (ADR-0013 §9.4).
 dn-jobs.workspace = true
+# Stdio servers in the OS sandbox with the egress proxy (ADR-0021 Amendment A, #515).
+dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

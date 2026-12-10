@@ -58,7 +58,7 @@ You need the Node running, and a terminal on the Node's machine as the same user
    dn node pair --data-dir /var/lib/demios --address 192.168.1.20:7443
    ```
 
-   `--address` is the address your devices use to reach the Node. You can leave it out if `--listen` names one address. `dn node pair` shows a link that starts with `demios://pair`. It works once, for 10 minutes.
+   `--address` is the address your devices use to reach the Node. You can leave it out if `--listen` names one address. `dn node pair` shows a link that starts with `almend://pair`. It works once, for 10 minutes.
 2. In the app, open **Settings → Node**, choose **Pair a Node**, paste the link and choose **Connect**.
 3. The app and `dn node pair` both show 12 check digits, in three groups of four. Compare them.
 4. If they match, type `yes` in `dn node pair`. The app says **Paired with** and the Node's name.

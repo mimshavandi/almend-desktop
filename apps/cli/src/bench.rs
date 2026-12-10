@@ -201,6 +201,8 @@ async fn chat_once(
         response_schema: None,
         reasoning: Reasoning::Off,
         caller: "bench".into(),
+        cache_prefix: None,
+        adapter: None,
     });
     let (mut first, mut usage) = (None, None);
     while let Some(ev) = next_event(&mut s).await {
@@ -351,11 +353,13 @@ pub async fn run(a: BenchArgs) -> Result<(), String> {
 
 async fn run_local(a: &BenchArgs) -> Result<Report, String> {
     let path = resolve_model(&a.model)?;
+    let checked = a.load.check(&path).await?;
     // Context must hold one run; placement and KV are estimated for that context.
     let ctx = bench_ctx(a.load.ctx(), a.n_prompt, a.n_gen);
-    let (opts, _) = a.load.with_ctx(ctx).auto_options(&path)?;
+    let (mut opts, _) = a.load.with_ctx(ctx).auto_options(&path)?;
     let pid = sysinfo::get_current_pid().map_err(|e| e.to_string())?;
     let mem = PeakMem::start(pid);
+    checked.confirm_load(&mut opts)?;
     let t0 = Instant::now();
     let m = LoadedModel::load(
         Arc::new(LlamaCppBackend::new()),

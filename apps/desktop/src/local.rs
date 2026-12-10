@@ -21,6 +21,89 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Instant;
 
+/// The model check's results, in the models folder (#421).
+const CHECKS_FILE: &str = ".model-checks.json";
+
+/// A model that passed the check (#421). [`Checked::confirm`] right before loading makes
+/// sure its files are still the ones checked.
+struct Checked {
+    name: String,
+    path: PathBuf,
+    origin: dn_models::check::Origin,
+    key: dn_models::check::CheckKey,
+    /// The original template to load it with (its SHA-256), when its own differs.
+    template: Option<String>,
+    /// SHA-256 of its own template as the check read it, when that is the one used. The engine
+    /// verifies it at load (#616).
+    checked_template: Option<String>,
+}
+
+/// What the engine verifies of a model's own template at load: nothing when the original is
+/// handed over as text, else exactly what the check read, a hash or that there was none.
+fn checked_template_of(
+    original: &Option<String>,
+    own_sha256: &Option<String>,
+) -> Option<dn_inference::CheckedTemplate> {
+    match (original, own_sha256) {
+        (Some(_), _) => None,
+        (None, Some(sha)) => Some(dn_inference::CheckedTemplate::Sha256(sha.clone())),
+        (None, None) => Some(dn_inference::CheckedTemplate::Absent),
+    }
+}
+
+impl Checked {
+    /// [`confirm`](Self::confirm), and sets what the engine needs to load the model as checked:
+    /// the original template, or the hash its own must have at load.
+    fn confirm_load(&self, opts: &mut LoadOptions) -> Result<(), CoreError> {
+        opts.chat_template = self.confirm()?;
+        opts.checked_template = checked_template_of(&opts.chat_template, &self.checked_template);
+        Ok(())
+    }
+
+    /// The chat template to load the model with: `Some(original)` when its own differs from
+    /// the original, `None` for its own. Fails if a file changed after the check, or the
+    /// original it needs is gone.
+    fn confirm(&self) -> Result<Option<String>, CoreError> {
+        if dn_models::check::still_same(&self.path, &self.origin, &self.key) {
+            let Some(sha) = &self.template else {
+                return Ok(None);
+            };
+            return self
+                .origin
+                .originals
+                .as_deref()
+                .and_then(|d| dn_models::check::read_original(d, sha))
+                .map(Some)
+                .ok_or_else(|| CoreError::ModelUnavailable {
+                    user_message: format!(
+                        "{}'s original chat template is missing, so it isn't used. Try again.",
+                        self.name
+                    ),
+                    developer_message: format!(
+                        "model check {}: original template {sha} not found",
+                        self.path.display()
+                    ),
+                    recovery: vec![RecoveryAction::Retry {
+                        after_seconds: None,
+                    }],
+                });
+        }
+        Err(CoreError::ModelUnavailable {
+            user_message: format!(
+                "{} changed while it was being checked, so it isn't used. Try again.",
+                self.name
+            ),
+            developer_message: format!(
+                "model check {}: changed after the check",
+                self.path.display()
+            ),
+            recovery: vec![RecoveryAction::Retry {
+                after_seconds: None,
+            }],
+        })
+    }
+}
+
 /// The catalogue id in `local:<id>`, if `model` is a local model.
 pub fn catalogue_id(model: &ModelRef) -> Option<&str> {
     match model {
@@ -76,7 +159,7 @@ pub struct FitView {
 pub enum ModelOrigin {
     /// The built-in catalogue (downloadable from Settings).
     Catalog,
-    /// Downloaded from Hugging Face by Demios or the `dn` CLI (`models_dir/hf/…`, verified).
+    /// Downloaded from Hugging Face by Almend or the `dn` CLI (`models_dir/hf/…`, verified).
     Hub,
     /// Found in the user's own Hugging Face cache; used in place, never changed.
     HfCache,
@@ -233,6 +316,10 @@ impl<B: InferenceBackend> Drop for Resident<B> {
     }
 }
 
+/// The loaded embedding model: its id, the model, and its file's SHA-256 (the catalogue's;
+/// `None` for a model from elsewhere).
+type EmbeddingSlot<B> = (String, Arc<LoadedModel<B>>, Option<String>);
+
 pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     dir: PathBuf,
     catalog: Catalog,
@@ -255,8 +342,8 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     /// The one local model the app holds (others may live on briefly in running replies).
     loaded: tokio::sync::Mutex<Option<(String, Arc<Resident<B>>)>>,
     /// The embedding model for knowledge search (#116), in its own slot so it never evicts
-    /// the chat model.
-    embedding: tokio::sync::Mutex<Option<(String, Arc<LoadedModel<B>>)>>,
+    /// the chat model, with the SHA-256 of its file (see [`Self::embedding_model`]).
+    embedding: tokio::sync::Mutex<Option<EmbeddingSlot<B>>>,
     /// Hub downloads and Hugging Face cache models (see [`Self::refresh_externals`]).
     externals: Mutex<Vec<External>>,
     /// The user's Hugging Face cache, read for models to reuse; `None` = don't look (tests).
@@ -265,6 +352,12 @@ pub struct LocalModels<B: InferenceBackend = LlamaCppBackend> {
     traits: Mutex<HashMap<String, dn_models::kind::ModelTraits>>,
     /// Results of the user-started tool-call check for "unknown" models (T-INF-26).
     probes: Mutex<crate::tool_probe::Store>,
+    /// Results of the model check (#421), kept in the models folder so a model is hashed
+    /// once, and again only when it changes.
+    checks: Arc<dn_models::check::CheckCache>,
+    /// Read original chat templates from the Hub when a copy's differs, and compare Hugging
+    /// Face cache files with the Hub's listing (the app's instance; never in tests).
+    check_online: bool,
     /// Models removed with Undo still possible (#176), each with the token of its removal so
     /// an old timer never finishes a later removal of the same model.
     removing: Mutex<HashMap<String, u64>>,
@@ -300,7 +393,7 @@ fn suffixed(path: &Path, suffix: &str) -> PathBuf {
     PathBuf::from(p)
 }
 
-/// Hub downloads in `models_dir/hf/` (verified; Demios's or the `dn` CLI's), as externals.
+/// Hub downloads in `models_dir/hf/` (verified; Almend's or the `dn` CLI's), as externals.
 /// Id: `hf/<owner>/<name>/<file stem>`.
 pub fn hub_downloads(models_dir: &Path) -> Vec<External> {
     dn_models::cache::list_downloaded(models_dir)
@@ -342,7 +435,7 @@ pub fn cache_models(found: &[dn_models::cache::CachedModel]) -> Vec<External> {
                 &c.revision,
                 c.variant.total_size,
                 String::new(),
-                "From your Hugging Face cache. Demios uses the file where it is and never changes it.",
+                "From your Hugging Face cache. Almend uses the file where it is and never changes it.",
             ),
             path: c.path.clone(),
             origin: ModelOrigin::HfCache,
@@ -383,6 +476,7 @@ fn external_entry(
     let variant = id.rsplit('/').next().unwrap_or("").to_string();
     CatalogEntry {
         recommended: None,
+        effective_context: None,
         quant: dn_models::hub::quant_label(&variant).unwrap_or_default(),
         id,
         name,
@@ -396,6 +490,10 @@ fn external_entry(
         license,
         notes: notes.to_string(),
         tool_support: None,
+        template_sha256: None,
+        tokenizer_sha256: None,
+        load: None,
+        upstream: None,
     }
 }
 
@@ -475,9 +573,19 @@ pub fn detect_compute() -> (Machine, dn_models::compute::Compute) {
 /// dense model's layers on the CPU); then its recommended context, KV type and placement,
 /// which were estimated together (T-INF-20).
 ///
-/// Prompt reuse is on, with the smaller of 2 GiB and a tenth of the RAM for other chats'
-/// prompts (ADR-0020 §6, #345).
-pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
+/// A catalogue entry's pinned context and KV cache (`pin`, #586) come first, wherever they
+/// fit this machine; then the context and KV type are always set, never llama.cpp's
+/// default. Where the pin doesn't fit, the estimator decides as for any model, and a warning
+/// is logged.
+///
+/// Prompt reuse is on, with the smaller of 2 GiB and a twentieth of the RAM for other chats'
+/// prompts (ADR-0020 §6, #345). Embedding models keep no prompt cache, as the fit estimate
+/// assumes (#607).
+pub fn load_options(
+    path: &Path,
+    machine: &Machine,
+    pin: Option<dn_models::LoadPin>,
+) -> LoadOptions {
     let prompt_cache = dn_inference::PromptCache::for_ram(machine.total_ram);
     let Ok(g) = Gguf::open(path) else {
         return LoadOptions {
@@ -486,9 +594,41 @@ pub fn load_options(path: &Path, machine: &Machine) -> LoadOptions {
         };
     };
     let fp = ModelFootprint::from_gguf(&g);
+    if let Some(e) = dn_models::fit::pinned(&fp, machine, pin) {
+        // A pin may lower the prompt cache's RAM, to keep headroom (#586).
+        let mut prompt_cache = prompt_cache;
+        if let Some(mib) = pin.and_then(|p| p.prompt_cache_mib) {
+            prompt_cache.ram_bytes = prompt_cache.ram_bytes.min(u64::from(mib) << 20);
+        }
+        return LoadOptions {
+            prompt_cache,
+            n_ctx: Some(e.n_ctx),
+            kv_cache: kv_quant(e.kv),
+            ..options_for(&e, fp.n_layer)
+        };
+    }
+    if let Some(p) = pin {
+        tracing::warn!(
+            "{}: its pinned {} tokens ({:?} KV) don't fit this machine; the fit estimate decides",
+            path.display(),
+            p.n_ctx,
+            p.kv
+        );
+    }
     LoadOptions {
-        prompt_cache,
+        prompt_cache: if fp.embedding {
+            dn_inference::PromptCache::off()
+        } else {
+            prompt_cache
+        },
         ..options_for(&dn_models::fit(&fp, machine).recommended, fp.n_layer)
+    }
+}
+
+fn kv_quant(kv: dn_models::fit::KvType) -> KvCacheQuant {
+    match kv {
+        dn_models::fit::KvType::F16 => KvCacheQuant::F16,
+        dn_models::fit::KvType::Q8_0 => KvCacheQuant::Q8_0,
     }
 }
 
@@ -504,10 +644,7 @@ fn options_for(rec: &dn_models::fit::Estimate, n_layer: u32) -> LoadOptions {
             k if k >= n_layer => MoeOffload::All,
             k => MoeOffload::FirstLayers(k),
         },
-        kv_cache: match rec.kv {
-            dn_models::fit::KvType::F16 => KvCacheQuant::F16,
-            dn_models::fit::KvType::Q8_0 => KvCacheQuant::Q8_0,
-        },
+        kv_cache: kv_quant(rec.kv),
         ..LoadOptions::default()
     }
 }
@@ -545,6 +682,7 @@ fn estimated_footprint(e: &CatalogEntry) -> ModelFootprint {
         swa_kv_elems_per_token: 0,
         sliding_window: 0,
         quant: Some(e.quant.clone()),
+        embedding: dn_models::kind::of_catalog(e).kind == dn_models::kind::ModelKind::Embedding,
     }
 }
 
@@ -599,13 +737,23 @@ impl LocalModels {
 
     /// The app's instance: built-in catalogue, shared models dir, this machine. Exact fits
     /// (GGUF header reads) are computed in the background, off the setup thread.
+    ///
+    /// Never in tests (#448): this is the person's real models folder, and "Delete all local
+    /// data" removes it. Tests use [`Self::for_tests`].
     pub fn open() -> Arc<Self> {
+        if cfg!(test) {
+            panic!(
+                "a test opened the real models folder: use LocalModels::for_tests (or \
+                 AppState::open_for_tests, which does)"
+            );
+        }
         let mut lm = Self::new(
             dn_models::download::default_models_dir(),
             Catalog::builtin(),
             dn_models::detect_machine(),
         );
         lm.owns_dir = std::env::var_os("DN_MODELS_DIR").is_none();
+        lm.check_online = true;
         lm.probes = Mutex::new(crate::tool_probe::Store::open(
             crate::data_dir().map(|d| d.join("tool-probes.json")),
         ));
@@ -622,6 +770,23 @@ impl LocalModels {
         });
         lm
     }
+
+    /// Like [`Self::open`], but everything inside `root` (a test's own temp folder): its
+    /// models folder, which it owns, and its tool-probe results; no Hugging Face cache.
+    #[cfg(test)]
+    pub fn for_tests(root: &std::path::Path) -> Arc<Self> {
+        let mut lm = Self::new(
+            root.join("models"),
+            Catalog::builtin(),
+            dn_models::detect_machine(),
+        );
+        lm.owns_dir = true;
+        lm.probes = Mutex::new(crate::tool_probe::Store::open(Some(
+            root.join("tool-probes.json"),
+        )));
+        lm.hf_cache = None;
+        Arc::new(lm)
+    }
 }
 
 impl<B: InferenceBackend> LocalModels<B> {
@@ -632,6 +797,9 @@ impl<B: InferenceBackend> LocalModels<B> {
         fetch: FetchFn,
         backend: Arc<B>,
     ) -> Self {
+        let checks = Arc::new(dn_models::check::CheckCache::open(Some(
+            dir.join(CHECKS_FILE),
+        )));
         let lm = Self {
             dir,
             catalog,
@@ -651,6 +819,8 @@ impl<B: InferenceBackend> LocalModels<B> {
             hf_cache: None,
             traits: Mutex::new(HashMap::new()),
             probes: Mutex::new(crate::tool_probe::Store::default()),
+            checks,
+            check_online: false,
             compute: Mutex::new(None),
             removing: Mutex::new(HashMap::new()),
             remove_errors: Mutex::new(HashMap::new()),
@@ -679,6 +849,12 @@ impl<B: InferenceBackend> LocalModels<B> {
     }
 
     /// A catalogue entry or an external model.
+    /// The catalogue's own entry for `id`; never an external model (#350: a measurement
+    /// belongs to the catalogue model, not to any copy of its weights).
+    pub fn catalog_entry(&self, id: &str) -> Option<CatalogEntry> {
+        self.catalog.get(id).cloned()
+    }
+
     pub fn find(&self, id: &str) -> Option<CatalogEntry> {
         self.catalog
             .get(id)
@@ -747,7 +923,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
     }
 
-    /// Re-reads Hub downloads in the models folder (verified, from Demios or the `dn` CLI)
+    /// Re-reads Hub downloads in the models folder (verified, from Almend or the `dn` CLI)
     /// and GGUF models in the Hugging Face cache. A file that's already listed (same repo and
     /// file name) is listed once: a downloaded catalogue model first, then Hub downloads,
     /// then the cache. Blocking.
@@ -1150,7 +1326,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         );
     }
 
-    /// Why `id` can't be removed, in the user's words (#176); `None` when it can. Demios never
+    /// Why `id` can't be removed, in the user's words (#176); `None` when it can. Almend never
     /// deletes files in the user's Hugging Face cache or in a models folder the user chose.
     pub fn remove_blocked(&self, id: &str) -> Option<String> {
         if self
@@ -1158,14 +1334,14 @@ impl<B: InferenceBackend> LocalModels<B> {
             .is_some_and(|x| x.origin == ModelOrigin::HfCache)
         {
             return Some(
-                "This model is in your Hugging Face cache. Demios uses it there but never \
+                "This model is in your Hugging Face cache. Almend uses it there but never \
                  deletes files in it; remove it with the Hugging Face tools."
                     .into(),
             );
         }
         if !self.owns_dir {
             return Some(format!(
-                "This model is in a folder you chose ({}). Demios doesn't delete files there; \
+                "This model is in a folder you chose ({}). Almend doesn't delete files there; \
                  remove it in your file manager.",
                 self.dir.display()
             ));
@@ -1173,7 +1349,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         None
     }
 
-    /// Everything Demios wrote for `e`: the GGUF (every part of a Hub download), its checksum,
+    /// Everything Almend wrote for `e`: the GGUF (every part of a Hub download), its checksum,
     /// partial and lock files, a Hub download's manifest and a stored chat template. Only
     /// paths inside the models folder.
     fn files_of(&self, e: &CatalogEntry) -> Vec<PathBuf> {
@@ -1243,9 +1419,9 @@ impl<B: InferenceBackend> LocalModels<B> {
         }
         drop(loaded);
         let mut emb = self.embedding.lock().await;
-        if let Some((cur, m)) = emb.take() {
+        if let Some((cur, m, sha)) = emb.take() {
             if cur != id {
-                *emb = Some((cur, m));
+                *emb = Some((cur, m, sha));
             } else {
                 match Arc::try_unwrap(m) {
                     Ok(idle) => {
@@ -1254,7 +1430,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                         }
                     }
                     Err(in_use) => {
-                        *emb = Some((cur, in_use));
+                        *emb = Some((cur, in_use, sha));
                         return Err(busy());
                     }
                 }
@@ -1276,7 +1452,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         if let Some(reason) = self.remove_blocked(id) {
             return Err(CoreError::ModelUnavailable {
                 user_message: reason,
-                developer_message: format!("{id}: removal refused (not Demios's folder)"),
+                developer_message: format!("{id}: removal refused (not Almend's folder)"),
                 recovery: vec![],
             });
         }
@@ -1336,7 +1512,7 @@ impl<B: InferenceBackend> LocalModels<B> {
     }
 
     /// Removes a downloaded model from this computer (#176): stops its download, unloads it
-    /// if nothing is using it, and deletes what Demios wrote for it ([`Self::files_of`]).
+    /// if nothing is using it, and deletes what Almend wrote for it ([`Self::files_of`]).
     /// Refused, with nothing deleted, for models in the Hugging Face cache or a folder the
     /// user chose ([`Self::remove_blocked`]) and for a model a reply is using.
     pub async fn remove(&self, id: &str) -> Result<(), CoreError> {
@@ -1348,7 +1524,7 @@ impl<B: InferenceBackend> LocalModels<B> {
         if let Some(reason) = self.remove_blocked(id) {
             return Err(CoreError::ModelUnavailable {
                 user_message: reason,
-                developer_message: format!("{id}: removal refused (not Demios's folder)"),
+                developer_message: format!("{id}: removal refused (not Almend's folder)"),
                 recovery: vec![],
             });
         }
@@ -1537,7 +1713,92 @@ impl<B: InferenceBackend> LocalModels<B> {
             out.push(p);
         }
         out.push(self.dir.join("hf"));
+        out.push(self.dir.join(CHECKS_FILE));
         out
+    }
+
+    /// The model check (#421) before the model `name` at `path` loads. Blocked findings and
+    /// Warnings refuse it (until a person can accept a Warning, which needs the designed
+    /// screens). A copy whose template differs from its original loads with the original.
+    async fn check_before_load(&self, name: &str, path: &Path) -> Result<Checked, CoreError> {
+        use dn_models::check::{self, OnWarnings, Verdict};
+        let mut origin = check::origin_of(path, self.hf_cache.as_deref(), Some(&self.dir));
+        // The models this app knows are its originals (the built-in catalogue in the app).
+        origin.catalog = Some(self.catalog.clone());
+        origin.render = Some(dn_inference::llamacpp::render_probes);
+        if self.check_online {
+            match dn_models::hub::HubClient::new(dn_models::hub::HubConfig::from_env()) {
+                Ok(hub) => {
+                    // A copy of a catalogue model with another template needs the original:
+                    // read once from the Hub. If that fails, the check says the original
+                    // couldn't be read.
+                    if let Err(e) = check::ensure_original(path, &origin, &hub).await {
+                        tracing::warn!(model = %path.display(), "model check: {e}");
+                    }
+                    // A file in the Hugging Face cache is compared with the hash the Hub lists
+                    // for it: one listing request, only when there's no stored result.
+                    if let Some(hf) = origin.hf_cache.clone()
+                        && self.checks.needs_hub(path, &origin)
+                    {
+                        origin.hub_sha256 = check::hub_hashes(path, &hf, &hub).await;
+                    }
+                }
+                Err(e) => tracing::warn!("model check: {e}"),
+            }
+        }
+        let (checks, p, o) = (Arc::clone(&self.checks), path.to_path_buf(), origin.clone());
+        let verdict = tauri::async_runtime::spawn_blocking(move || {
+            check::gate(&p, &o, &checks, OnWarnings::Refuse, &[], |_| {})
+        })
+        .await
+        .map_err(|e| CoreError::ModelUnavailable {
+            user_message: format!("{name} couldn't be checked for known issues, so it isn't used."),
+            developer_message: format!("model check {}: {e}", path.display()),
+            recovery: vec![RecoveryAction::Retry {
+                after_seconds: None,
+            }],
+        })?;
+        if let Some(e) = self.checks.take_save_error() {
+            tracing::warn!("model check: {e}");
+        }
+        match verdict {
+            Verdict::Load(r, key) => {
+                // Only notes reach here (Warnings are refused): e.g. the original template is
+                // used instead of this copy's.
+                for f in &r.findings {
+                    tracing::info!(
+                        model = %path.display(),
+                        rule = %f.code,
+                        "model check: {} ({})",
+                        f.reason,
+                        f.detail
+                    );
+                }
+                Ok(Checked {
+                    name: name.to_string(),
+                    path: path.to_path_buf(),
+                    origin,
+                    key: *key,
+                    template: r.template,
+                    checked_template: r.checked_template,
+                })
+            }
+            Verdict::Refuse(r) => Err(CoreError::ModelUnavailable {
+                user_message: format!(
+                    "{name} was checked for known issues and can't be used. {}",
+                    r.findings.first().map(|f| f.reason.as_str()).unwrap_or("")
+                ),
+                developer_message: format!(
+                    "model check {}: {}",
+                    path.display(),
+                    check::reasons(&r)
+                ),
+                recovery: vec![RecoveryAction::ChooseModelForSlot {
+                    agent_id: crate::agent::AGENT_ID.into(),
+                    slot_id: "primary".into(),
+                }],
+            }),
+        }
     }
 
     /// Bytes "Delete all" would free: the whole folder when it is ours, else our files in
@@ -1561,6 +1822,13 @@ impl<B: InferenceBackend> LocalModels<B> {
     /// when the user chose the folder) and resets every row to "not downloaded". A reply still streaming keeps its model until it ends; the
     /// caller cancels replies first.
     pub async fn delete_all(&self) -> std::io::Result<()> {
+        // A second line of defence (#448): even a test that built one by hand on the real
+        // folder can't delete it.
+        if cfg!(test) && self.dir == dn_models::download::default_models_dir() {
+            return Err(std::io::Error::other(
+                "a test tried to delete the real models folder",
+            ));
+        }
         self.pause_all();
         let locks: Vec<_> = lock(&self.model_locks).values().cloned().collect();
         for l in locks {
@@ -1572,7 +1840,7 @@ impl<B: InferenceBackend> LocalModels<B> {
                 Err(in_use) => drop(in_use),
             }
         }
-        if let Some((_, m)) = self.embedding.lock().await.take()
+        if let Some((_, m, _)) = self.embedding.lock().await.take()
             && let Ok(idle) = Arc::try_unwrap(m)
             && let Err(e) = idle.unload().await
         {
@@ -1667,12 +1935,14 @@ impl<B: InferenceBackend> LocalModels<B> {
             }
         }
         let path = self.path(&e);
-        let opts = {
-            let (path, machine) = (path.clone(), self.machine());
-            tauri::async_runtime::spawn_blocking(move || load_options(&path, &machine))
+        let checked = self.check_before_load(&e.name, &path).await?;
+        let mut opts = {
+            let (path, machine, pin) = (path.clone(), self.machine(), e.load);
+            tauri::async_runtime::spawn_blocking(move || load_options(&path, &machine, pin))
                 .await
                 .unwrap_or_default()
         };
+        checked.confirm_load(&mut opts)?;
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
             .map_err(|err| CoreError::ModelUnavailable {
@@ -1691,8 +1961,14 @@ impl<B: InferenceBackend> LocalModels<B> {
 
     /// The embedding model `local:<id>` for knowledge search (#116): loaded on first use and
     /// kept in its own slot, so it never evicts the chat model. Same refusals as
-    /// [`Self::chat_model`]: not an embedding model, not downloaded, or won't fit.
-    pub async fn embedding_model(&self, id: &str) -> Result<Arc<LoadedModel<B>>, CoreError> {
+    /// [`Self::chat_model`]: not an embedding model, not downloaded, or won't fit. Comes with
+    /// the SHA-256 of the file it was loaded from: the catalogue's, which the download
+    /// verified the file against. `None` for a model from elsewhere (a Hub download or the
+    /// Hugging Face cache), which the catalogue has no hash for.
+    pub async fn embedding_model(
+        &self,
+        id: &str,
+    ) -> Result<(Arc<LoadedModel<B>>, Option<String>), CoreError> {
         let unavailable = |user: String, dev: String| CoreError::ModelUnavailable {
             user_message: user,
             developer_message: dev,
@@ -1732,12 +2008,12 @@ impl<B: InferenceBackend> LocalModels<B> {
             ));
         }
         let mut slot = self.embedding.lock().await;
-        if let Some((cur, m)) = slot.as_ref()
+        if let Some((cur, m, sha)) = slot.as_ref()
             && cur == id
         {
-            return Ok(Arc::clone(m));
+            return Ok((Arc::clone(m), sha.clone()));
         }
-        if let Some((_, old)) = slot.take()
+        if let Some((_, old, _)) = slot.take()
             && let Ok(idle) = Arc::try_unwrap(old)
             && let Err(err) = idle.unload().await
         {
@@ -1747,6 +2023,25 @@ impl<B: InferenceBackend> LocalModels<B> {
         // for v1.5): text past it is cut rather than embedded at positions the model never
         // saw. A small embedding model needs no GPU/CPU split (`load_options`).
         let path = self.path(&e);
+        let checked = self.check_before_load(&e.name, &path).await?;
+        // The catalogue's hash, not a re-read of the file (hundreds of MB at every load): the
+        // download wrote the `.sha256` marker only after the file hashed to it
+        // (`dn_models::download`), the marker still says so with the file at its size, and
+        // `confirm()` below makes sure the file is still the one the check saw. A marker that
+        // no longer matches is refused, never reported as the catalogue's hash.
+        let sha256 = if self.is_external(id) || e.sha256.is_empty() {
+            None
+        } else if dn_models::download::is_verified(&path, e.size, &e.sha256).await {
+            Some(e.sha256.clone())
+        } else {
+            return Err(unavailable(
+                format!(
+                    "{} doesn't match its checksum. Download it again in Settings → Models.",
+                    e.name
+                ),
+                format!("{id}: the verified marker doesn't match the catalogue's sha256"),
+            ));
+        };
         let n_ctx = {
             let path = path.clone();
             tauri::async_runtime::spawn_blocking(move || embedding_ctx(&path))
@@ -1757,6 +2052,7 @@ impl<B: InferenceBackend> LocalModels<B> {
             n_ctx: Some(n_ctx),
             ..Default::default()
         };
+        checked.confirm()?;
         let m = LoadedModel::load(Arc::clone(&self.backend), &ModelSpec::gguf(path), &opts)
             .await
             .map_err(|err| {
@@ -1766,8 +2062,8 @@ impl<B: InferenceBackend> LocalModels<B> {
                 )
             })?;
         let m = Arc::new(m);
-        *slot = Some((id.to_string(), Arc::clone(&m)));
-        Ok(m)
+        *slot = Some((id.to_string(), Arc::clone(&m), sha256.clone()));
+        Ok((m, sha256))
     }
 }
 
@@ -1778,6 +2074,7 @@ mod tests {
     fn entry(id: &str, size: u64, sha: &str) -> CatalogEntry {
         CatalogEntry {
             recommended: None,
+            effective_context: None,
             id: id.into(),
             name: format!("Model {id}"),
             repo: "org/repo".into(),
@@ -1791,6 +2088,11 @@ mod tests {
             license: "apache-2.0".into(),
             notes: String::new(),
             tool_support: None,
+            // The fixtures' template is these test models' original.
+            template_sha256: Some(dn_models::check::template_sha256(TINY_TEMPLATE)),
+            tokenizer_sha256: None,
+            load: None,
+            upstream: None,
         }
     }
 
@@ -1799,6 +2101,55 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    /// What the model check read of the template goes to the engine with the load options, so
+    /// the engine can refuse a template that changed since (#616); a changed file is refused
+    /// before that.
+    #[test]
+    fn confirm_load_hands_the_engine_the_checked_template() {
+        use dn_models::gguf::write::{V, gguf};
+        let dir = Dir(std::env::temp_dir().join(format!("dn-confirm-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("m.gguf");
+        let bytes = gguf(
+            &[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str("{{ messages }}")),
+            ],
+            &[("blk.0.attn_q.weight", &[8, 8], 0, 64)],
+        );
+        std::fs::write(&path, &bytes).unwrap();
+        let origin = dn_models::check::Origin::default();
+        let key = dn_models::check::CheckKey::of(&path, &origin).unwrap();
+        let sha = dn_models::check::template_sha256("{{ messages }}");
+        let checked = Checked {
+            name: "m".into(),
+            path: path.clone(),
+            origin,
+            key,
+            template: None,
+            checked_template: Some(sha.clone()),
+        };
+        let mut opts = LoadOptions::default();
+        checked.confirm_load(&mut opts).unwrap();
+        assert_eq!(
+            opts.checked_template,
+            Some(dn_inference::CheckedTemplate::Sha256(sha.clone()))
+        );
+        assert_eq!(opts.chat_template, None);
+        // A file that changed after the check isn't loaded, and nothing is handed over.
+        std::fs::write(&path, [&bytes[..], b"x"].concat()).unwrap();
+        let mut again = LoadOptions::default();
+        assert!(checked.confirm_load(&mut again).is_err());
+        assert_eq!(again.checked_template, None);
+        // A model checked as having no template is verified as having none at load, and the
+        // original handed over as text needs nothing verified.
+        assert_eq!(
+            checked_template_of(&None, &None),
+            Some(dn_inference::CheckedTemplate::Absent)
+        );
+        assert_eq!(checked_template_of(&Some("t".into()), &None), None);
     }
 
     /// The chat chip follows this machine's memory (#219): one chat model at most, none
@@ -1903,6 +2254,7 @@ mod tests {
             swa_kv_elems_per_token: 0,
             sliding_window: 0,
             quant: Some("Q4_K_M".into()),
+            embedding: false,
         }
     }
 
@@ -1940,14 +2292,82 @@ mod tests {
     }
 
     #[test]
+    fn a_catalogue_pin_sets_the_context_and_kv_cache_where_it_fits() {
+        let gib = dn_models::fit::GIB;
+        let dir = std::env::temp_dir().join(format!("dn-local-pin-{}", dn_core::Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("m.gguf");
+        // A model trained for 40k tokens, so a 32k pin is within it.
+        let gguf = {
+            use dn_models::gguf::write::{V, gguf};
+            gguf(
+                &[
+                    ("general.architecture", V::Str("llama")),
+                    ("llama.context_length", V::U32(40_960)),
+                    ("tokenizer.chat_template", V::Str(TINY_TEMPLATE)),
+                ],
+                &[("a.weight", &[8], 0, 32)],
+            )
+        };
+        std::fs::write(&path, gguf).unwrap();
+        let pin = dn_models::LoadPin {
+            n_ctx: 32768,
+            kv: dn_models::fit::KvType::Q8_0,
+            prompt_cache_mib: Some(1024),
+        };
+        // It fits: exactly the pinned context and KV type, not llama.cpp's default, and the
+        // prompt cache at most the pinned 1 GiB (32 GB's default would be 2 GiB).
+        let o = load_options(&path, &Machine::unified(32 * gib), Some(pin));
+        assert_eq!((o.n_ctx, o.kv_cache), (Some(32768), KvCacheQuant::Q8_0));
+        assert_eq!(o.prompt_cache.ram_bytes, gib);
+        // It doesn't fit (a machine with almost no memory): the estimator decides, as
+        // without a pin.
+        let tiny = Machine::unified(1 << 20);
+        let (with, without) = (
+            load_options(&path, &tiny, Some(pin)),
+            load_options(&path, &tiny, None),
+        );
+        assert_eq!(with.n_ctx, without.n_ctx);
+        assert_eq!(with.kv_cache, without.kv_cache);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn unreadable_gguf_loads_with_defaults() {
         let gib = dn_models::fit::GIB;
         assert_eq!(
-            load_options(Path::new("/nonexistent.gguf"), &Machine::unified(16 * gib)),
+            load_options(
+                Path::new("/nonexistent.gguf"),
+                &Machine::unified(16 * gib),
+                None
+            ),
             LoadOptions {
                 prompt_cache: dn_inference::PromptCache::for_ram(16 * gib),
                 ..LoadOptions::default()
             }
+        );
+    }
+
+    #[test]
+    fn an_embedding_model_loads_without_a_prompt_cache() {
+        use dn_models::gguf::write::{V, gguf};
+        let gib = dn_models::fit::GIB;
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-embed-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let path = dir.0.join("embed.gguf");
+        let bytes = gguf(
+            &[("general.architecture", V::Str("bert"))],
+            &[("a.weight", &[8], 0, 32)],
+        );
+        std::fs::write(&path, bytes).unwrap();
+        let o = load_options(&path, &Machine::unified(16 * gib), None);
+        assert_eq!(o.prompt_cache, dn_inference::PromptCache::off());
+        // A chat model keeps the default.
+        let chat = dir.0.join("chat.gguf");
+        std::fs::write(&chat, tiny_gguf()).unwrap();
+        assert_eq!(
+            load_options(&chat, &Machine::unified(16 * gib), None).prompt_cache,
+            dn_inference::PromptCache::for_ram(16 * gib)
         );
     }
 
@@ -2344,19 +2764,36 @@ mod tests {
         }
     }
 
+    /// The smallest model file that passes the model check (#421): a valid GGUF header and
+    /// one 32-byte tensor.
+    /// The chat template of [`tiny_gguf`], known to the test catalogue ([`entry`]).
+    const TINY_TEMPLATE: &str = "{{ messages[0].content }}";
+
+    fn tiny_gguf() -> Vec<u8> {
+        use dn_models::gguf::write::{V, gguf};
+        gguf(
+            &[
+                ("general.architecture", V::Str("llama")),
+                ("tokenizer.chat_template", V::Str(TINY_TEMPLATE)),
+            ],
+            &[("a.weight", &[8], 0, 32)],
+        )
+    }
+
     fn two_ready_models() -> (Dir, Arc<Recorder>, LocalModels<Recorder>) {
         let dir = Dir(std::env::temp_dir().join(format!("dn-local-switch-{}", dn_core::Id::new())));
         std::fs::create_dir_all(&dir.0).unwrap();
         for id in ["a", "b"] {
-            std::fs::write(dir.0.join(format!("{id}.gguf")), b"12345").unwrap();
+            std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
             std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
         }
+        let n = tiny_gguf().len() as u64;
         let rec = Arc::new(Recorder::default());
         let lm = LocalModels::with_parts(
             dir.0.clone(),
             Catalog {
                 version: 1,
-                models: vec![entry("a", 5, "aa"), entry("b", 5, "aa")],
+                models: vec![entry("a", n, "aa"), entry("b", n, "aa")],
             },
             Machine::cpu_only(16 << 30),
             pull_fetch(),
@@ -2515,7 +2952,7 @@ mod tests {
         assert_eq!(lm.rows()[0].state, DownloadState::NotDownloaded);
     }
 
-    /// A downloaded catalogue model in a folder Demios owns, for the Remove tests (#176).
+    /// A downloaded catalogue model in a folder Almend owns, for the Remove tests (#176).
     fn owned_with_ready(tag: &str) -> (Dir, LocalModels) {
         let dir = Dir(std::env::temp_dir().join(format!("dn-local-{tag}-{}", dn_core::Id::new())));
         std::fs::create_dir_all(&dir.0).unwrap();
@@ -2645,12 +3082,13 @@ mod tests {
     async fn the_embedding_model_has_its_own_slot_and_never_unloads_the_chat_model() {
         let dir = Dir(std::env::temp_dir().join(format!("dn-local-embed-{}", dn_core::Id::new())));
         std::fs::create_dir_all(&dir.0).unwrap();
-        for id in ["a", "e", "f"] {
-            std::fs::write(dir.0.join(format!("{id}.gguf")), b"12345").unwrap();
+        for id in ["a", "e", "f", "g"] {
+            std::fs::write(dir.0.join(format!("{id}.gguf")), tiny_gguf()).unwrap();
             std::fs::write(dir.0.join(format!("{id}.gguf.sha256")), "aa").unwrap();
         }
+        let n = tiny_gguf().len() as u64;
         let embedding = |id: &str| {
-            let mut x = entry(id, 5, "aa");
+            let mut x = entry(id, n, "aa");
             x.capabilities = vec![Capability::Embedding];
             x
         };
@@ -2659,22 +3097,37 @@ mod tests {
             dir.0.clone(),
             Catalog {
                 version: 1,
-                models: vec![entry("a", 5, "aa"), embedding("e"), embedding("f")],
+                models: vec![
+                    entry("a", n, "aa"),
+                    embedding("e"),
+                    embedding("f"),
+                    embedding("g"),
+                ],
             },
             Machine::cpu_only(16 << 30),
             pull_fetch(),
             Arc::clone(&rec),
         );
         let chat = lm.chat_model("a").await.unwrap();
-        let emb = lm.embedding_model("e").await.unwrap();
+        let (emb, sha) = lm.embedding_model("e").await.unwrap();
+        // The catalogue's hash, which the download's marker vouches for (not a re-read).
+        assert_eq!(sha.as_deref(), Some("aa"));
         // Loaded once, then reused; the chat model stays loaded.
-        let again = lm.embedding_model("e").await.unwrap();
+        let (again, sha_again) = lm.embedding_model("e").await.unwrap();
         assert!(Arc::ptr_eq(&emb, &again));
+        assert_eq!(sha, sha_again);
         assert_eq!(*lock(&rec.0), ["load a", "load e"]);
         // Switching embedding models unloads the idle old one, still not the chat model.
         drop((emb, again));
         drop(lm.embedding_model("f").await.unwrap());
         assert_eq!(*lock(&rec.0), ["load a", "load e", "unload e", "load f"]);
+        // A file whose marker no longer matches the catalogue's hash isn't loaded.
+        std::fs::write(dir.0.join("g.gguf.sha256"), "bb").unwrap();
+        let Err(err) = lm.embedding_model("g").await else {
+            panic!("a file that doesn't match its checksum loaded");
+        };
+        assert!(format!("{err:?}").contains("checksum"), "{err:?}");
+        assert!(!lock(&rec.0).iter().any(|l| l == "load g"));
         // A chat model isn't an embedding model (and the other way round).
         let Err(err) = lm.embedding_model("a").await else {
             panic!("a chat model loaded as an embedding model");
@@ -2695,13 +3148,44 @@ mod tests {
         assert_eq!(*lock(&rec.0), ["load a", "unload a", "load b"]);
     }
 
+    // ---- #448: tests never reach the person's real models folder
+
+    #[test]
+    #[should_panic(expected = "a test opened the real models folder")]
+    fn opening_the_real_models_folder_is_refused_in_tests() {
+        let _ = <LocalModels>::open();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deleting_the_real_models_folder_is_refused_in_tests() {
+        // Built by hand on the real path: it only reads the folder (scan), never writes.
+        let lm = <LocalModels>::new(
+            dn_models::download::default_models_dir(),
+            Catalog::builtin(),
+            dn_models::detect_machine(),
+        );
+        let e = lm.delete_all().await.unwrap_err();
+        assert!(e.to_string().contains("real models folder"), "{e}");
+    }
+
+    #[test]
+    fn a_test_instance_keeps_everything_in_its_own_folder() {
+        let root = std::env::temp_dir().join(format!("dn-local-for-tests-{}", dn_core::Id::new()));
+        let lm = <LocalModels>::for_tests(&root);
+        assert!(lm.dir().starts_with(&root));
+        assert_ne!(lm.dir(), dn_models::download::default_models_dir());
+        assert!(lm.hf_cache.is_none());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn delete_all_unloads_and_removes_the_models_folder() {
         let (d, rec, mut lm) = two_ready_models();
         lm.set_owns_dir(true);
         std::fs::create_dir_all(d.0.join("hf")).unwrap();
         std::fs::write(d.0.join("hf").join("x.gguf"), b"123").unwrap();
-        assert_eq!(lm.disk_usage(), 5 + 2 + 5 + 2 + 3);
+        let n = tiny_gguf().len() as u64;
+        assert_eq!(lm.disk_usage(), n + 2 + n + 2 + 3);
         drop(lm.chat_model("a").await.unwrap());
         lm.delete_all().await.unwrap();
         assert_eq!(lm.disk_usage(), 0);
@@ -2717,6 +3201,79 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn the_model_check_refuses_a_hidden_payload_and_logs_warnings() {
+        let dir = Dir(std::env::temp_dir().join(format!("dn-local-check-{}", dn_core::Id::new())));
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let mut poisoned = tiny_gguf();
+        poisoned.extend(b"MZ\x90\x00 hidden program");
+        std::fs::write(dir.0.join("p.gguf"), &poisoned).unwrap();
+        std::fs::write(dir.0.join("p.gguf.sha256"), "aa").unwrap();
+        // A model without a template of its own, whose stored one nothing can verify: a
+        // Warning.
+        let bare = {
+            use dn_models::gguf::write::{V, gguf};
+            gguf(
+                &[("general.architecture", V::Str("llama"))],
+                &[("a.weight", &[8], 0, 32)],
+            )
+        };
+        std::fs::write(dir.0.join("w.gguf"), &bare).unwrap();
+        std::fs::write(dir.0.join("w.gguf.sha256"), "aa").unwrap();
+        std::fs::write(
+            dir.0.join("w.gguf.chat_template.jinja"),
+            "{{ messages[1].content }}",
+        )
+        .unwrap();
+        let rec = Arc::new(Recorder::default());
+        let lm = LocalModels::with_parts(
+            dir.0.clone(),
+            Catalog {
+                version: 1,
+                models: vec![
+                    entry("p", poisoned.len() as u64, "aa"),
+                    entry("w", bare.len() as u64, "aa"),
+                ],
+            },
+            Machine::cpu_only(16 << 30),
+            pull_fetch(),
+            Arc::clone(&rec),
+        );
+        let Err(CoreError::ModelUnavailable {
+            user_message,
+            developer_message,
+            ..
+        }) = lm.chat_model("p").await
+        else {
+            panic!("a model with bytes after its data loaded");
+        };
+        assert!(
+            user_message.contains("checked for known issues"),
+            "{user_message}"
+        );
+        assert!(
+            developer_message.contains("Windows program"),
+            "{developer_message}"
+        );
+        assert!(
+            !lock(&rec.0).iter().any(|l| l.starts_with("load ")),
+            "never loaded"
+        );
+        // Warnings stop the app's load too (#452 closed): a person can't accept them yet.
+        let Err(CoreError::ModelUnavailable {
+            developer_message, ..
+        }) = lm.chat_model("w").await
+        else {
+            panic!("a model with Warnings loaded");
+        };
+        assert!(
+            developer_message.contains("template"),
+            "{developer_message}"
+        );
+        // The result is stored next to the models.
+        assert!(dir.0.join(CHECKS_FILE).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn delete_all_in_a_user_chosen_folder_keeps_their_files() {
         // `$DN_MODELS_DIR`: the folder is the user's, not ours.
         let (d, _rec, lm) = two_ready_models();
@@ -2726,8 +3283,9 @@ mod tests {
         std::fs::write(d.0.join("my-notes.txt"), b"keep me").unwrap();
         std::fs::create_dir_all(d.0.join("other")).unwrap();
         std::fs::write(d.0.join("other").join("x.gguf"), b"keep").unwrap();
-        // Ours: a, b (5 each) + 2 checksum files (2 each) + a.part (2) + hf (3).
-        assert_eq!(lm.disk_usage(), 5 + 5 + 2 + 2 + 2 + 3);
+        // Ours: a, b + 2 checksum files (2 each) + a.part (2) + hf (3).
+        let n = tiny_gguf().len() as u64;
+        assert_eq!(lm.disk_usage(), n + n + 2 + 2 + 2 + 3);
 
         lm.delete_all().await.unwrap();
         assert!(d.0.join("my-notes.txt").exists());
@@ -2869,6 +3427,7 @@ mod tests {
             card_url: format!("https://huggingface.co/{repo}"),
             downloaded_at: 0,
             chat_template: None,
+            claimed_upstream: None,
         };
         std::fs::write(
             dn_models::hub::SourceManifest::path_for(&path),
@@ -2882,7 +3441,7 @@ mod tests {
     async fn hub_downloads_from_the_app_or_cli_are_listed_and_loadable() {
         let (d, rec, mut lm) = two_ready_models();
         lm.set_owns_dir(true);
-        let path = fake_hub_download(&d.0, "org/Tiny-GGUF", "Tiny-Q4_K_M.gguf", b"1234567");
+        let path = fake_hub_download(&d.0, "org/Tiny-GGUF", "Tiny-Q4_K_M.gguf", &tiny_gguf());
         // An unverified file (no marker) next to it is ignored.
         let bad = dn_models::hub::HubClient::local_path(&d.0, "org/Tiny-GGUF", "Bad.gguf").unwrap();
         std::fs::write(&bad, b"x").unwrap();

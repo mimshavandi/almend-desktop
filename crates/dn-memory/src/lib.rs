@@ -6,6 +6,8 @@
 //! `&rusqlite::Connection` the app passes in. Nothing here talks to a model or the network;
 //! [`extract`] runs the background passes (suggesting memories, marking older ones
 //! superseded) with a model passed in; the core profile and retrieval build on the same API.
+//! [`map`] holds the people, organisations and projects memory is about, with aliases and
+//! typed links (ADR-0020 §4.3).
 //!
 //! Rules enforced here, not left to callers:
 //! - **Trust.** 3 user-stated, 2 user-confirmed, 1 from the person's own content, 0 from
@@ -25,14 +27,19 @@
 //!   sync later.
 //! - **Atomic.** Every call that changes data runs as one unit (a savepoint).
 
+pub mod chats;
 pub mod extract;
+pub mod read;
+#[macro_use]
 mod store;
+pub mod map;
 
 pub use store::*;
 
 /// The `memory_*` tables (composed by dn-store's migration runner).
 pub fn migrations() -> &'static [&'static str] {
-    &[r#"
+    &[
+        r#"
 CREATE TABLE memory_items (
     id            TEXT PRIMARY KEY,
     scope         TEXT NOT NULL,
@@ -96,7 +103,15 @@ CREATE TABLE memory_tombstones (
     id         TEXT PRIMARY KEY,
     deleted_at INTEGER NOT NULL
 );
-"#]
+"#,
+        // ADR-0022: where tool or add-on content in an item came from.
+        r#"
+ALTER TABLE memory_items ADD COLUMN origins TEXT;
+CREATE INDEX memory_items_tagged ON memory_items (id) WHERE origins IS NOT NULL;
+"#,
+        // ADR-0020 §4.3: entities, aliases and typed links.
+        map::MIGRATION,
+    ]
 }
 
 #[cfg(test)]

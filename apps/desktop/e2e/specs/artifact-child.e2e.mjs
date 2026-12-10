@@ -18,10 +18,14 @@
 // the webview follows the pane when the window is resized.
 
 import { $, $$, browser, expect } from "@wdio/globals";
+import { finalAnswer } from "./answers.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// What the dev fake model says once an artifact tool call worked (apps/desktop/src/fake.rs).
+const DONE = "Done. The artifact is open next to the chat.";
 
 const WINDOWS = process.platform === "win32";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -88,17 +92,6 @@ async function send(text) {
   await browser.keys("Enter");
 }
 
-async function lastAnswerDone(count) {
-  await browser.waitUntil(
-    async () => {
-      const list = await $$('[data-testid="message-assistant"]');
-      if (list.length < count) return false;
-      return (await list[list.length - 1].getAttribute("data-status")) === "complete";
-    },
-    { timeout: 60_000, timeoutMsg: `answer ${count} never completed` },
-  );
-}
-
 async function shownNear(slot) {
   const st = await childState();
   if (st.shown == null) return false;
@@ -129,7 +122,7 @@ describe("Windows artifact webview (ADR-0012)", () => {
     });
     await (await byTestId("new-chat")).click();
     await send("Make an HTML artifact");
-    await lastAnswerDone(1);
+    await finalAnswer(1, DONE);
     await browser.waitUntil(async () => (await childState()).exists, { timeout: 20_000, timeoutMsg: "no artifact webview" });
     const before = await invoke("list_conversations");
     expect(before.ok).toBe(true);
@@ -175,7 +168,7 @@ describe("Windows artifact webview (ADR-0012)", () => {
   it("is isolated from inside the artifact frame too", async () => {
     const before = await invoke("list_conversations");
     await send("Make a probe artifact");
-    await lastAnswerDone(2);
+    await finalAnswer(2, DONE);
     await setPane(true);
     const issues = await byTestId("artifact-issues");
     await browser.waitUntil(async () => (await browser.execute((e) => e.textContent ?? "", issues)).includes("dn-probe "), {

@@ -8,7 +8,7 @@ edition = "2024"
 license = "LicenseRef-PolyForm-Shield-1.0.0"
 # Never published to crates.io; licence tools treat these as our own code (ADR-0017).
 publish = false
-repository = "https://github.com/mimshavandi/demios-desktop"
+repository = "https://github.com/mimshavandi/almend-desktop"
 rust-version = "1.89"
 
 [workspace.dependencies]
@@ -35,7 +35,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 # Maintained fork of the archived serde_yaml (the approved dependency set allows "serde_yaml or a maintained successor").
 serde_yaml_ng = "0.10"
 # Spreadsheet reading for dn-data (#366): XLSX, XLS, XLSB, ODS; owner approved 2026-11-27.
-calamine = { version = "0.38", default-features = false }
+calamine = { version = "0.39", default-features = false }
 # Text encodings for CSV files that aren't UTF-8 (Windows-1252); already in the tree.
 encoding_rs = "0.8"
 # No remote/file $ref resolution: schemas are bundled.
@@ -49,6 +49,7 @@ dn-store = { path = "crates/dn-store", version = "0.1.0" }
 dn-plugin-api = { path = "crates/dn-plugin-api", version = "0.1.0" }
 dn-sync = { path = "crates/dn-sync", version = "0.1.0" }
 dn-jobs = { path = "crates/dn-jobs", version = "0.1.0" }
+dn-addons = { path = "crates/dn-addons", version = "0.1.0" }
 dn-runtime = { path = "crates/dn-runtime", version = "0.1.0" }
 dn-agent = { path = "crates/dn-agent", version = "0.1.0" }
 dn-data = { path = "crates/dn-data", version = "0.1.0" }
@@ -70,7 +71,7 @@ aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sy
 # device on rotation (docs/design/dn-sync.md §8.3, ADR-0016). Approved by the owner with #229.
 # Swift bindings for the iPhone app (ADR-0019 §2; owner approved 2026-11-26). 0.32.2: the
 # newest release more than two weeks old. Its generated code is the only `unsafe` allowed in
-# dn-mobile, checked by scripts/check-unsafe.py.
+# dn-mobile, checked by crates/xtask-unsafe.
 uniffi = { version = "0.32.2", default-features = false }
 hpke = { version = "0.15.2", default-features = false, features = ["alloc", "x25519", "aes", "getrandom"] }
 # Paired transport between devices (ADR-0014 §2): TLS 1.3 with pinned raw public keys

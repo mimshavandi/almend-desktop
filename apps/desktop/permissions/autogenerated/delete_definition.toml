@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-delete-definition"
+description = "Enables the delete_definition command without any pre-configured scope."
+commands.allow = ["delete_definition"]
+
+[[permission]]
+identifier = "deny-delete-definition"
+description = "Denies the delete_definition command without any pre-configured scope."
+commands.deny = ["delete_definition"]

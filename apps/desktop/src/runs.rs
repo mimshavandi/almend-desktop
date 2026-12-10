@@ -129,6 +129,8 @@ pub fn for_message(conn: &Connection, message_id: Id) -> Result<Option<RunResult
                     .map(|c| serde_json::from_str(&c))
                     .transpose()
                     .map_err(|e| bad_column(14, e))?,
+                // Kept per message in memory_used (the memory store), not here.
+                memories: Vec::new(),
             })
         },
     )
@@ -151,8 +153,8 @@ pub fn budget_tokens(r: &RunResult) -> u64 {
 }
 
 /// Counts a job's model run against the daily budget (`dn_jobs::budget`, #313). The host's
-/// `run_model` calls this for a caller that is a job, with the job run's id and the local
-/// day; `run_model` isn't offered yet (ADR-0020 R6, #349), so nothing calls it until then.
+/// `run_model` (`addons::model`) calls this for a caller that is a job, with the job run's id
+/// and the local day.
 pub fn record_job_usage(
     conn: &Connection,
     job_run: Id,

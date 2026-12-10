@@ -1,0 +1,17 @@
+{
+  "target": "evasion/exec_bare",
+  "score": 27,
+  "recommendation": "caution",
+  "execution_successful": true,
+  "complete": true,
+  "completeness_status": "complete",
+  "findings": [
+    {
+      "rule": "AST1",
+      "severity": "high",
+      "confidence": 0.85,
+      "file": "snippet.py",
+      "line": 1
+    }
+  ]
+}

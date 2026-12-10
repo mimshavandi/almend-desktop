@@ -42,13 +42,16 @@ pub mod settings;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod untrusted;
+pub mod view;
 
 pub use data::{
-    ChatMessage, ConversationSummary, HeldCall, HttpMethod, HttpRequest, HttpResponse,
-    KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Role, Row, SqlValue, ToolResult,
+    ChatMessage, ConversationSummary, Embedding, HeldCall, HttpMethod, HttpRequest, HttpResponse,
+    JobUsage, KnowledgeHit, MemoryItem, ModelPrompt, ModelSlot, NewMemory, Role, Row, SqlValue,
+    ToolResult,
 };
 /// Types from `dn-core` that cross the boundary, re-exported so add-ons don't depend on
 /// other app crates.
+pub use dn_core::origin::{OriginId, Origins, Stamp};
 pub use dn_core::{Id, capability::RiskTier};
 pub use error::{ErrorKind, PluginError};
 pub use host::{
@@ -59,19 +62,27 @@ pub use licence::LicenceStatus;
 pub use manifest::{Permission, PermissionRequest, PluginManifest, risk_floor};
 pub use plugin::Plugin;
 pub use registrar::{
-    CancelToken, JobContext, JobDecl, JobHandler, RegisteredJob, RegisteredTool, Registrar,
-    Registrations, SkillDecl, ToolDecl, ToolHandler, ToolInput,
+    CancelToken, JobContext, JobDecl, JobHandler, JobOutcome, MAX_VIEWS, RegisteredJob,
+    RegisteredTool, RegisteredView, Registrar, Registrations, SkillDecl, ToolDecl, ToolHandler,
+    ToolInput,
 };
-pub use schedule::{FixedOffset, LocalTime, MissedRunRule, MissedRuns, Schedule, missed_runs};
+pub use schedule::{
+    FixedOffset, LocalNow, LocalTime, MissedRunRule, MissedRuns, Schedule, Weekday, missed_runs,
+};
 pub use settings::{ChoiceOption, Field, FieldKind, SettingsPanel};
 pub use untrusted::{Quoted, Untrusted};
+pub use view::{
+    Action, Block, Completeness, HostVerb, Item, KeyValue, LoadingSize, ModelLine, Placement,
+    ReceiptId, Tone, ViewDecl, ViewDocument, ViewHandler,
+};
 
 /// The major version of this interface. An add-on's manifest names the major it was built
 /// for, and the host refuses any other. Changing it needs an ADR.
 pub const API_MAJOR: u32 = 1;
 
-/// The minor version: additions since this major began.
-pub const API_MINOR: u32 = 2;
+/// The minor version: additions since this major began. 4: `ToolResult::origins` and
+/// [`ErrorKind::HoldsRuledContent`] (ADR-0022).
+pub const API_MINOR: u32 = 4;
 
 /// A boxed future, the return type of every asynchronous call across the boundary.
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;

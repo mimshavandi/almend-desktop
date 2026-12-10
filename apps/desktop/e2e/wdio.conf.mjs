@@ -3,7 +3,7 @@
 // Windows). macOS has no WKWebView WebDriver: see README.md for the manual checklist.
 //
 // Env:
-//   DEMIOS_E2E_APP   path to the built app (default: target/debug/demios-desktop[.exe])
+//   DEMIOS_E2E_APP   path to the built app (default: target/debug/almend-desktop[.exe])
 //   TAURI_DRIVER     path to tauri-driver (default: ~/.cargo/bin/tauri-driver[.exe])
 //   MSEDGEDRIVER     Windows: path to msedgedriver matching the installed WebView2
 
@@ -18,7 +18,7 @@ const win = process.platform === "win32";
 const exe = win ? ".exe" : "";
 
 const application =
-  process.env.DEMIOS_E2E_APP ?? path.resolve(here, "../../../target/debug", `demios-desktop${exe}`);
+  process.env.DEMIOS_E2E_APP ?? path.resolve(here, "../../../target/debug", `almend-desktop${exe}`);
 const tauriDriver =
   process.env.TAURI_DRIVER ?? path.join(os.homedir(), ".cargo", "bin", `tauri-driver${exe}`);
 
@@ -26,6 +26,9 @@ const tauriDriver =
 // inherits this environment through tauri-driver and the native driver.
 const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), "demios-e2e-"));
 process.env.DEMIOS_DATA_DIR = dataDir;
+// Models too (#448): the default is the person's real models folder, which a spec that
+// deletes models or all local data would empty.
+process.env.DN_MODELS_DIR = path.join(dataDir, "models");
 // Slow the dev fake model down so Stop lands mid-answer.
 process.env.DEMIOS_FAKE_DELAY_MS ??= "80";
 

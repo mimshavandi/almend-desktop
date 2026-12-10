@@ -78,8 +78,8 @@ impl Agent {
             Some(e) => Err(IpcError::new(
                 "agent_unavailable",
                 format!(
-                    "Demios couldn't load its assistant instructions ({e}), so chats can't start. \
-                     Reinstall Demios, or report a problem."
+                    "Almend couldn't load its assistant instructions ({e}), so chats can't start. \
+                     Reinstall Almend, or report a problem."
                 ),
             )),
         }
@@ -255,11 +255,22 @@ impl ManifestTools {
 impl ToolExecutor for ManifestTools {
     fn tools(&self) -> Vec<ToolSpec> {
         let allowed = self.allowed_names();
-        self.executor
+        let mut v: Vec<ToolSpec> = self
+            .executor
             .tool_specs()
             .into_iter()
             .filter(|s| allowed.contains(&s.name))
-            .collect()
+            .collect();
+        // Reading on in a cut result of this chat (#510): read-only, so always offered with
+        // any other tool.
+        if !v.is_empty() {
+            v.push(dn_tools::results::more_spec());
+        }
+        v
+    }
+
+    fn run_finished(&self, run_id: dn_core::Id) {
+        ToolExecutor::run_finished(&*self.executor, run_id);
     }
 
     fn execute<'a>(
@@ -268,7 +279,9 @@ impl ToolExecutor for ManifestTools {
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>> {
         Box::pin(async move {
-            if !self.allowed_names().contains(&call.name) {
+            if call.name != dn_tools::results::MORE_TOOL
+                && !self.allowed_names().contains(&call.name)
+            {
                 return Ok(ToolOutput::error(format!(
                     "The tool `{}` isn't available to this assistant.",
                     call.name
@@ -308,8 +321,13 @@ mod tests {
         let p = agent.system_prompt().expect("system prompt rendered");
         assert!(p.contains("helpful assistant"));
         assert!(!p.contains("{today}"));
+        // What the tags around a server's tool description mean (#567).
+        assert!(p.contains(&format!("<{}>", dn_tools::capability::DESCRIPTION_TAG)));
+        // Every tool server's tools, whatever the person named it (#530)...
         assert!(agent.manifest.allows_tool("mcp.filesystem.read_file"));
-        assert!(!agent.manifest.allows_tool("mcp.shell.exec"));
+        assert!(agent.manifest.allows_tool("mcp.github.create_issue"));
+        // ...and nothing outside the namespaces it lists.
+        assert!(!agent.manifest.allows_tool("shell.exec"));
     }
 
     #[test]

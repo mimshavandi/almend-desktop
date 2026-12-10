@@ -10,8 +10,11 @@
 //! - **Once the budget is used up, every job waits for the next local day,** including jobs
 //!   that use no model. The scheduler can't tell which jobs call a model, and an add-on's
 //!   jobs stopping together is easier to understand than some of them stopping.
-//! - A run that has already started is never cut off. It can go over the budget, and what it
-//!   used counts, so the next run waits.
+//! - The scheduler never cuts off a run that has already started, but the host refuses its
+//!   model runs and embeds once the day's budget is spent. An embed's cost is known up front,
+//!   so the host reserves it under one lock before the call: concurrent embeds can't go over.
+//!   A model run's cost is only known after it, so one already under way can go over, and
+//!   what it used counts, so the next run waits.
 //! - **No budget set means no limit.** A host that requires a budget before a job can be
 //!   turned on checks [`daily_budget`] itself.
 //!
@@ -196,6 +199,72 @@ pub fn forget_before(conn: &Connection, before_day: i64) -> Result<usize> {
     Ok(conn.execute("DELETE FROM jobs_usage WHERE day < ?1", [before_day])?)
 }
 
+/// One job's tokens and runs on one local day.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DayUsage {
+    pub job_id: String,
+    /// The local calendar day ([`local_day`]).
+    pub day: i64,
+    /// Tokens its runs used on that day.
+    pub tokens: u64,
+    /// Runs that started that day. A skip (missed, or over the budget) isn't a run.
+    pub runs: u64,
+}
+
+/// What `plugin`'s jobs used per job and local day, from `from_day` to `to_day` inclusive,
+/// by job then day. Only that add-on's rows are read; a day with neither tokens nor runs
+/// is left out.
+pub fn usage_for_plugin(
+    conn: &Connection,
+    plugin: &dn_plugin_api::PluginId,
+    from_day: i64,
+    to_day: i64,
+    zone: &dyn LocalTime,
+) -> Result<Vec<DayUsage>> {
+    use std::collections::BTreeMap;
+    let mut by: BTreeMap<(String, i64), (u64, u64)> = BTreeMap::new();
+    let mut st = conn.prepare(
+        "SELECT job_id, day, SUM(tokens) FROM jobs_usage
+         WHERE plugin_id = ?1 AND day BETWEEN ?2 AND ?3 GROUP BY job_id, day",
+    )?;
+    for row in st.query_map(params![plugin.as_str(), from_day, to_day], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, i64>(1)?,
+            r.get::<_, i64>(2)?,
+        ))
+    })? {
+        let (job, day, t) = row?;
+        by.entry((job, day)).or_default().0 = u64::try_from(t).unwrap_or(0);
+    }
+    // Runs by their local start day: read a day either side (no zone is more than 14 hours
+    // off UTC), then bucket with the zone, which knows daylight saving.
+    let mut st = conn.prepare(
+        "SELECT job_id, started_at FROM jobs_runs
+         WHERE plugin_id = ?1 AND outcome != 'skipped' AND started_at BETWEEN ?2 AND ?3",
+    )?;
+    let lo = from_day.saturating_sub(1).saturating_mul(86_400);
+    let hi = to_day.saturating_add(2).saturating_mul(86_400);
+    for row in st.query_map(params![plugin.as_str(), lo, hi], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+    })? {
+        let (job, started) = row?;
+        let day = local_day(started, zone);
+        if (from_day..=to_day).contains(&day) {
+            by.entry((job, day)).or_default().1 += 1;
+        }
+    }
+    Ok(by
+        .into_iter()
+        .map(|((job_id, day), (tokens, runs))| DayUsage {
+            job_id,
+            day,
+            tokens,
+            runs,
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,6 +319,48 @@ mod tests {
         assert_eq!(used(&conn, 7).unwrap(), 600);
         assert_eq!(forget_before(&conn, 8).unwrap(), 2);
         assert_eq!(used(&conn, 7).unwrap(), 0);
+    }
+
+    #[test]
+    fn an_addon_sees_only_its_own_usage_by_local_day() {
+        let conn = db();
+        let mine = key("brief");
+        let other = JobKey::new(dn_plugin_api::PluginId::new("other").unwrap(), "brief");
+        for k in [&mine, &other] {
+            store::set_enabled(&conn, k, true, 1).unwrap();
+        }
+        // 2026-11-23 23:30 UTC: day 20780 at UTC, day 20781 at UTC+1.
+        let t = 1_795_392_000 + 23 * 3600 + 1800;
+        let r = store::start_run(&conn, &mine, t, false, 1, t).unwrap();
+        record_usage(&conn, r, 20_781, 400).unwrap();
+        let o = store::start_run(&conn, &other, t, false, 1, t).unwrap();
+        record_usage(&conn, o, 20_781, 999).unwrap();
+        // A skip isn't a run.
+        store::record_skip(&conn, &mine, t + 60, 1, true, t + 60).unwrap();
+        let zone = FixedOffset(3600);
+        let u = usage_for_plugin(&conn, &mine.plugin, 20_770, 20_790, &zone).unwrap();
+        assert_eq!(
+            u,
+            [DayUsage {
+                job_id: "brief".into(),
+                day: 20_781,
+                tokens: 400,
+                runs: 1
+            }]
+        );
+        // At UTC the run started the day before its tokens were counted.
+        let u = usage_for_plugin(&conn, &mine.plugin, 20_770, 20_790, &FixedOffset(0)).unwrap();
+        assert_eq!(
+            u.iter()
+                .map(|d| (d.day, d.tokens, d.runs))
+                .collect::<Vec<_>>(),
+            [(20_780, 0, 1), (20_781, 400, 0)]
+        );
+        assert!(
+            usage_for_plugin(&conn, &mine.plugin, 20_782, 20_790, &zone)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

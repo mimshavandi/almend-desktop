@@ -1,0 +1,21 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "externalBin": [
+      "binaries/dn-sandbox-launch"
+    ],
+    "linux": {
+      "deb": {
+        "depends": ["pkexec"],
+        "files": {
+          "/usr/share/almend/apparmor/usr.bin.dn-sandbox-launch": "../../packaging/linux/apparmor/usr.bin.dn-sandbox-launch",
+          "/usr/libexec/almend/almend-sandbox-allow": "../../packaging/linux/libexec/almend-sandbox-allow",
+          "/usr/libexec/almend/almend-sandbox-remove": "../../packaging/linux/libexec/almend-sandbox-remove",
+          "/usr/share/polkit-1/actions/ai.almend.sandbox.policy": "../../packaging/linux/polkit/ai.almend.sandbox.policy"
+        },
+        "postInstallScript": "../../packaging/linux/deb/postinst",
+        "postRemoveScript": "../../packaging/linux/deb/postrm"
+      }
+    }
+  }
+}

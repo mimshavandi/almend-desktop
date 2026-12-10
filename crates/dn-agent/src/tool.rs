@@ -35,6 +35,12 @@ pub struct ToolContext {
     /// narrowing. Layers are only ever added, so a nested call can't widen what its caller
     /// was allowed (ADR-0013 §4).
     pub allowed_tools: Vec<Vec<String>>,
+    /// The run belongs to an incognito chat: a tool keeps nothing of it beyond the run
+    /// (#510: full tool results stay in memory and go with [`ToolExecutor::run_finished`]).
+    pub incognito: bool,
+    /// What the run has read from connected services (ADR-0022 Amendment A), as the host
+    /// tracks it. A tool that keeps what it's given (an add-on's) starts from it.
+    pub origins: dn_core::origin::Origins,
 }
 
 /// Result of a tool call, fed back to the model as a `Role::Tool` message.
@@ -44,6 +50,9 @@ pub struct ToolOutput {
     /// The tool ran (or was refused) and failed in a way the model should see and may
     /// recover from (bad arguments, not found, user denied approval, ...).
     pub is_error: bool,
+    /// Where its content came from (ADR-0022): a connected service with a data rule, or
+    /// stored content read back (past chats). The run inherits them.
+    pub origins: dn_core::origin::Origins,
 }
 
 impl ToolOutput {
@@ -51,13 +60,21 @@ impl ToolOutput {
         Self {
             content: vec![ContentPart::Text { text: text.into() }],
             is_error: false,
+            origins: dn_core::origin::Origins::new(),
         }
+    }
+
+    /// With the origins of what its content came from.
+    pub fn with_origins(mut self, origins: dn_core::origin::Origins) -> Self {
+        self.origins = origins;
+        self
     }
 
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             content: vec![ContentPart::Text { text: text.into() }],
             is_error: true,
+            origins: dn_core::origin::Origins::new(),
         }
     }
 }
@@ -78,6 +95,10 @@ pub trait ToolExecutor: Send + Sync {
         call: &'a ToolCall,
         ctx: &'a ToolContext,
     ) -> BoxFuture<'a, Result<ToolOutput, CoreError>>;
+
+    /// The run `run_id` ended, however it ended: drop anything kept only for it. The loop
+    /// calls it once per run; a wrapping executor passes it on to what it wraps.
+    fn run_finished(&self, _run_id: dn_core::Id) {}
 }
 
 /// No tools: the loop degenerates to a single streamed model reply.
@@ -113,6 +134,8 @@ mod tests {
             step: 0,
             cancel: CancelToken::new(),
             allowed_tools: Vec::new(),
+            incognito: false,
+            origins: Default::default(),
         };
         let call = ToolCall {
             id: "c1".into(),

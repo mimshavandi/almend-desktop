@@ -7,6 +7,9 @@
 //!   drops the job sender, which ends the thread.
 //! - **With prompt reuse off,** every call clears the cache first, so the work is what it was
 //!   with a fresh context per call.
+//! - **A LoRA adapter (#589) is set on the context between requests,** when a request names
+//!   another one than the last. What the cache holds was computed with the old one, so the
+//!   live sequence is saved under it and cleared ([`slots::Adapter`]).
 //! - **An error or panic during a job** drops the context and every saved sequence, since
 //!   their contents are no longer known. The next job starts clean.
 
@@ -58,18 +61,24 @@ pub struct CacheStats {
 }
 
 /// Starts the worker for `l`. It runs until every sender is dropped.
-pub(super) fn spawn(l: Arc<Loaded>) -> Result<std::sync::mpsc::Sender<Job>> {
+pub(super) fn spawn(
+    l: Arc<Loaded>,
+) -> Result<(std::sync::mpsc::Sender<Job>, std::thread::JoinHandle<()>)> {
     let (tx, rx) = std::sync::mpsc::channel::<Job>();
-    std::thread::Builder::new()
+    let thread = std::thread::Builder::new()
         .name("dn-llamacpp-model".into())
         .spawn(move || {
-            let mut w = Worker::new(&l);
-            while let Ok(job) = rx.recv() {
-                w.run(job);
+            super::WORKERS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            {
+                let mut w = Worker::new(&l);
+                while let Ok(job) = rx.recv() {
+                    w.run(job);
+                }
             }
+            super::WORKERS.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
         })
         .map_err(|e| InferenceError::Runtime(e.to_string()))?;
-    Ok(tx)
+    Ok((tx, thread))
 }
 
 /// What the live sequence holds (`seq 0`).
@@ -77,6 +86,8 @@ struct Live<'m> {
     ctx: LlamaContext<'m>,
     /// The tokens at positions `0..tokens.len()`, exactly as decoded.
     tokens: Vec<LlamaToken>,
+    /// The adapter set on `ctx`, which `tokens` were computed with.
+    adapter: slots::Adapter,
 }
 
 struct Worker<'m> {
@@ -156,14 +167,73 @@ impl<'m> Worker<'m> {
             self.live = Some(Live {
                 ctx: context(self.l, false)?,
                 tokens: Vec::new(),
+                adapter: None,
             });
         }
         Ok(self.live.as_mut().expect("just made"))
     }
 
-    /// Prepares the live sequence for `prompt` and returns how many of its tokens are
-    /// already in the cache (0 with reuse off, or when the model can't keep a prefix).
-    fn reuse(&mut self, prompt: &[LlamaToken]) -> Result<usize> {
+    /// Sets `want` on the live context if another adapter is set. The live sequence was
+    /// computed with the old one, so it's saved under it (when it's worth it) and cleared.
+    fn set_adapter(&mut self, want: &slots::Adapter) -> Result<()> {
+        let enabled = self.l.opts.prompt_cache.enabled && self.l.prefix_reuse.is_ok();
+        let cap = self.cache.cap();
+        let l = self.l;
+        let live = self.live()?;
+        if live.adapter == *want {
+            return Ok(());
+        }
+        let old = std::mem::take(&mut live.tokens);
+        let size = live
+            .ctx
+            .state_seq_get_size_ext(0, LlamaStateSeqFlags::empty());
+        let stash = if enabled && slots::worth_saving(old.len(), 0) && size <= cap {
+            let state = live
+                .ctx
+                .state_seq_get(0, LlamaStateSeqFlags::empty())
+                .map_err(|e| InferenceError::Runtime(format!("save cached prompt: {e}")))?;
+            Some(slots::Saved {
+                tokens: old,
+                adapter: live.adapter.clone(),
+                state,
+            })
+        } else {
+            None
+        };
+        live.ctx.clear_kv_cache();
+        let lock = |id: &str| {
+            l.adapters
+                .get(id)
+                .ok_or_else(|| {
+                    InferenceError::Adapter(format!("{id} wasn't loaded with this model"))
+                })?
+                .lock()
+                .map_err(|_| InferenceError::Runtime("adapter lock poisoned".into()))
+        };
+        match (want, &live.adapter) {
+            (Some((id, bits)), _) => live
+                .ctx
+                .lora_adapter_set(&mut *lock(id)?, f32::from_bits(*bits))
+                .map_err(|e| InferenceError::Adapter(format!("set {id}: {e}")))?,
+            // Clearing takes an adapter but clears every one.
+            (None, Some((id, _))) => live
+                .ctx
+                .lora_adapter_remove(&mut *lock(id)?)
+                .map_err(|e| InferenceError::Adapter(format!("clear {id}: {e}")))?,
+            (None, None) => {}
+        }
+        live.adapter = want.clone();
+        if let Some(s) = stash {
+            self.cache.put(s);
+        }
+        Ok(())
+    }
+
+    /// Prepares the live sequence for `prompt` with `adapter` and returns how many of its
+    /// tokens are already in the cache (0 with reuse off, or when the model can't keep a
+    /// prefix).
+    fn reuse(&mut self, prompt: &[LlamaToken], adapter: &slots::Adapter) -> Result<usize> {
+        self.set_adapter(adapter)?;
         let enabled = self.l.opts.prompt_cache.enabled && self.l.prefix_reuse.is_ok();
         let cap = self.cache.cap();
         let l = self.l;
@@ -175,7 +245,7 @@ impl<'m> Worker<'m> {
         }
         let source = {
             let live_tokens = self.live.as_ref().map_or(&[][..], |l| &l.tokens[..]);
-            slots::choose(live_tokens, prompt, &self.cache)
+            slots::choose(live_tokens, prompt, adapter, &self.cache)
         };
         let keep = match source {
             Source::Live { keep } => keep,
@@ -198,7 +268,11 @@ impl<'m> Worker<'m> {
                 if let Some(state) = stash {
                     let state = state
                         .map_err(|e| InferenceError::Runtime(format!("save cached prompt: {e}")))?;
-                    self.cache.put(slots::Saved { tokens: old, state });
+                    self.cache.put(slots::Saved {
+                        tokens: old,
+                        adapter: adapter.clone(),
+                        state,
+                    });
                 }
                 keep
             }
@@ -220,7 +294,11 @@ impl<'m> Worker<'m> {
                 .state_seq_get(0, LlamaStateSeqFlags::empty())
                 .map_err(|e| InferenceError::Runtime(format!("save cached prompt: {e}")))?;
             let tokens = live.tokens.clone();
-            self.cache.put(slots::Saved { tokens, state });
+            self.cache.put(slots::Saved {
+                tokens,
+                adapter: adapter.clone(),
+                state,
+            });
         }
         let live = self.live()?;
         if keep == 0 {
@@ -251,7 +329,7 @@ impl<'m> Worker<'m> {
         let room = l.n_ctx as usize - n_prompt;
         let max_new = req.max_tokens.map_or(room, |m| (m as usize).min(room));
 
-        let cached = self.reuse(&tokens)?;
+        let cached = self.reuse(&tokens, &slots::adapter_key(req.adapter.as_ref()))?;
         let live = self.live()?;
         let n_batch = l.opts.n_batch.max(1) as usize;
         let mut batch = LlamaBatch::new(n_batch, 1);
@@ -287,6 +365,7 @@ impl<'m> Worker<'m> {
                     self.draft = Some(Live {
                         ctx: super::draft_context(l, d)?,
                         tokens: Vec::new(),
+                        adapter: None,
                     });
                 }
                 let (Some(live), Some(draft)) = (self.live.as_mut(), self.draft.as_mut()) else {
@@ -342,6 +421,7 @@ impl<'m> Worker<'m> {
             .take(n_prompt as usize)
             .copied()
             .collect();
+        self.set_adapter(&None)?;
         let live = self.live()?;
         live.ctx.clear_kv_cache();
         live.tokens.clear();

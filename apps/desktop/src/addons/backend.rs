@@ -11,53 +11,99 @@
 
 use super::{Addons, not_offered, store};
 use crate::state::AppState;
+pub use dn_addons::guarded;
 use dn_core::chat::{Role as CoreRole, ToolCall};
+use dn_core::origin::Origins;
 use dn_plugin_api::{
-    BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, ErrorKind, Grants,
-    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, KnowledgeHit, MemoryItem,
-    ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row, SqlValue,
-    ToolHandler, ToolInput, ToolResult,
+    BoxFuture, Caller, ChatMessage, ChatScope, ConversationSummary, Embedding, ErrorKind, Grants,
+    GrantsHandle, Host, HostBackend, HttpRequest, HttpResponse, Id, JobUsage, KnowledgeHit,
+    MemoryItem, ModelPrompt, ModelSlot, NewMemory, Origin, PluginError, PluginManifest, Role, Row,
+    SqlValue, ToolHandler, ToolInput, ToolResult,
 };
 use dn_tools::error::{ToolError, ToolErrorKind};
 use dn_tools::{CallContext, JobCall, McpCallOutput, PluginCall};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Weak};
-use std::task::{Context, Poll};
 
-/// Runs `fut`; `None` when it panicked, instead of unwinding into the app.
-pub async fn guarded<T>(fut: impl Future<Output = T> + Send) -> Option<T> {
-    struct CatchUnwind<F>(Pin<Box<F>>);
-    impl<F: Future> Future for CatchUnwind<F> {
-        type Output = std::thread::Result<F::Output>;
-        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-            let inner = self.0.as_mut();
-            match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| inner.poll(cx))) {
-                Ok(Poll::Pending) => Poll::Pending,
-                Ok(Poll::Ready(v)) => Poll::Ready(Ok(v)),
-                Err(p) => Poll::Ready(Err(p)),
-            }
-        }
-    }
-    CatchUnwind(Box::pin(fut)).await.ok()
-}
-
-/// The `HostBackend` of one add-on.
+/// The `HostBackend` of one add-on run: a tool call, a job run or a deletion. A new one is
+/// made for each run.
 pub struct AppBackend {
     state: Weak<AppState>,
+    /// What the host has handed this run that came from a connected service (ADR-0022
+    /// Amendment A): everything the run writes through the host carries it.
+    taint: std::sync::Mutex<Origins>,
 }
 
 impl AppBackend {
     pub fn new(state: &Arc<AppState>) -> Arc<Self> {
         Arc::new(Self {
             state: Arc::downgrade(state),
+            taint: Default::default(),
         })
+    }
+
+    /// What this run has read from connected services so far.
+    pub fn taint(&self) -> Origins {
+        self.taint.lock().unwrap_or_else(|p| p.into_inner()).clone()
+    }
+
+    /// `e` as the add-on and the person see it: in a run holding a ruled service's content
+    /// its message may quote that content, and an error carries no origins.
+    pub(crate) fn masked(&self, caller: &Caller, e: PluginError) -> PluginError {
+        if self.taint().is_empty() {
+            return e;
+        }
+        PluginError::new(e.kind, format!("{} reported an error.", caller.plugin_name))
+    }
+
+    pub(crate) fn add_taint(&self, origins: &Origins) {
+        if origins.is_empty() {
+            return;
+        }
+        let mut t = self.taint.lock().unwrap_or_else(|p| p.into_inner());
+        *t = t.union(origins);
+    }
+
+    /// Refuses a write to a store that can't keep an origin (settings, secrets) once the run
+    /// has read a ruled service's content: it would keep that content past its rules.
+    fn refuse_if_tainted(&self, caller: &Caller, what: &str) -> Result<(), PluginError> {
+        let taint = self.taint();
+        if taint.is_empty() {
+            return Ok(());
+        }
+        let app = self.app()?;
+        let settings = app
+            .settings()
+            .map_err(|e| PluginError::unavailable(e.message))?;
+        match taint
+            .iter()
+            .map(|(o, _)| o)
+            .find(|o| crate::origins::rule_for(&settings, o).is_some())
+        {
+            Some(o) => Err(PluginError::holds_ruled_content(format!(
+                "{} can't save {what}: this run holds content from {}",
+                caller.plugin_name,
+                crate::origins::service_name(&settings, o)
+            ))),
+            None => Ok(()),
+        }
     }
 
     fn app(&self) -> Result<Arc<AppState>, PluginError> {
         self.state
             .upgrade()
-            .ok_or_else(|| PluginError::unavailable("Demios is closing"))
+            .ok_or_else(|| PluginError::unavailable("Almend is closing"))
+    }
+
+    /// Runs `f` on the database for the caller's add-on, which is always the caller's: an
+    /// add-on only reaches its own memory (ADR-0013 §5).
+    fn memory<T>(
+        &self,
+        caller: &Caller,
+        f: impl FnOnce(&rusqlite::Connection, &str) -> Result<T, PluginError>,
+    ) -> Result<T, PluginError> {
+        let app = self.app()?;
+        let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+        f(&db, caller.plugin_id.as_str())
     }
 
     fn db<T, E: std::fmt::Display>(
@@ -75,6 +121,10 @@ fn ready<'a, T: Send + 'a>(v: T) -> BoxFuture<'a, T> {
 }
 
 fn in_scope(c: &dn_store::chat::Conversation, scope: &ChatScope) -> bool {
+    // An incognito chat is never an add-on's, whatever its consent covers (#346).
+    if c.incognito {
+        return false;
+    }
     match scope {
         ChatScope::All => true,
         ChatScope::Projects(p) => c.project_id.is_some_and(|id| p.contains(&id)),
@@ -82,53 +132,117 @@ fn in_scope(c: &dn_store::chat::Conversation, scope: &ChatScope) -> bool {
     }
 }
 
+/// The first ruled origin of `origins` that `plugin` has no grant for.
+pub(crate) fn missing_grant(
+    db: &rusqlite::Connection,
+    settings: &crate::settings::Settings,
+    plugin: &dn_plugin_api::PluginId,
+    origins: &Origins,
+) -> Option<dn_core::origin::OriginId> {
+    origins
+        .iter()
+        .map(|(o, _)| o)
+        .find(|o| {
+            crate::origins::rule_for(settings, o).is_some()
+                && !store::has_origin_grant(db, plugin, o).unwrap_or(false)
+        })
+        .cloned()
+}
+
+/// What an add-on sees instead of stored content from a connected service with a data rule
+/// that it has no grant for (ADR-0022 Amendment A). The row keeps its place; `None` when
+/// every ruled origin of `origins` is granted to `plugin`, and the add-on may read it.
+fn left_out(
+    db: &rusqlite::Connection,
+    settings: &crate::settings::Settings,
+    plugin: &dn_plugin_api::PluginId,
+    origins: &Origins,
+) -> Option<String> {
+    origins
+        .iter()
+        .map(|(o, _)| o)
+        .find(|o| {
+            crate::origins::rule_for(settings, o).is_some()
+                && !store::has_origin_grant(db, plugin, o).unwrap_or(false)
+        })
+        .map(|o| {
+            format!(
+                "[Left out: this came from {}, which this add-on may not read.]",
+                crate::origins::service_name(settings, o)
+            )
+        })
+}
+
 impl HostBackend for AppBackend {
     fn list_conversations<'a>(
         &'a self,
-        _caller: &'a Caller,
+        caller: &'a Caller,
         scope: &'a ChatScope,
     ) -> BoxFuture<'a, Result<Vec<ConversationSummary>, PluginError>> {
-        let r = self.db(dn_store::chat::list_conversations).map(|v| {
-            v.into_iter()
-                .filter(|c| in_scope(c, scope))
-                .map(|c| ConversationSummary::new(c.id, c.project_id, c.title, c.updated_at))
-                .collect()
+        let r = self.db(|db| {
+            let v = dn_store::chat::list_conversations(db).map_err(|e| e.to_string())?;
+            let settings = crate::settings::load(db).map_err(|e| e.to_string())?;
+            Ok::<_, String>(
+                v.into_iter()
+                    .filter(|c| in_scope(c, scope))
+                    .map(|c| {
+                        let title =
+                            match left_out(db, &settings, &caller.plugin_id, &c.title_origins) {
+                                Some(marker) => marker,
+                                None => {
+                                    self.add_taint(&c.title_origins);
+                                    c.title
+                                }
+                            };
+                        ConversationSummary::new(c.id, c.project_id, title, c.updated_at)
+                    })
+                    .collect(),
+            )
         });
         ready(r)
     }
 
     fn read_messages<'a>(
         &'a self,
-        _caller: &'a Caller,
+        caller: &'a Caller,
         scope: &'a ChatScope,
         conversation: Id,
     ) -> BoxFuture<'a, Result<Vec<ChatMessage>, PluginError>> {
         let r = self
             .db(|db| {
-                let c = dn_store::chat::list_conversations(db)?
+                let c = dn_store::chat::list_conversations(db)
+                    .map_err(|e| e.to_string())?
                     .into_iter()
                     .find(|c| c.id == conversation);
-                match c {
-                    Some(c) if in_scope(&c, scope) => {
-                        dn_store::chat::list_messages(db, conversation).map(Some)
-                    }
-                    _ => Ok(None),
-                }
+                let Some(_) = c.filter(|c| in_scope(c, scope)) else {
+                    return Ok::<_, String>(None);
+                };
+                let msgs =
+                    dn_store::chat::list_messages(db, conversation).map_err(|e| e.to_string())?;
+                let settings = crate::settings::load(db).map_err(|e| e.to_string())?;
+                Ok(Some(
+                    msgs.into_iter()
+                        .filter_map(|m| {
+                            let role = match m.role {
+                                CoreRole::User => Role::User,
+                                CoreRole::Assistant => Role::Assistant,
+                                _ => return None,
+                            };
+                            let text = match left_out(db, &settings, &caller.plugin_id, &m.origins)
+                            {
+                                Some(marker) => marker,
+                                None => {
+                                    self.add_taint(&m.origins);
+                                    m.text()
+                                }
+                            };
+                            Some(ChatMessage::new(m.id, role, text, m.created_at))
+                        })
+                        .collect::<Vec<_>>(),
+                ))
             })
             .and_then(|m| {
                 m.ok_or_else(|| PluginError::not_allowed("That chat isn't one the add-on may read"))
-            })
-            .map(|msgs| {
-                msgs.into_iter()
-                    .filter_map(|m| {
-                        let role = match m.role {
-                            CoreRole::User => Role::User,
-                            CoreRole::Assistant => Role::Assistant,
-                            _ => return None,
-                        };
-                        Some(ChatMessage::new(m.id, role, m.text(), m.created_at))
-                    })
-                    .collect()
             });
         ready(r)
     }
@@ -137,40 +251,121 @@ impl HostBackend for AppBackend {
         &'a self,
         caller: &'a Caller,
     ) -> BoxFuture<'a, Result<Vec<MemoryItem>, PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            let settings =
+                crate::settings::load(db).map_err(|e| PluginError::failed(e.to_string()))?;
+            dn_memory::addon_list(db, addon)
+                .map_err(memory_err)?
+                .into_iter()
+                // One made from a service it may no longer read isn't handed back (it goes
+                // when the grant does; this covers a removal that hasn't run yet).
+                .filter(|(it, _)| {
+                    missing_grant(db, &settings, &caller.plugin_id, &it.origins).is_none()
+                })
+                .map(|(it, chats)| {
+                    self.add_taint(&it.origins);
+                    Ok(MemoryItem::new(
+                        parse_id(&it.id)?,
+                        it.text,
+                        chats.iter().filter_map(|c| parse_id(c).ok()).collect(),
+                        it.created_at / 1000,
+                        it.updated_at / 1000,
+                    ))
+                })
+                .collect()
+        }))
     }
 
     fn memory_add<'a>(
         &'a self,
         caller: &'a Caller,
-        _item: NewMemory,
+        chats: Option<&'a ChatScope>,
+        item: NewMemory,
     ) -> BoxFuture<'a, Result<Id, PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            // Under the lock of the write: a grant taken away meanwhile can't slip between.
+            let taint = self.taint();
+            if !taint.is_empty() {
+                let settings = crate::settings::load(db)
+                    .map_err(|e| PluginError::failed(e.to_string()))?;
+                if let Some(o) = missing_grant(db, &settings, &caller.plugin_id, &taint) {
+                    return Err(PluginError::not_allowed(format!(
+                        "{} may no longer read {}, so this wasn't saved",
+                        caller.plugin_name,
+                        crate::origins::service_name(&settings, &o)
+                    )));
+                }
+            }
+            // Only chats the add-on may read, and that still exist, can be sources.
+            if !item.sources.is_empty() {
+                let Some(scope) = chats else {
+                    return Err(PluginError::new(
+                        ErrorKind::PermissionDenied,
+                        format!("{} can't name chats without `chats.read`", caller.plugin_name),
+                    ));
+                };
+                for c in &item.sources {
+                    let ok = matches!(dn_store::chat::get_conversation(db, *c), Ok(conv) if in_scope(&conv, scope));
+                    if !ok {
+                        return Err(PluginError::new(
+                            ErrorKind::NotAllowed,
+                            format!("Chat {c} isn't one {} may read", caller.plugin_name),
+                        ));
+                    }
+                }
+            }
+            // Tagged with the add-on's own origin (ADR-0022): revoking or removing the
+            // add-on removes what it remembered.
+            let origin = dn_core::origin::OriginId::plugin(addon)
+                .map_err(|e| PluginError::failed(e.to_string()))?;
+            let stamp = dn_store::retention::stamp(db, &origin)
+                .map_err(|e| PluginError::failed(e.to_string()))?;
+            let chats: Vec<String> = item.sources.iter().map(Id::to_string).collect();
+            let it = dn_memory::addon_add(
+                db,
+                addon,
+                &item.text,
+                &chats,
+                // And what the run read: the memory goes with that content too.
+                Origins::one(origin, stamp).union(&taint),
+            )
+            .map_err(memory_err)?;
+            parse_id(&it.id)
+        }))
     }
 
     fn memory_update<'a>(
         &'a self,
         caller: &'a Caller,
-        _id: Id,
-        _text: String,
+        id: Id,
+        text: String,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        // An edit can't take on the run's origins: a new memory can.
+        if let Err(e) = self.refuse_if_tainted(caller, "this change to a memory; add a new one") {
+            return ready(Err(e));
+        }
+        ready(self.memory(caller, |db, addon| {
+            dn_memory::addon_update(db, addon, &id.to_string(), &text).map_err(memory_err)?;
+            Ok(())
+        }))
     }
 
     fn memory_delete<'a>(
         &'a self,
         caller: &'a Caller,
-        _id: Id,
+        id: Id,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            dn_memory::addon_delete(db, addon, &id.to_string()).map_err(memory_err)?;
+            Ok(())
+        }))
     }
 
     fn memory_clear<'a>(&'a self, caller: &'a Caller) -> BoxFuture<'a, Result<(), PluginError>> {
-        // Nothing can have been stored: there is nothing to clear.
-        if caller.origin == Origin::Deletion {
-            return ready(Ok(()));
-        }
-        ready(Err(not_offered(caller, "memory")))
+        ready(self.memory(caller, |db, addon| {
+            dn_memory::delete_addon(db, addon).map_err(memory_err)?;
+            Ok(())
+        }))
     }
 
     fn knowledge_search<'a>(
@@ -186,10 +381,90 @@ impl HostBackend for AppBackend {
     fn run_model<'a>(
         &'a self,
         caller: &'a Caller,
-        _slot: ModelSlot,
-        _prompt: ModelPrompt,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
     ) -> BoxFuture<'a, Result<String, PluginError>> {
-        ready(Err(not_offered(caller, "your models")))
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::run(app, caller.clone(), slot, prompt, self.taint()).await
+        })
+    }
+
+    fn run_model_with_receipt<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+        prompt: ModelPrompt,
+    ) -> BoxFuture<'a, Result<(String, dn_plugin_api::ReceiptId), PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::run_with_receipt(app, caller.clone(), slot, prompt, self.taint()).await
+        })
+    }
+
+    fn view_changed<'a>(
+        &'a self,
+        caller: &'a Caller,
+        view: String,
+    ) -> BoxFuture<'a, Result<(), PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::Addons::view_changed(&app, &caller.plugin_id, &view)
+        })
+    }
+
+    fn model_is_local<'a>(
+        &'a self,
+        caller: &'a Caller,
+        slot: ModelSlot,
+    ) -> BoxFuture<'a, Result<bool, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            let caller = caller.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                super::model::is_local(&app, &caller, slot)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
+    }
+
+    fn embed_texts<'a>(
+        &'a self,
+        caller: &'a Caller,
+        texts: Vec<String>,
+    ) -> BoxFuture<'a, Result<Embedding, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            super::model::embed(app, caller.clone(), texts).await
+        })
+    }
+
+    fn job_usage<'a>(
+        &'a self,
+        caller: &'a Caller,
+        days: u32,
+    ) -> BoxFuture<'a, Result<Vec<JobUsage>, PluginError>> {
+        Box::pin(async move {
+            let app = self.app()?;
+            // The add-on is the caller's, never an argument: it only sees its own usage.
+            let plugin = caller.plugin_id.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+                let usage = app
+                    .addons
+                    .jobs
+                    .usage_of(&db, &plugin, days)
+                    .ok_or_else(|| PluginError::unavailable("background jobs aren't running yet"))?
+                    .map_err(|e| PluginError::failed(format!("the local database failed: {e}")))?;
+                Ok(usage
+                    .into_iter()
+                    .map(|u| JobUsage::new(u.job_id, u.day, u.tokens, u.runs))
+                    .collect())
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?
+        })
     }
 
     fn call_tool<'a>(
@@ -204,6 +479,22 @@ impl HostBackend for AppBackend {
                 .executor
                 .clone()
                 .ok_or_else(|| PluginError::unavailable("Tools aren't available"))?;
+            // A connected service's content reaches an add-on only with its grant for that
+            // service (ADR-0022 Amendment A).
+            let origin = exec.origin_for(&capability_id);
+            if let Some(origin) = &origin {
+                let granted =
+                    self.db(|db| store::has_origin_grant(db, &caller.plugin_id, origin))?;
+                if !granted {
+                    return Err(PluginError::not_allowed(format!(
+                        "{} can't use {capability_id}: you haven't allowed it to read {}",
+                        caller.plugin_name,
+                        app.settings()
+                            .map(|s| crate::origins::service_name(&s, origin))
+                            .unwrap_or_else(|_| origin.to_string()),
+                    )));
+                }
+            }
             let job = match &caller.origin {
                 Origin::Job { job_id } => Some(job_id.clone()),
                 _ => None,
@@ -225,7 +516,14 @@ impl HostBackend for AppBackend {
                         ),
                     ));
                 }
-                super::jobs::hold_tool(&app, caller, job_id, &capability_id, &arguments)?;
+                super::jobs::hold_tool(
+                    &app,
+                    caller,
+                    job_id,
+                    &capability_id,
+                    &arguments,
+                    &self.taint(),
+                )?;
                 return Err(PluginError::new(
                     ErrorKind::Held,
                     "This call waits for your answer in Settings › Add-ons before it runs",
@@ -244,14 +542,58 @@ impl HostBackend for AppBackend {
                     }),
                 },
                 caller.allowed_tools.clone(),
-            );
+            )
+            // An add-on tool called from here starts with what this run read.
+            .with_origins(self.taint());
             let call = ToolCall {
                 id: Id::new().to_string(),
                 name: capability_id,
                 arguments,
             };
+            // Stamped when the call starts: a revocation while it runs refuses its result.
+            let stamped = match &origin {
+                Some(o) => {
+                    let s = self.db(|db| dn_store::retention::stamp(db, o))?;
+                    Origins::one(o.clone(), s)
+                }
+                None => Origins::new(),
+            };
             match exec.execute(&ctx, &call).await {
-                Ok(out) => Ok(tool_result(&out.output)),
+                Ok(out) => {
+                    if !stamped.is_empty() {
+                        self.db(|db| dn_store::retention::check_writable(db, &stamped))
+                            .map_err(|_| {
+                                PluginError::not_allowed(
+                                    "Access to this service ended while the tool ran",
+                                )
+                            })?;
+                    }
+                    // What another add-on's tool returns may hold a ruled service's content:
+                    // this add-on needs its own grant for each (ADR-0022 Amendment A).
+                    if !out.output.origins.is_empty() {
+                        let settings = app
+                            .settings()
+                            .map_err(|e| PluginError::unavailable(e.message))?;
+                        for (o, _) in out.output.origins.iter() {
+                            if crate::origins::rule_for(&settings, o).is_none() {
+                                continue;
+                            }
+                            let granted =
+                                self.db(|db| store::has_origin_grant(db, &caller.plugin_id, o))?;
+                            if !granted {
+                                return Err(PluginError::not_allowed(format!(
+                                    "{} can't read what this tool returned: it holds content \
+                                     from {}, which you haven't allowed it to read",
+                                    caller.plugin_name,
+                                    crate::origins::service_name(&settings, o)
+                                )));
+                            }
+                        }
+                    }
+                    self.add_taint(&stamped);
+                    self.add_taint(&out.output.origins);
+                    Ok(tool_result(&out.output).with_origins(&self.taint()))
+                }
                 Err(dn_core::CoreError::Cancelled) => {
                     Err(PluginError::cancelled("The tool call was stopped"))
                 }
@@ -283,6 +625,9 @@ impl HostBackend for AppBackend {
         key: String,
         value: serde_json::Value,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
+        if let Err(e) = self.refuse_if_tainted(caller, "a setting") {
+            return ready(Err(e));
+        }
         ready(self.db(|db| store::setting_set(db, &caller.plugin_id, &key, &value)))
     }
 
@@ -318,6 +663,9 @@ impl HostBackend for AppBackend {
         name: String,
         value: String,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
+        if let Err(e) = self.refuse_if_tainted(caller, "a secret") {
+            return ready(Err(e));
+        }
         // Claimed first, so "Delete all" finds it even if the keychain write half-fails.
         let r = self
             .db(|db| {
@@ -382,9 +730,23 @@ impl HostBackend for AppBackend {
         &'a self,
         caller: &'a Caller,
     ) -> BoxFuture<'a, Result<Vec<dn_plugin_api::HeldCall>, PluginError>> {
-        let r = self
-            .app()
-            .and_then(|app| super::jobs::held_of_addon(&app, &caller.plugin_id));
+        let r = self.app().and_then(|app| {
+            let calls = super::jobs::held_of_addon(&app, &caller.plugin_id)?;
+            let settings = app
+                .settings()
+                .map_err(|e| PluginError::unavailable(e.message))?;
+            let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+            Ok(calls
+                .into_iter()
+                // One holding a service it may no longer read isn't handed back.
+                .filter(|(_, o)| missing_grant(&db, &settings, &caller.plugin_id, o).is_none())
+                .map(|(c, o)| {
+                    // Its arguments hold what the run that queued it read.
+                    self.add_taint(&o);
+                    c
+                })
+                .collect())
+        });
         ready(r)
     }
 
@@ -407,7 +769,7 @@ impl HostBackend for AppBackend {
     ) -> BoxFuture<'a, Result<dn_plugin_api::HeldCall, PluginError>> {
         let r = self
             .app()
-            .and_then(|app| super::jobs::replace_held(&app, caller, id, arguments));
+            .and_then(|app| super::jobs::replace_held(&app, caller, id, arguments, &self.taint()));
         ready(r)
     }
 
@@ -451,20 +813,100 @@ impl HostBackend for AppBackend {
     fn db_execute<'a>(
         &'a self,
         caller: &'a Caller,
-        _sql: String,
-        _params: Vec<SqlValue>,
+        sql: String,
+        params: Vec<SqlValue>,
     ) -> BoxFuture<'a, Result<u64, PluginError>> {
-        ready(Err(not_offered(caller, "its own database")))
+        Box::pin(async move {
+            let app = self.app()?;
+            let taint = self.taint();
+            let c = caller.clone();
+            let (out, read) = tauri::async_runtime::spawn_blocking(move || {
+                // A write keeps what this run read: it needs every grant still, and none of
+                // its services revoked (ADR-0022 Amendment A). Checked under the database's
+                // lock, so a grant taken away meanwhile has its removal run after this write.
+                let allowed = || write_allowed(&app, &c, &taint);
+                super::db::execute(&app, &c, &sql, &params, &taint, allowed)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+            // What the statement read is this run's now, whether it worked or not.
+            self.add_taint(&read);
+            out.map_err(|e| self.masked(caller, e))
+        })
     }
 
     fn db_query<'a>(
         &'a self,
         caller: &'a Caller,
-        _sql: String,
-        _params: Vec<SqlValue>,
+        sql: String,
+        params: Vec<SqlValue>,
     ) -> BoxFuture<'a, Result<Vec<Row>, PluginError>> {
-        ready(Err(not_offered(caller, "its own database")))
+        Box::pin(async move {
+            let app = self.app()?;
+            let c = caller.clone();
+            let (out, read, granted) = tauri::async_runtime::spawn_blocking(move || {
+                let (out, read) = super::db::query(&app, &c, &sql, &params);
+                let granted = read_allowed(&app, &c, &read);
+                (out, read, granted)
+            })
+            .await
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+            // Rows from a service the add-on may no longer read aren't handed over, even if
+            // its database still holds some (a removal still pending).
+            granted?;
+            self.add_taint(&read);
+            out.map_err(|e| self.masked(caller, e))
+        })
     }
+}
+
+/// Whether `caller` may read content from every ruled service in `read` (it has the grant).
+/// Blocking.
+fn read_allowed(app: &AppState, caller: &Caller, read: &Origins) -> Result<(), PluginError> {
+    if read.is_empty() {
+        return Ok(());
+    }
+    let settings = app
+        .settings()
+        .map_err(|e| PluginError::unavailable(e.message))?;
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    match missing_grant(&db, &settings, &caller.plugin_id, read) {
+        Some(o) => Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// Whether `caller`'s run, holding `taint`, may write: every ruled service it read is still
+/// granted, and none was revoked meanwhile. Blocking.
+pub(super) fn write_allowed(
+    app: &AppState,
+    caller: &Caller,
+    taint: &Origins,
+) -> Result<(), PluginError> {
+    if taint.is_empty() {
+        return Ok(());
+    }
+    let settings = app
+        .settings()
+        .map_err(|e| PluginError::unavailable(e.message))?;
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    if let Some(o) = missing_grant(&db, &settings, &caller.plugin_id, taint) {
+        return Err(PluginError::not_allowed(format!(
+            "{} may no longer read {}, so this wasn't saved",
+            caller.plugin_name,
+            crate::origins::service_name(&settings, &o)
+        )));
+    }
+    dn_store::retention::check_writable(&db, taint).map_err(|_| {
+        PluginError::not_allowed(format!(
+            "{} can't save this: access to a service it read ended",
+            caller.plugin_name
+        ))
+    })
 }
 
 /// MCP-shaped output → what the add-on sees.
@@ -480,12 +922,15 @@ fn tool_result(out: &McpCallOutput) -> ToolResult {
     r
 }
 
-/// What the add-on returned → the executor's output.
-fn mcp_output(r: ToolResult) -> McpCallOutput {
+/// What the add-on returned → the executor's output. `taint` is what the host handed the
+/// run: the output carries it whatever the add-on declared, and what it declared too (it
+/// can add to its tag, never take from it).
+fn mcp_output(r: ToolResult, taint: &Origins) -> McpCallOutput {
     McpCallOutput {
         content: serde_json::json!([{ "type": "text", "text": r.text }]),
         structured_content: r.structured,
         is_error: r.is_error,
+        origins: taint.union(&r.origins),
     }
 }
 
@@ -552,12 +997,57 @@ impl dn_tools::InProcessTool for ToolBridge {
                 ctx.run_id,
                 ctx.allowed_tools.clone(),
             );
-            let host = Host::new(AppBackend::new(&state), self.grants.clone(), caller);
+            // Called from a run that read a ruled service's content (a chat's, another
+            // add-on's, a held call's): its arguments may hold it, so this add-on needs its
+            // own grant for it (ADR-0022 Amendment A), and its run starts with it.
+            if !ctx.origins.is_empty() {
+                let settings = state
+                    .settings()
+                    .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.message))?;
+                let db = state
+                    .db()
+                    .map_err(|e| ToolError::new(id, ToolErrorKind::Unavailable, e.message))?;
+                for (o, _) in ctx.origins.iter() {
+                    if crate::origins::rule_for(&settings, o).is_none() {
+                        continue;
+                    }
+                    if !store::has_origin_grant(&db, &self.manifest.id, o).unwrap_or(false) {
+                        let service = crate::origins::service_name(&settings, o);
+                        let why = format!(
+                            "{} can't be used here: this chat has content from {service}, \
+                             which you haven't allowed {} to read.",
+                            self.manifest.name, self.manifest.name
+                        );
+                        return Err(ToolError::new(
+                            id,
+                            ToolErrorKind::Blocked,
+                            format!("the run holds {o}, which this add-on may not read"),
+                        )
+                        .with_person_message(why.clone())
+                        .with_model_message(why));
+                    }
+                }
+            }
+            let backend = AppBackend::new(&state);
+            backend.add_taint(&ctx.origins);
+            let host = Host::new(
+                Arc::clone(&backend) as Arc<dyn HostBackend>,
+                self.grants.clone(),
+                caller,
+            );
             let cancel = dn_plugin_api::CancelToken::new();
             let _cancel_on_drop = CancelOnDrop(cancel.clone());
             let input = ToolInput::new(arguments, cancel);
             match guarded(self.handler.call(&host, input)).await {
-                Some(Ok(r)) => Ok(mcp_output(r)),
+                Some(Ok(r)) => Ok(mcp_output(r, &backend.taint())),
+                // The message may quote what the run read: a tagged run's isn't passed on
+                // (an error carries no origins).
+                Some(Err(_)) if !backend.taint().is_empty() => Err(ToolError::new(
+                    id,
+                    ToolErrorKind::ToolFailed,
+                    "the handler failed in a run that holds a connected service's content",
+                )
+                .with_model_message(format!("{} reported an error.", self.manifest.name))),
                 Some(Err(e)) => Err(ToolError::new(id, ToolErrorKind::ToolFailed, &e.message)
                     .with_model_message(e.message)),
                 None => {
@@ -565,7 +1055,7 @@ impl dn_tools::InProcessTool for ToolBridge {
                     Err(
                         ToolError::new(id, ToolErrorKind::ToolFailed, "the handler panicked")
                             .with_model_message(format!(
-                                "{} stopped after an error and is off until Demios restarts.",
+                                "{} stopped after an error and is off until Almend restarts.",
                                 self.manifest.name
                             )),
                     )
@@ -594,11 +1084,52 @@ impl Addons {
         job_id: &str,
         tier: Option<dn_core::capability::RiskTier>,
         run: Id,
-    ) -> Host {
-        Host::new(
-            AppBackend::new(state),
+    ) -> (Host, Arc<AppBackend>) {
+        let backend = AppBackend::new(state);
+        let host = Host::new(
+            Arc::clone(&backend) as Arc<dyn HostBackend>,
             grants,
             Caller::for_job_at(manifest, job_id, run, tier),
-        )
+        );
+        (host, backend)
+    }
+}
+
+fn parse_id(s: &str) -> Result<Id, PluginError> {
+    serde_json::from_value(serde_json::Value::String(s.to_owned()))
+        .map_err(|_| PluginError::failed(format!("a stored id `{s}` is damaged")))
+}
+
+fn memory_err(e: dn_memory::MemoryError) -> PluginError {
+    use dn_memory::MemoryError as M;
+    match e {
+        M::Off => PluginError::unavailable("Memory is off, so nothing is remembered"),
+        M::NotFound(_) => PluginError::new(
+            ErrorKind::NotAllowed,
+            "That isn't one of this add-on's memories",
+        ),
+        M::Invalid(m) => PluginError::invalid(m),
+        M::OriginRemoved => PluginError::new(
+            ErrorKind::NotAllowed,
+            "This add-on's data was removed, so it can't be remembered again",
+        ),
+        other => PluginError::failed(format!("the local database failed: {other}")),
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    #[test]
+    fn an_incognito_chat_is_never_in_an_add_ons_scope() {
+        let c = dn_store::open_in_memory(&[]).unwrap();
+        let p = dn_store::project::create_project(&c, "Trips").unwrap();
+        let normal = dn_store::chat::create_conversation_with(&c, "a", Some(p.id), false).unwrap();
+        let secret = dn_store::chat::create_conversation_with(&c, "b", Some(p.id), true).unwrap();
+        for scope in [ChatScope::All, ChatScope::Projects(vec![p.id])] {
+            assert!(in_scope(&normal, &scope));
+            assert!(!in_scope(&secret, &scope), "{scope:?}");
+        }
     }
 }
