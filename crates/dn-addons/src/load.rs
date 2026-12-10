@@ -253,6 +253,27 @@ fn from_signed(
     let Some(signed) = signed.filter(|s| s.enabled) else {
         return (Grants::none(), Vec::new(), false);
     };
+    // A request or an origin listed twice is ambiguous (the first parse refuses it; this is
+    // the second check): nothing is granted.
+    let twice = |hashes: Vec<[u8; 32]>| {
+        let mut sorted = hashes;
+        sorted.sort_unstable();
+        sorted.windows(2).any(|w| w[0] == w[1])
+    };
+    let origin_keys: Vec<_> = signed.origins.iter().map(|o| &o.origin).collect();
+    if twice(
+        signed
+            .permissions
+            .iter()
+            .map(|p| p.request_sha256)
+            .collect(),
+    ) || origin_keys
+        .iter()
+        .enumerate()
+        .any(|(i, o)| origin_keys[..i].contains(o))
+    {
+        return (Grants::none(), Vec::new(), false);
+    }
     let requests: Vec<([u8; 32], Permission)> = manifest
         .permissions
         .iter()
@@ -731,6 +752,32 @@ mod tests {
             ..signed
         };
         assert!(!from_signed(&given, Some(&odd)).0.allows(Permission::Memory));
+    }
+
+    /// A request listed twice is ambiguous: nothing is granted, so a "no" can't be followed by
+    /// a "yes" for the same request.
+    #[test]
+    fn a_request_listed_twice_grants_nothing() {
+        let m = PluginManifest::new(PluginId::new("twin").unwrap(), "Twin", "1.0.0")
+            .with_permission(dn_plugin_api::PermissionRequest::Memory);
+        let yes = allow(&m, &dn_plugin_api::PermissionRequest::Memory);
+        let no = SignedPermission {
+            allowed: false,
+            ..yes.clone()
+        };
+        let both = SignedGrants {
+            plugin: m.id.clone(),
+            enabled: true,
+            permissions: vec![no, yes.clone()],
+            origins: vec![],
+        };
+        let (g, origins, _) = from_signed(&m, Some(&both));
+        assert!(!g.allows(Permission::Memory) && origins.is_empty());
+        let once = SignedGrants {
+            permissions: vec![yes],
+            ..both
+        };
+        assert!(from_signed(&m, Some(&once)).0.allows(Permission::Memory));
     }
 
     /// ADR-0014 §6a: an origin counts only while the permission whose request declares it is
