@@ -114,6 +114,7 @@ pub(crate) async fn send(mut call: Call<'_>) -> Result<reqwest::Response, CoreEr
         if status.as_u16() == 400
             && let Some(body) = call.body.as_ref()
             && let Some(e) = schema_rejected(call.provider_id, body, &text)
+                .or_else(|| effort_rejected(call.provider_id, body, &text))
         {
             return Err(e);
         }
@@ -169,6 +170,24 @@ fn schema_rejected(provider_id: &str, body: &Value, error_text: &str) -> Option<
         ),
         format!(
             "{provider_id}: response schema rejected (HTTP 400{})",
+            error_label(error_text)
+        ),
+        vec![],
+    ))
+}
+
+/// A reasoning effort the model refused (#699). Never retried without it: the provider's
+/// default effort could turn thinking back on.
+fn effort_rejected(provider_id: &str, body: &Value, error_text: &str) -> Option<CoreError> {
+    let effort = get_path(body, "reasoning.effort")?.as_str()?;
+    if !error_text.to_ascii_lowercase().contains("reasoning") {
+        return None;
+    }
+    let model = body["model"].as_str().unwrap_or("this model");
+    Some(unavailable(
+        format!("{model} refused the reasoning effort `{effort}`. Choose another model."),
+        format!(
+            "{provider_id}: reasoning effort `{effort}` rejected (HTTP 400{})",
             error_label(error_text)
         ),
         vec![],

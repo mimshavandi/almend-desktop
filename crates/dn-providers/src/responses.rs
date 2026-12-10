@@ -15,10 +15,9 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-const OPTIONAL: &[OptionalParam] = &[
-    OptionalParam::new("temperature"),
-    OptionalParam::new("reasoning"),
-];
+// `reasoning` isn't optional: dropped, OpenAI's default effort could turn thinking back on.
+// A refused effort fails clearly (`http::send`).
+const OPTIONAL: &[OptionalParam] = &[OptionalParam::new("temperature")];
 
 /// The fewest output tokens the Responses API accepts.
 const MIN_OUTPUT_TOKENS: u32 = 16;
@@ -164,12 +163,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                 }
                 "response.output_text.annotation.added" => {
                     let a = &v["annotation"];
-                    // Kept to the pages a message can show; a repeat of one page isn't
-                    // counted.
+                    // `Citations::add` checks each page, drops repeats and caps the count.
                     if a["type"] == "url_citation"
                         && let Some(url) = a["url"].as_str()
-                        && cites.len() < crate::web_search::MAX_CITATIONS
-                        && !cites.iter().any(|c| c.url == url)
                     {
                         let n = |k: &str| a[k].as_u64().unwrap_or(0) as usize;
                         cites.push(Cite {

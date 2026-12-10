@@ -1492,6 +1492,63 @@ async fn openai_without_native_search_sends_no_search_tool() {
     assert!(b.get("max_tool_calls").is_none(), "{b}");
 }
 
+/// Pages that aren't web addresses don't count toward the cap: after 60 of them, a real
+/// page is still kept (#699).
+#[tokio::test]
+async fn openai_invalid_citations_dont_crowd_out_a_real_one() {
+    let ann = |url: &str| {
+        let a = json!({"type": "response.output_text.annotation.added", "item_id": "msg_1",
+            "output_index": 0, "content_index": 0,
+            "annotation": {"type": "url_citation", "url": url, "title": "t",
+                "start_index": 0, "end_index": 4}});
+        format!("data: {a}\n\n")
+    };
+    let mut body = String::from(
+        "data: {\"type\":\"response.output_text.delta\",\"item_id\":\"msg_1\",\"output_index\":0,\"delta\":\"Rust\"}\n\n",
+    );
+    for i in 0..60 {
+        body.push_str(&ann(&format!("javascript:alert({i})")));
+    }
+    body.push_str(&ann("https://example.org/rust"));
+    body.push_str("data: {\"type\":\"response.completed\",\"response\":{\"usage\":{}}}\n\n");
+    let srv = serve(vec![Reply::inline(200, "text/event-stream", &body)]).await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    let mut req = request("byok:openai:gpt-5-mini", "chat.reply");
+    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    let evs = collect(&*p, req).await.unwrap();
+    let urls: Vec<String> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::WebCitations { citations } => Some(citations.clone()),
+            _ => None,
+        })
+        .flatten()
+        .map(|c| c.url)
+        .collect();
+    assert_eq!(urls, ["https://example.org/rust"]);
+}
+
+/// A reasoning effort OpenAI refuses fails clearly, naming the model and the effort; it's
+/// never retried without it, where OpenAI's default could turn thinking back on (#699).
+#[tokio::test]
+async fn openai_refused_reasoning_effort_fails_clearly_without_a_retry() {
+    let srv = serve(vec![Reply::inline(
+        400,
+        "application/json",
+        r#"{"error":{"message":"Unsupported value: 'reasoning.effort' does not support 'minimal' with this model.","type":"invalid_request_error","param":"reasoning.effort","code":"unsupported_value"}}"#,
+    )])
+    .await;
+    let p = build(cfg("openai", ProviderKind::OpenAi, &srv.base)).unwrap();
+    match collect(&*p, request("byok:openai:gpt-5-mini", "chat.title")).await {
+        Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
+            user_message.contains("gpt-5-mini") && user_message.contains("`minimal`"),
+            "{user_message}"
+        ),
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(srv.requests().len(), 1, "not retried");
+}
+
 /// A search OpenAI reports as failed ends the call with a clear error, never an
 /// unsearched answer.
 #[tokio::test]
