@@ -596,6 +596,7 @@ export function createMockApi(): Api {
   const listed = (): ModelCatalog => ({
     slots: [
       { slot_id: "chat", label: "Chat", description: "Answers in conversations.", capability: "chat" },
+      { slot_id: "fast", label: "Background", description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.", capability: "chat" },
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [

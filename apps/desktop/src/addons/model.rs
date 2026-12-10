@@ -4,8 +4,9 @@
 //!
 //! - **Which model.** `ModelSlot::Chat` is the model chosen in Settings › Models › Chat,
 //!   resolved like a chat's. Never another model in its place: an empty slot or a model that
-//!   can't run here is an `Unavailable` error naming it. `ModelSlot::Background` isn't
-//!   offered yet (its slot isn't shown in Settings), and says so.
+//!   can't run here is an `Unavailable` error naming it. `ModelSlot::Background` is the model
+//!   chosen in Settings › Models › Background, resolved the same way and never standing in
+//!   for Chat (or the other way round): with none chosen, the call fails and says so.
 //! - **Local models only** (per add-on, on until the person turns it off): a model that
 //!   doesn't run on this computer is refused, naming the switch.
 //! - **What the model gets:** a fixed host header naming the add-on, the add-on's
@@ -35,38 +36,49 @@ use std::sync::Arc;
 pub use dn_addons::model::{DEFAULT_MAX_OUTPUT, MAX_OUTPUT};
 use dn_addons::model::{header, tokens_so_far};
 
-/// The help under "Use your Chat model" on the consent screen and the add-on's page, as
-/// approved in the Design System (v49). Only a model on this computer counts as local
+/// The help under "Use your models" on the consent screen and the add-on's page, as
+/// approved in the Design System (v49, ModelSlots v80). Only a model on this computer counts as local
 /// (`ModelRef::Local`). The UI's copy (`addonText.ts`) is kept the same by a test.
-pub const CONSENT_TEXT: &str = "Can use your Chat model. It may send what it reads to that \
-model. With \u{201c}Local models only\u{201d} on, it uses only a model on this computer.";
+pub const CONSENT_TEXT: &str = "Can use your Chat and Background models. It may send what it \
+reads to them. With \u{201c}Local models only\u{201d} on, it uses only models on this computer.";
 
 /// The model the add-on's slot resolves to. Blocking (settings, keychain).
 fn resolve(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<ModelRef, PluginError> {
     let name = &caller.plugin_name;
-    match slot {
-        ModelSlot::Chat => {}
-        _ => {
-            return Err(PluginError::unavailable(format!(
-                "{name} asked for your Background model, which this version doesn't offer to \
-                 add-ons yet"
-            )));
-        }
-    }
+    let label = slot_label(slot);
     let settings = app
         .settings()
         .map_err(|e| PluginError::unavailable(e.message))?;
     let keys = crate::models::provider_keys(&app.keys);
-    app.agent
-        .resolve_model(&settings, &app.models, &keys)
-        .map_err(|e| {
-            // The reason names the model; the add-on learns only that it isn't usable.
-            tracing::info!(addon = %caller.plugin_id.as_str(), "add-on model: {}", e.message);
-            PluginError::unavailable(format!(
-                "{name} can't use your Chat model right now: choose one that works in \
-                 Settings › Models"
-            ))
-        })
+    let resolved = match slot {
+        ModelSlot::Chat => app.agent.resolve_model(&settings, &app.models, &keys),
+        // No model chosen: the job waits and says why. Never the Chat model in its place.
+        _ => app
+            .agent
+            .resolve_background_model(&settings, &app.models, &keys)
+            .ok_or_else(|| {
+                PluginError::unavailable(format!(
+                    "{name} asked for your Background model, and none is chosen. Choose one in \
+                     Settings › Models."
+                ))
+            })?,
+    };
+    resolved.map_err(|e| {
+        // The reason names the model; the add-on learns only that it isn't usable.
+        tracing::info!(addon = %caller.plugin_id.as_str(), "add-on model: {}", e.message);
+        PluginError::unavailable(format!(
+            "{name} can't use your {label} model right now: choose one that works in \
+             Settings › Models"
+        ))
+    })
+}
+
+/// The slot's name as Settings › Models shows it.
+fn slot_label(slot: ModelSlot) -> &'static str {
+    match slot {
+        ModelSlot::Chat => "Chat",
+        _ => "Background",
+    }
 }
 
 fn local_only(app: &AppState, caller: &Caller) -> Result<bool, PluginError> {
@@ -330,11 +342,12 @@ async fn run_model_of(
             check_budget(&app, &caller, job.as_ref())?;
             let model = resolve(&app, &caller, slot)?;
             let refused = local_only(&app, &caller)? && !matches!(model, ModelRef::Local { .. });
-            app.addons.note_cloud_refused(&caller.plugin_id, refused);
+            app.addons
+                .note_cloud_refused(&caller.plugin_id, refused.then(|| slot_label(slot)));
             if refused {
                 return Err(PluginError::new(
                     ErrorKind::NotAllowed,
-                    super::cloud_refused_text(&caller.plugin_name),
+                    super::cloud_refused_text(&caller.plugin_name, slot_label(slot)),
                 ));
             }
             let settings = app
@@ -354,9 +367,10 @@ async fn run_model_of(
                     crate::agent::model_error(e).message
                 );
                 PluginError::unavailable(format!(
-                    "{} can't use your Chat model right now: choose one that works in \
+                    "{} can't use your {} model right now: choose one that works in \
                      Settings › Models",
-                    caller.plugin_name
+                    caller.plugin_name,
+                    slot_label(slot)
                 ))
             })?;
             let measured = crate::chat::measured_context(&app, &model);
@@ -641,7 +655,10 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
-        assert_eq!(e.message, super::super::cloud_refused_text("Mailer"));
+        assert_eq!(
+            e.message,
+            super::super::cloud_refused_text("Mailer", "Chat")
+        );
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
         store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
         // Whether the slot resolves here depends on the remote server being configured; the
@@ -827,9 +844,18 @@ mod tests {
         assert_eq!(runs, 1, "the stopped run is in usage too");
     }
 
+    /// Moves the model from the Chat slot to the Background slot.
+    fn background_only(st: &Arc<AppState>) {
+        let mut settings = st.settings().unwrap();
+        let model = settings.slots.remove("chat").unwrap();
+        settings.slots.insert("fast".into(), model);
+        st.save_settings(&settings).unwrap();
+    }
+
     #[tokio::test(flavor = "multi_thread")]
-    async fn background_isnt_offered_and_bad_prompts_are_refused() {
-        let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
+    async fn an_empty_background_slot_waits_and_says_why_never_the_chat_model() {
+        let rec = Arc::new(Rec::default());
+        let st = state("local:qwen3-8b-q4_k_m", rec.clone());
         let e = run(
             Arc::clone(&st),
             caller(),
@@ -840,7 +866,65 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(e.kind, ErrorKind::Unavailable);
-        assert!(e.message.contains("Background"));
+        assert_eq!(
+            e.message,
+            "Mailer asked for your Background model, and none is chosen. Choose one in \
+             Settings › Models."
+        );
+        assert!(
+            rec.0.lock().unwrap().is_empty(),
+            "the Chat model never ran it"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_local_background_model_answers_and_chat_stays_empty() {
+        let rec = Arc::new(Rec::default());
+        let st = state("local:qwen3-8b-q4_k_m", rec.clone());
+        background_only(&st);
+        let answer = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Background,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer, "Summary: lunch moved");
+        assert!(is_local(&st, &caller(), ModelSlot::Background).unwrap());
+        // The Chat slot is empty, so Chat is still refused: the slots don't stand in for each other.
+        let e = run(st, caller(), ModelSlot::Chat, prompt(), Default::default())
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::Unavailable);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cloud_background_model_is_refused_while_local_models_only_is_on() {
+        let rec = Arc::new(Rec::default());
+        let st = state("remote:box:big-model", rec.clone());
+        background_only(&st);
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Background,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
+        assert_eq!(
+            e.message,
+            super::super::cloud_refused_text("Mailer", "Background")
+        );
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn bad_prompts_are_refused() {
+        let st = state("local:qwen3-8b-q4_k_m", Arc::new(Rec::default()));
         for bad in [0, MAX_OUTPUT + 1] {
             let e = run(
                 Arc::clone(&st),
