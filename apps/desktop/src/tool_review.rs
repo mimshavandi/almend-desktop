@@ -515,6 +515,29 @@ fn marked_by(settings: &Settings, c: &McpCapability) -> Option<ApprovalMark> {
     }
 }
 
+/// Sets or clears the person's own "always ask first" mark on `cap` in `settings`. A mark
+/// from the Connect list can't be cleared. Clearing also drops the stored choice, so an
+/// older "run without asking" never comes back by itself.
+fn set_always_ask(settings: &mut Settings, cap: &McpCapability, on: bool) -> IpcResult<()> {
+    if !on && catalogue_marks(settings, cap) {
+        return Err(IpcError::invalid(
+            "The Connect list marks this tool, so it can't be turned off here.",
+        ));
+    }
+    let mut ov = settings
+        .tool_overrides
+        .remove(&cap.spec.id)
+        .unwrap_or_default();
+    ov.approval_required = on;
+    if !on {
+        ov.approval = None;
+    }
+    if ov != CapabilityOverride::default() {
+        settings.tool_overrides.insert(cap.spec.id.clone(), ov);
+    }
+    Ok(())
+}
+
 /// A tool the user marked reviewed, with the fingerprint the screen showed them.
 #[derive(Clone, Debug, Deserialize)]
 pub struct Reviewed {
@@ -616,8 +639,8 @@ impl crate::state::AppState {
     }
 
     /// Marks a tool "always ask first", or takes the person's own mark off (#330). A mark
-    /// from the Connect catalogue can't be taken off here. The person's stored choice
-    /// stays, but isn't used while the mark is on. Blocking (settings).
+    /// from the Connect catalogue can't be taken off here. Taking it off also clears the
+    /// stored choice, so the tool asks again. Blocking (settings).
     pub fn set_mcp_tool_always_ask(
         &self,
         server_id: &str,
@@ -635,16 +658,7 @@ impl crate::state::AppState {
             .iter()
             .find(|c| c.spec.id == id)
             .ok_or_else(|| IpcError::new("not_found", "That tool isn't offered any more."))?;
-        if !on && catalogue_marks(&settings, cap) {
-            return Err(IpcError::invalid(
-                "The Connect list marks this tool, so it can't be turned off here.",
-            ));
-        }
-        let mut ov = settings.tool_overrides.remove(&id).unwrap_or_default();
-        ov.approval_required = on;
-        if ov != CapabilityOverride::default() {
-            settings.tool_overrides.insert(id, ov);
-        }
+        set_always_ask(&mut settings, cap, on)?;
         self.save_settings(&settings)?;
         self.apply_tool_policy(exec, None)?;
         self.mcp_tools_view(server_id)
@@ -797,6 +811,88 @@ mod tests {
             views(&settings, "mail", true, &caps)[0].approval_required_by,
             Some(ApprovalMark::Catalogue)
         );
+    }
+
+    #[test]
+    fn taking_the_mark_off_clears_it_and_the_old_choice_and_a_catalogue_mark_stays() {
+        let send = tool("send", "Sends mail", read_only());
+        let mut settings = Settings::default();
+        let caps = connect(&settings, "mail", std::slice::from_ref(&send), true);
+        let cap = find(&caps, "send");
+
+        // On, over an older "run without asking".
+        settings.tool_overrides.insert(
+            "mcp.mail.send".into(),
+            CapabilityOverride {
+                approval: Some(ApprovalPolicy::Auto),
+                ..Default::default()
+            },
+        );
+        set_always_ask(&mut settings, cap, true).unwrap();
+        let ov = &settings.tool_overrides["mcp.mail.send"];
+        assert!(ov.approval_required);
+        // Off: the mark and the old choice are gone, and nothing is left stored.
+        set_always_ask(&mut settings, cap, false).unwrap();
+        assert!(!settings.tool_overrides.contains_key("mcp.mail.send"));
+        // Other fields stay (a risk level the person set).
+        settings.tool_overrides.insert(
+            "mcp.mail.send".into(),
+            CapabilityOverride {
+                risk: Some(RiskTier::Destructive),
+                approval_required: true,
+                ..Default::default()
+            },
+        );
+        set_always_ask(&mut settings, cap, false).unwrap();
+        let ov = &settings.tool_overrides["mcp.mail.send"];
+        assert!(!ov.approval_required && ov.risk == Some(RiskTier::Destructive));
+
+        // The Connect list's mark can't be cleared, and nothing changes.
+        settings.connect_tools.insert(
+            "mail".into(),
+            crate::connect::ToolRules {
+                tools: vec![crate::connect::Tool {
+                    name: "send".into(),
+                    risk: RiskTier::ExternalWrite,
+                    approval_required: true,
+                }],
+                only_listed: false,
+            },
+        );
+        let before = settings.tool_overrides.clone();
+        let e = set_always_ask(&mut settings, cap, false).unwrap_err();
+        assert_eq!(e.code, "invalid_input");
+        assert_eq!(settings.tool_overrides, before);
+    }
+
+    #[test]
+    fn a_tool_that_isnt_offered_any_more_cant_be_marked() {
+        let conn = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        let mut st = crate::state::AppState::new(
+            conn,
+            crate::models::ModelRegistry::default(),
+            crate::secrets::Keys::memory(),
+        );
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let ledger = dn_store::open_in_memory(&crate::state::migration_sets()).unwrap();
+        st.executor = Some(std::sync::Arc::new(dn_tools::Executor::new(
+            std::sync::Arc::new(gate),
+            std::sync::Arc::new(std::sync::Mutex::new(ledger)),
+        )));
+        st.set_mcp_servers(vec![dn_tools::McpServerConfig::http(
+            "mail",
+            "https://mcp.example.test/mcp",
+        )])
+        .unwrap();
+        let e = st
+            .set_mcp_tool_always_ask("mail", "send", true)
+            .unwrap_err();
+        assert_eq!(e.code, "not_found");
+        let e = st
+            .set_mcp_tool_always_ask("gone", "send", true)
+            .unwrap_err();
+        assert_eq!(e.code, "not_found");
+        assert!(st.settings().unwrap().tool_overrides.is_empty());
     }
 
     #[test]
