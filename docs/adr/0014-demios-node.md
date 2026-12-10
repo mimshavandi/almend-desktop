@@ -309,8 +309,17 @@ Steps 7 and 8 run in one transaction. It first checks step 3's membership and `a
 
 Strict verification means S below the group order, and neither the key nor R of small order, so one consent has one valid signature per key. Whatever dn-sync's Ed25519 check (aws-lc-rs) doesn't refuse itself is checked before it, with no new crate: S against the order, and the key and R against the known small-order encodings.
 
+#### The signed envelope, shared by every message kind
+
+The add-on consent is the first of several signed messages a paired device sends the Node, and the generic part is shared. Every kind is `<label> v1`, a newline and one JSON object in `canonical_json` form, signed with the device's Ed25519 key. The object always holds the envelope's fields: `node`, `signer`, `signed_at`, `nonce` (128 bits, lowercase hex) and `replaces` (always written, `null` or a nonce). The kind's own fields sit beside them. The Node checks every kind the same way, in steps 1 to 4 above: the size cap, the label, the canonical round trip, the Node's id, the signer (a current member of a kind the message allows, strict Ed25519, `signed_at` not before its `added_at`), and the 10-minute window either way. The kind's own checks follow. Applying a message is one `BEGIN IMMEDIATE` transaction. It checks membership and `added_at` again inside the transaction. `replaces` must equal the kind's own record of its last applied nonce (`superseded`); a kind with no chain keeps no record, so its `replaces` must be `null`. It then records the nonce, runs the kind's writes and commits, all or nothing. There is one nonce table, `sync_signed_nonces` in dn-sync's migrations, keyed by (`signer`, `nonce`) whatever the label. A nonce used under one label is therefore `replayed` under any other. The 20-minute keep and the caps (128 live nonces per signer, 4,096 in all, refused at a cap and never evicted) count every kind together. A new message kind plugs in by:
+- naming its label, its size cap and the device kinds that may sign it;
+- supplying a parser for its own fields that refuses any field it doesn't know;
+- adding its own checks after step 4, and its writes and its last-nonce record (if it has one) to the shared apply.
+
+It adds no table for nonces and no new trust rule.
+
 #### The nonce table
-`app_addon_consent_nonces`, in dn-addons' migrations: `signer` (device id), `nonce` (16 bytes), `recorded_at` and `expires_at` (Unix milliseconds), with the pair (`signer`, `nonce`) as the key. A nonce counts as used when that pair is in the table: two signers may draw the same bytes.
+`sync_signed_nonces`, in dn-sync's migrations and shared by every signed message kind (below): `signer` (device id), `nonce` (16 bytes), `recorded_at` and `expires_at` (Unix milliseconds), with the pair (`signer`, `nonce`) as the key. A nonce counts as used when that pair is in the table: two signers may draw the same bytes.
 - **A nonce is recorded only for a consent that passed every other check,** as the Relay takes a slot only for a request that can work.
 - **It's kept for 20 minutes after it's recorded:** two windows, as the Relay keeps its nonces for twice its skew. After that, `signed_at` is outside the window, so a replay fails step 4. Step 7 refuses it too, once any later consent was applied, and so does the tombstone after "Delete all".
 - **Rows past `expires_at` are deleted** at start and before each insert.
@@ -336,7 +345,7 @@ Strict verification means S below the group order, and neither the key nor R of 
   - The person allows them again from a current desktop.
 - **Pairing again always means a new device id.** dn-sync derives the id from the device's keys, and today refuses to add again any id or signing key the group ever listed, removed ones included (`DeviceList::add`, the membership chain's `Add`). So a removed desktop pairs again only with new keys. This ADR relies on that within a group. Where it can't hold, as after "Delete all" clears the Node's device list, `before_pairing` and the tombstone still refuse a consent signed before the device joined.
 - **The Node's terminal is read-only for add-ons:** `dn node addons` lists them, what each may do, their jobs and today's usage. It changes nothing.
-- **"Delete all" for add-ons** (one add-on's data, or all add-ons' data, §8) clears `app_addon_signed_consent` with the rest. It never clears `app_addon_consent_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
+- **"Delete all" for add-ons** (one add-on's data, or all add-ons' data, §8) clears `app_addon_signed_consent` with the rest. It never clears `sync_signed_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
 - **A wipe of the Node** (`dn node delete-all`) deletes the whole database, these tables with it, and the Node's device keys. It relies on something else: the Node comes back with new device keys, so a consent signed before names a Node id that no longer exists and is refused (`wrong_node`).
 
 #### Security review
@@ -378,7 +387,7 @@ Strict verification means S below the group order, and neither the key nor R of 
   - the refusal codes `malformed`, `wrong_node`, `not_a_member`, `not_a_desktop`, `bad_signature`, `before_pairing`, `clock`, `unknown_addon`, `manifest_changed`, `not_asked`, `superseded`, `replayed` and `too_many`;
   - strict Ed25519 verification for consents.
 - **dn-plugin-api:** `canonical_json` (integers within ±(2^53−1)), `manifest_sha256` and `permission_request_sha256(api_major, request)`, with `sha2`.
-- **dn-addons:** `app_addon_signed_consent`, `app_addon_consent_nonces`, `app_addon_consent_tombstone` and `Consent::Signed`, which grants only from the signed message. `NotYet` goes. No add-on jobs run on a Node in this slice.
+- **dn-addons:** `app_addon_signed_consent`, `app_addon_consent_tombstone` and `Consent::Signed` (the nonce table is dn-sync's `sync_signed_nonces`), which grants only from the signed message. `NotYet` goes. No add-on jobs run on a Node in this slice.
 - **The desktop:** computes the manifest and request hashes itself and refuses to send on a mismatch.
 - **A Design System addition for AddonsSettings and AddonConsent:**
   - the "On ‹Node›" group;
