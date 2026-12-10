@@ -16,6 +16,7 @@
 //! - [`session`]: a sync round between a device and its Node on the direct route (step 4).
 //! - [`snapshot`]: snapshots and compaction, so a new device doesn't replay the whole
 //!   history (#294).
+//! - [`signed`]: the nonce table every signed message to a Node shares (ADR-0014 §6a).
 
 pub mod at_rest;
 pub mod b64;
@@ -32,6 +33,7 @@ pub mod pairing;
 pub mod records;
 pub mod relay_pair;
 pub mod session;
+pub mod signed;
 pub mod snapshot;
 pub mod transport;
 
@@ -51,6 +53,7 @@ pub fn migrations() -> &'static [&'static str] {
         at_rest::MIGRATION,
         snapshot::MIGRATION,
         devices::MIGRATION_NODE_LINK_RELAY,
+        signed::MIGRATION,
     ]
 }
 

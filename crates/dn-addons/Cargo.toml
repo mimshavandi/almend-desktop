@@ -20,6 +20,7 @@ dn-plugin-api.workspace = true
 # the bounds on values and statements (lead, 2026-12-02).
 rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl", "hooks", "limits"] }
 dn-secrets.workspace = true
+dn-sync.workspace = true
 aws-lc-rs.workspace = true
 sha2.workspace = true
 zeroize.workspace = true

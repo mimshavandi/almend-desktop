@@ -3,16 +3,12 @@
 //!
 //! Checking the message and its signature is the caller's; this module only stores. The
 //! columns beside `message` and `signature` are a copy for lists: nothing grants from them.
+//! The nonce is recorded in dn-sync's table that every signed message kind shares
+//! ([`dn_sync::signed`]); the consent is its first caller.
 
 use dn_plugin_api::PluginId;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
-
-/// How long a nonce is kept after it's recorded: two 10-minute windows.
-pub const NONCE_KEPT_MS: i64 = 20 * 60 * 1000;
-/// Live nonces one signer may hold.
-pub const NONCES_PER_SIGNER: i64 = 128;
-/// Live nonces in all.
-pub const NONCES_TOTAL: i64 = 4096;
+use dn_sync::signed::{self, ApplyRefusal};
+use rusqlite::{Connection, OptionalExtension, params};
 
 /// A consent that passed checks 1 to 6, with the fields its message names.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -47,7 +43,8 @@ pub struct StoredConsent {
     pub applied_at: i64,
 }
 
-/// Why a consent wasn't applied. Nothing changed.
+/// Why a consent wasn't applied. Nothing changed. The generic refusals of
+/// [`dn_sync::signed::apply`], said for a consent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConsentRefusal {
     /// The signer isn't a device id in its one canonical form (32 lowercase hex digits).
@@ -56,7 +53,7 @@ pub enum ConsentRefusal {
     NotAMember,
     /// `replaces` isn't the add-on's last applied nonce: another desktop changed it meanwhile.
     Superseded,
-    /// The nonce was recorded already.
+    /// The nonce was recorded already (by any signed message kind).
     Replayed,
     /// The signer, or the Node, holds as many live nonces as it may; room frees up at
     /// `room_at_ms` (Unix milliseconds, the Node's clock).
@@ -106,104 +103,69 @@ impl From<rusqlite::Error> for ConsentRefusal {
     }
 }
 
-/// Deletes nonces past `expires_at`. The Node runs it at start; [`apply_consent`] runs it
-/// before each insert.
-pub fn prune_nonces(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
-    conn.execute(
-        "DELETE FROM app_addon_consent_nonces WHERE expires_at <= ?1",
-        [now_ms],
-    )
+impl From<ApplyRefusal> for ConsentRefusal {
+    fn from(r: ApplyRefusal) -> Self {
+        match r {
+            ApplyRefusal::Malformed => Self::Malformed,
+            ApplyRefusal::NotAMember => Self::NotAMember,
+            ApplyRefusal::Superseded => Self::Superseded,
+            ApplyRefusal::Replayed => Self::Replayed,
+            ApplyRefusal::TooMany { room_at_ms } => Self::TooMany { room_at_ms },
+            ApplyRefusal::Storage(e) => Self::Storage(e),
+        }
+    }
 }
 
-/// Steps 7 and 8, in one `BEGIN IMMEDIATE` transaction: `still_valid` (the caller checks
-/// membership and `added_at` again, through the same `conn`: it runs inside the transaction,
-/// so it must not lock the connection again, and a check made elsewhere isn't atomic with the writes) refuses with [`ConsentRefusal::NotAMember`]; `replaces`
-/// must be the tombstone's nonce, `None` only for an add-on that never had a consent; the
-/// nonce mustn't be recorded; the signer and the Node must have room. Then it records the
-/// nonce, replaces the consent in force and writes the tombstone. All of it, or none.
+/// Steps 7 and 8, through [`dn_sync::signed::apply`] (one `BEGIN IMMEDIATE` transaction):
+/// `still_valid` (the caller checks membership and `added_at` again, through the same
+/// `conn`: it runs inside the transaction, so it must not lock the connection again, and a
+/// check made elsewhere isn't atomic with the writes) refuses with
+/// [`ConsentRefusal::NotAMember`]; `replaces` must be the tombstone's nonce, `None` only for
+/// an add-on that never had a consent; the nonce mustn't be recorded; the signer and the
+/// Node must have room. Then it records the nonce, replaces the consent in force and writes
+/// the tombstone. All of it, or none.
 pub fn apply_consent(
     conn: &Connection,
     consent: &SignedConsent,
     now_ms: i64,
     still_valid: impl FnOnce() -> bool,
 ) -> Result<(), ConsentRefusal> {
-    let tx = rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate)?;
-    // The signer is how a removed device's consents are found and how the per-signer cap
-    // counts: only its one canonical form, so neither can be dodged by writing it another way.
-    if consent.signer.len() != 32
-        || !consent
-            .signer
-            .bytes()
-            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
-    {
-        return Err(ConsentRefusal::Malformed);
-    }
-    if !still_valid() {
-        return Err(ConsentRefusal::NotAMember);
-    }
-    if last_nonce(&tx, &consent.plugin)? != consent.replaces {
-        return Err(ConsentRefusal::Superseded);
-    }
-    prune_nonces(&tx, now_ms)?;
-    let recorded: bool = tx.query_row(
-        "SELECT EXISTS (SELECT 1 FROM app_addon_consent_nonces WHERE signer = ?1 AND nonce = ?2)",
-        params![consent.signer, consent.nonce.as_slice()],
-        |r| r.get(0),
-    )?;
-    if recorded {
-        return Err(ConsentRefusal::Replayed);
-    }
-    // Each cap with the time its first live nonce expires.
-    let signer_live = tx.query_row(
-        "SELECT COUNT(*), MIN(expires_at) FROM app_addon_consent_nonces WHERE signer = ?1",
-        [&consent.signer],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)),
-    )?;
-    let all_live = tx.query_row(
-        "SELECT COUNT(*), MIN(expires_at) FROM app_addon_consent_nonces",
-        [],
-        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<i64>>(1)?)),
-    )?;
-    for ((live, first_expiry), cap) in [(signer_live, NONCES_PER_SIGNER), (all_live, NONCES_TOTAL)]
-    {
-        if live >= cap {
-            return Err(ConsentRefusal::TooMany {
-                room_at_ms: first_expiry.unwrap_or(now_ms),
-            });
-        }
-    }
-    tx.execute(
-        "INSERT INTO app_addon_consent_nonces (signer, nonce, recorded_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![
-            consent.signer,
-            consent.nonce.as_slice(),
-            now_ms,
-            now_ms + NONCE_KEPT_MS
-        ],
-    )?;
-    tx.execute(
-        "INSERT OR REPLACE INTO app_addon_signed_consent (plugin_id, signer, signed_at, version,
-            manifest_sha256, nonce, message, signature, applied_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![
-            consent.plugin.as_str(),
-            consent.signer,
-            consent.signed_at,
-            consent.version,
-            consent.manifest_sha256.as_slice(),
-            consent.nonce.as_slice(),
-            consent.message,
-            consent.signature,
-            now_ms,
-        ],
-    )?;
-    tx.execute(
-        "INSERT OR REPLACE INTO app_addon_consent_tombstone (plugin_id, nonce) VALUES (?1, ?2)",
-        params![consent.plugin.as_str(), consent.nonce.as_slice()],
-    )?;
-    tx.commit()?;
-    Ok(())
+    let nonce = signed::Nonce {
+        signer: &consent.signer,
+        nonce: consent.nonce,
+        replaces: consent.replaces,
+    };
+    signed::apply(
+        conn,
+        &nonce,
+        now_ms,
+        still_valid,
+        |tx| last_nonce(tx, &consent.plugin),
+        |tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO app_addon_signed_consent (plugin_id, signer, signed_at,
+                    version, manifest_sha256, nonce, message, signature, applied_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    consent.plugin.as_str(),
+                    consent.signer,
+                    consent.signed_at,
+                    consent.version,
+                    consent.manifest_sha256.as_slice(),
+                    consent.nonce.as_slice(),
+                    consent.message,
+                    consent.signature,
+                    now_ms,
+                ],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO app_addon_consent_tombstone (plugin_id, nonce)
+                 VALUES (?1, ?2)",
+                params![consent.plugin.as_str(), consent.nonce.as_slice()],
+            )?;
+            Ok(())
+        },
+    )
 }
 
 /// The consent in force for `plugin`, as stored. A stored value of the wrong size is an
@@ -260,12 +222,13 @@ fn fixed<const N: usize>(v: Vec<u8>, col: usize) -> rusqlite::Result<[u8; N]> {
 mod tests {
     use super::*;
     use crate::store;
+    use dn_sync::signed::{NONCE_KEPT_MS, NONCES_PER_SIGNER, NONCES_TOTAL, prune_nonces};
 
     fn db() -> Connection {
-        dn_store::open_in_memory(&[dn_store::MigrationSet::new(
-            "app_addons",
-            store::migrations(),
-        )])
+        dn_store::open_in_memory(&[
+            dn_store::MigrationSet::new("sync", dn_sync::migrations()),
+            dn_store::MigrationSet::new("app_addons", store::migrations()),
+        ])
         .unwrap()
     }
 
@@ -293,10 +256,8 @@ mod tests {
     }
 
     fn nonces(c: &Connection) -> i64 {
-        c.query_row("SELECT COUNT(*) FROM app_addon_consent_nonces", [], |r| {
-            r.get(0)
-        })
-        .unwrap()
+        c.query_row("SELECT COUNT(*) FROM sync_signed_nonces", [], |r| r.get(0))
+            .unwrap()
     }
 
     /// The signer is how a removed device's consents are found and how its cap counts, so
@@ -459,7 +420,7 @@ mod tests {
     fn fill(c: &Connection, signer: &str, count: i64, base: u128, expires_from: i64) {
         for i in 0..count {
             c.execute(
-                "INSERT INTO app_addon_consent_nonces (signer, nonce, recorded_at, expires_at)
+                "INSERT INTO sync_signed_nonces (signer, nonce, recorded_at, expires_at)
                  VALUES (?1, ?2, 0, ?3)",
                 params![
                     signer,
@@ -523,7 +484,7 @@ mod tests {
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
         let expires: i64 = c
             .query_row(
-                "SELECT expires_at FROM app_addon_consent_nonces WHERE nonce = ?1",
+                "SELECT expires_at FROM sync_signed_nonces WHERE nonce = ?1",
                 [1u128.to_be_bytes().as_slice()],
                 |r| r.get(0),
             )
