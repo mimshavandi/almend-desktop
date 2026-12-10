@@ -15,7 +15,7 @@
 //!
 //!    and the `Host` passed to `Plugin::delete_all` can only delete the add-on's own data.
 //!
-//! Only then does it ask the [`HostBackend`], which the app (or a Demios Node) implements.
+//! Only then does it ask the [`HostBackend`], which the app (or a Almend Node) implements.
 //! Results that carry content come back as [`Untrusted`]. The backend gets the [`Caller`]
 //! the host built for the call, so it can apply what only it can see: the approval gate, the
 //! target tool's tier, the chats in scope, and holding a background job's calls for the user.
@@ -439,7 +439,7 @@ impl GrantsHandle {
     }
 }
 
-/// The app's side of the boundary, implemented by the desktop app and by a Demios Node.
+/// The app's side of the boundary, implemented by the desktop app and by a Almend Node.
 ///
 /// [`Host`] calls it only after its own checks have passed. Every method gets the
 /// [`Caller`]; the notes on each say what the backend still has to apply, because only it

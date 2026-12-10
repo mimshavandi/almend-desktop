@@ -1,5 +1,5 @@
 //! dn-sync: device identity, pairing and (later) sync between a user's devices and their
-//! Demios Node (ADR-0014, design note `docs/design/dn-sync.md`).
+//! Almend Node (ADR-0014, design note `docs/design/dn-sync.md`).
 //!
 //! This first part has no network code:
 //! - [`identity`]: this device's long-term key pairs, kept in the secret store.

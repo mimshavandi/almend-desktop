@@ -1,4 +1,4 @@
-//! Secret stores for a Demios Node: a machine that may have no unlocked desktop keychain
+//! Secret stores for a Almend Node: a machine that may have no unlocked desktop keychain
 //! (ADR-0014 §7).
 //!
 //! | Choice | Where secrets live | Restarts unattended | Stolen disk |
