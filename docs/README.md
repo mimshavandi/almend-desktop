@@ -34,7 +34,7 @@ Docs for people who use, build or contribute to Almend Desktop. Start with the [
 | [design/preview.html](design/preview.html) | A preview of the tokens and components |
 | [design/dn-sync.md](design/dn-sync.md) | How devices and a Almend Node keep one data set: records, clock, deletes, conflicts, the group key, and Relay mailboxes (draft) |
 | [design/data-origin.md](design/data-origin.md) | How content from a connected service carries its origin, expires after 30 days and is purged when access ends; the contract each storing crate implements |
-| [design/connect-on-node.md](design/connect-on-node.md) | How a Node runs the person's Connect servers for its jobs: a desktop-signed server config, a sign-in relayed through the desktop, held calls answered from a paired device (proposed) |
+| [design/connect-on-node.md](design/connect-on-node.md) | How a Node runs the person's Connect servers for its jobs: a desktop-signed server config, a sign-in relayed through the desktop, held calls answered from a paired device (accepted) |
 
 ## Security and privacy
 
