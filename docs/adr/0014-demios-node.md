@@ -206,14 +206,14 @@ The Node adds where the approval happens:
 
 #### The manifest hash
 - **`dn_plugin_api::manifest_sha256(manifest: &PluginManifest) -> [u8; 32]`** is SHA-256 over the RFC 8785 (JCS) form of the manifest as serde serialises it: every field (id, version, API major, name, and each permission request with the tools or hosts it names), nothing else. No build id, file or signature goes in.
-- **`dn_plugin_api::permission_request_sha256(request: &PermissionRequest) -> [u8; 32]`** is the same over one permission request. Loading uses it (below).
+- **`dn_plugin_api::permission_request_sha256(api_major: u32, request: &PermissionRequest) -> [u8; 32]`** is SHA-256 over `canonical_json` of `{"api_major": N, "request": R}`, where N is the manifest's plugin API major and R the request as serde serialises it. The API major is in it because the same request can mean more under a later API. Loading uses it (below).
 - **Both use `dn_plugin_api::canonical_json(value: &serde_json::Value) -> Result<Vec<u8>, PluginError>`**, written in the crate:
   - object keys sorted by UTF-16 code units, no whitespace;
   - strings escaped as RFC 8785 §3.2.2.2;
-  - integers only. Any other number is refused; no manifest field is one.
+  - integers only, each at most 2^53−1 (9007199254740991) either side of zero, so every JSON reader agrees on them. Any other number is refused; no manifest field can be one.
 
   The consent message (below) uses it too.
-- **Tests with fixed vectors** in `crates/dn-plugin-api/tests/manifest_hash.rs`: the canonical bytes and the hex digest of a manifest with no permissions, and of one with every permission, a non-ASCII name and a control character; and the RFC 8785 examples that hold no fractional numbers. A field added to the manifest later must be left out of the JSON at its default, so existing hashes hold. The vectors fail otherwise.
+- **Tests with fixed vectors** in `crates/dn-plugin-api/tests/manifest_hash.rs`: the canonical bytes and the hex digest of a manifest with no permissions, and of one with every permission, a non-ASCII name and a control character; the request hash of one request under two API majors; 2^53−1 accepted and 2^53 refused; and the RFC 8785 examples that hold no fractional numbers. A field added to the manifest later must be left out of the JSON at its default, so existing hashes hold. The vectors fail otherwise.
 - **`dn-plugin-api` gains `sha2`**, already approved for other crates (`docs/dependencies.md`). It's the one addition to ADR-0013 §7's list, because the desktop, the Node and an add-on's own tests must compute the same bytes.
 
 #### Messages on the paired channel
@@ -243,11 +243,12 @@ The Node adds where the approval happens:
 
 #### The list of a Node's add-ons
 `Addons` names the Node, and holds one `NodeAddon` per add-on in its build:
-- `id`, `name`, `version` and `manifest_sha256` (hex);
+- `id`, `name`, `version`, `api_major` and `manifest_sha256` (hex);
 - `permissions`: each request as the manifest declares it, with the tools or hosts it names, and its `request_sha256`;
 - `enabled`, as the consent in force says (`false` when there's none);
-- `allowed`: each allowed permission with its scope, and the services whose content the add-on may read (ADR-0022). The scopes are the chats (all, or the chats of chosen projects), the projects for `knowledge.search`, and for `models`, local only or cloud allowed;
+- `allowed`: each allowed permission with its scope, and the services whose content the add-on may read (ADR-0022), each with the request that declares it. The scopes are the chats (all, or the chats of chosen projects), the projects for `knowledge.search`, and for `models`, local only or cloud allowed;
 - `consent`: the consent in force, if any. That's the signer's device id and name, whether that device was removed, the signed time, the version and manifest hash it was given for, and its nonce;
+- `last_nonce`: the nonce of the last consent the Node applied for this add-on, kept after "Delete all", or `null` if it never applied one. The desktop names it in `replaces`;
 - `needs_consent`: the permissions the running manifest asks for that the consent in force didn't decide, or decided for a different request (another host, another tool);
 - `not_running`: the reason in `NotRunning::message`'s words, if it isn't running.
 
@@ -269,56 +270,72 @@ The Node adds where the approval happens:
 - `addon`, `version` and `manifest_sha256`: the manifest the person was shown;
 - `enabled`;
 - `permissions`: every permission the person decided, each with its `request_sha256`, `allowed`, and its scope;
-- `origins`: the services whose content the add-on may read (ADR-0022);
+- `origins`: the services whose content the add-on may read (ADR-0022), each with the `request_sha256` of the request that declares it;
 - `signed_at`: Unix milliseconds on the desktop's clock;
 - `nonce`: 128 random bits, hex;
-- `replaces`: the nonce of the consent in force that the desktop showed, or `null` when there was none.
+- `replaces`: the `last_nonce` the list showed, or `null` when it showed none.
+
+Every hex string in it (device ids, hashes, the nonce) is lowercase, and no permission or origin appears twice.
 
 The desktop signs it with its Ed25519 device key (§2). It signs only what its own consent dialog showed, built from the manifest in the list and in its own words for each permission. Nothing asks a desktop to sign bytes it's handed.
 
+The desktop computes `manifest_sha256` and each `request_sha256` itself, from the manifest and requests its dialog shows. If one differs from the hash in the `Addons` answer, it sends nothing and says "‹Node› reported an add-on that doesn't match itself. Nothing changed."
+
 #### What the Node checks
 In this order, each with its refusal code. A refusal changes nothing.
-1. The bytes start with `dn-addon-consent v1` and parse (`malformed`).
+1. The bytes are `dn-addon-consent v1`, a newline and one JSON object, with nothing after it. That object, parsed and written again with `canonical_json`, gives the same bytes; this also refuses duplicate keys, whitespace and any integer beyond 2^53−1. Every hex string is lowercase, and no permission (by `request_sha256`) or origin appears twice (`malformed`).
 2. `node` is this Node (`wrong_node`).
-3. `signer` is a current member (`not_a_member`) of kind desktop (`not_a_desktop`), and the signature checks against its key (`bad_signature`). Nothing else is read before this passes.
+3. `signer` is a current member (`not_a_member`) of kind desktop (`not_a_desktop`), and the signature checks against its key under strict Ed25519 verification, the rules of ed25519-dalek's `verify_strict` (`bad_signature`). `signed_at` isn't before the signer joined the group, its `added_at` in the Node's device list (`before_pairing`). Nothing else is read before this passes.
 4. `signed_at` is within 10 minutes of the Node's clock, either way (`clock`). The detail gives both times.
 5. The add-on is in the Node's build (`unknown_addon`), and `version` and `manifest_sha256` are those it runs now (`manifest_changed`).
-6. Every permission is one the manifest asks for, with the same `request_sha256` (`not_asked`).
-7. `replaces` names the consent in force (`superseded`: another desktop changed it meanwhile, and the desktop reads the list again).
+6. Every permission is one the manifest asks for, with the same `request_sha256`, and every origin is declared by the request whose hash it names (`not_asked`).
+7. `replaces` is the add-on's last applied nonce, from its tombstone (below). `null` passes only if the Node never applied a consent for this add-on (`superseded`: another desktop changed it meanwhile, and the desktop reads the list again).
 8. The nonce isn't in the nonce table (`replayed`), and the signer has room there (`too_many`).
 
-Steps 7 and 8, recording the nonce and replacing the consent are one transaction. The new grants take effect when it commits, before `AddonConsentApplied` is sent.
+Steps 7 and 8 run in one transaction. It first checks step 3's membership and `added_at` again, so a removal that committed after step 3 refuses the consent (`not_a_member`). Then it records the nonce, replaces the consent and writes the tombstone. The new grants take effect when it commits, before `AddonConsentApplied` is sent.
+
+Strict verification means S below the group order, and neither the key nor R of small order, so one consent has one valid signature per key. Whatever dn-sync's Ed25519 check (aws-lc-rs) doesn't refuse itself is checked before it, with no new crate: S against the order, and the key and R against the known small-order encodings.
 
 #### The nonce table
 `app_addon_consent_nonces`, in dn-addons' migrations: `signer` (device id), `nonce` (16 bytes), `recorded_at` and `expires_at` (Unix milliseconds), with (`signer`, `nonce`) as the key.
 - **A nonce is recorded only for a consent that passed every other check,** as the Relay takes a slot only for a request that can work.
-- **It's kept for 20 minutes after it's recorded:** two windows, as the Relay keeps its nonces for twice its skew. After that, `signed_at` is outside the window, so a replay fails step 4. Step 7 refuses it too, for as long as a later consent is in force.
+- **It's kept for 20 minutes after it's recorded:** two windows, as the Relay keeps its nonces for twice its skew. After that, `signed_at` is outside the window, so a replay fails step 4. Step 7 refuses it too, once any later consent was applied, and so does the tombstone after "Delete all".
 - **Rows past `expires_at` are deleted** at start and before each insert.
 - **Caps, like the Relay's** (at most 512 live nonces per signer in its 4-minute window, refused, never evicted): at most 128 live nonces per signer, and 4,096 in all. A consent is a person's choice, so that's far more than anyone makes. At a cap, the consent is refused with `too_many`, saying when room frees up. A live nonce is never evicted to make room.
 
 #### What the Node stores, and how it loads
-- **`app_addon_signed_consent` holds the consent in force,** one row per add-on: `plugin_id` (the key), `signer`, `signed_at`, `version`, `manifest_sha256`, `nonce`, the `message` and `signature` as received, and `applied_at`. That row is the provenance of every permission it allows: who signed, when, for which manifest and version, with which nonce.
+- **`app_addon_signed_consent` holds the consent in force,** one row per add-on: `plugin_id` (the key), `signer`, `signed_at`, `version`, `manifest_sha256`, `nonce`, the `message` and `signature` as received, and `applied_at`.
+  - Only `message` and `signature` grant anything. The other columns are a copy of what the message says, for display and lists. Nothing grants from them.
+- **`app_addon_consent_tombstone` keeps the last applied nonce** per add-on: `plugin_id` (the key) and `nonce` (16 bytes). The transaction that applies a consent writes it. Step 7 checks `replaces` against it, and the list reports it as `last_nonce`.
 - **The Node never grants from `app_addon_permissions` or the answers in `app_addon_state`.** Those are the app's.
 - **`Consent::Signed` is dn-addons' third load mode,** next to `Stored` and `NotYet`:
-  - The Node reads its rows through dn-addons' `store`, and checks each against dn-sync's device list (a current desktop member, the signature, `node`). It passes the rows that hold to `load`.
-  - For each, `load` grants a permission only if the consent allows it and the running manifest asks for it with the same `request_sha256`. With `enabled: false` it grants nothing.
+  - At every load, the Node reads its rows through dn-addons' `store` and checks each again: the signature over `message` under strict verification, with the signer's key from dn-sync's device list; the signer a current desktop member; `signed_at` not before its `added_at`; `node` this Node. It passes the rows that hold to `load`.
+  - `load` parses the grants from `message` alone. It grants a permission only if the consent allows it and the running manifest asks for it with the same `request_sha256`, which covers the API major. It grants an origin only while the request that declares it has the hash the consent names. With `enabled: false` it grants nothing.
   - A row that fails a check grants nothing, and neither does an add-on with no row.
   - `NotYet` then has no user, and is removed.
-- **A new version keeps the permissions whose requests didn't change,** as the app does. A new or changed request (another host, another tool) is in `needs_consent`, and the desktop asks only about those. The answer is a new signed consent for the whole set, against the new manifest.
+- **This slice runs no add-on jobs on a Node,** whatever `app_addon_state` says. A consent can allow the `jobs` permission, but the Node schedules jobs only from the next slice, which adds each job's on or off to the signed envelope.
+- **A new version keeps the permissions whose requests didn't change,** as the app does, and the origins those requests declare. A new or changed request (another host, another tool) is in `needs_consent`, and the desktop asks only about those. A new API major changes every request's hash, so the desktop asks about all of them. The answer is a new signed consent for the whole set, against the new manifest.
 - **Revoking** is a signed consent with a smaller set, or with `enabled: false`. It takes effect when it commits, and the revoked permissions' calls fail with a clear error (ADR-0013 §3).
 - **A removed device's consents stop counting:**
   - When the Node removes a device, it sets the grants of every add-on whose consent that device signed to none, in the same step and before the removal is confirmed. The next host call is refused.
   - At every later load, its rows fail the member check.
-  - A consent it signed before the removal that arrives after it is refused (`not_a_member`).
+  - A consent it signed before the removal that arrives after it is refused (`not_a_member`), even mid-apply: step 7's transaction checks membership again.
   - The person allows them again from a current desktop.
+- **Pairing again always means a new device id.** dn-sync derives the id from the device's keys, and today refuses to add again any id or signing key the group ever listed, removed ones included (`DeviceList::add`, the membership chain's `Add`). So a removed desktop pairs again only with new keys. This ADR relies on that within a group. Where it can't hold, as after "Delete all" clears the Node's device list, `before_pairing` and the tombstone still refuse a consent signed before the device joined.
 - **The Node's terminal is read-only for add-ons:** `dn node addons` lists them, what each may do, their jobs and today's usage. It changes nothing.
-- **"Delete all" on the Node** (§8) clears both tables with the rest.
+- **"Delete all" on the Node** (§8) clears `app_addon_signed_consent` with the rest. It never clears `app_addon_consent_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
 
 #### Security review
-- **Replay:** three checks refuse it. The nonce table remembers a nonce for 20 minutes, the time window refuses anything older, and `replaces` refuses any consent but the one that follows the consent in force. The last holds even if the Node's clock is set back.
+- **Replay:** three checks refuse it. The nonce table remembers a nonce for 20 minutes, the time window refuses anything older, and `replaces` refuses any consent but the one that follows the last one applied. The last holds even if the Node's clock is set back. `replaces: null` passes only for an add-on that never had a consent, and "Delete all" keeps the tombstone and the nonce table, so even the first consent can't be replayed after it.
 - **Wrong version:** the manifest hash and version signed must be those running. The request hash per permission keeps a consent given for one request (its hosts, its tools) from covering another.
+- **Widening:** the request hash covers the plugin API major, so a consent given under one API doesn't carry over to a later one where the same request may reach more. Each origin is bound to its declaring request's hash, and carries over only while that hash is unchanged.
 - **Wrong host:** the message names the Node. Any other Node refuses it (`wrong_node`).
-- **Removed device:** its consents are refused from the moment it's removed, and stop granting at once and at every load.
+- **Removed device:** its consents are refused from the moment it's removed, and stop granting at once and at every load. The transaction that applies a consent checks membership again, so a removal can't slip in between the check and the apply.
+- **Pairing again:** a consent signed before its device joined the group is refused at apply and at every load (`before_pairing`). Pairing again means a new device id, and even where an id comes back, its earlier consents don't.
+- **Ambiguous bytes:** the Node accepts only the one canonical encoding: it re-encodes the message and refuses any difference, uppercase hex, and a permission or origin listed twice. Integers beyond 2^53−1 are refused, so no reader can see a different number. The desktop, the Node and any later reader agree on what was signed.
+- **Signature malleability:** strict Ed25519 verification gives one consent one valid signature per key, and refuses small-order keys.
+- **Hashes the Node reports:** the desktop computes each hash itself from what it shows the person, and sends nothing on a mismatch. A Node can't get a consent for a request the person didn't see.
+- **What grants:** only the signed message, verified again at every load. The other columns of the consent row, and `app_addon_state`, grant nothing. A changed side column can mislead a list, never a grant.
 - **Downgrade:**
   - The label carries the format's version, and the Node refuses any other.
   - A desktop never sends these messages to a Node below minor 2, and there's no older path for consent to fall back to.
@@ -329,6 +346,7 @@ Steps 7 and 8, recording the nonce and replacing the consent are one transaction
   - Skew shortens the time left for delivery: with 8 minutes of skew, 2 remain.
   - A desktop more than 10 minutes off is refused with both times shown, so the person can set the clock right.
   - Skew doesn't weaken replay protection. The nonce is kept for two windows of the Node's own clock, and `replaces` doesn't depend on time.
+  - A desktop whose clock is behind can be refused `before_pairing` in the first minutes after it pairs. The detail gives both times.
 - **Confused deputy:**
   - The desktop signs only its own dialog's choices, in its own words, for the add-on and the Node they name. Nothing asks it to sign given bytes.
   - The text the Node reports, such as an add-on's name, is shown as plain text.
@@ -342,9 +360,12 @@ Steps 7 and 8, recording the nonce and replacing the consent are one transaction
   - protocol minor 2, with `AddonsRequest`, `Addons`, `AddonConsent`, `AddonConsentApplied` and `AddonConsentRefused`;
   - the signed and sealed wrapper for calls through the Relay;
   - from minor 2, `Refused` with the protocol version for a message the peer can't read;
-  - a short section in its design note on these messages. They aren't synced records, and nothing about them goes into the sync log.
-- **dn-plugin-api:** `canonical_json`, `manifest_sha256` and `permission_request_sha256`, with `sha2`.
-- **dn-addons:** `app_addon_signed_consent`, `app_addon_consent_nonces` and `Consent::Signed`. `NotYet` goes.
+  - a short section in its design note on these messages. They aren't synced records, and nothing about them goes into the sync log;
+  - the refusal codes `malformed`, `wrong_node`, `not_a_member`, `not_a_desktop`, `bad_signature`, `before_pairing`, `clock`, `unknown_addon`, `manifest_changed`, `not_asked`, `superseded`, `replayed` and `too_many`;
+  - strict Ed25519 verification for consents.
+- **dn-plugin-api:** `canonical_json` (integers within ±(2^53−1)), `manifest_sha256` and `permission_request_sha256(api_major, request)`, with `sha2`.
+- **dn-addons:** `app_addon_signed_consent`, `app_addon_consent_nonces`, `app_addon_consent_tombstone` and `Consent::Signed`, which grants only from the signed message. `NotYet` goes. No add-on jobs run on a Node in this slice.
+- **The desktop:** computes the manifest and request hashes itself and refuses to send on a mismatch.
 - **A Design System addition for AddonsSettings and AddonConsent:**
   - the "On ‹Node›" group;
   - "Allow on ‹Node›";
