@@ -1,10 +1,27 @@
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_REDACTED","object":"response","status":"in_progress","output":[]},"sequence_number":0}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{"content":"Rust 1.99 is out."},"finish_reason":null}],"usage":null}
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"ws_1","type":"web_search_call","status":"in_progress"}}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{"annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/rust","title":"Rust release","start_index":0,"end_index":17}},{"type":"url_citation","url_citation":{"url":"javascript:alert(1)","title":"x","start_index":0,"end_index":4}},{"type":"url_citation","url_citation":{"url":"https://example.org/rust","title":"again","start_index":0,"end_index":4}}]},"finish_reason":null}],"usage":null}
+event: response.output_item.done
+data: {"type":"response.output_item.done","output_index":0,"item":{"id":"ws_1","type":"web_search_call","status":"completed","action":{"type":"search","query":"rust release"}}}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"msg_1","type":"message","status":"in_progress","role":"assistant","content":[]}}
 
-data: [DONE]
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","item_id":"msg_1","output_index":1,"content_index":0,"delta":"Rust 1.99 is out."}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","item_id":"msg_1","output_index":1,"content_index":0,"annotation_index":0,"annotation":{"type":"url_citation","url":"https://example.org/rust","title":"Rust release","start_index":0,"end_index":17}}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","item_id":"msg_1","output_index":1,"content_index":0,"annotation_index":1,"annotation":{"type":"url_citation","url":"javascript:alert(1)","title":"x","start_index":0,"end_index":4}}
+
+event: response.output_text.annotation.added
+data: {"type":"response.output_text.annotation.added","item_id":"msg_1","output_index":1,"content_index":0,"annotation_index":2,"annotation":{"type":"url_citation","url":"https://example.org/rust","title":"again","start_index":0,"end_index":4}}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_REDACTED","object":"response","status":"completed","usage":{"input_tokens":300,"input_tokens_details":{"cached_tokens":0},"output_tokens":20,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":320}}}
 

@@ -38,7 +38,7 @@ describe("NativeSearch", () => {
     expect(sw.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("says OpenAI needs a search model before anyone turns it on", async () => {
+  it("lets any OpenAI model search, saying the query goes to OpenAI", async () => {
     const { api } = fake(["byok:openai:gpt-5"]);
     render(
       <ToastProvider>
@@ -47,7 +47,8 @@ describe("NativeSearch", () => {
     );
     const sw = await screen.findByRole("switch", { name: "Search the web with gpt-5" });
     expect(sw.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText(/Only OpenAI's search models can search/)).toBeTruthy();
+    expect(screen.getByText(/goes to OpenAI, which runs the search/)).toBeTruthy();
+    expect(screen.queryByText(/search models/)).toBeNull();
   });
 
   it("goes back when saving fails", async () => {
