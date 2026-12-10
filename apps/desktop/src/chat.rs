@@ -610,6 +610,9 @@ fn start(
     cfg.conversation_id = Some(conversation_id);
     // A chat request stops after this long, saying so (#513).
     cfg.time_limit = Some(CHAT_TIME_LIMIT);
+    // The model's own web search, if the person turned it on for this model (#369). The
+    // request still passes the consent guard below: nothing goes out that it would refuse.
+    cfg.native_web_search = native_web_search(state, &model);
     let state = Arc::clone(state);
     let message_id = assistant.id;
     let model_ref = model.to_string();
@@ -753,6 +756,22 @@ fn start(
             Err(e) => tracing::warn!("could not store the answer {message_id}: {e}"),
         }
     });
+}
+
+/// How many searches one answer may run, where the provider takes a limit (Anthropic).
+const NATIVE_SEARCH_MAX_USES: u8 = 5;
+
+/// The model's own web search, when the person turned it on for `model` (#369).
+fn native_web_search(state: &AppState, model: &ModelRef) -> Option<dn_core::chat::NativeWebSearch> {
+    // Settings that can't be read can't say search is on; the turn has already read them.
+    let on = state
+        .settings()
+        .ok()?
+        .native_web_search
+        .contains(&model.to_string());
+    on.then_some(dn_core::chat::NativeWebSearch {
+        max_uses: NATIVE_SEARCH_MAX_USES,
+    })
 }
 
 /// How long one chat request may run before it stops, saying so (#513).
@@ -966,6 +985,7 @@ fn persist(
                     status: MessageStatus::Error,
                     finish_reason: Some(FinishReason::Error),
                     error: Some(err.message.clone()),
+                    web_citations: vec![],
                 },
                 &all,
             )?;
@@ -1006,6 +1026,7 @@ fn persist(
                         FinishReason::ToolCalls
                     }),
                     error: if last_row { note.clone() } else { None },
+                    web_citations: first.web_citations,
                 },
                 &w.read,
             )?;
@@ -1021,6 +1042,7 @@ fn persist(
                     status,
                     finish_reason: Some(finish_reason),
                     error: note.clone(),
+                    web_citations: vec![],
                 },
                 &w.read,
             )?;
@@ -1216,6 +1238,7 @@ fn add_run_message(
                     FinishReason::ToolCalls
                 }),
                 error: if last { error } else { None },
+                web_citations: m.web_citations,
             },
             &origins,
         )?;
@@ -3040,6 +3063,78 @@ mod tests {
         s.cloud_consent.insert("mcp:gmail".into());
         crate::settings::save(&db, &s).unwrap();
         assert!(check_consent(&db, conv.id, &cloud).is_ok());
+    }
+
+    // ---- a model's own web search (#369)
+
+    /// Answers citing one page, and records what it was sent.
+    #[derive(Default)]
+    struct Searches {
+        requests: Mutex<Vec<dn_core::chat::ChatRequest>>,
+    }
+
+    impl ChatModel for Searches {
+        fn limits<'a>(
+            &'a self,
+            _model: &'a dn_core::model::ModelRef,
+        ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+            Box::pin(async {
+                dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+            })
+        }
+        fn chat(&self, req: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::StreamEvent;
+            self.requests.lock().unwrap().push(req);
+            Box::pin(Iter(
+                vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Rust 1.99 is out.".into(),
+                    }),
+                    Ok(StreamEvent::WebCitations {
+                        citations: vec![dn_core::chat::WebCitation {
+                            url: "https://example.org/rust".into(),
+                            title: Some("Rust release".into()),
+                            cited_text: None,
+                        }],
+                    }),
+                    Ok(StreamEvent::Done {
+                        finish_reason: FinishReason::Stop,
+                        usage: Usage::default(),
+                    }),
+                ]
+                .into_iter(),
+            ))
+        }
+    }
+
+    /// Off by default; on for the model it was turned on for, and the pages cited are kept
+    /// with the answer.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_models_own_search_is_asked_for_when_on_and_its_pages_are_kept() {
+        let model = Arc::new(Searches::default());
+        let st = artifact_state("byok:anthropic:claude-test", model.clone(), false);
+        let conv = st.create_conversation().unwrap();
+        turn(&st, conv.id, "What's new in Rust?").await;
+        wait_idle(&st, conv.id).await;
+        assert_eq!(model.requests.lock().unwrap()[0].native_web_search, None);
+
+        let mut s = st.settings().unwrap();
+        s.native_web_search
+            .insert("byok:anthropic:claude-test".into());
+        st.save_settings(&s).unwrap();
+        turn(&st, conv.id, "And now?").await;
+        wait_idle(&st, conv.id).await;
+        let reqs = model.requests.lock().unwrap();
+        assert_eq!(
+            reqs.last().unwrap().native_web_search,
+            Some(dn_core::chat::NativeWebSearch {
+                max_uses: NATIVE_SEARCH_MAX_USES
+            })
+        );
+        let msgs = store::list_messages(&st.db().unwrap(), conv.id).unwrap();
+        let last = msgs.last().unwrap();
+        assert_eq!(last.web_citations.len(), 1);
+        assert_eq!(last.web_citations[0].url, "https://example.org/rust");
     }
 
     // ---- the core profile (#346, #511)

@@ -1684,6 +1684,39 @@ pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResu
     blocking(&state, move |s| model_context_of(s, &model)).await
 }
 
+/// Turns a provider model's own web search on or off (#369). Only a provider's model
+/// (`byok:`): a local model or a server has no search of its own.
+#[tauri::command]
+pub async fn set_native_web_search(
+    state: AppStateRef<'_>,
+    model_ref: String,
+    on: bool,
+) -> IpcResult<()> {
+    let model: dn_core::model::ModelRef = model_ref
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("`{model_ref}` isn't a model.")))?;
+    let dn_core::model::ModelRef::Byok { provider_id, .. } = &model else {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    };
+    if crate::models::provider(provider_id).is_none() {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    }
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        if on {
+            settings.native_web_search.insert(model.to_string());
+        } else {
+            settings.native_web_search.remove(&model.to_string());
+        }
+        s.save_settings(&settings)
+    })
+    .await
+}
+
 /// Sets (or with `None` clears) the context size of a model nobody else knows the size of.
 #[tauri::command]
 pub async fn set_model_context_size(

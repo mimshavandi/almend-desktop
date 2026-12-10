@@ -535,6 +535,7 @@ function fakeApi() {
     restoreRemoteServer: async () => catalog(),
     checkRemoteServer: async () => ({ state: "connected", models: 0 }) as const,
     modelContext: async () => ({ tokens: 200000, source: "published" }) as const,
+    setNativeWebSearch: async () => null,
     setModelContextSize: async (_ref: string, tokens: number | null) =>
       ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),

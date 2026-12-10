@@ -19,6 +19,7 @@ import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat"
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { Sources } from "./Sources";
+import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
 import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
@@ -536,6 +537,7 @@ function Message({
         )
       )}
       <Sources messageId={m.id} />
+      <WebSources citations={m.web_citations ?? []} onOpenLink={onOpenLink} />
       {artifacts.map((a) => (
         <ArtifactCard key={a.id} title={a.title} type={a.type} version={a.version} onOpen={() => onOpenArtifact(a.id)} />
       ))}

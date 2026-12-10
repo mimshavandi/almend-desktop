@@ -927,6 +927,7 @@ mod tests {
                 status: dn_store::chat::MessageStatus::Complete,
                 finish_reason: None,
                 error: None,
+                web_citations: vec![],
             },
             &tag,
         )
@@ -967,6 +968,11 @@ mod tests {
         let g = guard(Locality::Cloud, gmail.clone());
         assert!(g.refusal().unwrap().contains("gmail"));
         let _ = g.chat(req.clone());
+        assert_eq!(sent(), 0);
+        // #369: the model's own search changes nothing: the query would go out too.
+        let mut searching = req.clone();
+        searching.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 5 });
+        let _ = g.chat(searching);
         assert_eq!(sent(), 0);
         // The same on this computer: sent.
         let _ = guard(Locality::OnDevice, gmail.clone()).chat(req.clone());
