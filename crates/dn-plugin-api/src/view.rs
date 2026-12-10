@@ -20,6 +20,8 @@ use crate::host::Host;
 use crate::id::check_name;
 use crate::{BoxFuture, Id, ModelSlot};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use unicode_security::confusable_detection::skeleton;
 
 /// The most blocks one document can have, counting those inside sections.
 pub const MAX_BLOCKS: usize = 200;
@@ -433,26 +435,35 @@ pub(crate) fn hidden(c: char) -> bool {
         )
 }
 
-/// A badge as compared with [`RESERVED_BADGE_WORDS`]: lower case, any run of any kind of space
-/// as one space (a page collapses them, so "On  this device" looks like the host's mark), and
-/// the dots that look like "·" as "·".
+/// Text as compared with [`RESERVED_BADGE_WORDS`], so look-alikes of the host's marks match
+/// them: NFKC (fullwidth and compatibility forms become plain ones), lower case, combining
+/// marks dropped (precomposed accents too), the UTS #39 confusables skeleton (Cyrillic "С" is "C"), any run of any kind
+/// of space as one space (a page collapses them, so "On  this device" looks like the host's
+/// mark), and the dots that look like "·" as "·". The words are put through the same
+/// skeleton, so both sides fold the same way.
 fn badge_skeleton(badge: &str) -> String {
-    let dotted: String = badge
-        .to_lowercase()
-        .chars()
+    // The skeleton goes first: it maps capital "I" to "l" (so it must see the capitals) and
+    // leaves its output decomposed, so the accents of precomposed letters are marks by then.
+    let normal: String = badge.nfkc().collect();
+    let folded: String = skeleton(&normal)
+        .flat_map(char::to_lowercase)
+        .filter(|c| !is_combining_mark(*c))
         .map(|c| match c {
             '•' | '⋅' | '∙' | '・' | '･' | '‧' | '⸱' | '.' => '·',
             c => c,
         })
         .collect();
-    dotted.split_whitespace().collect::<Vec<_>>().join(" ")
+    folded.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 /// Refuses text that says one of the host's own marks ([`RESERVED_BADGE_WORDS`]), so a badge
 /// or a label can't pass for the model's badge drawn beside it.
 fn no_host_marks(what: &str, s: &str) -> Result<(), PluginError> {
     let lower = badge_skeleton(s);
-    match RESERVED_BADGE_WORDS.iter().find(|w| lower.contains(*w)) {
+    match RESERVED_BADGE_WORDS
+        .iter()
+        .find(|w| lower.contains(&badge_skeleton(w)))
+    {
         Some(w) => Err(PluginError::invalid(format!(
             "{what} says \"{w}\", which only the app's own marks say"
         ))),
@@ -889,6 +900,19 @@ mod tests {
             "On \t this\u{2003}device",
             "Cloud",
             "Verified",
+            // Look-alike letters (#670): Cyrillic С/о, fullwidth, a combining mark, and a
+            // Greek omicron in "model".
+            "\u{0421}loud",
+            "Cl\u{043E}ud",
+            "\u{FF23}loud",
+            "On this dev\u{0456}ce",
+            "Cloud\u{0301}",
+            "m\u{03BF}del",
+            // Precomposed accents, and a capital I for l.
+            "Cl\u{00F3}ud",
+            "Verif\u{00ED}ed",
+            "CIoud",
+            "aImend",
         ] {
             assert!(check(vec![block(bad)]).is_err(), "{bad}");
             // The note's source is drawn beside the badge too.
@@ -901,6 +925,8 @@ mod tests {
             assert!(check(vec![source]).is_err(), "source {bad}");
         }
         assert!(check(vec![block("Ruben Osei, you're waiting for")]).is_ok());
+        // An accented name is still fine.
+        assert!(check(vec![block("\u{00C9}milie Dubois")]).is_ok());
     }
 
     #[test]
