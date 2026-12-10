@@ -26,6 +26,7 @@ pub mod control;
 #[cfg(unix)]
 pub mod delete;
 pub mod licence;
+pub mod signed;
 pub mod zone;
 
 use clap::Subcommand;
@@ -725,8 +726,8 @@ impl Node {
         // ownership claims. On a Node only consent signed on a paired desktop grants
         // (ADR-0014 §6a), never the app's rows in node.db: each stored consent is checked
         // again against the device list, and only those that hold are passed to `load`.
-        dn_addons::consent::prune_nonces(&conn, dn_store::now_ms())
-            .map_err(|e| format!("couldn't clear old add-on consent nonces: {e}"))?;
+        dn_sync::signed::prune_nonces(&conn, dn_store::now_ms())
+            .map_err(|e| format!("couldn't clear old signed-message nonces: {e}"))?;
         // The manifests are the add-ons' own code: one that panics is left out here, and
         // `load` says why it isn't running.
         let manifests: Vec<_> = addons
@@ -1868,7 +1869,7 @@ mod tests {
             );
             // A consent nonce past its expiry, to be cleared at the next start.
             conn.execute(
-                "INSERT INTO app_addon_consent_nonces (signer, nonce, recorded_at, expires_at)
+                "INSERT INTO sync_signed_nonces (signer, nonce, recorded_at, expires_at)
                  VALUES ('aa', x'00', 0, 1)",
                 [],
             )
@@ -1884,9 +1885,7 @@ mod tests {
         .await
         .unwrap();
         let left: i64 = lock(&node.db)
-            .query_row("SELECT COUNT(*) FROM app_addon_consent_nonces", [], |r| {
-                r.get(0)
-            })
+            .query_row("SELECT COUNT(*) FROM sync_signed_nonces", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0, "expired nonces are deleted at start");
         drop(node);
@@ -2665,7 +2664,7 @@ mod tests {
                 &s.laptop,
                 with(&|b| {
                     b["signed_at"] =
-                        serde_json::json!(dn_store::now_ms() - consent::WINDOW_MS - 60_000)
+                        serde_json::json!(dn_store::now_ms() - signed::WINDOW_MS - 60_000)
                 }),
             ),
             // `brief` is in the build but doesn't run.
@@ -2719,9 +2718,9 @@ mod tests {
         {
             let conn = lock(&s.db);
             let far = dn_store::now_ms() + 600_000;
-            for i in 0..dn_addons::consent::NONCES_PER_SIGNER {
+            for i in 0..dn_sync::signed::NONCES_PER_SIGNER {
                 conn.execute(
-                    "INSERT INTO app_addon_consent_nonces (signer, nonce, recorded_at, expires_at)
+                    "INSERT INTO sync_signed_nonces (signer, nonce, recorded_at, expires_at)
                      VALUES (?1, ?2, 0, ?3)",
                     (
                         s.laptop.id().to_hex(),
@@ -2738,7 +2737,7 @@ mod tests {
         );
         // The Node's database fails while storing it: `unavailable`, retryable, no detail.
         lock(&s.db)
-            .execute_batch("DROP TABLE app_addon_consent_nonces")
+            .execute_batch("DROP TABLE sync_signed_nonces")
             .unwrap();
         let answer = s.send(&s.laptop, &s.body(N2, Some(N1))).await;
         assert_eq!(

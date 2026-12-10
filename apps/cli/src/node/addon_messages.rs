@@ -4,11 +4,12 @@
 //! has already checked that the sender is a current member.
 
 use super::consent::{self, Refusal, VerifyCtx, hex};
+use super::signed::signer_holds;
 use super::{AddonEntry, Shared, lock};
 use dn_addons::consent::{ConsentRefusal, StoredConsent};
 use dn_addons::load::SignedGrants;
 use dn_store::Connection;
-use dn_sync::devices::{DeviceKind, DeviceList};
+use dn_sync::devices::DeviceList;
 use dn_sync::identity::DeviceId;
 use dn_sync::transport::{
     self, Message, NodeAddon, NodeAllowed, NodeConsent, NodeRequest, PROTOCOL_MINOR,
@@ -309,17 +310,16 @@ fn checked_and_applied(
         dn_addons::load::from_signed(&entry.manifest, Some(&v.grants));
     // Step 3 again, inside the transaction: a removal that committed since refuses it.
     let mut unreadable = None;
-    let applied = dn_addons::consent::apply_consent(&conn, &v.consent, now_ms, || {
-        match DeviceList::get(&conn, signer) {
-            Ok(d) => d.is_some_and(|d| {
-                d.is_member() && d.kind == DeviceKind::Desktop && d.added_at <= v.consent.signed_at
-            }),
-            Err(e) => {
-                unreadable = Some(e.to_string());
-                false
+    let applied =
+        dn_addons::consent::apply_consent(&conn, &v.consent, now_ms, || {
+            match signer_holds::<consent::AddonConsent>(&conn, signer, v.consent.signed_at) {
+                Ok(holds) => holds,
+                Err(e) => {
+                    unreadable = Some(e);
+                    false
+                }
             }
-        }
-    });
+        });
     match (applied, unreadable) {
         (Ok(()), _) => {}
         (Err(_), Some(cause)) => return Err(Refused::unavailable(cause)),
