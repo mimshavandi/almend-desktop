@@ -245,6 +245,16 @@ fn checked_and_applied(
             Refusal::Malformed("the message or the signature isn't base64url".into()).into(),
         );
     };
+    // Too big is refused before the database is locked: step 1 needs no database, and a
+    // member with no valid signature mustn't be able to hold the lock while it parses.
+    if message.len() > consent::MAX_MESSAGE {
+        return Err(Refusal::Malformed(format!(
+            "it's {} bytes; the most is {}",
+            message.len(),
+            consent::MAX_MESSAGE
+        ))
+        .into());
+    }
     // Only a running add-on takes a consent: one that didn't load is `unknown_addon`.
     let running: Vec<_> = shared
         .addon_grants

@@ -375,7 +375,17 @@ fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> 
 }
 
 /// Step 1.
+/// The most a consent message may be. A real one is a few KiB (a handful of requests); the
+/// cap keeps a member who has no valid signature from making the Node parse megabytes.
+pub const MAX_MESSAGE: usize = 64 * 1024;
+
 fn parse(message: &[u8]) -> Result<Message, Refusal> {
+    if message.len() > MAX_MESSAGE {
+        return Err(Refusal::Malformed(format!(
+            "it's {} bytes; the most is {MAX_MESSAGE}",
+            message.len()
+        )));
+    }
     let bad = |why: String| Refusal::Malformed(why);
     let body = message
         .strip_prefix(LABEL)
@@ -776,6 +786,17 @@ pub(crate) mod tests {
                 }
             }
         }
+    }
+
+    /// A message over the cap is refused as `malformed` before anything is parsed.
+    #[test]
+    fn a_message_over_the_cap_is_refused_unparsed() {
+        let w = World::new();
+        let big = vec![b'{'; MAX_MESSAGE + 1];
+        let s = w.laptop.sign(&big);
+        let e = verify_consent(&big, &s, &w.ctx()).unwrap_err();
+        assert_eq!(e.code(), "malformed");
+        assert!(e.to_string().contains("the most is"), "{e}");
     }
 
     /// The hash fixes a request's kind: naming another permission for it is `malformed`,
