@@ -440,6 +440,7 @@ pub(crate) mod test_support {
             caller: "test".into(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: None,
         }
     }
 }

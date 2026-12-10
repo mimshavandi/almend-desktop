@@ -194,6 +194,7 @@ mod tests {
             caller: "test".into(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: None,
         }
     }
 
