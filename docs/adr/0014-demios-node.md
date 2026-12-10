@@ -297,6 +297,8 @@ In this order, each with its refusal code. A refusal changes nothing.
 4. `signed_at` is within 10 minutes of the Node's clock, either way (`clock`). The detail gives both times.
 5. The add-on is in the Node's build (`unknown_addon`), and `version` and `manifest_sha256` are those it runs now (`manifest_changed`).
 6. Every permission is one the manifest asks for, with the same `request_sha256`, and every origin is declared by the request whose hash it names (`not_asked`).
+   - **A request declares an origin** when it is a `tools_call` request that names tools of that service: `mcp.<server>.…` declares `mcp:<server>` (ADR-0022 Amendment A: the desktop's data rules are the service's, and the add-on reaches the service only through its tools). An origin no request declares is refused.
+   - **On a Node, origin grants are inert until Connect on the Node** (#479): the Node refuses tool calls until then (#701), so no content of a connected service reaches an add-on. When Connect lands, the Node must also check the service's data rules before it honours a grant; #701 tracks that.
 7. `replaces` is the add-on's last applied nonce, from its tombstone (below). `null` passes only if the Node never applied a consent for this add-on (`superseded`: another desktop changed it meanwhile, and the desktop reads the list again).
 8. The pair (`signer`, `nonce`) isn't in the nonce table (`replayed`), and the signer has room there (`too_many`).
 
