@@ -941,6 +941,9 @@ impl AppState {
     /// Deletes the stored OAuth token of a server id (whether or not it uses sign-in now).
     pub fn forget_mcp_sign_in(&self, id: &str) -> IpcResult<()> {
         let sid = oauth_secret_id(id);
+        // Not while a token refresh of this sign-in is running (it would write the token back).
+        let _lock = dn_tools::sign_in_lock_blocking(&sid)
+            .map_err(|e| IpcError::new("busy", e.to_string()))?;
         self.keys.store.delete(&dn_secrets::SecretId::mcp(&sid))?;
         crate::settings::forget_mcp_secret_id(&*self.db()?, &sid)?;
         Ok(())
@@ -1096,6 +1099,8 @@ impl AppState {
             return Err(invalid("This server doesn't use sign-in."));
         };
         self.purge_server_content(id)?;
+        let _lock = dn_tools::sign_in_lock_blocking(&sid)
+            .map_err(|e| IpcError::new("busy", e.to_string()))?;
         self.keys.store.delete(&dn_secrets::SecretId::mcp(&sid))?;
         crate::settings::forget_mcp_secret_id(&*self.db()?, &sid)?;
         Ok(cfg)

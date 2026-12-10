@@ -270,6 +270,7 @@ function fakeApi() {
     signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
+    setMcpToolAlwaysAsk: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     markMcpToolsReviewed: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     openLink: async (url) => {
       links.push(url);
@@ -1379,6 +1380,37 @@ describe("App", () => {
     await act(() => new Promise((r) => setTimeout(r, 550)));
     fireEvent.keyDown(card2, { key: "Escape" });
     await waitFor(() => expect(f.responses[1]).toEqual(["r-destructive", "deny"]));
+  });
+
+  it("a tool that always asks offers Allow once and Deny only, and says why", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-send",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.mail.send",
+          title: "Send a message",
+          description: "",
+          risk: "external_write",
+          policy: "ask_once_per_conversation",
+          approval_required: true,
+          arguments: { to: "a@example.com" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This tool always asks, and each use is recorded.");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
   });
 
   it("asks the user to resolve an unknown outcome", async () => {

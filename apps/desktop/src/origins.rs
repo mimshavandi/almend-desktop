@@ -173,6 +173,19 @@ fn sweep_files(state: &crate::state::AppState, settings: &Settings) -> usize {
     changed
 }
 
+/// How often a ruled server's sign-in is checked with the service while content of it is
+/// stored (#713): at least this often, so access revoked there is noticed without a call.
+pub const TOKEN_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Whether a server's sign-in check is due: never checked, 24 hours or more since (wall-clock
+/// time, so a sleeping or suspended computer counts), or the clock went backwards.
+fn check_due(last: Option<std::time::SystemTime>, now: std::time::SystemTime) -> bool {
+    match last.map(|t| now.duration_since(t)) {
+        None | Some(Err(_)) => true,
+        Some(Ok(elapsed)) => elapsed >= TOKEN_CHECK_EVERY,
+    }
+}
+
 /// How often the age sweep runs while the app is open (it also runs at start-up).
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
@@ -248,6 +261,155 @@ impl crate::state::AppState {
         Ok(n + files)
     }
 
+    /// The servers whose sign-in is worth asking the service about: they sign in with OAuth,
+    /// their rule removes content when access ends, and content of theirs is stored now
+    /// (ADR-0022 §3). Blocking.
+    fn servers_with_content_to_guard(&self) -> IpcResult<Vec<dn_tools::McpServerConfig>> {
+        let settings = self.settings()?;
+        let mut present: Vec<OriginId> = Vec::new();
+        {
+            let db = self.db()?;
+            for p in PRESENT {
+                present.extend(
+                    p(&db)
+                        .map_err(|e| crate::error::IpcError::new("store", e.to_string()))?
+                        .into_iter()
+                        .map(|(o, _)| o),
+                );
+            }
+        }
+        // Read under the main lock, released above before the file stores take theirs.
+        for p in FILE_PRESENT {
+            match p(self) {
+                Ok(found) => present.extend(found.into_iter().map(|(o, _)| o)),
+                Err(e) => tracing::warn!("couldn't list a file store's origins: {e}"),
+            }
+        }
+        Ok(settings
+            .mcp_servers
+            .iter()
+            .filter(|s| crate::mcp::oauth_id(s).is_some())
+            .filter(|s| {
+                OriginId::mcp(&s.id).is_ok_and(|o| {
+                    present.contains(&o)
+                        && rule_for(&settings, &o).is_some_and(|r| r.purge_on_revoke)
+                })
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Asks the service whether each guarded server's sign-in still stands, at most once
+    /// per [`TOKEN_CHECK_EVERY`] per server (and once at start-up), without calling any
+    /// tool (#713). A refusal ends access like a refused sign-in at connect does.
+    pub(crate) async fn check_ruled_sign_ins(
+        self: &std::sync::Arc<Self>,
+        last: &mut std::collections::HashMap<String, std::time::SystemTime>,
+    ) {
+        let st = std::sync::Arc::clone(self);
+        let servers =
+            match tauri::async_runtime::spawn_blocking(move || st.servers_with_content_to_guard())
+                .await
+            {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    tracing::warn!("sign-in check: {}", e.message);
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("sign-in check: {e}");
+                    return;
+                }
+            };
+        last.retain(|id, _| servers.iter().any(|s| &s.id == id));
+        for cfg in servers {
+            if !check_due(last.get(&cfg.id).copied(), std::time::SystemTime::now()) {
+                continue;
+            }
+            let oauth = dn_tools::OAuthManager::new(self.mcp_secret_store());
+            let answer = oauth.check_token(&cfg).await;
+            match answer {
+                Ok(check) => {
+                    if check != dn_tools::TokenCheck::Unreachable {
+                        last.insert(cfg.id.clone(), std::time::SystemTime::now());
+                    }
+                    self.apply_token_check(&cfg, check).await;
+                }
+                Err(e) => tracing::warn!("sign-in check of `{}`: {e}", cfg.id),
+            }
+        }
+    }
+
+    /// What a [`dn_tools::TokenCheck`] changes: a refusal removes what came from the server
+    /// (its revocation recorded), stops its client and says it needs signing in again.
+    pub(crate) async fn apply_token_check(
+        self: &std::sync::Arc<Self>,
+        cfg: &dn_tools::McpServerConfig,
+        check: dn_tools::TokenCheck,
+    ) {
+        if matches!(
+            check,
+            dn_tools::TokenCheck::Valid | dn_tools::TokenCheck::Unreachable
+        ) {
+            return;
+        }
+        // Only a server still saved as it was checked.
+        if self.mcp_server(&cfg.id).ok().as_ref() != Some(cfg) {
+            return;
+        }
+        let name = cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone());
+        if check == dn_tools::TokenCheck::NeedsSignIn {
+            // Nothing says the service revoked anything (another client ID, no refresh
+            // token, a changed issuer): the sign-in state shows, and nothing is removed.
+            if let Some(exec) = &self.executor {
+                exec.remove_server(&cfg.id).await;
+            }
+            self.set_mcp_status(crate::state::McpServerStatus {
+                server_id: cfg.id.clone(),
+                name,
+                state: "needs_auth",
+                message: Some("Sign in to use this server's tools.".to_owned()),
+                tools: 0,
+                review: 0,
+                revision: 0,
+            });
+            return;
+        }
+        // The client stops first, so a call still running can't write after the removal.
+        if let Some(exec) = &self.executor {
+            exec.remove_server(&cfg.id).await;
+        }
+        let st = std::sync::Arc::clone(self);
+        let id = cfg.id.clone();
+        let removed =
+            tauri::async_runtime::spawn_blocking(move || st.purge_server_content(&id)).await;
+        let message = match removed {
+            Ok(Ok(0)) => "Sign in to use this server's tools.".to_owned(),
+            Ok(Ok(_)) => format!(
+                "{}'s sign-in ended, so what came from it was removed. Sign in to use its tools again.",
+                name
+            ),
+            Ok(Err(e)) => {
+                tracing::warn!("could not remove content of `{}`: {}", cfg.id, e.message);
+                "Sign in to use this server's tools. What came from it earlier couldn't be removed; that's tried again when the app starts."
+                    .to_owned()
+            }
+            Err(e) => {
+                tracing::warn!("could not remove content of `{}`: {e}", cfg.id);
+                return;
+            }
+        };
+        self.set_mcp_status(crate::state::McpServerStatus {
+            server_id: cfg.id.clone(),
+            name,
+            state: "needs_auth",
+            message: Some(message),
+            tools: 0,
+            review: 0,
+            revision: 0,
+        });
+    }
+
     /// Runs [`Self::sweep_expired`] every [`SWEEP_EVERY`] while the app is open.
     pub(crate) fn start_retention_sweep(self: &std::sync::Arc<Self>) {
         let state = std::sync::Arc::downgrade(self);
@@ -255,6 +417,7 @@ impl crate::state::AppState {
             // The file stores weren't reachable before the app's state existed: their part
             // of the start-up removal runs now.
             let mut first = !FILE_REMOVERS.is_empty();
+            let mut checked = std::collections::HashMap::new();
             loop {
                 if !std::mem::take(&mut first) {
                     tokio::time::sleep(SWEEP_EVERY).await;
@@ -266,6 +429,8 @@ impl crate::state::AppState {
                     Ok(Err(e)) => tracing::warn!("expired content sweep: {}", e.message),
                     Err(e) => tracing::warn!("expired content sweep: {e}"),
                 }
+                let Some(st) = state.upgrade() else { return };
+                st.check_ruled_sign_ins(&mut checked).await;
             }
         });
     }
@@ -803,6 +968,74 @@ mod tests {
             tables_holding(&st.db().unwrap(), MAIL),
             Vec::<String>::new()
         );
+    }
+
+    /// The sign-in check is due when never done, 24 hours or more ago by the wall clock (a
+    /// sleeping computer counts), or when the clock went backwards.
+    #[test]
+    fn the_sign_in_check_is_due_by_wall_clock() {
+        use std::time::{Duration, SystemTime};
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let ago = |s: u64| Some(now - Duration::from_secs(s));
+        assert!(check_due(None, now));
+        assert!(!check_due(ago(60), now));
+        assert!(!check_due(ago(24 * 3600 - 1), now));
+        assert!(check_due(ago(24 * 3600), now));
+        assert!(check_due(ago(3 * 24 * 3600), now));
+        assert!(check_due(Some(now + Duration::from_secs(5)), now));
+    }
+
+    /// #713: only a ruled OAuth server with content stored is asked about; one refused by the
+    /// service loses its content with no tool called, and one that couldn't be asked, or was
+    /// accepted, keeps it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_check_removes_content_and_other_answers_change_nothing() {
+        let st = app();
+        server(&st, "gmail");
+        server(&st, "other");
+        ruled(&st, "gmail");
+        // Nothing stored yet: nothing to guard.
+        assert!(st.servers_with_content_to_guard().unwrap().is_empty());
+        seed_everywhere(&st.db().unwrap(), &OriginId::mcp("gmail").unwrap(), MAIL);
+        let guarded = st.servers_with_content_to_guard().unwrap();
+        assert_eq!(
+            guarded.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["gmail"]
+        );
+        let cfg = guarded[0].clone();
+
+        for kept in [
+            dn_tools::TokenCheck::Valid,
+            dn_tools::TokenCheck::Unreachable,
+            // Another client ID, no refresh token, a changed issuer: no revocation.
+            dn_tools::TokenCheck::NeedsSignIn,
+        ] {
+            st.apply_token_check(&cfg, kept).await;
+            assert_ne!(
+                tables_holding(&st.db().unwrap(), MAIL),
+                Vec::<String>::new()
+            );
+        }
+
+        st.apply_token_check(&cfg, dn_tools::TokenCheck::Refused)
+            .await;
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            Vec::<String>::new()
+        );
+        let status = &st.mcp_statuses()["gmail"];
+        assert_eq!(status.state, "needs_auth");
+        assert!(
+            status
+                .message
+                .as_deref()
+                .unwrap_or("")
+                .contains("sign-in ended"),
+            "{:?}",
+            status.message
+        );
+        // The revocation is recorded: nothing left to guard.
+        assert!(st.servers_with_content_to_guard().unwrap().is_empty());
     }
 
     /// A ruled server whose sign-in is gone or refused at connect (needs_auth) loses its
