@@ -1,6 +1,6 @@
 # ADR-0016: Demios Relay: encrypted store-and-forward mailboxes, addressed by public key
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-demios-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
+**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys; Amendment B, node calls, accepted 2026-12-10) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-demios-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
 
 ## Context
 Several features need to hand something to a device that isn't online right now:
@@ -218,3 +218,88 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 7. "Delete all" closes the user's mailboxes, and reports any it couldn't close.
 8. Threat model for the Relay (extends ADR-0009): metadata, webhook plaintext, abuse, and a breach of the operator.
 9. Privacy-policy section and hosted-service terms, for owner approval.
+
+## Amendment B: calls between a paired device and its Node (accepted by the lead under the owner's delegation, 2026-12-10)
+> **Status of this section: accepted** (lead, by the owner's delegation, 2026-12-10). It fills in the `dn-node-call v1` wrapper that ADR-0014 §6a names, and changes nothing else in this ADR. Issue: #704.
+
+**Why:** ADR-0014 §6a has a paired desktop ask a Node for its add-ons and send it a signed consent. Directly, these are messages on the paired channel. When the Node is out of reach, the same requests must go through the Relay. This section says how, once, so later requests use the same wrapper and don't each invent one.
+
+### B1. What a call is
+- **A call** is one request from a paired device to its Node, or one answer back. The request and its answer are the ADR-0014 §6a messages (`AddonsRequest`/`Addons`, `AddonConsent` with `AddonConsentApplied` or `AddonConsentRefused`) and later messages of the same kind. The wrapper carries them as they are.
+- **The inner message keeps its own signature.** An `AddonConsent` is still `dn-addon-consent v1`, a newline and the `canonical_json` the Node checks, signed under its own label. The wrapper adds a second signature around it, under a different label, so a consent signed for the direct channel can't be replayed as a wrapper and a wrapper can't be unwrapped into a consent. Nothing inside is trusted because the wrapper was signed.
+- **Calls are requests with an answer, not synced records** (§6a). Nothing about them goes into the sync log, and nothing is queued or sent again.
+
+### B2. The wrapper
+**The body** is one JSON object in `canonical_json` form, with every field present:
+
+| Field | Meaning |
+|---|---|
+| `v` | 1 |
+| `dir` | `"request"` or `"answer"` |
+| `id` | 128 random bits, lowercase hex. An answer repeats its request's `id` |
+| `from` | the sender's device id: 64 lowercase hex |
+| `to` | the receiver's device id: 64 lowercase hex |
+| `minor` | the sender's `PROTOCOL_MINOR` |
+| `at` | Unix milliseconds on the sender's clock |
+| `re` | for an answer: SHA-256 of the request's signed bytes (below), lowercase hex; `null` in a request |
+| `msg` | the inner message, base64 |
+
+**The signed bytes** are exactly, in this order, with nothing between the parts:
+1. the label, as ASCII: `dn-node-call v1 request` or `dn-node-call v1 answer`;
+2. one newline byte, `0x0A`;
+3. the receiver's call mailbox id, 32 raw bytes;
+4. the body bytes.
+
+(This is not the pairing wrapper's form, which has no newline, though it signs with the same primitive and key.)
+
+**The sealed plaintext** is the JSON object `{"from": <64 lowercase hex>, "body": <base64 of the body bytes>, "sig": <base64 of the 64-byte Ed25519 signature>}`. `body` is the exact bytes that were signed, so the receiver verifies them before it parses them.
+
+**Sealing:** the plaintext is padded (B3) and sealed with `dn_sync::seal` (HPKE base mode, as in §1) to the receiver's X25519 key from the device list. Its `info` is `dn-node-call v1 seal`, and its associated data is the receiver's call mailbox id and the direction (one byte: 1 request, 2 answer). A message sealed for pairing, sync or another direction doesn't open as a call.
+
+**Delivery:** to the receiver's **call mailbox**, B3. The sender holds a delivery grant for it as for any restricted mailbox (§1).
+
+### B3. The call mailbox, buckets and padding
+- **Each device has a call mailbox,** restricted, made and rotated like its sync mailbox (dn-sync §10.2) and listed with it in the device's `Add` event. It holds calls and nothing else, so the receiver never has to tell a call from a sync envelope.
+- **One bucket: every call, request or answer, is padded to 64 KiB.** The padding is a 4-byte big-endian length of the plaintext, the plaintext, and zeros to 65,536 bytes. A receiver refuses a length over 65,532 and any non-zero byte in the padding.
+- **The sealed message is therefore exactly 65,584 bytes** (the padding, HPKE's 32-byte encapsulated key and 16-byte tag). A receiver tries to open a message only at exactly that size, and drops any other without trying.
+- **The inner message is at most 16 KiB.** Base64, the wrapper's fields and the signature fit in the bucket with room to spare.
+- **The mailbox's caps** are 65,584 bytes per message (so the largest call fits) and 16 messages, which is 1 MiB, and a short TTL (one hour). A full mailbox is reported to the sender, who says "Couldn't reach ‹Node›."
+- **`AddonsRequest`'s answer is paged by add-on** (ADR-0014 §6a): `Addons` is a summary, and a request naming one add-on returns that add-on in full. A detail that doesn't fit in 16 KiB gets "too large to manage remotely", and is managed at a desktop connected directly.
+
+### B4. What the receiver does
+In this order. A message that fails any step is **acknowledged and deleted**, so it can't be fetched again or fill the mailbox. **Nothing is answered to a message that failed step 3**, so the path can't be used to probe the Node.
+1. **Opens it** at the exact size, with the call label, its own mailbox id and each direction it accepts (a Node accepts requests, a device accepts answers), and removes the padding strictly.
+2. **Parses the plaintext** as `{from, body, sig}`, with nothing else. It reads only `from`, which must be 64 lowercase hex.
+3. **`from` is a current member** of the device list. The signature checks against its key under strict Ed25519 verification (as for the consent, §6a), over the signed bytes built with the label of the direction it accepts for this receiver. Nothing else is read before this passes.
+4. **Parses `body`** and requires that writing it again with `canonical_json` gives the same bytes. Requires `v` 1, every field present, and `dir` equal to the label that verified. Requires `from` in the body to equal the outer `from`, `to` to be this device, and `re` to be `null` in a request.
+5. **`at` is within 10 minutes** of the receiver's clock either way.
+6. **`id` is not in the seen table** for this sender.
+7. **The inner message is handled as §6a says,** including its own signature and refusals. In `AddonConsent`, the inner `signer` must equal `from` (`malformed` otherwise).
+8. **The answer is delivered, then `id` is recorded, then the message is acknowledged.**
+
+**The seen table** is persistent, holds an `id` for 20 minutes, is capped at 128 per sender and 4,096 in all, and **refuses at the cap**: a call that would exceed it is dropped, and nothing already in it is evicted.
+
+**Crash recovery.** The `id` is recorded only after the answer is delivered, so a crash before that leaves the call unseen and the Relay delivers it again. A consent handled twice is safe: when the same signer's consent arrives with a nonce that is now **in force**, the Node answers `AddonConsentApplied` with the current state, not `replayed` (§6a). Anything else a repeat could do is read-only. A new call kind with side effects must be idempotent under redelivery (keyed by its inner nonce or the call's hash) and say so in its own section.
+
+### B5. Answers, correlation and time
+- **Who an answer goes to.** The Node seals and delivers an answer only to the key and call mailbox of `from` **as its own device list has them**, never to a key or mailbox carried in the request.
+- **An answer** is a call from the Node with `dir: "answer"`, the request's `id`, and `re` = SHA-256 of the **request's signed bytes** (B2), in full: label, mailbox id and body. A device accepts it only if it has a pending request with that `id`, `from` is the Node it asked, `re` equals the hash of the bytes it sent, and it passes B4. A second answer to one `id` is dropped.
+- **Waiting:** the desktop waits **30 seconds** with the request shown as sent, then says what §6a says: "‹Node› hasn't confirmed. It applies the change only if it arrives by ‹time›" (the signed time plus 10 minutes). It keeps the pending `id` in memory until then, so a late answer is still matched. It doesn't send again, and forgets the `id` when that time passes or the app closes.
+- **Not reachable:** if the Relay refuses the delivery or can't be reached, nothing was sent, and the desktop says "Couldn't reach ‹Node›. Nothing changed."
+- **Freshness:** the Node long-polls its call mailbox, or fetches it at least every 10 seconds, while it runs. **The Node's list is the truth.** After any call that got no answer, the desktop reads the list again when the Node is next reachable and shows what's in force.
+- **Which route:** the desktop uses the direct channel when it can and the Relay when it can't. A call goes through the Relay only after an `Addons` answer from that Node reported minor 2 or later (§6a).
+
+### B6. What the Relay can see
+It sees nothing new in kind (§3):
+- **The mailbox ids** of the devices' call mailboxes, which a call is delivered to, and so that two devices of one group are talking, as it can already tell from sync.
+- **Sizes: all the same.** Every call is 65,584 bytes, so size says nothing about what a call is. Everything in a call mailbox is a call, so nothing about the framing tells a request from an answer except which mailbox it was delivered to.
+- **Timing:** when a call arrives and when its answer does. A consent is followed by an answer within a moment, which a watcher can see.
+
+It can't read a call and can't forge one, as it holds no device key. A forged or replayed call fails at B4. **It can drop or delay a call**, which looks like "no answer" and changes nothing.
+
+### B7. Rules that hold for every call
+1. **One signature shape.** Every call is signed by its sender's device key as in B2, and a receiver acts only on a current member's call. That is the only authorisation a read-only request (`AddonsRequest`) has, and a consent has its own on top of it.
+2. **An answer goes only to the key and mailbox `from` has in the receiver's own device list,** never to ones named in the request.
+3. **In `AddonConsent`, the inner `signer` equals `from`.**
+4. **No new keys, primitives or crates.** HPKE, Ed25519, SHA-256, `canonical_json` and `dn_sync::seal` are all in already.
+5. **It doesn't carry sync, blobs or pairing.** Those have their own forms (§4.3, §10.3, §10.4). The Relay's grant decides who may deliver, not who may ask.
