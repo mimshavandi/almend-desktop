@@ -80,8 +80,9 @@ pub fn migrations() -> &'static [&'static str] {
         // content, and goes with it.
         "ALTER TABLE app_addon_receipts ADD COLUMN origins TEXT;",
         // A Node's add-on consent, signed on a paired desktop (ADR-0014 §6a; see `consent`):
-        // the consent in force per add-on, the nonces of consents applied in the last 20
-        // minutes, and each add-on's last applied nonce. "Delete all" clears only the first.
+        // the consent in force per add-on and each add-on's last applied nonce. "Delete all"
+        // clears only the first. The nonces are dn-sync's `sync_signed_nonces`, shared by
+        // every signed message kind.
         "CREATE TABLE app_addon_signed_consent (
             plugin_id       TEXT    PRIMARY KEY,
             signer          TEXT    NOT NULL,
@@ -93,16 +94,6 @@ pub fn migrations() -> &'static [&'static str] {
             signature       BLOB    NOT NULL,
             applied_at      INTEGER NOT NULL
         );
-        CREATE TABLE app_addon_consent_nonces (
-            signer      TEXT    NOT NULL,
-            nonce       BLOB    NOT NULL,
-            recorded_at INTEGER NOT NULL,
-            expires_at  INTEGER NOT NULL,
-            PRIMARY KEY (signer, nonce)
-        );
-        CREATE INDEX app_addon_consent_nonces_signer_expiry
-            ON app_addon_consent_nonces (signer, expires_at);
-        CREATE INDEX app_addon_consent_nonces_expiry ON app_addon_consent_nonces (expires_at);
         CREATE TABLE app_addon_consent_tombstone (
             plugin_id TEXT PRIMARY KEY,
             nonce     BLOB NOT NULL

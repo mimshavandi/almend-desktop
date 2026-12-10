@@ -1,24 +1,36 @@
 //! An add-on's consent signed on a paired desktop (ADR-0014 §6a): checking a received one
 //! (steps 1 to 6 of "What the Node checks", each with its refusal code), and checking a
 //! stored one again at every load. Steps 7 and 8 are `dn_addons::consent::apply_consent`'s.
+//!
+//! The consent is the first kind of signed message on the envelope in [`super::signed`]:
+//! steps 1 to 4 are the envelope's, and this module adds its own fields and steps 5 and 6.
 
 use dn_addons::consent::{SignedConsent, StoredConsent};
 use dn_addons::load::{SignedGrants, SignedOrigin, SignedPermission, declares, parse_scope_for};
 use dn_core::origin::OriginId;
 use dn_plugin_api::{
-    Permission, PluginId, PluginManifest, canonical_json, manifest_sha256,
-    permission_request_sha256,
+    Permission, PluginId, PluginManifest, manifest_sha256, permission_request_sha256,
 };
 use dn_store::Connection;
-use dn_sync::devices::{DeviceKind, DeviceList};
+use dn_sync::devices::DeviceKind;
 use dn_sync::identity::{DeviceId, DeviceKeys};
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 
-/// The label the signed bytes start with: the format and its version.
-pub const LABEL: &[u8] = b"dn-addon-consent v1\n";
+use super::signed::{self, lower_hex};
 
-/// How far `signed_at` may be from the Node's clock, either way.
-pub const WINDOW_MS: i64 = 10 * 60 * 1000;
+/// The add-on consent as a kind of signed message: `dn-addon-consent v1`, signed by a
+/// desktop.
+pub struct AddonConsent;
+
+impl signed::Kind for AddonConsent {
+    const LABEL: &'static str = "dn-addon-consent";
+    const MAX_MESSAGE: usize = MAX_MESSAGE;
+    const SIGNERS: &'static [DeviceKind] = &[DeviceKind::Desktop];
+    type Payload = Payload;
+    fn parse(fields: serde_json::Value) -> Result<Payload, String> {
+        parse_payload(fields)
+    }
+}
 
 /// A consent as a desktop sends it in `AddonConsent`: the label and `body` (the signed
 /// fields, ADR-0014 §6a "What's signed") in canonical JSON, and its Ed25519 signature by
@@ -30,13 +42,11 @@ pub fn sign_consent(
     keys: &DeviceKeys,
     body: &serde_json::Value,
 ) -> Result<(Vec<u8>, [u8; 64]), String> {
-    let mut message = LABEL.to_vec();
-    message.extend(canonical_json(body).map_err(|e| e.message)?);
-    let signature = keys.sign(&message);
-    Ok((message, signature))
+    signed::sign::<AddonConsent>(keys, body)
 }
 
 /// What a check needs from the Node.
+#[derive(Clone, Copy)]
 pub struct VerifyCtx<'a> {
     /// This Node's device id.
     pub node: DeviceId,
@@ -144,20 +154,45 @@ impl std::fmt::Display for Refusal {
 
 impl std::error::Error for Refusal {}
 
+impl From<signed::Refusal> for Refusal {
+    fn from(r: signed::Refusal) -> Self {
+        match r {
+            signed::Refusal::Malformed(why) => Self::Malformed(why),
+            signed::Refusal::WrongNode => Self::WrongNode,
+            signed::Refusal::NotAMember => Self::NotAMember,
+            // Only a desktop may sign a consent.
+            signed::Refusal::SignerKind(_) => Self::NotADesktop,
+            signed::Refusal::BadSignature => Self::BadSignature,
+            signed::Refusal::BeforePairing {
+                signed_at,
+                added_at,
+            } => Self::BeforePairing {
+                signed_at,
+                added_at,
+            },
+            signed::Refusal::Clock { signed_at, now_ms } => Self::Clock { signed_at, now_ms },
+            signed::Refusal::Unavailable(e) => Self::Unavailable(e),
+        }
+    }
+}
+
+impl VerifyCtx<'_> {
+    fn envelope(&self) -> signed::Ctx<'_> {
+        signed::Ctx {
+            node: self.node,
+            devices: self.devices,
+            now_ms: self.now_ms,
+        }
+    }
+}
+
 /// Steps 1 to 6 of ADR-0014 §6a, in order: the first that fails is the refusal.
 pub fn verify_consent(
     message: &[u8],
     signature: &[u8],
     ctx: &VerifyCtx<'_>,
 ) -> Result<Verified, Refusal> {
-    let m = parse(message)?;
-    check_signer(&m, message, signature, ctx)?;
-    if (i128::from(m.signed_at) - i128::from(ctx.now_ms)).abs() > i128::from(WINDOW_MS) {
-        return Err(Refusal::Clock {
-            signed_at: m.signed_at,
-            now_ms: ctx.now_ms,
-        });
-    }
+    let (e, m) = signed::verify::<AddonConsent>(message, signature, &ctx.envelope())?;
     let manifest = ctx
         .addons
         .iter()
@@ -211,12 +246,12 @@ pub fn verify_consent(
     Ok(Verified {
         consent: SignedConsent {
             plugin: m.addon.clone(),
-            signer: m.signer.to_hex(),
-            signed_at: m.signed_at,
+            signer: e.signer.to_hex(),
+            signed_at: e.signed_at,
             version: m.version.clone(),
             manifest_sha256: m.manifest_sha256,
-            nonce: m.nonce,
-            replaces: m.replaces,
+            nonce: e.nonce,
+            replaces: e.replaces,
             message: message.to_vec(),
             signature: signature.to_vec(),
         },
@@ -231,14 +266,14 @@ pub fn verify_consent(
 /// permissions whose requests are unchanged. Only `message` and `signature` are read; the
 /// row's other columns grant nothing. Uses `ctx.node` and `ctx.devices` only.
 pub fn verify_stored(row: &StoredConsent, ctx: &VerifyCtx<'_>) -> Result<SignedGrants, Refusal> {
-    let m = parse(&row.message)?;
+    let (e, m) = signed::open::<AddonConsent>(&row.message)?;
     if m.addon != row.plugin {
         return Err(Refusal::Malformed(format!(
             "it's stored for `{}`, and its message is for `{}`",
             row.plugin, m.addon
         )));
     }
-    check_signer(&m, &row.message, &row.signature, ctx)?;
+    signed::check_signer::<AddonConsent>(&e, &row.message, &row.signature, &ctx.envelope())?;
     Ok(m.grants())
 }
 
@@ -277,52 +312,17 @@ pub fn stored_grants(ctx: &VerifyCtx<'_>) -> Vec<SignedGrants> {
     out
 }
 
-/// Steps 2 and 3.
-fn check_signer(
-    m: &Message,
-    message: &[u8],
-    signature: &[u8],
-    ctx: &VerifyCtx<'_>,
-) -> Result<(), Refusal> {
-    if m.node != ctx.node {
-        return Err(Refusal::WrongNode);
-    }
-    let device = DeviceList::get(ctx.devices, m.signer)
-        .map_err(|e| Refusal::Unavailable(e.to_string()))?
-        .filter(|d| d.is_member())
-        .ok_or(Refusal::NotAMember)?;
-    if device.kind != DeviceKind::Desktop {
-        return Err(Refusal::NotADesktop);
-    }
-    device
-        .keys
-        .verify_strict(message, signature)
-        .map_err(|_| Refusal::BadSignature)?;
-    if m.signed_at < device.added_at {
-        return Err(Refusal::BeforePairing {
-            signed_at: m.signed_at,
-            added_at: device.added_at,
-        });
-    }
-    Ok(())
-}
-
-/// The signed fields, read.
-struct Message {
-    node: DeviceId,
-    signer: DeviceId,
+/// The consent's own fields, read: what's signed beside the envelope.
+pub struct Payload {
     addon: PluginId,
     version: String,
     manifest_sha256: [u8; 32],
     enabled: bool,
     permissions: Vec<(Permission, SignedPermission)>,
     origins: Vec<SignedOrigin>,
-    signed_at: i64,
-    nonce: [u8; 16],
-    replaces: Option<[u8; 16]>,
 }
 
-impl Message {
+impl Payload {
     fn grants(&self) -> SignedGrants {
         SignedGrants {
             plugin: self.addon.clone(),
@@ -333,23 +333,16 @@ impl Message {
     }
 }
 
-/// The signed fields as they're written: exactly these, none missing.
+/// The consent's own fields as they're written: exactly these, none missing.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Wire {
-    node: String,
-    signer: String,
     addon: PluginId,
     version: String,
     manifest_sha256: String,
     enabled: bool,
     permissions: Vec<PermissionWire>,
     origins: Vec<OriginWire>,
-    signed_at: i64,
-    nonce: String,
-    /// Present, and `null` or a nonce.
-    #[serde(deserialize_with = "present")]
-    replaces: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -371,40 +364,14 @@ struct OriginWire {
     cloud: bool,
 }
 
-/// With `deserialize_with`, serde doesn't take a missing field as `None`: `replaces` must be
-/// written, as `null` when the desktop was shown no nonce.
-fn present<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    Option::deserialize(d)
-}
-
-/// Step 1.
 /// The most a consent message may be. A real one is a few KiB (a handful of requests); the
 /// cap keeps a member who has no valid signature from making the Node parse megabytes.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 
-fn parse(message: &[u8]) -> Result<Message, Refusal> {
-    if message.len() > MAX_MESSAGE {
-        return Err(Refusal::Malformed(format!(
-            "it's {} bytes; the most is {MAX_MESSAGE}",
-            message.len()
-        )));
-    }
-    let bad = |why: String| Refusal::Malformed(why);
-    let body = message
-        .strip_prefix(LABEL)
-        .ok_or_else(|| bad("it doesn't start with `dn-addon-consent v1` and a newline".into()))?;
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|e| bad(format!("it isn't one JSON value: {e}")))?;
-    if !value.is_object() {
-        return Err(bad("it isn't a JSON object".into()));
-    }
-    // Written again, the same bytes: no whitespace, keys in order, no key twice, integers
-    // only and none beyond 2^53 − 1.
-    let again = canonical_json(&value).map_err(|e| bad(e.message))?;
-    if again != body {
-        return Err(bad("it isn't in canonical JSON".into()));
-    }
-    let w: Wire = serde_json::from_value(value).map_err(|e| bad(e.to_string()))?;
+/// Step 1, the consent's own part: every hex string lowercase, no permission (by
+/// `request_sha256`) or origin twice, each scope of its permission's form.
+fn parse_payload(fields: serde_json::Value) -> Result<Payload, String> {
+    let w: Wire = serde_json::from_value(fields).map_err(|e| e.to_string())?;
     let mut permissions: Vec<(Permission, SignedPermission)> = Vec::new();
     for p in w.permissions {
         let request_sha256 = lower_hex::<32>(&p.request_sha256, "a request_sha256")?;
@@ -412,12 +379,9 @@ fn parse(message: &[u8]) -> Result<Message, Refusal> {
             .iter()
             .any(|(_, q)| q.request_sha256 == request_sha256)
         {
-            return Err(bad(format!(
-                "the request {} is decided twice",
-                p.request_sha256
-            )));
+            return Err(format!("the request {} is decided twice", p.request_sha256));
         }
-        let scope = parse_scope_for(p.permission, &p.scope).map_err(|e| bad(e.0))?;
+        let scope = parse_scope_for(p.permission, &p.scope).map_err(|e| e.0)?;
         permissions.push((
             p.permission,
             SignedPermission {
@@ -431,7 +395,7 @@ fn parse(message: &[u8]) -> Result<Message, Refusal> {
     for o in w.origins {
         let request_sha256 = lower_hex::<32>(&o.request_sha256, "a request_sha256")?;
         if origins.iter().any(|x| x.origin == o.origin) {
-            return Err(bad(format!("the origin {} is listed twice", o.origin)));
+            return Err(format!("the origin {} is listed twice", o.origin));
         }
         origins.push(SignedOrigin {
             origin: o.origin,
@@ -439,43 +403,14 @@ fn parse(message: &[u8]) -> Result<Message, Refusal> {
             cloud: o.cloud,
         });
     }
-    Ok(Message {
-        node: DeviceId(lower_hex(&w.node, "node")?),
-        signer: DeviceId(lower_hex(&w.signer, "signer")?),
+    Ok(Payload {
         addon: w.addon,
         version: w.version,
         manifest_sha256: lower_hex(&w.manifest_sha256, "manifest_sha256")?,
         enabled: w.enabled,
         permissions,
         origins,
-        signed_at: w.signed_at,
-        nonce: lower_hex(&w.nonce, "nonce")?,
-        replaces: w
-            .replaces
-            .as_deref()
-            .map(|r| lower_hex(r, "replaces"))
-            .transpose()?,
     })
-}
-
-/// Exactly `N` bytes as `2N` lowercase hex digits.
-fn lower_hex<const N: usize>(text: &str, what: &str) -> Result<[u8; N], Refusal> {
-    let digit = |b: u8| match b {
-        b'0'..=b'9' => Some(b - b'0'),
-        b'a'..=b'f' => Some(b - b'a' + 10),
-        _ => None,
-    };
-    let refused = || Refusal::Malformed(format!("{what} isn't {} lowercase hex digits", N * 2));
-    let raw = text.as_bytes();
-    if raw.len() != N * 2 {
-        return Err(refused());
-    }
-    let mut out = [0u8; N];
-    for (i, byte) in out.iter_mut().enumerate() {
-        let (hi, lo) = (digit(raw[i * 2]), digit(raw[i * 2 + 1]));
-        *byte = (hi.ok_or_else(refused)? << 4) | lo.ok_or_else(refused)?;
-    }
-    Ok(out)
 }
 
 pub(super) fn hex(bytes: &[u8]) -> String {
@@ -485,8 +420,11 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::node::signed::WINDOW_MS;
     use dn_plugin_api::PermissionRequest as R;
+    use dn_plugin_api::canonical_json;
     use dn_store::MigrationSet;
+    use dn_sync::devices::DeviceList;
     use serde_json::{Value, json};
 
     /// The Node's clock in these tests.
@@ -1036,7 +974,7 @@ pub(crate) mod tests {
                 Ok(_) => signed(&w.laptop, &b),
                 // Not writable canonically: written as serde_json does.
                 Err(_) => {
-                    let mut m = LABEL.to_vec();
+                    let mut m = b"dn-addon-consent v1\n".to_vec();
                     m.extend(serde_json::to_vec(&b).unwrap());
                     let s = w.laptop.sign(&m);
                     (m, s)

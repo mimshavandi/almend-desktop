@@ -1542,6 +1542,7 @@ dependencies = [
  "dn-plugin-api",
  "dn-secrets",
  "dn-store",
+ "dn-sync",
  "rusqlite",
  "serde",
  "serde_json",
