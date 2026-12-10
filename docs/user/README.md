@@ -1,6 +1,6 @@
 # User guide
 
-How to use Demios Desktop. This guide covers only what the app does today. Demios Desktop is pre-release (version 0.1.0), so expect changes.
+How to use Almend Desktop. This guide covers only what the app does today. Almend Desktop is pre-release (version 0.1.0), so expect changes.
 
 1. [Getting started](getting-started.md): build the app and send your first message
 2. [Adding a model](models.md): run a model on this device, or use your own API key
@@ -10,7 +10,7 @@ How to use Demios Desktop. This guide covers only what the app does today. Demio
 6. [Memory](memory.md): what Almend remembers, and what waits for your OK
 7. [Artifacts](artifacts.md): pages, apps, diagrams and documents the model makes
 8. [Tools and approvals](tools-and-approvals.md): how tool calls ask for your OK
-9. [Your Demios Node](node.md): sync your chats and projects through a machine you own
+9. [Your Almend Node](node.md): sync your chats and projects through a machine you own
 10. [Privacy and your data](privacy.md): where your data goes, and how to delete it
 11. [Reporting a problem](reporting-a-problem.md): report a bug or a bad answer
 12. [Keyboard shortcuts](keyboard-shortcuts.md)
