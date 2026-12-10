@@ -94,12 +94,19 @@ impl SecretId {
     }
 
     fn validate(&self) -> Result<(), SecretError> {
-        let ok = !self.id.is_empty()
-            && self.id.len() <= 128
-            && self
-                .id
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'));
+        let part_ok = |s: &str| {
+            !s.is_empty()
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
+        };
+        // An add-on's secret is `<plugin_id>/<name>`: two such parts, nothing else.
+        let ok = self.id.len() <= 128
+            && match self.kind {
+                SecretKind::AddonSecret => {
+                    matches!(self.id.split_once('/'), Some((p, n)) if part_ok(p) && part_ok(n))
+                }
+                _ => part_ok(&self.id),
+            };
         if ok {
             Ok(())
         } else {
@@ -362,6 +369,25 @@ impl SecretStore for MemoryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An add-on's secret is `<plugin_id>/<name>`; the slash is allowed there and nowhere
+    /// else, and each part keeps the usual characters.
+    #[test]
+    fn an_add_on_secret_has_two_parts() {
+        let store = MemoryStore::default();
+        let id = SecretId::addon("twin.more", "token");
+        store.set(&id, &"s".into()).unwrap();
+        assert_eq!(store.get(&id).unwrap().unwrap().expose(), "s");
+        for bad in [
+            SecretId::addon("twin", "a/b"),
+            SecretId::addon("", "token"),
+            SecretId::addon("twin", ""),
+            SecretId::addon("twin", ".. /x"),
+        ] {
+            assert!(store.get(&bad).is_err(), "{bad}");
+        }
+        assert!(store.get(&SecretId::provider("a/b")).is_err());
+    }
 
     fn roundtrip(store: &dyn SecretStore) {
         let id = SecretId::provider("openai");
