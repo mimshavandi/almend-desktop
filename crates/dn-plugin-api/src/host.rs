@@ -410,10 +410,10 @@ impl GrantsHandle {
 
     /// Replaces the grants, for example after the user consented to a new version.
     pub fn replace(&self, grants: Grants) {
-        if let Ok(mut s) = self.0.write() {
-            s.grants = grants;
-            s.revoked.clear();
-        }
+        // A poisoned lock still takes the new grants: revoking must never silently not happen.
+        let mut s = self.0.write().unwrap_or_else(|p| p.into_inner());
+        s.grants = grants;
+        s.revoked.clear();
     }
 
     /// Revokes every `Host` that shares this handle, for good. Every later call fails with

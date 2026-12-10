@@ -702,9 +702,12 @@ pub fn forget_signer(conn: &Connection, signer: &str) -> rusqlite::Result<Vec<Pl
     let ids = stmt
         .query_map([signer], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    ids.into_iter()
-        .map(|id| PluginId::new(&id).map_err(sql))
-        .collect()
+    // A stored id that no longer parses was never a loaded add-on, so it has no grants to
+    // zero, and it must not keep a lost device from being removed.
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| PluginId::new(&id).ok())
+        .collect())
 }
 
 /// "Delete all local data". A Node's signed consent goes too; its nonces and tombstones

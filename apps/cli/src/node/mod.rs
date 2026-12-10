@@ -1060,14 +1060,18 @@ fn remove_member(
                 Err(e) => eprintln!("dn node: couldn't reload the device group: {e}"),
             }
         }
+        // The grants drop while the database is still held: a consent being applied can't
+        // slip in between the commit and this, and bring a removed device's grants back.
+        if let Ok(forgotten) = &done {
+            for (plugin, grants) in shared.addon_grants.iter() {
+                if forgotten.contains(plugin) {
+                    grants.replace(dn_plugin_api::Grants::none());
+                }
+            }
+        }
         done
     };
     let forgotten = removed?;
-    for (plugin, grants) in shared.addon_grants.iter() {
-        if forgotten.contains(plugin) {
-            grants.replace(dn_plugin_api::Grants::none());
-        }
-    }
     if !forgotten.is_empty() {
         let names: Vec<&str> = forgotten.iter().map(|p| p.as_str()).collect();
         eprintln!(
