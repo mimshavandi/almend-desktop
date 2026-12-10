@@ -4,7 +4,7 @@
 // colour or an icon. The app's own marks (the "From ‹add-on›" line, the model badge and its
 // note, the buttons' labels) are drawn here and nowhere else.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
   errorMessage,
@@ -17,7 +17,13 @@ import {
 } from "../ipc/types";
 import type { ModelBadgeInfo } from "../models";
 import { ModelBadge } from "./ModelBadge";
-import { Badge, Button, EmptyState, InlineMessage, Skeleton } from "./primitives";
+import {
+  Badge,
+  Button,
+  EmptyState,
+  InlineMessage,
+  Skeleton,
+} from "./primitives";
 import type { SettingsRoute } from "./SettingsView";
 import { useToast } from "./toast";
 
@@ -49,7 +55,10 @@ type State =
 
 export function AddonView(p: Props) {
   const { api, addon, view, changed } = p;
-  const [state, setState] = useState<State>({ kind: "loading", previous: null });
+  const [state, setState] = useState<State>({
+    kind: "loading",
+    previous: null,
+  });
   const toast = useToast();
   const seq = useRef(0);
   const mounted = useRef(true);
@@ -72,7 +81,8 @@ export function AddonView(p: Props) {
         if (mine === seq.current) setState({ kind: "ready", view: v });
       })
       .catch((e: unknown) => {
-        if (mine === seq.current) setState({ kind: "error", message: errorMessage(e) });
+        if (mine === seq.current)
+          setState({ kind: "error", message: errorMessage(e) });
       });
   }, [api, addon, view]);
 
@@ -90,11 +100,15 @@ export function AddonView(p: Props) {
         .then((t: VerbTarget) => {
           // Left this view meanwhile: the answer is no longer wanted.
           if (!mounted.current) return;
-          if (t.open === "model_choice") p.onSettings({ section: "models", tab: "device" });
-          else if (t.open === "addon_setting") p.onSettings({ section: "addons" });
+          if (t.open === "model_choice")
+            p.onSettings({ section: "models", tab: "device" });
+          else if (t.open === "addon_setting")
+            p.onSettings({ section: "addons", addon: t.addon, setting: t.key });
           else p.onOpenLink(t.url);
         })
-        .catch((e: unknown) => toast({ tone: "error", title: errorMessage(e) }));
+        .catch((e: unknown) =>
+          toast({ tone: "error", title: errorMessage(e) }),
+        );
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps -- the callbacks are the parent's
     [api, addon, view, toast, p.onSettings, p.onOpenLink],
@@ -155,14 +169,21 @@ interface Ctx {
 
 /** True when `blocks` hold a `loading` block, however deep. */
 function hasLoading(blocks: Drawn[]): boolean {
-  return blocks.some((b) => b.kind === "loading" || (b.kind === "section" && hasLoading(b.blocks)));
+  return blocks.some(
+    (b) =>
+      b.kind === "loading" || (b.kind === "section" && hasLoading(b.blocks)),
+  );
 }
 
 function Blocks({ blocks, ctx }: { blocks: Drawn[]; ctx: Ctx }) {
   // The model's note goes once per model, source and completeness, under the last model text
   // that has them, so a text is never drawn under another model's badge.
-  const key = (b: Drawn) => (b.kind === "model_text" ? JSON.stringify([b.model, b.source, b.complete]) : null);
+  const key = (b: Drawn) =>
+    b.kind === "model_text"
+      ? JSON.stringify([b.model, b.source, b.complete])
+      : null;
   const keys = blocks.map(key);
+  const noteBase = useId();
   const [slow, setSlow] = useState(false);
   const loading = hasLoading(blocks);
   useEffect(() => {
@@ -174,14 +195,36 @@ function Blocks({ blocks, ctx }: { blocks: Drawn[]; ctx: Ctx }) {
   return (
     <>
       {blocks.map((b, i) => (
-        <BlockView key={i} block={b} ctx={ctx} note={keys[i] !== null && keys.lastIndexOf(keys[i] ?? null) === i} />
+        <BlockView
+          key={i}
+          block={b}
+          ctx={ctx}
+          noteId={
+            keys[i] === null
+              ? null
+              : `${noteBase}-note-${keys.lastIndexOf(keys[i] ?? null)}`
+          }
+          isNote={keys[i] !== null && keys.lastIndexOf(keys[i] ?? null) === i}
+        />
       ))}
       {slow && <p className="dn-help">This is taking longer than usual.</p>}
     </>
   );
 }
 
-function BlockView({ block: b, ctx, note }: { block: Drawn; ctx: Ctx; note: boolean }) {
+function BlockView({
+  block: b,
+  ctx,
+  noteId,
+  isNote,
+}: {
+  block: Drawn;
+  ctx: Ctx;
+  /** The id of the host's note that covers this block, if it's model text. */
+  noteId: string | null;
+  /** This block carries that note, under its lines. */
+  isNote: boolean;
+}) {
   switch (b.kind) {
     case "heading":
       return <h3 className="addon-view-heading">{b.text}</h3>;
@@ -190,12 +233,24 @@ function BlockView({ block: b, ctx, note }: { block: Drawn; ctx: Ctx; note: bool
     case "notice":
       return (
         <InlineMessage
-          tone={b.tone === "error" ? "error" : b.tone === "warning" ? "warning" : "info"}
+          tone={
+            b.tone === "error"
+              ? "error"
+              : b.tone === "warning"
+                ? "warning"
+                : "info"
+          }
           action={
             b.actions.length > 0 ? (
               <span className="addon-view-actions">
                 {b.actions.slice(0, 2).map((a, i) => (
-                  <Action key={i} action={a} ctx={ctx} name={b.text} variant="secondary" />
+                  <Action
+                    key={i}
+                    action={a}
+                    ctx={ctx}
+                    name={b.text}
+                    variant="secondary"
+                  />
                 ))}
               </span>
             ) : undefined
@@ -224,7 +279,9 @@ function BlockView({ block: b, ctx, note }: { block: Drawn; ctx: Ctx; note: bool
         </ul>
       );
     case "draft":
-      return <Draft fields={b.fields} body={b.body} previous={b.previous_body} />;
+      return (
+        <Draft fields={b.fields} body={b.body} previous={b.previous_body} />
+      );
     case "empty":
       return <EmptyState title={b.title}>{b.text ?? ""}</EmptyState>;
     case "section":
@@ -236,20 +293,27 @@ function BlockView({ block: b, ctx, note }: { block: Drawn; ctx: Ctx; note: bool
         </section>
       );
     case "model_text":
-      return <ModelText block={b} ctx={ctx} note={note} />;
+      return <ModelText block={b} ctx={ctx} noteId={noteId} isNote={isNote} />;
     case "model_unknown":
-      return <p className="dn-help">Couldn't show this part: the model that wrote it isn't known.</p>;
+      return (
+        <p className="dn-help">
+          Couldn't show this part: the model that wrote it isn't known.
+        </p>
+      );
     case "loading":
       return (
         <div role="status" aria-label={b.label} className="addon-view-loading">
           {b.lines === null ? (
             <Skeleton kind="block" />
           ) : (
-            Array.from({ length: Math.min(6, Math.max(1, b.lines)) }, (_, i) => (
-              <div key={i} className="addon-view-skeleton">
-                <Skeleton width={i === 0 ? "90%" : "70%"} />
-              </div>
-            ))
+            Array.from(
+              { length: Math.min(6, Math.max(1, b.lines)) },
+              (_, i) => (
+                <div key={i} className="addon-view-skeleton">
+                  <Skeleton width={i === 0 ? "90%" : "70%"} />
+                </div>
+              ),
+            )
           )}
         </div>
       );
@@ -261,7 +325,10 @@ function BlockView({ block: b, ctx, note }: { block: Drawn; ctx: Ctx; note: bool
 function Item({ item, ctx }: { item: DrawnItem; ctx: Ctx }) {
   const first = item.badges[0];
   return (
-    <li className="addon-view-item" aria-label={first === undefined ? item.title : `${item.title}, ${first}`}>
+    <li
+      className="addon-view-item"
+      aria-label={first === undefined ? item.title : `${item.title}, ${first}`}
+    >
       <div className="addon-view-item-head">
         <span className="addon-view-item-title">{item.title}</span>
         {item.badges.slice(0, 3).map((t, i) => (
@@ -273,7 +340,13 @@ function Item({ item, ctx }: { item: DrawnItem; ctx: Ctx }) {
       {item.actions.length > 0 && (
         <div className="addon-view-actions">
           {item.actions.slice(0, 10).map((a, i) => (
-            <Action key={i} action={a} ctx={ctx} name={item.title} variant="ghost" />
+            <Action
+              key={i}
+              action={a}
+              ctx={ctx}
+              name={item.title}
+              variant="ghost"
+            />
           ))}
         </div>
       )}
@@ -296,7 +369,8 @@ function Action({
 }) {
   switch (a.kind) {
     case "verb": {
-      if (!a.available) return <span className="dn-help">Can't open this here</span>;
+      if (!a.available)
+        return <span className="dn-help">Can't open this here</span>;
       const label =
         a.verb.verb === "open_mail_thread"
           ? `Open last mail with ${name}`
@@ -304,14 +378,23 @@ function Action({
             ? `${a.label} for ${ctx.addonName}`
             : a.label;
       return (
-        <Button size="sm" variant={variant} aria-label={label} onClick={() => ctx.press(a.verb)}>
+        <Button
+          size="sm"
+          variant={variant}
+          aria-label={label}
+          onClick={() => ctx.press(a.verb)}
+        >
           {a.label}
         </Button>
       );
     }
     case "view":
       return (
-        <Button size="sm" variant={variant} onClick={() => ctx.openView(a.view)}>
+        <Button
+          size="sm"
+          variant={variant}
+          onClick={() => ctx.openView(a.view)}
+        >
           {a.label}
         </Button>
       );
@@ -325,16 +408,21 @@ function Action({
 function ModelText({
   block: b,
   ctx,
-  note,
+  noteId,
+  isNote,
 }: {
   block: Extract<Drawn, { kind: "model_text" }>;
   ctx: Ctx;
-  note: boolean;
+  noteId: string | null;
+  isNote: boolean;
 }) {
   const info = ctx.describe(b.model) ?? { local: b.local, text: b.model };
   return (
     <>
-      <ul className="addon-view-model-lines">
+      <ul
+        className="addon-view-model-lines"
+        aria-describedby={noteId ?? undefined}
+      >
         {b.lines.map(([label, text], i) => (
           <li key={i}>
             <span className="addon-view-label">{label}: </span>
@@ -342,13 +430,15 @@ function ModelText({
           </li>
         ))}
       </ul>
-      {note && (
-        <InlineMessage tone="info">
-          <ModelBadge info={info} />{" "}
-          {b.complete
-            ? `Written by the model from ${b.source}. Check ${b.source} for anything important.`
-            : `Written by the model from ${b.source} and may be incomplete. Check ${b.source} for anything important.`}
-        </InlineMessage>
+      {isNote && (
+        <div id={noteId ?? undefined}>
+          <InlineMessage tone="info">
+            <ModelBadge info={info} />{" "}
+            {b.complete
+              ? `Written by the model from ${b.source}. Check ${b.source} for anything important.`
+              : `Written by the model from ${b.source} and may be incomplete. Check ${b.source} for anything important.`}
+          </InlineMessage>
+        </div>
       )}
     </>
   );
@@ -366,10 +456,15 @@ export function diffLines(before: string, after: string): Line[] | null {
   const a = before.split("\n");
   const b = after.split("\n");
   if ((a.length + 1) * (b.length + 1) > MAX_DIFF_CELLS) return null;
-  const lcs: number[][] = Array.from({ length: a.length + 1 }, () => new Array<number>(b.length + 1).fill(0));
+  const lcs: number[][] = Array.from({ length: a.length + 1 }, () =>
+    new Array<number>(b.length + 1).fill(0),
+  );
   for (let i = a.length - 1; i >= 0; i--) {
     for (let j = b.length - 1; j >= 0; j--) {
-      lcs[i]![j] = a[i] === b[j] ? lcs[i + 1]![j + 1]! + 1 : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
+      lcs[i]![j] =
+        a[i] === b[j]
+          ? lcs[i + 1]![j + 1]! + 1
+          : Math.max(lcs[i + 1]![j]!, lcs[i]![j + 1]!);
     }
   }
   const out: Line[] = [];
@@ -393,7 +488,15 @@ export function diffLines(before: string, after: string): Line[] | null {
   return out;
 }
 
-function Draft({ fields, body, previous }: { fields: [string, string][]; body: string; previous: string | null }) {
+function Draft({
+  fields,
+  body,
+  previous,
+}: {
+  fields: [string, string][];
+  body: string;
+  previous: string | null;
+}) {
   const diff = previous === null ? null : diffLines(previous, body);
   return (
     <div className="addon-view-draft">
@@ -410,7 +513,9 @@ function Draft({ fields, body, previous }: { fields: [string, string][]; body: s
       <div className="addon-view-draft-body">
         {diff === null ? (
           <>
-            {previous !== null && <p className="dn-help">Too long to show what changed.</p>}
+            {previous !== null && (
+              <p className="dn-help">Too long to show what changed.</p>
+            )}
             {body}
           </>
         ) : (
@@ -419,12 +524,24 @@ function Draft({ fields, body, previous }: { fields: [string, string][]; body: s
             {diff.map((l, i) => (
               <div
                 key={i}
-                className={l.sign === "+" ? "diff-add" : l.sign === "-" ? "diff-del" : undefined}
+                className={
+                  l.sign === "+"
+                    ? "diff-add"
+                    : l.sign === "-"
+                      ? "diff-del"
+                      : undefined
+                }
                 data-sign={l.sign}
               >
-                <span aria-hidden="true">{l.sign === " " ? " " : l.sign === "+" ? "+" : "−"} </span>
-                {l.sign === "+" && <span className="dn-visually-hidden">Added: </span>}
-                {l.sign === "-" && <span className="dn-visually-hidden">Removed: </span>}
+                <span aria-hidden="true">
+                  {l.sign === " " ? " " : l.sign === "+" ? "+" : "−"}{" "}
+                </span>
+                {l.sign === "+" && (
+                  <span className="dn-visually-hidden">Added: </span>
+                )}
+                {l.sign === "-" && (
+                  <span className="dn-visually-hidden">Removed: </span>
+                )}
                 {l.text}
               </div>
             ))}
