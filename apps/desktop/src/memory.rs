@@ -376,6 +376,9 @@ pub fn edit(state: &AppState, id: &str, input: MemoryInput) -> IpcResult<MemoryV
             scope,
         },
     )?;
+    // The old text goes from every chat's frozen profile now, not at its next turn (#346).
+    crate::chat_profile::forget_item(&db, id)
+        .map_err(|e| IpcError::new("memory", format!("Couldn't update the chats' memory: {e}")))?;
     view(&db, &page_scopes(&db)?, &it)
 }
 
@@ -443,7 +446,9 @@ pub(crate) fn allowed<'a>(
 pub fn delete(state: &AppState, id: &str) -> IpcResult<Undoable> {
     let db = state.db()?;
     own(&db, id)?;
-    let d = mem::delete(&db, id)?;
+    // With every chat's frozen copy of it (#346).
+    let d = crate::chat_profile::delete_memory(&db, id)
+        .map_err(|e| IpcError::new("memory", format!("Couldn't delete the memory: {e}")))?;
     Ok(Undoable {
         undo: hold(Held::Memory(Box::new(d))),
         count: 1,
@@ -463,6 +468,9 @@ pub fn restore(state: &AppState, undo: Id) -> IpcResult<MemoryView> {
 pub fn delete_all(state: &AppState) -> IpcResult<Undoable> {
     let db = state.db()?;
     let all = mem::delete_all_memories(&db)?;
+    // And every chat's frozen copy (#346).
+    crate::chat_profile::delete_all(&db)
+        .map_err(|e| IpcError::new("memory", format!("Couldn't clear the chats' memory: {e}")))?;
     let count = all.items.len();
     Ok(Undoable {
         undo: hold(Held::All(Box::new(all))),
@@ -877,6 +885,100 @@ mod tests {
         );
         drop(db);
         assert_eq!(list(&st, &MemoryFilter::default()).unwrap().total, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #346: editing, deleting or deleting every memory leaves no frozen profile copy of
+    /// the old text in any chat.
+    #[test]
+    fn memory_changes_leave_no_frozen_copy_behind() {
+        let (st, dir) = state();
+        let c = st.create_conversation().unwrap();
+        let rows = |st: &AppState| -> i64 {
+            st.db()
+                .unwrap()
+                .query_row("SELECT count(*) FROM app_chat_profile", [], |r| r.get(0))
+                .unwrap()
+        };
+        let freeze = |st: &AppState| {
+            let db = st.db().unwrap();
+            let conv = dn_store::chat::get_conversation(&db, c.id).unwrap();
+            let s = crate::settings::load(&db).unwrap();
+            crate::chat_profile::for_turn(&db, &conv, &s, dn_core::origin::Locality::OnDevice)
+                .unwrap()
+        };
+        let it = add(&st, input("Prefers metric units", "account")).unwrap();
+        assert!(freeze(&st).unwrap().text.contains("metric"));
+        assert_eq!(rows(&st), 1);
+
+        edit(&st, &it.id, input("Prefers imperial units", "account")).unwrap();
+        assert_eq!(rows(&st), 0, "the edit cleared the old text at once");
+        assert!(freeze(&st).unwrap().text.contains("imperial"));
+
+        delete(&st, &it.id).unwrap();
+        assert_eq!(rows(&st), 0, "deleted with its frozen copies");
+
+        add(&st, input("Writes in British English", "account")).unwrap();
+        freeze(&st).unwrap();
+        assert_eq!(rows(&st), 1);
+        delete_all(&st).unwrap();
+        assert_eq!(rows(&st), 0, "Delete all memories clears every frozen copy");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// ADR-0022: revoking an origin removes the frozen copies of its memories, and the age
+    /// sweep sees their origins.
+    #[test]
+    fn a_revoked_origin_removes_frozen_copies_through_the_runner() {
+        let (st, dir) = state();
+        let c = st.create_conversation().unwrap();
+        let mail = dn_core::origin::OriginId::mcp("gmail").unwrap();
+        {
+            let db = st.db().unwrap();
+            let tag = Origins::one(
+                mail.clone(),
+                dn_store::retention::stamp(&db, &mail).unwrap(),
+            );
+            let it = mem::add_user(
+                &db,
+                Scope::Account,
+                Kind::Fact,
+                "trip",
+                "Flies Friday.",
+                None,
+            )
+            .unwrap();
+            db.execute(
+                "UPDATE memory_items SET origins = ?2 WHERE id = ?1",
+                rusqlite::params![it.id, tag.to_json()],
+            )
+            .unwrap();
+            let conv = dn_store::chat::get_conversation(&db, c.id).unwrap();
+            let s = crate::settings::load(&db).unwrap();
+            crate::chat_profile::for_turn(&db, &conv, &s, dn_core::origin::Locality::OnDevice)
+                .unwrap()
+                .unwrap();
+        }
+        {
+            let db = st.db().unwrap();
+            let present: Vec<_> = crate::origins::PRESENT
+                .iter()
+                .flat_map(|p| p(&db).unwrap())
+                .collect();
+            assert!(present.iter().any(|(o, _)| *o == mail));
+        }
+        {
+            let mut db = st.db().unwrap();
+            dn_store::retention::revoke_and_remove(&mut db, &mail, crate::origins::REMOVERS)
+                .unwrap();
+            let n: i64 = db
+                .query_row("SELECT count(*) FROM app_chat_profile", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(
+                n, 0,
+                "no frozen copy of the revoked origin's memory is left"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }

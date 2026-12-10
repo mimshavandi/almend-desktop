@@ -4,7 +4,7 @@ use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
 use crate::policy::is_reasoning_model;
 use crate::util::{BoxFuture, Emit, event_stream};
-use crate::{emit, finish_tool_args, send_done};
+use crate::{emit, finish_tool_args, send_done, web_search};
 use dn_core::CoreError;
 use dn_core::chat::{
     ChatModel, ChatRequest, EventStream, FinishReason, Role, StreamEvent, ToolCall, Usage,
@@ -142,12 +142,18 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     } else if !system.is_empty() {
         o.insert("system".into(), json!(system.join("\n\n")));
     }
-    if !req.tools.is_empty() {
-        let tools: Vec<Value> = req
-            .tools
-            .iter()
-            .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema}))
-            .collect();
+    let mut tools: Vec<Value> = req
+        .tools
+        .iter()
+        .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema}))
+        .collect();
+    // Anthropic's own web search, run on Anthropic's side (#369).
+    if let Some(w) = &req.native_web_search {
+        tools.push(
+            json!({"type": "web_search_20250305", "name": "web_search", "max_uses": w.max_uses}),
+        );
+    }
+    if !tools.is_empty() {
         o.insert("tools".into(), json!(tools));
     }
     // Native structured output; a model that rejects it fails the call (no prompt-only copy).
@@ -172,6 +178,9 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
 enum Block {
     Text,
     Thinking,
+    /// Anthropic's own web search: the query and its results, run and used on Anthropic's
+    /// side. Not a call for us to run.
+    Search,
     Tool {
         id: String,
         name: String,
@@ -191,7 +200,6 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             headers: headers(&inner, "text/event-stream"),
             body: Some(body(&inner, &model, &req)),
             optional: OPTIONAL.to_vec(),
-            secret: inner.key(),
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
@@ -200,6 +208,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         let mut finish = FinishReason::Stop;
         let mut any_call = false;
         let mut stopped = false;
+        let mut citations = web_search::Citations::default();
         let mut sse = http::SseReader::new(&id, resp, &inner.cfg);
         while let Some(ev) = sse.next().await? {
             let v: Value = serde_json::from_str(&ev.data).map_err(|e| bad_response(&id, e))?;
@@ -226,7 +235,29 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                             json: String::new(),
                         },
                         Some("thinking") | Some("redacted_thinking") => Block::Thinking,
+                        // A search that failed (`web_search_tool_result_error`): the person
+                        // asked for search, so the answer doesn't go on without it.
+                        Some("web_search_tool_result")
+                            if cb["content"]["type"] == "web_search_tool_result_error" =>
+                        {
+                            let code = web_search::field(&cb["content"], "error_code")
+                                .filter(|c| {
+                                    c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                                })
+                                .unwrap_or_else(|| "unknown".into());
+                            return Err(crate::http::unavailable(
+                                format!("{id}'s web search failed ({code}). Try again shortly."),
+                                format!("{id}: web search error {code}"),
+                                vec![dn_core::RecoveryAction::Retry {
+                                    after_seconds: None,
+                                }],
+                            ));
+                        }
+                        Some("server_tool_use") | Some("web_search_tool_result") => Block::Search,
                         _ => {
+                            for c in cb["citations"].as_array().into_iter().flatten() {
+                                cite(&mut citations, c);
+                            }
                             if let Some(t) = cb["text"].as_str().filter(|t| !t.is_empty()) {
                                 emit(&tx, StreamEvent::TextDelta { text: t.into() }).await?;
                             }
@@ -252,7 +283,8 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                                 json.push_str(d["partial_json"].as_str().unwrap_or_default());
                             }
                         }
-                        _ => {} // signature_delta, citations
+                        Some("citations_delta") => cite(&mut citations, &d["citation"]),
+                        _ => {} // signature_delta
                     }
                 }
                 "content_block_stop" => {
@@ -272,6 +304,18 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                         usage.output_tokens = n as u32;
                     }
                     finish = match v["delta"]["stop_reason"].as_str() {
+                        // A long web search paused; resuming needs Anthropic's search blocks,
+                        // which a chat doesn't keep. Say so rather than end mid-answer.
+                        Some("pause_turn") => {
+                            return Err(crate::http::unavailable(
+                                format!(
+                                    "{id}'s web search took too long for one answer. Ask again \
+                                     with a narrower question."
+                                ),
+                                format!("{id}: stop_reason pause_turn"),
+                                vec![],
+                            ));
+                        }
                         Some("max_tokens") => FinishReason::Length,
                         Some("tool_use") => FinishReason::ToolCalls,
                         _ => FinishReason::Stop,
@@ -282,7 +326,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                     break;
                 }
                 "error" => {
-                    return Err(stream_error(&id, &v["error"].to_string(), inner.key()));
+                    return Err(stream_error(&id, &v["error"].to_string()));
                 }
                 _ => {} // ping
             }
@@ -295,6 +339,7 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         if any_call && finish != FinishReason::Length {
             finish = FinishReason::ToolCalls;
         }
+        citations.send(&tx).await?;
         send_done(&tx, finish, usage).await;
         Ok(())
     }
@@ -303,6 +348,20 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         && !matches!(e, CoreError::Cancelled)
     {
         let _ = tx.send(Err(e)).await;
+    }
+}
+
+/// A web search result an answer cited (`web_search_result_location`). Other citation
+/// kinds (documents) aren't web pages.
+fn cite(c: &mut web_search::Citations, v: &Value) {
+    if v["type"] == "web_search_result_location"
+        && let Some(url) = v["url"].as_str()
+    {
+        c.add(
+            url,
+            web_search::field(v, "title"),
+            web_search::field(v, "cited_text"),
+        );
     }
 }
 
@@ -340,7 +399,6 @@ impl ProviderAdapter for Anthropic {
                 headers: headers(&self.0, "application/json"),
                 body: None,
                 optional: vec![],
-                secret: self.0.key(),
                 first_byte: self.0.cfg.first_byte_timeout,
             })
             .await?;

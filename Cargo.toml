@@ -35,7 +35,7 @@ tracing-subscriber = { version = "0.3", default-features = false, features = ["f
 # Maintained fork of the archived serde_yaml (the approved dependency set allows "serde_yaml or a maintained successor").
 serde_yaml_ng = "0.10"
 # Spreadsheet reading for dn-data (#366): XLSX, XLS, XLSB, ODS; owner approved 2026-11-27.
-calamine = { version = "0.38", default-features = false }
+calamine = { version = "0.39", default-features = false }
 # Text encodings for CSV files that aren't UTF-8 (Windows-1252); already in the tree.
 encoding_rs = "0.8"
 # No remote/file $ref resolution: schemas are bundled.
@@ -54,6 +54,7 @@ dn-runtime = { path = "crates/dn-runtime", version = "0.1.0" }
 dn-agent = { path = "crates/dn-agent", version = "0.1.0" }
 dn-data = { path = "crates/dn-data", version = "0.1.0" }
 dn-secrets = { path = "crates/dn-secrets", version = "0.1.0" }
+dn-licence = { path = "crates/dn-licence", version = "0.1.0" }
 process-wrap = { version = "10", default-features = false, features = ["tokio1", "process-group", "job-object"] }
 dn-providers = { path = "crates/dn-providers", version = "0.1.0" }
 dn-inference = { path = "crates/dn-inference", version = "0.1.0", default-features = false }

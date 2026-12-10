@@ -1,6 +1,6 @@
-# Evaluating Demios: `dn eval`
+# Evaluating Almend: `dn eval`
 
-`dn eval` measures what Demios does with a model, through the same agent loop the app runs
+`dn eval` measures what Almend does with a model, through the same agent loop the app runs
 ([ADR-0020](../adr/0020-agent-runtime.md) §8). Every case comes with its typed run result:
 why it stopped, the model, tokens in and out, cached tokens, wall time, time to the first
 token, steps, and what the context assembler left out (nothing yet; the assembler arrives with
@@ -61,6 +61,14 @@ return dn-data's fact sheet, or one computed figure (a filtered or grouped sum, 
 median, minimum, maximum or count), exactly as the app does for a project's files. When it ran, the report also checks
 that every number in the answer traces to a fact sheet (`data_check`).
 
+### The stand-in system prompt: record of changes
+
+Results from before and after a change to it aren't directly comparable, so each change is recorded with the numbers it was measured with. The same model, the same set and the same settings were run before and after (greedy decoding, so a run repeats exactly).
+
+| Change | Wording | Run | Result |
+|---|---|---|---|
+| #553 (2026-12-02) | "You are Demios, a helpful assistant. …" became "You are Almend, a helpful assistant. …". The rest of the sentence is unchanged. | `dn eval parity --set evals/golden --max-tokens 512` with Llama 3.2 3B Instruct Q4_K_M, 376 cases, `dn` 0.1 debug build on macOS arm64 | Tool checks failed 42 before, 41 after; number checks failed 16 and 16; no case failed to run. Answers: 196 of 376 are word for word the same. Five cases changed their tool check, three for the better (multistep-020, research-002, research-022) and two for the worse (multistep-006, research-001), which is the size of the effect any one-word change has on a small model. Not judged: the judge's endpoint and key weren't available for this run, so the judged scores weren't compared. |
+
 The report keeps every answer, its tool calls and its run result. It checks
 `tool_calls.required` and `forbidden` itself; `must` and `must_not` are for the judge.
 
@@ -87,7 +95,7 @@ dn eval longmemeval ~/.cache/demios-eval/longmemeval/longmemeval_s_cleaned.json 
 ```
 
 - `--mode history` puts the whole history in front of the question (reading it directly).
-- `--mode retrieval` indexes the sessions with Demios's own search (dn-knowledge, in memory,
+- `--mode retrieval` indexes the sessions with Almend's own search (dn-knowledge, in memory,
   discarded after the run) and gives the model only the best passages, quoted as untrusted
   data the same way the app quotes project files. The report adds the session recall: the share
   of the sessions holding the answer that were retrieved.
@@ -174,10 +182,10 @@ References from two models never share a folder. For a holdout, pass `--holdout`
 outside any git work tree.
 
 For every case and source, the judge sees the case and the two answers as A and B, twice: once
-with Demios's answer first, once with the reference first. It's a **win** or a **loss** only
+with Almend's answer first, once with the reference first. It's a **win** or a **loss** only
 when both orders agree; otherwise it's a **tie**, and `orders_disagree` counts how often the
 order changed the verdict (position bias). The tool calls aren't shown here, because only
-Demios's are recorded.
+Almend's are recorded.
 
 Per source, the report gives:
 
@@ -270,7 +278,7 @@ context just above the longest length, so long lengths need memory and time.
 ## Cache: how much of each turn Anthropic reads from its cache
 
 ```bash
-ANTHROPIC_API_KEY=… dn eval cache <anthropic model id> [--turns 4] [--api-key-env NAME] [--out report.json]
+ANTHROPIC_API_KEY=… dn eval cache <anthropic model id> [--turns 4] [--profile none|frozen|changing] [--provider anthropic|local] [--anthropic-key-env NAME] [--out report.json]
 ```
 
 Runs a synthetic chat through the app's own path: the chat policy, and the context
@@ -287,7 +295,14 @@ Per turn, the report gives:
 
 `hit_after_first` is the share read from the cache on every turn after the first.
 
-It sends the chat to Anthropic with your key, and only when you run it.
+`--profile frozen` adds a core profile that's the same on every turn, as the app keeps it
+(#346). `--profile changing` adds a memory to it each turn, as a profile rebuilt every turn
+would. Comparing the two shows what freezing the profile is worth.
+
+It sends the chat to Anthropic with your key, and only when you run it. With `--provider
+local` and a GGUF in place of the model id, it runs a local model instead. The local model's own
+prompt cache reports what it reused, and nothing is sent. There's no price, so the cost column
+is the share it had to process again.
 ## Compaction: whether a long chat keeps working once it's summarised
 
 ```bash

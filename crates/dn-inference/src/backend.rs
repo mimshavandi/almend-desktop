@@ -8,6 +8,19 @@ use dn_core::model::ModelRef;
 use std::future::Future;
 use std::sync::Arc;
 
+/// A stream that is one error, for a request refused before it runs.
+struct Refused(Option<dn_core::CoreError>);
+
+impl futures_core::Stream for Refused {
+    type Item = std::result::Result<dn_core::chat::StreamEvent, dn_core::CoreError>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(self.0.take().map(Err))
+    }
+}
+
 /// Streamed answer of a backend: same type as [`ChatModel::chat`] returns.
 pub type TokenStream = EventStream;
 
@@ -95,6 +108,18 @@ impl<B: InferenceBackend> LoadedModel<B> {
 
 impl<B: InferenceBackend> ChatModel for LoadedModel<B> {
     fn chat(&self, req: ChatRequest) -> EventStream {
+        // A model on this computer has no web search of its own (#369): refused, never
+        // answered without searching.
+        if req.native_web_search.is_some() {
+            return Box::pin(Refused(Some(dn_core::CoreError::ModelUnavailable {
+                user_message: "A model on this computer can't search the web by itself. Turn \
+                               off the model's own search in Settings, or choose a cloud model \
+                               whose search is supported."
+                    .into(),
+                developer_message: "local model: native web search not supported".into(),
+                recovery: vec![],
+            })));
+        }
         let backend = self.backend.clone();
         let handle = self.handle.clone();
         Box::pin(LazyStream::Pending(Box::pin(async move {
@@ -194,6 +219,7 @@ mod tests {
             caller: "test".into(),
             cache_prefix: None,
             adapter: None,
+            native_web_search: None,
         }
     }
 
@@ -226,6 +252,32 @@ mod tests {
         let m = LoadedModel::new(Arc::new(Echo), ModelHandle::new(9, "x"));
         let mut s = m.chat(req("hi"));
         assert!(next_event(&mut s).await.unwrap().is_err());
+        assert!(next_event(&mut s).await.is_none());
+    }
+
+    /// #369: a model on this computer can't search; asked to, it refuses with one clear
+    /// error and never answers.
+    #[tokio::test]
+    async fn native_web_search_is_refused_not_answered_without() {
+        let m = LoadedModel::load(
+            Arc::new(Echo),
+            &ModelSpec::gguf("echo.gguf"),
+            &LoadOptions::default(),
+        )
+        .await
+        .unwrap();
+        let mut r = req("a b c");
+        r.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+        let mut s = m.chat(r);
+        match next_event(&mut s).await.unwrap() {
+            Err(dn_core::CoreError::ModelUnavailable { user_message, .. }) => {
+                assert!(
+                    user_message.contains("can't search the web"),
+                    "{user_message}"
+                )
+            }
+            other => panic!("{other:?}"),
+        }
         assert!(next_event(&mut s).await.is_none());
     }
 

@@ -6,6 +6,7 @@
 
 import type { ApprovalPolicy } from "@dn-core/ApprovalPolicy";
 import type { ApprovalRequester } from "@dn-core/ApprovalRequester";
+import type { ArtifactCapability } from "@dn-core/ArtifactCapability";
 import type { ArtifactType } from "@dn-core/ArtifactType";
 import type { ArtifactVersion } from "@dn-core/ArtifactVersion";
 import type { Capability } from "@dn-core/Capability";
@@ -22,6 +23,7 @@ import type { Usage } from "@dn-core/Usage";
 export type {
   ApprovalPolicy,
   ArtifactType,
+  ArtifactCapability,
   ArtifactVersion,
   Capability,
   ContentPart,
@@ -153,6 +155,41 @@ export interface AddedFiles {
   skipped: { name: string; reason: string }[];
 }
 
+/** A data file attached to a chat (#370): a copy kept with the chat, on this computer only. */
+export interface ChatFile {
+  id: Id;
+  conversation_id: Id;
+  /** Display name, plain text; never a path. */
+  name: string;
+  media_type: string;
+  size: number;
+  sha256: string;
+  created_at: number;
+  /** The stored copy is gone: the chip warns, and the file can only be removed. */
+  missing: boolean;
+}
+
+/**
+ * One file's progress after a real pick, in pick order: `copying`, then `attached` or
+ * `skipped` (its reason is in the result's `skipped`). Nothing is sent for a cancel.
+ */
+export interface ChatFilesProgress {
+  /** The chat the file goes into: the new one, when attaching created it. */
+  conversation_id: Id;
+  name: string;
+  state: "copying" | "attached" | "skipped";
+}
+
+export interface AddedChatFiles {
+  /** The file picker was closed without a choice: nothing was created or added. */
+  cancelled: boolean;
+  added: ChatFile[];
+  /** Each with the engine's reason, shown as is. */
+  skipped: { name: string; reason: string }[];
+  /** The chat the files are in: a new one when none was open and something was picked. */
+  conversation_id: Id | null;
+}
+
 /** Limits the backend enforces (apps/desktop/src/projects.rs, dn_store::project). */
 export const PROJECT_NAME_MAX = 100;
 export const PROJECT_INSTRUCTIONS_MAX = 8000;
@@ -186,6 +223,13 @@ export interface SkillsOverview {
 
 export type MessageStatus = "streaming" | "complete" | "cancelled" | "error";
 
+/** A web page a cloud model's own search cited (#369). Untrusted: shown as text only. */
+export interface WebCitation {
+  url: string;
+  title?: string | null;
+  cited_text?: string | null;
+}
+
 export interface StoredMessage {
   id: Id;
   conversation_id: Id;
@@ -199,6 +243,8 @@ export interface StoredMessage {
   error: string | null;
   created_at: number;
   updated_at: number;
+  /** The pages the model's own web search cited (#369). */
+  web_citations?: WebCitation[];
 }
 
 // ---- app ----
@@ -326,6 +372,8 @@ export interface Settings {
   slots: Record<string, string>;
   /** Slots that have had a model (#219): never filled automatically again. */
   slots_filled?: string[];
+  /** Provider models that use their provider's own web search (#369). */
+  native_web_search?: string[];
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;
@@ -692,8 +740,20 @@ export interface ConnectEntryView {
   review_source: string;
   /** False: no longer reviewed (shown only when added, to offer removal). */
   reviewed: boolean;
+  /** Connect offers it now. A reviewed entry for the person's own app isn't offered yet (#484). */
+  offered: boolean;
+  /** `oauth`, or where the person's own app is made (#478). */
+  sign_in: "oauth" | "google" | "microsoft";
+  /** An app of this provider is already set up on another server and can be used again. */
+  own_app_ready: boolean;
   /** The tool server it is added as, if it is. */
   server_id: string | null;
+}
+
+/** The person's own app, pasted in the guided setup (#478). The secret goes to the keychain. */
+export interface OwnAppInput {
+  client_id: string;
+  client_secret: string | null;
 }
 
 export interface ConnectView {
@@ -750,7 +810,18 @@ export interface NodeStatus {
   devices: number;
   /** Set up with `--reachable-from-outside` (#308). Missing from older Nodes: not shown. */
   reachable_from_outside?: boolean;
+  /** The Node's licence (#377). Missing from older Nodes: not shown. */
+  licence?: NodeLicence;
 }
+
+export type LicenceKind = "trial" | "founding" | "pro" | "alpha";
+
+/** As the Node checks it, offline (ADR-0014 §9a). Times are Unix seconds. */
+export type NodeLicence =
+  | { state: "valid"; kind: LicenceKind; licensee: string; expires_at: number | null }
+  | { state: "ended"; kind: LicenceKind; licensee: string; ended_at: number }
+  | { state: "missing" }
+  | { state: "unusable"; reason: string };
 
 export interface NodeDevice {
   id: string;
@@ -951,6 +1022,24 @@ export interface ArtifactSummary {
   latest_n: number;
   created_at: string;
   updated_at: string;
+}
+
+/** The person's answer for one item of one artifact (`dn_artifacts::Grant`, ADR-0024 §4). */
+export interface ArtifactGrant {
+  capability: ArtifactCapability;
+  allowed: boolean;
+  /** RFC 3339. */
+  decided_at: string;
+}
+
+/** `artifacts::PermissionsView`: the person's answers and the artifact's storage. */
+export interface ArtifactPermissionsView {
+  grants: ArtifactGrant[];
+  /** Bytes stored, keys and values together. */
+  storage_used: number;
+  storage_max: number;
+  /** Nothing is asked in an incognito chat: storage is refused there anyway. */
+  incognito: boolean;
 }
 
 /** A version plus the model that made it (`null` for the user's own restores). */

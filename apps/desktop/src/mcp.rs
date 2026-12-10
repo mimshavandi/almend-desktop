@@ -164,6 +164,10 @@ pub enum TransportInput {
         /// `client_id`.
         #[serde(default)]
         client_secret: Option<String>,
+        /// The only hosts sign-in may use (Connect sets Google's for a person's own Google
+        /// app). Not settable from the Add form.
+        #[serde(skip)]
+        auth_hosts: Vec<String>,
     },
 }
 
@@ -499,6 +503,27 @@ pub fn merge_edit(existing: &McpServerConfig, edited: McpServerConfig) -> McpSer
                 }),
             }
         }
+        // Sign-in pinned to a provider's hosts (a person's own app, #478) stays pinned while
+        // the server keeps its address; the form can't set or clear the pin.
+        (
+            McpTransport::StreamableHttp {
+                url,
+                headers,
+                oauth: Some(mut o),
+            },
+            McpTransport::StreamableHttp {
+                url: old_url,
+                oauth: Some(old),
+                ..
+            },
+        ) if url == *old_url => {
+            o.auth_hosts = old.auth_hosts.clone();
+            McpTransport::StreamableHttp {
+                url,
+                headers,
+                oauth: Some(o),
+            }
+        }
         (t, _) => t,
     };
     out
@@ -588,6 +613,7 @@ pub fn config_from_input(
             scopes,
             client_id,
             client_secret,
+            auth_hosts,
         } => {
             let mut c = McpServerConfig::http(&id, url.trim());
             let client_id = client_id
@@ -635,6 +661,7 @@ pub fn config_from_input(
                         .collect(),
                     client_id,
                     client_secret_id,
+                    auth_hosts: auth_hosts.clone(),
                 });
             }
             c
@@ -884,6 +911,11 @@ impl AppState {
                 )
             })?;
         }
+        if moved {
+            // Its sign-in goes below: the access what came from it was read with ended
+            // (ADR-0022 §3).
+            self.purge_server_content(&cfg.id)?;
+        }
         match servers.iter_mut().find(|s| s.id == cfg.id) {
             Some(s) => *s = cfg.clone(),
             None => servers.push(cfg.clone()),
@@ -949,6 +981,7 @@ impl AppState {
             secrets,
             reviewed: settings.reviewed_tools.get(id).cloned(),
             connect_tools: settings.connect_tools.get(id).cloned(),
+            data_rule: settings.data_rules.get(&format!("mcp:{id}")).cloned(),
             overrides: settings
                 .tool_overrides
                 .iter()
@@ -1018,6 +1051,9 @@ impl AppState {
         if let Some(r) = held.connect_tools {
             settings.connect_tools.insert(id.to_owned(), r);
         }
+        if let Some(r) = held.data_rule {
+            settings.data_rules.insert(format!("mcp:{id}"), r);
+        }
         settings.tool_overrides.extend(held.overrides);
         self.save_settings(&settings)?;
         {
@@ -1032,8 +1068,10 @@ impl AppState {
         Ok(held.config)
     }
 
-    /// Removes a server from the list and deletes its secrets and sign-in. Blocking; the
-    /// caller stops the running client.
+    /// Removes a server from the list and deletes its secrets and sign-in. What came from a
+    /// server whose data rule says so goes first, at once, while its rule is still saved
+    /// (ADR-0022 §3): Undo brings the server back, not that content. Blocking; the caller
+    /// stops the running client.
     pub fn remove_mcp_server_config(&self, id: &str) -> IpcResult<()> {
         let mut servers = self.settings()?.mcp_servers;
         let before = servers.len();
@@ -1041,6 +1079,7 @@ impl AppState {
         if servers.len() == before {
             return Err(IpcError::new("not_found", "That server no longer exists."));
         }
+        self.purge_server_content(id)?;
         self.set_mcp_servers(servers)?;
         self.forget_mcp_sign_in(id)?;
         self.clear_mcp_grants(id);
@@ -1049,12 +1088,14 @@ impl AppState {
         Ok(())
     }
 
-    /// Deletes a server's stored OAuth tokens. Blocking; the caller stops the running client.
+    /// Deletes a server's stored OAuth tokens, and what came from it if its data rule says
+    /// so (ADR-0022 §3). Blocking; the caller stops the running client.
     pub fn sign_out_mcp_server(&self, id: &str) -> IpcResult<McpServerConfig> {
         let cfg = self.mcp_server(id)?;
         let Some(sid) = oauth_id(&cfg) else {
             return Err(invalid("This server doesn't use sign-in."));
         };
+        self.purge_server_content(id)?;
         self.keys.store.delete(&dn_secrets::SecretId::mcp(&sid))?;
         crate::settings::forget_mcp_secret_id(&*self.db()?, &sid)?;
         Ok(cfg)
@@ -1078,6 +1119,8 @@ pub struct RemovedMcpServer {
     /// Its Connect entry's tool rules (#245, #332): Undo must bring the approval-required
     /// marks and "only listed tools" back with it.
     connect_tools: Option<crate::connect::ToolRules>,
+    /// Its data rule (ADR-0022): content stored after Undo is kept by the same rule.
+    data_rule: Option<String>,
     overrides: Vec<(String, dn_tools::CapabilityOverride)>,
     launches: Vec<String>,
     grants: Vec<(String, String)>,
@@ -1158,6 +1201,7 @@ mod tests {
                 scopes: vec!["read".into(), " ".into()],
                 client_id: Some("  ".into()),
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         }
     }
@@ -1590,6 +1634,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         };
         // Keeping the saved secret for a new host is refused (it would be sent there).
@@ -1965,6 +2010,18 @@ mod tests {
         st.mcp_statuses().get(id).cloned()
     }
 
+    /// The state settles a moment after a connect returns: wait for it, never assert at once
+    /// (#687). Up to 20 s, so a slow CI machine still gets there.
+    async fn wait_connected(st: &AppState, id: &str) {
+        for _ in 0..800 {
+            if state_of(st, id).is_some_and(|s| s.state == "connected") {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        panic!("{id} did not connect");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn a_local_server_starts_only_after_a_native_yes_per_command_line() {
         let (st, exec, _keys, _rx) = app_with_exec();
@@ -2128,7 +2185,12 @@ mod tests {
         }
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let name = format!("fixture_server{}", std::env::consts::EXE_SUFFIX);
-        let path = root.join("target/debug/examples").join(&name);
+        // Where cargo puts it: `CARGO_TARGET_DIR` when set (a relative one is relative to
+        // the workspace, where the build below runs), else the workspace's `target`.
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(|d| root.join(d))
+            .unwrap_or_else(|| root.join("target"));
+        let path = target.join("debug/examples").join(&name);
         if !path.is_file() {
             let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
             let ok = std::process::Command::new(cargo)
@@ -2183,7 +2245,11 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert!(e.message.contains("can't read content"), "{}", e.message);
+        assert!(
+            e.message.contains("haven't allowed it to read"),
+            "{}",
+            e.message
+        );
         // Untagged, the same call goes on to the job's usual path (held for the person).
         exec.set_tagged_servers(Default::default());
         let e = backend
@@ -2236,6 +2302,7 @@ mod tests {
                     status: dn_store::chat::MessageStatus::Complete,
                     finish_reason: None,
                     error: None,
+                    web_citations: vec![],
                 },
                 &tagged,
             )
@@ -2254,9 +2321,9 @@ mod tests {
         let texts = |msgs: Vec<dn_plugin_api::ChatMessage>| -> Vec<String> {
             msgs.into_iter().map(|m| m.text).collect()
         };
-        // No rule for Gmail yet: nothing to leave out.
+        // Tagged content is left out even before its rule is saved (review of #650).
         let before = texts(backend.read_messages(&caller, &scope, conv).await.unwrap());
-        assert!(before.iter().any(|t| t.contains("invoice")));
+        assert!(before.iter().all(|t| !t.contains("invoice")));
 
         let mut settings = st.settings().unwrap();
         settings
@@ -2303,6 +2370,7 @@ mod tests {
             .unsandboxed();
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        wait_connected(&st, "tracker").await;
         let status = state_of(&st, "tracker").unwrap();
         assert_eq!(status.state, "connected");
         assert!(status.tools > 0);
@@ -2368,6 +2436,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),
@@ -2424,6 +2493,7 @@ mod tests {
             .insert("mcp:tracker".into(), "provider_mail".into());
         st.save_settings(&settings).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        wait_connected(&st, "tracker").await;
         let origin = OriginId::new("mcp:tracker").unwrap();
         let echo = exec
             .capabilities()
@@ -2447,6 +2517,7 @@ mod tests {
             cancel: Default::default(),
             allowed_tools: vec![],
             incognito: false,
+            origins: Default::default(),
         };
         let call = dn_core::chat::ToolCall {
             id: "1".into(),
@@ -2492,6 +2563,17 @@ mod tests {
         cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
+        // The state settles a moment after the connect returns: wait for it, not assert at once
+        // (#687).
+        let mut connected = None;
+        for _ in 0..800 {
+            if let Some(s) = state_of(&st, "fx").filter(|s| s.state == "connected") {
+                connected = Some(s);
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+        connected.expect("the server connected");
         review_all(&st, "fx");
         let before = state_of(&st, "fx").unwrap();
         assert_eq!(
@@ -2516,9 +2598,14 @@ mod tests {
         exec.execute(&ctx, &change).await.unwrap();
 
         let mut after = None;
-        // Up to 20 s: a slow CI machine still gets there.
+        // Up to 20 s: a slow CI machine still gets there. The revision, the review policy and
+        // the end of the settling are separate steps, so wait for all of them (#687).
         for _ in 0..800 {
-            if let Some(s) = state_of(&st, "fx").filter(|s| s.revision == 1) {
+            if let Some(s) = state_of(&st, "fx").filter(|s| s.revision == 1)
+                && approval("added") == Some(ApprovalPolicy::AlwaysAsk)
+                && !exec.is_stale("fx")
+                && !st.tools_settling.contains("fx")
+            {
                 after = Some(s);
                 break;
             }
@@ -2552,7 +2639,7 @@ mod tests {
         cfg.trust_annotations = Some(true);
         st.set_mcp_servers(vec![cfg.clone()]).unwrap();
         st.connect_mcp_server(&exec, cfg, st.mcp_epoch_now()).await;
-        assert_eq!(state_of(&st, "fx").unwrap().state, "connected");
+        wait_connected(&st, "fx").await;
         review_all(&st, "fx");
 
         let ctx = dn_tools::CallContext::new(Some("c".into()), dn_core::Id::new());
@@ -2649,6 +2736,7 @@ mod tests {
                 scopes: vec![],
                 client_id: None,
                 client_secret: None,
+                auth_hosts: Vec::new(),
             },
         };
         st.save_mcp_server(&moved, Some("work")).unwrap();
@@ -2961,5 +3049,40 @@ mod tests {
         assert_eq!(s.state, "failed");
         assert!(s.message.unwrap().contains("whole disk"));
         assert!(exec.client("notes").is_none());
+    }
+
+    /// #478 security review: editing a server set up with the person's own app keeps its
+    /// sign-in pinned to the provider's hosts; only a move drops it.
+    #[test]
+    fn editing_keeps_a_pinned_sign_in_unless_the_server_moves() {
+        let pinned = |url: &str, hosts: Vec<String>| {
+            let mut c = McpServerConfig::http("gmail", url);
+            if let McpTransport::StreamableHttp { oauth, .. } = &mut c.transport {
+                *oauth = Some(dn_tools::OAuthSettings {
+                    credential_secret_id: "mcp.gmail.oauth".into(),
+                    scopes: vec![],
+                    client_id: Some("1-a.apps.googleusercontent.com".into()),
+                    client_secret_id: Some("mcp.gmail.oauth_client".into()),
+                    auth_hosts: hosts,
+                });
+            }
+            c
+        };
+        let hosts = vec![
+            "accounts.google.com".to_string(),
+            "oauth2.googleapis.com".to_string(),
+        ];
+        let existing = pinned("https://gmailmcp.googleapis.com/mcp/v1", hosts.clone());
+        let hosts_of = |c: &McpServerConfig| match &c.transport {
+            McpTransport::StreamableHttp { oauth: Some(o), .. } => o.auth_hosts.clone(),
+            _ => panic!(),
+        };
+        let same = merge_edit(
+            &existing,
+            pinned("https://gmailmcp.googleapis.com/mcp/v1", vec![]),
+        );
+        assert_eq!(hosts_of(&same), hosts);
+        let moved = merge_edit(&existing, pinned("https://elsewhere.example/mcp", vec![]));
+        assert!(hosts_of(&moved).is_empty());
     }
 }

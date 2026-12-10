@@ -89,6 +89,7 @@ A React artifact may be several files: `index.tsx` (the entry) plus modules, `.c
   - `./` and `../` imports are joined against the importing file and normalised; one that climbs above the root is refused. Only exact table entries are used, tried in a fixed order: the path itself, then `.tsx`, `.ts`, `.jsx`, `.js`, `/index.tsx`, `/index.ts`.
   - An unresolved import, or a query other than `?raw`, is an error in the pane, never an empty module. Bare names are only the library set (C8).
 - **Data stays data.** `.json` is read with `JSON.parse`, never evaluated. `.csv`, `.txt`, `.md` and `?raw` give the text, and `.css` is set as a `<style>` element's text.
+  - **CSS `url()` between files:** a `url(...)` value in a stylesheet that, joined to the stylesheet's folder, is exactly a binary asset of the table is rewritten to that asset's `blob:` or `data:` URL (`rewriteCssUrls`, a pure function with tests). Anything else is left as written, and the CSP refuses it: other schemes, `//host`, absolute paths, values with a query or hash, paths that leave the table or climb above the root, text files, and values with a backslash escape. `@import` and `image-set()` aren't followed. The URLs added to one stylesheet total at most 5 MiB (a font is inlined at each reference), and past that the rest stay as written. The CSP doesn't change.
 - **Assets:**
   - Images become `blob:` URLs of their declared type, for `<img>` and CSS; fonts become `data:` URLs. The frame CSP already allows both, and it doesn't change.
   - **No `.svg` files.** An SVG asset could become a document with script if the frame navigated itself to its `blob:` URL, and that document wouldn't have the bridge's guards. SVG in JSX works as before.
@@ -107,7 +108,14 @@ An artifact gets nothing beyond rendering unless it **declares** an item in its 
 - **Incognito chats:** an artifact made in an incognito chat gets no storage. Its calls are refused ("Storage isn't available in an incognito chat"), with no memory-only stand-in, so nothing it does outlives the chat. Nothing from it is indexed.
 - **Stored values are untrusted data written by artifact code.** They're never put into a model's prompt, memory or the search index unless a later step's ADR says so. The Permissions dialog shows them only as text.
 - **Sync:** artifact storage and grants stay on this device. Artifacts aren't in dn-sync's records yet. When they sync, storage rides the existing end-to-end encrypted sync, and an ADR-0022 removal cascades as a tombstone (#624).
-- **The bridge** (next) checks each request in Rust against the render it came from, the declared item and the grant, before it reaches the store. Until then nothing in the app calls the store.
+- **The bridge** (`apps/desktop/src/artifact_bridge.rs`, the sandbox's `frame.ts` and `runtime/bridge.ts`):
+  - **A render record per frame.** The host opens one with `artifact_render_open` each time it creates a frame. It holds the artifact, the version, the webview the frame lives in and a random token. Only the host page holds the token. The frame gets a `MessagePort` with its content, once, and the bridge script takes it before artifact code runs.
+  - **One live render per webview.** Opening another ends the one before. The host also ends it, by closing its port and calling `artifact_render_close`, on a new version, a re-render and pane close. A frame that reloads or navigates itself gets neither content nor port again.
+  - **Checked in Rust on every request, in this order:** the render is live, and its token and webview match (a main-window ticket doesn't work in the Windows artifact webview, nor the other way round); at most 50 requests a second per render; a known method; the rendered version **declares** the item; the chat isn't incognito; the person **allowed** it for this artifact; and the arguments' shape and size. The request's own artifact id or version is never trusted: there isn't one.
+  - **Default deny:** no answer is no. No grant can exist until the permissions pane ships, so every call is refused (`not_allowed`).
+  - **What comes back is data:** strings, a list of keys, or `{code, message}`. `window.almend` is frozen. It isn't a boundary, since artifact code shares its realm and can use the port directly, which the checks above allow for.
+  - **On Windows** the artifact webview's host page relays the port to `/host/bridge`, behind the per-session token header, with the same checks and the `artifact` webview's label.
+  - **A write takes the rendered version's origins** (C10). A run that later reads stored values into a model will need each row's origins too; nothing does that yet.
 
 ## Shell requirements (W-shell, `apps/desktop`)
 | # | Requirement | Why |

@@ -1,6 +1,6 @@
 # ADR-0022: Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes
 
-**Status:** Accepted (owner, 2026-11-29); Amendment A (§7, add-ons) proposed 2026-12-02 · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
+**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (lead, by the owner's delegation, 2026-12-10) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
 
 ## Context
 
@@ -91,8 +91,26 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - on this device;
   - on the local network (an endpoint `is_local_host` accepts);
   - cloud.
-  Only cloud needs consent. A remote endpoint on localhost (Ollama) counts as local.
+  Only cloud needs consent. A remote endpoint on localhost (Ollama) counts as local only once the person has confirmed it answers by itself (§4a).
 - Memory extraction already sends third-party content only to a local model (ADR-0020 §4). Tagged content counts as third-party.
+
+### 4a. Amendment (owner, 2026-12-02): a server on this computer or the network can send requests on to the cloud
+
+A server at a local address doesn't always answer by itself. Ollama's cloud models, a LiteLLM proxy or a company gateway on `*.internal` take the request on to a cloud provider. Counting such a server as local would send a service's content to the cloud without consent. So:
+
+- **A model counts as local only when Almend knows it answers there:**
+  - one that runs in Almend (the built-in engine);
+  - or one on a server the person confirmed doesn't send requests on.
+- **Ollama's cloud models count as cloud**, on any server: a model whose name ends in `-cloud` (or `:cloud`). Ollama runs them on its own cloud.
+- **Any other server at a local address is asked about once**, when it's added: an Ollama server, LM Studio, or any OpenAI-compatible server.
+  - The question: "Does this server send requests on to another service?" The answers are **No, it answers by itself** and **Yes, it passes them on**.
+  - Until it's answered, the server counts as cloud.
+  - The answer is saved with the server and can be changed on its row.
+  - Servers added before this amendment count as not answered.
+  - The answer belongs to the server's address. Changing the address resets it. A named host (`nas`, `*.local`) can later resolve elsewhere, so confirming one trusts it by name. The question says so, and suggests the IP address instead.
+- **A server at an address that isn't local** counts as cloud, as before.
+- What counts as cloud needs consent as §4 says. A server the person said forwards needs it just like a cloud provider.
+- **Tests:** an Ollama `-cloud` model, an unanswered server and a server marked as forwarding each count as cloud for consent. A server confirmed as answering by itself and the built-in engine each count as local.
 
 ### 5. No content outside the person's own copies
 
@@ -107,7 +125,7 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
 - **Sync** (the revocation collection, redaction of append-only records): the sync owner, against the shape in the design note.
 - **The contract both sides build against** is fixed in the design note (§2): the types, and one pair of functions per storing crate. The two sides can then work in parallel.
 
-### 7. Amendment A (proposed, 2026-12-02): add-ons read a ruled origin only with a grant, and what they keep from it carries its origin
+### 7. Amendment A (accepted by the lead, by the owner's delegation, 2026-12-10): add-ons read a ruled origin only with a grant, and what they keep from it carries its origin
 
 Until now an add-on never got content of a ruled origin: its tool calls to such a server were refused, and chat text holding it reached the add-on as a "Left out" marker. The meeting brief and mail triage add-ons need Gmail and Calendar, so this amendment says how an add-on gets them without the content escaping these rules.
 
@@ -128,11 +146,25 @@ Until now an add-on never got content of a ruled origin: its tool calls to such 
   - only reviewed add-ons are offered a grant;
   - an add-on is stopped and started again when a grant it used is taken away, or its service is revoked.
 - **Held approvals inherit their run's origins** (§2 already said so; this is now built with the rest). A held call of a revoked origin is removed, and an approved one of an origin without the grant is refused.
+- **Add-ons are not sandboxed.** They run in the app's process (ADR-0013 §1). A malicious add-on can reach everything the app can, including what the host keeps from it. The grant and the tags limit what a *well-behaved* add-on does with ruled content and make it removable; they don't contain a hostile one. The protection against that is review, signed builds and the CI bans (below), not the grant.
+- **Further rules (amendments 1–7, 10 and 11).** Amendments 8 and 9 are tracked as issues (#712: a removed grant deletes the tagged copies on every device and the Node; #713: a token check at least every 24 hours, with `invalid_grant` revoking).
+  1. **Tools on other servers.** In a tagged run, a call to a tool on a server other than the origin's own is held for an answer that names the origins, or refused for a job. A tool that isn't read-only never runs without that answer.
+  2. **A tag only sticks.** Once an instance has been given content from origin O, all its later runs are tagged with O until the process restarts. Revoking O disables the add-on until then, since the host can't see what the process kept. CI rejects mutable globals (`static mut`, `Mutex`/`RefCell` statics, `OnceCell` holding state) in add-on crates that hold a grant.
+  3. **Notifications, views and jobs.** `notify()` in a tagged run takes only fixed host text, never content. A view document rendered in a tagged run is never cached. Job records and outputs carry the run's origins and are removed like memories.
+  4. **Logs.** Log lines and panic text from a tagged run are replaced by a fixed code. §5 covers add-ons.
+  5. **Tags on the add-on's database.** A tag is only ever widened, and only deleting a row clears it. A full-text or virtual table is refused unless every shadow row is tagged. `secure_delete` and the WAL checkpoint apply to `plugin.sqlite3`, so a deleted row doesn't stay in the file or the log.
+  6. **`chats_read` is desktop-only.** A grant reached only through `chats_read` is honoured on a desktop only. A Node refuses it with `not_asked` until §6a of ADR-0014 is amended to say how a Node gets chats.
+  7. **Cloud consent travels with the grant.** Each `origins` entry in `dn-addon-consent` carries `cloud: bool`, and a missing entry means no consent. The consent stack in W-inference's branch must add this field before its PRs open.
+  10. **Which providers can be offered consent.** Cloud consent for a ruled origin is offered only for providers whose API terms exclude training on inputs, and the prompt names the provider.
+  11. **What "reviewed" means.** An add-on is offered a grant only if its build's signed manifest carries `ruled_origins: reviewed`, which is set after a named checklist kept in the repo. Reviewed isn't a claim that the add-on is safe against a hostile author; it says the checklist was done for that build.
 - **Tests:**
   - the no-leftovers test (test 6) also covers an add-on's memories, held calls and database rows, after a disconnect and after the grant is taken away;
   - a tagged add-on run is refused a cloud model without consent;
   - a settings write in a tagged run is refused;
-  - an add-on without the grant still gets the marker.
+  - an add-on without the grant still gets the marker;
+  - a tagged run's call to another server's tool is held, or refused for a job; a `notify()` with content is refused; a view from a tagged run isn't cached;
+  - after content from O, a later run of the same instance is tagged with O; revoking O disables it; a full-text table with an untagged shadow row is refused; a statement run in a tagged run leaves no deleted row in the file after a checkpoint;
+  - a Node refuses a `chats_read`-only grant with `not_asked`; a consent entry without `cloud` is no consent.
 - **Where it's built:**
   - W-tools: the run's tag in the app's host, stamping, the removers, and the held approvals.
   - W-inference: the host API (`ToolResult` carries origins), the grants table in dn-addons, the add-on database's tags and its removers.

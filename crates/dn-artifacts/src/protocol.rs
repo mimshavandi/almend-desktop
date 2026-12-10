@@ -45,7 +45,11 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     Any other import fails. A larger React app can be several files: give `files` instead of \
     `content`, with `index.tsx` (the entry) plus other modules, imported by relative path \
     (`./chart`), `.css`, data files (`.json`, `.csv` or `.txt`, or any text file with `?raw`) \
-    and images or fonts in Base64. Returns the artifact id.";
+    and images or fonts in Base64. A React artifact that should remember things between visits \
+    asks for `capabilities: [\"storage\"]` and uses `window.almend.storage` (`get(key)`, \
+    `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). \
+    The person decides whether to allow it, and each call can fail (`error.code` \
+    `not_allowed`), so the artifact must still work without it. Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
 pub const CAPABILITY_NAMES: [&str; 1] = ["storage"];
@@ -90,6 +94,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                             "required": ["path", "content"],
                             "additionalProperties": false
                         }
+                    },
+                    "capabilities": {
+                        "type": "array",
+                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB).",
+                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
                     }
                 },
                 "required": ["type", "title"],
@@ -128,6 +137,11 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "properties": {
                     "id": { "type": "string", "description": "Artifact id returned by artifact_create." },
                     "path": { "type": "string", "description": "The file to replace or add, for an artifact of several files." },
+                    "capabilities": {
+                        "type": "array",
+                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB).",
+                        "items": { "type": "string", "enum": CAPABILITY_NAMES }
+                    },
                     "content": { "type": "string", "description": "New full content." }
                 },
                 "required": ["id", "content"],

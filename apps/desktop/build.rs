@@ -19,6 +19,7 @@ const COMMANDS: &[&str] = &[
     // Connect (ADR-0018): the reviewed services, and adding one as a tool server.
     "connect_catalogue",
     "connect_service",
+    "connect_own_app",
     "restore_mcp_server",
     "reconnect_mcp_server",
     "sign_in_mcp_server",
@@ -107,6 +108,7 @@ const COMMANDS: &[&str] = &[
     "update_settings",
     "model_context",
     "set_model_context_size",
+    "set_native_web_search",
     "list_models",
     "check_keys",
     "node_overview",
@@ -133,6 +135,14 @@ const COMMANDS: &[&str] = &[
     "list_artifacts",
     "get_artifact",
     "rollback_artifact",
+    // The artifact pane's permissions (ADR-0024 §4).
+    "artifact_permissions",
+    "artifact_set_grant",
+    "artifact_clear_storage",
+    // The artifact bridge (ADR-0024 §4): main webview only.
+    "artifact_render_open",
+    "artifact_render_close",
+    "artifact_bridge_call",
     "watch_local_models",
     "download_model",
     "pause_download",
@@ -143,10 +153,16 @@ const COMMANDS: &[&str] = &[
     // Settings › Add-ons and the consent dialog (addons/commands.rs, ADR-0013).
     "addons_list",
     "addons_watch",
+    // Add-on views (ADR-0013 §9.3, #534).
+    "addon_views",
+    "addon_view_render",
+    "addon_view_press",
+    "addon_views_watch",
     "addon_detail",
     "addons_pending_consent",
     "addon_consent",
     "addon_set_permission",
+    "addon_set_origin_grant",
     "addon_set_enabled",
     "addon_set_models_local_only",
     "addon_cloud_consent_begin",

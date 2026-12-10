@@ -1,5 +1,5 @@
 //! dn-sync: device identity, pairing and (later) sync between a user's devices and their
-//! Demios Node (ADR-0014, design note `docs/design/dn-sync.md`).
+//! Almend Node (ADR-0014, design note `docs/design/dn-sync.md`).
 //!
 //! This first part has no network code:
 //! - [`identity`]: this device's long-term key pairs, kept in the secret store.
@@ -50,6 +50,7 @@ pub fn migrations() -> &'static [&'static str] {
         session::MIGRATION,
         at_rest::MIGRATION,
         snapshot::MIGRATION,
+        devices::MIGRATION_NODE_LINK_RELAY,
     ]
 }
 
@@ -100,6 +101,9 @@ pub enum SyncError {
     Equivocation(DeviceId),
     #[error("the Node refused the sync: {0}")]
     Refused(String),
+    /// A Relay refused a request or couldn't be reached; its own sentence, shown as is.
+    #[error("{0}")]
+    Relay(String),
     #[error("the local store refused a synced record: {0}")]
     Store(String),
     #[error("not yet: {0}; the next sync tries again")]

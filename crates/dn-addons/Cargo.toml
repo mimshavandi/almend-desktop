@@ -15,9 +15,23 @@ test-util = []
 [dependencies]
 dn-core.workspace = true
 dn-plugin-api.workspace = true
-rusqlite.workspace = true
+dn-jobs.workspace = true
+# SQLCipher for add-on databases (approved by the owner, 2026-12-02): bundled, with OpenSSL's
+# libcrypto built from source. "hooks" for the authorizer and the update hook, "limits" for
+# the bounds on values and statements (lead, 2026-12-02).
+rusqlite = { workspace = true, features = ["bundled-sqlcipher-vendored-openssl", "hooks", "limits"] }
+dn-secrets.workspace = true
+aws-lc-rs.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+# The in-memory host, to see what a loaded add-on may do.
+dn-plugin-api = { workspace = true, features = ["testing"] }
+# The app's own store, for the test that it recovers after the shared heap limit (#662).
+dn-store.workspace = true
 
 [lints]
 workspace = true

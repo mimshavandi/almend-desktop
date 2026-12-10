@@ -103,6 +103,7 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("app_runs", crate::runs::migrations()),
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
         MigrationSet::new("data_def", dn_data::definitions::store::migrations()),
+        MigrationSet::new("app_chat_profile", crate::chat_profile::migrations()),
     ]
 }
 
@@ -318,6 +319,10 @@ fn forget_chat_data(
         tracing::warn!("could not delete the run records of a deleted chat: {e}");
         failed.push("its usage records");
     }
+    if let Err(e) = crate::chat_profile::forget_chat(conn, id) {
+        tracing::warn!("could not delete the core profile copy of a deleted chat: {e}");
+        failed.push("its copy of your memory");
+    }
     if let Err(e) = dn_tools::results::remove_conversation(conn, &id.to_string()) {
         tracing::warn!("could not delete the kept tool results of a deleted chat: {e}");
         failed.push("its tool results");
@@ -326,8 +331,11 @@ fn forget_chat_data(
         tracing::warn!("could not delete the sources of a deleted chat: {e}");
         failed.push("its sources");
     }
-    // Memories whose only source was this chat, and its entry in the past-chats index (#346).
-    if let Err(e) = dn_memory::forget(conn, dn_memory::Forget::Conversation(&id.to_string())) {
+    // Memories whose only source was this chat, every frozen profile copy of them, and its
+    // entry in the past-chats index (#346).
+    if let Err(e) =
+        crate::chat_profile::forget_memory(conn, dn_memory::Forget::Conversation(&id.to_string()))
+    {
         tracing::warn!("could not forget the memories of a deleted chat: {e}");
         failed.push("its memories");
     }
@@ -470,6 +478,13 @@ impl AppState {
         for (id, _) in &tombstones {
             forget_chat_data(&conn, Some(&executor), chat_files.as_deref(), *id);
         }
+        // Content from connected services (ADR-0022): revocations again, then the age sweep.
+        let mut conn = conn;
+        let saved = settings::load(&conn)?;
+        let n = crate::origins::on_start(&mut conn, &saved)?;
+        if n > 0 {
+            tracing::info!("removed {n} item(s) of content from connected services");
+        }
         let agent = Agent::load(skills);
         let settling: Arc<crate::tool_review::Settling> = Default::default();
         let tools = Arc::new(crate::agent::ManifestTools {
@@ -505,6 +520,7 @@ impl AppState {
         state.start_approval_bridge(approvals);
         state.watch_tool_changes(Arc::clone(&executor));
         state.connect_mcp_servers(executor);
+        state.start_retention_sweep();
         Ok(state)
     }
 
@@ -585,6 +601,11 @@ impl AppState {
     /// result cap, #526). Everything else uses [`Self::db`].
     pub fn db_handle(&self) -> &Mutex<Connection> {
         &self.db
+    }
+
+    /// The folder the app keeps its data in, or `None` for an in-memory state.
+    pub(crate) fn data_dir(&self) -> Option<&std::path::Path> {
+        self.data_dir.as_deref()
     }
 
     pub fn db(&self) -> IpcResult<MutexGuard<'_, Connection>> {
@@ -737,8 +758,19 @@ impl AppState {
         let before = mcp_secret_ids(&settings.mcp_servers);
         let after = mcp_secret_ids(&servers);
         settings.mcp_servers = servers;
+        let ruled_before: Vec<String> = settings.data_rules.keys().cloned().collect();
         crate::tool_review::forget_removed(&mut settings);
         self.save_settings(&settings)?;
+        // A service gone with its rules takes the add-ons' grants for it along.
+        for gone in ruled_before
+            .iter()
+            .filter(|o| !settings.data_rules.contains_key(*o))
+        {
+            if let Ok(origin) = dn_core::origin::OriginId::new(gone) {
+                crate::addons::forget_origin_grants(&*self.db()?, &origin)
+                    .map_err(IpcError::invalid)?;
+            }
+        }
         for id in before.iter().filter(|id| !after.contains(id)) {
             self.keys.store.delete(&dn_secrets::SecretId::mcp(id))?;
             settings::forget_mcp_secret_id(&*self.db()?, id)?;
@@ -955,6 +987,10 @@ impl AppState {
                 if let Err(e) = dn_knowledge::delete_all(&db) {
                     tracing::warn!("could not delete the knowledge index: {e}");
                     failed.push("knowledge index");
+                }
+                if let Err(e) = crate::chat_profile::delete_all(&db) {
+                    tracing::warn!("could not delete the chats' copies of memory: {e}");
+                    failed.push("memories");
                 }
                 if let Err(e) = dn_memory::delete_all_local(&db) {
                     tracing::warn!("could not delete memories: {e}");
@@ -1424,11 +1460,22 @@ impl AppState {
                     c.status() == dn_tools::ConnectionStatus::NeedsSandboxPermission
                 });
                 if needs_auth {
-                    self.set_mcp_status(status(
-                        "needs_auth",
-                        Some("Sign in to use this server's tools.".into()),
-                        0,
-                    ));
+                    // Its sign-in is gone or refused (expired, or access revoked at the
+                    // service): what came from it goes if its data rule says so (ADR-0022).
+                    let message = match self.purge_server_content(&id) {
+                        Ok(0) => "Sign in to use this server's tools.".to_owned(),
+                        Ok(_) => format!(
+                            "{name}'s sign-in ended, so what came from it was removed. Sign \
+                             in to use its tools again."
+                        ),
+                        Err(e) => {
+                            tracing::warn!("could not remove content of `{id}`: {}", e.message);
+                            "Sign in to use this server's tools. What came from it earlier \
+                             couldn't be removed; that's tried again when the app starts."
+                                .to_owned()
+                        }
+                    };
+                    self.set_mcp_status(status("needs_auth", Some(message), 0));
                 } else if needs_permission {
                     // ADR-0021 Amendment B: Settings › Tools › Sandbox on this computer.
                     self.set_mcp_status(status(
@@ -2007,6 +2054,7 @@ mod tests {
             base_url: "http://localhost:11434/v1".into(),
             family: Default::default(),
             models: vec![],
+            forwards: None,
         };
         st.remember_removed_server(
             server.clone(),

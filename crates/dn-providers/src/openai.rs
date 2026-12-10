@@ -81,6 +81,11 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             .collect();
         o.insert("tools".into(), json!(tools));
     }
+    // Its own search (#369): Chat Completions takes no limit on searches, so `max_uses`
+    // isn't sent. A model that can't search rejects the field: that error is shown.
+    if official && req.native_web_search.is_some() {
+        o.insert("web_search_options".into(), json!({}));
+    }
     if let Some(schema) = &req.response_schema {
         o.insert(
             "response_format".into(),
@@ -107,7 +112,18 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             o.insert("think".into(), json!(inner.cfg.reasoning.thinking(req)));
             return b;
         }
-        ServerFamily::LmStudio | ServerFamily::Unknown => {}
+        ServerFamily::LmStudio => {}
+        // A custom server we don't recognise (#696) gets the same switch as a llama.cpp
+        // one, so the server's name never decides whether thinking is off. A server that
+        // can't take it rejects the field and the OPTIONAL list handles that.
+        ServerFamily::Unknown if !official => {
+            let on = inner.cfg.reasoning.thinking(req);
+            o.insert(
+                "chat_template_kwargs".into(),
+                json!({"enable_thinking": on}),
+            );
+        }
+        ServerFamily::Unknown => {}
     }
     if reasoning {
         let on = inner.cfg.reasoning.thinking(req);
@@ -159,6 +175,11 @@ struct PartialCall {
 pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result = async {
+        // Only OpenAI itself searches (#369); a compatible server refuses, never answers
+        // without searching.
+        if req.native_web_search.is_some() && inner.cfg.kind != ProviderKind::OpenAi {
+            return Err(crate::web_search::unsupported(&id));
+        }
         let model = inner.model_id(&req)?;
         let resp = http::send(Call {
             client: &inner.client,
@@ -168,7 +189,6 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             headers: OpenAi(inner.clone()).headers(),
             body: Some(body(&inner, &model, &req)),
             optional: OPTIONAL.to_vec(),
-            secret: inner.key(),
             first_byte: inner.cfg.first_byte_timeout,
         })
         .await?;
@@ -177,6 +197,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         // `[DONE]` or a `finish_reason` ends a complete stream; EOF before either is a cut-off.
         let mut terminal = false;
         let mut usage = Usage::default();
+        // The answer's text so far, in chars, for the passages its citations point at.
+        let mut text: Vec<char> = Vec::new();
+        let mut cites: Vec<(String, Option<String>, usize, usize)> = Vec::new();
         let mut sse = http::SseReader::new(&id, resp, &inner.cfg);
         while let Some(ev) = sse.next().await? {
             if ev.data.trim() == "[DONE]" {
@@ -185,7 +208,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             }
             let v: Value = serde_json::from_str(&ev.data).map_err(|e| bad_response(&id, e))?;
             if let Some(err) = v.get("error") {
-                return Err(stream_error(&id, &err.to_string(), inner.key()));
+                return Err(stream_error(&id, &err.to_string()));
             }
             if let Some(u) = v.get("usage").filter(|u| !u.is_null()) {
                 usage.input_tokens = u["prompt_tokens"].as_u64().unwrap_or(0) as u32;
@@ -205,7 +228,21 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                     emit(&tx, StreamEvent::ReasoningDelta { text: t.into() }).await?;
                 }
             }
+            for a in delta["annotations"].as_array().into_iter().flatten() {
+                let c = &a["url_citation"];
+                // Kept to the pages a message can show; a repeat of one page isn't counted.
+                if a["type"] == "url_citation"
+                    && let Some(url) = c["url"].as_str()
+                    && cites.len() < crate::web_search::MAX_CITATIONS
+                    && !cites.iter().any(|(u, ..)| u == url)
+                {
+                    let at = |k: &str| c[k].as_u64().unwrap_or(0) as usize;
+                    let title = crate::web_search::field(c, "title");
+                    cites.push((url.to_owned(), title, at("start_index"), at("end_index")));
+                }
+            }
             if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+                text.extend(t.chars());
                 emit(&tx, StreamEvent::TextDelta { text: t.into() }).await?;
             }
             for tc in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -239,6 +276,12 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             send_done(&tx, FinishReason::Length, usage).await;
             return Ok(());
         }
+        let mut citations = crate::web_search::Citations::default();
+        for (url, title, start, end) in cites {
+            let passage = text.get(start..end).map(|p| p.iter().collect::<String>());
+            let cited = passage.and_then(|p| crate::web_search::field(&json!({ "t": p }), "t"));
+            citations.add(&url, title, cited);
+        }
         let any_call = !calls.is_empty();
         for p in calls.into_values() {
             let call = ToolCall {
@@ -257,6 +300,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             (false, Some(f)) => f,
             (false, None) => FinishReason::Stop,
         };
+        citations.send(&tx).await?;
         send_done(&tx, finish, usage).await;
         Ok(())
     }
@@ -304,7 +348,6 @@ impl ProviderAdapter for OpenAi {
                 headers,
                 body: None,
                 optional: vec![],
-                secret: self.0.key(),
                 first_byte: self.0.cfg.first_byte_timeout,
             })
             .await?;

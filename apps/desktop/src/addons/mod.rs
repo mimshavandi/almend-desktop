@@ -19,6 +19,7 @@
 
 pub mod backend;
 pub mod commands;
+pub mod db;
 pub mod jobs;
 pub mod model;
 
@@ -50,8 +51,26 @@ impl Entry {
 }
 
 /// The add-ons of this build.
+///
+/// **Lock order**, for everything that reaches add-ons, in this order only:
+/// 1. `tool_sync`: one whole sync of the executor's add-on tools, with the switch that
+///    changed it;
+/// 2. an add-on's own database (`db::Dbs`);
+/// 3. the app's main database (`AppState::db`);
+/// 4. the jobs database (`jobs::Jobs`);
+/// 5. this registry's `entries`.
+///
+/// A lock may be taken while holding one above it in the list, never one below: code that
+/// holds `entries` reads nothing from the databases, and code that holds the main database
+/// reaches no add-on database. No lock is held while add-on code runs (`register`, a
+/// handler). The small locks here (`cloud_consents`, `cloud_refused`) take nothing else
+/// while held.
 #[derive(Default)]
 pub struct Addons {
+    /// Held for one whole [`Addons::sync_tools`], and with the switch that changed which
+    /// add-ons are on: two syncs can't interleave, so the executor ends up with what was
+    /// last switched (the lock order above).
+    tool_sync: Mutex<()>,
     entries: Mutex<Vec<Entry>>,
     pub(crate) jobs: jobs::Jobs,
     state: Mutex<Weak<AppState>>,
@@ -60,6 +79,10 @@ pub struct Addons {
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
     /// and row until a run gets a model or the switch goes off.
     cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// Each add-on's own database, once opened (#600).
+    pub(crate) dbs: db::Dbs,
+    /// Add-on views: who listens for redraws, and what each view last drew (#534).
+    views: Mutex<views::ViewState>,
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -137,17 +160,26 @@ impl Addons {
                 }
             }
         }
-        let db = state.db().ok();
-        for e in &mut entries {
-            if e.not_running.is_some() {
-                continue;
-            }
-            let regs = match register(&e.plugin, &e.manifest) {
-                Ok(r) => r,
-                Err(message) => {
-                    e.not_running = Some(NotRunning::FailedToStart { message });
-                    continue;
+        // Every add-on's `register` runs before any lock is taken (the lock order).
+        let registered: Vec<Option<Registrations>> = entries
+            .iter_mut()
+            .map(|e| {
+                if e.not_running.is_some() {
+                    return None;
                 }
+                match register(&e.plugin, &e.manifest) {
+                    Ok(r) => Some(r),
+                    Err(message) => {
+                        e.not_running = Some(NotRunning::FailedToStart { message });
+                        None
+                    }
+                }
+            })
+            .collect();
+        let db = state.db().ok();
+        for (e, regs) in entries.iter_mut().zip(registered) {
+            let Some(regs) = regs else {
+                continue;
             };
             let Some(db) = db.as_deref() else {
                 e.not_running = Some(NotRunning::FailedToStart {
@@ -187,29 +219,133 @@ impl Addons {
             }
             e.registrations = Some(regs);
         }
+        // An add-on no longer in this build keeps its data (deleting it is a deliberate
+        // choice in Settings › Add-ons), but not what the person allowed it: a later build
+        // under the same id asks again. A build without add-ons doesn't touch them.
+        if let Some(db) = db.as_deref().filter(|_| !entries.is_empty()) {
+            let present: Vec<&str> = entries.iter().map(|e| e.manifest.id.as_str()).collect();
+            for gone in store::known_plugins(db).unwrap_or_default() {
+                if !present.contains(&gone.as_str()) {
+                    forget_plugin(db, &gone);
+                }
+            }
+        }
         drop(db);
+        // What add-ons' own databases still hold from services they may no longer read:
+        // a removal left from before, or the ones just recorded for add-ons that left.
+        db::retry_pending(state);
         *lock(&me.entries) = entries;
+        me.forget_drawn(None);
         me.sync_tools(state);
         me.jobs.rebuild(state);
+    }
+
+    /// Lets add-on `id` read content from the connected service `origin`, or takes that
+    /// away (ADR-0022 Amendment A). Taking it away removes what the add-on kept from it:
+    /// its memories, held calls and model receipts holding that content. Blocking.
+    pub fn set_origin_grant(
+        &self,
+        state: &Arc<AppState>,
+        id: &str,
+        origin: &str,
+        allowed: bool,
+    ) -> Result<(), String> {
+        let (manifest, _, _) = self.find(id)?;
+        let origin = dn_core::origin::OriginId::new(origin).map_err(|e| e.to_string())?;
+        let settings = state.settings().map_err(|e| e.message)?;
+        // Turning a grant off works for a service that's gone too.
+        if allowed && !settings.data_rules.contains_key(origin.as_str()) {
+            return Err(format!(
+                "{origin} isn't a connected service with data rules"
+            ));
+        }
+        let db = state.db().map_err(|e| e.message)?;
+        if allowed {
+            return store::grant_origin(&db, &manifest.id, &origin, dn_store::now_ms())
+                .map_err(|e| e.to_string());
+        }
+        // The grant and what the add-on kept from it go together, or neither does: a
+        // failure leaves the grant on, so taking it away again retries the removal.
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        let revoked =
+            store::revoke_origin(&tx, &manifest.id, &origin).map_err(|e| e.to_string())?;
+        if revoked {
+            forget_origin(&tx, &manifest.id, &origin)?;
+            // Its own database is a file outside this transaction: recorded here, done
+            // right after, and retried until it's done (`db::retry_pending`).
+            store::add_pending_removal(&tx, &manifest.id, &origin).map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+            drop(db);
+            self.restart_host(state, &manifest.id)?;
+        } else {
+            drop(tx);
+            drop(db);
+        }
+        // It runs on every "take it away", granted or not, so taking it away again retries
+        // a removal that failed (a missing key, say), as do the next start and the sweep.
+        db::remove_origin(state, &manifest.id, &origin).map_err(|e| {
+            format!(
+                "{} can no longer read {origin}, but what it kept from it in its database \
+                 couldn't be removed yet ({e}). It's tried again later, or take it away again.",
+                manifest.name
+            )
+        })?;
+        Ok(())
+    }
+
+    /// Starts the host side of an add-on again (ADR-0022 Amendment A, after a grant it used
+    /// was taken away): every `Host` made before, by a run still going or kept by the
+    /// add-on, is closed, so nothing it read before can be written through it afterwards.
+    /// Its tools and jobs get a new handle. What the add-on keeps in its own memory the host
+    /// can't reach (Amendment A says so).
+    fn restart_host(&self, state: &Arc<AppState>, plugin: &PluginId) -> Result<(), String> {
+        let st = store::state(&*state.db().map_err(|e| e.message)?, plugin)
+            .map_err(|e| e.to_string())?;
+        {
+            let mut entries = lock(&self.entries);
+            let e = entries
+                .iter_mut()
+                .find(|e| &e.manifest.id == plugin)
+                .ok_or_else(|| format!("There is no add-on `{plugin}`."))?;
+            e.grants.close();
+            // One that's stopped (a panic, deleted) stays closed until Almend restarts.
+            if e.loaded() {
+                e.grants = GrantsHandle::new(grants_for(&e.manifest, &st));
+            }
+        }
+        self.sync_tools(state);
+        self.jobs.rebuild(state);
+        Ok(())
     }
 
     /// Puts the tools of every loaded, enabled add-on into the executor, and takes out the
     /// rest.
     fn sync_tools(&self, state: &Arc<AppState>) {
+        let _sync = lock(&self.tool_sync);
+        self.sync_tools_held(state);
+    }
+
+    /// [`Self::sync_tools`] with `tool_sync` already held.
+    fn sync_tools_held(&self, state: &Arc<AppState>) {
         let Some(exec) = state.executor.clone() else {
             return;
         };
-        let enabled = |id: &PluginId| {
-            state
-                .db()
-                .ok()
-                .and_then(|db| store::state(&db, id).ok())
-                .is_some_and(|s| s.enabled)
+        // Which are on, read before the registry is locked (the lock order on `Addons`).
+        let ids: Vec<PluginId> = lock(&self.entries)
+            .iter()
+            .map(|e| e.manifest.id.clone())
+            .collect();
+        let enabled: BTreeSet<PluginId> = match state.db() {
+            Ok(db) => ids
+                .into_iter()
+                .filter(|id| store::state(&db, id).is_ok_and(|s| s.enabled))
+                .collect(),
+            Err(_) => BTreeSet::new(),
         };
         let entries = lock(&self.entries);
         for e in entries.iter() {
             exec.remove_plugin(e.manifest.id.as_str());
-            if !e.loaded() || !enabled(&e.manifest.id) {
+            if !e.loaded() || !enabled.contains(&e.manifest.id) {
                 continue;
             }
             let Some(regs) = &e.registrations else {
@@ -287,6 +423,14 @@ impl Addons {
                     .map(|r| (e.manifest.clone(), e.grants.clone(), r))
             })
             .collect()
+    }
+
+    /// The migrations of loaded add-on `id`, for its database.
+    pub(crate) fn migrations_of(&self, id: &PluginId) -> Option<&'static [&'static str]> {
+        lock(&self.entries)
+            .iter()
+            .find(|e| e.manifest.id == *id && e.loaded())
+            .map(|e| e.plugin.migrations())
     }
 
     fn find(&self, id: &str) -> Result<(PluginManifest, GrantsHandle, bool), String> {
@@ -568,10 +712,18 @@ impl Addons {
     /// data stays.
     pub fn set_enabled(&self, state: &Arc<AppState>, id: &str, on: bool) -> Result<(), String> {
         let (manifest, _, _) = self.find(id)?;
-        let db = state.db().map_err(|e| e.message)?;
-        store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
-        drop(db);
-        self.sync_tools(state);
+        {
+            // The switch and the sync it needs, as one: a sync running meanwhile can't put
+            // back tools this one takes out.
+            let _sync = lock(&self.tool_sync);
+            let db = state.db().map_err(|e| e.message)?;
+            store::set_enabled(&db, &manifest.id, on).map_err(|e| e.to_string())?;
+            drop(db);
+            if !on {
+                self.forget_drawn(Some(manifest.id.as_str()));
+            }
+            self.sync_tools_held(state);
+        }
         self.jobs.rebuild(state);
         Ok(())
     }
@@ -583,6 +735,7 @@ impl Addons {
     pub async fn delete_all(&self, state: &Arc<AppState>) -> Vec<String> {
         let mut failed = Vec::new();
         self.jobs.stop_for_deletion(state);
+        self.forget_drawn(None);
         let loaded: Vec<(Arc<dyn Plugin>, PluginManifest)> = {
             let mut entries = lock(&self.entries);
             for e in entries.iter_mut() {
@@ -639,10 +792,70 @@ impl Addons {
     }
 }
 
+/// Removes what `plugin` kept from `origin` (its grant was taken away): its memories and
+/// held calls holding that content.
+fn forget_origin(
+    db: &rusqlite::Connection,
+    plugin: &PluginId,
+    origin: &dn_core::origin::OriginId,
+) -> Result<(), String> {
+    let items = dn_memory::addon_list(db, plugin.as_str()).map_err(|e| e.to_string())?;
+    for (it, _) in items {
+        if it.origins.get(origin).is_some() {
+            dn_memory::addon_delete(db, plugin.as_str(), &it.id).map_err(|e| e.to_string())?;
+        }
+    }
+    dn_jobs::held::remove_plugin_origin(db, plugin, origin).map_err(|e| e.to_string())?;
+    store::remove_plugin_receipts(db, plugin, origin).map_err(|e| e.to_string())?;
+    // Its own database (#600) is a file outside this transaction: `set_origin_grant`
+    // removes its rows of `origin` after the commit (`db::remove_origin`).
+    Ok(())
+}
+
+/// Forgets what the person allowed an add-on that's no longer in this build: its consent,
+/// scopes and grants. Its data stays (content from a ruled service still follows its
+/// rules). Runs at every start while it's missing; idempotent.
+fn forget_plugin(db: &rusqlite::Connection, plugin: &str) {
+    // What it kept from a service it had a grant for goes with that grant, in one go.
+    let r = (|| {
+        let id = PluginId::new(plugin).map_err(|e| e.to_string())?;
+        let tx = db.unchecked_transaction().map_err(|e| e.to_string())?;
+        for (origin, _) in store::origin_grants(&tx, &id)? {
+            forget_origin(&tx, &id, &origin)?;
+            // Its own database's rows go too, right after (`db::retry_pending`).
+            store::add_pending_removal(&tx, &id, &origin).map_err(|e| e.to_string())?;
+        }
+        store::forget_consent(&tx, plugin).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())
+    })();
+    if let Err(e) = r {
+        tracing::warn!(
+            "could not forget the choices of add-on {plugin}, tried again next start: {e}"
+        );
+    }
+}
+
+/// Takes away every add-on's grant for `origin`, whose service is gone with its rules: a
+/// new server under the same id asks again (ADR-0022 Amendment A). What the add-ons kept
+/// from it went with the service's own removal.
+pub fn forget_origin_grants(
+    db: &rusqlite::Connection,
+    origin: &dn_core::origin::OriginId,
+) -> Result<(), String> {
+    for p in store::known_plugins(db).map_err(|e| e.to_string())? {
+        if let Ok(id) = PluginId::new(&p) {
+            store::revoke_origin(db, &id, origin).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 /// The host's own part of "Delete all" for add-ons: their secrets, settings, consent,
 /// ownership, jobs and held calls. Blocking.
 pub fn wipe(state: &AppState) -> Vec<String> {
-    let mut failed = Vec::new();
+    // The add-on databases first, before the main database's lock is taken: an add-on
+    // database's lock is never taken while the main one is held (`db::Dbs`).
+    let mut failed = db::delete_every(state);
     let Ok(db) = state.db() else {
         return vec!["add-on data".into()];
     };
@@ -765,3 +978,4 @@ pub struct ConsentRequest {
 
 #[cfg(test)]
 mod tests;
+pub mod views;

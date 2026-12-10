@@ -138,6 +138,15 @@ pub struct Entry {
     pub terms_url: String,
     /// Where the person's data goes, in their words.
     pub data: String,
+    /// The rule this service's content follows in the app (ADR-0022): a
+    /// `dn_core::origin::rule_named` name, such as `provider_mail`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_rules: Option<String>,
+    /// For a mail service: the web address of one thread, with `{thread}` where the
+    /// thread's id goes, for an add-on view's **Open** (`open_mail_thread`, ADR-0013 §10.4).
+    /// An https address, with `{thread}` once, after its host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thread_url: Option<String>,
     pub review: Review,
 }
 
@@ -157,7 +166,7 @@ pub struct Server {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum SignIn {
     /// OAuth in the browser with the vendor; the client registers itself (dynamic client
     /// registration or a client id metadata document). Almend holds no client secret.
@@ -176,6 +185,74 @@ pub enum OwnClientProvider {
     Google,
     Microsoft,
 }
+
+impl OwnClientProvider {
+    /// The only hosts sign-in may use with the person's own app: endpoints discovered
+    /// anywhere else are refused before the client secret is sent.
+    pub fn auth_hosts(self) -> &'static [&'static str] {
+        match self {
+            Self::Google => &["accounts.google.com", "oauth2.googleapis.com"],
+            Self::Microsoft => &["login.microsoftonline.com"],
+        }
+    }
+
+    /// The domain an entry's server must be under.
+    fn server_domain(self) -> &'static str {
+        match self {
+            Self::Google => ".googleapis.com",
+            Self::Microsoft => ".microsoft.com",
+        }
+    }
+
+    /// Whether its token endpoint needs the client secret (Google's does, even for a
+    /// desktop app; Microsoft's public clients have none).
+    pub fn needs_secret(self) -> bool {
+        self == Self::Google
+    }
+
+    /// Checks a pasted client ID's shape. The person sees the message.
+    pub fn check_client_id(self, id: &str) -> Result<(), &'static str> {
+        let ok = match self {
+            // `<digits>-<letters and digits>.apps.googleusercontent.com`
+            Self::Google => id
+                .strip_suffix(".apps.googleusercontent.com")
+                .is_some_and(|p| {
+                    p.split_once('-').is_some_and(|(n, rest)| {
+                        !n.is_empty()
+                            && n.bytes().all(|b| b.is_ascii_digit())
+                            && !rest.is_empty()
+                            && rest
+                                .bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+                    })
+                }),
+            // A GUID: 8-4-4-4-12 hex digits.
+            Self::Microsoft => {
+                let parts: Vec<&str> = id.split('-').collect();
+                parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12])
+                    && parts
+                        .iter()
+                        .all(|p| p.bytes().all(|b| b.is_ascii_hexdigit()))
+            }
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(match self {
+                Self::Google => {
+                    "That doesn't look like a Google client ID. It ends in .apps.googleusercontent.com."
+                }
+                Self::Microsoft => {
+                    "That doesn't look like an Application (client) ID. It looks like 00000000-0000-0000-0000-000000000000."
+                }
+            })
+        }
+    }
+}
+
+/// Entries that sign in with the person's own app are offered once Google's data rules
+/// are enforced (ADR-0022, #484); the Connect part of that work turns this on.
+pub const OWN_APPS_OFFERED: bool = false;
 
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -333,6 +410,16 @@ impl Entry {
                 ));
             }
         }
+        if let Some(name) = &self.data_rules
+            && dn_core::origin::rule_named(name).is_none()
+        {
+            return bad(&format!("data_rules names no known rule: {name}"));
+        }
+        if let Some(t) = &self.thread_url
+            && !thread_template(t)
+        {
+            return bad("thread_url must be an https address with {thread} once, after its host");
+        }
         if self.only_listed_tools && self.tools.is_empty() {
             return bad("only_listed_tools needs a tools list");
         }
@@ -342,8 +429,17 @@ impl Entry {
             return bad("an entry with an approval-required tool sets only_listed_tools");
         }
         // The person's own app asks for exactly what the entry lists: no server defaults.
-        if matches!(self.sign_in, SignIn::OwnClient { .. }) && self.scopes.is_empty() {
-            return bad("an entry with the person's own app lists its scopes");
+        if let SignIn::OwnClient { provider } = self.sign_in {
+            if self.scopes.is_empty() {
+                return bad("an entry with the person's own app lists its scopes");
+            }
+            let host = url::Url::parse(&self.server.url)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+                .unwrap_or_default();
+            if !host.ends_with(provider.server_domain()) {
+                return bad("a server for a provider's own app must be on that provider's domain");
+            }
         }
         Ok(())
     }
@@ -355,6 +451,14 @@ impl Entry {
         &self,
         own_client_id: Option<&str>,
     ) -> Result<ServerInput, crate::error::IpcError> {
+        let auth_hosts = match self.sign_in {
+            SignIn::OwnClient { provider } => provider
+                .auth_hosts()
+                .iter()
+                .map(|h| h.to_string())
+                .collect(),
+            SignIn::Oauth => Vec::new(),
+        };
         let client_id = match (&self.sign_in, own_client_id.map(str::trim)) {
             (SignIn::Oauth, None) => None,
             (SignIn::Oauth, Some(_)) => {
@@ -381,14 +485,33 @@ impl Entry {
                 scopes: self.scopes.clone(),
                 client_id,
                 client_secret: None,
+                auth_hosts,
             },
         })
     }
 
+    pub fn reviewed(&self) -> bool {
+        self.review.status == ReviewStatus::Reviewed
+    }
+
     pub fn offered(&self) -> bool {
-        // An entry that signs in with the person's own app needs the guided setup to be
-        // added (#478); until then it's reviewed and listed in the catalogue, not offered.
-        self.review.status == ReviewStatus::Reviewed && self.sign_in == SignIn::Oauth
+        self.offered_with(OWN_APPS_OFFERED)
+    }
+
+    /// Whether Connect offers it, with entries for the person's own app on or off.
+    fn offered_with(&self, own_apps: bool) -> bool {
+        self.reviewed()
+            && match self.sign_in {
+                SignIn::Oauth => true,
+                SignIn::OwnClient { .. } => own_apps,
+            }
+    }
+
+    pub fn provider(&self) -> Option<OwnClientProvider> {
+        match self.sign_in {
+            SignIn::OwnClient { provider } => Some(provider),
+            SignIn::Oauth => None,
+        }
     }
 }
 
@@ -399,6 +522,51 @@ fn https(raw: &str) -> bool {
             && u.username().is_empty()
             && u.password().is_none()
     })
+}
+
+/// `{thread}` once, and nowhere a thread id could change the host: two ids give the same
+/// https origin.
+fn thread_template(t: &str) -> bool {
+    let origin = |id: &str| {
+        let raw = t.replace(THREAD, id);
+        let u = url::Url::parse(&raw).ok().filter(|_| https(&raw))?;
+        Some((u.host_str()?.to_owned(), u.port_or_known_default()))
+    };
+    t.matches(THREAD).count() == 1
+        && !t.replace(THREAD, "").contains(['{', '}'])
+        && origin("a").is_some()
+        && origin("a") == origin("b-_9")
+}
+
+const THREAD: &str = "{thread}";
+
+/// The longest thread id, as add-on views give it (`dn_plugin_api`'s `MAX_THREAD_ID`).
+const MAX_THREAD_ID: usize = 256;
+
+/// The web address of a mail thread on the tool server `cfg`, for an add-on view's **Open**:
+/// from the catalogue entry at the server's address, whether Connect added it or the person
+/// typed it. None when the entry has no thread address, or `thread` isn't 1 to 256 of
+/// `[A-Za-z0-9_-]` (checked again here, whoever checked it before).
+pub fn thread_address(
+    cat: &Catalogue,
+    cfg: &dn_tools::McpServerConfig,
+    thread: &str,
+) -> Option<String> {
+    let id_ok = !thread.is_empty()
+        && thread.len() <= MAX_THREAD_ID
+        && thread
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !id_ok {
+        return None;
+    }
+    let template = cat
+        .entries
+        .iter()
+        .find(|e| is_at(cfg, &e.server.url))?
+        .thread_url
+        .as_ref()?;
+    Some(template.replace(THREAD, thread))
 }
 
 fn date(s: &str, what: &str) -> Result<(), CatalogueError> {
@@ -438,6 +606,14 @@ pub struct EntryView {
     pub review_date: String,
     pub review_source: String,
     pub reviewed: bool,
+    /// Connect offers it now. A reviewed entry for the person's own app isn't offered until
+    /// Google's data rules are enforced (#484); it shows only if added by hand.
+    pub offered: bool,
+    /// `oauth`, or the provider of the person's own app (`google`, `microsoft`).
+    pub sign_in: &'static str,
+    /// For an own-app entry: an app of this provider is already set up on another server,
+    /// so it can be used again without pasting it.
+    pub own_app_ready: bool,
     /// The tool server it is added as, if it is: same id and address, or any server with this
     /// address (added by hand).
     pub server_id: Option<String>,
@@ -450,6 +626,41 @@ fn server_url(cfg: &dn_tools::McpServerConfig) -> Option<&str> {
     }
 }
 
+/// Whether `cfg` is the server at `url`, however the address is spelt: scheme and host in
+/// any case, the default port written or not, a trailing slash or not. A server typed by
+/// hand at an entry's address must get the entry's rules (ADR-0022).
+fn is_at(cfg: &dn_tools::McpServerConfig, url: &str) -> bool {
+    server_url(cfg)
+        .and_then(normalised)
+        .is_some_and(|a| Some(a) == normalised(url))
+}
+
+/// Whether `cfg` is on the same scheme, host and port as `url`, whatever its path.
+fn on_host_of(cfg: &dn_tools::McpServerConfig, url: &str) -> bool {
+    let origin = |raw: &str| {
+        url::Url::parse(raw.trim()).ok().and_then(|u| {
+            let host = u.host_str()?.to_ascii_lowercase();
+            let host = host.strip_suffix('.').unwrap_or(&host).to_owned();
+            Some((u.scheme().to_owned(), host, u.port_or_known_default()))
+        })
+    };
+    server_url(cfg)
+        .and_then(origin)
+        .is_some_and(|a| Some(a) == origin(url))
+}
+
+/// `scheme://host[:port]path[?query]`, with the scheme and host lowercase, the default
+/// port left out, no trailing slash and no fragment.
+fn normalised(raw: &str) -> Option<String> {
+    let u = url::Url::parse(raw.trim()).ok()?;
+    let host = u.host_str()?.to_ascii_lowercase();
+    let host = host.strip_suffix('.').unwrap_or(&host);
+    let port = u.port().map(|p| format!(":{p}")).unwrap_or_default();
+    let path = u.path().trim_end_matches('/');
+    let query = u.query().map(|q| format!("?{q}")).unwrap_or_default();
+    Some(format!("{}://{host}{port}{path}{query}", u.scheme()))
+}
+
 pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectView {
     let entries = cat
         .entries
@@ -457,8 +668,11 @@ pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectVi
         .filter_map(|e| {
             let server_id = servers
                 .iter()
-                .find(|s| server_url(s) == Some(e.server.url.as_str()))
+                .find(|s| is_at(s, &e.server.url))
                 .map(|s| s.id.clone());
+            let own_app_ready = e
+                .provider()
+                .is_some_and(|p| own_app(cat, servers, p).is_some());
             (e.offered() || server_id.is_some()).then(|| EntryView {
                 id: e.id.clone(),
                 service: e.service.clone(),
@@ -470,12 +684,70 @@ pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectVi
                 data: e.data.clone(),
                 review_date: e.review.date.clone(),
                 review_source: e.review.source.clone(),
-                reviewed: e.offered(),
+                reviewed: e.reviewed(),
+                offered: e.offered(),
+                sign_in: match e.provider() {
+                    None => "oauth",
+                    Some(OwnClientProvider::Google) => "google",
+                    Some(OwnClientProvider::Microsoft) => "microsoft",
+                },
+                own_app_ready,
                 server_id,
             })
         })
         .collect();
     ConnectView { entries }
+}
+
+/// The person's own app of `provider` already set up on a server added for one of its
+/// entries: its server id and client id. The app is used again from there (its secret is
+/// in that server's keychain entry), so nothing is kept once no server uses it.
+fn own_app<'a>(
+    cat: &Catalogue,
+    servers: &'a [dn_tools::McpServerConfig],
+    provider: OwnClientProvider,
+) -> Option<(&'a str, &'a str)> {
+    servers.iter().find_map(|s| {
+        let dn_tools::McpTransport::StreamableHttp {
+            url,
+            oauth: Some(o),
+            ..
+        } = &s.transport
+        else {
+            return None;
+        };
+        let of_provider = cat
+            .entries
+            .iter()
+            .any(|e| e.provider() == Some(provider) && &e.server.url == url);
+        let complete = !provider.needs_secret() || o.client_secret_id.is_some();
+        match &o.client_id {
+            Some(id) if of_provider && complete => Some((s.id.as_str(), id.as_str())),
+            _ => None,
+        }
+    })
+}
+
+/// The person's own app, pasted in the guided setup (#478). `None` uses the app already
+/// set up for another service of the same provider.
+#[derive(Clone, Deserialize)]
+pub struct OwnAppInput {
+    pub client_id: String,
+    #[serde(default)]
+    pub client_secret: Option<String>,
+}
+
+/// Never prints the secret.
+impl std::fmt::Debug for OwnAppInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OwnAppInput")
+            .field("client_id", &self.client_id)
+            .field(
+                "client_secret",
+                &self.client_secret.as_ref().map(|_| "[hidden]"),
+            )
+            .finish()
+    }
 }
 
 /// The user-facing error for a catalogue that can't be used. No list, no older copy.
@@ -514,10 +786,7 @@ impl crate::state::AppState {
                 crate::error::IpcError::new("not_found", "That service isn't in the list any more.")
             })?;
         let servers = self.settings()?.mcp_servers;
-        if servers
-            .iter()
-            .any(|s| server_url(s) == Some(entry.server.url.as_str()))
-        {
+        if servers.iter().any(|s| is_at(s, &entry.server.url)) {
             return Err(crate::error::IpcError::invalid(format!(
                 "{} is already one of your tool servers.",
                 entry.service
@@ -534,6 +803,118 @@ impl crate::state::AppState {
         settings
             .connect_tools
             .insert(cfg.id.clone(), entry.tool_rules());
+        if let Some(rule) = &entry.data_rules {
+            settings
+                .data_rules
+                .insert(format!("mcp:{}", cfg.id), rule.clone());
+        }
+        self.save_settings(&settings)?;
+        Ok(cfg)
+    }
+}
+
+impl crate::state::AppState {
+    /// Adds an entry that signs in with the person's own app (#478): with the pasted app,
+    /// or `None` for the one already set up for this provider. The client ID's shape is
+    /// checked, Google's secret is required and kept in the keychain, and sign-in is pinned
+    /// to the provider's hosts. Sign-in follows as for any server. Blocking.
+    pub fn connect_own_app(
+        self: &std::sync::Arc<Self>,
+        cat: &Catalogue,
+        entry_id: &str,
+        app: Option<OwnAppInput>,
+    ) -> crate::error::IpcResult<dn_tools::McpServerConfig> {
+        self.connect_own_app_with(cat, entry_id, app, OWN_APPS_OFFERED)
+    }
+
+    fn connect_own_app_with(
+        self: &std::sync::Arc<Self>,
+        cat: &Catalogue,
+        entry_id: &str,
+        app: Option<OwnAppInput>,
+        own_apps_offered: bool,
+    ) -> crate::error::IpcResult<dn_tools::McpServerConfig> {
+        use crate::error::IpcError;
+        let entry = cat
+            .entries
+            .iter()
+            .find(|e| e.id == entry_id && e.offered_with(own_apps_offered))
+            .ok_or_else(|| {
+                IpcError::new("not_found", "That service isn't in the list any more.")
+            })?;
+        let provider = entry.provider().ok_or_else(|| {
+            IpcError::invalid(format!("{} doesn't use your own app.", entry.service))
+        })?;
+        let servers = self.settings()?.mcp_servers;
+        if servers
+            .iter()
+            .any(|s| server_url(s) == Some(entry.server.url.as_str()) || s.id == entry.id)
+        {
+            return Err(IpcError::invalid(format!(
+                "{} is already one of your tool servers, or its id is taken.",
+                entry.service
+            )));
+        }
+        let (client_id, client_secret) = match app {
+            Some(a) => {
+                let id = a.client_id.trim().to_owned();
+                provider.check_client_id(&id).map_err(IpcError::invalid)?;
+                let secret = a
+                    .client_secret
+                    .map(|s| s.trim().to_owned())
+                    .filter(|s| !s.is_empty());
+                if provider.needs_secret() && secret.is_none() {
+                    return Err(IpcError::invalid("Paste the client secret too."));
+                }
+                if let Some(s) = &secret
+                    && (s.len() > 512 || s.chars().any(|c| c.is_whitespace() || c.is_control()))
+                {
+                    return Err(IpcError::invalid("That doesn't look like a client secret."));
+                }
+                (id, secret)
+            }
+            None => {
+                let (server, id) = own_app(cat, &servers, provider).ok_or_else(|| {
+                    IpcError::invalid("Set up your app first: there's none to use again.")
+                })?;
+                let secret = if provider.needs_secret() {
+                    let secret_id = crate::mcp::oauth_client_secret_id(server);
+                    let stored = self
+                        .mcp_secret_store()
+                        .get(&secret_id)
+                        .map_err(|_| IpcError::new("unavailable", "Couldn't read the keychain."))?
+                        .filter(|s| !s.trim().is_empty())
+                        .ok_or_else(|| {
+                            IpcError::invalid(
+                                "Your app's client secret isn't saved any more. Paste it again.",
+                            )
+                        })?;
+                    Some(stored)
+                } else {
+                    None
+                };
+                (id.to_owned(), secret)
+            }
+        };
+        let mut input = entry.server_input(Some(&client_id))?;
+        if let TransportInput::StreamableHttp {
+            client_secret: s, ..
+        } = &mut input.transport
+        {
+            *s = client_secret;
+        }
+        let cfg = self.save_mcp_server(&input, None)?;
+        let mut settings = self.settings()?;
+        settings
+            .connect_tools
+            .insert(cfg.id.clone(), entry.tool_rules());
+        // Its data rule with it, as `connect_entry` does: before the server's first result
+        // (ADR-0022).
+        if let Some(rule) = &entry.data_rules {
+            settings
+                .data_rules
+                .insert(format!("mcp:{}", cfg.id), rule.clone());
+        }
         self.save_settings(&settings)?;
         Ok(cfg)
     }
@@ -549,22 +930,34 @@ impl Entry {
     }
 }
 
-/// Brings the saved tool rules up to date with `cat`: every server whose address matches
-/// an entry gets that entry's rules, whether Connect added it or the person typed the same
-/// address (the rules only ever make tools stricter, so a path that loses them is mended
-/// here). Servers whose entry is gone keep the rules they have (never looser because a
-/// list changed). Returns whether anything changed.
+/// Brings the saved tool rules and data rules up to date with `cat`: every server whose
+/// address matches an entry gets that entry's rules, whether Connect added it or the person
+/// typed the same address (the rules only ever make tools stricter and keep content less
+/// long, so a path that loses them is mended here). Servers whose entry is gone, or whose
+/// entry has no data rule, keep the rules they have (never looser because a list changed).
+/// Returns whether anything changed.
 pub fn refresh_tool_rules(cat: &Catalogue, settings: &mut crate::settings::Settings) -> bool {
     let mut changed = false;
     for s in &settings.mcp_servers {
-        let Some(url) = server_url(s) else { continue };
-        let Some(entry) = cat.entries.iter().find(|e| e.server.url == url) else {
-            continue;
-        };
-        let rules = entry.tool_rules();
-        if settings.connect_tools.get(&s.id) != Some(&rules) {
-            settings.connect_tools.insert(s.id.clone(), rules);
-            changed = true;
+        if let Some(entry) = cat.entries.iter().find(|e| is_at(s, &e.server.url)) {
+            let rules = entry.tool_rules();
+            if settings.connect_tools.get(&s.id) != Some(&rules) {
+                settings.connect_tools.insert(s.id.clone(), rules);
+                changed = true;
+            }
+        }
+        // A data rule goes by the host alone: Google's MCP hosts serve nothing else, so no
+        // path, query or encoding of one escapes the rule.
+        let ruled = cat
+            .entries
+            .iter()
+            .find(|e| e.data_rules.is_some() && on_host_of(s, &e.server.url));
+        if let Some(rule) = ruled.and_then(|e| e.data_rules.as_ref()) {
+            let origin = format!("mcp:{}", s.id);
+            if settings.data_rules.get(&origin) != Some(rule) {
+                settings.data_rules.insert(origin, rule.clone());
+                changed = true;
+            }
         }
     }
     changed
@@ -622,8 +1015,13 @@ mod tests {
                 scopes,
                 client_id,
                 client_secret,
+                auth_hosts,
             } => {
                 assert_eq!(client_secret, None);
+                assert!(
+                    auth_hosts.is_empty(),
+                    "no pin for a self-registering server"
+                );
                 assert_eq!(url, "https://mcp.northwind.example/mcp");
                 assert!(headers.is_empty());
                 assert!(oauth);
@@ -635,6 +1033,33 @@ mod tests {
     }
 
     #[test]
+    fn a_thread_address_comes_from_the_entry_at_the_servers_address() {
+        let mut v = sample();
+        v["entries"][0]["thread_url"] = "https://mail.northwind.example/#all/{thread}".into();
+        let cat = parse_json(&v).unwrap();
+        let added =
+            dn_tools::McpServerConfig::http("northwind", "https://mcp.northwind.example/mcp");
+        assert_eq!(
+            thread_address(&cat, &added, "18c2f_A-9").as_deref(),
+            Some("https://mail.northwind.example/#all/18c2f_A-9")
+        );
+        // Typed by hand under another id, at the same address: the same service.
+        let typed = dn_tools::McpServerConfig::http("mail", "HTTPS://mcp.northwind.example/mcp/");
+        assert!(thread_address(&cat, &typed, "t1").is_some());
+        // Another server, even under the entry's id, gets none.
+        let other = dn_tools::McpServerConfig::http("northwind", "https://mcp.other.example/mcp");
+        assert_eq!(thread_address(&cat, &other, "t1"), None);
+        // Only an id of the right form.
+        for bad in ["", "a/b", "a?b", "a#b", "a.b", "a b", "é", &"a".repeat(257)] {
+            assert_eq!(thread_address(&cat, &added, bad), None, "{bad:?}");
+        }
+        assert!(thread_address(&cat, &added, &"a".repeat(256)).is_some());
+        // An entry without a template gives none.
+        let cat = parse_json(&sample()).unwrap();
+        assert_eq!(thread_address(&cat, &added, "t1"), None);
+    }
+
+    #[test]
     fn bad_catalogues_are_refused_whole() {
         let cases: Vec<(&str, Change)> = vec![
             ("newer format", Box::new(|v| v["format"] = 2.into())),
@@ -642,6 +1067,48 @@ mod tests {
             (
                 "unknown field",
                 Box::new(|v| v["entries"][0]["extra"] = 1.into()),
+            ),
+            (
+                "unknown data rule",
+                Box::new(|v| v["entries"][0]["data_rules"] = "keep_forever".into()),
+            ),
+            (
+                "thread address without {thread}",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "https://mail.northwind.example/t".into()
+                }),
+            ),
+            (
+                "thread address with {thread} twice",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] =
+                        "https://mail.northwind.example/{thread}/{thread}".into()
+                }),
+            ),
+            (
+                "thread id in the host",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "https://{thread}.northwind.example/".into()
+                }),
+            ),
+            (
+                "thread id in the user part",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "https://{thread}@northwind.example/".into()
+                }),
+            ),
+            (
+                "thread address not https",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] = "http://mail.northwind.example/{thread}".into()
+                }),
+            ),
+            (
+                "thread address with another placeholder",
+                Box::new(|v| {
+                    v["entries"][0]["thread_url"] =
+                        "https://mail.northwind.example/{account}/{thread}".into()
+                }),
             ),
             (
                 "unknown kind",
@@ -800,6 +1267,9 @@ mod tests {
         let cat = parse(SHIPPED).unwrap();
         for id in ["gmail", "google-calendar"] {
             let e = cat.entries.iter().find(|e| e.id == id).unwrap();
+            // Google's rules for its data (#484): 30 days, gone when access ends, and
+            // consent before it goes to a cloud model.
+            assert_eq!(e.data_rules.as_deref(), Some("provider_mail"), "{id}");
             assert_eq!(
                 e.sign_in,
                 SignIn::OwnClient {
@@ -861,6 +1331,152 @@ mod tests {
         // An entry that registers itself takes no client ID.
         let oauth = parse_json(&sample()).unwrap();
         assert!(oauth.entries[0].server_input(Some(id)).is_err());
+    }
+
+    /// #478: an entry for the person's own app is added with the pasted app (its client
+    /// ID checked, Google's secret in the keychain), sign-in pinned to Google's hosts, and
+    /// the same app used again for another Google service. Not offered until #484.
+    #[test]
+    fn the_persons_own_google_app_connects_and_is_used_again() {
+        let cat = parse(SHIPPED).unwrap();
+        let st = app();
+        let app_in = |id: &str, secret: Option<&str>| {
+            Some(OwnAppInput {
+                client_id: id.into(),
+                client_secret: secret.map(str::to_owned),
+            })
+        };
+        let good = "1234567890-abcdef0123.apps.googleusercontent.com";
+
+        // Not offered yet: refused as not in the list.
+        assert_eq!(
+            st.connect_own_app(&cat, "gmail", app_in(good, Some("GOCSPX-x")))
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        let add = |id: &str, a| st.connect_own_app_with(&cat, id, a, true);
+
+        // The client ID's shape is checked, and Google needs the secret.
+        for bad in ["1234.example.com", "abc-def.apps.googleusercontent.com", ""] {
+            let e = add("gmail", app_in(bad, Some("s"))).unwrap_err();
+            assert!(
+                e.message.contains("Google client ID"),
+                "{bad}: {}",
+                e.message
+            );
+        }
+        assert!(
+            add("gmail", app_in(good, None))
+                .unwrap_err()
+                .message
+                .contains("secret")
+        );
+        assert!(add("gmail", app_in(good, Some("a b"))).is_err());
+        // Nothing to use again yet.
+        assert!(add("gmail", None).is_err());
+
+        let cfg = add(
+            "gmail",
+            app_in(&format!("  {good} "), Some("GOCSPX-secret")),
+        )
+        .unwrap();
+        // Its data rule is saved with it, before any result (ADR-0022).
+        assert_eq!(
+            st.settings()
+                .unwrap()
+                .data_rules
+                .get("mcp:gmail")
+                .map(String::as_str),
+            Some("provider_mail")
+        );
+        let dn_tools::McpTransport::StreamableHttp { oauth: Some(o), .. } = &cfg.transport else {
+            panic!("{cfg:?}")
+        };
+        assert_eq!(o.client_id.as_deref(), Some(good));
+        assert_eq!(
+            o.auth_hosts,
+            ["accounts.google.com", "oauth2.googleapis.com"]
+        );
+        assert_eq!(o.scopes, ["https://www.googleapis.com/auth/gmail.readonly"]);
+        let secret_id = o.client_secret_id.clone().unwrap();
+        assert_eq!(
+            st.mcp_secret_store().get(&secret_id).unwrap().as_deref(),
+            Some("GOCSPX-secret")
+        );
+        let settings = st.settings().unwrap();
+        assert!(settings.connect_tools[&cfg.id].only_listed);
+        // The secret is never in settings.
+        assert!(
+            !serde_json::to_string(&settings)
+                .unwrap()
+                .contains("GOCSPX-secret")
+        );
+
+        // Calendar uses the same app: same client ID, its own copy of the secret.
+        let v = view(&cat, &settings.mcp_servers);
+        let cal = v.entries.iter().find(|e| e.id == "google-calendar");
+        assert!(cal.is_none(), "not offered and not added: not listed");
+        let gmail = v.entries.iter().find(|e| e.id == "gmail").unwrap();
+        assert!(gmail.reviewed && !gmail.offered && gmail.own_app_ready);
+        assert_eq!(gmail.sign_in, "google");
+        let cal = add("google-calendar", None).unwrap();
+        let dn_tools::McpTransport::StreamableHttp { oauth: Some(c), .. } = &cal.transport else {
+            panic!("{cal:?}")
+        };
+        assert_eq!(c.client_id.as_deref(), Some(good));
+        assert_ne!(c.client_secret_id, Some(secret_id));
+        assert_eq!(
+            st.mcp_secret_store()
+                .get(c.client_secret_id.as_deref().unwrap())
+                .unwrap()
+                .as_deref(),
+            Some("GOCSPX-secret")
+        );
+        // Added once only.
+        assert!(add("gmail", app_in(good, Some("s"))).is_err());
+        // An entry that registers itself isn't added this way.
+        let oauth_cat = parse_json(&sample()).unwrap();
+        assert!(
+            st.connect_own_app_with(&oauth_cat, "northwind", app_in(good, Some("s")), true)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn own_app_entries_are_checked() {
+        let g = OwnClientProvider::Google;
+        assert!(g.check_client_id("1-a.apps.googleusercontent.com").is_ok());
+        assert!(g.check_client_id("1-A.apps.googleusercontent.com").is_err());
+        assert!(g.check_client_id("x-1.apps.googleusercontent.com").is_err());
+        let m = OwnClientProvider::Microsoft;
+        assert!(
+            m.check_client_id("0123abcd-0000-4000-8000-00000000abcd")
+                .is_ok()
+        );
+        assert!(
+            m.check_client_id("0123abcd-0000-4000-8000-00000000abc")
+                .is_err()
+        );
+        assert!(
+            m.check_client_id("g123abcd-0000-4000-8000-00000000abcd")
+                .is_err()
+        );
+
+        // A Google entry's server must be on googleapis.com, and sign-in takes no
+        // unknown fields.
+        let mut v: serde_json::Value = serde_json::from_slice(SHIPPED).unwrap();
+        let gmail = v["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|e| e["id"] == "gmail")
+            .unwrap();
+        let mut off = v.clone();
+        off["entries"][gmail]["server"]["url"] = "https://gmail.example.com/mcp".into();
+        assert!(parse_json(&off).is_err());
+        v["entries"][gmail]["sign_in"]["client_id"] = "baked-in".into();
+        assert!(parse_json(&v).is_err());
     }
 
     fn app() -> std::sync::Arc<crate::state::AppState> {
@@ -1101,6 +1717,118 @@ mod tests {
         settings.connect_tools.clear();
         assert!(refresh_tool_rules(&cat, &mut settings));
         assert!(settings.connect_tools["northwind"].only_listed);
+    }
+
+    /// ADR-0022: Connect saves the entry's data rule with the server; a newer catalogue
+    /// or a server typed at the entry's address gets it too, and a catalogue without it
+    /// never drops a saved rule.
+    #[test]
+    fn connect_saves_the_entrys_data_rule_and_a_list_without_it_keeps_it() {
+        let mut ruled = sample();
+        ruled["entries"][0]["data_rules"] = "provider_mail".into();
+        let cat = parse_json(&ruled).unwrap();
+        let st = app();
+        st.connect_entry(&cat, "northwind").unwrap();
+        let mut settings = st.settings().unwrap();
+        assert_eq!(
+            settings.data_rules.get("mcp:northwind").map(String::as_str),
+            Some("provider_mail")
+        );
+        assert!(
+            !refresh_tool_rules(&cat, &mut settings),
+            "already up to date"
+        );
+        assert!(!refresh_tool_rules(
+            &parse_json(&sample()).unwrap(),
+            &mut settings
+        ));
+        assert!(
+            settings.data_rules.contains_key("mcp:northwind"),
+            "never looser"
+        );
+        settings.data_rules.clear();
+        assert!(
+            refresh_tool_rules(&cat, &mut settings),
+            "mended from the list"
+        );
+        assert!(settings.data_rules.contains_key("mcp:northwind"));
+    }
+
+    /// Review of #650: a server typed by hand at a Google entry's address gets its rules
+    /// however the address is spelt.
+    #[test]
+    fn any_spelling_of_an_entrys_address_gets_its_rules() {
+        let mut ruled = sample();
+        ruled["entries"][0]["data_rules"] = "provider_mail".into();
+        let cat = parse_json(&ruled).unwrap();
+        for (i, url) in [
+            "https://mcp.northwind.example/mcp/",
+            "HTTPS://MCP.Northwind.Example/mcp",
+            "https://mcp.northwind.example:443/mcp",
+            "https://mcp.northwind.example./mcp//",
+            " https://mcp.northwind.example/mcp#x",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut settings = crate::settings::Settings::default();
+            settings
+                .mcp_servers
+                .push(dn_tools::McpServerConfig::http(format!("s{i}"), url));
+            assert!(refresh_tool_rules(&cat, &mut settings), "{url}");
+            assert_eq!(
+                settings
+                    .data_rules
+                    .get(&format!("mcp:s{i}"))
+                    .map(String::as_str),
+                Some("provider_mail"),
+                "{url}"
+            );
+        }
+        for other in [
+            "https://mcp.northwind.example/mcp/other",
+            "https://mcp.northwind.example:8443/mcp",
+            "http://mcp.northwind.example/mcp",
+            "https://northwind.example/mcp",
+        ] {
+            assert_ne!(
+                normalised(other),
+                normalised("https://mcp.northwind.example/mcp"),
+                "{other}"
+            );
+        }
+    }
+
+    /// Review of #650: a data rule goes by the entry's host, so another path, a query or
+    /// an encoded path on that host still gets it; another host, port or scheme doesn't.
+    #[test]
+    fn a_data_rule_covers_every_path_on_the_entrys_host() {
+        let mut ruled = sample();
+        ruled["entries"][0]["data_rules"] = "provider_mail".into();
+        let cat = parse_json(&ruled).unwrap();
+        let rule_of = |url: &str| {
+            let mut settings = crate::settings::Settings::default();
+            settings
+                .mcp_servers
+                .push(dn_tools::McpServerConfig::http("x", url));
+            refresh_tool_rules(&cat, &mut settings);
+            settings.data_rules.get("mcp:x").cloned()
+        };
+        for url in [
+            "https://mcp.northwind.example/mcp?x=1",
+            "https://mcp.northwind.example/other",
+            "https://mcp.northwind.example/%6Dcp",
+            "https://MCP.northwind.example:443/",
+        ] {
+            assert_eq!(rule_of(url).as_deref(), Some("provider_mail"), "{url}");
+        }
+        for url in [
+            "https://northwind.example/mcp",
+            "https://mcp.northwind.example:8443/mcp",
+            "http://mcp.northwind.example/mcp",
+        ] {
+            assert_eq!(rule_of(url), None, "{url}");
+        }
     }
 
     #[test]

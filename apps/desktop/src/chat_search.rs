@@ -244,6 +244,7 @@ mod offer_tests {
                     status: store::MessageStatus::Complete,
                     finish_reason: None,
                     error: None,
+                    web_citations: vec![],
                 },
                 &Origins::one(gmail.clone(), stamp),
             )

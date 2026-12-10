@@ -6,6 +6,7 @@
 //! second claim is refused.
 
 use dn_core::Id;
+use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use dn_plugin_api::{ChatScope, Consent, Permission, PluginId, PluginManifest};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::BTreeSet;
@@ -47,7 +48,103 @@ pub fn migrations() -> &'static [&'static str] {
         // Using a cloud model needs the person's consent, which this version can't ask for
         // yet: an "off" stored before that rule is put back on.
         "UPDATE app_addon_state SET models_local_only = 1;",
+        // Model receipts (ADR-0013 §10.3): which model wrote text an add-on's view shows, and
+        // what it wrote, so a view can show under the model's badge only text from that run.
+        // Kept for as long as the add-on's data, and only ever resolved for its own add-on.
+        "CREATE TABLE app_addon_receipts (
+            receipt_id TEXT PRIMARY KEY,
+            plugin_id  TEXT NOT NULL,
+            model      TEXT NOT NULL,
+            answer     TEXT NOT NULL,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        );
+        CREATE INDEX app_addon_receipts_plugin ON app_addon_receipts (plugin_id);",
+        // Which services with their own rules (Gmail, Google Calendar; ADR-0022) the person let
+        // each add-on read, asked on its consent screen. None means the add-on gets none of
+        // their content.
+        "CREATE TABLE app_addon_origin_grants (
+            plugin_id  TEXT    NOT NULL,
+            origin     TEXT    NOT NULL,
+            granted_at INTEGER NOT NULL,
+            PRIMARY KEY (plugin_id, origin)
+        );",
+        // Content an add-on's own database still holds from a service it no longer may read
+        // (its grant was taken away, or the add-on left the build): recorded with the grant's
+        // change, cleared once the file's rows are gone, retried until then (#600).
+        "CREATE TABLE app_addon_pending_removals (
+            plugin_id TEXT NOT NULL,
+            origin    TEXT NOT NULL,
+            PRIMARY KEY (plugin_id, origin)
+        );",
+        // What a receipt's run had read (ADR-0022 Amendment A): its answer is a copy of that
+        // content, and goes with it.
+        "ALTER TABLE app_addon_receipts ADD COLUMN origins TEXT;",
     ]
+}
+
+/// Lets `plugin` read content from `origin`, recorded at `at_ms`. A grant already there
+/// keeps its first time.
+pub fn grant_origin(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+    at_ms: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_addon_origin_grants (plugin_id, origin, granted_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (plugin_id, origin) DO NOTHING",
+        params![plugin.as_str(), origin.as_str(), at_ms],
+    )?;
+    Ok(())
+}
+
+/// Takes the grant away. Returns whether there was one (the host then removes the add-on's
+/// copies of that origin's content).
+pub fn revoke_origin(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<bool> {
+    Ok(conn.execute(
+        "DELETE FROM app_addon_origin_grants WHERE plugin_id = ?1 AND origin = ?2",
+        params![plugin.as_str(), origin.as_str()],
+    )? > 0)
+}
+
+/// Whether `plugin` may read content from `origin`.
+pub fn has_origin_grant(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM app_addon_origin_grants WHERE plugin_id = ?1 AND origin = ?2)",
+        params![plugin.as_str(), origin.as_str()],
+        |r| r.get(0),
+    )
+}
+
+/// The origins `plugin` may read, with when each was granted (ms), by origin. A stored value
+/// that isn't a valid origin id is an error, never skipped.
+pub fn origin_grants(conn: &Connection, plugin: &PluginId) -> Result<Vec<(OriginId, i64)>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT origin, granted_at FROM app_addon_origin_grants WHERE plugin_id = ?1
+             ORDER BY origin",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([plugin.as_str()], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?))
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (o, at) = row.map_err(|e| e.to_string())?;
+        let id = OriginId::new(&o).map_err(|e| format!("a stored origin grant `{o}`: {e}"))?;
+        out.push((id, at));
+    }
+    Ok(out)
 }
 
 /// "Local models only" for `plugin`: on unless the person turned it off.
@@ -386,6 +483,98 @@ pub fn setting_remove(conn: &Connection, plugin: &PluginId, key: &str) -> rusqli
     Ok(())
 }
 
+/// Records a model run of `plugin` under `receipt`: the model, its answer, and `origins`,
+/// what the run had read (ADR-0022 Amendment A). The answer is a copy of that content: a
+/// revocation, the age rule or the grant taken away removes the receipt, and its block then
+/// draws as "the model that wrote it isn't known".
+pub fn add_receipt(
+    conn: &Connection,
+    plugin: &PluginId,
+    receipt: Id,
+    model: &dn_core::model::ModelRef,
+    answer: &str,
+    origins: &Origins,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_addon_receipts (receipt_id, plugin_id, model, answer, origins)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![
+            receipt.to_string(),
+            plugin.as_str(),
+            model.to_string(),
+            answer,
+            origins.to_json()
+        ],
+    )?;
+    Ok(())
+}
+
+/// Removes the receipts holding content of the removed origin (ADR-0022 §3).
+pub fn remove_receipts_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
+    let rows: Vec<(String, String)> = conn
+        .prepare(
+            "SELECT receipt_id, origins FROM app_addon_receipts WHERE origins IS NOT NULL AND \
+             EXISTS (SELECT 1 FROM json_each(app_addon_receipts.origins) WHERE json_each.key = ?1)",
+        )?
+        .query_map([removal.origin().as_str()], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut removed = 0;
+    for (id, stored) in rows {
+        if Origins::from_json(Some(&stored))
+            .map_err(sql)?
+            .matches(removal)
+        {
+            removed +=
+                conn.execute("DELETE FROM app_addon_receipts WHERE receipt_id = ?1", [id])?;
+        }
+    }
+    Ok(removed)
+}
+
+/// Removes `plugin`'s receipts holding content of `origin`, of any generation and time: its
+/// grant for that origin was taken away (ADR-0022 Amendment A).
+pub fn remove_plugin_receipts(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<usize> {
+    conn.execute(
+        "DELETE FROM app_addon_receipts WHERE plugin_id = ?1 AND origins IS NOT NULL AND \
+         EXISTS (SELECT 1 FROM json_each(app_addon_receipts.origins) WHERE json_each.key = ?2)",
+        params![plugin.as_str(), origin.as_str()],
+    )
+}
+
+/// Origins in the receipts, with their oldest time and lowest generation.
+pub fn receipts_origins_present(conn: &Connection) -> rusqlite::Result<Vec<(OriginId, Stamp)>> {
+    let mut all = Origins::new();
+    let mut stmt =
+        conn.prepare("SELECT origins FROM app_addon_receipts WHERE origins IS NOT NULL")?;
+    for stored in stmt.query_map([], |r| r.get::<_, String>(0))? {
+        all = all.union(&Origins::from_json(Some(&stored?)).map_err(sql)?);
+    }
+    Ok(all.iter().map(|(id, s)| (id.clone(), *s)).collect())
+}
+
+fn sql(e: impl std::fmt::Display) -> rusqlite::Error {
+    rusqlite::Error::ToSqlConversionFailure(e.to_string().into())
+}
+
+/// The model and answer of `receipt`, if it belongs to `plugin` and is still kept. Another
+/// add-on's receipt is `None`, exactly like one that doesn't exist.
+pub fn receipt(
+    conn: &Connection,
+    plugin: &PluginId,
+    receipt: Id,
+) -> rusqlite::Result<Option<(String, String)>> {
+    conn.query_row(
+        "SELECT model, answer FROM app_addon_receipts WHERE receipt_id = ?1 AND plugin_id = ?2",
+        params![receipt.to_string(), plugin.as_str()],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+}
+
 /// Removes everything stored for one add-on: ownership, state, consent and settings.
 pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     for table in [
@@ -393,6 +582,9 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
         "app_addon_state",
         "app_addon_permissions",
         "app_addon_settings",
+        "app_addon_origin_grants",
+        "app_addon_pending_removals",
+        "app_addon_receipts",
     ] {
         conn.execute(
             &format!("DELETE FROM {table} WHERE plugin_id = ?1"),
@@ -402,11 +594,81 @@ pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
+/// Forgets what the person allowed `plugin`: its consent, scopes, "local models only"
+/// choice and grants. Its data stays. A later version under the same id asks again. Run it
+/// in a transaction (the host removes what came with the grants in the same one).
+/// Records that `plugin`'s own database must lose its content from `origin`.
+pub fn add_pending_removal(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT INTO app_addon_pending_removals (plugin_id, origin) VALUES (?1, ?2)
+         ON CONFLICT (plugin_id, origin) DO NOTHING",
+        params![plugin.as_str(), origin.as_str()],
+    )?;
+    Ok(())
+}
+
+/// The removals still to do, as (add-on, origin). A stored value that isn't a valid id is
+/// an error, never skipped.
+pub fn pending_removals(conn: &Connection) -> Result<Vec<(PluginId, OriginId)>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT plugin_id, origin FROM app_addon_pending_removals ORDER BY plugin_id, origin",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (p, o) = row.map_err(|e| e.to_string())?;
+        out.push((
+            PluginId::new(&p).map_err(|e| format!("a pending removal's add-on `{p}`: {e}"))?,
+            OriginId::new(&o).map_err(|e| format!("a pending removal's origin `{o}`: {e}"))?,
+        ));
+    }
+    Ok(out)
+}
+
+/// The removal is done.
+pub fn clear_pending_removal(
+    conn: &Connection,
+    plugin: &PluginId,
+    origin: &OriginId,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM app_addon_pending_removals WHERE plugin_id = ?1 AND origin = ?2",
+        params![plugin.as_str(), origin.as_str()],
+    )?;
+    Ok(())
+}
+
+pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
+    for table in ["app_addon_permissions", "app_addon_origin_grants"] {
+        conn.execute(
+            &format!("DELETE FROM {table} WHERE plugin_id = ?1"),
+            [plugin],
+        )?;
+    }
+    conn.execute(
+        "UPDATE app_addon_state SET asked = '[]', asked_version = NULL, chats_all = 0,
+            chats_projects = '[]', knowledge = '[]', models_local_only = 1
+         WHERE plugin_id = ?1",
+        [plugin],
+    )?;
+    Ok(())
+}
+
 /// "Delete all local data".
 pub fn delete_all(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
         "DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
-         DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;",
+         DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;
+         DELETE FROM app_addon_origin_grants; DELETE FROM app_addon_pending_removals;
+         DELETE FROM app_addon_receipts;",
     )
 }
 
@@ -494,5 +756,48 @@ mod tests {
         assert!(setting_get(&c, &id("b"), "tone").unwrap().is_some());
         delete_all(&c).unwrap();
         assert_eq!(setting_get(&c, &id("b"), "tone").unwrap(), None);
+    }
+
+    #[test]
+    fn origin_grants_are_per_add_on_and_go_with_it() {
+        let c = db();
+        let gmail = OriginId::mcp("google-gmail").unwrap();
+        let cal = OriginId::mcp("google-calendar").unwrap();
+        assert!(!has_origin_grant(&c, &id("a"), &gmail).unwrap());
+        grant_origin(&c, &id("a"), &gmail, 10).unwrap();
+        // A second grant keeps the first time.
+        grant_origin(&c, &id("a"), &gmail, 99).unwrap();
+        grant_origin(&c, &id("a"), &cal, 20).unwrap();
+        assert!(has_origin_grant(&c, &id("a"), &gmail).unwrap());
+        assert!(!has_origin_grant(&c, &id("b"), &gmail).unwrap());
+        assert_eq!(
+            origin_grants(&c, &id("a")).unwrap(),
+            [(cal.clone(), 20), (gmail.clone(), 10)]
+        );
+        assert!(revoke_origin(&c, &id("a"), &cal).unwrap());
+        assert!(!revoke_origin(&c, &id("a"), &cal).unwrap());
+        grant_origin(&c, &id("b"), &gmail, 30).unwrap();
+        delete_plugin(&c, "a").unwrap();
+        assert!(origin_grants(&c, &id("a")).unwrap().is_empty());
+        assert!(has_origin_grant(&c, &id("b"), &gmail).unwrap());
+        delete_all(&c).unwrap();
+        assert!(!has_origin_grant(&c, &id("b"), &gmail).unwrap());
+    }
+
+    #[test]
+    fn pending_removals_are_recorded_once_and_cleared() {
+        let c = db();
+        let gmail = OriginId::mcp("google-gmail").unwrap();
+        add_pending_removal(&c, &id("a"), &gmail).unwrap();
+        add_pending_removal(&c, &id("a"), &gmail).unwrap();
+        assert_eq!(pending_removals(&c).unwrap(), [(id("a"), gmail.clone())]);
+        // Forgetting the add-on's choices keeps what's still to remove.
+        forget_consent(&c, "a").unwrap();
+        assert_eq!(pending_removals(&c).unwrap().len(), 1);
+        clear_pending_removal(&c, &id("a"), &gmail).unwrap();
+        assert!(pending_removals(&c).unwrap().is_empty());
+        add_pending_removal(&c, &id("b"), &gmail).unwrap();
+        delete_all(&c).unwrap();
+        assert!(pending_removals(&c).unwrap().is_empty());
     }
 }
