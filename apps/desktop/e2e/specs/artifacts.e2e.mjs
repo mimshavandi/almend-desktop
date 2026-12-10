@@ -357,7 +357,7 @@ describe("artifacts", () => {
   // ADR-0024 §4: an artifact that asks for storage gets window.almend over its render's port,
   // and every call goes through the app's checks in Rust (on Windows, through the artifact
   // webview's relay). There's no way to allow it yet, so every call is refused.
-  it("window.almend is there, and refuses storage until the person allows it", async () => {
+  it("window.almend is there, refuses storage until the person allows it in the pane, then works", async () => {
     await (await byTestId("new-chat")).click();
     await send("Make a storage artifact");
     await finalAnswer(1, DONE);
@@ -374,5 +374,16 @@ describe("artifacts", () => {
     const r = JSON.parse(json.slice(0, json.indexOf("}") + 1));
     console.log("storage artifact:", JSON.stringify(r));
     expect(r).toEqual({ almend: "object", port: "undefined", set: "not_allowed", keys: "not_allowed" });
+
+    // The pane asks (outside the frame); Allow shows the artifact again, and storage works.
+    await (await byTestId("artifact-permission-allow-storage")).click();
+    await browser
+      .waitUntil(async () => (await issueText()).includes('"set":"ok"'), { timeout: 60_000 })
+      .catch(async () => {
+        throw new Error(`storage didn't work after Allow; the pane's issues: ${JSON.stringify(await issueText())}`);
+      });
+    const after = await issueText();
+    const j = after.slice(after.lastIndexOf("dn-bridge ") + "dn-bridge ".length);
+    expect(JSON.parse(j.slice(0, j.indexOf("}") + 1))).toEqual({ almend: "object", port: "undefined", set: "ok", keys: "ok" });
   });
 });

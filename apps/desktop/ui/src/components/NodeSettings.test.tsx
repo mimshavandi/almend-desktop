@@ -142,6 +142,27 @@ describe("Settings › Node (ADR-0014)", () => {
     expect(f.calls).toContainEqual(["cancel"]);
   });
 
+  it("Cancel while connecting stops the join on this computer too", async () => {
+    let finish: (v: JoinStarted) => void = () => {};
+    const f = fake(none, {
+      nodeJoinBegin: () =>
+        new Promise<JoinStarted>((resolve) => {
+          finish = resolve;
+        }),
+    });
+    show(f.api);
+    fireEvent.click(await screen.findByRole("button", { name: "Pair a Node" }));
+    const dialog = await screen.findByTestId("join-node-dialog");
+    fireEvent.change(within(dialog).getByLabelText("Pairing link"), {
+      target: { value: "almend://pair?v=1&a=nas:7443" },
+    });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Connect" }));
+    await within(dialog).findByText("Connecting…");
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(f.calls).toContainEqual(["cancel"]));
+    finish({ numbers: ["1", "2", "3"], address: "nas:7443" });
+  });
+
   it("a bad link shows the reason in the dialog, which stays open", async () => {
     const f = fake(none, {
       nodeJoinBegin: async () => {
