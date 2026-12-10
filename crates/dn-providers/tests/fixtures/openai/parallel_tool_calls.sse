@@ -1,12 +1,24 @@
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"role":"assistant","content":null,"tool_calls":[{"index":0,"id":"call_REDACTED_A","type":"function","function":{"name":"get_weather","arguments":""}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+event: response.created
+data: {"type":"response.created","response":{"id":"resp_REDACTED","object":"response","status":"in_progress","output":[]},"sequence_number":0}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"{\"city\": \"Berlin\"}"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":0,"item":{"id":"fc_a","type":"function_call","status":"in_progress","call_id":"call_REDACTED_A","name":"get_weather","arguments":""}}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"id":"call_REDACTED_B","type":"function","function":{"name":"get_weather","arguments":""}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_a","output_index":0,"delta":"{\"city\": \"Berlin\"}"}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{"tool_calls":[{"index":1,"function":{"arguments":"{\"city\": \"Paris\"}"}}]},"logprobs":null,"finish_reason":null}],"usage":null}
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_a","output_index":0,"arguments":"{\"city\": \"Berlin\"}"}
 
-data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","created":1764000000,"model":"gpt-4o-mini-2024-07-18","choices":[{"index":0,"delta":{},"logprobs":null,"finish_reason":"tool_calls"}],"usage":null}
+event: response.output_item.added
+data: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_b","type":"function_call","status":"in_progress","call_id":"call_REDACTED_B","name":"get_weather","arguments":""}}
 
-data: [DONE]
+event: response.function_call_arguments.delta
+data: {"type":"response.function_call_arguments.delta","item_id":"fc_b","output_index":1,"delta":"{\"city\": \"Paris\"}"}
+
+event: response.function_call_arguments.done
+data: {"type":"response.function_call_arguments.done","item_id":"fc_b","output_index":1,"arguments":"{\"city\": \"Paris\"}"}
+
+event: response.completed
+data: {"type":"response.completed","response":{"id":"resp_REDACTED","object":"response","status":"completed","usage":{"input_tokens":70,"input_tokens_details":{"cached_tokens":0},"output_tokens":30,"output_tokens_details":{"reasoning_tokens":0},"total_tokens":100}}}
 

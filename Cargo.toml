@@ -63,6 +63,8 @@ llama-cpp-2 = { version = "0.1.161", default-features = false, features = ["comm
 minijinja = { version = "3.1", default-features = false, features = ["builtins", "serde", "json", "fuel", "macros"] }
 minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }
 sha2 = "0.11"
+unicode-normalization = "=0.1.26"
+unicode-security = "=0.1.3"
 sysinfo = { version = "0.36", default-features = false, features = ["system"] }
 clap = { version = "4", features = ["derive"] }
 # Ed25519, X25519, HMAC, SHA-256 and the system RNG for device identity and pairing (ADR-0014).
