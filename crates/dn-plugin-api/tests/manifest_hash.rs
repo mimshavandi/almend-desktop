@@ -86,8 +86,6 @@ fn a_request_hash_does_not_depend_on_the_rest_of_the_manifest() {
     );
 }
 
-/// Keys sort by UTF-16 code units, not code points: U+10000 (a surrogate pair, 0xD800 ..)
-/// comes before U+FF5E.
 /// The same request under another API major hashes differently.
 #[test]
 fn a_request_hash_covers_the_api_major() {
@@ -102,6 +100,8 @@ fn a_request_hash_covers_the_api_major() {
     );
 }
 
+/// Keys sort by UTF-16 code units, not code points: U+10000 (a surrogate pair, 0xD800 ..)
+/// comes before U+FF5E.
 #[test]
 fn keys_sort_by_utf16_code_units() {
     assert_eq!(
