@@ -148,6 +148,15 @@ describe("Settings › Add-ons", () => {
     fireEvent.blur(field);
     expect(await within(card).findByText("Enter a whole number of 1,000 or more.")).toBeTruthy();
     expect(addonsSetBudget).not.toHaveBeenCalled();
+    // A decimal is refused, not read as 15005.
+    fireEvent.change(field, { target: { value: "1500.5" } });
+    fireEvent.blur(field);
+    expect(await within(card).findByText("Enter a whole number of 1,000 or more.")).toBeTruthy();
+    expect(addonsSetBudget).not.toHaveBeenCalled();
+    // A dot as a thousands separator is still a whole number.
+    fireEvent.change(field, { target: { value: "1.500" } });
+    fireEvent.blur(field);
+    await waitFor(() => expect(addonsSetBudget).toHaveBeenCalledWith(1500));
   });
 
   /** The mock add-on with "Use your Chat model" allowed. */

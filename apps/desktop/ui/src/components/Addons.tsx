@@ -183,7 +183,10 @@ const MIN_BUDGET = 1000;
 
 /** A whole number from what was typed ("12,400", "12 400"), or null. */
 function parseTokens(text: string): number | null {
-  const digits = text.replace(/[\s,._]/g, "");
+  // Commas, spaces and underscores group digits; a dot only as a thousands separator
+  // ("1.500"), so "1500.5" is refused, not read as 15005.
+  const t = text.trim();
+  const digits = /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, "") : t.replace(/[\s,_]/g, "");
   if (!/^\d+$/.test(digits)) return null;
   const n = Number(digits);
   return Number.isSafeInteger(n) ? n : null;

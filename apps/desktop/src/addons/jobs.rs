@@ -149,6 +149,9 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 /// What a job needs before it can be turned on and the words the UI shows for it.
 pub const BUDGET_REQUIRED: &str = "Set a daily token budget before turning on a job, so background jobs can't use more than you planned.";
 
+/// The least a daily token budget can be; the window's field uses the same number.
+pub const MIN_BUDGET: u64 = 1_000;
+
 /// The daily token budget as Settings › Add-ons shows it.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub struct BudgetView {
@@ -347,7 +350,11 @@ impl Jobs {
         }
         let reached_at = match tokens {
             Some(t) if used_today >= t => {
-                dn_jobs::budget::reached_at(&conn, today, t).map_err(err)?
+                let day_start = self
+                    .clock
+                    .get()
+                    .map_or(0, |c| LocalTime::to_utc(c.as_ref(), today * 86_400));
+                dn_jobs::budget::reached_at(&conn, today, day_start, t).map_err(err)?
             }
             _ => None,
         };
@@ -362,8 +369,10 @@ impl Jobs {
     /// Sets the daily token budget, or removes it with `None` (jobs already on keep running
     /// without a limit; turning one on again needs a budget).
     pub fn set_budget(&self, state: &AppState, tokens: Option<u64>) -> Result<(), String> {
-        if tokens == Some(0) {
-            return Err("The daily token budget must be at least 1 token.".to_owned());
+        if tokens.is_some_and(|t| t < MIN_BUDGET) {
+            return Err(format!(
+                "The daily token budget must be at least {MIN_BUDGET} tokens."
+            ));
         }
         let db = jobs_db(state)?;
         dn_jobs::budget::set_daily_budget(&lock(&db), tokens).map_err(err)?;

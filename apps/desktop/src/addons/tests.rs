@@ -1261,6 +1261,11 @@ fn a_job_needs_a_daily_token_budget_before_it_can_be_turned_on() {
             st.addons.jobs.set_budget(&st, Some(0)).is_err(),
             "a budget of nothing would stop every job without saying so"
         );
+        assert!(
+            st.addons.jobs.set_budget(&st, Some(999)).is_err(),
+            "the window's minimum is the backend's too"
+        );
+        st.addons.jobs.set_budget(&st, Some(1_000)).unwrap();
         st.addons.jobs.set_budget(&st, Some(50_000)).unwrap();
         assert_eq!(st.addons.jobs.budget(&st).unwrap().tokens, Some(50_000));
         st.addons.jobs.set_enabled(&st, &key, true).unwrap();
