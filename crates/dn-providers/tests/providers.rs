@@ -1088,14 +1088,18 @@ async fn thinking_switch_follows_policy_per_server_family() {
     assert_eq!(on["think"], true);
     assert!(on.get("chat_template_kwargs").is_none() && on.get("reasoning_effort").is_none());
     assert_eq!(body_sent(Ollama, "extract.fields").await["think"], false);
-    // Unknown servers and LM Studio get nothing server-specific.
-    for fam in [Unknown, LmStudio] {
-        let b = body_sent(fam, "chat.reply").await;
-        assert!(
-            b.get("chat_template_kwargs").is_none() && b.get("think").is_none(),
-            "{fam:?}"
-        );
-    }
+    // LM Studio gets nothing server-specific.
+    let b = body_sent(LmStudio, "chat.reply").await;
+    assert!(b.get("chat_template_kwargs").is_none() && b.get("think").is_none());
+    // A server we don't recognise (#696) gets the same switch as llama.cpp.
+    assert_eq!(
+        body_sent(Unknown, "chat.reply").await["chat_template_kwargs"],
+        json!({"enable_thinking": true})
+    );
+    assert_eq!(
+        body_sent(Unknown, "extract.fields").await["chat_template_kwargs"],
+        json!({"enable_thinking": false})
+    );
 }
 
 #[tokio::test]
