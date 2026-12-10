@@ -14,6 +14,7 @@ pub mod chat;
 pub mod chat_files;
 pub mod chat_profile;
 pub mod chat_search;
+pub mod citations;
 pub mod commands;
 pub mod connect;
 pub mod data_tools;
