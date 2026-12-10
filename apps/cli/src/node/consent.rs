@@ -514,6 +514,7 @@ pub(crate) mod tests {
             .map(|r| {
                 let (allowed, scope) = match r.permission() {
                     Permission::ChatsRead => (false, json!({"kind": "chats", "scope": "all"})),
+                    Permission::Models => (true, json!({"kind": "models", "cloud": true})),
                     _ => (true, json!({"kind": "none"})),
                 };
                 json!({
