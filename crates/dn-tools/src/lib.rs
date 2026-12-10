@@ -17,6 +17,7 @@
 pub mod agent;
 pub mod approval;
 pub mod capability;
+pub mod catalogue;
 pub mod client;
 pub mod config;
 pub mod contrast;

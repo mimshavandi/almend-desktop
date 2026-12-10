@@ -1855,6 +1855,7 @@ dependencies = [
 name = "dn-tools"
 version = "0.1.0"
 dependencies = [
+ "aws-lc-rs",
  "axum",
  "dn-agent",
  "dn-core",
