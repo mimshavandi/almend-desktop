@@ -223,6 +223,13 @@ export interface SkillsOverview {
 
 export type MessageStatus = "streaming" | "complete" | "cancelled" | "error";
 
+/** A web page a cloud model's own search cited (#369). Untrusted: shown as text only. */
+export interface WebCitation {
+  url: string;
+  title?: string | null;
+  cited_text?: string | null;
+}
+
 export interface StoredMessage {
   id: Id;
   conversation_id: Id;
@@ -236,6 +243,8 @@ export interface StoredMessage {
   error: string | null;
   created_at: number;
   updated_at: number;
+  /** The pages the model's own web search cited (#369). */
+  web_citations?: WebCitation[];
 }
 
 // ---- app ----
@@ -363,6 +372,8 @@ export interface Settings {
   slots: Record<string, string>;
   /** Slots that have had a model (#219): never filled automatically again. */
   slots_filled?: string[];
+  /** Provider models that use their provider's own web search (#369). */
+  native_web_search?: string[];
   telemetry_enabled: boolean;
   /** First-run AI notice dismissed (T-STORE-09). Missing in older saves = not seen. */
   ai_notice_seen?: boolean;

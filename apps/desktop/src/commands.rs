@@ -1502,6 +1502,14 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn gemini_search_cannot_be_turned_on_until_its_suggestions_are_shown() {
+        assert!(super::search_can_turn_on("gemini", true).is_err());
+        assert!(super::search_can_turn_on("gemini", false).is_ok());
+        assert!(super::search_can_turn_on("anthropic", true).is_ok());
+        assert!(super::search_can_turn_on("openai", true).is_ok());
+    }
+
     use super::*;
     use dn_core::Id;
 
@@ -1682,6 +1690,53 @@ fn model_context_of(s: &AppState, model: &dn_core::model::ModelRef) -> IpcResult
 pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResult<ModelContext> {
     let model = remote_ref(&model_ref)?;
     blocking(&state, move |s| model_context_of(s, &model)).await
+}
+
+/// Why Gemini's own search can't be turned on yet (#707).
+const GEMINI_SEARCH_OFF: &str = "Gemini's own search can't be turned on yet: Google's terms ask that its search suggestions be shown with every answer, and Almend doesn't show them yet.";
+
+/// Gemini's own search stays off until its Search Suggestions are shown (#707).
+fn search_can_turn_on(provider_id: &str, on: bool) -> IpcResult<()> {
+    if on && provider_id == "gemini" {
+        return Err(IpcError::invalid(GEMINI_SEARCH_OFF));
+    }
+    Ok(())
+}
+
+/// Turns a provider model's own web search on or off (#369). Only a provider's model
+/// (`byok:`): a local model or a server has no search of its own.
+#[tauri::command]
+pub async fn set_native_web_search(
+    state: AppStateRef<'_>,
+    model_ref: String,
+    on: bool,
+) -> IpcResult<()> {
+    let model: dn_core::model::ModelRef = model_ref
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("`{model_ref}` isn't a model.")))?;
+    let dn_core::model::ModelRef::Byok { provider_id, .. } = &model else {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    };
+    if crate::models::provider(provider_id).is_none() {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    }
+    // Google's terms want its Search Suggestions shown with every grounded answer; until
+    // Almend shows them (#707), Gemini's own search stays off.
+    search_can_turn_on(provider_id, on)?;
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        if on {
+            settings.native_web_search.insert(model.to_string());
+        } else {
+            settings.native_web_search.remove(&model.to_string());
+        }
+        s.save_settings(&settings)
+    })
+    .await
 }
 
 /// Sets (or with `None` clears) the context size of a model nobody else knows the size of.

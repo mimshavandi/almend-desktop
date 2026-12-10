@@ -286,6 +286,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .sources-list { margin: 0; padding-left: 0; list-style: none; display: grid; gap: var(--dn-space-1); }
 .sources-label { font-family: var(--dn-font-mono); color: var(--dn-color-text); }
 .sources-file { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); overflow-wrap: anywhere; }
+.web-sources-quote { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-2); border-left: 2px solid var(--dn-color-border); overflow-wrap: anywhere; }
 .sources-empty, .sources-mode { margin: var(--dn-space-1) 0 0; }
 .thinking { color: var(--dn-color-text-subtle); font-size: var(--dn-text-sm); }
 /* SummaryMarker (ADR-0020 §3): a full-width divider where the model reads a summary. */

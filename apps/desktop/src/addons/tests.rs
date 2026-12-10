@@ -394,6 +394,7 @@ fn mail_chat(st: &AppState, text: &str) -> Id {
             status: dn_store::chat::MessageStatus::Complete,
             finish_reason: None,
             error: None,
+            web_citations: vec![],
         },
         &dn_core::origin::Origins::one(
             gmail.clone(),

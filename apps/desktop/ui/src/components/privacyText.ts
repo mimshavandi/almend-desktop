@@ -6,6 +6,8 @@
  */
 
 /** "Model providers you add a key for" (privacy.md, approved with #158). */
+export const WEB_SEARCH_SENT =
+  "If you turn on a model's own web search, what it searches for goes to that provider too, and the provider runs the search.";
 export const PROJECT_INSTRUCTIONS_SENT = "In a project's chats, the project's instructions are sent with each message too.";
 
 /** "Model providers you add a key for": what the data tools send (privacy.md, approved with #400,

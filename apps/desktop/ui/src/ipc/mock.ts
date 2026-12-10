@@ -1434,6 +1434,13 @@ export function createMockApi(): Api {
       else contextSizes[ref] = tokens;
       return contextSizes[ref] !== undefined ? { tokens: contextSizes[ref], source: "user" } : { tokens: null, source: null };
     },
+    setNativeWebSearch: async (ref, on) => {
+      const set = new Set(settings.native_web_search ?? []);
+      if (on) set.add(ref);
+      else set.delete(ref);
+      settings = { ...settings, native_web_search: [...set] };
+      return null;
+    },
     updateSettings: async (s) => {
       settings = s;
       return s;

@@ -108,6 +108,7 @@ const COMMANDS: &[&str] = &[
     "update_settings",
     "model_context",
     "set_model_context_size",
+    "set_native_web_search",
     "list_models",
     "check_keys",
     "node_overview",

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-native-web-search"
+description = "Enables the set_native_web_search command without any pre-configured scope."
+commands.allow = ["set_native_web_search"]
+
+[[permission]]
+identifier = "deny-set-native-web-search"
+description = "Denies the set_native_web_search command without any pre-configured scope."
+commands.deny = ["set_native_web_search"]

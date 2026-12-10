@@ -484,7 +484,7 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
         // A redaction: it replaces content here, and never the other way round.
         conn.execute(
             "UPDATE store_messages SET content = ?2, tool_calls = ?3, error = NULL,
-                    redacted_at = ?4, updated_at = ?5
+                    web_citations = '[]', redacted_at = ?4, updated_at = ?5
              WHERE id = ?1 AND redacted_at IS NULL",
             params![
                 row.id,
@@ -612,6 +612,7 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: None,
                 error: None,
+                web_citations: vec![],
             },
         )
         .unwrap();
@@ -883,6 +884,7 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: None,
                 error: None,
+                web_citations: vec![],
             },
         )
         .unwrap();

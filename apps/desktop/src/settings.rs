@@ -186,6 +186,10 @@ pub struct Settings {
     /// report one and that aren't in the published table (ADR-0020 §2.1, design ContextSize).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub context_sizes: BTreeMap<String, u32>,
+    /// Provider models (refs) that use their provider's own web search (#369). The search
+    /// query goes to the provider; set only by `set_native_web_search`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub native_web_search: BTreeSet<String>,
 }
 
 /// An OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, a hosted gateway). Its
@@ -283,6 +287,7 @@ impl Settings {
         self.reviewed_tools = stored.reviewed_tools;
         self.remote_servers = stored.remote_servers;
         self.context_sizes = stored.context_sizes;
+        self.native_web_search = stored.native_web_search;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
         // own commands; a settings save from the screen never changes them.
         self.connect_tools = stored.connect_tools;

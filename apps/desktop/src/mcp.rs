@@ -2302,6 +2302,7 @@ mod tests {
                     status: dn_store::chat::MessageStatus::Complete,
                     finish_reason: None,
                     error: None,
+                    web_citations: vec![],
                 },
                 &tagged,
             )
