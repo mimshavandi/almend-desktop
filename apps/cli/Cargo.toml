@@ -7,6 +7,14 @@ publish.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "dn_cli"
+path = "src/lib.rs"
+
+[[bin]]
+name = "dn"
+path = "src/main.rs"
+
 [features]
 cuda = ["dn-inference/cuda"]
 vulkan = ["dn-inference/vulkan"]

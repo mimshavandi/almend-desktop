@@ -386,7 +386,7 @@ pub struct Verdict {
 }
 
 /// The reply as verdicts, in criterion order, or why it isn't one: one JSON object (a
-/// ```json fence around it is accepted), exactly one entry per criterion.
+/// `` ```json `` fence around it is accepted), exactly one entry per criterion.
 pub fn parse_reply(
     reply: &str,
     must: &[String],
