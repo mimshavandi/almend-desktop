@@ -436,7 +436,8 @@ async fn licence_add_command(data_dir: &Path, file: &Path) -> Result<(), String>
     let config = NodeConfig::load(data_dir)?;
     let store = server::open(&config.secrets.choice(), data_dir, &|k| std::env::var_os(k))
         .map_err(|e| format!("couldn't open the secret store: {e}"))?;
-    let message = licence::add(&*store, licence::trusted(), &text, now_secs())?;
+    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    let message = licence::add(&*store, licence::trusted(), &text, now_secs(), recorded)?;
     eprintln!("{message}");
     Ok(())
 }
@@ -554,7 +555,8 @@ impl Node {
         }
         let store_ref: &dyn SecretStore = &*store;
         // Before anything is created or changed (ADR-0014 §9a).
-        let licence_status = licence::check(store_ref, licence::trusted(), now_secs());
+        let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+        let licence_status = licence::check(store_ref, licence::trusted(), now_secs(), recorded);
         if let Some(why) = licence::refusal_to_start(&licence_status, &report.label) {
             return Err(why);
         }
@@ -677,6 +679,7 @@ impl Node {
         let licence_loop = tokio::spawn(licence_loop(
             self.licence.clone(),
             self.secrets.clone(),
+            self.db.clone(),
             self.scheduler.clone(),
             self.recheck.clone(),
             licence_stop.clone(),
@@ -773,6 +776,7 @@ impl Node {
 async fn licence_loop(
     gate: Arc<licence::Gate>,
     secrets: Arc<dyn SecretStore>,
+    db: Arc<Mutex<Connection>>,
     scheduler: Arc<Scheduler>,
     recheck: Arc<Notify>,
     stop: Arc<Notify>,
@@ -793,7 +797,12 @@ async fn licence_loop(
         let status = if first {
             gate.get()
         } else {
-            licence::check(&*secrets, licence::trusted(), now_secs())
+            licence::check(
+                &*secrets,
+                licence::trusted(),
+                now_secs(),
+                licence::newest_recorded(&lock(&db)),
+            )
         };
         if !first && status != gate.get() {
             match licence::refusal(&status) {
@@ -1094,7 +1103,14 @@ impl control::NodeOps for Shared {
     }
 
     fn add_licence(&self, text: &str) -> Result<String, String> {
-        let message = licence::add(&*self.secrets, licence::trusted(), text, now_secs())?;
+        let recorded = licence::newest_recorded(&lock(&self.db));
+        let message = licence::add(
+            &*self.secrets,
+            licence::trusted(),
+            text,
+            now_secs(),
+            recorded,
+        )?;
         eprintln!("dn node: {message}");
         self.recheck.notify_one();
         Ok(message)

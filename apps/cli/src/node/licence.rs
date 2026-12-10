@@ -43,7 +43,16 @@ pub fn trusted() -> &'static [PublicKey] {
 }
 
 /// Reads and checks the licence at `now` (Unix seconds), and records the time seen.
-pub fn check(store: &dyn SecretStore, keys: &[PublicKey], now: i64) -> Status {
+///
+/// `recorded` is the newest time the Node already records elsewhere (a device's last sync,
+/// see [`newest_recorded`]); the clock can't go back past it even if `licence.seen` is
+/// deleted.
+pub fn check(
+    store: &dyn SecretStore,
+    keys: &[PublicKey],
+    now: i64,
+    recorded: Option<i64>,
+) -> Status {
     let text = match store.get(&licence_id()) {
         Ok(Some(t)) => t,
         Ok(None) => return Status::Missing,
@@ -57,19 +66,16 @@ pub fn check(store: &dyn SecretStore, keys: &[PublicKey], now: i64) -> Status {
         Ok(l) => l,
         Err(e) => return Status::unusable(&e),
     };
-    let seen = match store.get(&seen_id()) {
-        Ok(s) => s.and_then(|s| s.expose().trim().parse::<i64>().ok()),
-        Err(e) => {
-            return Status::Unusable {
-                reason: format!("the secret store couldn't be read ({e})"),
-            };
-        }
+    let stored = match read_seen(store) {
+        Ok(s) => s,
+        Err(reason) => return Status::Unusable { reason },
     };
+    let seen = later(stored, recorded);
     let at = match dn_licence::checked_now(now, seen) {
         Ok(t) => t,
         Err(e) => return Status::unusable(&e),
     };
-    if seen != Some(at)
+    if stored != Some(at)
         && let Err(e) = store.set(&seen_id(), &Secret::new(at.to_string()))
     {
         return Status::Unusable {
@@ -79,6 +85,52 @@ pub fn check(store: &dyn SecretStore, keys: &[PublicKey], now: i64) -> Status {
     licence.status(dn_licence::NODE, at)
 }
 
+/// The latest time seen, as the secret store keeps it. Absent is fine (a first start); a
+/// value that isn't a time is not: it would reset the clock guard, so it makes the licence
+/// unusable until it is put right.
+fn read_seen(store: &dyn SecretStore) -> Result<Option<i64>, String> {
+    match store.get(&seen_id()) {
+        Ok(None) => Ok(None),
+        Ok(Some(s)) => s.expose().trim().parse::<i64>().map(Some).map_err(|_| {
+            "the record of the latest time seen is damaged; restore it from a backup, or remove \
+             `licence.seen` from the secret store with the clock correct"
+                .to_owned()
+        }),
+        Err(e) => Err(format!("the secret store couldn't be read ({e})")),
+    }
+}
+
+fn later(a: Option<i64>, b: Option<i64>) -> Option<i64> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(x.max(y)),
+        (x, y) => x.or(y),
+    }
+}
+
+/// The newest time (Unix seconds) the Node's own records show: a device's last sync. It is
+/// the floor under the clock when `licence.seen` is missing.
+pub fn newest_recorded(conn: &dn_store::Connection) -> Option<i64> {
+    dn_sync::devices::DeviceList::all(conn)
+        .ok()?
+        .into_iter()
+        .filter_map(|d| d.last_synced_at)
+        .max()
+        .map(|ms| ms / 1000)
+}
+
+/// Same, from the Node's database file if it exists (before the Node has opened it).
+pub fn newest_recorded_in(db: &std::path::Path) -> Option<i64> {
+    if !db.exists() {
+        return None;
+    }
+    let conn = dn_store::open(
+        db,
+        &[dn_store::MigrationSet::new("sync", dn_sync::migrations())],
+    )
+    .ok()?;
+    newest_recorded(&conn)
+}
+
 /// Checks `text` and keeps it as the Node's licence. A file that doesn't check out, doesn't
 /// include the Node or has ended is refused, and the licence kept before stays.
 pub fn add(
@@ -86,13 +138,11 @@ pub fn add(
     keys: &[PublicKey],
     text: &str,
     now: i64,
+    recorded: Option<i64>,
 ) -> Result<String, String> {
     let licence = dn_licence::verify(text.as_bytes(), keys)
         .map_err(|e| format!("That licence can't be used: {e}. Nothing was changed."))?;
-    let seen = store
-        .get(&seen_id())
-        .map_err(|e| format!("couldn't read the secret store: {e}"))?
-        .and_then(|s| s.expose().trim().parse::<i64>().ok());
+    let seen = later(read_seen(store)?, recorded);
     let at = dn_licence::checked_now(now, seen)
         .map_err(|e| format!("That licence can't be used: {e}. Nothing was changed."))?;
     match licence.status(dn_licence::NODE, at) {
@@ -325,7 +375,7 @@ mod tests {
     #[test]
     fn no_licence_means_the_node_doesnt_start() {
         let store = MemoryStore::new();
-        let status = check(&store, test_key::keys(), T0);
+        let status = check(&store, test_key::keys(), T0, None);
         assert_eq!(status, Status::Missing);
         let msg = refusal_to_start(&status, "the system keychain").unwrap();
         assert!(msg.starts_with("The Node is part of Demios Pro"), "{msg}");
@@ -340,7 +390,7 @@ mod tests {
             T0,
             Some(T0 + 90 * DAY),
         ));
-        let status = check(&store, test_key::keys(), T0 + DAY);
+        let status = check(&store, test_key::keys(), T0 + DAY, None);
         assert!(status.allows_use());
         assert_eq!(refusal_to_start(&status, "x"), None);
         assert_eq!(refusal(&status), None);
@@ -352,10 +402,67 @@ mod tests {
         assert_eq!(next_check_in(&status, T0 + DAY), CHECK_SECS);
     }
 
+    /// A `licence.seen` that isn't a time must not reset the clock guard: it makes the
+    /// licence unusable, for the check and for adding one.
+    #[test]
+    fn a_damaged_record_of_the_time_seen_is_unusable_not_absent() {
+        let text = test_key::file(Kind::Alpha, &["node"], T0, Some(T0 + 90 * DAY));
+        let store = store_with(&text);
+        store
+            .set(&seen_id(), &Secret::new("not a time".to_owned()))
+            .unwrap();
+        let status = check(&store, test_key::keys(), T0 + DAY, None);
+        let Status::Unusable { reason } = &status else {
+            panic!("{status:?}");
+        };
+        assert!(reason.contains("damaged"), "{reason}");
+        assert!(refusal_to_start(&status, "x").is_some());
+        let err = add(&store, test_key::keys(), &text, T0 + DAY, None).unwrap_err();
+        assert!(err.contains("damaged"), "{err}");
+        // The damaged record is left as it is, not overwritten.
+        assert_eq!(
+            store.get(&seen_id()).unwrap().unwrap().expose(),
+            "not a time"
+        );
+    }
+
+    /// Deleting `licence.seen` alone doesn't buy time back: the newest time the Node's own
+    /// records show is a floor under the clock.
+    #[test]
+    fn the_nodes_own_records_are_a_floor_under_the_clock() {
+        let text = test_key::file(Kind::Alpha, &["node"], T0, Some(T0 + 90 * DAY));
+        let store = store_with(&text);
+        // No `licence.seen`, but a device synced a day after the clock now says.
+        let synced = T0 + 3 * DAY;
+        let status = check(&store, test_key::keys(), T0 + 2 * DAY, Some(synced));
+        assert!(
+            matches!(&status, Status::Valid { .. }),
+            "within the allowed rollback the floor is used: {status:?}"
+        );
+        // The floor is what is recorded and what the licence is judged at.
+        assert_eq!(
+            store.get(&seen_id()).unwrap().unwrap().expose(),
+            synced.to_string()
+        );
+        // A clock far behind the records is refused as a clock problem.
+        let store = store_with(&text);
+        let status = check(&store, test_key::keys(), T0 + DAY, Some(T0 + 10 * DAY));
+        assert!(matches!(&status, Status::Unusable { .. }), "{status:?}");
+        let err = add(
+            &store_with(&text),
+            test_key::keys(),
+            &text,
+            T0 + DAY,
+            Some(T0 + 10 * DAY),
+        )
+        .unwrap_err();
+        assert!(err.contains("date and time"), "{err}");
+    }
+
     #[test]
     fn an_ended_licence_starts_in_status_only_mode() {
         let store = store_with(&test_key::file(Kind::Alpha, &["node"], T0, Some(T0 + DAY)));
-        let status = check(&store, test_key::keys(), T0 + 2 * DAY);
+        let status = check(&store, test_key::keys(), T0 + 2 * DAY, None);
         assert!(matches!(status, Status::Ended { .. }));
         assert_eq!(refusal_to_start(&status, "x"), None, "it starts");
         assert_eq!(refusal(&status).unwrap(), "the Node's licence ended");
@@ -371,12 +478,12 @@ mod tests {
     fn a_file_that_cant_be_used_stops_the_node_with_the_reason() {
         let mut text = test_key::pro();
         text = text.replace("Jo Rivera", "Someone else");
-        let status = check(&store_with(&text), test_key::keys(), T0);
+        let status = check(&store_with(&text), test_key::keys(), T0, None);
         let msg = refusal_to_start(&status, "the system keychain").unwrap();
         assert!(msg.contains("its signature doesn't match"), "{msg}");
 
         let other = test_key::file(Kind::Pro, &["some-addon"], T0, None);
-        let status = check(&store_with(&other), test_key::keys(), T0);
+        let status = check(&store_with(&other), test_key::keys(), T0, None);
         assert_eq!(
             refusal(&status).unwrap(),
             "the Node's licence can't be used: it doesn't include the Node"
@@ -392,16 +499,16 @@ mod tests {
             Some(T0 + 10 * DAY),
         ));
         assert!(matches!(
-            check(&store, test_key::keys(), T0 + 11 * DAY),
+            check(&store, test_key::keys(), T0 + 11 * DAY, None),
             Status::Ended { .. }
         ));
         // An hour back is still the latest time seen: still ended.
         assert!(matches!(
-            check(&store, test_key::keys(), T0 + 11 * DAY - 3600),
+            check(&store, test_key::keys(), T0 + 11 * DAY - 3600, None),
             Status::Ended { .. }
         ));
         // Days back is refused outright.
-        let status = check(&store, test_key::keys(), T0 + 2 * DAY);
+        let status = check(&store, test_key::keys(), T0 + 2 * DAY, None);
         assert!(
             refusal(&status).unwrap().contains("clock is behind"),
             "{status:?}"
@@ -413,19 +520,19 @@ mod tests {
         let store = MemoryStore::new();
         let trial = test_key::file(Kind::Trial, &["node"], T0, Some(T0 + 14 * DAY));
         assert_eq!(
-            add(&store, test_key::keys(), &trial, T0).unwrap(),
+            add(&store, test_key::keys(), &trial, T0, None).unwrap(),
             "Trial licence added: 14 days, until 2 Dec 2026."
         );
         let ended = test_key::file(Kind::Pro, &["node"], T0 - 9 * DAY, Some(T0 - DAY));
-        let err = add(&store, test_key::keys(), &ended, T0).unwrap_err();
+        let err = add(&store, test_key::keys(), &ended, T0, None).unwrap_err();
         assert!(err.starts_with("That licence ended on"), "{err}");
-        let err = add(&store, test_key::keys(), "junk", T0).unwrap_err();
+        let err = add(&store, test_key::keys(), "junk", T0, None).unwrap_err();
         assert!(err.contains("Nothing was changed"), "{err}");
         assert_eq!(store.get(&licence_id()).unwrap().unwrap().expose(), trial);
 
         let pro = test_key::file(Kind::Pro, &["node"], T0, Some(T0 + 400 * DAY));
         assert_eq!(
-            add(&store, test_key::keys(), &pro, T0).unwrap(),
+            add(&store, test_key::keys(), &pro, T0, None).unwrap(),
             "Licence added: Pro for Jo Rivera until 23 Dec 2027."
         );
     }
