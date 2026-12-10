@@ -1539,6 +1539,7 @@ version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
  "dn-core",
+ "dn-jobs",
  "dn-plugin-api",
  "dn-secrets",
  "dn-store",

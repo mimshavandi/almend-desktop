@@ -48,7 +48,8 @@ pub fn load<D: std::ops::Deref<Target = Connection>>(
 ) -> Vec<Loaded> {
     let mut entries: Vec<Loaded> = plugins
         .into_iter()
-        .filter_map(|plugin| {
+        .enumerate()
+        .filter_map(|(n, plugin)| {
             // The add-on's own code, with a panic caught like `register`'s. One whose
             // manifest can't be read can't be named either: it's left out, and said so.
             let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -57,7 +58,11 @@ pub fn load<D: std::ops::Deref<Target = Connection>>(
                 (manifest, checked)
             }));
             let Ok((manifest, checked)) = read else {
-                eprintln!("an add-on of this build stopped with an internal error while starting");
+                // Its manifest can't be read, so its id is unknown: it's named by its place.
+                eprintln!(
+                    "add-on number {} of this build stopped with an internal error while starting",
+                    n + 1
+                );
                 return None;
             };
             let not_running = checked.err().map(|e| match e.kind {
