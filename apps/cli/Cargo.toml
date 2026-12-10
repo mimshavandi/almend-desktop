@@ -50,6 +50,8 @@ url = "2"
 [dev-dependencies]
 dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client", "server"] }
 futures-core.workspace = true
+# The in-memory host, to see what a loaded add-on may do.
+dn-plugin-api = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
