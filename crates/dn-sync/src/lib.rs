@@ -50,6 +50,7 @@ pub fn migrations() -> &'static [&'static str] {
         session::MIGRATION,
         at_rest::MIGRATION,
         snapshot::MIGRATION,
+        devices::MIGRATION_NODE_LINK_RELAY,
     ]
 }
 

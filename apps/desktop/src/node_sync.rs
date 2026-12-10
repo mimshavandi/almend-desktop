@@ -99,7 +99,8 @@ pub fn start(state: &Arc<AppState>) {
         .db()
         .ok()
         .and_then(|db| link::get(&db).ok().flatten())
-        .is_some();
+        // A Node reached only through a Relay has no address to sync with yet.
+        .is_some_and(|l| l.address.is_some());
     if !paired {
         return;
     }

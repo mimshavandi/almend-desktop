@@ -9,12 +9,15 @@ use dn_store::retention::{PresentFn, RemoveFn};
 
 /// Every store of content from a connected service, copies first and the source last
 /// (`dn_store::retention::run`): stored tool results, the tool ledger, held calls, add-on
-/// model receipts, memory, artifacts, the knowledge index, then chat messages and titles.
+/// model receipts, the chats' frozen core profiles, memory, artifacts, the knowledge index,
+/// then chat messages and titles.
 pub const REMOVERS: &[RemoveFn] = &[
     dn_tools::results::remove_by_origin,
     dn_tools::ledger::remove_by_origin,
     dn_jobs::held::remove_by_origin,
     dn_addons::store::remove_receipts_by_origin,
+    // The frozen profiles copy memory items: before memory (#346).
+    crate::chat_profile::remove_by_origin,
     dn_memory::remove_by_origin,
     dn_artifacts::store::remove_by_origin,
     dn_knowledge::remove_by_origin,
@@ -27,6 +30,7 @@ pub const PRESENT: &[PresentFn] = &[
     dn_tools::ledger::origins_present,
     dn_jobs::held::origins_present,
     dn_addons::store::receipts_origins_present,
+    crate::chat_profile::origins_present,
     dn_memory::origins_present,
     dn_artifacts::store::origins_present,
     dn_knowledge::origins_present,

@@ -1,0 +1,177 @@
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, describe, expect, it } from "vitest";
+import type { ArtifactCapability, ArtifactGrant, ArtifactPermissionsView } from "../ipc/types";
+import { ArtifactPermissions, formatBytes, type ArtifactPermissionsProps } from "./ArtifactPermissions";
+import { TooltipProvider } from "./primitives";
+import { ToastProvider } from "./toast";
+
+afterEach(cleanup);
+
+function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant[]; failSave?: boolean } = {}) {
+  const calls: string[] = [];
+  let grants = opts.grants ?? [];
+  let used = opts.used ?? 0;
+  const api: ArtifactPermissionsProps["api"] = {
+    artifactPermissions: async (): Promise<ArtifactPermissionsView> => {
+      calls.push("read");
+      return { grants, storage_used: used, storage_max: 5 * 1024 * 1024, incognito: opts.incognito ?? false };
+    },
+    artifactSetGrant: async (_c, _a, capability: ArtifactCapability, allowed: boolean) => {
+      calls.push(`${capability}=${allowed}`);
+      if (opts.failSave) throw { code: "storage", message: "Could not read or write local data." };
+      const g = { capability, allowed, decided_at: "2026-12-02T10:00:00Z" };
+      grants = [g];
+      return g;
+    },
+    artifactClearStorage: async () => {
+      calls.push("clear");
+      used = 0;
+      return 1;
+    },
+  };
+  return { api, calls };
+}
+
+function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermissionsProps> = {}) {
+  const barSlot = document.createElement("div");
+  const noticeSlot = document.createElement("div");
+  document.body.append(barSlot, noticeSlot);
+  const events: string[] = [];
+  const props: ArtifactPermissionsProps = {
+    api,
+    conversationId: "c1",
+    artifactId: "a1",
+    title: "Habit tracker",
+    asks: ["storage"],
+    barSlot,
+    noticeSlot,
+    notNow: false,
+    onNotNow: () => events.push("not now"),
+    onReload: () => events.push("reload"),
+    ...over,
+  };
+  const r = render(
+    <TooltipProvider>
+      <ToastProvider>
+        <ArtifactPermissions {...props} />
+      </ToastProvider>
+    </TooltipProvider>,
+  );
+  return { barSlot, noticeSlot, events, rerender: r.rerender };
+}
+
+describe("ArtifactPermissions", () => {
+  it("asks in the pane, and Allow saves the answer and shows the artifact again", async () => {
+    const { api, calls } = fake();
+    const { noticeSlot, barSlot, events } = setup(api);
+    const ask = await waitFor(() => within(noticeSlot).getByRole("region", { name: "What this artifact asks for" }));
+    expect(ask.textContent).toContain("This artifact asks to:");
+    expect(ask.textContent).toContain("Remember things on this computer");
+    expect(ask.textContent).toContain("Up to 5 MB, only for this artifact.");
+    // Nothing is allowed by default, and there's no "Allow all".
+    expect(calls).toEqual(["read"]);
+    expect(within(ask).queryByText(/allow all/i)).toBeNull();
+    expect(within(barSlot).getByRole("button", { name: "Permissions…" })).toBeTruthy();
+
+    fireEvent.click(within(ask).getByRole("button", { name: "Allow: Remember things" }));
+    await waitFor(() => expect(events).toEqual(["reload"]));
+    expect(calls).toContain("storage=true");
+    await waitFor(() => expect(within(noticeSlot).queryByRole("region")).toBeNull());
+    expect(await screen.findByText("Allowed for this artifact.")).toBeTruthy();
+    expect(screen.getByText("Allowed: Remember things")).toBeTruthy();
+  });
+
+  it("Don't allow saves no and doesn't reload; Not now folds the notice", async () => {
+    const { api, calls } = fake();
+    const { noticeSlot, events } = setup(api);
+    fireEvent.click(await waitFor(() => within(noticeSlot).getByRole("button", { name: "Not now" })));
+    expect(events).toEqual(["not now"]);
+    fireEvent.click(within(noticeSlot).getByRole("button", { name: "Don't allow: Remember things" }));
+    await waitFor(() => expect(calls).toContain("storage=false"));
+    await waitFor(() => expect(within(noticeSlot).queryByRole("region")).toBeNull());
+    expect(events).toEqual(["not now"]);
+  });
+
+  it("folded after Not now: one line, and Permissions… opens the dialog", async () => {
+    const { api } = fake();
+    const { noticeSlot } = setup(api, { notNow: true });
+    const fold = await waitFor(() => within(noticeSlot).getByTestId("artifact-permissions-folded"));
+    expect(fold.textContent).toContain("This artifact can't remember things.");
+    fireEvent.click(within(fold).getByRole("button", { name: "Permissions…" }));
+    const d = await screen.findByRole("dialog", { name: "Permissions for “Habit tracker”" });
+    expect(within(d).getByText("Not allowed.")).toBeTruthy();
+  });
+
+  it("a failed save says nothing was allowed and keeps the buttons", async () => {
+    const { api } = fake({ failSave: true });
+    const { noticeSlot, events } = setup(api);
+    fireEvent.click(await waitFor(() => within(noticeSlot).getByRole("button", { name: "Allow: Remember things" })));
+    expect(await within(noticeSlot).findByText("Couldn't save your answer. Nothing was allowed.")).toBeTruthy();
+    expect(within(noticeSlot).getByRole("button", { name: "Allow: Remember things" })).toBeTruthy();
+    expect(events).toEqual([]);
+  });
+
+  it("shows nothing in an incognito chat, or for a version that asks for nothing", async () => {
+    const incognito = fake({ incognito: true });
+    const a = setup(incognito.api);
+    await waitFor(() => expect(incognito.calls).toEqual(["read"]));
+    expect(a.noticeSlot.childElementCount).toBe(0);
+    expect(a.barSlot.childElementCount).toBe(0);
+    cleanup();
+    const none = fake();
+    const b = setup(none.api, { asks: [] });
+    await act(async () => {});
+    expect(none.calls).toEqual([]);
+    expect(b.barSlot.childElementCount).toBe(0);
+  });
+
+  it("Turn off takes effect at once, with Undo", async () => {
+    const { api, calls } = fake({ grants: [{ capability: "storage", allowed: true, decided_at: "x" }], used: 1_258_291 });
+    const { barSlot, noticeSlot, events } = setup(api);
+    fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
+    expect(noticeSlot.childElementCount).toBe(0);
+    const d = await screen.findByRole("dialog");
+    expect(within(d).getByText("1.2 MB of 5 MB on this computer.")).toBeTruthy();
+    fireEvent.click(within(d).getByRole("button", { name: "Turn off" }));
+    await waitFor(() => expect(events).toEqual(["reload"]));
+    expect(calls).toContain("storage=false");
+    expect(await screen.findByText("Turned off “Remember things” for this artifact.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Undo" }));
+    await waitFor(() => expect(events).toEqual(["reload", "reload"]));
+    expect(calls.filter((c) => c === "storage=true")).toHaveLength(1);
+  });
+
+  it("Clear storage asks first, focused on Keep", async () => {
+    const { api, calls } = fake({ grants: [{ capability: "storage", allowed: true, decided_at: "x" }], used: 1_258_291 });
+    const { barSlot, events } = setup(api);
+    fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
+    fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Clear storage" }));
+    const confirm = await screen.findByRole("alertdialog", { name: "Clear what this artifact stored?" });
+    expect(confirm.textContent).toContain("1.2 MB. This can't be undone.");
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Keep"));
+    expect(calls).not.toContain("clear");
+    const clear = within(confirm).getByRole("button", { name: "Clear" });
+    await waitFor(() => expect((clear as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(clear);
+    await waitFor(() => expect(calls).toContain("clear"));
+    await waitFor(() => expect(events).toEqual(["reload"]));
+  });
+
+  it("says storage is full", async () => {
+    const { api } = fake({ grants: [{ capability: "storage", allowed: true, decided_at: "x" }], used: 5 * 1024 * 1024 });
+    const { barSlot } = setup(api);
+    fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
+    expect(within(await screen.findByRole("dialog")).getByText("Full: 5 MB of 5 MB.")).toBeTruthy();
+  });
+});
+
+describe("formatBytes", () => {
+  it("writes sizes in plain units", () => {
+    expect(formatBytes(1)).toBe("1 byte");
+    expect(formatBytes(340)).toBe("340 bytes");
+    expect(formatBytes(34 * 1024)).toBe("34 KB");
+    expect(formatBytes(1_258_291)).toBe("1.2 MB");
+    expect(formatBytes(5 * 1024 * 1024)).toBe("5 MB");
+    expect(formatBytes(12 * 1024 * 1024)).toBe("12 MB");
+  });
+});
