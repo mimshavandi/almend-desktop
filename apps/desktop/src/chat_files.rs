@@ -199,6 +199,8 @@ pub fn add_to(
     paths: &[PathBuf],
     on_progress: &dyn Fn(Progress),
 ) -> IpcResult<AddedFiles> {
+    // Check before creating the chat, so a failure leaves no empty chat behind.
+    root(state)?;
     let c = match conversation_id {
         Some(c) => c,
         None => state.create_conversation_in(project_id)?.id,
