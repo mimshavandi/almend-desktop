@@ -302,7 +302,8 @@ fn checked_and_applied(
         Some(v.consent.nonce),
     )
     .map_err(Refused::unavailable)?;
-    let (grants, _, _) = dn_addons::load::from_signed(&entry.manifest, Some(&v.grants));
+    let (grants, origins, models_cloud) =
+        dn_addons::load::from_signed(&entry.manifest, Some(&v.grants));
     // Step 3 again, inside the transaction: a removal that committed since refuses it.
     let mut unreadable = None;
     let applied = dn_addons::consent::apply_consent(&conn, &v.consent, now_ms, || {
@@ -322,6 +323,12 @@ fn checked_and_applied(
         (Err(r), None) => return Err(r.into()),
     }
     // In force with the commit, and while the database is still held.
-    entry.grants.replace(grants);
+    entry.set_in_force(
+        grants,
+        super::SignedExtras {
+            origins,
+            models_cloud,
+        },
+    );
     Ok(answer)
 }
