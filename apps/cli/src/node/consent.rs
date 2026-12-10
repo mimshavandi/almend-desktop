@@ -2,7 +2,7 @@
 //! (steps 1 to 6 of "What the Node checks", each with its refusal code), and checking a
 //! stored one again at every load. Steps 7 and 8 are `dn_addons::consent::apply_consent`'s.
 //!
-//! The consent is the first kind of signed message on the envelope in [`super::signed`]:
+//! The consent is the first kind of signed message on the envelope in [`dn_sync::signed`]:
 //! steps 1 to 4 are the envelope's, and this module adds its own fields and steps 5 and 6.
 
 use dn_addons::consent::{SignedConsent, StoredConsent};
@@ -14,9 +14,8 @@ use dn_plugin_api::{
 use dn_store::Connection;
 use dn_sync::devices::DeviceKind;
 use dn_sync::identity::{DeviceId, DeviceKeys};
+use dn_sync::signed::{self, lower_hex};
 use serde::Deserialize;
-
-use super::signed::{self, lower_hex};
 
 /// The add-on consent as a kind of signed message: `dn-addon-consent v1`, signed by a
 /// desktop.
@@ -420,11 +419,11 @@ pub(super) fn hex(bytes: &[u8]) -> String {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::node::signed::WINDOW_MS;
     use dn_plugin_api::PermissionRequest as R;
     use dn_plugin_api::canonical_json;
     use dn_store::MigrationSet;
     use dn_sync::devices::DeviceList;
+    use dn_sync::signed::WINDOW_MS;
     use serde_json::{Value, json};
 
     /// The Node's clock in these tests.

@@ -4,13 +4,13 @@
 //! has already checked that the sender is a current member.
 
 use super::consent::{self, Refusal, VerifyCtx, hex};
-use super::signed::signer_holds;
 use super::{AddonEntry, Shared, lock};
 use dn_addons::consent::{ConsentRefusal, StoredConsent};
 use dn_addons::load::SignedGrants;
 use dn_store::Connection;
 use dn_sync::devices::DeviceList;
 use dn_sync::identity::DeviceId;
+use dn_sync::signed::signer_holds;
 use dn_sync::transport::{
     self, Message, NodeAddon, NodeAllowed, NodeConsent, NodeRequest, PROTOCOL_MINOR,
 };
