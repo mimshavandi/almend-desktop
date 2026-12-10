@@ -81,6 +81,11 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             .collect();
         o.insert("tools".into(), json!(tools));
     }
+    // Its own search (#369): Chat Completions takes no limit on searches, so `max_uses`
+    // isn't sent. A model that can't search rejects the field: that error is shown.
+    if official && req.native_web_search.is_some() {
+        o.insert("web_search_options".into(), json!({}));
+    }
     if let Some(schema) = &req.response_schema {
         o.insert(
             "response_format".into(),
@@ -170,8 +175,9 @@ struct PartialCall {
 pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result = async {
-        // Its own search isn't supported here yet (#369): refused, never answered without.
-        if req.native_web_search.is_some() {
+        // Only OpenAI itself searches (#369); a compatible server refuses, never answers
+        // without searching.
+        if req.native_web_search.is_some() && inner.cfg.kind != ProviderKind::OpenAi {
             return Err(crate::web_search::unsupported(&id));
         }
         let model = inner.model_id(&req)?;
@@ -191,6 +197,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
         // `[DONE]` or a `finish_reason` ends a complete stream; EOF before either is a cut-off.
         let mut terminal = false;
         let mut usage = Usage::default();
+        // The answer's text so far, in chars, for the passages its citations point at.
+        let mut text: Vec<char> = Vec::new();
+        let mut cites: Vec<(String, Option<String>, usize, usize)> = Vec::new();
         let mut sse = http::SseReader::new(&id, resp, &inner.cfg);
         while let Some(ev) = sse.next().await? {
             if ev.data.trim() == "[DONE]" {
@@ -219,7 +228,18 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
                     emit(&tx, StreamEvent::ReasoningDelta { text: t.into() }).await?;
                 }
             }
+            for a in delta["annotations"].as_array().into_iter().flatten() {
+                let c = &a["url_citation"];
+                if a["type"] == "url_citation"
+                    && let Some(url) = c["url"].as_str()
+                {
+                    let at = |k: &str| c[k].as_u64().unwrap_or(0) as usize;
+                    let title = crate::web_search::field(c, "title");
+                    cites.push((url.to_owned(), title, at("start_index"), at("end_index")));
+                }
+            }
             if let Some(t) = delta["content"].as_str().filter(|t| !t.is_empty()) {
+                text.extend(t.chars());
                 emit(&tx, StreamEvent::TextDelta { text: t.into() }).await?;
             }
             for tc in delta["tool_calls"].as_array().into_iter().flatten() {
@@ -253,6 +273,12 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             send_done(&tx, FinishReason::Length, usage).await;
             return Ok(());
         }
+        let mut citations = crate::web_search::Citations::default();
+        for (url, title, start, end) in cites {
+            let passage = text.get(start..end).map(|p| p.iter().collect::<String>());
+            let cited = passage.and_then(|p| crate::web_search::field(&json!({ "t": p }), "t"));
+            citations.add(&url, title, cited);
+        }
         let any_call = !calls.is_empty();
         for p in calls.into_values() {
             let call = ToolCall {
@@ -271,6 +297,7 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             (false, Some(f)) => f,
             (false, None) => FinishReason::Stop,
         };
+        citations.send(&tx).await?;
         send_done(&tx, finish, usage).await;
         Ok(())
     }

@@ -1,0 +1,10 @@
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{"content":"Rust 1.99 is out."},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{"annotations":[{"type":"url_citation","url_citation":{"url":"https://example.org/rust","title":"Rust release","start_index":0,"end_index":17}},{"type":"url_citation","url_citation":{"url":"javascript:alert(1)","title":"x","start_index":0,"end_index":4}},{"type":"url_citation","url_citation":{"url":"https://example.org/rust","title":"again","start_index":0,"end_index":4}}]},"finish_reason":null}],"usage":null}
+
+data: {"id":"chatcmpl-REDACTED","object":"chat.completion.chunk","model":"gpt-4o-search-preview","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":null}
+
+data: [DONE]
+
