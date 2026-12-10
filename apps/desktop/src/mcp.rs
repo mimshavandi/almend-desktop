@@ -88,6 +88,17 @@ pub struct ServerView {
     pub name: String,
     pub transport: TransportView,
     pub status: Option<McpServerStatus>,
+    /// Set for a server whose content needs the person's consent to go to a cloud chat
+    /// model (its data rule says so); `None` for any other server (#478).
+    pub cloud_consent: Option<CloudConsentView>,
+}
+
+/// Where a service stands on sending its content to a cloud chat model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CloudConsentView {
+    pub allowed: bool,
+    /// The person has answered (either way), so Connect doesn't ask again.
+    pub asked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -763,6 +774,7 @@ pub fn view(
         name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
         transport,
         status,
+        cloud_consent: None,
     }
 }
 
@@ -817,7 +829,11 @@ impl AppState {
             servers: settings
                 .mcp_servers
                 .iter()
-                .map(|c| view(c, &has, statuses.get(&c.id).cloned()))
+                .map(|c| {
+                    let mut v = view(c, &has, statuses.get(&c.id).cloned());
+                    v.cloud_consent = crate::origins::consent_view(&settings, &c.id);
+                    v
+                })
                 .collect(),
             local_servers_allowed: self.local_servers,
             sandbox: {

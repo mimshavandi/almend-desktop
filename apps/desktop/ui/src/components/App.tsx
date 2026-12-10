@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { api as realApi, type Api } from "../ipc/commands";
 import {
   errorMessage,
+  isIpcError,
   messageText,
   type AppInfo,
   type ApprovalDecision,
@@ -33,6 +34,7 @@ import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
 import { configureSources } from "./Sources";
+import { CloudConsentDialog } from "./CloudConsentDialog";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ModelBadge } from "./ModelBadge";
 import { NewProjectView, ProjectView, type ProjectDraft } from "./ProjectView";
@@ -107,6 +109,14 @@ function Shell({ api }: { api: Api }) {
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A cloud model was refused for a service's content: the chat offers to allow it (#478).
+  const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const failed = (e: unknown) => {
+    setError(errorMessage(e));
+    const c = isIpcError(e) ? e.consent : undefined;
+    setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
+  };
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
   const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
@@ -592,6 +602,7 @@ function Shell({ api }: { api: Api }) {
   const send = useCallback(
     async (text: string): Promise<boolean> => {
       setError(null);
+      setConsent(null);
       dispatch({ kind: "sending" });
       try {
         let id = chat.conversationId;
@@ -609,7 +620,7 @@ function Shell({ api }: { api: Api }) {
         return true;
       } catch (e) {
         dispatch({ kind: "turn_failed" });
-        setError(errorMessage(e));
+        failed(e);
         return false;
       }
     },
@@ -643,7 +654,7 @@ function Shell({ api }: { api: Api }) {
       noteAnswerSkill(turn);
     } catch (e) {
       dispatch({ kind: "turn_failed" });
-      setError(errorMessage(e));
+      failed(e);
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
 
@@ -1043,6 +1054,22 @@ function Shell({ api }: { api: Api }) {
             </InlineMessage>
           </div>
         )}
+        {consent !== null && (
+          <CloudConsentDialog
+            api={api}
+            serverId={consent.server_id}
+            service={consent.name}
+            open={consentOpen}
+            onOpenChange={setConsentOpen}
+            onAnswered={(allowed) => {
+              if (allowed) {
+                setConsent(null);
+                setError(null);
+                requestAnimationFrame(() => composerRef.current?.focus());
+              }
+            }}
+          />
+        )}
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
@@ -1052,6 +1079,9 @@ function Shell({ api }: { api: Api }) {
             title={activeConversation?.title ?? "New chat"}
             model={model}
             error={error}
+            consent={consent}
+            onAllowConsent={() => setConsentOpen(true)}
+            onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
             onSend={send}
             onStop={() => void stop()}

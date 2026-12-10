@@ -723,6 +723,14 @@ export interface McpServerView {
   name: string;
   transport: McpTransportView;
   status: McpServerStatus | null;
+  /** Set for a service whose content needs consent to go to a cloud chat model (#478). */
+  cloud_consent?: CloudConsent | null;
+}
+
+export interface CloudConsent {
+  allowed: boolean;
+  /** The person answered (either way): Connect doesn't ask again. */
+  asked: boolean;
 }
 
 /** Settings › Tools › Connect (ADR-0018): one reviewed service. */
@@ -895,6 +903,8 @@ export interface IpcError {
   code: string;
   message: string;
   recovery?: RecoveryAction[];
+  /** A cloud model was refused for this service's content (#478). */
+  consent?: { server_id: string | null; name: string };
 }
 
 export function isIpcError(e: unknown): e is IpcError {

@@ -403,6 +403,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .approval-head h3, .approval-head h4 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
 .approval-actions kbd { color: inherit; opacity: 0.75; }
+.cloud-consent { display: grid; gap: var(--dn-space-3); }
+.cloud-consent p { margin: 0; }
+.cloud-consent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); }
+.consent-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); margin-top: var(--dn-space-2); }
 .unknown-card { border-color: var(--dn-color-border-strong); }
 
 /* ---------- local models (download rows, §4) ---------- */
