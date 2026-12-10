@@ -2045,6 +2045,70 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
     });
 }
 
+/// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
+/// add-ons doesn't deadlock: the registry is locked only after the main database is read
+/// (the lock order on `Addons`; a bug W-artifacts found).
+#[test]
+fn listing_add_ons_while_one_is_switched_does_not_hang() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        for _ in 0..3 {
+            let (st1, st2) = (Arc::clone(&st), Arc::clone(&st));
+            jobs.push(Box::new(move || {
+                for i in 0..500 {
+                    let _ = st1.addons.set_enabled(&st1, "brief", i % 2 == 0);
+                }
+            }));
+            jobs.push(Box::new(move || {
+                for _ in 0..500 {
+                    let _ = st2.addons.list(&st2);
+                    let _ = st2.addons.pending_consent(&st2);
+                }
+            }));
+        }
+        all_finish("switching against the list", jobs);
+        // Whatever the order the switches ran in, the executor has what the last one left.
+        let on = store::state(&st.db().unwrap(), &PluginId::new("brief").unwrap())
+            .unwrap()
+            .enabled;
+        let registered = st
+            .executor
+            .clone()
+            .unwrap()
+            .call_tier("plugin.brief.look")
+            .is_some();
+        assert_eq!(registered, on, "the tools don't match the switch");
+    });
+}
+
+/// A turned-off add-on's tool doesn't run, even if it's still in the executor (a second
+/// guard behind taking its tools out).
+#[test]
+fn a_turned_off_add_ons_tool_refuses_to_run() {
+    with_state(async |st| {
+        use dn_tools::InProcessTool;
+        let a = TestAddon::new("brief", vec![], Does::Nothing);
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let bridge = backend::ToolBridge::new(
+            &st,
+            manifest.clone(),
+            "plugin.brief.look".into(),
+            RiskTier::Read,
+            Arc::new(Tool(Does::Nothing, Arc::default())),
+            dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+        );
+        let ctx = dn_tools::CallContext::new(Some("conv".into()), Id::new());
+        assert!(bridge.call(&ctx, serde_json::json!({})).await.is_ok());
+        // Off in the store, before any sync took its tools out.
+        store::set_enabled(&st.db().unwrap(), &manifest.id, false).unwrap();
+        let e = bridge.call(&ctx, serde_json::json!({})).await.unwrap_err();
+        assert!(e.to_string().contains("turned off"), "{e}");
+    });
+}
+
 /// An add-on with views (ADR-0013 §9.3, §10, #534), shaped like the morning brief.
 struct ViewAddon {
     m: PluginManifest,

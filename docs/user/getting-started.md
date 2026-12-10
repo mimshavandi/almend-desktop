@@ -4,7 +4,7 @@
 
 ### Download the preview
 
-A preview build of Demios Desktop 0.1.0 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c). The release notes say which file is for your system.
+A preview build of Almend Desktop 0.1.0 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c). The release notes say which file is for your system.
 
 The preview isn't signed, so your system warns you the first time you open it:
 
@@ -55,7 +55,7 @@ The model in use is shown at the top right of the window and under each answer.
   - **Models**: which model does each task, then **On this device** (download models; the folder they're stored in) and **Providers** (your API keys).
   - **Tools**: tool servers (MCP).
   - **Skills**: built-in skills and your own.
-- **About** shows the app version. In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Demios starts**; it's off unless you do.
+- **About** shows the app version. In a copy downloaded from GitHub, **Check for updates** looks for a new version when you select it. You can also turn on **Check for updates when Almend starts**; it's off unless you do.
 
 ## Next
 

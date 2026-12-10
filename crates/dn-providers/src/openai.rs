@@ -112,7 +112,18 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
             o.insert("think".into(), json!(inner.cfg.reasoning.thinking(req)));
             return b;
         }
-        ServerFamily::LmStudio | ServerFamily::Unknown => {}
+        ServerFamily::LmStudio => {}
+        // A custom server we don't recognise (#696) gets the same switch as a llama.cpp
+        // one, so the server's name never decides whether thinking is off. A server that
+        // can't take it rejects the field and the OPTIONAL list handles that.
+        ServerFamily::Unknown if !official => {
+            let on = inner.cfg.reasoning.thinking(req);
+            o.insert(
+                "chat_template_kwargs".into(),
+                json!({"enable_thinking": on}),
+            );
+        }
+        ServerFamily::Unknown => {}
     }
     if reasoning {
         let on = inner.cfg.reasoning.thinking(req);
