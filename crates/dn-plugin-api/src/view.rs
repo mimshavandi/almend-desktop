@@ -465,7 +465,13 @@ fn fold(s: &str) -> String {
             c => c,
         })
         .collect();
-    folded.split_whitespace().collect::<Vec<_>>().join(" ")
+    // "l" and "i" are one letter here: the skeleton reads a capital "I" as "l", so text that
+    // mixes capitals and look-alikes can come out either way.
+    folded
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('l', "i")
 }
 
 /// Refuses text that says one of the host's own marks ([`RESERVED_BADGE_WORDS`]), so a badge
@@ -934,6 +940,12 @@ mod tests {
             "MODEL",
             "ALMEND",
             "DEMIOS",
+            // Greek capitals mixed with a capital I.
+            "D\u{0395}MIOS",
+            "V\u{0395}RIFIED",
+            "V\u{0395}RIF\u{0399}ED",
+            "\u{0391}LMEND",
+            "CL\u{039F}UD",
             // Hangul fillers draw as blanks.
             "On\u{3164}this device",
         ] {
@@ -948,6 +960,10 @@ mod tests {
             assert!(check(vec![source]).is_err(), "source {bad}");
         }
         assert!(check(vec![block("Ruben Osei, you're waiting for")]).is_ok());
+        // Ordinary words with l or i are still fine.
+        for ok in ["Inbox", "Clean", "Hello", "Bill"] {
+            assert!(check(vec![block(ok)]).is_ok(), "{ok}");
+        }
         // An accented name is still fine.
         assert!(check(vec![block("\u{00C9}milie Dubois")]).is_ok());
     }
