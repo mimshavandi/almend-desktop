@@ -234,6 +234,7 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
             if clear {
                 config::check_private_dir(&data_dir)?;
                 config.addon_models.background = None;
+                config.addon_models.background_checked = None;
                 config.replace(&data_dir)?;
                 eprintln!(
                     "No Background model now: add-ons asking for it fail with that reason \
@@ -246,6 +247,9 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
                 // depend on the folder the command ran in.
                 let path = crate::resolve_model(&m)?;
                 crate::check_model(&path, &accept).await?;
+                // The file as checked: the Node loads it only if it still has this hash.
+                let sha256 = dn_models::check::sha256_file(&path, |_| {})
+                    .map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
                 let stored = if !std::path::Path::new(&m).is_file()
                     && dn_models::Catalog::builtin().get(&m).is_some()
                 {
@@ -258,6 +262,10 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
                 };
                 let m = stored;
                 config.addon_models.background = Some(m.clone());
+                config.addon_models.background_checked = Some(config::CheckedModel {
+                    sha256,
+                    accept_warnings: accept.warnings,
+                });
                 config.replace(&data_dir)?;
                 eprintln!(
                     "Add-ons on this Node use {m} as their Background model once it starts again."
@@ -634,11 +642,12 @@ impl Node {
             db.clone(),
             store.clone() as Arc<dyn SecretStore>,
             clock.clone(),
-            config
-                .addon_models
-                .background
-                .clone()
-                .map(|m| Arc::new(addons::GgufBackground(m)) as Arc<dyn addons::ModelSource>),
+            config.addon_models.background.clone().map(|m| {
+                Arc::new(addons::GgufBackground {
+                    model: m,
+                    checked: config.addon_models.background_checked.clone(),
+                }) as Arc<dyn addons::ModelSource>
+            }),
         );
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));

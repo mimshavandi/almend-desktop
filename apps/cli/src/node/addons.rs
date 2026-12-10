@@ -48,23 +48,48 @@ pub trait ModelSource: Send + Sync {
     fn load(&self) -> BoxFuture<'_, Result<ReadyModel, String>>;
 }
 
-/// The Background model set in `node.json`: a catalogue id or a GGUF path, resolved and
-/// checked again at load like `dn run` (the file may have changed since it was set), and
-/// loaded with llama.cpp with the fit estimator's settings for this machine.
-pub struct GgufBackground(pub String);
+/// The Background model set in `node.json`: a catalogue id or a GGUF path, and what was
+/// checked when it was set. At load the file must still have the recorded hash, and the
+/// check runs again on this computer only: a Node starts unattended and never contacts the
+/// Hub. Loaded with llama.cpp with the fit estimator's settings for this machine.
+pub struct GgufBackground {
+    pub model: String,
+    pub checked: Option<super::config::CheckedModel>,
+}
 
 impl ModelSource for GgufBackground {
     fn load(&self) -> BoxFuture<'_, Result<ReadyModel, String>> {
         Box::pin(async move {
-            let id = &self.0;
+            let id = &self.model;
             let fail = |plain: &str, detail: String| {
                 eprintln!("dn node: the Background model {id}: {detail}");
                 plain.to_owned()
             };
             let path = crate::resolve_model(id)
                 .map_err(|e| fail("it isn't on this Node (see the Node's log)", e))?;
-            // What was accepted when it was set isn't kept, so a Warning refuses it here.
-            let checked = crate::check_model(&path, &crate::Accept::default())
+            let Some(rec) = &self.checked else {
+                return Err(fail(
+                    "it was set by an older dn and needs setting again (see the Node's log)",
+                    "no record of its check: run `dn node model background` again".into(),
+                ));
+            };
+            let sha = dn_models::check::sha256_file(&path, |_| {})
+                .map_err(|e| fail("it couldn't be read (see the Node's log)", e.to_string()))?;
+            if sha != rec.sha256 {
+                return Err(fail(
+                    "the file changed since it was chosen (see the Node's log)",
+                    format!(
+                        "{} isn't the file that was checked. Run `dn node model background` \
+                         again to check and choose it",
+                        path.display()
+                    ),
+                ));
+            }
+            let accept = crate::Accept {
+                warnings: rec.accept_warnings,
+                templates: Vec::new(),
+            };
+            let checked = crate::check_model_offline(&path, &accept)
                 .await
                 .map_err(|e| fail("it didn't pass the model check (see the Node's log)", e))?;
             let (mut opts, _) = crate::LoadArgs::default()
@@ -1274,5 +1299,32 @@ mod tests {
             let used = dn_jobs::budget::used(&b.db.lock().unwrap(), DAY).unwrap();
             assert!(used > 100, "{used}");
         }
+    }
+
+    /// The Node loads the Background model only if the file is the one that was checked when
+    /// it was chosen, and says to choose it again otherwise. Neither case reaches the Hub.
+    #[tokio::test]
+    async fn the_background_model_must_be_the_file_that_was_checked() {
+        let dir = std::env::temp_dir().join(format!("dn-bg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("m.gguf");
+        std::fs::write(&file, b"not a model").unwrap();
+        let model = file.to_string_lossy().into_owned();
+        let none = GgufBackground {
+            model: model.clone(),
+            checked: None,
+        };
+        let e = none.load().await.err().unwrap();
+        assert!(e.contains("needs setting again"), "{e}");
+        let other = GgufBackground {
+            model,
+            checked: Some(crate::node::config::CheckedModel {
+                sha256: "00".repeat(32),
+                accept_warnings: false,
+            }),
+        };
+        let e = other.load().await.err().unwrap();
+        assert!(e.contains("changed since it was chosen"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
