@@ -20,10 +20,16 @@ pub mod manifest;
 pub mod prompt;
 pub mod schema;
 pub mod tool;
+pub mod tool_search;
 
-pub use agent_loop::{AgentEvent, LoopConfig, RunOutcome, StopReason, run_loop};
+pub use agent_loop::{
+    AgentEvent, Built, LoopConfig, PassThrough, RequestBuilder, RunOutcome, observe_event,
+    run_loop, run_loop_with,
+};
 pub use cancel::CancelToken;
 pub use chat_skill::ChatSkill;
+pub use dn_core::run::{RunMeter, RunResult, StopReason};
 pub use manifest::{AgentManifest, ManifestError, SkillKind, SkillManifest, tool_name};
 pub use prompt::{Prompt, PromptError, PromptRegistry};
 pub use tool::{BoxFuture, NoTools, ToolContext, ToolExecutor, ToolOutput};
+pub use tool_search::{SEARCH_TOOL, SearchingTools};

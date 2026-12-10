@@ -18,10 +18,14 @@
 // the webview follows the pane when the window is resized.
 
 import { $, $$, browser, expect } from "@wdio/globals";
+import { finalAnswer } from "./answers.mjs";
 import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// What the dev fake model says once an artifact tool call worked (apps/desktop/src/fake.rs).
+const DONE = "Done. The artifact is open next to the chat.";
 
 const WINDOWS = process.platform === "win32";
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -60,23 +64,32 @@ async function childState() {
   return r.value;
 }
 
+/** Below 1024 CSS px the artifact pane is a full overlay over the chat (design system §3); CI
+ *  runners' screens vary (#392). As a person would: hide it to reach the message box, show it
+ *  again when it's needed. */
+function paneIsOverlay() {
+  return browser.execute(() => {
+    const p = document.querySelector('[data-testid="artifact-pane"]');
+    return p !== null && getComputedStyle(p).position === "fixed";
+  });
+}
+
+async function setPane(open) {
+  const button = await $(`button[aria-label="${open ? "Show artifacts" : "Hide artifacts"}"]`);
+  if (await button.isExisting()) await button.click();
+  await browser.waitUntil(async () => (await $('[data-testid="artifact-pane"]').isExisting()) === open, {
+    timeout: 10_000,
+    timeoutMsg: `the artifact pane didn't ${open ? "open" : "close"}`,
+  });
+}
+
 async function send(text) {
+  if (await paneIsOverlay()) await setPane(false);
   const box = await byTestId("composer-input");
   await box.waitForEnabled({ timeout: 30_000 });
   await box.click();
   await box.setValue(text);
   await browser.keys("Enter");
-}
-
-async function lastAnswerDone(count) {
-  await browser.waitUntil(
-    async () => {
-      const list = await $$('[data-testid="message-assistant"]');
-      if (list.length < count) return false;
-      return (await list[list.length - 1].getAttribute("data-status")) === "complete";
-    },
-    { timeout: 60_000, timeoutMsg: `answer ${count} never completed` },
-  );
 }
 
 async function shownNear(slot) {
@@ -109,7 +122,7 @@ describe("Windows artifact webview (ADR-0012)", () => {
     });
     await (await byTestId("new-chat")).click();
     await send("Make an HTML artifact");
-    await lastAnswerDone(1);
+    await finalAnswer(1, DONE);
     await browser.waitUntil(async () => (await childState()).exists, { timeout: 20_000, timeoutMsg: "no artifact webview" });
     const before = await invoke("list_conversations");
     expect(before.ok).toBe(true);
@@ -155,7 +168,8 @@ describe("Windows artifact webview (ADR-0012)", () => {
   it("is isolated from inside the artifact frame too", async () => {
     const before = await invoke("list_conversations");
     await send("Make a probe artifact");
-    await lastAnswerDone(2);
+    await finalAnswer(2, DONE);
+    await setPane(true);
     const issues = await byTestId("artifact-issues");
     await browser.waitUntil(async () => (await browser.execute((e) => e.textContent ?? "", issues)).includes("dn-probe "), {
       timeout: 60_000,

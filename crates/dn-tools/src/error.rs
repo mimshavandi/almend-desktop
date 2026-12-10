@@ -16,6 +16,10 @@ pub struct ToolError {
     /// tool's own `isError` content (which MCP intends for the model). Never stderr, paths or
     /// transport errors — those stay in `developer_message`.
     pub model_message: Option<String>,
+    /// What went wrong and what to do, for the person, when this error knows more than its
+    /// kind does (a sign-in the service refused, with its reason). The app shows it instead
+    /// of a generic message.
+    pub person_message: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +60,12 @@ pub enum ToolErrorKind {
     /// A background job's call needs a person: the host queues it for the user, and it is
     /// never approved on its own (ADR-0013 §2).
     Held,
+    /// A stdio server has no sandbox choice (ADR-0021 Amendment A): it doesn't start until
+    /// the person chooses "in the sandbox" or "run without sandbox".
+    NeedsSandboxChoice,
+    /// A sandboxed server needs the internet, and on this Ubuntu the sandbox needs the
+    /// person's permission to give it a private network first (ADR-0021 Amendment B).
+    NeedsSandboxPermission,
 }
 
 impl ToolError {
@@ -70,7 +80,14 @@ impl ToolError {
             developer_message: developer_message.into(),
             maybe_executed: false,
             model_message: None,
+            person_message: None,
         }
+    }
+
+    /// Attach what to tell the person (see [`Self::person_message`]).
+    pub fn with_person_message(mut self, msg: impl Into<String>) -> Self {
+        self.person_message = Some(msg.into());
+        self
     }
 
     /// Attach text the model may see (see [`Self::model_message`]).
@@ -128,15 +145,23 @@ impl ToolError {
                  again; try again in a moment."
             ),
             ToolErrorKind::Unavailable => "Tools are turned off after an internal error, so your \
-                                           tool settings can't be skipped. Restart Demios to use \
+                                           tool settings can't be skipped. Restart Almend to use \
                                            tools again."
                 .to_owned(),
             ToolErrorKind::InFlight => format!("\"{tool}\" is already running this action."),
             ToolErrorKind::Ledger => format!("Couldn't record the result of \"{tool}\"."),
             ToolErrorKind::Cancelled => format!("\"{tool}\" was stopped."),
             ToolErrorKind::Held => {
-                format!("\"{tool}\" waits for your answer in Demios before it runs.")
+                format!("\"{tool}\" waits for your answer in Almend before it runs.")
             }
+            ToolErrorKind::NeedsSandboxChoice => format!(
+                "\"{tool}\" can't start yet. Choose in Settings › Tools whether it runs in the \
+                 sandbox or with your full access."
+            ),
+            ToolErrorKind::NeedsSandboxPermission => format!(
+                "\"{tool}\" can't start yet: on this Ubuntu, the sandbox needs your permission \
+                 to give it the internet. Review it in Settings › Tools."
+            ),
             ToolErrorKind::OutcomeUnknown => format!(
                 "An earlier \"{tool}\" action may or may not have gone through. Check it and \
                  confirm before running it again."

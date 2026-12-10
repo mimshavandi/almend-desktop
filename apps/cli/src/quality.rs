@@ -97,6 +97,8 @@ pub async fn run(model: &dyn ChatModel, model_ref: &ModelRef) -> Result<QualityR
             response_schema: None,
             reasoning: Reasoning::Off,
             caller: "bench.quality".into(),
+            cache_prefix: None,
+            adapter: None,
             native_web_search: None,
         });
         let mut answer = String::new();

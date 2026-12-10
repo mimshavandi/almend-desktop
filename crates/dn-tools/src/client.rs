@@ -51,6 +51,10 @@ pub struct McpCallOutput {
     /// The tool itself reported failure (`isError: true`).
     #[serde(default)]
     pub is_error: bool,
+    /// Where its content came from (ADR-0022), set only by this app: an add-on tool's
+    /// result carries what its run read (Amendment A). Never read from a server's reply.
+    #[serde(default, skip_serializing_if = "dn_core::origin::Origins::is_empty")]
+    pub origins: dn_core::origin::Origins,
 }
 
 impl McpCallOutput {
@@ -76,6 +80,9 @@ pub enum ConnectionStatus {
     Connected,
     /// Remote server wants OAuth (or the stored token was rejected).
     NeedsAuth,
+    /// A sandboxed server needs the internet, and the sandbox needs the person's permission
+    /// for its network on this system ([`ToolErrorKind::NeedsSandboxPermission`]).
+    NeedsSandboxPermission,
     Failed {
         developer_message: String,
     },
@@ -124,6 +131,14 @@ impl rmcp::ClientHandler for Notifications {
     }
 }
 
+use crate::config::StdioSandbox;
+
+/// The largest file a sandboxed server can write (`RLIMIT_FSIZE`).
+const SANDBOX_FILE_CAP: u64 = 100 * 1024 * 1024;
+/// How long a sandboxed server's launcher gets to hand over its network (Linux).
+#[cfg(target_os = "linux")]
+const HANDOFF_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Owns a stdio server's process. The child leads its own process group (Unix) or job object
 /// (Windows), so terminating it also stops grandchildren (e.g. the node process an `npx`
 /// launcher starts).
@@ -132,6 +147,15 @@ struct ChildGuard {
 }
 
 impl ChildGuard {
+    /// The child's exit code, if it has already exited.
+    #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+    fn exit_code(&mut self) -> Option<i32> {
+        self.child
+            .as_mut()
+            .and_then(|c| c.try_wait().ok().flatten())
+            .and_then(|s| s.code())
+    }
+
     /// Ask the group to exit (SIGTERM on Unix), then kill whatever is left.
     async fn terminate(&mut self) {
         let Some(mut child) = self.child.take() else {
@@ -161,6 +185,9 @@ impl Drop for ChildGuard {
 struct Conn {
     service: Service,
     child: Option<ChildGuard>,
+    /// A sandboxed server's egress proxy: it lives exactly as long as this connection, and
+    /// each new connection starts its own before the server does (ADR-0021 A3).
+    _proxy: Option<dn_sandbox::egress::EgressProxy>,
 }
 
 impl Conn {
@@ -223,6 +250,9 @@ pub struct McpClient {
     connects: std::sync::atomic::AtomicU32,
     /// Where `tools/list_changed` goes (set by the executor when the server is added).
     tools_changed: Arc<StdMutex<Option<ToolsChangedSink>>>,
+    /// The OS sandbox, and the folder its servers' state folders go under
+    /// (`<root>/<server id>/`). Without it, a sandboxed server doesn't start.
+    sandbox: Option<(Arc<dn_sandbox::Sandbox>, std::path::PathBuf)>,
 }
 
 impl std::fmt::Debug for McpClient {
@@ -247,7 +277,19 @@ impl McpClient {
             secret_values: StdMutex::new(Vec::new()),
             connects: std::sync::atomic::AtomicU32::new(0),
             tools_changed: Arc::new(StdMutex::new(None)),
+            sandbox: None,
         })
+    }
+
+    /// Runs [`StdioSandbox::Sandboxed`] servers in `sandbox`, each with its state folder
+    /// under `state_root`.
+    pub fn with_sandbox(
+        mut self,
+        sandbox: Arc<dn_sandbox::Sandbox>,
+        state_root: std::path::PathBuf,
+    ) -> Self {
+        self.sandbox = Some((sandbox, state_root));
+        self
     }
 
     /// Where this server's `tools/list_changed` notifications go.
@@ -297,6 +339,25 @@ impl McpClient {
     }
 
     /// Short, secret-scrubbed stderr excerpt for developer messages.
+    /// Whether the launcher refused because user namespaces are restricted: a stderr line
+    /// that starts with its refusal prefix and names that reason. stderr is read on its own
+    /// task, so this waits a moment for the line to arrive.
+    #[cfg(target_os = "linux")]
+    async fn launcher_refused_userns(&self) -> bool {
+        use dn_sandbox::spec::{REFUSED_PREFIX, REFUSED_USERNS};
+        for _ in 0..20 {
+            let found = self.stderr_tail().iter().any(|l| {
+                l.strip_prefix(REFUSED_PREFIX)
+                    .is_some_and(|rest| rest.starts_with(REFUSED_USERNS))
+            });
+            if found {
+                return true;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        false
+    }
+
     fn diagnostic_tail(&self) -> String {
         let secrets = self
             .secret_values
@@ -368,12 +429,14 @@ impl McpClient {
                 Ok(())
             }
             Ok(Err(e)) => {
-                self.set_status(if e.kind == ToolErrorKind::AuthRequired {
-                    ConnectionStatus::NeedsAuth
-                } else {
-                    ConnectionStatus::Failed {
-                        developer_message: e.developer_message.clone(),
+                self.set_status(match e.kind {
+                    ToolErrorKind::AuthRequired => ConnectionStatus::NeedsAuth,
+                    ToolErrorKind::NeedsSandboxPermission => {
+                        ConnectionStatus::NeedsSandboxPermission
                     }
+                    _ => ConnectionStatus::Failed {
+                        developer_message: e.developer_message.clone(),
+                    },
                 });
                 Err(e)
             }
@@ -393,6 +456,27 @@ impl McpClient {
         }
     }
 
+    /// A sandboxed server's egress proxy while it's connected: its address and how many
+    /// connections it refused (for the server's row).
+    pub async fn egress_proxy(&self) -> Option<(std::net::SocketAddr, u64)> {
+        let guard = self.service.lock().await;
+        guard
+            .as_ref()
+            .and_then(|c| c._proxy.as_ref())
+            .map(|p| (p.addr(), p.refused()))
+    }
+
+    /// The connections a sandboxed server's egress proxy refused, oldest first (for the
+    /// row's details). Empty when the server isn't connected or doesn't run in the sandbox.
+    pub async fn egress_refusals(&self) -> Vec<dn_sandbox::egress::Refusal> {
+        let guard = self.service.lock().await;
+        guard
+            .as_ref()
+            .and_then(|c| c._proxy.as_ref())
+            .map(|p| p.refusals())
+            .unwrap_or_default()
+    }
+
     /// Drop the current connection (kills a stdio child) and connect again.
     pub async fn restart(&self) -> Result<(), ToolError> {
         self.shutdown().await;
@@ -407,6 +491,97 @@ impl McpClient {
         self.set_status(ConnectionStatus::Disconnected);
     }
 
+    /// The command for a sandboxed stdio server (ADR-0021 Amendment A): its egress proxy
+    /// first, when it has allowed hosts, then the launcher. Secrets go only in its
+    /// environment, never in its arguments, so they don't show in process listings. No
+    /// sandbox here, or one that can't be set up: it doesn't start, and says why.
+    async fn sandboxed(
+        &self,
+        command: &str,
+        args: &[String],
+        cwd: &Option<String>,
+        s: &crate::config::SandboxSettings,
+        env: Vec<(String, String)>,
+    ) -> Result<
+        (
+            tokio::process::Command,
+            Option<dn_sandbox::egress::EgressProxy>,
+            Option<dn_sandbox::NetHandoff>,
+        ),
+        ToolError,
+    > {
+        let unavailable = |m: String| self.err(ToolErrorKind::Connection, m);
+        let Some((sandbox, root)) = &self.sandbox else {
+            return Err(unavailable(
+                "this server runs in the sandbox, which isn't available in this app".into(),
+            ));
+        };
+        let proxy = if s.allow.is_empty() {
+            None
+        } else {
+            let allow = dn_sandbox::egress::AllowList::parse(&s.allow)
+                .map_err(|e| self.err(ToolErrorKind::Config, format!("allowed hosts: {e}")))?;
+            Some(
+                dn_sandbox::egress::EgressProxy::start(allow)
+                    .await
+                    .map_err(|e| unavailable(format!("couldn't start its network proxy: {e}")))?,
+            )
+        };
+        let program = std::path::PathBuf::from(command);
+        let package_dir = match cwd {
+            Some(c) => std::path::PathBuf::from(c),
+            None => match program.parent() {
+                // Never `/`: that would let it read the whole disk.
+                Some(p) if p.parent().is_some() => p.to_path_buf(),
+                _ => {
+                    return Err(self.err(
+                        ToolErrorKind::Config,
+                        "a sandboxed server's command must be inside a folder it may read",
+                    ));
+                }
+            },
+        };
+        let spec = dn_sandbox::ServiceSpec {
+            name: self.config.id.clone(),
+            runtime: dn_sandbox::Runtime {
+                program,
+                executables: s.executables.clone(),
+                read_dirs: s.read.clone(),
+            },
+            package_dir,
+            state_dir: root.join(&self.config.id),
+            args: args.to_vec(),
+            env,
+            proxy_port: proxy.as_ref().map(|p| p.addr().port()),
+            file_size_cap: SANDBOX_FILE_CAP,
+        };
+        let sc = sandbox
+            .service_command(&spec)
+            .map_err(|e| unavailable(format!("can't run sandboxed: {e}")))?;
+        Ok((tokio::process::Command::from(sc.command), proxy, sc.handoff))
+    }
+
+    /// Takes the listener a sandboxed server's launcher hands over (Linux) and serves it
+    /// with this server's egress proxy. Fails closed: no listener, no network.
+    #[cfg(target_os = "linux")]
+    async fn attach_network(
+        &self,
+        handoff: dn_sandbox::NetHandoff,
+        pid: Option<u32>,
+        proxy: Option<&dn_sandbox::egress::EgressProxy>,
+    ) -> Result<(), String> {
+        let (Some(pid), Some(proxy)) = (pid, proxy) else {
+            return Err("its network couldn't be set up".into());
+        };
+        let listener = tokio::task::spawn_blocking(move || handoff.receive(pid, HANDOFF_TIMEOUT))
+            .await
+            .map_err(|e| format!("its network couldn't be set up: {e}"))?
+            .map_err(|e| e.to_string())?;
+        proxy
+            .attach(listener)
+            .map_err(|e| format!("its network couldn't be set up: {e}"))
+    }
+
     async fn open(&self) -> Result<Conn, ToolError> {
         match &self.config.transport {
             McpTransport::Stdio {
@@ -414,24 +589,51 @@ impl McpClient {
                 args,
                 env,
                 cwd,
+                sandbox,
             } => {
                 let prefix = format!("mcp.{}", self.config.id);
                 let resolved = resolve_values(&prefix, env, self.secrets.as_ref())?;
                 self.remember_secrets(env, &resolved);
-                let mut cmd = tokio::process::Command::new(command);
-                cmd.env_clear()
-                    .envs(inherited_env())
-                    .args(args)
-                    .envs(resolved);
-                if let Some(cwd) = cwd {
-                    cmd.current_dir(cwd);
-                }
+                let (mut cmd, proxy, handoff) = match sandbox {
+                    StdioSandbox::Sandboxed(s) => {
+                        self.sandboxed(command, args, cwd, s, resolved).await?
+                    }
+                    StdioSandbox::Missing => {
+                        return Err(self.err(
+                            ToolErrorKind::NeedsSandboxChoice,
+                            format!(
+                                "Choose whether {} runs in the sandbox or with your full \
+                                 access before it can start.",
+                                self.config
+                                    .display_name
+                                    .as_deref()
+                                    .unwrap_or(&self.config.id)
+                            ),
+                        ));
+                    }
+                    StdioSandbox::Unsandboxed => {
+                        let mut cmd = tokio::process::Command::new(command);
+                        cmd.env_clear()
+                            .envs(inherited_env())
+                            .args(args)
+                            .envs(resolved);
+                        if let Some(cwd) = cwd {
+                            cmd.current_dir(cwd);
+                        }
+                        (cmd, None, None)
+                    }
+                };
                 cmd.stdin(std::process::Stdio::piped())
                     .stdout(std::process::Stdio::piped())
                     .stderr(std::process::Stdio::piped());
                 let mut wrapped = process_wrap::tokio::CommandWrap::from(cmd);
+                // A sandboxed server's launcher starts its own session (`setsid`), which a
+                // process-group leader can't, and the sandbox forbids new processes, so the
+                // one process is all there is to stop.
                 #[cfg(unix)]
-                wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+                if !matches!(sandbox, StdioSandbox::Sandboxed(_)) {
+                    wrapped.wrap(process_wrap::tokio::ProcessGroup::leader());
+                }
                 #[cfg(windows)]
                 wrapped.wrap(process_wrap::tokio::JobObject);
                 let mut child = wrapped.spawn().map_err(|e| {
@@ -443,6 +645,7 @@ impl McpClient {
                 let stdin = child.stdin().take();
                 let stdout = child.stdout().take();
                 let stderr = child.stderr().take();
+                let pid = child.id();
                 let mut guard = ChildGuard { child: Some(child) };
                 let (Some(stdin), Some(stdout)) = (stdin, stdout) else {
                     guard.terminate().await;
@@ -462,10 +665,36 @@ impl McpClient {
                         }
                     });
                 }
+                // Linux, a server with a network: its launcher hands over the listener it
+                // bound in the server's own namespace, and this server's proxy serves it. The
+                // child is held (not reaped) until then, so the pid `receive` checks the
+                // sender against can't be reused.
+                #[cfg(not(target_os = "linux"))]
+                let _ = (handoff, pid);
+                #[cfg(target_os = "linux")]
+                if let Some(handoff) = handoff
+                    && let Err(e) = self.attach_network(handoff, pid, proxy.as_ref()).await
+                {
+                    // The launcher's refusal when this system restricts user namespaces: the
+                    // person's permission is needed, not a repair. Only the launcher's own
+                    // refusal counts (its exit code and its prefixed line), never text a
+                    // server could print.
+                    let refused = guard.exit_code() == Some(dn_sandbox::spec::REFUSED_EXIT);
+                    let userns = refused && self.launcher_refused_userns().await;
+                    guard.terminate().await;
+                    let tail = self.diagnostic_tail();
+                    let kind = if userns {
+                        ToolErrorKind::NeedsSandboxPermission
+                    } else {
+                        ToolErrorKind::Connection
+                    };
+                    return Err(self.err(kind, format!("{e}; stderr: {tail}")));
+                }
                 match self.notifications().serve((stdout, stdin)).await {
                     Ok(service) => Ok(Conn {
                         service,
                         child: Some(guard),
+                        _proxy: proxy,
                     }),
                     Err(e) => {
                         guard.terminate().await;
@@ -523,6 +752,7 @@ impl McpClient {
                     .map(|service| Conn {
                         service,
                         child: None,
+                        _proxy: None,
                     })
                     .map_err(|e| {
                         if e.is_authorization_required() {
@@ -658,6 +888,7 @@ impl McpClient {
                 .unwrap_or(serde_json::Value::Array(vec![])),
             structured_content: v.get("structuredContent").cloned(),
             is_error: v.get("isError").and_then(|b| b.as_bool()).unwrap_or(false),
+            origins: Default::default(),
         })
     }
 }

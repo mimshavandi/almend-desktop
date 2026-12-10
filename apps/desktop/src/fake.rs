@@ -74,6 +74,95 @@ pub const FAKE_PROBE_ARTIFACT: &str = r##"<!doctype html>
 </script></body></html>
 "##;
 
+/// "make a chart artifact": a TSX artifact that imports from the library set (ADR-0024 §3) and
+/// reports what rendered as one console error line (`dn-libs {json}`), which the pane shows in
+/// its issue list, on every platform (on Windows the frame is out of WebDriver's reach).
+pub const FAKE_CHART_ARTIFACT: &str = r##"import "tailwindcss";
+import { useEffect } from "react";
+import { LineChart, Line, XAxis } from "recharts";
+import { Heart } from "lucide-react";
+
+const data: { x: number; y: number }[] = [{ x: 1, y: 2 }, { x: 2, y: 5 }, { x: 3, y: 3 }];
+
+export default function Chart() {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const box = document.querySelector("[data-libs]");
+      console.error("dn-libs " + JSON.stringify({
+        origin: self.origin,
+        frozenPrototype: Object.isFrozen(Object.prototype),
+        charts: document.querySelectorAll(".recharts-surface").length,
+        icons: document.querySelectorAll("svg.lucide").length,
+        tailwindPadding: box ? getComputedStyle(box).paddingTop : null,
+      }));
+    }, 500);
+    return () => clearTimeout(t);
+  }, []);
+  return (
+    <div data-libs className="p-4">
+      <Heart />
+      <LineChart width={240} height={120} data={data}><XAxis dataKey="x" /><Line dataKey="y" /></LineChart>
+    </div>
+  );
+}
+"##;
+
+/// "make a multi-file artifact" (ADR-0024 §2): `index.tsx` importing a module from a folder,
+/// JSON data and a stylesheet, reporting what rendered as one console error line
+/// (`dn-files {json}`) through the pane's issue list, like the chart artifact.
+pub fn fake_multi_file_artifact() -> serde_json::Value {
+    serde_json::json!([
+        {"path": "index.tsx", "content": r##"import { useEffect } from "react";
+import Chart from "./components/chart";
+import points from "./data/points.json";
+import "./styles.css";
+
+export default function App() {
+  useEffect(() => {
+    const t = setTimeout(() => {
+      const label = document.querySelector("[data-label]");
+      console.error("dn-files " + JSON.stringify({
+        origin: self.origin,
+        charts: document.querySelectorAll(".recharts-surface").length,
+        points: points.length,
+        color: label ? getComputedStyle(label).color : null,
+      }));
+    }, 500);
+    return () => clearTimeout(t);
+  }, []);
+  return <main><p data-label>Sales</p><Chart points={points} /></main>;
+}
+"##},
+        {"path": "components/chart.tsx", "content": r##"import { LineChart, Line } from "recharts";
+
+export default function Chart({ points }: { points: { y: number }[] }) {
+  return <LineChart width={240} height={120} data={points}><Line dataKey="y" /></LineChart>;
+}
+"##},
+        {"path": "data/points.json", "content": "[{\"y\": 1}, {\"y\": 3}, {\"y\": 2}]"},
+        {"path": "styles.css", "content": "[data-label] { color: rgb(1, 2, 3); }"},
+    ])
+}
+
+/// "make a storage artifact" (ADR-0024 §4): asks for `storage` and tries `window.almend`,
+/// reporting the outcome as one console error line (`dn-bridge {json}`) through the pane's
+/// issue list. With no grant (no permissions pane yet), every call must be refused.
+pub const FAKE_STORAGE_ARTIFACT: &str = r##"<!doctype html>
+<html><head><title>Storage</title></head><body><h1>Storage</h1>
+<script>
+(async () => {
+  const code = async (f) => { try { await f(); return "ok"; } catch (e) { return e && e.code ? e.code : String(e); } };
+  const out = {
+    almend: typeof window.almend,
+    port: typeof window.__dnPort,
+    set: await code(() => window.almend.storage.set("k", "v")),
+    keys: await code(() => window.almend.storage.keys()),
+  };
+  console.error("dn-bridge " + JSON.stringify(out));
+})();
+</script></body></html>
+"##;
+
 fn text_of(m: &dn_core::chat::ChatMessage) -> String {
     m.content
         .iter()
@@ -88,6 +177,14 @@ impl FakeChatModel {
     /// What the fake does for `req`: a tool call (artifacts, when the tool is offered) or
     /// the canned text reply.
     pub fn plan(req: &ChatRequest) -> (String, Option<ToolCall>) {
+        /// A tool result as the runtime quotes it (`<<<SOURCE tool:… ` … `SOURCE>>>`, ADR-0020
+        /// §2.4): the tool's own text inside, as a model reads it.
+        fn unquote(t: &str) -> &str {
+            t.strip_prefix(dn_core::untrusted::OPEN)
+                .and_then(|r| r.split_once('\n'))
+                .and_then(|(_, body)| body.strip_suffix(dn_core::untrusted::CLOSE))
+                .map_or(t, |b| b.strip_suffix('\n').unwrap_or(b))
+        }
         let offered = |name: &str| req.tools.iter().any(|t| t.name == name);
         let last = req.messages.last();
         if let Some(m) = last.filter(|m| m.role == Role::Tool) {
@@ -113,7 +210,7 @@ impl FakeChatModel {
             // The id comes from the latest successful artifact tool result in the history.
             let id = req.messages.iter().rev().find_map(|m| {
                 (m.role == Role::Tool)
-                    .then(|| serde_json::from_str::<serde_json::Value>(&text_of(m)).ok())
+                    .then(|| serde_json::from_str::<serde_json::Value>(unquote(&text_of(m))).ok())
                     .flatten()
                     .and_then(|v| v.get("id").and_then(|i| i.as_str()).map(String::from))
             });
@@ -142,6 +239,49 @@ impl FakeChatModel {
                         "type": "html",
                         "title": "Probe artifact",
                         "content": FAKE_PROBE_ARTIFACT,
+                    }),
+                }),
+            );
+        }
+        if user.contains("storage artifact") && offered("artifact_create") {
+            return (
+                "Making a storage artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_storage".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "html",
+                        "title": "Storage artifact",
+                        "content": FAKE_STORAGE_ARTIFACT,
+                        "capabilities": ["storage"],
+                    }),
+                }),
+            );
+        }
+        if user.contains("multi-file artifact") && offered("artifact_create") {
+            return (
+                "Making a multi-file artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_files".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "react",
+                        "title": "Files artifact",
+                        "files": fake_multi_file_artifact(),
+                    }),
+                }),
+            );
+        }
+        if user.contains("chart artifact") && offered("artifact_create") {
+            return (
+                "Making a chart artifact.".into(),
+                Some(ToolCall {
+                    id: "fake_chart".into(),
+                    name: "artifact_create".into(),
+                    arguments: serde_json::json!({
+                        "type": "react",
+                        "title": "Chart artifact",
+                        "content": FAKE_CHART_ARTIFACT,
                     }),
                 }),
             );
@@ -192,6 +332,15 @@ impl FakeChatModel {
 }
 
 impl ChatModel for FakeChatModel {
+    fn limits<'a>(
+        &'a self,
+        _model: &'a dn_core::model::ModelRef,
+    ) -> dn_core::chat::BoxFuture<'a, dn_core::chat::ModelLimits> {
+        // A fake: a known size, so the context assembler can fit the turn (ADR-0020 §2).
+        Box::pin(async {
+            dn_core::chat::ModelLimits::known(32_768, dn_core::chat::LimitSource::Provider)
+        })
+    }
     fn chat(&self, req: ChatRequest) -> EventStream {
         let (reply, tool_call) = Self::plan(&req);
         let mut chunks: VecDeque<String> = VecDeque::new();
@@ -266,6 +415,7 @@ impl futures_core::Stream for FakeStream {
                     usage: Usage {
                         input_tokens: self.input_tokens,
                         output_tokens: self.output_tokens,
+                        ..Default::default()
                     },
                 }
             }
@@ -288,6 +438,8 @@ pub(crate) mod test_support {
             response_schema: None,
             reasoning: Reasoning::Off,
             caller: "test".into(),
+            cache_prefix: None,
+            adapter: None,
             native_web_search: None,
         }
     }
@@ -295,6 +447,64 @@ pub(crate) mod test_support {
 
 #[cfg(test)]
 mod tests {
+    /// The e2e's storage artifact is stored with what it asks for (ADR-0024 §4).
+    #[test]
+    fn the_storage_artifact_asks_for_storage() {
+        let call = dn_core::chat::ToolCall {
+            id: "c".into(),
+            name: "artifact_create".into(),
+            arguments: serde_json::json!({
+                "type": "html",
+                "title": "Storage artifact",
+                "content": super::FAKE_STORAGE_ARTIFACT,
+                "capabilities": ["storage"],
+            }),
+        };
+        let op = dn_artifacts::op_from_tool_call(&call).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let applied = dn_artifacts::ArtifactStore::new(&conn)
+            .apply(
+                dn_core::Id::new(),
+                &op,
+                &dn_artifacts::OpContext::model(None),
+            )
+            .unwrap();
+        assert_eq!(
+            applied.version.capabilities,
+            [dn_core::artifact::ArtifactCapability::Storage]
+        );
+    }
+
+    /// The e2e's multi-file artifact meets the store's rules (ADR-0024 §2).
+    #[test]
+    fn the_multi_file_artifact_is_valid() {
+        let call = dn_core::chat::ToolCall {
+            id: "c".into(),
+            name: "artifact_create".into(),
+            arguments: serde_json::json!({
+                "type": "react",
+                "title": "Files artifact",
+                "files": super::fake_multi_file_artifact(),
+            }),
+        };
+        let op = dn_artifacts::op_from_tool_call(&call).unwrap();
+        let conn = rusqlite::Connection::open_in_memory().unwrap();
+        for m in dn_artifacts::migrations() {
+            conn.execute_batch(m).unwrap();
+        }
+        let applied = dn_artifacts::ArtifactStore::new(&conn)
+            .apply(
+                dn_core::Id::new(),
+                &op,
+                &dn_artifacts::OpContext::model(None),
+            )
+            .unwrap();
+        assert_eq!(applied.version.files.len(), 4);
+    }
+
     use super::test_support::request;
     use super::*;
 

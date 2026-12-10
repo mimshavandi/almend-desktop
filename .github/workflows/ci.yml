@@ -53,6 +53,21 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
+      # ADR-0021 Amendment A3 (#515): a sandboxed tool server's own network namespace, end to
+      # end. The runner's Ubuntu may restrict user namespaces, where the tests above only check
+      # that a run is refused with its reason. Here the restriction is turned off (owner's OK,
+      # 2026-11-30), and DN_SANDBOX_REQUIRE_NETWORK makes the full path required: these fail
+      # rather than check the refusal.
+      - name: Allow user namespaces for the sandbox's network tests
+        if: runner.os == 'Linux'
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Sandboxed tool servers' network, full path
+        if: runner.os == 'Linux'
+        env:
+          DN_SANDBOX_REQUIRE_NETWORK: "1"
+        run: |
+          cargo test -p dn-sandbox --test service_linux
+          cargo test -p dn-tools --test sandboxed_stdio
       # MoE expert placement on a real model (T-INF-20): a 39 MB MoE GGUF, pinned by commit
       # and sha256. macOS covers the Metal split, Linux the CPU-only build.
       - name: Cache the test MoE model
@@ -84,6 +99,53 @@ jobs:
       - run: cargo test -p demios-desktop --features flatpak
       # Connect (ADR-0018): debug builds that trust the test key read the signed catalogue.
       - run: cargo test -p demios-desktop --features connect-test-key
+  # ADR-0009, ADR-0019 §2, ADR-0021, #471: `unsafe` only where it's pinned (dn-mobile's
+  # generated code, the sandbox launcher's two calls, dn-models' Windows file identity);
+  # every other crate keeps the workspace's forbid(unsafe_code). Checked on the syntax tree
+  # by crates/xtask-unsafe (#591).
+  # The checker is built from the base branch, never from the change under test: a PR
+  # controls its own `.cargo/config*` and toolchain file, and could make cargo skip the check.
+  # The built binary then reads the PR's checkout. On a push to main, both are main.
+  unsafe-code:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: pr
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'pull_request' && github.base_ref || github.sha }}
+          path: checker
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the checker from the base branch
+        working-directory: checker
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo-home
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo test -p xtask-unsafe --locked
+          cargo build -p xtask-unsafe --locked
+      - name: Check the change
+        working-directory: pr
+        run: ../checker/target/debug/xtask-unsafe
+  # The iPhone app's Rust core as an XCFramework, device and Simulator (ADR-0019 §2). Its
+  # tests run on the host in the main Rust job.
+  ios-core:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: apps/ios/build-xcframework.sh debug
+      # The SwiftUI app over the core, for the Simulator, unsigned.
+      - run: >-
+          xcodebuild -project apps/ios/Demios.xcodeproj -scheme Demios
+          -destination 'generic/platform=iOS Simulator' -derivedDataPath apps/ios/build/dd
+          CODE_SIGNING_ALLOWED=NO build
   design-tokens:
     runs-on: ubuntu-latest
     steps:

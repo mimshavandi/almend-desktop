@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-memory-entity"
+description = "Enables the memory_entity command without any pre-configured scope."
+commands.allow = ["memory_entity"]
+
+[[permission]]
+identifier = "deny-memory-entity"
+description = "Denies the memory_entity command without any pre-configured scope."
+commands.deny = ["memory_entity"]

@@ -269,6 +269,8 @@ mod tests {
             response_schema: None,
             reasoning: Default::default(),
             caller: "test".into(),
+            cache_prefix: None,
+            adapter: None,
             native_web_search: None,
         });
         let mut text = String::new();

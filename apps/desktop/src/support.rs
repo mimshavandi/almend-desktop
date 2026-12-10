@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 /// Where reports go. The owner may switch this to a support address (T-STORE-14 notes);
 /// keep it a single constant.
-pub const ISSUES_NEW_URL: &str = "https://github.com/mimshavandi/demios-desktop/issues/new";
+pub const ISSUES_NEW_URL: &str = "https://github.com/mimshavandi/almend-desktop/issues/new";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -99,7 +99,7 @@ mod tests {
         );
         assert_eq!(
             u,
-            "https://github.com/mimshavandi/demios-desktop/issues/new?template=problem.yml&version=0.1.0&os=macOS%20%28aarch64%29"
+            "https://github.com/mimshavandi/almend-desktop/issues/new?template=problem.yml&version=0.1.0&os=macOS%20%28aarch64%29"
         );
     }
 
@@ -146,6 +146,8 @@ mod tests {
             error: None,
             created_at: 0,
             updated_at: 0,
+            origins: Default::default(),
+            redacted: false,
         };
         use dn_core::chat::Role;
         assert_eq!(
