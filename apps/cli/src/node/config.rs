@@ -166,6 +166,9 @@ impl AddonModels {
     }
 }
 
+/// How old a leftover `node.json.*.new` must be before `replace` removes it.
+const STALE_NEW_FILE: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl NodeConfig {
     pub fn new(
         name: String,
@@ -248,7 +251,14 @@ impl NodeConfig {
         if let Ok(dir) = std::fs::read_dir(data_dir) {
             for e in dir.flatten() {
                 let name = e.file_name().to_string_lossy().into_owned();
-                if name.starts_with(&prefix) && name.ends_with(".new") {
+                // Only an old one: a newer one may belong to a `dn node model` running now.
+                let old = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .ok()
+                    .and_then(|t| t.elapsed().ok())
+                    .is_some_and(|age| age > STALE_NEW_FILE);
+                if name.starts_with(&prefix) && name.ends_with(".new") && old {
                     let _ = std::fs::remove_file(e.path());
                 }
             }
@@ -573,9 +583,21 @@ mod tests {
             (back.name.as_str(), back.time_zone.as_str()),
             ("Home", "Europe/Berlin")
         );
-        // A leftover of an earlier crash goes with the next replace; none is left after.
-        std::fs::write(dir.join("node.json.123-456.new"), "stale").unwrap();
+        // A leftover of an earlier crash goes with the next replace; a fresh one (maybe
+        // another `dn node model`'s) stays.
+        let stale = dir.join("node.json.123-456.new");
+        std::fs::write(&stale, "stale").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&stale)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - 2 * STALE_NEW_FILE)
+            .unwrap();
+        let fresh = dir.join("node.json.789-1.new");
+        std::fs::write(&fresh, "in use").unwrap();
         back.replace(&dir).unwrap();
+        assert!(fresh.exists() && !stale.exists());
+        std::fs::remove_file(&fresh).unwrap();
         let left: Vec<_> = std::fs::read_dir(&dir)
             .unwrap()
             .flatten()
