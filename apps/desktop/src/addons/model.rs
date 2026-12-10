@@ -53,7 +53,7 @@ fn resolve(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<ModelRef,
     let resolved = match slot {
         ModelSlot::Chat => app.agent.resolve_model(&settings, &app.models, &keys),
         // No model chosen: the job waits and says why. Never the Chat model in its place.
-        _ => app
+        ModelSlot::Background => app
             .agent
             .resolve_background_model(&settings, &app.models, &keys)
             .ok_or_else(|| {
@@ -62,6 +62,12 @@ fn resolve(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<ModelRef,
                      Settings › Models."
                 ))
             })?,
+        // A slot this version doesn't know: refused, never another slot's model.
+        _ => {
+            return Err(PluginError::unavailable(format!(
+                "{name} asked for a model slot this version doesn't offer"
+            )));
+        }
     };
     resolved.map_err(|e| {
         // The reason names the model; the add-on learns only that it isn't usable.
@@ -77,7 +83,8 @@ fn resolve(app: &AppState, caller: &Caller, slot: ModelSlot) -> Result<ModelRef,
 fn slot_label(slot: ModelSlot) -> &'static str {
     match slot {
         ModelSlot::Chat => "Chat",
-        _ => "Background",
+        ModelSlot::Background => "Background",
+        _ => "this",
     }
 }
 
