@@ -12,6 +12,7 @@
 use super::{Addons, not_offered, store};
 use crate::state::AppState;
 pub use dn_addons::guarded;
+use dn_addons::runtime::{self as rt, AddonRuntime};
 use dn_core::chat::{Role as CoreRole, ToolCall};
 use dn_core::origin::Origins;
 use dn_plugin_api::{
@@ -63,29 +64,14 @@ impl AppBackend {
         *t = t.union(origins);
     }
 
-    /// Refuses a write to a store that can't keep an origin (settings, secrets) once the run
-    /// has read a ruled service's content: it would keep that content past its rules.
+    /// Refuses a write to a store that can't keep an origin (settings, secrets, memory) once
+    /// the run has read a ruled service's content: it would keep that content past its rules.
     fn refuse_if_tainted(&self, caller: &Caller, what: &str) -> Result<(), PluginError> {
         let taint = self.taint();
         if taint.is_empty() {
             return Ok(());
         }
-        let app = self.app()?;
-        let settings = app
-            .settings()
-            .map_err(|e| PluginError::unavailable(e.message))?;
-        match taint
-            .iter()
-            .map(|(o, _)| o)
-            .find(|o| crate::origins::rule_for(&settings, o).is_some())
-        {
-            Some(o) => Err(PluginError::holds_ruled_content(format!(
-                "{} can't save {what}: this run holds content from {}",
-                caller.plugin_name,
-                crate::origins::service_name(&settings, o)
-            ))),
-            None => Ok(()),
-        }
+        AddonRuntime::refuse_if_tainted(&*self.app()?, caller, &taint, what)
     }
 
     fn app(&self) -> Result<Arc<AppState>, PluginError> {
@@ -616,7 +602,10 @@ impl HostBackend for AppBackend {
         caller: &'a Caller,
         key: String,
     ) -> BoxFuture<'a, Result<Option<serde_json::Value>, PluginError>> {
-        ready(self.db(|db| store::setting_get(db, &caller.plugin_id, &key)))
+        ready(
+            self.app()
+                .and_then(|app| rt::setting_get(&*app, caller, &key)),
+        )
     }
 
     fn setting_set<'a>(
@@ -625,10 +614,10 @@ impl HostBackend for AppBackend {
         key: String,
         value: serde_json::Value,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        if let Err(e) = self.refuse_if_tainted(caller, "a setting") {
-            return ready(Err(e));
-        }
-        ready(self.db(|db| store::setting_set(db, &caller.plugin_id, &key, &value)))
+        ready(
+            self.app()
+                .and_then(|app| rt::setting_set(&*app, caller, &self.taint(), &key, &value)),
+        )
     }
 
     fn setting_remove<'a>(
@@ -636,7 +625,10 @@ impl HostBackend for AppBackend {
         caller: &'a Caller,
         key: String,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        ready(self.db(|db| store::setting_remove(db, &caller.plugin_id, &key)))
+        ready(
+            self.app()
+                .and_then(|app| rt::setting_remove(&*app, caller, &key)),
+        )
     }
 
     fn secret_get<'a>(
@@ -644,17 +636,10 @@ impl HostBackend for AppBackend {
         caller: &'a Caller,
         name: String,
     ) -> BoxFuture<'a, Result<Option<String>, PluginError>> {
-        let r = self.app().and_then(|app| {
-            app.keys
-                .store
-                .get(&dn_secrets::SecretId::addon(
-                    caller.plugin_id.as_str(),
-                    &name,
-                ))
-                .map(|v| v.map(|s| s.expose().to_owned()))
-                .map_err(|e| PluginError::unavailable(format!("The system keychain failed: {e}")))
-        });
-        ready(r)
+        ready(
+            self.app()
+                .and_then(|app| rt::secret_get(&*app, caller, &name)),
+        )
     }
 
     fn secret_set<'a>(
@@ -663,33 +648,10 @@ impl HostBackend for AppBackend {
         name: String,
         value: String,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        if let Err(e) = self.refuse_if_tainted(caller, "a secret") {
-            return ready(Err(e));
-        }
-        // Claimed first, so "Delete all" finds it even if the keychain write half-fails.
-        let r = self
-            .db(|db| {
-                Ok::<_, rusqlite::Error>(store::claim(
-                    db,
-                    store::Owned::Secret,
-                    &format!("{}/{name}", caller.plugin_id),
-                    &caller.plugin_id,
-                ))
-            })
-            .and_then(|c| c.map_err(PluginError::not_allowed))
-            .and_then(|()| self.app())
-            .and_then(|app| {
-                app.keys
-                    .store
-                    .set(
-                        &dn_secrets::SecretId::addon(caller.plugin_id.as_str(), &name),
-                        &dn_secrets::Secret::new(value),
-                    )
-                    .map_err(|e| {
-                        PluginError::unavailable(format!("The system keychain failed: {e}"))
-                    })
-            });
-        ready(r)
+        ready(
+            self.app()
+                .and_then(|app| rt::secret_set(&*app, caller, &self.taint(), &name, value)),
+        )
     }
 
     fn secret_delete<'a>(
@@ -697,17 +659,10 @@ impl HostBackend for AppBackend {
         caller: &'a Caller,
         name: String,
     ) -> BoxFuture<'a, Result<(), PluginError>> {
-        let r = self.app().and_then(|app| {
-            app.keys
-                .store
-                .delete(&dn_secrets::SecretId::addon(
-                    caller.plugin_id.as_str(),
-                    &name,
-                ))
-                .map(|_| ())
-                .map_err(|e| PluginError::unavailable(format!("The system keychain failed: {e}")))
-        });
-        ready(r)
+        ready(
+            self.app()
+                .and_then(|app| rt::secret_delete(&*app, caller, &name)),
+        )
     }
 
     fn http<'a>(
@@ -1131,6 +1086,43 @@ fn memory_err(e: dn_memory::MemoryError) -> PluginError {
             "This add-on's data was removed, so it can't be remembered again",
         ),
         other => PluginError::failed(format!("the local database failed: {other}")),
+    }
+}
+
+impl AddonRuntime for AppState {
+    fn db(&self) -> Result<dn_addons::runtime::Db<'_>, PluginError> {
+        let g = AppState::db(self).map_err(|e| PluginError::unavailable(e.message))?;
+        Ok(Box::new(g))
+    }
+
+    fn secrets(&self) -> Result<Arc<dyn dn_secrets::SecretStore>, PluginError> {
+        Ok(self.keys.store.clone())
+    }
+
+    fn refuse_if_tainted(
+        &self,
+        caller: &Caller,
+        taint: &Origins,
+        what: &str,
+    ) -> Result<(), PluginError> {
+        if taint.is_empty() {
+            return Ok(());
+        }
+        let settings = self
+            .settings()
+            .map_err(|e| PluginError::unavailable(e.message))?;
+        match taint
+            .iter()
+            .map(|(o, _)| o)
+            .find(|o| crate::origins::rule_for(&settings, o).is_some())
+        {
+            Some(o) => Err(PluginError::holds_ruled_content(format!(
+                "{} can't save {what}: this run holds content from {}",
+                caller.plugin_name,
+                crate::origins::service_name(&settings, o)
+            ))),
+            None => Ok(()),
+        }
     }
 }
 
