@@ -528,6 +528,38 @@ mod tests {
     /// The webview gets only the app's own commands: no plugin permission at all, in
     /// particular none of the opener's (it is used from Rust only).
     #[test]
+    fn every_registered_command_is_in_the_manifest_and_granted() {
+        let lib = include_str!("lib.rs");
+        let start = lib.find("generate_handler![").unwrap();
+        let body = &lib[start..start + lib[start..].find(']').unwrap()];
+        let build = include_str!("../build.rs");
+        let caps = include_str!("../capabilities/default.json");
+        let mut n = 0;
+        for line in body.lines().skip(1) {
+            let name = line
+                .trim()
+                .trim_end_matches(',')
+                .rsplit("::")
+                .next()
+                .unwrap();
+            if name.is_empty() {
+                continue;
+            }
+            n += 1;
+            assert!(
+                build.contains(&format!("\"{name}\",")),
+                "{name} is registered but not in build.rs"
+            );
+            let allow = format!("\"allow-{}\"", name.replace('_', "-"));
+            assert!(
+                caps.contains(&allow),
+                "{name} is not granted in default.json"
+            );
+        }
+        assert!(n > 100, "read only {n} commands");
+    }
+
+    #[test]
     fn capabilities_grant_no_plugin_permissions() {
         let caps: serde_json::Value =
             serde_json::from_str(include_str!("../capabilities/default.json")).unwrap();

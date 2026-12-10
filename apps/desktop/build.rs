@@ -170,6 +170,10 @@ const COMMANDS: &[&str] = &[
     "addons_paused",
     "addons_set_paused",
     "addon_set_job_enabled",
+    // A paired Node's add-ons, allowed from this computer (ADR-0014 §6a).
+    "node_addons",
+    "node_addon_consent",
+    "node_addons_set_paused",
     "addon_set_missed_rule",
     "addon_answer_question",
     "addon_answer_held",
