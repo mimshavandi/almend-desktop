@@ -775,6 +775,19 @@ export interface ConnectEntryView {
   own_app_ready: boolean;
   /** The tool server it is added as, if it is. */
   server_id: string | null;
+  /** A Node can take it: it signs in in the browser and has no data rules. */
+  node_ok: boolean;
+}
+
+/** The services the paired Node has, and whether it is signed in to each (asked now). */
+export interface NodeConnect {
+  node: string;
+  servers: { server: string; signed_in: boolean }[];
+}
+
+/** A change on the Node that applied. `warning` when the service couldn't cancel the sign-in. */
+export interface NodeConnectDone {
+  warning: string | null;
 }
 
 /** The person's own app, pasted in the guided setup (#478). The secret goes to the keychain. */

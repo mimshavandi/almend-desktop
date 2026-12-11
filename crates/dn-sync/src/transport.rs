@@ -792,6 +792,10 @@ pub struct NodeConnectServer {
     pub revision: String,
     /// Unix milliseconds, the Node's clock.
     pub applied_at: i64,
+    /// Whether the Node holds a sign-in to the service. A Node that doesn't say (an older
+    /// build) reads as not signed in.
+    #[serde(default)]
+    pub signed_in: bool,
 }
 
 /// What the Node answered a Connect server message.
