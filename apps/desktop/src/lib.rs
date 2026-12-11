@@ -293,6 +293,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
+            addons::commands::addon_set_tool_always_ask,
             addons::commands::addon_set_origin_grant,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,

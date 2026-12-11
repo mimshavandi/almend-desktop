@@ -13,6 +13,7 @@ type AddonApi = Pick<
   | "addonsPendingConsent"
   | "addonConsent"
   | "addonSetPermission"
+  | "addonSetToolAlwaysAsk"
   | "addonSetEnabled"
   | "addonCloudConsentBegin"
   | "addonSetModelsLocalOnly"
@@ -119,6 +120,7 @@ export function mockAddons(): AddonApi {
       chats_all: true,
       chats_projects: [],
       knowledge_projects: [],
+      tools: [],
       jobs: [{ ...job }],
       held,
       models_local_only: localOnly,
@@ -149,6 +151,7 @@ export function mockAddons(): AddonApi {
       if (p !== undefined) p.allowed = on;
       return null;
     },
+    addonSetToolAlwaysAsk: async () => null,
     addonSetEnabled: async (_id, on) => {
       enabled = on;
       return null;
