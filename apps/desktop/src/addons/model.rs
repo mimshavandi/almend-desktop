@@ -89,12 +89,48 @@ fn slot_label(slot: ModelSlot) -> &'static str {
 }
 
 /// What a Background run on a cloud model says under a consent that covered the Chat
-/// model's provider only.
-pub fn background_cloud_needs_new_consent(name: &str) -> String {
+/// model's provider only (approved wording, with the Background model's provider).
+pub fn background_cloud_needs_new_consent(name: &str, provider: &str) -> String {
     format!(
-        "{name} didn\u{2019}t run: your Background model is a cloud model, and {name} may only \
-         use your Chat model\u{2019}s provider."
+        "{name} didn\u{2019}t run: your Background model is a cloud model ({provider}), and you \
+         allowed {name} only your Chat model\u{2019}s provider."
     )
+}
+
+/// The provider's name for a model in the cloud, or `None` for a model on this computer.
+fn provider_name(settings: &crate::settings::Settings, model: &ModelRef) -> Option<String> {
+    match model {
+        ModelRef::Local { .. } => None,
+        ModelRef::Byok { provider_id, .. } => Some(
+            crate::models::provider(provider_id).map_or(provider_id.clone(), |p| p.name.to_owned()),
+        ),
+        ModelRef::Remote { endpoint_id, .. } => Some(
+            settings
+                .remote_servers
+                .iter()
+                .find(|s| &s.id == endpoint_id)
+                .map_or(endpoint_id.clone(), |s| s.name.clone()),
+        ),
+    }
+}
+
+/// The providers "Let ‹add-on› use cloud models?" names: the Chat model's, then the
+/// Background model's. `None` for a model on this computer, or no Background model chosen:
+/// the question leaves that slot out. Blocking (settings, keychain).
+pub fn consent_providers(app: &AppState) -> Result<(Option<String>, Option<String>), String> {
+    let settings = app.settings().map_err(|e| e.message)?;
+    let keys = crate::models::provider_keys(&app.keys);
+    let chat = app
+        .agent
+        .resolve_model(&settings, &app.models, &keys)
+        .ok()
+        .and_then(|m| provider_name(&settings, &m));
+    let background = app
+        .agent
+        .resolve_background_model(&settings, &app.models, &keys)
+        .and_then(Result::ok)
+        .and_then(|m| provider_name(&settings, &m));
+    Ok((chat, background))
 }
 
 fn cloud_consent_version(app: &AppState, caller: &Caller) -> Result<i64, PluginError> {
@@ -363,24 +399,38 @@ async fn run_model_of(
         tauri::async_runtime::spawn_blocking(move || {
             check_budget(&app, &caller, job.as_ref())?;
             let model = resolve(&app, &caller, slot)?;
-            let refused = local_only(&app, &caller)? && !matches!(model, ModelRef::Local { .. });
-            app.addons
-                .note_cloud_refused(&caller.plugin_id, refused.then(|| slot_label(slot)));
+            let in_cloud = !matches!(model, ModelRef::Local { .. });
+            let refused = local_only(&app, &caller)? && in_cloud;
+            // A consent given for the Chat model's provider doesn't cover a Background model in
+            // the cloud: refused until the person answers the question that names both.
+            let provider = (matches!(slot, ModelSlot::Background)
+                && in_cloud
+                && !refused
+                && cloud_consent_version(&app, &caller)? < dn_addons::store::CLOUD_CONSENT_BOTH)
+                .then(|| {
+                    app.settings()
+                        .ok()
+                        .and_then(|s| provider_name(&s, &model))
+                        .unwrap_or_default()
+                });
+            app.addons.note_cloud_refused(
+                &caller.plugin_id,
+                if refused {
+                    Some(super::Refused::LocalOnly(slot_label(slot)))
+                } else {
+                    provider.clone().map(super::Refused::BackgroundProvider)
+                },
+            );
             if refused {
                 return Err(PluginError::new(
                     ErrorKind::NotAllowed,
                     super::cloud_refused_text(&caller.plugin_name, slot_label(slot)),
                 ));
             }
-            // A consent given for the Chat model's provider doesn't cover a Background model in
-            // the cloud: refused until the person confirms the wording for both.
-            if matches!(slot, ModelSlot::Background)
-                && !matches!(model, ModelRef::Local { .. })
-                && cloud_consent_version(&app, &caller)? < 2
-            {
+            if let Some(provider) = provider {
                 return Err(PluginError::new(
                     ErrorKind::NotAllowed,
-                    background_cloud_needs_new_consent(&caller.plugin_name),
+                    background_cloud_needs_new_consent(&caller.plugin_name, &provider),
                 ));
             }
             let settings = app
@@ -980,8 +1030,21 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
-        assert_eq!(e.message, background_cloud_needs_new_consent("Mailer"));
+        assert_eq!(
+            e.message,
+            background_cloud_needs_new_consent("Mailer", "box")
+        );
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+        // The add-on's page and row say so, and offer "Review…".
+        assert_eq!(
+            st.addons.refused(&caller().plugin_id),
+            Some(super::super::Refused::BackgroundProvider("box".into()))
+        );
+        assert_eq!(
+            consent_providers(&st).unwrap().1.as_deref(),
+            Some("box"),
+            "the question names the Background model's provider"
+        );
         // Chat keeps working on the same consent: it isn't refused for it.
         let r = run(
             Arc::clone(&st),
@@ -993,11 +1056,39 @@ mod tests {
         .await;
         assert!(
             r.as_ref().map_or_else(
-                |e| e.message != background_cloud_needs_new_consent("Mailer"),
+                |e| e.message != background_cloud_needs_new_consent("Mailer", "box"),
                 |_| true
             ),
             "{r:?}"
         );
+    }
+
+    /// Answering the question that names both providers lets the Background model run.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn answering_the_question_for_both_providers_lets_a_cloud_background_model_run() {
+        let rec = Arc::new(Rec::default());
+        let st = state("remote:box:big-model", rec.clone());
+        let mut settings = st.settings().unwrap();
+        let model = settings.slots["chat"].clone();
+        settings.slots.insert("fast".into(), model);
+        st.save_settings(&settings).unwrap();
+        store::allow_cloud_models(&st.db().unwrap(), &caller().plugin_id).unwrap();
+        let r = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Background,
+            prompt(),
+            Default::default(),
+        )
+        .await;
+        assert!(
+            r.as_ref().map_or_else(
+                |e| e.message != background_cloud_needs_new_consent("Mailer", "box"),
+                |_| true
+            ),
+            "{r:?}"
+        );
+        assert_eq!(st.addons.refused(&caller().plugin_id), None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

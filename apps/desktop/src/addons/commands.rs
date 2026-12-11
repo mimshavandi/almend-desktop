@@ -121,12 +121,30 @@ pub async fn addon_set_models_local_only(
     .await
 }
 
-/// A one-time consent for turning an add-on's "Local models only" off, issued when the
-/// confirm dialog opens and valid for two minutes.
+/// What "Let ‹add-on› use cloud models?" needs to open: a one-time consent for turning an
+/// add-on's "Local models only" off, valid for two minutes, and the providers it names.
+#[derive(serde::Serialize)]
+pub struct CloudConsentBegun {
+    pub token: String,
+    pub chat_provider: Option<String>,
+    pub background_provider: Option<String>,
+}
+
+/// Issued when the question opens (from the switch, or from "Review…" on a refused run).
 #[tauri::command]
-pub async fn addon_cloud_consent_begin(state: AppStateRef<'_>, id: String) -> IpcResult<String> {
+pub async fn addon_cloud_consent_begin(
+    state: AppStateRef<'_>,
+    id: String,
+) -> IpcResult<CloudConsentBegun> {
     blocking(&state, move |s| {
-        s.addons.begin_cloud_consent(&id).map_err(bad)
+        let (chat_provider, background_provider) =
+            super::model::consent_providers(s).map_err(bad)?;
+        let token = s.addons.begin_cloud_consent(&id).map_err(bad)?;
+        Ok(CloudConsentBegun {
+            token,
+            chat_provider,
+            background_provider,
+        })
     })
     .await
 }

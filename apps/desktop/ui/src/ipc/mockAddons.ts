@@ -106,6 +106,7 @@ export function mockAddons(): AddonApi {
     waiting: held.length,
     has_jobs: true,
     cloud_refused: null,
+    cloud_review: false,
     budget_reached: null,
   });
   return {
@@ -124,6 +125,7 @@ export function mockAddons(): AddonApi {
       jobs: [{ ...job }],
       held,
       models_local_only: localOnly,
+      cloud_covers_background: false,
     }),
     addonsPendingConsent: async () =>
       perms.some((p) => !p.asked)
@@ -156,7 +158,11 @@ export function mockAddons(): AddonApi {
       enabled = on;
       return null;
     },
-    addonCloudConsentBegin: async () => "mock-consent",
+    addonCloudConsentBegin: async () => ({
+      token: "mock-consent",
+      chat_provider: "OpenAI",
+      background_provider: "Google Gemini",
+    }),
     addonSetModelsLocalOnly: async (_id, on) => {
       localOnly = on;
       return null;

@@ -4,7 +4,7 @@ import type { Api } from "../ipc/commands";
 import { mockAddons } from "../ipc/mockAddons";
 import type { AddonConsentRequest, NodeShown } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
-import { AddonsPage } from "./Addons";
+import { AddonsPage, cloudQuestionBody } from "./Addons";
 import { allowedFromText } from "./NodeAddons";
 import { scheduleText, runText, tokensText } from "./addonText";
 import { TooltipProvider } from "./primitives";
@@ -213,21 +213,91 @@ describe("Settings › Add-ons", () => {
 
   it("turning Local models only off asks once, defaults to Keep local only, and sends the consent", async () => {
     const addonSetModelsLocalOnly = vi.fn(async () => null);
-    const addonCloudConsentBegin = vi.fn(async () => "token-1");
+    const addonCloudConsentBegin = vi.fn(async () => ({
+      token: "token-1",
+      chat_provider: "OpenAI",
+      background_provider: "Google Gemini",
+    }));
     wrap(<AddonsPage api={withModels({ addonSetModelsLocalOnly, addonCloudConsentBegin })} />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
     const local = await screen.findByRole("switch", { name: "Local models only for Daily brief" });
     fireEvent.click(local);
     const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByText("Let Daily brief use a cloud model?")).toBeTruthy();
+    expect(within(dialog).getByText("Let Daily brief use cloud models?")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Daily brief reads your mail and other content. If you allow this, what it reads may be sent to your Chat model’s provider (OpenAI) and your Background model’s provider (Google Gemini). Each provider’s terms apply.",
+      ),
+    ).toBeTruthy();
     const keep = within(dialog).getByRole("button", { name: "Keep local only" });
     await waitFor(() => expect(document.activeElement).toBe(keep));
     expect(addonSetModelsLocalOnly).not.toHaveBeenCalled();
-    const allow = within(dialog).getByRole("button", { name: "Allow cloud" }) as HTMLButtonElement;
+    const allow = within(dialog).getByRole("button", { name: "Allow cloud models" }) as HTMLButtonElement;
     await waitFor(() => expect(allow.disabled).toBe(false));
     fireEvent.click(allow);
     await waitFor(() => expect(addonSetModelsLocalOnly).toHaveBeenCalledWith("brief", false, "token-1"));
     expect(addonCloudConsentBegin).toHaveBeenCalledWith("brief");
+  });
+
+  it("the question names only the cloud providers there are", () => {
+    const body = (chat: string | null, background: string | null) =>
+      cloudQuestionBody("Daily brief", { token: "t", chat_provider: chat, background_provider: background });
+    expect(body(null, "Google Gemini")).toBe(
+      "Daily brief reads your mail and other content. If you allow this, what it reads may be sent to your Background model’s provider (Google Gemini). Each provider’s terms apply.",
+    );
+    expect(body("OpenAI", "Google Gemini")).toContain(
+      "your Chat model’s provider (OpenAI) and your Background model’s provider (Google Gemini)",
+    );
+  });
+
+  it("a Background run refused for the old answer offers Review…, which opens the question", async () => {
+    const text =
+      "Daily brief didn\u2019t run: your Background model is a cloud model (Google Gemini), and you allowed Daily brief only your Chat model\u2019s provider.";
+    const m = mockAddons();
+    const addonCloudConsentBegin = vi.fn(async () => ({
+      token: "token-2",
+      chat_provider: "OpenAI",
+      background_provider: "Google Gemini",
+    }));
+    const refused = withModels({
+      addonCloudConsentBegin,
+      addonDetail: async (id: string) => {
+        const d = await m.addonDetail(id);
+        return { ...d, summary: { ...d.summary, cloud_refused: text, cloud_review: true } };
+      },
+    });
+    wrap(<AddonsPage api={refused} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText(text)).toBeTruthy();
+    fireEvent.click(within(page).getByRole("button", { name: "Review…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Let Daily brief use cloud models?")).toBeTruthy();
+    expect(addonCloudConsentBegin).toHaveBeenCalledWith("brief");
+  });
+
+  it("the help under Local models only says what the old answer covers, and what the new one does", async () => {
+    for (const [covers, help] of [
+      [
+        false,
+        "Uses your Chat model wherever it runs. Background jobs use only models on this computer until you allow more.",
+      ],
+      [true, "Uses your Chat and Background models wherever they run."],
+    ] as const) {
+      const base = withModels();
+      const off = api({
+        ...base,
+        addonDetail: async (id: string) => ({
+          ...(await base.addonDetail(id)),
+          models_local_only: false,
+          cloud_covers_background: covers,
+        }),
+      } as Partial<Api>);
+      const { unmount } = wrap(<AddonsPage api={off} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+      expect(await screen.findByText(help)).toBeTruthy();
+      unmount();
+    }
   });
 
   it("a run refused by Local models only says so on the page and on the row", async () => {

@@ -77,14 +77,25 @@ pub struct Addons {
     state: Mutex<Weak<AppState>>,
     /// One-time consents to let an add-on use a cloud model: (token, add-on, issued).
     cloud_consents: Mutex<Vec<(String, PluginId, std::time::Instant)>>,
-    /// Add-ons whose last model run was refused by "Local models only": shown on their page
-    /// and row until a run gets a model or the switch goes off, with the name of the slot
-    /// whose model was refused ("Chat" or "Background").
-    cloud_refused: Mutex<std::collections::HashMap<PluginId, &'static str>>,
+    /// Add-ons whose last model run was refused, by "Local models only" or by a cloud
+    /// consent that doesn't cover the model: shown on their page and row until a run gets a
+    /// model or the person answers the question.
+    cloud_refused: Mutex<std::collections::HashMap<PluginId, Refused>>,
     /// Each add-on's own database, once opened (#600).
     pub(crate) dbs: db::Dbs,
     /// Add-on views: who listens for redraws, and what each view last drew (#534).
     views: Mutex<views::ViewState>,
+}
+
+/// Why an add-on's last model run was refused (the warning on its page and row).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// "Local models only" is on and the model of the slot ("Chat" or "Background") is in the
+    /// cloud.
+    LocalOnly(&'static str),
+    /// The cloud consent covers the Chat model's provider only, and the Background model is
+    /// a cloud model of this provider.
+    BackgroundProvider(String),
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -456,7 +467,7 @@ impl Addons {
                 e,
                 &st,
                 waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-                self.refused(&e.manifest.id),
+                self.refused(&e.manifest.id).as_ref(),
             );
             s.budget_reached = reached
                 .at
@@ -484,10 +495,10 @@ impl Addons {
     }
 
     /// Records whether `plugin`'s last model run was refused by "Local models only".
-    pub(crate) fn note_cloud_refused(&self, plugin: &PluginId, refused: Option<&'static str>) {
+    pub(crate) fn note_cloud_refused(&self, plugin: &PluginId, refused: Option<Refused>) {
         let mut s = lock(&self.cloud_refused);
         let changed = match refused {
-            Some(slot) => s.insert(plugin.clone(), slot) != Some(slot),
+            Some(r) => s.insert(plugin.clone(), r.clone()) != Some(r),
             None => s.remove(plugin).is_some(),
         };
         drop(s);
@@ -496,8 +507,8 @@ impl Addons {
         }
     }
 
-    fn refused(&self, plugin: &PluginId) -> Option<&'static str> {
-        lock(&self.cloud_refused).get(plugin).copied()
+    fn refused(&self, plugin: &PluginId) -> Option<Refused> {
+        lock(&self.cloud_refused).get(plugin).cloned()
     }
 
     fn installed(&self, id: &str) -> Result<PluginId, String> {
@@ -573,6 +584,9 @@ impl Addons {
         let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
         let models_local_only =
             store::models_local_only(&db, &e.manifest.id).map_err(|e| e.to_string())?;
+        let cloud_covers_background = store::cloud_consent_version(&db, &e.manifest.id)
+            .map_err(|e| e.to_string())?
+            >= store::CLOUD_CONSENT_BOTH;
         drop(db);
         let permissions = e
             .manifest
@@ -599,7 +613,7 @@ impl Addons {
             e,
             &st,
             waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-            self.refused(&e.manifest.id),
+            self.refused(&e.manifest.id).as_ref(),
         );
         summary.budget_reached = reached
             .at
@@ -625,6 +639,7 @@ impl Addons {
             jobs,
             held: jobs::held_for(state, &plugin)?,
             models_local_only,
+            cloud_covers_background,
         })
     }
 
@@ -998,6 +1013,9 @@ pub struct AddonSummary {
     /// Set when "Local models only" refused its last model run: the warning on its page
     /// and row.
     pub cloud_refused: Option<String>,
+    /// `cloud_refused` is the one the "Review…" button answers: the question about the cloud
+    /// models of both providers.
+    pub cloud_review: bool,
     /// Unix seconds when today's use reached the daily token budget, for an add-on with a job
     /// turned on: its row's "Budget reached" badge and the message on its page.
     pub budget_reached: Option<i64>,
@@ -1007,7 +1025,7 @@ fn summary(
     e: &Entry,
     st: &store::AddonState,
     waiting: usize,
-    refused: Option<&str>,
+    refused: Option<&Refused>,
 ) -> AddonSummary {
     let state = if e.not_running.is_some() {
         "not_running"
@@ -1026,7 +1044,13 @@ fn summary(
             && (st.asked_version.is_none() || !store::not_asked(st, &e.manifest).is_empty()),
         waiting,
         has_jobs: e.registrations.as_ref().is_some_and(|r| !r.jobs.is_empty()),
-        cloud_refused: refused.map(|slot| cloud_refused_text(&e.manifest.name, slot)),
+        cloud_refused: refused.map(|r| match r {
+            Refused::LocalOnly(slot) => cloud_refused_text(&e.manifest.name, slot),
+            Refused::BackgroundProvider(provider) => {
+                model::background_cloud_needs_new_consent(&e.manifest.name, provider)
+            }
+        }),
+        cloud_review: matches!(refused, Some(Refused::BackgroundProvider(_))),
         budget_reached: None,
     }
 }
@@ -1092,6 +1116,9 @@ pub struct AddonDetail {
     pub held: Vec<jobs::HeldView>,
     /// "Local models only" for its use of the person's models (#272).
     pub models_local_only: bool,
+    /// The cloud consent names both the Chat and the Background model's providers (the
+    /// help under "Local models only" says which).
+    pub cloud_covers_background: bool,
 }
 
 /// A tool an add-on adds, as its page shows it.

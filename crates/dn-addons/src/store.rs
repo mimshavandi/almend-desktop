@@ -112,8 +112,8 @@ pub fn migrations() -> &'static [&'static str] {
         // migration is never edited once it may have run.
         "DROP TABLE IF EXISTS app_addon_consent_nonces;",
         // What a "Local models only: off" consent covered. 1 is the first wording, which named
-        // the Chat model's provider only; every row made before this column is 1. No path
-        // writes a later version until the wording for both slots is approved.
+        // the Chat model's provider only; every row made before this column is 1. 2 is the
+        // wording that names the Chat and the Background model's providers.
         "ALTER TABLE app_addon_state ADD COLUMN cloud_consent_version INTEGER NOT NULL DEFAULT 1;",
     ]
 }
@@ -214,10 +214,20 @@ pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
     write_models_local_only(conn, plugin, true)
 }
 
-/// Turns "Local models only" off for `plugin`. Only [`super::Addons::set_models_local_only`]
-/// calls it, after the person confirmed the one-time consent dialog.
+/// The version of the cloud consent that names both providers (see
+/// [`cloud_consent_version`]).
+pub const CLOUD_CONSENT_BOTH: i64 = 2;
+
+/// Turns "Local models only" off for `plugin`, under the consent that names the Chat and the
+/// Background model's providers. Only [`super::Addons::set_models_local_only`] calls it, after
+/// the person confirmed the one-time consent dialog.
 pub fn allow_cloud_models(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
-    write_models_local_only(conn, plugin, false)
+    write_models_local_only(conn, plugin, false)?;
+    conn.execute(
+        "UPDATE app_addon_state SET cloud_consent_version = ?2 WHERE plugin_id = ?1",
+        params![plugin.as_str(), CLOUD_CONSENT_BOTH],
+    )?;
+    Ok(())
 }
 
 /// Sets the switch either way, for tests (also the app's, through `test-util`).
@@ -757,6 +767,22 @@ mod tests {
 
     fn id(s: &str) -> PluginId {
         PluginId::new(s).unwrap()
+    }
+
+    #[test]
+    fn allowing_cloud_models_records_the_wording_that_names_both_providers() {
+        let c = db();
+        let p = id("brief");
+        assert_eq!(cloud_consent_version(&c, &p).unwrap(), 1);
+        // A consent from before the wording that names both providers stays at 1.
+        set_models_local_only(&c, &p, false).unwrap();
+        assert_eq!(cloud_consent_version(&c, &p).unwrap(), 1);
+        allow_cloud_models(&c, &p).unwrap();
+        assert!(!models_local_only(&c, &p).unwrap());
+        assert_eq!(cloud_consent_version(&c, &p).unwrap(), CLOUD_CONSENT_BOTH);
+        // Keeping models local again doesn't unsay it; the next "off" asks again anyway.
+        keep_models_local(&c, &p).unwrap();
+        assert!(models_local_only(&c, &p).unwrap());
     }
 
     #[test]
