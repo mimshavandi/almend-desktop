@@ -10,7 +10,7 @@ import {
   type Id,
   type ProjectSummary,
 } from "../ipc/types";
-import { originHelp, permissionHelp, permissionLabel, sortPermissions } from "./addonText";
+import { nodeOriginHelp, originHelp, permissionHelp, permissionLabel, sortPermissions } from "./addonText";
 import { Dialog } from "./Dialog";
 import { Button, InlineMessage, Select } from "./primitives";
 import { useToast } from "./toast";
@@ -49,7 +49,10 @@ export function AddonConsent({
   const perms = sortPermissions(request.permissions);
   const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set(kept.map((k) => k.permission)));
   // Services with data rules whose content it may read, chosen here (ADR-0022 Amendment A).
-  const [origins, setOrigins] = useState<Set<string>>(new Set());
+  // On a Node, the ones it reads already are listed ticked, and signed again only if left so.
+  const [origins, setOrigins] = useState<Set<string>>(
+    new Set(node === undefined ? [] : (request.origins ?? []).filter((o) => o.granted).map((o) => o.origin)),
+  );
   const [chatsAll, setChatsAll] = useState(false);
   const [chatProjects, setChatProjects] = useState<Set<Id>>(new Set());
   const [knowledge, setKnowledge] = useState<Set<Id>>(new Set());
@@ -83,6 +86,7 @@ export function AddonConsent({
       chats_all: chatsAll,
       chats_projects: [...chatProjects],
       knowledge_projects: [...knowledge],
+      ...(node === undefined || (request.origins ?? []).length === 0 ? {} : { origins: [...origins] }),
     };
     try {
       if (node === undefined) await api.addonConsent(request.id, asked, answer);
@@ -121,6 +125,7 @@ export function AddonConsent({
       } else if (errorCode(e) === "node_refused") {
         // The Node's list is the truth: it is read again, and nothing is allowed.
         setAllowed(new Set());
+        setOrigins(new Set());
         setError(`${node} refused it: ${errorMessage(e)}`);
         onChanged?.();
       } else setError(`Couldn't send your choices to ${node}. Nothing was allowed. ${errorMessage(e)}`);
@@ -225,8 +230,7 @@ export function AddonConsent({
             </li>
           );
         })}
-        {/* Service grants are this device's: a Node's consent doesn't carry them (yet). */}
-        {(node === undefined ? (request.origins ?? []) : []).map((o) => {
+        {(request.origins ?? []).map((o) => {
           const id = `${base}-origin-${o.origin}`;
           return (
             <li key={o.origin} className="addon-check-item">
@@ -244,10 +248,10 @@ export function AddonConsent({
                   })
                 }
               />
-              <label htmlFor={id}>Read what {o.service} returns</label>
+              <label htmlFor={id}>{node === undefined ? `Read what ${o.service} returns` : `Read what ${o.service} returns on ${node}`}</label>
               <div className="addon-check-more">
                 <span id={`${id}-d`} className="dn-help">
-                  {originHelp(request.name, o.service, false)}
+                  {node === undefined ? originHelp(request.name, o.service, false) : nodeOriginHelp(request.name, o.service, node)}
                 </span>
               </div>
             </li>

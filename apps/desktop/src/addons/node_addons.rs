@@ -96,14 +96,48 @@ fn dotted(p: Permission) -> &'static str {
 
 /// What the Node lists, as the window shows it. A request this version can't read isn't
 /// shown and can't be allowed.
-pub fn view(node: &str, addons: &[NodeAddon]) -> NodeAddons {
+/// `servers` are the Connect services the Node has, by id and the name to show.
+pub fn view(node: &str, addons: &[NodeAddon], servers: &[(String, String)]) -> NodeAddons {
     NodeAddons {
         node: node.to_owned(),
-        addons: addons.iter().map(row).collect(),
+        addons: addons.iter().map(|a| row(a, servers)).collect(),
     }
 }
 
-fn row(a: &NodeAddon) -> NodeAddonRow {
+/// The Node's services the add-on's `tools.call` requests reach, to be asked with the rest:
+/// ticked when it reads them already (ADR-0022 Amendment A, design AddonServerGrant).
+fn origin_rows(
+    a: &NodeAddon,
+    requests: &[(&str, PermissionRequest)],
+    servers: &[(String, String)],
+) -> Vec<super::OriginView> {
+    servers
+        .iter()
+        .filter(|(id, _)| requested_by(requests, id).is_some())
+        .map(|(id, service)| {
+            let origin = format!("mcp:{id}");
+            super::OriginView {
+                granted: a.origins.contains(&origin),
+                origin,
+                service: service.clone(),
+            }
+        })
+        .collect()
+}
+
+/// The hash of the add-on's `tools.call` request that reaches tool server `server`'s tools.
+fn requested_by<'a>(requests: &[(&'a str, PermissionRequest)], server: &str) -> Option<&'a str> {
+    requests.iter().find_map(|(h, r)| match r {
+        PermissionRequest::ToolsCall { tools }
+            if tools.iter().any(|t| super::pattern_reaches(t, server)) =>
+        {
+            Some(*h)
+        }
+        _ => None,
+    })
+}
+
+fn row(a: &NodeAddon, servers: &[(String, String)]) -> NodeAddonRow {
     let requests: Vec<(&str, PermissionRequest)> = a
         .permissions
         .iter()
@@ -222,7 +256,7 @@ fn row(a: &NodeAddon) -> NodeAddonRow {
             version: a.version.clone(),
             first,
             permissions,
-            origins: Vec::new(),
+            origins: origin_rows(a, &requests, servers),
         },
         shown,
         kept,
@@ -474,6 +508,32 @@ pub fn build_consent(
             },
         ));
     }
+    // The services the person ticked, each through the add-on's own request that reaches its
+    // tools. Never a cloud choice from here.
+    let requests: Vec<(&str, PermissionRequest)> = addon
+        .permissions
+        .iter()
+        .filter_map(|r| {
+            let req: PermissionRequest = serde_json::from_value(r.request.clone()).ok()?;
+            Some((r.request_sha256.as_str(), req))
+        })
+        .collect();
+    for chosen in &answer.origins {
+        let server = chosen
+            .strip_prefix("mcp:")
+            .ok_or_else(|| CHANGED.to_owned())?;
+        let by = requested_by(&requests, server).ok_or_else(|| CHANGED.to_owned())?;
+        let origin = dn_core::origin::OriginId::mcp(server)
+            .map_err(|e| format!("a service name this app can't read: {e}"))?;
+        if body.origins.iter().any(|o| o.origin == origin) {
+            continue;
+        }
+        body.origins.push(dn_addons::load::SignedOrigin {
+            origin,
+            request_sha256: hash(by)?,
+            cloud: false,
+        });
+    }
     let (message, signature) = body.sign(keys)?;
     Ok(Built {
         message,
@@ -679,6 +739,72 @@ mod tests {
         assert_eq!(allowed, [true, false, false, true]);
     }
 
+    fn with_origins(origins: &[&str]) -> ConsentAnswer {
+        ConsentAnswer {
+            origins: origins.iter().map(|s| (*s).to_owned()).collect(),
+            ..answer(&["tools.call"])
+        }
+    }
+
+    /// The dialog lists each of the Node's services the add-on's tools reach, ticked when it
+    /// reads it already, and no other.
+    #[test]
+    fn the_dialog_offers_the_nodes_services_its_tools_reach() {
+        let mut a = listed();
+        let servers = vec![
+            ("google-gmail".to_owned(), "Gmail".to_owned()),
+            ("linear".to_owned(), "Linear".to_owned()),
+        ];
+        let rows = view("Home", std::slice::from_ref(&a), &servers).addons[0]
+            .consent
+            .origins
+            .clone();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(
+            (
+                rows[0].origin.as_str(),
+                rows[0].service.as_str(),
+                rows[0].granted
+            ),
+            ("mcp:google-gmail", "Gmail", false)
+        );
+        a.origins = vec!["mcp:google-gmail".into()];
+        let rows = view("Home", &[a], &servers).addons[0]
+            .consent
+            .origins
+            .clone();
+        assert!(rows[0].granted);
+    }
+
+    /// A ticked service is signed through the request that reaches its tools, and the Node's
+    /// own check accepts it; unticked, nothing is signed; a service no request reaches is
+    /// never signed.
+    #[test]
+    fn a_ticked_service_is_signed_through_its_request_and_nothing_else_is() {
+        let w = world();
+        let a = listed();
+        let sh = shown(&a, &["tools.call"]);
+        let b = build(&w, &a, &sh, &with_origins(&["mcp:google-gmail"]), &[]).unwrap();
+        let v = verify(&w, &b);
+        let got: Vec<_> = v
+            .grants
+            .origins
+            .iter()
+            .map(|o| (o.origin.as_str().to_owned(), o.cloud))
+            .collect();
+        assert_eq!(got, [("mcp:google-gmail".to_owned(), false)]);
+        let none = build(&w, &a, &sh, &with_origins(&[]), &[]).unwrap();
+        assert!(verify(&w, &none).grants.origins.is_empty());
+        assert_eq!(
+            build(&w, &a, &sh, &with_origins(&["mcp:linear"]), &[]).unwrap_err(),
+            CHANGED
+        );
+        assert_eq!(
+            build(&w, &a, &sh, &with_origins(&["google-gmail"]), &[]).unwrap_err(),
+            CHANGED
+        );
+    }
+
     /// A Node that changes a request between showing it and the click (a host swapped, a
     /// different manifest, a request gone) gets nothing signed.
     #[test]
@@ -866,7 +992,7 @@ mod tests {
     #[test]
     fn the_list_shows_what_to_ask_and_who_allowed_it() {
         let mut a = listed();
-        let v = view("Home server", std::slice::from_ref(&a));
+        let v = view("Home server", std::slice::from_ref(&a), &[]);
         let row = &v.addons[0];
         assert!(row.needs_consent && row.consent.first);
         assert_eq!(row.state, "off");
@@ -885,7 +1011,7 @@ mod tests {
             holds: false,
         });
         a.needs_consent = vec![a.permissions[1].request_sha256.clone()];
-        let row = &view("Home server", &[a.clone()]).addons[0].clone();
+        let row = &view("Home server", &[a.clone()], &[]).addons[0].clone();
         assert_eq!(row.state, "running");
         let from = row.allowed_from.as_ref().unwrap();
         assert!(from.removed);
@@ -938,7 +1064,7 @@ mod tests {
             scope: cloud.clone(),
         }];
         a.needs_consent = vec![a.permissions[1].request_sha256.clone()];
-        let row = view("Node", std::slice::from_ref(&a)).addons.remove(0);
+        let row = view("Node", std::slice::from_ref(&a), &[]).addons.remove(0);
         assert_eq!(row.kept.len(), 1);
         assert_eq!(row.kept[0].from, "Office laptop");
         assert_eq!(row.kept[0].scope, "Including cloud models");

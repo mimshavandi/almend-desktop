@@ -1279,6 +1279,8 @@ export interface AddonConsentAnswer {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** A Node's dialog: the services (`mcp:<server>`) whose results it may read there. */
+  origins?: string[];
 }
 
 // ---- Settings › Memory (MemorySettings)

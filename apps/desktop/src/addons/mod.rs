@@ -994,6 +994,9 @@ pub struct ConsentAnswer {
     pub chats_projects: Vec<dn_core::Id>,
     #[serde(default)]
     pub knowledge_projects: Vec<dn_core::Id>,
+    /// A Node's dialog: the services (`mcp:<server>`) whose results the add-on may read there.
+    #[serde(default)]
+    pub origins: Vec<String>,
 }
 
 /// A row of the list.
@@ -1094,7 +1097,7 @@ pub struct OriginView {
 
 /// Whether the tool pattern `pattern` (an exact id or a prefix ending in `*`) can match a
 /// tool of tool server `server`.
-fn pattern_reaches(pattern: &str, server: &str) -> bool {
+pub(crate) fn pattern_reaches(pattern: &str, server: &str) -> bool {
     let probe = format!("mcp.{server}.");
     match pattern.strip_suffix('*') {
         Some(prefix) => prefix.starts_with(&probe) || probe.starts_with(prefix),

@@ -181,7 +181,27 @@ pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons
     let answer = dn_sync::transport::request_addons(&mut ch).await;
     let _ = ch.close().await;
     let (name, _, addons) = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
-    Ok(super::node_addons::view(&name, &addons))
+    // The Node's connected services, for the rows that let an add-on read what they return.
+    // A Node that can't say (an older one) shows none.
+    let servers = match crate::node::member_channel(state.inner()).await {
+        Ok((_, _, mut ch)) => {
+            let list = dn_sync::transport::request_connect_servers(&mut ch).await;
+            let _ = ch.close().await;
+            let names = crate::connect::load().ok();
+            list.unwrap_or_default()
+                .into_iter()
+                .map(|s| {
+                    let service = names
+                        .as_ref()
+                        .and_then(|c| c.entries.iter().find(|e| e.id == s.server))
+                        .map_or_else(|| s.server.clone(), |e| e.service.clone());
+                    (s.server, service)
+                })
+                .collect()
+        }
+        Err(_) => Vec::new(),
+    };
+    Ok(super::node_addons::view(&name, &addons, &servers))
 }
 
 /// The person's choice for a Node's add-on: signed here with this computer's key and sent

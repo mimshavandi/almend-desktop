@@ -58,13 +58,16 @@ describe("AddonConsent", () => {
     });
   });
 
-  it("shows no service rows in a Node's dialog, and a ticked one can't be sent", async () => {
+  it("a Node's dialog asks to read what a service returns there, unticked, and sends only ticked ones with the answer", async () => {
     const nodeAddonConsent = vi.fn(async () => null);
     const addonSetOriginGrant = vi.fn(async () => null);
     const withGmail: AddonConsentRequest = {
       ...request,
       permissions: [{ permission: "tools.call", asked: false, allowed: false, tools: ["mcp.gmail.*"], hosts: [] }],
-      origins: [{ origin: "mcp:gmail", service: "Gmail", granted: false }],
+      origins: [
+        { origin: "mcp:gmail", service: "Gmail", granted: false },
+        { origin: "mcp:linear", service: "Linear", granted: true },
+      ],
     };
     wrap(
       <AddonConsent
@@ -75,12 +78,20 @@ describe("AddonConsent", () => {
         onDone={() => {}}
       />,
     );
-    expect(screen.queryByLabelText("Read what Gmail returns")).toBeNull();
+    const gmail = screen.getByLabelText("Read what Gmail returns on Home server") as HTMLInputElement;
+    const linear = screen.getByLabelText("Read what Linear returns on Home server") as HTMLInputElement;
+    // Not preselected, but what it reads already is listed ticked.
+    expect(gmail.checked).toBe(false);
+    expect(linear.checked).toBe(true);
+    expect(screen.getByText(/can read what Gmail's tools return when its jobs on Home server use them/)).toBeTruthy();
+    fireEvent.click(gmail);
+    fireEvent.click(linear);
     fireEvent.click(screen.getByRole("button", { name: "Allow on Home server" }));
     await waitFor(() => expect(nodeAddonConsent).toHaveBeenCalled());
+    const sent = (nodeAddonConsent.mock.calls[0] as unknown as [string, unknown, { origins: string[] }])[2];
+    expect(sent.origins).toEqual(["mcp:gmail"]);
+    // The grant travels in the Node's signed consent, not as this computer's own.
     expect(addonSetOriginGrant).not.toHaveBeenCalled();
-    // Nothing was allowed there, so the toast says it runs without extra permissions.
-    expect(await screen.findByText(/runs on Home server without extra permissions/)).toBeTruthy();
   });
 
   it("keeps the choices and says so when saving fails", async () => {
