@@ -405,6 +405,12 @@ Your Node ‹Work laptop› isn't available. You can set up
   [ Use recovery code ]      Set up at once, with your code
   [ Wait 72 hours ]          Nothing changes until you finish
 
+  Why wait? So no one who briefly gets hold of your unlocked
+  phone can take over your Node. If this wasn't you, tap Cancel
+  on any of your devices. If your old computer comes back online
+  during the wait, the recovery stops by itself. Have your
+  recovery code? Use it to finish now.
+
 [ Cancel ]
 ```
 
@@ -414,6 +420,11 @@ Your Node ‹Work laptop› isn't available. You can set up
 Recovering your Node
 ‹New desktop› will become your Node. 71 hours left.
 If ‹Work laptop› comes back online, this stops by itself.
+Why wait? [ Why? ]  opens: "So no one who briefly gets hold of your
+unlocked phone can take over your Node. If this wasn't you, tap
+Cancel on any of your devices. If your old computer comes back
+online during the wait, the recovery stops by itself. Have your
+recovery code? Use it to finish now."
 [ Cancel recovery ]
 
 (after 72 hours, on the phone that started it)
