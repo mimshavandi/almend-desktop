@@ -64,7 +64,6 @@ const PROGRAM_ENDINGS: &[&str] = &[
     "msp",
     "vbs",
     "vbe",
-    "js",
     "jse",
     "wsf",
     "wsh",
@@ -76,10 +75,7 @@ const PROGRAM_ENDINGS: &[&str] = &[
     "msc",
     "gadget",
     "appref-ms",
-    "py",
     "pyw",
-    "rb",
-    "pl",
     "scpt",
     "scptd",
     "workflow",
@@ -99,6 +95,48 @@ const PROGRAM_ENDINGS: &[&str] = &[
     "ps1xml",
     "psc1",
     "cab",
+    // Windows: opened or parsed by the shell just by showing the folder, or run by a host.
+    "library-ms",
+    "search-ms",
+    "scf",
+    "url",
+    "settingcontent-ms",
+    "appinstaller",
+    "msix",
+    "appx",
+    "application",
+    "jnlp",
+    "inf",
+    "sct",
+    "wsc",
+    "ws",
+    "wsf",
+    "vb",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "psd1",
+    "xll",
+    "msi",
+    "msp",
+    "hta",
+    "lnk",
+    "reg",
+    "jar",
+    // Packages and shortcuts. (Pages and scripts people save on purpose, such as .html, .svg,
+    // .js and .py, keep their names: the downloaded mark covers them.)
+    "mht",
+    "mhtml",
+    "deb",
+    "rpm",
+    "pkg",
+    "mpkg",
+    "dmg",
+    "fileloc",
+    "webloc",
+    "terminal",
+    "workflow",
 ];
 
 /// Whether the host may save a file under `suggested`, and under what final name.
@@ -132,8 +170,11 @@ pub fn save_name(suggested: &str) -> Result<SaveName, NameError> {
         .trim_end()
         .to_ascii_uppercase();
     let numbered = |p: &str| {
-        stem.strip_prefix(p)
-            .is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
+        stem.strip_prefix(p).is_some_and(|n| {
+            n.chars().count() == 1
+                && n.chars()
+                    .all(|c| c.is_ascii_digit() || matches!(c, '¹' | '²' | '³'))
+        })
     };
     if matches!(
         stem.as_str(),
@@ -226,10 +267,28 @@ pub fn size_text(bytes: u64) -> String {
     }
 }
 
+/// Zero-width and direction-changing characters (Unicode category Cf, the ones that matter).
+fn is_format_char(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}')
+}
+
 /// The native confirm before the save dialog. `title` must already be sanitised (one short
 /// plain line), as the title in the model's system line is.
 pub fn save_confirm_text(name: &SaveName, bytes: u64, title: &str) -> String {
-    let mut text = format!("Save {} ({}) from {}?", name.name, size_text(bytes), title);
+    // The title is quoted, and its invisible and direction-changing characters are gone, so it
+    // can't read as the host's own words or reorder what follows it.
+    let title: String = title
+        .chars()
+        .filter(|c| !c.is_control() && !is_format_char(*c))
+        .collect();
+    let mut text = format!(
+        "Save {} ({}) from \u{201c}{}\u{201d}?",
+        name.name,
+        size_text(bytes),
+        title
+    );
     if name.made_safe {
         text.push_str("\n\nThe name ends like a program, so \u{201c}.txt\u{201d} was added.");
     }
@@ -326,13 +385,29 @@ fn refused(r: DialogRefused) -> BridgeError {
 /// and never a path. Checked by the caller: the render, the grant, the chat.
 pub async fn open(
     app: &tauri::AppHandle,
-    _state: &AppState,
+    state: &AppState,
     dialogs: &Dialogs,
     artifact: Id,
 ) -> Result<Value, BridgeError> {
     let guard = dialogs.begin(artifact, Instant::now()).map_err(refused)?;
+    // The host names who is asking, so the picker can't pass for the app's own request.
+    let title = {
+        let db = state
+            .db()
+            .map_err(|_| err("failed", "Couldn't read this artifact"))?;
+        crate::artifact_model::clean_title(
+            &dn_artifacts::ArtifactStore::new(&db)
+                .get(artifact)
+                .map_err(|_| err("failed", "Couldn't read this artifact"))?
+                .title,
+        )
+    };
+    let title: String = title.chars().filter(|c| !is_format_char(*c)).collect();
     let (tx, rx) = tokio::sync::oneshot::channel();
-    let mut dialog = app.dialog().file();
+    let mut dialog = app
+        .dialog()
+        .file()
+        .set_title(format!("Open a file for \u{201c}{title}\u{201d}"));
     if let Some(w) = app.get_webview_window("main") {
         dialog = dialog.set_parent(&w);
     }
@@ -443,6 +518,7 @@ pub async fn save(
     version: u32,
     params: &Value,
 ) -> Result<Value, BridgeError> {
+    let guard = dialogs.begin(artifact, Instant::now()).map_err(refused)?;
     let request = parse_save(params)?;
     let title = {
         let (settings, db) = (
@@ -474,7 +550,6 @@ pub async fn save(
                 .title,
         )
     };
-    let guard = dialogs.begin(artifact, Instant::now()).map_err(refused)?;
     let main = app.get_webview_window("main");
     // The host's own words first: the name and size, so the dialog after it is no surprise.
     let (tx, rx) = tokio::sync::oneshot::channel();
@@ -519,8 +594,14 @@ pub async fn save(
             tracing::warn!("artifact file save failed: {e}");
             err("failed", "Couldn't save the file")
         })?;
+        // A file we can't mark isn't left behind unmarked (a USB stick or a share may refuse it).
         if let Err(e) = mark_downloaded(&path) {
             tracing::warn!("couldn't mark the saved file as downloaded: {e}");
+            let _ = std::fs::remove_file(&path);
+            return Err(err(
+                "failed",
+                "Couldn't save the file there: that place can't mark it as downloaded. Pick another place.",
+            ));
         }
         Ok(json!({ "saved": true }))
     })
@@ -635,11 +716,11 @@ mod tests {
         let plain = ok("plan.md");
         assert_eq!(
             save_confirm_text(&plain, 1_258_291, "Q4 plan"),
-            "Save plan.md (1.2 MB) from Q4 plan?"
+            "Save plan.md (1.2 MB) from \u{201c}Q4 plan\u{201d}?"
         );
         assert!(
             save_confirm_text(&ok("a.sh"), 812, "x")
-                .starts_with("Save a.sh.txt (812 bytes) from x?")
+                .starts_with("Save a.sh.txt (812 bytes) from \u{201c}x\u{201d}?")
         );
         assert!(save_confirm_text(&ok("a.sh"), 812, "x").contains("was added"));
         assert_eq!(size_text(2048), "2.0 KB");
@@ -753,5 +834,22 @@ mod tests {
             Some("failed")
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn windows_shell_endings_and_superscript_devices_are_handled() {
+        for n in ["share.library-ms", "a.SCF", "x.msix", "x.url"] {
+            assert!(save_name(n).unwrap().made_safe, "{n}");
+        }
+        assert!(!save_name("page.html").unwrap().made_safe);
+        assert_eq!(save_name("COM\u{b9}.txt"), Err(NameError::Reserved));
+        assert_eq!(save_name("lpt\u{b2}"), Err(NameError::Reserved));
+    }
+
+    #[test]
+    fn the_title_in_the_confirm_loses_direction_controls_and_is_quoted() {
+        let n = save_name("a.csv").unwrap();
+        let t = save_confirm_text(&n, 1, "Q4\u{202e}x\u{200b}y");
+        assert!(t.ends_with("from \u{201c}Q4xy\u{201d}?"), "{t}");
     }
 }
