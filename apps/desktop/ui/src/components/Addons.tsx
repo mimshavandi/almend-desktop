@@ -742,14 +742,15 @@ function LocalOnlyRow({
   );
 }
 
-/** The question's body: the approved text names the providers of the slots that are in the cloud. */
+/** The question's body: the approved text names the providers of the Chat and Background models. */
 export function cloudQuestionBody(name: string, b: CloudConsentBegun): string {
+  // No cloud Background model: the dialog that shipped before, word for word.
+  if (b.background_provider === null)
+    return `What ${name} reads (your chats, files or tool results) may then be sent to your Chat model’s provider.`;
   const to =
     b.chat_provider !== null && b.background_provider !== null
       ? `your Chat model’s provider (${b.chat_provider}) and your Background model’s provider (${b.background_provider})`
-      : b.background_provider !== null
-        ? `your Background model’s provider (${b.background_provider})`
-        : `your Chat model’s provider (${b.chat_provider ?? ""})`;
+      : `your Background model’s provider (${b.background_provider})`;
   return `${name} reads your mail and other content. If you allow this, what it reads may be sent to ${to}. Each provider’s terms apply.`;
 }
 
@@ -784,9 +785,9 @@ function CloudConsentQuestion({
           onClose();
         }
       }}
-      title={`Let ${name} use cloud models?`}
+      title={begun?.background_provider === null ? `Let ${name} use a cloud model?` : `Let ${name} use cloud models?`}
       cancelLabel="Keep local only"
-      confirmLabel="Allow cloud models"
+      confirmLabel={begun?.background_provider === null ? "Allow cloud" : "Allow cloud models"}
       busy={busy}
       error={error}
       onConfirm={() => {

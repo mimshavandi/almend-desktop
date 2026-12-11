@@ -245,6 +245,10 @@ describe("Settings › Add-ons", () => {
     expect(body(null, "Google Gemini")).toBe(
       "Daily brief reads your mail and other content. If you allow this, what it reads may be sent to your Background model’s provider (Google Gemini). Each provider’s terms apply.",
     );
+    // A local or unset Background model keeps the dialog that shipped before.
+    expect(body("OpenAI", null)).toBe(
+      "What Daily brief reads (your chats, files or tool results) may then be sent to your Chat model’s provider.",
+    );
     expect(body("OpenAI", "Google Gemini")).toContain(
       "your Chat model’s provider (OpenAI) and your Background model’s provider (Google Gemini)",
     );
