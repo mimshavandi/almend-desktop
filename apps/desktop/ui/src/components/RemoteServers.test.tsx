@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
 import type { ModelCatalog, RemoteServerStatus, RemoteServerView } from "../ipc/types";
 import { RemoteServersCard } from "./RemoteServers";
+import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
 afterEach(cleanup);
@@ -19,11 +20,13 @@ const ollama: RemoteServerView = {
   name: "Ollama",
   base_url: "http://localhost:11434/v1",
   key: "none",
+  address: { place: "this_computer", named: false },
+  forwards: null,
   models: [
-    { id: "qwen3:8b", model_ref: "remote:ollama:qwen3:8b", embedding: false, tool_support: "supported", tool_support_reported: true },
-    { id: "tiny", model_ref: "remote:ollama:tiny", embedding: false, tool_support: "unsupported", tool_support_reported: true },
-    { id: "mystery", model_ref: "remote:ollama:mystery", embedding: false, tool_support: "unknown", tool_support_reported: false },
-    { id: "nomic-embed-text", model_ref: "remote:ollama:nomic-embed-text", embedding: true, tool_support: "unsupported", tool_support_reported: true },
+    { id: "qwen3:8b", model_ref: "remote:ollama:qwen3:8b", embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+    { id: "tiny", model_ref: "remote:ollama:tiny", embedding: false, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+    { id: "mystery", model_ref: "remote:ollama:mystery", embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false, ollama_unchecked: false },
+    { id: "nomic-embed-text", model_ref: "remote:ollama:nomic-embed-text", embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
   ],
 };
 
@@ -32,6 +35,7 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
   let removed: RemoteServerView | null = null;
   const calls: unknown[][] = [];
   const queue = [...statuses];
+  const fail = { forwards: false };
   const catalog = (): ModelCatalog => ({
     slots: [],
     models: [],
@@ -46,8 +50,20 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
     compute: null,
   });
   const api = {
-    addRemoteServer: async (name: string, url: string, key: string | null) => {
-      calls.push(["add", name, url, key]);
+    serverAddress: async (url: string) => {
+      const host = new URL(url).hostname;
+      if (host === "localhost") return { place: "this_computer", named: false };
+      if (host.endsWith(".local")) return { place: "network", named: true };
+      return { place: "cloud", named: false };
+    },
+    setRemoteServerForwards: async (id: string, forwards: boolean) => {
+      calls.push(["forwards", id, forwards]);
+      if (fail.forwards) throw { code: "io", message: "disk full" };
+      servers = servers.map((s) => (s.id === id ? { ...s, forwards } : s));
+      return catalog();
+    },
+    addRemoteServer: async (name: string, url: string, key: string | null, forwards: boolean | null) => {
+      calls.push(["add", name, url, key, forwards]);
       if (url.startsWith("http://api.")) {
         throw { code: "invalid", message: "api.example.com isn't on this computer or your local network, so it needs https://." };
       }
@@ -85,15 +101,17 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
       return catalog();
     },
   } as unknown as Api;
-  return { api, calls, catalog, add: () => (servers = [ollama]) };
+  return { api, calls, catalog, fail, add: (s: RemoteServerView = ollama) => (servers = [s]) };
 }
 
 function Harness({ api, initial }: { api: Api; initial: ModelCatalog }) {
   const [c, setC] = useState(initial);
   return (
-    <ToastProvider>
-      <RemoteServersCard api={api} catalog={c} onCatalog={setC} />
-    </ToastProvider>
+    <TooltipProvider>
+      <ToastProvider>
+        <RemoteServersCard api={api} catalog={c} onCatalog={setC} />
+      </ToastProvider>
+    </TooltipProvider>
   );
 }
 
@@ -118,7 +136,7 @@ describe("RemoteServersCard", () => {
     fireEvent.change(screen.getByLabelText("API key (optional)"), { target: { value: "  " } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     const server = await screen.findByTestId("remote-server");
-    expect(f.calls[1]).toEqual(["add", "Ollama", "http://localhost:11434", null]);
+    expect(f.calls[1]).toEqual(["add", "Ollama", "http://localhost:11434", null, null]);
     // The form closes after adding; the server is checked once.
     await waitFor(() => expect(screen.queryByLabelText("Address")).toBeNull());
     expect(await within(server).findByText("Connected")).toBeTruthy();
@@ -171,5 +189,92 @@ describe("RemoteServersCard", () => {
     });
     await waitFor(() => expect(f.calls).toContainEqual(["restore", "ollama"]));
     expect(await screen.findByTestId("remote-server")).toBeTruthy();
+  });
+
+  it("asks whether a local server passes requests on, only for a local address", async () => {
+    const f = fake();
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    fireEvent.click(screen.getByRole("button", { name: "Add model server" }));
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "https://api.example.com" } });
+    await waitFor(() => expect(screen.queryByTestId("forwarding-question")).toBeNull());
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://studio.local:11434" } });
+    const q = await screen.findByTestId("forwarding-question");
+    const no = within(q).getByRole("radio", { name: /No, it answers by itself/ }) as HTMLInputElement;
+    const yes = within(q).getByRole("radio", { name: /Yes, it passes them on/ }) as HTMLInputElement;
+    expect(no.checked || yes.checked).toBe(false);
+    expect(within(q).getByText(/Not sure\? Leave it/)).toBeTruthy();
+    expect(screen.queryByTestId("named-host-help")).toBeNull();
+    fireEvent.click(no);
+    expect(screen.getByTestId("named-host-help").textContent).toContain("studio.local");
+    // Another address asks again.
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://localhost:11434" } });
+    await waitFor(() =>
+      expect((screen.getByRole("radio", { name: /No, it answers by itself/ }) as HTMLInputElement).checked).toBe(false),
+    );
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://studio.local:11434" } });
+    await waitFor(() =>
+      expect((screen.getByRole("radio", { name: /No, it answers by itself/ }) as HTMLInputElement).checked).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("radio", { name: /No, it answers by itself/ }));
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    await waitFor(() => expect(f.calls[0]).toEqual(["add", "", "http://studio.local:11434", null, false]));
+  });
+
+  it("shows where a server answers, and Answer, Change and a failed save", async () => {
+    const f = fake();
+    f.add();
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    expect(within(server).getByText("Not answered")).toBeTruthy();
+    expect(within(server).getByText(/treats it as a cloud service\. Answer to change that/)).toBeTruthy();
+
+    fireEvent.click(within(server).getByRole("button", { name: "Answer for Ollama" }));
+    let dialog = await screen.findByTestId("forwarding-dialog");
+    const save = within(dialog).getByRole("button", { name: "Save" });
+    expect((save as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(within(dialog).getByRole("radio", { name: /No, it answers by itself/ }));
+    expect(within(dialog).getByText(/goes to a local server without asking/)).toBeTruthy();
+    fireEvent.click(save);
+    await waitFor(() => expect(screen.queryByTestId("forwarding-dialog")).toBeNull());
+    expect(f.calls).toContainEqual(["forwards", "ollama", false]);
+    expect(await within(server).findByText("On this computer")).toBeTruthy();
+    const change = within(server).getByRole("button", { name: "Change where Ollama answers" });
+    await waitFor(() => expect(document.activeElement).toBe(change));
+    expect(screen.getByTestId("forwarding-announce").textContent).toBe("Ollama: On this computer");
+
+    // A failed save keeps the dialog and the previous answer.
+    f.fail.forwards = true;
+    fireEvent.click(change);
+    dialog = await screen.findByTestId("forwarding-dialog");
+    expect((within(dialog).getByRole("radio", { name: /No, it answers by itself/ }) as HTMLInputElement).checked).toBe(true);
+    fireEvent.click(within(dialog).getByRole("radio", { name: /Yes, it passes them on/ }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(await within(dialog).findByText("Couldn't save your answer. Try again.")).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    expect(within(server).getByText("On this computer")).toBeTruthy();
+  });
+
+  it("marks Ollama's cloud models and a cloud server", async () => {
+    const f = fake();
+    f.add({
+      ...ollama,
+      address: { place: "cloud", named: false },
+      models: [{ ...ollama.models[0]!, id: "gpt-oss:120b-cloud", ollama_cloud: true }],
+    });
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    expect(within(server).getByText("Cloud")).toBeTruthy();
+    expect(within(server).queryByRole("button", { name: /Answer for/ })).toBeNull();
+    expect(within(server).getByText("Ollama cloud")).toBeTruthy();
+    expect(within(server).getByText("Ollama runs this model on its cloud.")).toBeTruthy();
+  });
+
+  it("counts an Ollama model it couldn't check as cloud", async () => {
+    const f = fake();
+    f.add({ ...ollama, models: [{ ...ollama.models[0]!, ollama_unchecked: true }] });
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    expect(within(server).getByText("Not checked")).toBeTruthy();
+    expect(within(server).getByText(/so it treats it as cloud/)).toBeTruthy();
   });
 });
