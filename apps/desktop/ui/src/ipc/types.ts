@@ -1095,6 +1095,25 @@ export interface NodeAllowedFrom {
   at: number;
 }
 
+/** What the consent dialog showed for a Node's add-on, sent back with the answer: what is
+ * signed is exactly this, and a Node that changed meanwhile gets nothing signed. */
+export interface NodeShown {
+  manifest_sha256: string;
+  version: string;
+  requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+}
+
+/** A permission already in force on the Node, allowed from another computer: the dialog
+ * lists it ticked, and it is signed again only if it stays ticked. */
+export interface NodeKept {
+  permission: AddonPermission;
+  request_sha256: string;
+  from: string;
+  scope: string;
+  tools: string[];
+  hosts: string[];
+}
+
 /** One add-on a paired Node reports, as a row of the "On ‹Node›" card. */
 export interface NodeAddonRow {
   id: string;
@@ -1109,6 +1128,8 @@ export interface NodeAddonRow {
   allowed_from: NodeAllowedFrom | null;
   /** What the consent dialog lists, from the Node's own list. */
   consent: AddonConsentRequest;
+  shown: NodeShown;
+  kept: NodeKept[];
 }
 
 /** What a paired Node reports about its add-ons. */
@@ -1116,7 +1137,6 @@ export interface NodeAddons {
   /** The Node's name. */
   node: string;
   addons: NodeAddonRow[];
-  jobs_paused: boolean;
 }
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */
