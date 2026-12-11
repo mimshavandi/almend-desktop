@@ -9,7 +9,13 @@
 //! Each is a kind of signed message on the envelope in [`dn_sync::signed`]: the signer, the
 //! node, the time and the nonce are the envelope's, and the checks the envelope runs come
 //! first. This crate adds each kind's own fields and checks. Storing and running what was
-//! verified is the Node's.
+//! verified is the Node's, with two rules:
+//!
+//! - **Every kind goes through [`dn_sync::signed::apply`]**, which records the nonce and
+//!   checks `replaces` and the signer's membership in the transaction that writes. A
+//!   verified message that skips it can be replayed.
+//! - **A callback is checked by [`signin::check_callback`] inside the transaction that deletes
+//!   its pending sign-in**, so it is used once.
 
 pub mod remove;
 pub mod server;
@@ -49,6 +55,13 @@ pub enum Refusal {
     Invalid(String),
     /// The sealed callback isn't the one the signed message names.
     SealedMismatch,
+    /// A callback for a sign-in this Node didn't start, started by another desktop, for
+    /// another server, or not at its redirect address.
+    WrongSignin,
+    /// The sign-in ran out of time.
+    SigninExpired,
+    /// The callback's `state` isn't the sign-in's.
+    BadState,
 }
 
 impl Refusal {
@@ -73,6 +86,9 @@ impl Refusal {
             Self::Unsupported(_) => "unsupported",
             Self::Invalid(_) => "malformed",
             Self::SealedMismatch => "sealed_mismatch",
+            Self::WrongSignin => "wrong_signin",
+            Self::SigninExpired => "signin_expired",
+            Self::BadState => "bad_state",
         }
     }
 }
@@ -96,6 +112,11 @@ impl std::fmt::Display for Refusal {
             Self::SealedMismatch => {
                 f.write_str("the sealed callback isn't the one the message was signed for")
             }
+            Self::WrongSignin => f.write_str(
+                "the callback isn't for a sign-in this Node started for that desktop, server and address",
+            ),
+            Self::SigninExpired => f.write_str("the sign-in took too long; start it again"),
+            Self::BadState => f.write_str("the callback's state isn't the sign-in's"),
         }
     }
 }

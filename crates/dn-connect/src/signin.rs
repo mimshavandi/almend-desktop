@@ -62,6 +62,7 @@ fn check_redirect(uri: &str) -> Result<(), String> {
         .ok_or_else(bad)?;
     let (port, path) = rest.split_once('/').ok_or_else(bad)?;
     let port_ok = !port.is_empty()
+        && !port.starts_with('0')
         && port.len() <= 5
         && port.bytes().all(|b| b.is_ascii_digit())
         && port.parse::<u32>().is_ok_and(|p| (1..=65535).contains(&p));
@@ -242,4 +243,76 @@ pub fn verify_callback(
         server: p.server,
         signin_id,
     })
+}
+
+/// A sign-in the Node started and is waiting on: what it checks a callback against. It lives
+/// in the Node's memory for at most ten minutes (design note, section 2); the verifier never
+/// leaves it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct PendingSignin {
+    /// The sign-in id the Node made (16 random bytes).
+    pub id: [u8; 16],
+    pub server: String,
+    /// The desktop that started it: the only one whose callback counts.
+    pub signer: DeviceId,
+    /// The redirect address the desktop gave, which the callback must come back to.
+    pub redirect_uri: String,
+    /// The `state` the Node put in the authorization address.
+    pub state: String,
+    /// The PKCE verifier. Never printed.
+    pub verifier: String,
+    /// Unix milliseconds on the Node's clock.
+    pub expires_at: i64,
+}
+
+impl std::fmt::Debug for PendingSignin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PendingSignin")
+            .field("id", &hex(&self.id))
+            .field("server", &self.server)
+            .field("signer", &self.signer.to_hex())
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether a callback (opened by [`open_callback`] from a message [`verify_callback`] passed)
+/// is the answer to `pending`: the same sign-in, server and desktop, not expired, at the
+/// redirect address the sign-in started with, and carrying its `state`.
+///
+/// **The Node calls it inside the transaction that deletes the pending sign-in**, so a
+/// callback is used once: a replay finds no row. A refused callback deletes the row too.
+pub fn check_callback(
+    pending: &PendingSignin,
+    verified: &VerifiedCallback,
+    callback: &str,
+    now_ms: i64,
+) -> Result<(), Refusal> {
+    if verified.signin_id != pending.id
+        || verified.server != pending.server
+        || verified.envelope.signer != pending.signer
+    {
+        return Err(Refusal::WrongSignin);
+    }
+    if now_ms > pending.expires_at {
+        return Err(Refusal::SigninExpired);
+    }
+    // An exact prefix: the redirect address, then the query (or nothing).
+    let query = callback
+        .strip_prefix(pending.redirect_uri.as_str())
+        .and_then(|rest| rest.strip_prefix('?'))
+        .ok_or(Refusal::WrongSignin)?;
+    let mut states = query.split('&').filter_map(|kv| kv.strip_prefix("state="));
+    let (Some(state), None) = (states.next(), states.next()) else {
+        return Err(Refusal::BadState);
+    };
+    if !constant_time_eq(state.as_bytes(), pending.state.as_bytes()) {
+        return Err(Refusal::BadState);
+    }
+    Ok(())
+}
+
+/// Equal bytes, taking the same time whatever the first difference.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }

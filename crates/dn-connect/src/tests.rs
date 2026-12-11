@@ -312,6 +312,7 @@ fn a_sign_in_start_takes_only_a_loopback_redirect() {
         "http://localhost:54321/callback",
         "http://127.0.0.1/callback",
         "http://127.0.0.1:0/callback",
+        "http://127.0.0.1:054321/callback",
         "http://127.0.0.1:99999/callback",
         "http://127.0.0.1:1/cb?x=1",
         "http://127.0.0.1:1/cb#f",
@@ -371,4 +372,115 @@ fn a_sealed_callback_opens_only_for_its_node_and_sign_in() {
         signin::seal_callback(&w.node.public(), &id, &"a".repeat(signin::MAX_CALLBACK + 1))
             .is_err()
     );
+}
+
+/// A pending sign-in and the verified callback for it, for the callback checks.
+fn pending_and_callback(w: &World) -> (signin::PendingSignin, signin::VerifiedCallback) {
+    let id = [9u8; 16];
+    let pending = signin::PendingSignin {
+        id,
+        server: "linear".into(),
+        signer: w.laptop.id(),
+        redirect_uri: "http://127.0.0.1:54321/callback".into(),
+        state: "st4te_value-1".into(),
+        verifier: "secret-verifier".into(),
+        expires_at: NOW + 600_000,
+    };
+    let sealed = signin::seal_callback(&w.node.public(), &id, "x://y").unwrap();
+    let body = CallbackBody {
+        node: w.node.id(),
+        signer: w.laptop.id(),
+        signed_at: NOW,
+        nonce: [5; 16],
+        server: "linear".into(),
+        signin_id: id,
+        sealed_sha256: signin::sealed_sha256(&sealed),
+    };
+    let (m, s) = body.sign(&w.laptop).unwrap();
+    let v = signin::verify_callback(&m, &s, &sealed, &w.ctx()).unwrap();
+    (pending, v)
+}
+
+#[test]
+fn a_callback_is_the_answer_to_its_own_sign_in_only() {
+    let w = World::new();
+    let (p, v) = pending_and_callback(&w);
+    let url = "http://127.0.0.1:54321/callback?code=abc&state=st4te_value-1";
+    assert!(signin::check_callback(&p, &v, url, NOW).is_ok());
+
+    let code = |r: Result<(), Refusal>| r.unwrap_err().code();
+    // A wrong or missing or repeated state.
+    assert_eq!(
+        code(signin::check_callback(
+            &p,
+            &v,
+            "http://127.0.0.1:54321/callback?code=a&state=other",
+            NOW
+        )),
+        "bad_state"
+    );
+    assert_eq!(
+        code(signin::check_callback(
+            &p,
+            &v,
+            "http://127.0.0.1:54321/callback?code=a",
+            NOW
+        )),
+        "bad_state"
+    );
+    assert_eq!(
+        code(signin::check_callback(
+            &p,
+            &v,
+            &format!("{url}&state=st4te_value-1"),
+            NOW
+        )),
+        "bad_state"
+    );
+    // Not at the redirect address the sign-in started with (another port, path, host, or a
+    // longer path that merely starts with it).
+    for bad in [
+        "http://127.0.0.1:54322/callback?state=st4te_value-1",
+        "http://127.0.0.1:54321/other?state=st4te_value-1",
+        "http://127.0.0.1:54321/callbackx?state=st4te_value-1",
+        "http://evil.example/callback?state=st4te_value-1",
+        "http://127.0.0.1:54321/callback",
+    ] {
+        assert_eq!(
+            code(signin::check_callback(&p, &v, bad, NOW)),
+            "wrong_signin",
+            "{bad}"
+        );
+    }
+    // Expired.
+    assert_eq!(
+        code(signin::check_callback(&p, &v, url, p.expires_at + 1)),
+        "signin_expired"
+    );
+    // Another server, another sign-in, another desktop.
+    let mut other = p.clone();
+    other.server = "notion".into();
+    assert_eq!(
+        code(signin::check_callback(&other, &v, url, NOW)),
+        "wrong_signin"
+    );
+    let mut other = p.clone();
+    other.id = [1; 16];
+    assert_eq!(
+        code(signin::check_callback(&other, &v, url, NOW)),
+        "wrong_signin"
+    );
+    let mut other = p.clone();
+    other.signer = w.phone.id();
+    assert_eq!(
+        code(signin::check_callback(&other, &v, url, NOW)),
+        "wrong_signin"
+    );
+}
+
+#[test]
+fn a_pending_sign_in_never_prints_its_verifier() {
+    let w = World::new();
+    let (p, _) = pending_and_callback(&w);
+    assert!(!format!("{p:?}").contains("secret-verifier"));
 }
