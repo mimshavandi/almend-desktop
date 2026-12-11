@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronLeft, ChevronRight, CircleOff, Hand, OctagonAlert, ShieldAlert, ShieldQuestion } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import {
+  type AddonViewSummary,
   errorCode,
   errorMessage,
   type AddonBudget,
@@ -44,7 +45,18 @@ function useLoad<T>(fetch: () => Promise<T>) {
  * one add-on's page with what it may do and its background jobs. Shown only in a build
  * with add-ons.
  */
-export function AddonsPage({ api, open: initialOpen }: { api: Api; open?: string | undefined }) {
+export function AddonsPage({
+  api,
+  open: initialOpen,
+  settingsViews = [],
+  renderView,
+}: {
+  api: Api;
+  open?: string | undefined;
+  /** The views add-ons placed in their own page here. */
+  settingsViews?: AddonViewSummary[] | undefined;
+  renderView?: ((v: AddonViewSummary) => ReactNode) | undefined;
+}) {
   const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   const [list, reloadList] = useLoad(useCallback(() => api.addonsList(), [api]));
   const [paused, setPaused] = useState<boolean | null>(null);
@@ -80,6 +92,8 @@ export function AddonsPage({ api, open: initialOpen }: { api: Api; open?: string
         api={api}
         id={open}
         version={version}
+        views={settingsViews.filter((v) => v.addon === open)}
+        renderView={renderView}
         onBack={back}
         onSetBudget={() => {
           setOpen(null);
@@ -382,12 +396,16 @@ function AddonPage({
   api,
   id,
   version,
+  views,
+  renderView,
   onBack,
   onSetBudget,
 }: {
   api: Api;
   id: string;
   version: number;
+  views: AddonViewSummary[];
+  renderView: ((v: AddonViewSummary) => ReactNode) | undefined;
   onBack: () => void;
   onSetBudget: () => void;
 }) {
@@ -567,6 +585,8 @@ function AddonPage({
           ))}
         </section>
       )}
+
+      {renderView !== undefined && views.map((v) => <div key={v.view}>{renderView(v)}</div>)}
 
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}

@@ -4,6 +4,7 @@ import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
 import {
   errorMessage,
+  type AddonViewSummary,
   type AddModelLink,
   type AppInfo,
   type KeychainStatus,
@@ -119,6 +120,9 @@ interface Props {
   launchUpdate?: UpdateCheck | null;
   /** A model's context size was saved (a chat waiting on it offers Retry). */
   onContextSizeSaved?: (modelRef: string) => void;
+  /** Add-on views placed in Settings, and how to draw one. */
+  settingsViews?: AddonViewSummary[];
+  renderAddonView?: (v: AddonViewSummary) => ReactNode;
   /** Bring About › Updates into view (opened from the launch notice). */
   revealUpdates?: boolean;
 }
@@ -142,6 +146,8 @@ export function SettingsView({
   launchUpdate = null,
   revealUpdates = false,
   onContextSizeSaved,
+  settingsViews,
+  renderAddonView,
 }: Props) {
   const contextTarget = useMemo(
     () => ({ focus: route.focus ?? null, onSaved: (m: string) => onContextSizeSaved?.(m) }),
@@ -346,7 +352,13 @@ export function SettingsView({
           {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings api={api} />}
-          {section === "addons" && <AddonsPage key={route.addon ?? ""} api={api} open={route.addon} />}
+          {section === "addons" && <AddonsPage
+              key={route.addon ?? ""}
+              api={api}
+              open={route.addon}
+              settingsViews={settingsViews}
+              renderView={renderAddonView}
+            />}
         </div>
       </div>
     </section>
