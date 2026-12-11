@@ -60,6 +60,22 @@ const PROGRAM_ENDINGS: &[&str] = &[
     "psm1",
     "lnk",
     "jar",
+    "rdp",
+    "img",
+    "vhd",
+    "vhdx",
+    "msu",
+    "diagcab",
+    "theme",
+    "themepack",
+    "searchconnector-ms",
+    "website",
+    "iqy",
+    "ade",
+    "adp",
+    "mde",
+    "shs",
+    "mobileconfig",
     "msi",
     "msp",
     "vbs",
@@ -124,8 +140,9 @@ const PROGRAM_ENDINGS: &[&str] = &[
     "lnk",
     "reg",
     "jar",
-    // Packages and shortcuts. (Pages and scripts people save on purpose, such as .html, .svg,
-    // .js and .py, keep their names: the downloaded mark covers them.)
+    // Packages and shortcuts. (Pages and scripts people save on purpose, such as .html, .svg
+    // and .py, keep their names: the downloaded mark covers them. .js is above because Windows
+    // Script Host runs it.)
     "mht",
     "mhtml",
     "deb",
@@ -284,7 +301,7 @@ pub fn save_confirm_text(name: &SaveName, bytes: u64, title: &str) -> String {
         .filter(|c| !c.is_control() && !is_format_char(*c))
         .collect();
     let mut text = format!(
-        "Save {} ({}) from \u{201c}{}\u{201d}?",
+        "Save \u{201c}{}\u{201d} ({}) from \u{201c}{}\u{201d}?",
         name.name,
         size_text(bytes),
         title
@@ -381,6 +398,57 @@ fn refused(r: DialogRefused) -> BridgeError {
     }
 }
 
+/// The call is still wanted: the render is live, the person's yes stands, nothing was removed.
+async fn recheck(alive: &crate::artifact_model::Alive) -> Result<(), BridgeError> {
+    let alive = std::sync::Arc::clone(alive);
+    let ok = tauri::async_runtime::spawn_blocking(move || alive())
+        .await
+        .unwrap_or(false);
+    if ok {
+        Ok(())
+    } else {
+        Err(err(
+            "ended",
+            "This artifact was closed, or its permission was turned off",
+        ))
+    }
+}
+
+/// Writes `bytes` to a new file next to `path` (mode 0644: never executable, whatever `path`
+/// held before), marks it as downloaded, and renames it over `path`. A symlink at `path` is
+/// replaced, not followed. A place that can't take the mark gets nothing.
+fn write_marked(path: &Path, bytes: &[u8]) -> Result<(), BridgeError> {
+    use std::io::Write;
+    let dir = path
+        .parent()
+        .ok_or_else(|| err("failed", "Couldn't save the file"))?;
+    let temp = dir.join(format!(".almend-{}.tmp", Id::new()));
+    let fail = |e: std::io::Error| {
+        tracing::warn!("artifact file save failed: {e}");
+        let _ = std::fs::remove_file(&temp);
+        err("failed", "Couldn't save the file there")
+    };
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o644);
+    }
+    let mut file = options.open(&temp).map_err(fail)?;
+    file.write_all(bytes).map_err(fail)?;
+    drop(file);
+    if let Err(e) = mark_downloaded(&temp) {
+        tracing::warn!("couldn't mark the saved file as downloaded: {e}");
+        let _ = std::fs::remove_file(&temp);
+        return Err(err(
+            "failed",
+            "Couldn't save the file there: that place can't mark it as downloaded. Pick another place.",
+        ));
+    }
+    std::fs::rename(&temp, path).map_err(fail)
+}
+
 /// `files.open`: the host's open dialog. The artifact gets the picked file's name and bytes,
 /// and never a path. Checked by the caller: the render, the grant, the chat.
 pub async fn open(
@@ -388,6 +456,7 @@ pub async fn open(
     state: &AppState,
     dialogs: &Dialogs,
     artifact: Id,
+    alive: &crate::artifact_model::Alive,
 ) -> Result<Value, BridgeError> {
     let guard = dialogs.begin(artifact, Instant::now()).map_err(refused)?;
     // The host names who is asking, so the picker can't pass for the app's own request.
@@ -418,6 +487,8 @@ pub async fn open(
         guard.cancelled(Instant::now());
         return Err(err("cancelled", "The person didn't pick a file"));
     };
+    // The person's yes may have been taken back while the dialog was open.
+    recheck(alive).await?;
     tauri::async_runtime::spawn_blocking(move || read_picked(&picked))
         .await
         .map_err(|_| err("failed", "Something went wrong. Try again."))?
@@ -517,6 +588,7 @@ pub async fn save(
     artifact: Id,
     version: u32,
     params: &Value,
+    alive: &crate::artifact_model::Alive,
 ) -> Result<Value, BridgeError> {
     let guard = dialogs.begin(artifact, Instant::now()).map_err(refused)?;
     let request = parse_save(params)?;
@@ -589,20 +661,10 @@ pub async fn save(
         guard.cancelled(Instant::now());
         return Ok(json!({ "saved": false }));
     };
+    // The grant, the consent and the render may have changed while the dialogs were open.
+    recheck(alive).await?;
     tauri::async_runtime::spawn_blocking(move || {
-        std::fs::write(&path, &request.bytes).map_err(|e| {
-            tracing::warn!("artifact file save failed: {e}");
-            err("failed", "Couldn't save the file")
-        })?;
-        // A file we can't mark isn't left behind unmarked (a USB stick or a share may refuse it).
-        if let Err(e) = mark_downloaded(&path) {
-            tracing::warn!("couldn't mark the saved file as downloaded: {e}");
-            let _ = std::fs::remove_file(&path);
-            return Err(err(
-                "failed",
-                "Couldn't save the file there: that place can't mark it as downloaded. Pick another place.",
-            ));
-        }
+        write_marked(&path, &request.bytes)?;
         Ok(json!({ "saved": true }))
     })
     .await
@@ -716,11 +778,11 @@ mod tests {
         let plain = ok("plan.md");
         assert_eq!(
             save_confirm_text(&plain, 1_258_291, "Q4 plan"),
-            "Save plan.md (1.2 MB) from \u{201c}Q4 plan\u{201d}?"
+            "Save \u{201c}plan.md\u{201d} (1.2 MB) from \u{201c}Q4 plan\u{201d}?"
         );
         assert!(
             save_confirm_text(&ok("a.sh"), 812, "x")
-                .starts_with("Save a.sh.txt (812 bytes) from \u{201c}x\u{201d}?")
+                .starts_with("Save \u{201c}a.sh.txt\u{201d} (812 bytes) from \u{201c}x\u{201d}?")
         );
         assert!(save_confirm_text(&ok("a.sh"), 812, "x").contains("was added"));
         assert_eq!(size_text(2048), "2.0 KB");
@@ -851,5 +913,53 @@ mod tests {
         let n = save_name("a.csv").unwrap();
         let t = save_confirm_text(&n, 1, "Q4\u{202e}x\u{200b}y");
         assert!(t.ends_with("from \u{201c}Q4xy\u{201d}?"), "{t}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_save_never_keeps_an_old_exec_bit_or_follows_a_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!("dn-save-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let target = dir.join("run.txt");
+        std::fs::write(&target, b"old").unwrap();
+        std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        write_marked(&target, b"new").unwrap();
+        assert_eq!(std::fs::read(&target).unwrap(), b"new");
+        assert_eq!(
+            std::fs::metadata(&target).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        // A link at the chosen place is replaced; what it pointed to is untouched.
+        let secret = dir.join("secret");
+        std::fs::write(&secret, b"keep").unwrap();
+        let link = dir.join("link.txt");
+        symlink(&secret, &link).unwrap();
+        write_marked(&link, b"new").unwrap();
+        assert_eq!(std::fs::read(&secret).unwrap(), b"keep");
+        assert_eq!(std::fs::read(&link).unwrap(), b"new");
+        // No temp file is left behind.
+        assert!(std::fs::read_dir(&dir).unwrap().all(|e| {
+            !e.unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".almend-")
+        }));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn more_shell_endings_get_txt() {
+        for n in [
+            "a.rdp",
+            "a.VHDX",
+            "a.diagcab",
+            "a.searchConnector-ms",
+            "a.mobileconfig",
+            "a.js",
+        ] {
+            assert!(save_name(n).unwrap().made_safe, "{n}");
+        }
+        assert!(!save_name("a.svg").unwrap().made_safe);
     }
 }

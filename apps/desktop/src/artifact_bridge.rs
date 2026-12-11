@@ -422,23 +422,47 @@ pub async fn call_files(
         .ok_or_else(|| {
             BridgeError::new("unknown_method", format!("`{method}` isn't a files method"))
         })?;
-    let (artifact, version) = {
+    let (artifact, version, epoch) = {
         let (state, renders, params) = (
             std::sync::Arc::clone(&state),
             std::sync::Arc::clone(&renders),
             params.clone(),
         );
+        let (webview, render, token) = (webview.clone(), render.clone(), token.clone());
         tauri::async_runtime::spawn_blocking(move || {
             checked(&state, &renders, &webview, &render, &token, &params, item)
-                .map(|(a, v, _)| (a, v))
         })
         .await
         .map_err(failed)??
     };
+    // Asked again after the dialogs: the render is live, the person's yes stands, nothing was
+    // removed, and (for a save) the service's consent still holds.
+    let alive: crate::artifact_model::Alive = {
+        let (state, renders) = (
+            std::sync::Arc::clone(&state),
+            std::sync::Arc::clone(&renders),
+        );
+        std::sync::Arc::new(move || {
+            renders.live(&webview, &render, &token)
+                && state.db().is_ok_and(|db| {
+                    let data = ArtifactData::new(&db);
+                    data.epoch(artifact).is_ok_and(|e| e == epoch)
+                        && data.is_allowed(artifact, item).unwrap_or(false)
+                })
+                && (item != ArtifactCapability::FilesSave
+                    || crate::artifact_model::consent_ok(
+                        &state,
+                        artifact,
+                        version,
+                        dn_core::origin::Locality::Cloud,
+                    ))
+        })
+    };
     if item == ArtifactCapability::FilesOpen {
-        crate::artifact_files::open(&app, &state, &renders.2, artifact).await
+        crate::artifact_files::open(&app, &state, &renders.2, artifact, &alive).await
     } else {
-        crate::artifact_files::save(&app, &state, &renders.2, artifact, version, &params).await
+        crate::artifact_files::save(&app, &state, &renders.2, artifact, version, &params, &alive)
+            .await
     }
 }
 

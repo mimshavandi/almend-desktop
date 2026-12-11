@@ -383,7 +383,7 @@ pub(crate) fn origins_of(
 
 /// Whether a model of this `locality` may still be sent the artifact's text: the service of
 /// each origin it carries now allows it (ADR-0022). Blocking.
-fn consent_ok(
+pub(crate) fn consent_ok(
     app: &AppState,
     artifact: Id,
     version: u32,

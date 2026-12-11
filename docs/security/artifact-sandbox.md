@@ -121,6 +121,7 @@ An artifact gets nothing beyond rendering unless it **declares** an item in its 
   - **`files.open`:** the OS open dialog, parented to the main window. The artifact gets the file's name and bytes (a regular file of at most 20 MB, read whole), never a path.
   - **`files.save`:** the name is checked against an allow-list (letters, digits, space and `- _ . ( )`; at most 100 characters; no leading dot, no trailing dot or space, no Windows device name) and `.txt` is added to a name that ends like a program. The host shows "Save ‹name› (‹size›) from ‹title›?" in its own native dialog, then the OS save dialog; only then does it write. The file is marked as downloaded (macOS quarantine attribute, Windows `Zone.Identifier`).
   - **A version with a service's data** saves only if that service's consent is on (as cloud models, ADR-0022).
+  - **The write:** to a new file next to the chosen path (mode 0644, never executable), marked, then renamed over the path; a link there is replaced, not followed, and a place that can't take the mark gets nothing. Before the write (and before an open returns bytes) the render, the grant, the epoch and, for a save, the service's consent are checked again.
   - **One dialog at a time** per artifact, and a 5 second pause after a cancel, so an artifact can't stack or nag. At most 20 MB each way.
   - **Not available in the Windows artifact webview's relay yet:** those calls get `unavailable`.
 
