@@ -184,7 +184,7 @@ describe("Dictation", () => {
       expect(screen.queryByRole("button", { name: "Stop dictation" })).toBeNull();
     });
 
-    it("focus lost to the permission prompt doesn't close it; the rule starts once focus is back", async () => {
+    it("after the permission prompt, focus coming back keeps the dictation going", async () => {
       const mic = slowMic();
       const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
       render(<Harness api={ready()} />);
@@ -192,16 +192,69 @@ describe("Dictation", () => {
       fireEvent.blur(window);
       await mic.grant();
       expect(await screen.findByRole("button", { name: "Stop dictation" })).toBeTruthy();
-      expect(mic.track.stop).not.toHaveBeenCalled();
-      // Still on the prompt: another blur isn't counted.
-      fireEvent.blur(window);
-      expect(screen.getByRole("button", { name: "Stop dictation" })).toBeTruthy();
-      // Focus back, then lost: now the mic closes.
       focus.mockReturnValue(true);
       fireEvent.focus(window);
+      await act(() => new Promise((r) => setTimeout(r, 3100)));
+      expect(screen.getByRole("button", { name: "Stop dictation" })).toBeTruthy();
+      expect(mic.track.stop).not.toHaveBeenCalled();
+      // From now on a blur closes it.
       fireEvent.blur(window);
       await waitFor(() => expect(mic.track.stop).toHaveBeenCalled());
       focus.mockRestore();
+    }, 10_000);
+
+    it("opened unfocused and focus never comes back: it closes after 3 s", async () => {
+      const mic = slowMic();
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      await mic.grant();
+      expect(await screen.findByRole("button", { name: "Stop dictation" })).toBeTruthy();
+      await act(() => new Promise((r) => setTimeout(r, 3100)));
+      expect(mic.track.stop).toHaveBeenCalled();
+      focus.mockRestore();
+    }, 10_000);
+
+    it("hidden while opening: it closes as soon as it opens", async () => {
+      const mic = slowMic();
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      await mic.grant();
+      await waitFor(() => expect(mic.track.stop).toHaveBeenCalled());
+      hidden.mockRestore();
+    });
+
+    it("the longest dictation closes the mic by the clock, whatever the focus", async () => {
+      const mic = slowMic();
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+      render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      vi.useFakeTimers();
+      await mic.grant();
+      expect(screen.getByRole("button", { name: "Stop dictation" })).toBeTruthy();
+      await act(async () => {
+        vi.advanceTimersByTime(59_000);
+      });
+      expect(mic.track.stop).not.toHaveBeenCalled();
+      await act(async () => {
+        vi.advanceTimersByTime(1_100);
+      });
+      expect(mic.track.stop).toHaveBeenCalled();
+      vi.useRealTimers();
+      focus.mockRestore();
+    });
+
+    it("hidden while listening closes it", async () => {
+      const mic = slowMic();
+      render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      await mic.grant();
+      await screen.findByRole("button", { name: "Stop dictation" });
+      const hidden = vi.spyOn(document, "hidden", "get").mockReturnValue(true);
+      fireEvent(document, new Event("visibilitychange"));
+      await waitFor(() => expect(mic.track.stop).toHaveBeenCalled());
+      hidden.mockRestore();
     });
   });
 });

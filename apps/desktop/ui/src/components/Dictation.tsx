@@ -16,6 +16,8 @@ export const SHORTCUT = isMac ? "⌘⇧Space" : "Ctrl+Shift+Space";
 /** Holding the shortcut longer than this is push-to-talk; a shorter press toggles. */
 const HOLD_MS = 300;
 const WARN_BEFORE_S = 5;
+/** After the permission prompt, how long the window may stay unfocused with the mic open. */
+const FOCUS_GRACE_MS = 3000;
 
 type Phase =
   | { kind: "idle" }
@@ -239,25 +241,51 @@ export function useDictation({
   }, [cancel, phase.kind, stop, toggle]);
 
   // Close the mic when the window loses focus (Settings › Voice). The system's permission
-  // prompt takes focus on first use, so the rule starts only once the mic is open and the
-  // window has focus again; focus lost while opening doesn't count.
+  // prompt takes focus on first use, so focus lost while opening doesn't count: the mic may
+  // open unfocused, but focus must come back within FOCUS_GRACE_MS or it closes. A hidden
+  // window (minimised, another space) closes it at any time.
   useEffect(() => {
     if (phase.kind !== "listening" || status?.settings.close_on_blur === false) return;
     const blur = () => {
       stop();
       toast({ tone: "info", title: "Microphone off: window lost focus" });
     };
+    const hidden = () => {
+      if (document.hidden) blur();
+    };
+    let grace: number | undefined;
     const arm = () => {
+      window.clearTimeout(grace);
       window.removeEventListener("focus", arm);
       window.addEventListener("blur", blur);
     };
+    if (document.hidden) {
+      blur();
+      return;
+    }
+    document.addEventListener("visibilitychange", hidden);
     if (document.hasFocus()) arm();
-    else window.addEventListener("focus", arm);
+    else {
+      window.addEventListener("focus", arm);
+      grace = window.setTimeout(() => {
+        if (!document.hasFocus()) blur();
+      }, FOCUS_GRACE_MS);
+    }
     return () => {
+      window.clearTimeout(grace);
+      document.removeEventListener("visibilitychange", hidden);
       window.removeEventListener("focus", arm);
       window.removeEventListener("blur", blur);
     };
   }, [phase.kind, status?.settings.close_on_blur, stop, toast]);
+
+  // The longest dictation, by the clock too: a hidden or throttled page may deliver audio
+  // late, but the mic still closes on time.
+  useEffect(() => {
+    if (phase.kind !== "listening") return;
+    const t = window.setTimeout(stop, (status?.settings.max_seconds ?? 60) * 1000);
+    return () => window.clearTimeout(t);
+  }, [phase.kind, status?.settings.max_seconds, stop]);
 
   // The mic never outlives the composer.
   useEffect(
