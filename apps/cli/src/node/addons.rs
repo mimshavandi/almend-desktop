@@ -488,13 +488,15 @@ impl NodeBackend {
         let _synced = tools.sync().await;
         let exec = tools.executor();
         // An add-on the person didn't allow to use this server is refused, and nothing is held
-        // for it (ADR-0022 Amendment A: the origin `mcp:<server>` in its signed consent).
+        // for it (ADR-0022 Amendment A: the origin `mcp:<server>` in its signed consent). It
+        // gets the words of a tool that isn't there, so it can't tell which servers exist.
         if let Some(cap) = exec.resolve(&capability_id)
             && !tools.may_use(&caller.plugin_id, &cap.server_id)
         {
             return Err(PluginError::not_allowed(format!(
-                "{} isn't allowed to use {} on this Node",
-                caller.plugin_name, cap.server_id
+                "{} has no tool `{capability_id}` on this Node: connect the service to the \
+                 Node first",
+                caller.plugin_name
             )));
         }
         // A tool the person turned off, or one the entry doesn't list, isn't offered to a
