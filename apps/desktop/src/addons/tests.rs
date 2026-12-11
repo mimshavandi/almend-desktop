@@ -569,7 +569,8 @@ fn listing_pages_and_grants_together_does_not_hang() {
                 }
             }));
         }
-        all_finish("grants against the pages", jobs);
+        let report = || "no progress counters in this test".to_string();
+        all_finish_with("grants against the pages", jobs, &report);
     });
 }
 
