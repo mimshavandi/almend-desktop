@@ -1,6 +1,6 @@
 # ADR-0025: The Node is a role: every desktop can be the Node, and the role can move
 
-**Status:** Proposed, for the owner's review. Nothing here is built. **Every user-facing string in this ADR is draft wording for the owner's approval.** · **Date:** 2026-12-11 · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-demios-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-demios-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
+**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens and wording are approved as written. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Amends:** [ADR-0014](0014-demios-node.md) (§1, §2, §4a, §6a, §9, §9a: the Node as a separately installed thing, removal and the Node's own key, remote access, the shared signed envelope, install paths, licence) · **Extends:** [ADR-0016](0016-demios-relay.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) · **Issue:** #800 (Relay region)
 
 ## Context
 
@@ -51,7 +51,7 @@ ADR-0014 §2 and `dn-sync`'s membership chain (design note §8) have the Node si
 - **`Takeover`** (§4.2): signed by the new Node's key. Fields: `term` (+1), `new_node`, `holder` (the claimant's device id), `old_holder` (**read from the chain, never chosen by the claimant**), `based_on`, `claim` (the signed claim), `approval` (the signed approval, or `null`), `overrides` (the hashes of every stop it knows of, each listed by the approval), `removes` (exactly two `Remove`s: the old Node identity and `old_holder`, when it isn't `null`), `rotate` (a `Rotate` wrapped to the remaining members and the new Node only), `history_keys`, and for the reason `recovery` only: `adds` (**exactly one**, the new desktop's `Add`; **always empty for any other reason**), the signed `recover` message with its `recover_finish` (or its `recovery_signature`, when the code was used) and `recovery_key: null` when the code was used. **A `Takeover` with any other `Remove`, or a `Rotate` that wraps to either removed identity, is refused.** A claim, approval and stop all repeat `old_holder` and the screen shows it, so the user sees which computer is being removed.
 - **After either entry, the chain is signed by the new Node's key.** Entries the old Node signed after `based_on` are **void** on a device that has accepted the move.
 - **Fork rule.** Two entries naming one previous entry still mean a misused key, and the device stops, as today, unless §4.2.4 resolves it. **A `Takeover` is accepted only if its `based_on` is the device's own head.** A device that holds Node entries after `based_on` refuses the claim (`superseded`) and sends those entries to the claimant, which must claim again on the newer head. An approver must hold `based_on` as its head too. **`Remove`, `Rotate` and `Handover` entries are never discarded by any fork rule**, so a claim from a stale device can't bring back a removed one. Two `Takeover`s naming the same `based_on` delay each other (§4.2.2).
-- **A device's answer to a higher term it can't verify** is to stop and show "This Node changed in a way this device can't check. Pair again or ask the owner of the group." (draft) It never falls back to the lower term.
+- **A device's answer to a higher term it can't verify** is to stop and show "This Node changed in a way this device can't check. Pair again or ask the owner of the group." It never falls back to the lower term.
 
 The Node's id (`node` in every signed message, ADR-0014 §6a) is derived from the Node keys, so it changes with the role. That is the reason all consents bound to the old Node stop counting (§4.5). Nothing needs to be invented for it.
 
@@ -71,7 +71,7 @@ Settings › Node on **any paired desktop** has **Move the Node**. A phone doesn
    - **connector sign-ins;**
    - **the keys of the mailboxes the Node owns for others:** form-response mailboxes (ADR-0015, ADR-0016 §4.1), webhook mailboxes with their webhook secrets (ADR-0016 §4.5), and invitation mailboxes (ADR-0016 §4.4). Handing them over keeps every form link and webhook URL working. A mailbox left out is closed, and the screen says which links stop working;
    - **job state.**
-   Each is sealed to T's Node key (HPKE) and sent over the paired channel, never through the Relay in a form it could read. **Then the old Node deletes every one of them it held, moved or left out,** closes the mailboxes it handed over, and the screen says "Sign-ins on ‹old› were deleted" (draft). Whatever isn't moved shows on T as "Sign in again".
+   Each is sealed to T's Node key (HPKE) and sent over the paired channel, never through the Relay in a form it could read. **Then the old Node deletes every one of them it held, moved or left out,** closes the mailboxes it handed over, and the screen says "Sign-ins on ‹old› were deleted". Whatever isn't moved shows on T as "Sign in again".
 6. **Everyone follows.** The entry travels like any chain entry (direct or the sync record, ADR-0016 Amendment C2.3). Each device checks it (§3), pins T's Node key and starts using T. A device that was offline follows when it next fetches; until then it can only reach the old Node, which now refuses it with `replaced`.
 7. **The Relay.** T keeps the group's Relay (§8) and creates its own call mailbox. Devices learn them through the call-mailbox descriptor (ADR-0016 Amendment C). The old Node's call mailbox is closed 15 minutes after the handover, like a rotation.
 
@@ -84,7 +84,7 @@ For a lost, stolen, broken or wiped Node, another desktop **claims** the role. T
 1. **Claim.** On desktop C the user chooses **Take over as Node** and one of two reasons, then reads the warning and types the device's name to confirm. C creates the new Node keys and signs `dn-node-takeover v1` (§7), naming `based_on` (the last chain entry C holds), `old_holder` (from the chain) and `reason`:
    - **`unreachable`** ("I can't reach my Node right now"): liveness counts (below). A Node that is only asleep, off or slow protects itself.
    - **`lost`** ("My Node is lost or stolen"): liveness is ignored. **A `lost` claim always needs a qualifying approval (below) and never takes effect without one**, so a live, honest Node can't be taken by a single claimant.
-2. **Pending.** Every other device shows "‹C› wants to become your Node. It would replace ‹old_holder›." with **Stop this** (draft), and applies these rules, which depend only on signed data (4.2.4):
+2. **Pending.** Every other device shows "‹C› wants to become your Node. It would replace ‹old_holder›." with **Stop this**, and applies these rules, which depend only on signed data (4.2.4):
    - **Qualifying approver.** An approver is, in the usual case, a desktop that has been a member for at least **7 days** before the claim's `signed_at`, was **not** added by a pairing started or confirmed on the claimant, and differs from the claimant. The approver shows the new Node key's check phrase and `old_holder`, and asks for the device's name to be typed. It signs `dn-node-takeover-approve v1`, which lists in `overrides` **every stop it has seen**. **In a group with no other qualifying desktop** (one desktop plus a phone, or a headless Node with `holder: null` and no device key of its own), **a phone member that meets the same age and not-added-by-the-claimant tests is the qualifying approver for a `lost` claim**, by its typed confirmation of `old_holder`'s name (or the Node's name) with the app unlocked. Its approval starts the **72-hour wait** (not 24), because a phone is a weaker second factor than a second desktop.
    - **With a qualifying approval,** the takeover is effective after a **minimum wait of 24 hours**, counted from the later of the claim's and the approval's `signed_at`.
    - **Without one,** an **`unreachable`** claim (never a `lost` one) is effective after **72 hours** from its `signed_at`, if the old Node wasn't seen. Phones can show and stop any claim; they approve only as in the bullet above.
@@ -94,7 +94,7 @@ For a lost, stolen, broken or wiped Node, another desktop **claims** the role. T
    - **During a pending claim,** devices refuse a `Handover` or any other old-Node entry signed after the claim was first seen, unless a qualifying desktop confirms it. So a thief with the old Node's key can't hand the role away mid-claim.
    - **Clocks.** Each device first checks a claim against its **own clock at first sight**: a `signed_at` more than 5 minutes ahead, or older than 7 days, is refused. The waits run from the signed times, and a device never follows a `Takeover` before the wait has also elapsed on its own clock since it first saw the claim, so a claim backdated by its signer gains nothing. A claim that isn't effective within 7 days expires. Each device keeps the claim, approvals and stops for the claim's life plus 7 days.
 3. **Effective.** C writes `Takeover` (§3), carrying the approval and every stop hash. A device follows it only if its signed data says the claim is effective and every stop it holds is in `overrides`. The old Node **and `old_holder`** are removed, and the **group key is rotated** to the remaining members only: the old Node may be in someone else's hands, so it must not read what is synced from now on. Its call-mailbox grants are deleted and the new Node's mailboxes are created (ADR-0016 Amendment C3, C5). **Other mailboxes the old Node owned** (form-response, webhook and invitation mailboxes) are lost with it: the new Node creates new ones, and the screen tells the user to **rotate webhook URLs at each source and re-issue form links**. Webhook secrets the old Node held are treated as exposed if it was stolen.
-4. **Resolving a disagreement.** Devices judge a claim from signed data, but some may hold stops others never saw. `dn-node-resolve v1` (§7) is how the group settles it with a signature: a qualifying desktop (not the claimant) signs `outcome: follow` or `reject` for one `claim_hash`, listing the stops it considered. Devices apply the highest resolution in its `replaces` chain; two resolutions that don't chain show one message (below) and wait for a desktop to sign a new one that replaces both, after a fresh typed confirmation. A device that disagrees with a resolution follows it, and stops showing the message. Single message for every disagreement (§4.2, §6, §10): **"Two computers disagree about your Node."**, with **Choose which one** (draft).
+4. **Resolving a disagreement.** Devices judge a claim from signed data, but some may hold stops others never saw. `dn-node-resolve v1` (§7) is how the group settles it with a signature: a qualifying desktop (not the claimant) signs `outcome: follow` or `reject` for one `claim_hash`, listing the stops it considered. Devices apply the highest resolution in its `replaces` chain; two resolutions that don't chain show one message (below) and wait for a desktop to sign a new one that replaces both, after a fresh typed confirmation. A device that disagrees with a resolution follows it, and stops showing the message. Single message for every disagreement (§4.2, §6, §10): **"Two computers disagree about your Node."**, with **Choose which one**.
 4. **Everyone follows**, as in 4.1 step 6.
 
 #### 4.3 Which computer can claim
@@ -173,7 +173,7 @@ Settings › Node has a switch, **off by default**.
 |---|---|
 | **A rogue paired desktop claims the role.** It is a member, so it can sign a move | A `lost` claim always needs a qualifying approval (a second desktop, or in a one-desktop group the phone's typed confirmation), an `unreachable` claim is refused while the Node was seen, and a handover needs the old Node's own `Handover` signature plus T's own statement (§3), so a rogue desktop can't name a key of its own for an honest target. Against a lost Node it can still claim, so: a **qualifying second desktop's approval** (member for 7 days, not added by the claimant) with a 24-hour minimum wait, or a **72-hour wait**, with a notice and **Stop this** on every device. A stop signed by the old Node's key holds a `lost` claim only until an approval lists it. A handover from a headless Node needs the same approval, not a short wait (4.1.2). A claim is void if the claimant is removed first. Residual: a group whose only desktop is compromised loses the role after 72 hours if the user doesn't open any device. The notice is on the phone. Two rogue members who vouch for each other are outside this design |
 | **A replayed move message.** An attacker records a signed move and sends it later | Every move message is a signed envelope: Node id, signer, `signed_at` within the 10-minute window, a nonce recorded in `sync_signed_nonces` (shared by every kind), and `replaces` (ADR-0014 §6a). A move is bound to `based_on`, `term` and the target's keys, so replaying it after the chain moved on is refused (`superseded` or `stale_term`). A replay of a **completed** move names a Node id that no longer holds the role (`wrong_node`). Approvals and stops name the claim by `claim_hash` and repeat its fields (§7), so one can't be reused on another claim. Takeover messages are checked on each device's own clock (4.2.2) |
-| **A split brain: two Nodes** (the old one reappears, or two desktops claim at once) | The chain has one term at a time. Devices pin the highest valid term and never go back. A Node that sees a higher term stops serving. Two takeovers naming the same `based_on` **delay each other** (4.2.2). A device that holds a stop the `Takeover` doesn't list never follows it. If devices still disagree, a signed resolution settles it (4.2.4) and every device shows the same message, "Two computers disagree about your Node." (draft). Entries the old Node signs after `based_on` are void only on devices that accepted a takeover whose `based_on` was their head (§3) |
+| **A split brain: two Nodes** (the old one reappears, or two desktops claim at once) | The chain has one term at a time. Devices pin the highest valid term and never go back. A Node that sees a higher term stops serving. Two takeovers naming the same `based_on` **delay each other** (4.2.2). A device that holds a stop the `Takeover` doesn't list never follows it. If devices still disagree, a signed resolution settles it (4.2.4) and every device shows the same message, "Two computers disagree about your Node.". Entries the old Node signs after `based_on` are void only on devices that accepted a takeover whose `based_on` was their head (§3) |
 | **A stolen old Node that stays online, or a thief who dates stops ahead** | A `lost` claim ignores liveness and stops signed by the old Node's key alone, and a stop never wins by its `signed_at` (4.2.2) |
 | **A rogue claimant removes an honest desktop** | `old_holder` comes from the chain, not the claimant, and is repeated and shown in the claim, approval and stop (§3) |
 | **A stolen old Node, still holding keys and sign-ins** | Takeover removes it as a member and rotates the group key (4.2.3). Devices never connect to it. What it already had on disk is not recoverable by us; the screen says to revoke connector sign-ins |
@@ -240,9 +240,9 @@ Fields of each (all in addition to the envelope):
 
 ADR-0014 §9a is updated to say that the Node, now in every desktop, is a Pro feature, and that the desktop app without it needs no licence.
 
-### 10. Screens (draft wording for the owner's approval)
+### 10. Screens (approved wording)
 
-**Every string below is draft wording for the owner's approval.** Buttons are verb plus noun, sentence case, no full stops on labels.
+Buttons are verb plus noun, sentence case, no full stops on labels.
 
 #### Screen 1: Settings › Node
 
@@ -275,7 +275,7 @@ Devices                                           [ Pair a device ]
 The same screen, in the other cases:
 
 ```
-(E) Without Pro: Node is a Pro feature (draft wording)
+(E) Without Pro: Node is a Pro feature
 ┌──────────────────────────────────────────────────────────────┐
 │ Node is a Pro feature                                        │
 │ A Node keeps your jobs and approvals running when Almend is  │
@@ -284,7 +284,7 @@ The same screen, in the other cases:
 │ [ Get Pro ]            [ Start free trial ]                  │
 └──────────────────────────────────────────────────────────────┘
 
-(F) Pro has ended (draft wording)
+(F) Pro has ended
 ┌──────────────────────────────────────────────────────────────┐
 │ Your Node is paused                                          │
 │ Pro ended on 3 Dec. Jobs and remote access are off. Nothing  │
@@ -378,7 +378,7 @@ Take over as Node on ‹Home desktop›
 ```
 
 
-#### Screen 3: Save your recovery code (shown once, when the first Node is set up; draft wording)
+#### Screen 3: Save your recovery code (shown once, when the first Node is set up)
 
 ```
 Save your recovery code
@@ -402,7 +402,7 @@ Type the first 4 characters to show you saved it:   [ ____ ]
 [ I saved it ]                      [ Make this later ]
 ```
 
-#### Screen 4: Recover your Node (on the phone; draft wording)
+#### Screen 4: Recover your Node (on the phone)
 
 ```
 Recover your Node
@@ -429,7 +429,7 @@ Your Node ‹Work laptop› isn't available. You can set up
 [ Cancel ]
 ```
 
-#### Screen 5: Recovering your Node (banner on every device; draft wording)
+#### Screen 5: Recovering your Node (banner on every device)
 
 ```
 Recovering your Node

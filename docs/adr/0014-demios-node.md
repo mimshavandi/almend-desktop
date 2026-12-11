@@ -1,6 +1,6 @@
 # ADR-0014: Demios Node: the engine run headless on the user's own machine or server, with paired clients
 
-**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27); §6a accepted (lead, by the owner's delegation, 2026-12-10) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02, revised 2026-12-10: §6a add-on consent on a Node) · **Deciders:** project owner, lead · **Amended by:** [ADR-0025](0025-node-is-a-role.md) (proposed: the Node is a role that every desktop can hold and that can move; touches §1, §2, §4a, §6a, §9, §9a) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-demios-relay.md) · **Issue:** #203
+**Status:** Accepted (owner, 2026-11-26), amended (§4a, owner 2026-11-26; §9a, owner 2026-11-27); §6a accepted (lead, by the owner's delegation, 2026-12-10) · **Date:** 2026-11-25 (amended 2026-11-26: offline notice; amended 2026-11-26: §4a remote access; amended 2026-11-27: §9a licence; proposed 2026-12-02, revised 2026-12-10: §6a add-on consent on a Node) · **Deciders:** project owner, lead · **Amended by:** [ADR-0025](0025-node-is-a-role.md) (accepted 2026-12-11: the Node is a role that every desktop can hold and that can move; touches §1, §2, §4a, §6a, §9, §9a) · **Extends:** [ADR-0001](0001-repo-and-crate-layout.md), [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md), [ADR-0016](0016-demios-relay.md) · **Issue:** #203
 
 ## Context
 Everything in Demios runs inside the desktop app today. When the app is closed or the computer sleeps, nothing runs:
@@ -24,7 +24,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - It has no UI. Clients configure it.
   - It's open source, like the rest of `dn`. An add-on build of the Node (ADR-0013 §1) is a separate build target, as it is for the app.
 - **The desktop app keeps working with no Node.** Pairing a Node is optional, and nothing in the app needs one, except work that must run while the app is closed.
-  - **Proposed amendment ([ADR-0025](0025-node-is-a-role.md) §1):** the Node is a role, and every desktop install includes the runtime. The first desktop holds the role, the standalone `dn` install is the same role on a headless machine, and the role can move (ADR-0025 §4). Until the owner accepts ADR-0025, this section stands as written.
+  - **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §1):** the Node is a role, and every desktop install includes the runtime. The first desktop holds the role, the standalone `dn` install is the same role on a headless machine, and the role can move (ADR-0025 §4). Where this section differs, ADR-0025 governs.
 - **One data set, several runtimes.** The desktop app, the Node and later a phone app each keep a full local copy of the user's data and sync it (§3). The Node isn't a server that the others query; it's a peer that never sleeps.
 
 ### 2. Pairing and authentication between devices
@@ -36,7 +36,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   3. Both sides then show the same **short check phrase** (a hash of both public keys), and the user confirms on the Node side, or on the device that started the pairing.
   4. The Node adds the device's public key to the group, and the one-time secret is used up.
 - **Authentication after pairing:** every connection is mutually authenticated with the two long-term keys. There are no passwords or bearer tokens, and no account.
-- **The Node's own key is the root of the group** (it signs the membership chain and is the `node` of every signed message). Moving it to another computer is not removal: it is a handover or a takeover with its own signed entries, a term number and a group-key rotation when the old Node is gone (proposed in [ADR-0025](0025-node-is-a-role.md) §3 and §4).
+- **The Node's own key is the root of the group** (it signs the membership chain and is the `node` of every signed message). Moving it to another computer is not removal: it is a handover or a takeover with its own signed entries, a term number and a group-key rotation when the old Node is gone (in [ADR-0025](0025-node-is-a-role.md) §3 and §4).
 - **Removing a device** is possible from any paired device, after a confirmation. The Node drops the key at once, and the removed device can't connect again. Through the Relay it can't deliver either: the Node deletes its call-mailbox grant and rotates its own call mailbox (ADR-0016 Amendment C3, C5). Its local copy isn't wiped, because a removed device may be stolen and offline. The confirmation says so, and offers "Delete all" (§8) on that device if it's in reach.
 - **Transport:** TLS 1.3 with `rustls`, already in the dependency tree. Both sides present self-signed certificates whose keys are the paired keys, and each side pins the other's key, so no certificate authority is involved. The Noise protocol is the alternative (options table).
 
@@ -123,7 +123,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   - The pairing code expires after 10 minutes as before.
 
 #### Where the Node runs
-- **Proposed amendment ([ADR-0025](0025-node-is-a-role.md)):** the Node can be a desktop app (the role moves, §4). The Relay region follows the Node and the first pairing, and a move keeps the group's Relay (ADR-0025 §8). The defaults in this section are unchanged.
+- **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md)):** the Node can be a desktop app (the role moves, §4). The Relay region follows the Node and the first pairing, and a move keeps the group's Relay (ADR-0025 §8). The defaults in this section are unchanged.
 - **Home server, NAS, Mac mini or PC:** devices at home connect directly, and the Relay covers everything else. No port is opened.
 - **VPS:** it shares no network with the user's devices, so everything goes through the Relay unless the user opens a path (default 3). Pairing uses the Relay (above).
 - **Docker or Podman** (§9): the image and the example compose file publish **no port**. Direct access on the home network needs either host networking or publishing the port on a local address only, and the install docs show both.
@@ -147,7 +147,7 @@ Multi-device use needs a licence. The desktop app on one computer is free; the N
 - **Trial.** The 14-day trial, extended once to 30 days when a Node is set up, works through the same signed trial licence.
 - **What this is not.** The Relay stays ungated in code (ADR-0016), and the desktop app needs no licence. The Node's source stays public under PolyForm Shield 1.0.0 (ADR-0017): a person may remove the check for their own non-competing use; offering a modified Node to others is a competing use and stays forbidden. This is the first licence check in the public engine, made deliberately.
 - **Existing Nodes** started before this change get the trial when they first update.
-- **Proposed amendment ([ADR-0025](0025-node-is-a-role.md) §9, decided by the owner):** with the Node runtime in every desktop, the Node is a **Pro feature**. The desktop app without Pro (or a trial) has no Node and needs no licence. A lapsed licence pauses the Node's work and deletes nothing. The check above is unchanged. This section stands as written until ADR-0025 is accepted.
+- **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §9, decided by the owner):** with the Node runtime in every desktop, the Node is a **Pro feature**. The desktop app without Pro (or a trial) has no Node and needs no licence. A lapsed licence pauses the Node's work and deletes nothing. The check above is unchanged. Where this section differs, ADR-0025 governs.
 
 ## Options considered
 | Option | Away from home | Exposure | Setup | Notes |
@@ -315,7 +315,7 @@ Strict verification means S below the group order, and neither the key nor R of 
 
 #### The signed envelope, shared by every message kind
 
-**Proposed amendment ([ADR-0025](0025-node-is-a-role.md) §7):** some kinds are checked by every device, not only the Node, with their own clock rule (first-seen, longer life) and nonce keep. `node` is the Node id the message concerns, checked against the id the checker pins. The text below describes the Node-checked kinds and stands as written.
+**Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §7):** some kinds are checked by every device, not only the Node, with their own clock rule (first-seen, longer life) and nonce keep. `node` is the Node id the message concerns, checked against the id the checker pins. The text below describes the Node-checked kinds.
 
 The add-on consent is the first of several signed messages a paired device sends the Node, and the generic part is shared. Every kind is `<label> v1`, a newline and one JSON object in `canonical_json` form, signed with the device's Ed25519 key. The object always holds the envelope's fields: `node`, `signer`, `signed_at`, `nonce` (128 bits, lowercase hex) and `replaces` (always written, `null` or a nonce). The kind's own fields sit beside them. The Node checks every kind the same way, in steps 1 to 4 above: the size cap, the label, the canonical round trip, the Node's id, the signer (a current member of a kind the message allows, strict Ed25519, `signed_at` not before its `added_at`), and the 10-minute window either way. The kind's own checks follow. Applying a message is one `BEGIN IMMEDIATE` transaction. It checks membership and `added_at` again inside the transaction. `replaces` must equal the kind's own record of its last applied nonce (`superseded`); a kind with no chain keeps no record, so its `replaces` must be `null`. It then records the nonce, runs the kind's writes and commits, all or nothing. There is one nonce table, `sync_signed_nonces` in dn-sync's migrations, keyed by (`signer`, `nonce`) whatever the label. A nonce used under one label is therefore `replayed` under any other. The 20-minute keep and the caps (128 live nonces per signer, 4,096 in all, refused at a cap and never evicted) count every kind together. A new message kind plugs in by:
 - naming its label, its size cap and the device kinds that may sign it;
@@ -352,7 +352,7 @@ It adds no table for nonces and no new trust rule.
 - **Pairing again always means a new device id.** dn-sync derives the id from the device's keys, and today refuses to add again any id or signing key the group ever listed, removed ones included (`DeviceList::add`, the membership chain's `Add`). So a removed desktop pairs again only with new keys. This ADR relies on that within a group. Where it can't hold, as after "Delete all" clears the Node's device list, `before_pairing` and the tombstone still refuse a consent signed before the device joined.
 - **The Node's terminal is read-only for add-ons:** `dn node addons` lists them, what each may do, their jobs and today's usage. It changes nothing.
 - **"Delete all" for add-ons** (one add-on's data, or all add-ons' data, §8) clears `app_addon_signed_consent` with the rest. It never clears `sync_signed_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
-- **A move of the Node** gives it a new Node id, so every consent signed for the old one is refused (`wrong_node`) and each add-on asks for one fresh confirmation on the new Node (proposed in [ADR-0025](0025-node-is-a-role.md) §4.5).
+- **A move of the Node** gives it a new Node id, so every consent signed for the old one is refused (`wrong_node`) and each add-on asks for one fresh confirmation on the new Node (in [ADR-0025](0025-node-is-a-role.md) §4.5).
 - **A wipe of the Node** (`dn node delete-all`) deletes the whole database, these tables with it, and the Node's device keys. It relies on something else: the Node comes back with new device keys, so a consent signed before names a Node id that no longer exists and is refused (`wrong_node`).
 
 #### Pause all background jobs on a Node
@@ -483,7 +483,7 @@ Each path runs the Node as a **dedicated, unprivileged user**, with its data in 
 
 - **GPU access** for a local model is documented per path. That covers the NVIDIA container runtime on Docker; on macOS, a Metal-capable LaunchAgent session.
 - The desktop app never installs a Node behind the user's back. Installing one is a separate, explicit step, so ADR-0013's "the app installs no daemon" stays true for the app itself.
-  - **Proposed amendment ([ADR-0025](0025-node-is-a-role.md) §5):** the app runs the Node as part of itself while it is open. The background service is installed only by an explicit switch, "Keep running when Almend is closed", after a confirmation and the operating system's own prompt. The sentence above stays true.
+  - **Amendment (accepted, owner 2026-12-11; [ADR-0025](0025-node-is-a-role.md) §5):** the app runs the Node as part of itself while it is open. The background service is installed only by an explicit switch, "Keep running when Almend is closed", after a confirmation and the operating system's own prompt. The sentence above stays true.
 
 ## Options considered
 
