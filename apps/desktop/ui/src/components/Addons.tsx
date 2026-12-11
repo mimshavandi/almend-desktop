@@ -44,8 +44,8 @@ function useLoad<T>(fetch: () => Promise<T>) {
  * one add-on's page with what it may do and its background jobs. Shown only in a build
  * with add-ons.
  */
-export function AddonsPage({ api }: { api: Api }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function AddonsPage({ api, open: initialOpen }: { api: Api; open?: string | undefined }) {
+  const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   const [list, reloadList] = useLoad(useCallback(() => api.addonsList(), [api]));
   const [paused, setPaused] = useState<boolean | null>(null);
   const toast = useToast();
