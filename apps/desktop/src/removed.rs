@@ -4,15 +4,16 @@
 //! ([`dn_store::retention::SearchHint`]). When the person asks, a search of that service is
 //! built from their own words around the message in that chat and a date range around its
 //! time, and run like any tool call (approval, ledger, a fresh origin stamp). The matches
-//! are held here, in memory only, until the person puts back the ones they choose: a new
-//! message after the marker, with a new 30-day period. Nothing runs by itself.
+//! are held here, in memory only, until the person puts back the ones they choose: a tool
+//! call and its result after the marker, quoted to the model as someone else's text like
+//! any tool result, with a new 30-day period. Nothing runs by itself.
 
 use crate::error::{IpcError, IpcResult};
 use crate::state::AppState;
-use dn_core::chat::{ContentPart, Role};
+use dn_core::chat::{ContentPart, Role, ToolCall};
 use dn_core::origin::Origins;
 use dn_core::{CoreError, Id};
-use dn_store::chat::{MessageStatus, NewMessage, StoredMessage};
+use dn_store::chat::{MessageOutcome, MessageStatus, NewMessage, StoredMessage};
 use dn_store::retention::SearchHint;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -58,11 +59,18 @@ pub enum ServerState {
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
+/// A server's tool as the model knows it.
+pub struct ToolInfo {
+    /// The name the model calls it by.
+    pub llm_name: String,
+    pub input_schema: Value,
+}
+
 /// Runs one tool of a connected server for the person. The app's is the tool executor
 /// (approval, ledger and origin tagging apply); tests use a fake.
 pub trait Searcher: Send + Sync {
     fn state(&self, server: &str) -> ServerState;
-    fn input_schema(&self, server: &str, tool: &str) -> Option<Value>;
+    fn tool(&self, server: &str, tool: &str) -> Option<ToolInfo>;
     fn run<'a>(
         &'a self,
         conversation: Id,
@@ -81,11 +89,14 @@ impl Searcher for dn_tools::Executor {
         }
     }
 
-    fn input_schema(&self, server: &str, tool: &str) -> Option<Value> {
+    fn tool(&self, server: &str, tool: &str) -> Option<ToolInfo> {
         self.capabilities()
             .into_iter()
             .find(|c| c.server_id == server && c.tool_name == tool)
-            .map(|c| c.spec.input_schema)
+            .map(|c| ToolInfo {
+                llm_name: c.llm_name,
+                input_schema: c.spec.input_schema,
+            })
     }
 
     fn run<'a>(
@@ -107,7 +118,7 @@ impl Searcher for dn_tools::Executor {
                     retryable: false,
                     reconnect_required: false,
                 })?;
-            let call = dn_core::chat::ToolCall {
+            let call = ToolCall {
                 id: format!("search-again-{}", Id::new()),
                 name: cap.spec.id,
                 arguments,
@@ -125,6 +136,8 @@ pub struct Pending(Mutex<HashMap<Id, Found>>);
 struct Found {
     marker: Id,
     origins: Origins,
+    llm_name: String,
+    arguments: Value,
     candidates: Vec<String>,
     at: Instant,
 }
@@ -144,9 +157,16 @@ impl Pending {
         id
     }
 
-    fn take(&self, id: Id) -> Option<Found> {
-        let found = self.0.lock().ok()?.remove(&id)?;
-        (found.at.elapsed() < PENDING_FOR).then_some(found)
+    /// Takes the search out if it's still waiting and `ok` accepts it; otherwise leaves it.
+    fn take_if(&self, id: Id, ok: impl FnOnce(&Found) -> IpcResult<()>) -> IpcResult<Found> {
+        let ended = || IpcError::new("not_found", "That search has ended. Search again.");
+        let mut m = self.0.lock().map_err(|_| ended())?;
+        let found = m
+            .get(&id)
+            .filter(|f| f.at.elapsed() < PENDING_FOR)
+            .ok_or_else(ended)?;
+        ok(found)?;
+        m.remove(&id).ok_or_else(ended)
     }
 }
 
@@ -155,13 +175,24 @@ impl Pending {
 pub struct Candidates {
     pub search_id: Id,
     pub marker_id: Id,
+    /// One item per thread or event where the result could be split, as the service
+    /// returned it.
     pub candidates: Vec<String>,
+}
+
+/// A removed message a run over a chat or project didn't search, and why.
+#[derive(Clone, Debug, Serialize)]
+pub struct Skipped {
+    pub marker_id: Id,
+    pub reason: String,
 }
 
 /// The matches of a search over a chat or project, grouped by removed message.
 #[derive(Clone, Debug, Serialize)]
 pub struct Batch {
     pub groups: Vec<Candidates>,
+    /// Removed messages that can't be searched, each with its reason.
+    pub skipped: Vec<Skipped>,
     /// Removed messages not searched because the run reached [`MAX_SEARCHES_PER_RUN`].
     pub not_searched: usize,
 }
@@ -177,15 +208,23 @@ fn refused(msg: impl Into<String>) -> IpcError {
     IpcError::invalid(msg)
 }
 
-/// What one search of a removed message would send, after every refusal check.
+/// What one search of a removed message would send.
 struct Plan {
     hint: SearchHint,
     server: &'static str,
     tool: &'static str,
+    llm_name: String,
     arguments: Value,
 }
 
-fn plan(state: &AppState, searcher: &dyn Searcher, hint: SearchHint) -> IpcResult<Plan> {
+/// Plans the search for one removed message. `Err` is a refusal for the whole service
+/// (disconnected, sign-in needed); `Ok(Err(reason))` means this message alone can't be
+/// searched.
+fn plan(
+    state: &AppState,
+    searcher: &dyn Searcher,
+    hint: SearchHint,
+) -> IpcResult<Result<Plan, String>> {
     let settings = state.settings()?;
     let name = crate::origins::service_name(&settings, &hint.origin);
     let server_id = hint
@@ -194,7 +233,7 @@ fn plan(state: &AppState, searcher: &dyn Searcher, hint: SearchHint) -> IpcResul
         .strip_prefix("mcp:")
         .unwrap_or_default();
     let Some(&(server, tool, kind)) = SEARCHES.iter().find(|(s, ..)| *s == server_id) else {
-        return Err(refused(format!("Almend can't search {name} again.")));
+        return Ok(Err(format!("Almend can't search {name} again.")));
     };
     if !settings.mcp_servers.iter().any(|s| s.id == server) {
         return Err(refused(format!(
@@ -218,28 +257,34 @@ fn plan(state: &AppState, searcher: &dyn Searcher, hint: SearchHint) -> IpcResul
         keywords(&own_words_around(&msgs, hint.message_id))
     };
     if words.is_empty() {
-        return Err(refused(
-            "There's nothing you wrote near this in the chat to search with.",
+        return Ok(Err(
+            "There's nothing you wrote near this in the chat to search with.".into(),
         ));
     }
-    let schema = searcher
-        .input_schema(server, tool)
-        .ok_or_else(|| refused(format!("{name} doesn't offer its search tool (`{tool}`).")))?;
-    let arguments = arguments(kind, &schema, &words, hint.at_ms).map_err(|props| {
-        refused(format!(
-            "{name}'s search tool takes arguments Almend doesn't know ({props}), so it \
+    let Some(info) = searcher.tool(server, tool) else {
+        return Ok(Err(format!(
+            "{name} doesn't offer its search tool (`{tool}`)."
+        )));
+    };
+    let arguments = match arguments(kind, &info.input_schema, &words, hint.at_ms) {
+        Ok(a) => a,
+        Err(props) => {
+            return Ok(Err(format!(
+                "{name}'s search tool takes arguments Almend doesn't know ({props}), so it \
                  wasn't run."
-        ))
-    })?;
-    Ok(Plan {
+            )));
+        }
+    };
+    Ok(Ok(Plan {
         hint,
         server,
         tool,
+        llm_name: info.llm_name,
         arguments,
-    })
+    }))
 }
 
-/// Runs a planned search and holds its matches.
+/// Runs a planned search: the origins it was stamped with, and its matches.
 async fn run_plan(
     state: &AppState,
     searcher: &dyn Searcher,
@@ -267,7 +312,26 @@ async fn run_plan(
         ));
     }
     dn_store::retention::check_writable(&*state.db()?, &origins)?;
-    let candidates = out
+    Ok((origins, items(&out)))
+}
+
+/// The result's items, one per thread or event: the first list of objects in the
+/// structured content, or in a text block that is JSON. A text block that isn't JSON is
+/// one item.
+fn items(out: &dn_tools::McpCallOutput) -> Vec<String> {
+    fn list(v: &Value) -> Option<&Vec<Value>> {
+        match v {
+            Value::Array(a) if a.iter().all(Value::is_object) && !a.is_empty() => Some(a),
+            Value::Object(o) => o.values().find_map(list),
+            _ => None,
+        }
+    }
+    let one = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_else(|_| v.to_string());
+    if let Some(a) = out.structured_content.as_ref().and_then(list) {
+        return a.iter().map(one).collect();
+    }
+    let mut found = Vec::new();
+    for t in out
         .content
         .as_array()
         .into_iter()
@@ -275,14 +339,38 @@ async fn run_plan(
         .filter(|b| b["type"] == "text")
         .filter_map(|b| b["text"].as_str())
         .filter(|t| !t.trim().is_empty())
-        .map(str::to_owned)
-        .collect();
-    Ok((origins, candidates))
+    {
+        match serde_json::from_str::<Value>(t)
+            .ok()
+            .as_ref()
+            .and_then(list)
+        {
+            Some(a) => found.extend(a.iter().map(one)),
+            None => found.push(t.to_owned()),
+        }
+    }
+    found
 }
 
 fn hint_of(state: &AppState, marker: Id) -> IpcResult<SearchHint> {
     dn_store::retention::search_hint(&*state.db()?, marker)?
         .ok_or_else(|| refused("This message has nothing to search for again."))
+}
+
+fn hold(state: &AppState, plan: &Plan, origins: Origins, candidates: Vec<String>) -> Candidates {
+    let search_id = state.removed_searches.hold(Found {
+        marker: plan.hint.message_id,
+        origins,
+        llm_name: plan.llm_name.clone(),
+        arguments: plan.arguments.clone(),
+        candidates: candidates.clone(),
+        at: Instant::now(),
+    });
+    Candidates {
+        search_id,
+        marker_id: plan.hint.message_id,
+        candidates,
+    }
 }
 
 /// Searches the service a removed message came from again (#484). Only when the person
@@ -292,23 +380,15 @@ pub async fn search_one(
     searcher: &dyn Searcher,
     marker: Id,
 ) -> IpcResult<Candidates> {
-    let plan = plan(state, searcher, hint_of(state, marker)?)?;
+    let plan = plan(state, searcher, hint_of(state, marker)?)?.map_err(refused)?;
     let (origins, candidates) = run_plan(state, searcher, &plan).await?;
-    let search_id = state.removed_searches.hold(Found {
-        marker,
-        origins,
-        candidates: candidates.clone(),
-        at: Instant::now(),
-    });
-    Ok(Candidates {
-        search_id,
-        marker_id: marker,
-        candidates,
-    })
+    Ok(hold(state, &plan, origins, candidates))
 }
 
 /// The same for every removed message in a chat or project, up to
-/// [`MAX_SEARCHES_PER_RUN`] searches. Messages that would send the same search share it.
+/// [`MAX_SEARCHES_PER_RUN`] searches. Every message is planned before any search runs;
+/// those that can't be searched are skipped with a reason. Messages that would send the
+/// same search share it. Matches are held only once every search has succeeded.
 pub async fn search_in(
     state: &AppState,
     searcher: &dyn Searcher,
@@ -325,75 +405,91 @@ pub async fn search_in(
         };
         dn_store::retention::search_hints(&db, &chats)?
     };
-    let mut groups = Vec::new();
-    let mut done: Vec<(Id, String, Origins, Vec<String>)> = Vec::new();
-    let mut not_searched = 0;
+    let mut plans = Vec::new();
+    let mut skipped = Vec::new();
     for hint in hints {
-        let marker = hint.message_id;
-        let plan = plan(state, searcher, hint)?;
-        let key = plan.arguments.to_string();
-        let shared = done
-            .iter()
-            .find(|(c, k, ..)| *c == plan.hint.conversation_id && *k == key)
-            .map(|(.., o, found)| (o.clone(), found.clone()));
-        let (origins, candidates) = match shared {
-            Some(s) => s,
-            None if done.len() >= MAX_SEARCHES_PER_RUN => {
-                not_searched += 1;
-                continue;
-            }
-            None => {
-                let (o, found) = run_plan(state, searcher, &plan).await?;
-                done.push((plan.hint.conversation_id, key, o.clone(), found.clone()));
-                (o, found)
-            }
-        };
-        let search_id = state.removed_searches.hold(Found {
-            marker,
-            origins,
-            candidates: candidates.clone(),
-            at: Instant::now(),
-        });
-        groups.push(Candidates {
-            search_id,
-            marker_id: marker,
-            candidates,
-        });
+        let marker_id = hint.message_id;
+        match plan(state, searcher, hint)? {
+            Ok(p) => plans.push(p),
+            Err(reason) => skipped.push(Skipped { marker_id, reason }),
+        }
     }
+    let mut results: Vec<(usize, Origins, Vec<String>)> = Vec::new();
+    let mut runs: Vec<(Id, String, usize)> = Vec::new();
+    let mut not_searched = 0;
+    for (i, p) in plans.iter().enumerate() {
+        let key = p.arguments.to_string();
+        if let Some(&(.., first)) = runs
+            .iter()
+            .find(|(c, k, _)| *c == p.hint.conversation_id && *k == key)
+        {
+            let (_, o, found) = &results[first];
+            results.push((i, o.clone(), found.clone()));
+            continue;
+        }
+        if runs.len() >= MAX_SEARCHES_PER_RUN {
+            not_searched += 1;
+            continue;
+        }
+        let (o, found) = run_plan(state, searcher, p).await?;
+        runs.push((p.hint.conversation_id, key, results.len()));
+        results.push((i, o, found));
+    }
+    let groups = results
+        .into_iter()
+        .map(|(i, o, found)| hold(state, &plans[i], o, found))
+        .collect();
     Ok(Batch {
         groups,
+        skipped,
         not_searched,
     })
 }
 
-/// Puts back the matches the person chose, as a new message right after the marker, with
-/// the origin stamped when the search ran (a new 30-day period). The marker stays.
+/// Puts back the matches the person chose, right after the marker: the search as a tool
+/// call and the matches as its result, so the model reads them as someone else's text
+/// like any tool result. Both carry the origin stamped when the search ran (a new 30-day
+/// period). The marker stays. Returns the result message.
 pub fn put_back(state: &AppState, search_id: Id, chosen: &[usize]) -> IpcResult<StoredMessage> {
-    let found = state
-        .removed_searches
-        .take(search_id)
-        .ok_or_else(|| IpcError::new("not_found", "That search has ended. Search again."))?;
-    if chosen.is_empty() || chosen.iter().any(|&i| i >= found.candidates.len()) {
-        return Err(refused("Choose at least one of the matches."));
-    }
+    let found = state.removed_searches.take_if(search_id, |f| {
+        if chosen.is_empty() || chosen.iter().any(|&i| i >= f.candidates.len()) {
+            return Err(refused("Choose at least one of the matches."));
+        }
+        Ok(())
+    })?;
     let text = chosen
         .iter()
         .map(|&i| found.candidates[i].as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
-    let m = NewMessage {
-        role: Role::Assistant,
-        content: vec![ContentPart::Text { text }],
-        tool_call_id: None,
-        model: None,
-        status: MessageStatus::Complete,
-        origins: Origins::new(),
-    }
-    .with_origins(found.origins);
-    Ok(dn_store::chat::add_message_after(
-        &*state.db()?,
+    let db = state.db()?;
+    let call = dn_store::chat::add_message_after(
+        &db,
         found.marker,
-        m,
+        NewMessage::assistant_placeholder(None),
+    )?;
+    let call_id = format!("search-again-{}", Id::new());
+    dn_store::chat::finish_message_with_origins(
+        &db,
+        call.id,
+        MessageOutcome {
+            content: vec![],
+            tool_calls: vec![ToolCall {
+                id: call_id.clone(),
+                name: found.llm_name,
+                arguments: found.arguments,
+            }],
+            status: MessageStatus::Complete,
+            finish_reason: None,
+            error: None,
+            web_citations: vec![],
+        },
+        &found.origins,
+    )?;
+    Ok(dn_store::chat::add_message_after(
+        &db,
+        call.id,
+        NewMessage::tool_result(call_id, text).with_origins(found.origins),
     )?)
 }
 
@@ -502,6 +598,8 @@ mod tests {
     struct Fake {
         state: Mutex<ServerState>,
         calls: Mutex<Vec<Value>>,
+        /// The call (counted from 1) that fails, if any.
+        fail_at: Mutex<Option<usize>>,
     }
 
     impl Fake {
@@ -509,6 +607,7 @@ mod tests {
             Self {
                 state: Mutex::new(ServerState::Ready),
                 calls: Mutex::new(vec![]),
+                fail_at: Mutex::new(None),
             }
         }
         fn calls(&self) -> Vec<Value> {
@@ -520,8 +619,11 @@ mod tests {
         fn state(&self, _: &str) -> ServerState {
             *self.state.lock().unwrap()
         }
-        fn input_schema(&self, _: &str, _: &str) -> Option<Value> {
-            Some(json!({"type": "object", "properties": {"query": {"type": "string"}}}))
+        fn tool(&self, _: &str, _: &str) -> Option<ToolInfo> {
+            Some(ToolInfo {
+                llm_name: "gmail__search_threads".into(),
+                input_schema: json!({"type": "object", "properties": {"query": {"type": "string"}}}),
+            })
         }
         fn run<'a>(
             &'a self,
@@ -530,13 +632,20 @@ mod tests {
             _: &'a str,
             arguments: Value,
         ) -> BoxFuture<'a, Result<dn_tools::McpCallOutput, CoreError>> {
-            self.calls.lock().unwrap().push(arguments);
-            Box::pin(async {
+            let mut calls = self.calls.lock().unwrap();
+            calls.push(arguments);
+            let fail = *self.fail_at.lock().unwrap() == Some(calls.len());
+            Box::pin(async move {
+                if fail {
+                    return Err(CoreError::Cancelled);
+                }
+                // As a search tool answers: one text block holding every thread.
+                let threads = json!({"threads": [
+                    {"id": "t1", "subject": "Northwind: invoice 4471 attached"},
+                    {"id": "t2", "subject": "Northwind: reminder"}
+                ], "nextPageToken": null});
                 Ok(dn_tools::McpCallOutput {
-                    content: json!([
-                        {"type": "text", "text": "Northwind: invoice 4471 attached"},
-                        {"type": "text", "text": "Northwind: reminder"}
-                    ]),
+                    content: json!([{"type": "text", "text": threads.to_string()}]),
                     structured_content: None,
                     is_error: false,
                     origins: Default::default(),
@@ -693,6 +802,39 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_project_run_skips_what_it_cant_search_and_holds_nothing_if_a_search_fails() {
+        let st = app();
+        let fake = Fake::new();
+        let project = dn_store::project::create_project(&st.db().unwrap(), "Mail")
+            .unwrap()
+            .id;
+        let wordless = chat_with_mail(&st, Some(project), "ok?");
+        chat_with_mail(&st, Some(project), "invoice alpha");
+        chat_with_mail(&st, Some(project), "invoice bravo");
+        expire(&st);
+
+        *fake.fail_at.lock().unwrap() = Some(2);
+        assert!(
+            search_in(&st, &fake, Scope::Project(project))
+                .await
+                .is_err()
+        );
+        assert!(
+            st.removed_searches.0.lock().unwrap().is_empty(),
+            "a failed run holds nothing"
+        );
+
+        *fake.fail_at.lock().unwrap() = None;
+        let batch = search_in(&st, &fake, Scope::Project(project))
+            .await
+            .unwrap();
+        assert_eq!(batch.groups.len(), 2);
+        assert_eq!(batch.skipped.len(), 1);
+        assert_eq!(batch.skipped[0].marker_id, wordless);
+        assert!(batch.skipped[0].reason.contains("nothing you wrote"));
+    }
+
+    #[tokio::test]
     async fn a_search_is_refused_without_sign_in_after_disconnect_or_revocation() {
         let st = app();
         let fake = Fake::new();
@@ -731,13 +873,30 @@ mod tests {
         let marker = chat_with_mail(&st, None, "Where's the Northwind invoice?");
         expire(&st);
         let found = search_one(&st, &fake, marker).await.unwrap();
+        assert!(
+            put_back(&st, found.search_id, &[7]).is_err(),
+            "a wrong choice is refused"
+        );
         let put = put_back(&st, found.search_id, &[0]).unwrap();
-        assert_eq!(put.text(), "Northwind: invoice 4471 attached");
-        assert_eq!(put.role, Role::Assistant);
+        assert!(put.text().contains("invoice 4471 attached"));
+        assert!(!put.text().contains("reminder"), "only the chosen thread");
+        assert_eq!(put.role, Role::Tool, "read as someone else's text");
         let stamp = put.origins.get(&gmail()).unwrap();
         let msgs = dn_store::chat::list_messages(&st.db().unwrap(), put.conversation_id).unwrap();
         let at = msgs.iter().position(|m| m.id == marker).unwrap();
-        assert_eq!(msgs[at + 1].id, put.id, "right after the marker");
+        let call = &msgs[at + 1];
+        assert_eq!(call.role, Role::Assistant);
+        assert_eq!(call.tool_calls[0].name, "gmail__search_threads");
+        assert_eq!(call.tool_calls[0].id, put.tool_call_id.clone().unwrap());
+        assert_eq!(
+            call.origins, put.origins,
+            "the call expires with its result"
+        );
+        assert_eq!(
+            msgs[at + 2].id,
+            put.id,
+            "right after the marker and its call"
+        );
         assert!(msgs[at].redacted, "the marker stays");
         assert!(
             put_back(&st, found.search_id, &[1]).is_err(),

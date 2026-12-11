@@ -92,8 +92,8 @@ An earlier proposal kept the Gmail message or thread id in the marker so a remov
   - limited to about 7 days either side of the message's time.
 
   The search runs like any tool call: approval, the ledger, and an origin stamp taken when it starts. Nothing runs by itself, on a schedule, or for all chats at once.
-- **Putting back.** The matches wait in memory until the person chooses. What they choose becomes a new message right after the marker, carrying the origin stamped when the search ran, so it starts a new 30-day period. The marker stays.
-- **A whole chat or project.** The person can search again for every removed message in one chat or one project in one run, up to a fixed number of searches per run (#732). Messages that would send the same search share it. The matches come back grouped by message for review before anything is put back.
+- **Putting back.** The matches wait in memory until the person chooses, one item per thread or event. What they choose goes right after the marker as the search's tool call and its result. The model reads the matches as someone else's text, like any tool result. Both messages carry the origin stamped when the search ran, so they start a new 30-day period. The marker stays.
+- **A whole chat or project.** The person can search again for every removed message in one chat or one project in one run, up to a fixed number of searches per run (#732). Every message is planned before any search runs. A message that can't be searched (nothing the person wrote nearby, a service that can't be searched again) is skipped and reported with its reason. Messages that would send the same search share it. If a search fails partway, the run keeps none of its matches. The matches come back grouped by message for review before anything is put back.
 - **Refusals.** A search is refused when the service is no longer connected, its sign-in has ended, or its access was revoked (the marker then has no origin left).
 - Services that can be searched again: Gmail and Google Calendar.
 
