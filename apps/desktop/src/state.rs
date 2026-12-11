@@ -236,6 +236,8 @@ pub struct AppState {
     pub node: crate::node::NodeState,
     /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
+    /// Matches of a "search again" waiting for the person to choose (#484), in memory only.
+    pub removed_searches: crate::removed::Pending,
     /// Asks before a local MCP server starts (native dialog in the app; tests set a fake).
     pub launch_approver: std::sync::OnceLock<Arc<dyn crate::mcp::LaunchApprover>>,
     /// Servers whose tools are hidden from the model while they connect (T-SHELL-11).
@@ -387,6 +389,7 @@ impl AppState {
             hub_pulls: Default::default(),
             node: Default::default(),
             add_links: Default::default(),
+            removed_searches: Default::default(),
             launch_approver: std::sync::OnceLock::new(),
             tools_settling: Default::default(),
             project_files: None,
