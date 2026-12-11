@@ -16,6 +16,7 @@
 use super::draft;
 use super::slots::{self, SlotCache, Source};
 use super::{BenchRun, Loaded, context, piece, prompt_tokens, sampler, send, utf8::Utf8Buf};
+use crate::harmony::{HarmonyParser, Piece};
 use crate::prompt;
 use crate::stream::Item;
 use crate::tags::TagParser;
@@ -343,9 +344,15 @@ impl<'m> Worker<'m> {
         let mut out = Emitter {
             tx,
             vocab: &vocab,
-            parser: TagParser::new()
-                .in_think(in_think)
-                .with_tools(!req.tools.is_empty()),
+            parser: if l.harmony {
+                Reader::Harmony(HarmonyParser::new().with_tools(!req.tools.is_empty()))
+            } else {
+                Reader::Tags(
+                    TagParser::new()
+                        .in_think(in_think)
+                        .with_tools(!req.tools.is_empty()),
+                )
+            },
             utf8: Utf8Buf::default(),
             generated: 0,
             max_new,
@@ -509,11 +516,42 @@ enum Flow {
     Closed,
 }
 
+/// The reader of a model's output: the `<think>` / `<tool_call>` tags, or harmony.
+enum Reader {
+    Tags(TagParser),
+    Harmony(HarmonyParser),
+}
+
+impl Reader {
+    /// Ordinary text. (Tags are read from it for the tag format; harmony never reads structure
+    /// from text.)
+    fn text(&mut self, s: &str) -> Vec<StreamEvent> {
+        match self {
+            Self::Tags(t) => t.push(s),
+            Self::Harmony(h) => h.feed(Piece::Text(s)),
+        }
+    }
+
+    fn finish(&mut self) -> Vec<StreamEvent> {
+        match self {
+            Self::Tags(t) => t.finish(),
+            Self::Harmony(h) => h.finish(),
+        }
+    }
+
+    fn tool_calls(&self) -> u32 {
+        match self {
+            Self::Tags(t) => t.tool_calls(),
+            Self::Harmony(h) => h.tool_calls(),
+        }
+    }
+}
+
 /// Turns sampled tokens into stream events, and knows when the answer is done.
 struct Emitter<'a, 'v> {
     tx: &'a mpsc::Sender<Item>,
     vocab: &'a llama_cpp_2::vocab::LlamaVocab<'v>,
-    parser: TagParser,
+    parser: Reader,
     utf8: Utf8Buf,
     generated: usize,
     max_new: usize,
@@ -540,12 +578,35 @@ impl Emitter<'_, '_> {
         if self.tx.is_closed() {
             return Flow::Closed;
         }
+        // A harmony model's `<|call|>` and `<|return|>` also end generation: the reader sees
+        // them first. Only a control token is handed over as `Special`; what the model wrote
+        // as text never is.
+        if let Reader::Harmony(h) = &mut self.parser
+            && self.vocab.is_control(token)
+        {
+            let sp =
+                String::from_utf8(self.vocab.token_to_piece(token, true, None)).unwrap_or_default();
+            for ev in h.feed(Piece::Special(&sp)) {
+                if !send(self.tx, ev) {
+                    return Flow::Closed;
+                }
+            }
+            if self.vocab.is_eog(token) {
+                return Flow::Stop(FinishReason::Stop);
+            }
+            self.generated += 1;
+            return if self.generated >= self.max_new {
+                Flow::Stop(FinishReason::Length)
+            } else {
+                Flow::Go
+            };
+        }
         if self.vocab.is_eog(token) {
             return Flow::Stop(FinishReason::Stop);
         }
         self.generated += 1;
         if let Some(s) = self.utf8.push(&piece(self.vocab, token)) {
-            for ev in self.parser.push(&s) {
+            for ev in self.parser.text(&s) {
                 if !send(self.tx, ev) {
                     return Flow::Closed;
                 }
@@ -561,7 +622,7 @@ impl Emitter<'_, '_> {
     /// Sends what's left in the buffers. `false` if the stream was dropped.
     fn finish(&mut self) -> bool {
         let tail = self.utf8.finish();
-        let mut evs = self.parser.push(&tail);
+        let mut evs = self.parser.text(&tail);
         evs.extend(self.parser.finish());
         evs.into_iter().all(|ev| send(self.tx, ev))
     }
