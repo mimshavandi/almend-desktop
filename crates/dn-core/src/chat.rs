@@ -51,7 +51,17 @@ pub struct ChatMessage {
     /// message. Untrusted: see [`WebCitation`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub web_citations: Vec<WebCitation>,
+    /// Google's Search Suggestions for an answer Gemini grounded with Google Search
+    /// (`searchEntryPoint.renderedContent`, HTML and CSS), kept unchanged because Google's
+    /// terms require showing them with the answer (ADR-0020 §7, #707). Third-party markup:
+    /// shown only in the sandboxed frame, never in the app's own page, and never sent to a
+    /// model. At most [`MAX_SEARCH_SUGGESTIONS`] bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub search_suggestions: Option<String>,
 }
+
+/// The largest [`ChatMessage::search_suggestions`] kept (64 KiB); a larger one is refused.
+pub const MAX_SEARCH_SUGGESTIONS: usize = 64 * 1024;
 
 impl ChatMessage {
     pub fn text(role: Role, text: impl Into<String>) -> Self {
@@ -61,6 +71,7 @@ impl ChatMessage {
             tool_calls: vec![],
             tool_call_id: None,
             web_citations: vec![],
+            search_suggestions: None,
         }
     }
 }
@@ -233,6 +244,11 @@ pub enum StreamEvent {
     /// (with the text, or at the end). Collected onto the assistant message.
     WebCitations {
         citations: Vec<WebCitation>,
+    },
+    /// Google's Search Suggestions for a grounded Gemini answer (#707): see
+    /// [`ChatMessage::search_suggestions`].
+    SearchSuggestions {
+        html: String,
     },
     Done {
         finish_reason: FinishReason,

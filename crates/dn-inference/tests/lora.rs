@@ -96,7 +96,9 @@ async fn run(
                 text.push_str(&t)
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
-            StreamEvent::ToolCall { .. } | StreamEvent::WebCitations { .. } => {}
+            StreamEvent::ToolCall { .. }
+            | StreamEvent::WebCitations { .. }
+            | StreamEvent::SearchSuggestions { .. } => {}
         }
     }
     Ok((text, usage.expect("done")))

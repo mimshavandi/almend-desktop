@@ -21,6 +21,7 @@ import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { AttachButton, FileChips, NotAttached } from "./ChatAttachments";
 import { Sources } from "./Sources";
+import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
 import { ModelBadge } from "./ModelBadge";
@@ -616,6 +617,11 @@ function Message({
       )}
       <Sources messageId={m.id} />
       <WebSources citations={m.web_citations ?? []} onOpenLink={onOpenLink} />
+      {m.has_search_suggestions === true ? (
+        <SearchSuggestions messageId={m.id} onOpenLink={onOpenLink} />
+      ) : (
+        (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
+      )}
       {artifacts.map((a) => (
         <ArtifactCard key={a.id} title={a.title} type={a.type} version={a.version} onOpen={() => onOpenArtifact(a.id)} />
       ))}

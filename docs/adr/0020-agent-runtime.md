@@ -106,6 +106,10 @@ One retrieval service for project files, past chats, memory items and add-on dat
 - **Tool search.** Only a few always-on tools plus a `search_tools` tool are sent; other MCP and Connect tools are loaded when found. Small models get 1–5 tool schemas per step.
 - **Skills** move to the open Agent Skills format (SKILL.md, progressive disclosure: name and description always, body and files when used). The unused agent-manifest skills in `skills/agents/assistant.default/agent.yaml` are folded in or removed.
 - **Approvals** stay as they are (ADR-0013 §9, tiers, held calls, one-time tokens); tools without a read-only hint count as writes.
+- **Google's Search Suggestions (amendment, #707).** An answer Gemini grounded with Google Search comes with Google's Search Suggestions (`searchEntryPoint.renderedContent`, HTML and CSS). Google's terms require showing them with the grounded answer, unchanged, so Almend keeps them byte for byte and doesn't restyle, filter or redraw them. Because that markup is third-party, it never enters the app's page:
+  - It is accepted only from a Gemini model whose own search the person turned on, and only up to 64 KiB; anything else stops the run with an error. It is stored with the answer, goes with it when the answer is redacted or expires (ADR-0022), and is never sent to a model. The UI gets only a flag that it exists.
+  - The artifact origin serves it as its own document at `/suggestions/<message id>`, followed by one script of the app's that reports an `https` link clicked (opened through the link confirmation) and the document's height. The document's CSP is `default-src 'none'; style-src 'unsafe-inline'; img-src data:; script-src` with only that script's hash, `form-action 'none'`, `base-uri 'none'` and `sandbox allow-scripts`: no network, so nothing in it can fetch or track. The iframe is sandboxed with `allow-scripts` only (no same-origin, popups or top navigation).
+  - A grounded Gemini answer without suggestions says so under the answer.
 
 ### 8. Runs, tracing and evals
 
