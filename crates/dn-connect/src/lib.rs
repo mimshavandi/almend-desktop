@@ -1,0 +1,152 @@
+//! Connect on the Node (ADR-0014 §6a, ADR-0018 §5, design note "Connect on the Node"): the
+//! signed messages a paired desktop sends a Node, one code for both ends.
+//!
+//! - [`server`]: `dn-connect-server v1`, add a catalogue server for the Node;
+//! - [`remove`]: `dn-connect-remove v1`, remove one;
+//! - [`signin`]: `dn-connect-signin v1`, start the Node's own sign-in, and
+//!   `dn-connect-callback v1`, the browser's answer, sealed to the Node.
+//!
+//! Each is a kind of signed message on the envelope in [`dn_sync::signed`]: the signer, the
+//! node, the time and the nonce are the envelope's, and the checks the envelope runs come
+//! first. This crate adds each kind's own fields and checks. Storing and running what was
+//! verified is the Node's.
+
+pub mod remove;
+pub mod server;
+pub mod signin;
+
+/// The most any Connect message may be: 16 KiB, the most an inner call over the Relay may
+/// be (ADR-0016), so one is accepted or refused the same on the direct route and the Relay.
+pub const MAX_MESSAGE: usize = 16 * 1024;
+
+/// The catalogue a server message embeds may fill at most this much of [`MAX_MESSAGE`]
+/// (75%): a test fails when the shipped catalogue grows past it, so the message that carries
+/// it is made smaller or the cap raised before a release can't be sent.
+pub const MAX_EMBEDDED_PERCENT: usize = 75;
+
+use dn_sync::identity::DeviceId;
+use dn_sync::signed;
+use serde_json::{Map, Value, json};
+
+/// Why a Connect message was refused, with its code on the paired channel. Nothing changed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// One of the envelope's checks (steps 1 to 4 of "What the Node checks").
+    Envelope(signed::Refusal),
+    /// The embedded catalogue's signature doesn't check with the pinned key.
+    CatalogueSignature,
+    /// The embedded catalogue can't be read or is invalid.
+    Catalogue(String),
+    /// Its serial is below the one the Node last applied.
+    OldCatalogue { serial: u64, last: u64 },
+    /// No entry with this id in the catalogue.
+    UnknownEntry(String),
+    /// The entry is no longer reviewed.
+    NotReviewed(String),
+    /// Not on a Node yet; says what.
+    Unsupported(String),
+    /// A field has a shape the kind doesn't allow; says which.
+    Invalid(String),
+    /// The sealed callback isn't the one the signed message names.
+    SealedMismatch,
+}
+
+impl Refusal {
+    /// The refusal code on the paired channel.
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Envelope(r) => match r {
+                signed::Refusal::Malformed(_) => "malformed",
+                signed::Refusal::WrongNode => "wrong_node",
+                signed::Refusal::NotAMember => "not_a_member",
+                signed::Refusal::SignerKind(_) => "not_a_desktop",
+                signed::Refusal::BadSignature => "bad_signature",
+                signed::Refusal::BeforePairing { .. } => "before_pairing",
+                signed::Refusal::Clock { .. } => "clock",
+                signed::Refusal::Unavailable(_) => dn_sync::transport::UNAVAILABLE,
+            },
+            Self::CatalogueSignature => "catalogue_signature",
+            Self::Catalogue(_) => "catalogue",
+            Self::OldCatalogue { .. } => "old_catalogue",
+            Self::UnknownEntry(_) => "unknown_entry",
+            Self::NotReviewed(_) => "not_reviewed",
+            Self::Unsupported(_) => "unsupported",
+            Self::Invalid(_) => "malformed",
+            Self::SealedMismatch => "sealed_mismatch",
+        }
+    }
+}
+
+impl std::fmt::Display for Refusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Envelope(r) => r.fmt(f),
+            Self::CatalogueSignature => {
+                f.write_str("the catalogue's signature doesn't match the key this Node trusts")
+            }
+            Self::Catalogue(why) => write!(f, "the catalogue can't be used: {why}"),
+            Self::OldCatalogue { serial, last } => write!(
+                f,
+                "the catalogue's serial {serial} is below the {last} this Node already applied"
+            ),
+            Self::UnknownEntry(id) => write!(f, "the catalogue has no entry `{id}`"),
+            Self::NotReviewed(id) => write!(f, "the entry `{id}` is no longer reviewed"),
+            Self::Unsupported(what) => write!(f, "{what} isn't available on a Node yet"),
+            Self::Invalid(why) => write!(f, "{why}"),
+            Self::SealedMismatch => {
+                f.write_str("the sealed callback isn't the one the message was signed for")
+            }
+        }
+    }
+}
+
+impl std::error::Error for Refusal {}
+
+impl From<signed::Refusal> for Refusal {
+    fn from(r: signed::Refusal) -> Self {
+        Self::Envelope(r)
+    }
+}
+
+/// The envelope's fields as the sender writes them, for a kind's own fields to be added.
+pub(crate) fn envelope(
+    node: DeviceId,
+    signer: DeviceId,
+    signed_at: i64,
+    nonce: [u8; 16],
+    replaces: Option<[u8; 16]>,
+) -> Map<String, Value> {
+    let Value::Object(m) = json!({
+        "node": node.to_hex(),
+        "signer": signer.to_hex(),
+        "signed_at": signed_at,
+        "nonce": hex(&nonce),
+        "replaces": replaces.map(|r| hex(&r)),
+    }) else {
+        unreachable!("a JSON object literal")
+    };
+    m
+}
+
+/// Lowercase hex.
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+/// A tool server id: 1 to 64 of `a-z`, `0-9`, `-` and `_`, as the app's own.
+pub(crate) fn check_server_id(id: &str) -> Result<(), Refusal> {
+    let ok = !id.is_empty()
+        && id.len() <= 64
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_');
+    ok.then_some(())
+        .ok_or_else(|| Refusal::Invalid("a server id is 1 to 64 of a-z, 0-9, - and _".into()))
+}
+
+#[cfg(test)]
+mod tests;
