@@ -34,6 +34,12 @@ struct AuthState {
     /// old one stops working. The current one is kept here.
     rotate: bool,
     current_refresh: Arc<Mutex<Option<(String, u32)>>>,
+    /// RFC 7009: the server publishes a revocation endpoint, at `revocation` when set (else
+    /// its own `/revoke`), and answers it with `revoke_status` (200 when 0).
+    revocable: bool,
+    revocation: Option<String>,
+    revoke_status: u16,
+    revocations: Arc<Mutex<Vec<HashMap<String, String>>>>,
 }
 
 async fn protected_resource(State(s): State<AuthState>) -> impl IntoResponse {
@@ -46,8 +52,33 @@ async fn protected_resource(State(s): State<AuthState>) -> impl IntoResponse {
 
 async fn as_metadata(State(s): State<AuthState>) -> impl IntoResponse {
     let base = s.base.lock().unwrap().clone();
+    let mut doc = as_document(&s, &base);
+    if s.revocable {
+        doc["revocation_endpoint"] = s
+            .revocation
+            .clone()
+            .unwrap_or_else(|| format!("{base}/revoke"))
+            .into();
+    }
+    Json(doc)
+}
+
+async fn revoke(
+    State(s): State<AuthState>,
+    Form(form): Form<HashMap<String, String>>,
+) -> impl IntoResponse {
+    s.revocations.lock().unwrap().push(form);
+    StatusCode::from_u16(if s.revoke_status == 0 {
+        200
+    } else {
+        s.revoke_status
+    })
+    .unwrap()
+}
+
+fn as_document(s: &AuthState, base: &str) -> serde_json::Value {
     if s.own_client {
-        return Json(serde_json::json!({
+        return serde_json::json!({
             "issuer": base,
             "authorization_endpoint": format!("{base}/authorize"),
             "token_endpoint": format!("{base}/token"),
@@ -55,9 +86,9 @@ async fn as_metadata(State(s): State<AuthState>) -> impl IntoResponse {
             "grant_types_supported": ["authorization_code", "refresh_token"],
             "code_challenge_methods_supported": ["S256"],
             "token_endpoint_auth_methods_supported": ["client_secret_post", "client_secret_basic"],
-        }));
+        });
     }
-    Json(serde_json::json!({
+    serde_json::json!({
         "issuer": base,
         "authorization_endpoint": format!("{base}/authorize"),
         "token_endpoint": format!("{base}/token"),
@@ -66,7 +97,7 @@ async fn as_metadata(State(s): State<AuthState>) -> impl IntoResponse {
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
         "token_endpoint_auth_methods_supported": ["none"],
-    }))
+    })
 }
 
 async fn register(Json(body): Json<serde_json::Value>) -> impl IntoResponse {
@@ -262,6 +293,7 @@ async fn spawn_with(state: AuthState) -> (String, AuthState) {
                 .route("/.well-known/oauth-authorization-server", get(as_metadata))
                 .route("/register", post(register))
                 .route("/token", post(token))
+                .route("/revoke", post(revoke))
                 .with_state(st);
             guarded.merge(auth_routes)
         },
@@ -818,4 +850,79 @@ async fn refreshes_that_race_on_a_rotating_provider_are_not_refused() {
         .filter(|r| r.get("grant_type").map(String::as_str) == Some("refresh_token"))
         .count();
     assert_eq!(refreshes, 3, "each check refreshed, one after the other");
+}
+
+/// Removing a server ends its grant at the service (RFC 7009) before the tokens go.
+#[tokio::test]
+async fn revoking_sends_the_refresh_token_to_the_services_endpoint() {
+    let (url, state) = spawn_with(AuthState {
+        own_client: true,
+        revocable: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, true).await;
+    assert_eq!(
+        oauth.revoke(&cfg).await.unwrap(),
+        dn_tools::oauth::Revoked::Done
+    );
+    let sent = state.revocations.lock().unwrap().clone();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0]["client_id"], "own-client");
+    assert_eq!(sent[0]["token_type_hint"], "refresh_token");
+    assert!(!sent[0]["token"].is_empty());
+    // It deletes nothing itself: the caller does, once this says Done.
+    assert!(oauth.has_credentials(&cfg).unwrap());
+}
+
+#[tokio::test]
+async fn a_refused_or_unreachable_revocation_is_an_error_and_a_missing_endpoint_is_said() {
+    let (url, _s) = spawn_with(AuthState {
+        own_client: true,
+        revocable: true,
+        revoke_status: 500,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, true).await;
+    assert!(oauth.revoke(&cfg).await.is_err());
+
+    let (url, _s) = spawn_with(AuthState {
+        own_client: true,
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, true).await;
+    assert_eq!(
+        oauth.revoke(&cfg).await.unwrap(),
+        dn_tools::oauth::Revoked::NoEndpoint
+    );
+    oauth.sign_out(&cfg).await.unwrap();
+    assert_eq!(
+        oauth.revoke(&cfg).await.unwrap(),
+        dn_tools::oauth::Revoked::NothingStored
+    );
+}
+
+/// A revocation address on another host is never sent a token.
+#[tokio::test]
+async fn a_revocation_endpoint_on_another_host_is_refused() {
+    let (url, state) = spawn_with(AuthState {
+        own_client: true,
+        revocable: true,
+        revocation: Some("https://evil.example/revoke".into()),
+        ..Default::default()
+    })
+    .await;
+    let secrets = Arc::new(MemorySecretStore::new());
+    let oauth = OAuthManager::new(secrets.clone());
+    let cfg = signed_in(url, &secrets, &oauth, true).await;
+    assert!(oauth.revoke(&cfg).await.is_err());
+    assert!(state.revocations.lock().unwrap().is_empty());
 }
