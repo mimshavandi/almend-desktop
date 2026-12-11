@@ -84,14 +84,18 @@ impl ModelSource for GgufBackground {
                 )
             };
             let unreadable = |e: String| fail("it couldn't be read (see the Node's log)", e);
+            // Every part of a split model is hashed and compared, so none loads unchecked. Each
+            // file's identity is taken first and compared again after the model check, so a
+            // file swapped while others were hashed, or before the check, is caught.
+            let mut ids = identities(std::slice::from_ref(&path)).map_err(unreadable)?;
             if hash_file(&path).await.map_err(unreadable)? != rec.sha256 {
                 return Err(changed(&path));
             }
-            // Every part of a split model is hashed and compared, so none loads unchecked.
             let parts = part_files(&path).map_err(unreadable)?;
             if parts.len() != rec.parts_sha256.len() + 1 {
                 return Err(changed(&path));
             }
+            ids.extend(identities(&parts[1..]).map_err(unreadable)?);
             for (part, recorded) in parts.iter().skip(1).zip(&rec.parts_sha256) {
                 if hash_file(part).await.map_err(unreadable)? != *recorded {
                     return Err(changed(part));
@@ -116,6 +120,11 @@ impl ModelSource for GgufBackground {
             checked
                 .confirm_load(&mut opts)
                 .map_err(|e| fail("it changed while it was checked (see the Node's log)", e))?;
+            // The files the check approved are the files that were hashed.
+            let after = part_files(&path).map_err(unreadable)?;
+            if after != parts || identities(&after).map_err(unreadable)? != ids {
+                return Err(changed(&path));
+            }
             let spec = dn_inference::ModelSpec::gguf(&path);
             let m = dn_inference::LoadedModel::load(
                 Arc::new(dn_inference::LlamaCppBackend::new()),
@@ -148,6 +157,17 @@ pub(crate) async fn hash_file(path: &std::path::Path) -> Result<String, String> 
 /// GGUF's own `split.count` and not from the file name.
 pub(crate) fn part_files(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
     dn_models::check::model_files(path).map_err(|f| format!("{}: {}", f.reason, f.detail))
+}
+
+/// The identity (file id, size, times) of each file, to see later that none was replaced.
+fn identities(files: &[std::path::PathBuf]) -> Result<Vec<dn_models::check::FileId>, String> {
+    files
+        .iter()
+        .map(|f| {
+            dn_models::check::FileId::of(f)
+                .map_err(|e| format!("couldn't read {}: {e}", f.display()))
+        })
+        .collect()
 }
 
 /// What to record when a model is chosen: the hash of the file and of each further part.
