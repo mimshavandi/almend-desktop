@@ -178,6 +178,10 @@ pub struct Settings {
     /// Origins whose content the person allowed to go to a cloud chat model (ADR-0022 §4).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub cloud_consent: std::collections::BTreeSet<String>,
+    /// Origins the person has been asked about (allowed or not): Connect asks once per
+    /// service, and "Not now" isn't asked again (ADR-0022 §4, #478).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub cloud_consent_asked: std::collections::BTreeSet<String>,
     /// OpenAI-compatible servers (T-PRV-05); their keys are in the keychain
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -293,6 +297,7 @@ impl Settings {
         self.connect_tools = stored.connect_tools;
         self.data_rules = stored.data_rules;
         self.cloud_consent = stored.cloud_consent;
+        self.cloud_consent_asked = stored.cloud_consent_asked;
     }
 
     pub fn slot(&self, slot_id: &str) -> Option<ModelRef> {
