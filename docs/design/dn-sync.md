@@ -278,7 +278,7 @@ While they stay connected, new changes go straight away. The desktop app keeps i
 - **Each device grants delivery** to every other member's signing key (ADR-0016 §1). Grants are short-lived (30 days) and renewed as devices sync.
 - **When to deliver:** after a change, a device delivers its envelope to the mailbox of **every member it isn't connected to directly**. A group has a handful of devices, so the cost is small. Duplicates are expected and ignored (§9.3).
 - **Fetching:** a device fetches its mailbox when it starts, when it reconnects to the network, and over a long-poll while it runs. It acknowledges each message once it's in the inbox (§9.1), and the Relay deletes it then.
-- **On removal,** every remaining device **rotates its mailbox:** it closes the old one, makes a new one and issues new grants to the remaining members. The removed device's grants die with the old mailbox, so it can't fill the new ones. The new mailbox ids go to members in a signed record.
+- **On removal,** every remaining device **rotates its mailbox:** it closes the old one, makes a new one and issues new grants to the remaining members. The removed device's grants die with the old mailbox, so it can't fill the new ones. The new mailbox ids go to members in a signed record. The same record carries the sender's call-mailbox descriptor and a fresh grant for each member (ADR-0016 Amendment C2.3).
 - **Size:**
   - Envelopes are padded to the buckets 1, 4, 16, 64 and 256 KiB, and 1 MiB (ADR-0016 §3).
   - A change bigger than 1 MiB, after padding, is split into chunks (§10.3).
