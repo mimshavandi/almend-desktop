@@ -50,6 +50,20 @@ function Harness({ api, initial = "" }: { api: Api; initial?: string }) {
   );
 }
 
+/** A microphone whose permission prompt is still open: `grant()` hands the stream over. */
+function slowMic() {
+  const track = { stop: vi.fn() };
+  let grant = () => {};
+  fakeMic();
+  (navigator.mediaDevices.getUserMedia as ReturnType<typeof vi.fn>).mockImplementation(
+    () =>
+      new Promise((ok) => {
+        grant = () => ok({ getTracks: () => [track] });
+      }),
+  );
+  return { track, grant: () => act(async () => grant()) };
+}
+
 /** A fake microphone: getUserMedia and an AudioContext that hands one buffer of samples. */
 function fakeMic(fail?: string) {
   const track = { stop: vi.fn() };
@@ -146,5 +160,49 @@ describe("Dictation", () => {
     render(<Harness api={{ voiceStatus } as unknown as Api} />);
     await waitFor(() => expect(voiceStatus).toHaveBeenCalled());
     expect(screen.queryByRole("button", { name: "Dictate" })).toBeNull();
+  });
+
+  describe("while the mic is still opening", () => {
+    const ready = () => ({ voiceStatus: async () => status(true), voiceTranscribe: vi.fn() }) as unknown as Api;
+
+    it("unmounting closes the stream when it arrives", async () => {
+      const mic = slowMic();
+      const r = render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      r.unmount();
+      await mic.grant();
+      expect(mic.track.stop).toHaveBeenCalled();
+    });
+
+    it("Esc cancels, and the stream is closed when it arrives", async () => {
+      const mic = slowMic();
+      render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      fireEvent.keyDown(window, { key: "Escape" });
+      await mic.grant();
+      expect(mic.track.stop).toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Stop dictation" })).toBeNull();
+    });
+
+    it("losing focus closes it", async () => {
+      const mic = slowMic();
+      render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      fireEvent.blur(window);
+      await mic.grant();
+      expect(mic.track.stop).toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Stop dictation" })).toBeNull();
+    });
+
+    it("a window without focus when the mic opens closes it at once", async () => {
+      const mic = slowMic();
+      vi.spyOn(document, "hasFocus").mockReturnValue(false);
+      render(<Harness api={ready()} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
+      await mic.grant();
+      expect(mic.track.stop).toHaveBeenCalled();
+      expect(screen.queryByRole("button", { name: "Stop dictation" })).toBeNull();
+      vi.restoreAllMocks();
+    });
   });
 });

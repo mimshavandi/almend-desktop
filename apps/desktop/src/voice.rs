@@ -171,6 +171,9 @@ pub struct Voice {
     child: Mutex<Option<Child>>,
     io: Mutex<Option<Running>>,
     last_used: Mutex<Instant>,
+    /// Files whose full SHA-256 matched, by path, size and modification time: hashed once,
+    /// and again whenever the file changes.
+    verified: Mutex<std::collections::HashSet<(PathBuf, u64, std::time::SystemTime)>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -197,6 +200,7 @@ impl Voice {
             child: Mutex::new(None),
             io: Mutex::new(None),
             last_used: Mutex::new(Instant::now()),
+            verified: Mutex::new(std::collections::HashSet::new()),
         }
     }
 
@@ -335,11 +339,18 @@ impl Voice {
         Ok(())
     }
 
+    /// Kills the helper first, without waiting for its pipes: a dictation waiting on them
+    /// holds `io` until the helper answers, and the kill is what ends that wait (its read
+    /// then fails and it clears `io` itself).
     fn stop(&self) {
-        *lock(&self.io) = None;
         if let Some(mut c) = lock(&self.child).take() {
             let _ = c.kill();
             let _ = c.wait();
+        }
+        match self.io.try_lock() {
+            Ok(mut io) => *io = None,
+            Err(std::sync::TryLockError::Poisoned(p)) => *p.into_inner() = None,
+            Err(std::sync::TryLockError::WouldBlock) => {}
         }
     }
 
@@ -391,6 +402,40 @@ impl Voice {
         cmd
     }
 
+    /// The helper loads only files whose full SHA-256 matches the catalogue.
+    fn check_file(&self, e: &SpeechEntry) -> IpcResult<()> {
+        let path = e.path(&self.dir);
+        let key = std::fs::metadata(&path)
+            .and_then(|m| Ok((path.clone(), m.len(), m.modified()?)))
+            .map_err(|err| {
+                tracing::warn!("speech model `{}` unreadable: {err}", e.id);
+                IpcError::new("no_speech_model", "Download a speech model to dictate")
+            })?;
+        if lock(&self.verified).contains(&key) {
+            return Ok(());
+        }
+        match speech::verify_file(e, &self.dir) {
+            Ok(true) => {
+                lock(&self.verified).insert(key);
+                Ok(())
+            }
+            Ok(false) => Err(IpcError::new(
+                "voice_failed",
+                format!(
+                    "Couldn't turn speech into text. {} didn't match its checksum, so it won't be used. Download it again in Settings › Voice.",
+                    e.name
+                ),
+            )),
+            Err(err) => {
+                tracing::warn!("speech model `{}` unreadable: {err}", e.id);
+                Err(IpcError::new(
+                    "no_speech_model",
+                    "Download a speech model to dictate",
+                ))
+            }
+        }
+    }
+
     fn start(&self, e: &SpeechEntry) -> IpcResult<()> {
         let helper = self.helper.as_deref().ok_or_else(|| {
             IpcError::new(
@@ -398,6 +443,8 @@ impl Voice {
                 "The speech helper (almend-whisper) isn't installed with this copy of Almend.",
             )
         })?;
+        self.check_file(&self.catalog.vad)?;
+        self.check_file(e)?;
         let mut child = self
             .command(
                 helper,
@@ -477,7 +524,9 @@ impl Voice {
 
     /// Stops the helper if no dictation has used it for [`IDLE`].
     pub fn stop_if_idle(&self) {
-        if lock(&self.last_used).elapsed() >= IDLE && lock(&self.io).is_some() {
+        // A dictation in progress holds `io`; it isn't idle then.
+        let busy = matches!(self.io.try_lock(), Err(std::sync::TryLockError::WouldBlock));
+        if !busy && lock(&self.last_used).elapsed() >= IDLE && lock(&self.child).is_some() {
             self.stop();
         }
     }
@@ -649,6 +698,70 @@ mod tests {
         assert_eq!(e.code, "no_speech_model");
     }
 
+    /// Cancel doesn't wait for the helper's answer: with a dictation blocked reading a
+    /// helper that never answers, it returns at once and the dictation ends as cancelled.
+    #[test]
+    fn a_model_that_fails_its_checksum_is_never_loaded() {
+        let dir = std::env::temp_dir().join(format!("dn-voice-sum-{}", std::process::id()));
+        let cat = SpeechCatalog::builtin();
+        for e in [&cat.models[0], &cat.vad] {
+            let p = e.path(&dir);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, b"tampered").unwrap();
+        }
+        // A helper path that would fail loudly if it were ever started.
+        let v = Voice::new(
+            dir.clone(),
+            Some(PathBuf::from("/nonexistent/almend-whisper")),
+        );
+        let e = v.start(&cat.models[0]).unwrap_err();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(e.code, "voice_failed");
+        assert!(e.message.contains("checksum"), "{}", e.message);
+        assert!(lock(&v.child).is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cancel_ends_a_dictation_waiting_on_the_helper() {
+        let dir = std::env::temp_dir().join(format!("dn-voice-cancel-{}", std::process::id()));
+        let v = Arc::new(Voice::new(dir, None));
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        *lock(&v.child) = Some(child);
+        *lock(&v.io) = Some(Running {
+            model_id: "x".into(),
+            stdin,
+            stdout: BufReader::new(stdout),
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiting = Arc::clone(&v);
+        let reader = std::thread::spawn(move || {
+            let mut io = lock(&waiting.io);
+            tx.send(()).unwrap();
+            let r = dn_whisper::read_reply(&mut io.as_mut().unwrap().stdout);
+            drop(io);
+            r.is_err()
+        });
+        rx.recv().unwrap();
+        // The reader now holds `io` and is blocked on the helper.
+        let t = Instant::now();
+        v.cancel();
+        assert!(
+            t.elapsed() < Duration::from_secs(2),
+            "cancel waited {:?}",
+            t.elapsed()
+        );
+        assert!(lock(&v.child).is_none());
+        // The reader's wait ended too (the pipe closed with the helper), with an error.
+        assert!(reader.join().unwrap());
+    }
+
     /// The real helper with a stand-in model: it starts (under the sandbox profile on macOS),
     /// answers through the framing, and says why the model can't load. Needs the helper
     /// built next to the test binary's folder (`cargo build -p almend-whisper`); skipped
@@ -664,16 +777,29 @@ mod tests {
             return;
         };
         let dir = std::env::temp_dir().join(format!("dn-voice-helper-{}", std::process::id()));
-        let cat = SpeechCatalog::builtin();
-        let (m, vad) = (&cat.models[0], &cat.vad);
-        for e in [m, vad] {
+        // Not a model, but with a matching checksum: the helper must say it can't load
+        // it, not crash or hang.
+        let fake: String = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(b"not a model")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let mut cat = SpeechCatalog::builtin();
+        for e in std::iter::once(&mut cat.vad).chain(cat.models.iter_mut()) {
+            e.sha256 = fake.clone();
+            e.size = 11;
+        }
+        for e in [&cat.models[0], &cat.vad] {
             let p = e.path(&dir);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            // Not a model: the helper must say it can't load it, not crash or hang.
             std::fs::write(&p, b"not a model").unwrap();
         }
-        let v = Voice::new(dir.clone(), Some(helper));
-        let r = v.start(m).map(|()| {
+        let m = cat.models[0].clone();
+        let mut v = Voice::new(dir.clone(), Some(helper));
+        v.catalog = cat;
+        let r = v.start(&m).map(|()| {
             let mut io = lock(&v.io);
             let r = io.as_mut().unwrap();
             dn_whisper::write_request(&mut r.stdin, None, &[0.0; 160]).unwrap();

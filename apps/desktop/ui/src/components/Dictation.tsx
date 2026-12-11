@@ -81,6 +81,10 @@ export function useDictation({
   const draftRef = useRef(draft);
   draftRef.current = draft;
   const pressedAt = useRef<number | null>(null);
+  /** Set while the mic is opening: Esc, blur or unmount abort it, and the stream that
+   * arrives afterwards is closed at once instead of recording unseen. */
+  const opening = useRef<{ aborted: boolean } | null>(null);
+  const mounted = useRef(true);
 
   const refresh = useCallback(() => {
     api.voiceStatus().then(setStatus, () => setStatus(null));
@@ -134,7 +138,10 @@ export function useDictation({
   }, [finish]);
 
   const cancel = useCallback(() => {
-    if (capture.current !== null) {
+    if (opening.current !== null) {
+      opening.current.aborted = true;
+      setAnnounce("Dictation cancelled");
+    } else if (capture.current !== null) {
       capture.current.cancel();
       capture.current = null;
       setPhase({ kind: "idle" });
@@ -153,23 +160,43 @@ export function useDictation({
       return;
     }
     setPhase({ kind: "opening" });
+    const attempt = { aborted: false };
+    opening.current = attempt;
     try {
-      capture.current = await startCapture(
+      const c = await startCapture(
         status.settings.max_seconds,
         (l) => {
           if (meter.current !== null) meter.current.style.setProperty("--level", String(l));
         },
         () => stop(),
       );
+      opening.current = null;
+      if (attempt.aborted) {
+        c.cancel();
+        if (mounted.current) setPhase({ kind: "idle" });
+        return;
+      }
+      if (status.settings.close_on_blur && !document.hasFocus()) {
+        c.cancel();
+        setPhase({ kind: "idle" });
+        toast({ tone: "info", title: "Microphone off: window lost focus" });
+        return;
+      }
+      capture.current = c;
       setPhase({ kind: "listening", since: Date.now() });
       setNow(Date.now());
       setAnnounce("Microphone on");
     } catch (e) {
+      opening.current = null;
+      if (attempt.aborted) {
+        if (mounted.current) setPhase({ kind: "idle" });
+        return;
+      }
       setPhase({ kind: "idle" });
       const p = micProblem(e);
       setMessage({ tone: p === "other" ? "error" : "warning", text: PROBLEM[p], retry: p === "other" });
     }
-  }, [enabled, phase.kind, status, stop]);
+  }, [enabled, phase.kind, status, stop, toast]);
 
   const toggle = useCallback(() => {
     if (phase.kind === "listening") stop();
@@ -198,7 +225,7 @@ export function useDictation({
         if (e.repeat) return;
         pressedAt.current = Date.now();
         toggle();
-      } else if (e.key === "Escape" && (phase.kind === "listening" || phase.kind === "transcribing")) {
+      } else if (e.key === "Escape" && (phase.kind === "listening" || phase.kind === "transcribing" || phase.kind === "opening")) {
         e.preventDefault();
         cancel();
       }
@@ -219,8 +246,9 @@ export function useDictation({
 
   // Close the mic when the window loses focus (Settings › Voice).
   useEffect(() => {
-    if (phase.kind !== "listening" || status?.settings.close_on_blur === false) return;
+    if ((phase.kind !== "listening" && phase.kind !== "opening") || status?.settings.close_on_blur === false) return;
     const blur = () => {
+      if (opening.current !== null) opening.current.aborted = true;
       stop();
       toast({ tone: "info", title: "Microphone off: window lost focus" });
     };
@@ -229,7 +257,14 @@ export function useDictation({
   }, [phase.kind, status?.settings.close_on_blur, stop, toast]);
 
   // The mic never outlives the composer.
-  useEffect(() => () => capture.current?.cancel(), []);
+  useEffect(
+    () => () => {
+      mounted.current = false;
+      if (opening.current !== null) opening.current.aborted = true;
+      capture.current?.cancel();
+    },
+    [],
+  );
 
   // "Didn't catch anything" goes after 5 s.
   useEffect(() => {

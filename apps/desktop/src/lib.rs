@@ -534,8 +534,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
 /// Every page on the artifact scheme (artifact frames, the Windows artifact webview's page,
 /// Google's Search Suggestions) is refused the microphone explicitly (ADR-0026 §2.3). The
 /// app's own pages allow it only for themselves (`Permissions-Policy` in tauri.conf.json).
-/// The webview libraries grant mic requests without checking the origin (wry on macOS) or
-/// leave them to WebView2's own prompt, so this header is what keeps it to the app.
+/// What enforces it differs by engine. WebView2 (Windows) honours the header. WebKit (macOS,
+/// Linux) ignores `Permissions-Policy`; there the protection is that artifacts and search
+/// suggestions run in sandboxed iframes with an empty `allow` (`frame.ts`,
+/// `SearchSuggestions.tsx`), and wry grants mic requests without checking the origin. So
+/// no artifact may get a top-level webview on macOS or Linux before #827 lands.
 pub const NO_MICROPHONE: &str = "microphone=()";
 
 fn no_microphone<T>(mut r: tauri::http::Response<T>) -> tauri::http::Response<T> {

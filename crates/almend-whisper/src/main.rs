@@ -1,6 +1,7 @@
 //! `almend-whisper --model <file> --vad <file>`: turns speech into text for dictation
-//! (ADR-0026 §2.1). The app starts it, verifies both files' checksums first, and talks to it
-//! over stdin and stdout in `dn_whisper`'s frames. It has no network code and writes no
+//! (ADR-0026 §2.1). The app starts it only after hashing both files in full against the
+//! catalogue's SHA-256 (again whenever a file changes), and talks to it over stdin and
+//! stdout in `dn_whisper`'s frames. It has no network code and writes no
 //! files; on macOS the app runs it under a deny-by-default sandbox profile. It ends when its
 //! input closes, which happens when the app goes away.
 //!

@@ -108,6 +108,33 @@ pub async fn pull(
     .await
 }
 
+/// Hashes `entry`'s file in full and compares it with the catalogue's SHA-256 (the helper
+/// loads only a file that passes). On a mismatch the verified marker is removed, so the
+/// model shows as not downloaded and the person can download it again. Blocking.
+pub fn verify_file(entry: &SpeechEntry, models_dir: &Path) -> std::io::Result<bool> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let path = entry.path(models_dir);
+    let mut f = std::fs::File::open(&path)?;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    let hex: String = h.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    let ok = hex.eq_ignore_ascii_case(&entry.sha256);
+    if !ok {
+        let mut m = path.into_os_string();
+        m.push(".sha256");
+        let _ = std::fs::remove_file(m);
+    }
+    Ok(ok)
+}
+
 /// Whether `entry` is downloaded and verified in `models_dir`.
 pub fn is_ready(entry: &SpeechEntry, models_dir: &Path) -> bool {
     crate::download::is_verified_blocking(&entry.path(models_dir), entry.size, &entry.sha256)
@@ -116,6 +143,35 @@ pub fn is_ready(entry: &SpeechEntry, models_dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_changed_file_fails_the_full_check_and_loses_its_marker() {
+        let dir = std::env::temp_dir().join(format!("dn-speech-verify-{}", std::process::id()));
+        let mut e = SpeechCatalog::builtin().vad;
+        let path = e.path(&dir);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, b"voice").unwrap();
+        e.size = 5;
+        let real: String = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(b"voice")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        e.sha256 = real.clone();
+        std::fs::write(format!("{}.sha256", path.display()), &real).unwrap();
+        assert!(verify_file(&e, &dir).unwrap());
+        assert!(is_ready(&e, &dir));
+        std::fs::write(&path, b"VOICE").unwrap();
+        assert!(
+            is_ready(&e, &dir),
+            "same size and a marker: the quick check can't tell"
+        );
+        assert!(!verify_file(&e, &dir).unwrap());
+        assert!(!is_ready(&e, &dir), "the marker is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn all(c: &SpeechCatalog) -> Vec<&SpeechEntry> {
         std::iter::once(&c.vad).chain(&c.models).collect()
