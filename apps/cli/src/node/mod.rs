@@ -2140,7 +2140,9 @@ mod tests {
             }
         };
         let outcome = |m: &Message| match m {
-            Message::ConnectApplied { server, revision } => {
+            Message::ConnectApplied {
+                server, revision, ..
+            } => {
                 format!("applied:{server}:{}", revision.clone().unwrap_or_default())
             }
             Message::ConnectRefused { reason, .. } => format!("refused:{reason}"),

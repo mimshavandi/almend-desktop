@@ -613,11 +613,18 @@ impl OAuthManager {
                 .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))?;
         let tokens = serde_json::to_value(&credentials.token_response).unwrap_or_default();
         let token_of = |name: &str| tokens.get(name).and_then(|t| t.as_str()).map(str::to_owned);
-        let (token, hint) = match (token_of("refresh_token"), token_of("access_token")) {
-            (Some(t), _) => (t, "refresh_token"),
-            (None, Some(t)) => (t, "access_token"),
-            (None, None) => return Ok(Revoked::NothingStored),
-        };
+        // Both are revoked: a service may keep an access token alive after its refresh
+        // token is revoked.
+        let tokens: Vec<(String, &str)> = [
+            (token_of("refresh_token"), "refresh_token"),
+            (token_of("access_token"), "access_token"),
+        ]
+        .into_iter()
+        .filter_map(|(t, hint)| t.map(|t| (t, hint)))
+        .collect();
+        if tokens.is_empty() {
+            return Ok(Revoked::NothingStored);
+        }
         let manager = self.manager(config).await?;
         let resolution = manager
             .resolve_metadata()
@@ -642,46 +649,48 @@ impl OAuthManager {
                 ),
             )
         })?;
-        let mut form = vec![
-            ("token", token),
-            ("token_type_hint", hint.to_owned()),
-            ("client_id", credentials.client_id.clone()),
-        ];
-        if let Some(secret) = self.client_secret(config, settings)? {
-            form.push(("client_secret", secret));
-        }
+        let secret = self.client_secret(config, settings)?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))?;
-        let response = client
-            .post(endpoint)
-            .header("content-type", "application/x-www-form-urlencoded")
-            .body(form_body(&form))
-            .send()
-            .await
-            .map_err(|e| {
-                err(
+        for (token, hint) in tokens {
+            let mut form = vec![
+                ("token", token),
+                ("token_type_hint", hint.to_owned()),
+                ("client_id", credentials.client_id.clone()),
+            ];
+            if let Some(secret) = &secret {
+                form.push(("client_secret", secret.clone()));
+            }
+            let response = client
+                .post(endpoint.clone())
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(form_body(&form))
+                .send()
+                .await
+                .map_err(|e| {
+                    err(
+                        &source(config),
+                        ToolErrorKind::Connection,
+                        outside_text(&e.to_string()),
+                    )
+                })?;
+            if !response.status().is_success() {
+                // RFC 7009 §2.2: a token the service doesn't know is still a 200, so
+                // anything else is a refusal or a fault; not everything is revoked.
+                return Err(err(
                     &source(config),
                     ToolErrorKind::Connection,
-                    outside_text(&e.to_string()),
-                )
-            })?;
-        if response.status().is_success() {
-            Ok(Revoked::Done)
-        } else {
-            // RFC 7009 §2.2: a token the service doesn't know is still a 200, so anything
-            // else is a refusal or a fault; nothing is known to be revoked.
-            Err(err(
-                &source(config),
-                ToolErrorKind::Connection,
-                format!(
-                    "oauth: the service answered {} to the revocation",
-                    response.status()
-                ),
-            ))
+                    format!(
+                        "oauth: the service answered {} to the revocation of the {hint}",
+                        response.status()
+                    ),
+                ));
+            }
         }
+        Ok(Revoked::Done)
     }
 
     /// Forget stored tokens ("disconnect account").
