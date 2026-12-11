@@ -166,6 +166,8 @@ pub fn sign_in_lock_blocking(
 #[derive(Clone)]
 pub struct OAuthManager {
     secrets: Arc<dyn SecretStore>,
+    /// The name a registration shows the service (dynamic client registration).
+    client_name: &'static str,
 }
 
 impl std::fmt::Debug for OAuthManager {
@@ -487,7 +489,18 @@ impl PendingAuthorization {
 
 impl OAuthManager {
     pub fn new(secrets: Arc<dyn SecretStore>) -> Self {
-        Self { secrets }
+        Self {
+            secrets,
+            client_name: CLIENT_NAME,
+        }
+    }
+
+    /// Registers as `name` instead of "Almend Desktop", so the service's list of apps says
+    /// which Almend it is (a Node registers as "Almend Node").
+    #[must_use]
+    pub fn named(mut self, name: &'static str) -> Self {
+        self.client_name = name;
+        self
     }
 
     async fn manager(&self, config: &McpServerConfig) -> Result<AuthorizationManager, ToolError> {
@@ -519,7 +532,8 @@ impl OAuthManager {
             .map_err(|e| auth_err(&source(config), e))?;
         check_auth_hosts(config, settings, &resolution.metadata)?;
         manager.set_metadata(resolution.metadata);
-        let mut request = AuthorizationRequest::new(redirect_uri).with_client_name(CLIENT_NAME);
+        let mut request =
+            AuthorizationRequest::new(redirect_uri).with_client_name(self.client_name);
         if !settings.scopes.is_empty() {
             request = request.with_scopes(settings.scopes.iter().cloned());
         }
@@ -578,6 +592,98 @@ impl OAuthManager {
             .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))
     }
 
+    /// Ends this server's sign-in at the service (RFC 7009), so removing it here doesn't
+    /// leave a live grant behind. The stored refresh token (else the access token) is sent
+    /// to the service's revocation endpoint, found by discovery and required to be https on
+    /// the sign-in's own host. It deletes nothing: the caller does, after
+    /// [`Revoked::Done`] or [`Revoked::NoEndpoint`]. An error means the service couldn't be
+    /// asked or refused, and nothing is known to be revoked: keep the tokens and try again.
+    pub async fn revoke(&self, config: &McpServerConfig) -> Result<Revoked, ToolError> {
+        let (_, settings) = http_oauth(config)?;
+        let _lock = sign_in_lock(&settings.credential_secret_id).await;
+        let stored = self
+            .secrets
+            .get(&settings.credential_secret_id)
+            .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))?;
+        let Some(stored) = stored else {
+            return Ok(Revoked::NothingStored);
+        };
+        let credentials: rmcp::transport::auth::StoredCredentials =
+            serde_json::from_str(&stored)
+                .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))?;
+        let tokens = serde_json::to_value(&credentials.token_response).unwrap_or_default();
+        let token_of = |name: &str| tokens.get(name).and_then(|t| t.as_str()).map(str::to_owned);
+        let (token, hint) = match (token_of("refresh_token"), token_of("access_token")) {
+            (Some(t), _) => (t, "refresh_token"),
+            (None, Some(t)) => (t, "access_token"),
+            (None, None) => return Ok(Revoked::NothingStored),
+        };
+        let manager = self.manager(config).await?;
+        let resolution = manager
+            .resolve_metadata()
+            .await
+            .map_err(|e| auth_err(&source(config), e))?;
+        check_auth_hosts(config, settings, &resolution.metadata)?;
+        let metadata = resolution.metadata;
+        let Some(endpoint) = metadata
+            .additional_fields
+            .get("revocation_endpoint")
+            .and_then(|v| v.as_str())
+        else {
+            return Ok(Revoked::NoEndpoint);
+        };
+        let endpoint = revocation_url(endpoint, &metadata).ok_or_else(|| {
+            err(
+                &source(config),
+                ToolErrorKind::Config,
+                format!(
+                    "oauth: the revocation endpoint isn't https on the sign-in's host: {}",
+                    outside_text(endpoint)
+                ),
+            )
+        })?;
+        let mut form = vec![
+            ("token", token),
+            ("token_type_hint", hint.to_owned()),
+            ("client_id", credentials.client_id.clone()),
+        ];
+        if let Some(secret) = self.client_secret(config, settings)? {
+            form.push(("client_secret", secret));
+        }
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))?;
+        let response = client
+            .post(endpoint)
+            .header("content-type", "application/x-www-form-urlencoded")
+            .body(form_body(&form))
+            .send()
+            .await
+            .map_err(|e| {
+                err(
+                    &source(config),
+                    ToolErrorKind::Connection,
+                    outside_text(&e.to_string()),
+                )
+            })?;
+        if response.status().is_success() {
+            Ok(Revoked::Done)
+        } else {
+            // RFC 7009 §2.2: a token the service doesn't know is still a 200, so anything
+            // else is a refusal or a fault; nothing is known to be revoked.
+            Err(err(
+                &source(config),
+                ToolErrorKind::Connection,
+                format!(
+                    "oauth: the service answered {} to the revocation",
+                    response.status()
+                ),
+            ))
+        }
+    }
+
     /// Forget stored tokens ("disconnect account").
     pub async fn sign_out(&self, config: &McpServerConfig) -> Result<(), ToolError> {
         let (_, settings) = http_oauth(config)?;
@@ -586,6 +692,51 @@ impl OAuthManager {
             .delete(&settings.credential_secret_id)
             .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))
     }
+}
+
+/// The answer of [`OAuthManager::revoke`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Revoked {
+    /// The service ended the grant.
+    Done,
+    /// The service publishes no revocation endpoint: the grant can only be ended in the
+    /// person's account at the service.
+    NoEndpoint,
+    /// No token was stored, so there is nothing to revoke.
+    NothingStored,
+}
+
+/// `application/x-www-form-urlencoded` text for `pairs`.
+fn form_body(pairs: &[(&str, String)]) -> String {
+    let mut scratch = reqwest::Url::parse("https://form.invalid/").expect("a constant address");
+    scratch
+        .query_pairs_mut()
+        .extend_pairs(pairs.iter().map(|(k, v)| (*k, v.as_str())));
+    scratch.query().unwrap_or_default().to_owned()
+}
+
+/// `raw` as the revocation address, only if it is https, has no userinfo or port and is on
+/// the host of the sign-in's own authorization or token endpoint.
+fn revocation_url(
+    raw: &str,
+    metadata: &rmcp::transport::auth::AuthorizationMetadata,
+) -> Option<reqwest::Url> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    let same_host = |other: &str| {
+        reqwest::Url::parse(other)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h == host))
+            .unwrap_or(false)
+    };
+    // Loopback http is only ever an authorization server the library already let through
+    // (a local test server); the host rule below ties this address to it.
+    let loopback = matches!(host, "127.0.0.1" | "localhost" | "[::1]");
+    ((url.scheme() == "https" && url.port().is_none() || url.scheme() == "http" && loopback)
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (same_host(&metadata.authorization_endpoint) || same_host(&metadata.token_endpoint)))
+    .then_some(url)
 }
 
 /// The answer of [`OAuthManager::check_token`].
