@@ -52,6 +52,12 @@ pub trait ModelSource: Send + Sync {
 /// checked when it was set. At load the file must still have the recorded hash, and the
 /// check runs again on this computer only: a Node starts unattended and never contacts the
 /// Hub. Loaded with llama.cpp with the fit estimator's settings for this machine.
+///
+/// Remaining window: between the last identity check and llama.cpp opening the files by name,
+/// and inside llama.cpp, a file can be replaced on Unix (a replacement is seen after the load
+/// and the model is dropped, but it has been read by then). Windows holds the files without
+/// write or delete sharing. The same holds for a single file. Someone who can write the models
+/// folder can already do more.
 pub struct GgufBackground {
     pub model: String,
     pub checked: Option<super::config::CheckedModel>,
@@ -87,6 +93,7 @@ impl ModelSource for GgufBackground {
             // Every part of a split model is hashed and compared, so none loads unchecked. Each
             // file's identity is taken first and compared again after the model check, so a
             // file swapped while others were hashed, or before the check, is caught.
+            let mut held = vec![hold(&path).map_err(unreadable)?];
             let mut ids = identities(std::slice::from_ref(&path)).map_err(unreadable)?;
             if hash_file(&path).await.map_err(unreadable)? != rec.sha256 {
                 return Err(changed(&path));
@@ -94,6 +101,9 @@ impl ModelSource for GgufBackground {
             let parts = part_files(&path).map_err(unreadable)?;
             if parts.len() != rec.parts_sha256.len() + 1 {
                 return Err(changed(&path));
+            }
+            for part in &parts[1..] {
+                held.push(hold(part).map_err(unreadable)?);
             }
             ids.extend(identities(&parts[1..]).map_err(unreadable)?);
             for (part, recorded) in parts.iter().skip(1).zip(&rec.parts_sha256) {
@@ -133,6 +143,12 @@ impl ModelSource for GgufBackground {
             )
             .await
             .map_err(|e| fail("it couldn't be loaded (see the Node's log)", e.to_string()))?;
+            // llama.cpp opened the files by name. On Unix, a file replaced meanwhile is seen
+            // here and the model is dropped; on Windows `held` kept them from being replaced.
+            if identities(&parts).map_err(unreadable)? != ids {
+                return Err(changed(&path));
+            }
+            drop(held);
             eprintln!("dn node: the Background model {id} is loaded");
             Ok((
                 Arc::new(m) as Arc<dyn ChatModel>,
@@ -156,7 +172,32 @@ pub(crate) async fn hash_file(path: &std::path::Path) -> Result<String, String> 
 /// The files of the model at `path`: itself, or every part of a split model, found from the
 /// GGUF's own `split.count` and not from the file name.
 pub(crate) fn part_files(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
-    dn_models::check::model_files(path).map_err(|f| format!("{}: {}", f.reason, f.detail))
+    let parts =
+        dn_models::check::model_files(path).map_err(|f| format!("{}: {}", f.reason, f.detail))?;
+    // The chosen file must be the first part: llama.cpp loads from the first, and every part
+    // is hashed and checked from this list.
+    if parts.first().map(std::path::PathBuf::as_path) != Some(path) {
+        return Err(format!(
+            "{} isn't the first part of its model",
+            path.display()
+        ));
+    }
+    Ok(parts)
+}
+
+/// Opens `path` and keeps it open: on Windows without write or delete sharing, so the file
+/// can't be replaced or changed until the handle is dropped (after the model is loaded). On
+/// Unix nothing stops a replacement, which is seen by comparing identities after the load.
+fn hold(path: &std::path::Path) -> Result<std::fs::File, String> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        o.share_mode(1); // FILE_SHARE_READ only
+    }
+    o.open(path)
+        .map_err(|e| format!("couldn't read {}: {e}", path.display()))
 }
 
 /// The identity (file id, size, times) of each file, to see later that none was replaced.
@@ -1546,6 +1587,9 @@ mod tests {
         part_file(&first, 0, 2, b"one");
         part_file(&second, 1, 2, b"two");
         assert_eq!(part_files(&first).unwrap(), [first.clone(), second.clone()]);
+        // A later part isn't a model to choose.
+        let e = part_files(&second).unwrap_err();
+        assert!(e.contains("isn't the first part"), "{e}");
         let (sha, rest) = hash_model(&first).await.unwrap();
         assert_eq!(rest.len(), 1);
         assert_eq!(sha, hash_file(&first).await.unwrap());
