@@ -29,9 +29,15 @@ function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant
     artifactSetGrant: async (_c, _a, capability: ArtifactCapability, allowed: boolean) => {
       calls.push(`${capability}=${allowed}`);
       if (opts.failSave) throw { code: "storage", message: "Could not read or write local data." };
-      const g = { capability, allowed, decided_at: "2026-12-02T10:00:00Z" };
+      const g = { capability, allowed, paused: false, decided_at: "2026-12-02T10:00:00Z" };
       grants = [g];
       return g;
+    },
+    artifactResolvePaused: async (_c, _a, seen: number, keep: boolean) => {
+      calls.push(`resolve v${seen} keep=${keep}`);
+      const was = grants.filter((g) => g.paused).map((g) => g.capability);
+      grants = grants.map((g) => (g.paused ? { ...g, paused: false, allowed: keep } : g));
+      return was;
     },
     artifactClearStorage: async () => {
       calls.push("clear");
@@ -53,6 +59,7 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
     artifactId: "a1",
     title: "Habit tracker",
     asks: ["storage"],
+    version: 2,
     barSlot,
     noticeSlot,
     notNow: false,
@@ -72,6 +79,30 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
 }
 
 describe("ArtifactPermissions", () => {
+  it("asks to keep what a model's version paused, and Keep restores exactly that", async () => {
+    const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "2026-12-02T10:00:00Z" };
+    const kept: ArtifactGrant = { capability: "storage", allowed: true, paused: false, decided_at: "2026-12-02T10:00:00Z" };
+    const { api, calls } = fake({ grants: [kept, paused] });
+    const { noticeSlot, events } = setup(api, { asks: ["storage", "model"] });
+    const region = await within(noticeSlot).findByRole("region", { name: "This artifact changed" });
+    expect(within(region).getByText("This artifact changed. Keep its permissions?")).toBeTruthy();
+    expect(within(region).getByText(/Ask your model questions/)).toBeTruthy();
+    expect(within(region).queryByText(/Remember things/)).toBeNull();
+    fireEvent.click(within(region).getByRole("button", { name: "Keep" }));
+    await waitFor(() => expect(calls).toContain("resolve v2 keep=true"));
+    await waitFor(() => expect(events).toContain("reload"));
+    await waitFor(() => expect(within(noticeSlot).queryByRole("region")).toBeNull());
+  });
+
+  it("Turn them off turns the paused ones off", async () => {
+    const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "2026-12-02T10:00:00Z" };
+    const { api, calls } = fake({ grants: [paused] });
+    const { noticeSlot } = setup(api, { asks: ["model"] });
+    const region = await within(noticeSlot).findByRole("region", { name: "This artifact changed" });
+    fireEvent.click(within(region).getByRole("button", { name: "Turn them off" }));
+    await waitFor(() => expect(calls).toContain("resolve v2 keep=false"));
+  });
+
   it("asks in the pane, and Allow saves the answer and shows the artifact again", async () => {
     const { api, calls } = fake();
     const { noticeSlot, barSlot, events } = setup(api);
@@ -137,7 +168,7 @@ describe("ArtifactPermissions", () => {
   });
 
   it("Turn off takes effect at once, with Undo", async () => {
-    const { api, calls } = fake({ grants: [{ capability: "storage", allowed: true, decided_at: "x" }], used: 1_258_291 });
+    const { api, calls } = fake({ grants: [{ capability: "storage", allowed: true, paused: false, decided_at: "x" }], used: 1_258_291 });
     const { barSlot, noticeSlot, events } = setup(api);
     fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
     expect(noticeSlot.childElementCount).toBe(0);
@@ -153,7 +184,7 @@ describe("ArtifactPermissions", () => {
   });
 
   it("Clear storage asks first, focused on Keep", async () => {
-    const { api, calls } = fake({ grants: [{ capability: "storage", allowed: true, decided_at: "x" }], used: 1_258_291 });
+    const { api, calls } = fake({ grants: [{ capability: "storage", allowed: true, paused: false, decided_at: "x" }], used: 1_258_291 });
     const { barSlot, events } = setup(api);
     fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
     fireEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Clear storage" }));
@@ -188,7 +219,7 @@ describe("ArtifactPermissions", () => {
   });
 
   it("shows today's use of the model in Permissions…, with Turn off and no Clear storage", async () => {
-    const { api } = fake({ grants: [{ capability: "model", allowed: true, decided_at: "x" }] });
+    const { api } = fake({ grants: [{ capability: "model", allowed: true, paused: false, decided_at: "x" }] });
     const { barSlot } = setup(api, { asks: ["model"] });
     fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
     const dialog = await screen.findByRole("dialog");
@@ -198,7 +229,7 @@ describe("ArtifactPermissions", () => {
   });
 
   it("says storage is full", async () => {
-    const { api } = fake({ grants: [{ capability: "storage", allowed: true, decided_at: "x" }], used: 5 * 1024 * 1024 });
+    const { api } = fake({ grants: [{ capability: "storage", allowed: true, paused: false, decided_at: "x" }], used: 5 * 1024 * 1024 });
     const { barSlot } = setup(api);
     fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
     expect(within(await screen.findByRole("dialog")).getByText("Full: 5 MB of 5 MB.")).toBeTruthy();

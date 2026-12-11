@@ -283,6 +283,10 @@ interface Commands {
     args: { conversationId: Id; artifactId: Id; capability: ArtifactCapability; allowed: boolean };
     ret: ArtifactGrant;
   };
+  artifact_resolve_paused: {
+    args: { conversationId: Id; artifactId: Id; seenVersion: number; keep: boolean };
+    ret: ArtifactCapability[];
+  };
   artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
   // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
   artifact_render_open: { args: { artifactId: Id; version: number; contentSha256: string; inChild: boolean }; ret: { render: string; token: string } };
@@ -590,6 +594,9 @@ export const api = {
     call("artifact_permissions", { conversationId, artifactId }),
   artifactSetGrant: (conversationId: Id, artifactId: Id, capability: ArtifactCapability, allowed: boolean) =>
     call("artifact_set_grant", { conversationId, artifactId, capability, allowed }),
+  /** "Keep its permissions?": restore (`keep`) or turn off what a model's version paused. */
+  artifactResolvePaused: (conversationId: Id, artifactId: Id, seenVersion: number, keep: boolean) =>
+    call("artifact_resolve_paused", { conversationId, artifactId, seenVersion, keep }),
   artifactClearStorage: (conversationId: Id, artifactId: Id) =>
     call("artifact_clear_storage", { conversationId, artifactId }),
   /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
