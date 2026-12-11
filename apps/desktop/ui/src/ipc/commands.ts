@@ -59,6 +59,7 @@ import type {
   ModelCatalog,
   ModelContext,
   RemoteServerStatus,
+  ServerAddress,
   Settings,
   StoredMessage,
   TurnStarted,
@@ -250,7 +251,12 @@ interface Commands {
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
-  add_remote_server: { args: { name: string; baseUrl: string; apiKey: string | null }; ret: ModelCatalog };
+  add_remote_server: {
+    args: { name: string; baseUrl: string; apiKey: string | null; forwards: boolean | null };
+    ret: ModelCatalog;
+  };
+  server_address: { args: { baseUrl: string }; ret: ServerAddress };
+  set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -552,8 +558,11 @@ export const api = {
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),
   restoreProviderKey: (providerId: string) => call("restore_provider_key", { providerId }),
-  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null) =>
-    call("add_remote_server", { name, baseUrl, apiKey }),
+  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null, forwards: boolean | null) =>
+    call("add_remote_server", { name, baseUrl, apiKey, forwards }),
+  serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
+  setRemoteServerForwards: (serverId: string, forwards: boolean) =>
+    call("set_remote_server_forwards", { serverId, forwards }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),
