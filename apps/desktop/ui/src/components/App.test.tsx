@@ -31,6 +31,11 @@ import { ToastProvider } from "./toast";
 /** The regular build: no add-ons, so no Add-ons page and no consent dialog. */
 const noAddons = {
   addonsList: async () => [],
+  nodeAddons: async () => {
+    throw { code: "node_addons_unavailable", message: "unavailable" };
+  },
+  nodeAddonConsent: async () => null,
+  nodeAddonsSetPaused: async () => null,
   addonsWatch: async () => null,
   addonDetail: async () => {
     throw { code: "invalid", message: "no add-ons" };

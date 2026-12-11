@@ -1085,6 +1085,40 @@ export type AddonPermission =
   | "jobs"
   | "models";
 
+/** Who allowed an add-on on a Node, and when (ADR-0014 §6a). */
+export interface NodeAllowedFrom {
+  /** The paired desktop that signed the consent. */
+  device: string;
+  /** That device was removed since: its consent no longer counts. */
+  removed: boolean;
+  /** Unix seconds the consent was signed. */
+  at: number;
+}
+
+/** One add-on a paired Node reports, as a row of the "On ‹Node›" card. */
+export interface NodeAddonRow {
+  id: string;
+  name: string;
+  version: string;
+  /** `running`, `off` or `not_running`. */
+  state: "running" | "off" | "not_running";
+  /** Why it isn't running, in words, when `state` is `not_running`. */
+  reason: string | null;
+  needs_consent: boolean;
+  has_jobs: boolean;
+  allowed_from: NodeAllowedFrom | null;
+  /** What the consent dialog lists, from the Node's own list. */
+  consent: AddonConsentRequest;
+}
+
+/** What a paired Node reports about its add-ons. */
+export interface NodeAddons {
+  /** The Node's name. */
+  node: string;
+  addons: NodeAddonRow[];
+  jobs_paused: boolean;
+}
+
 /** The daily token budget for every add-on's background jobs, and today's use of it. */
 export interface AddonBudget {
   /** The limit, or null when none is set. */
