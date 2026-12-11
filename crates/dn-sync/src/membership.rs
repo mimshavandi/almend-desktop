@@ -352,8 +352,7 @@ impl Chain {
             return if self.entries[n] == entry {
                 Ok(())
             } else {
-                signer.verify(&entry.bytes, &entry.signature)?;
-                Err(SyncError::ForkedChain)
+                Err(self.conflict(n, entry))
             };
         }
         signer.verify(&entry.bytes, &entry.signature)?;
@@ -391,6 +390,31 @@ impl Chain {
         }
     }
 
+    /// What a different entry at the held position `n` is. It is a **fork** only if it would
+    /// have been accepted at that place: it follows entry `n - 1` and passes every check
+    /// against the chain as it stood there, including the signature of the Node of its own
+    /// term. Anything else is junk, refused as such, so nobody without a Node key can make a
+    /// device stop with [`SyncError::ForkedChain`].
+    fn conflict(&self, n: usize, entry: Entry) -> SyncError {
+        if n == 0 {
+            return match self.st.nodes[0].verify(&entry.bytes, &entry.signature) {
+                Ok(()) => SyncError::ForkedChain,
+                Err(e) => e,
+            };
+        }
+        let mut before = match Chain::from_entries(&self.entries[..n], &self.st.nodes[0]) {
+            Ok(chain) => chain,
+            Err(e) => return e,
+        };
+        match before.append(entry) {
+            Ok(()) => SyncError::ForkedChain,
+            Err(SyncError::ForkedChain) => {
+                SyncError::Protocol("an entry that doesn't follow the one before it")
+            }
+            Err(e) => e,
+        }
+    }
+
     /// The hash of the last entry as written in `prev` and `based_on`; empty for none.
     fn head_hash_text(&self) -> String {
         self.hashes
@@ -408,7 +432,9 @@ impl Chain {
                 Err(SyncError::Protocol("an entry names another Node term"))
             }
         };
-        if self.st.must_rotate && !matches!(wire.event, Event::Rotate(_)) {
+        // A `Takeover` rotates the key itself, so a new Node that is lost before it rotated
+        // doesn't leave the group stuck.
+        if self.st.must_rotate && !matches!(wire.event, Event::Rotate(_) | Event::Takeover(_)) {
             return Err(SyncError::Protocol(
                 "a handover is followed by a rotation that leaves the old Node out",
             ));

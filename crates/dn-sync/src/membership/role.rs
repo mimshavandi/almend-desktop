@@ -520,6 +520,7 @@ impl Chain {
         self.st.node = new_node;
         self.st.term = term;
         self.st.holder = Some(holder);
+        self.st.must_rotate = false;
         if code_used {
             self.st.recovery_key = None;
         }
@@ -2135,6 +2136,122 @@ mod tests {
         for e in nc.chain().entries().to_vec() {
             chain.append(e).unwrap();
         }
+    }
+
+    #[test]
+    fn junk_at_a_held_position_is_refused_as_junk_and_only_a_real_fork_stops_the_device() {
+        let w = world();
+        let new = keys();
+        let (nc, entry) = taken_over(&w, &lost(&w, &new), &new);
+        let chain = nc.chain().clone();
+        // A Takeover signed by a fresh key, at the place the real one holds.
+        let junk_key = keys();
+        let junk = tampered(&junk_key, &entry, |t| {
+            t.new_node = b64::encode(&junk_key.public().to_bytes());
+        });
+        let err = refused(&chain, junk);
+        assert!(
+            !matches!(err, SyncError::ForkedChain),
+            "junk must not stop the device: {err:?}"
+        );
+        // The same, changed in a field the new Node signed over but not re-signed by it.
+        let altered = tampered(&junk_key, &entry, |t| t.reason = "unreachable".into());
+        assert!(!matches!(refused(&chain, altered), SyncError::ForkedChain));
+        // An entry that doesn't even follow the one before is junk too.
+        let mut unlinked = entry.clone();
+        let (mut wire, _) = read_wire(&entry.bytes).unwrap();
+        wire.prev = b64::encode(&[1u8; 32]);
+        unlinked.bytes = serde_json::to_vec(&wire).unwrap();
+        unlinked.signature = new.sign(&unlinked.bytes);
+        assert!(!matches!(refused(&chain, unlinked), SyncError::ForkedChain));
+        // A second takeover that is complete and valid on the same head is a real fork.
+        let other = keys();
+        let (_, second) = taken_over(&w, &lost(&w, &other), &other);
+        assert!(matches!(refused(&chain, second), SyncError::ForkedChain));
+    }
+
+    #[test]
+    fn a_lost_new_node_before_it_rotates_doesnt_brick_the_group() {
+        let w = world();
+        let m = handed_over(&w);
+        // The new Node never wrote its `Rotate`. The laptop claims the role, with the
+        // phone's approval; the handover's target (the work laptop) is the holder it replaces.
+        let chain = m.nc.chain().clone();
+        assert_eq!(chain.holder(), Some(w.work.id()));
+        let new2 = keys();
+        let parts = takeover_parts(
+            &chain,
+            &new2,
+            &w.laptop,
+            Reason::Lost,
+            Some(&w.phone),
+            vec![],
+        );
+        let mut mine =
+            NodeChain::from_parts(chain.clone(), GroupKey::from_bytes(0, m.nc.key().bytes()))
+                .unwrap();
+        let entry = mine.takeover(&new2, &parts).unwrap();
+        let mut after = chain;
+        after.append(entry).unwrap();
+        assert_eq!(after.term(), 2);
+        assert_eq!(after.node(), new2.public());
+        assert_eq!(after.epoch(), 1);
+        // Nothing else was allowed in between, though.
+        let again = m.nc;
+        let rename = again
+            .sign(
+                &m.new,
+                Event::Rename {
+                    device: w.phone.id().to_hex(),
+                    name: "X".into(),
+                },
+            )
+            .unwrap();
+        assert!(protocol(refused(again.chain(), rename)).contains("rotation"));
+        // Neither the retired Node identity nor the lost new Node reads the new key.
+        assert!(after.key_for(&w.node, 1).is_err());
+        assert!(after.key_for(&m.new, 1).is_err());
+        assert!(after.key_for(&w.laptop, 1).is_ok());
+    }
+
+    #[test]
+    fn a_split_brain_with_the_old_node_is_reported_as_a_fork() {
+        let w = world();
+        // The old Node hands over, and also signs a different entry on the same head.
+        let mut moved = w.copy();
+        let new = keys();
+        moved
+            .handover(&w.node, &handover_parts(&w, &new, &w.work, 5))
+            .unwrap();
+        let split = w
+            .copy()
+            .sign(
+                &w.node,
+                Event::Rename {
+                    device: w.phone.id().to_hex(),
+                    name: "Other branch".into(),
+                },
+            )
+            .unwrap();
+        let mut chain = moved.chain().clone();
+        assert!(matches!(
+            chain.append(split.clone()),
+            Err(SyncError::ForkedChain)
+        ));
+        // The same split signed by a key that was never a Node is just a bad signature.
+        let (mut wire, _) = read_wire(&split.bytes).unwrap();
+        wire.n = split_n(&split);
+        let bytes = serde_json::to_vec(&wire).unwrap();
+        let forged = Entry {
+            signature: keys().sign(&bytes),
+            bytes,
+        };
+        assert!(matches!(chain.append(forged), Err(SyncError::BadSignature)));
+    }
+
+    fn split_n(e: &Entry) -> u64 {
+        let (wire, _) = read_wire(&e.bytes).unwrap();
+        wire.n
     }
 
     // ---- Versions ----
