@@ -14,7 +14,17 @@ function fake(opts: { incognito?: boolean; used?: number; grants?: ArtifactGrant
   const api: ArtifactPermissionsProps["api"] = {
     artifactPermissions: async (): Promise<ArtifactPermissionsView> => {
       calls.push("read");
-      return { grants, storage_used: used, storage_max: 5 * 1024 * 1024, incognito: opts.incognito ?? false };
+      return {
+        grants,
+        storage_used: used,
+        storage_max: 5 * 1024 * 1024,
+        incognito: opts.incognito ?? false,
+        model: "byok:acme:big",
+        model_calls: 12,
+        model_tokens: 3400,
+        model_max_calls: 50,
+        model_max_tokens: 50_000,
+      };
     },
     artifactSetGrant: async (_c, _a, capability: ArtifactCapability, allowed: boolean) => {
       calls.push(`${capability}=${allowed}`);
@@ -47,6 +57,7 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
     noticeSlot,
     notNow: false,
     onNotNow: () => events.push("not now"),
+    modelLine: (ref) => (ref === null ? null : { name: "Acme · big", provider: "Acme" }),
     onReload: () => events.push("reload"),
     ...over,
   };
@@ -155,6 +166,35 @@ describe("ArtifactPermissions", () => {
     fireEvent.click(clear);
     await waitFor(() => expect(calls).toContain("clear"));
     await waitFor(() => expect(events).toEqual(["reload"]));
+  });
+
+  it("asks for the model in the design's words, naming where a cloud model's text goes", async () => {
+    const { api, calls } = fake();
+    const { noticeSlot, events } = setup(api, { asks: ["model"] });
+    const ask = await waitFor(() => within(noticeSlot).getByRole("group"));
+    expect(ask.textContent).toContain("Ask your model questions: Acme · big, up to 50 calls or 50,000 tokens a day.");
+    expect(ask.textContent).toContain("The text it sends goes to Acme.");
+    fireEvent.click(within(noticeSlot).getByRole("button", { name: "Allow: Ask your model" }));
+    await waitFor(() => expect(calls).toContain("model=true"));
+    await waitFor(() => expect(events).toEqual(["reload"]));
+  });
+
+  it("a local model's line has no provider sentence", async () => {
+    const { api } = fake();
+    const { noticeSlot } = setup(api, { asks: ["model"], modelLine: () => ({ name: "On this device · Qwen3 8B", provider: null }) });
+    const ask = await waitFor(() => within(noticeSlot).getByRole("group"));
+    expect(ask.textContent).toContain("Ask your model questions: On this device · Qwen3 8B, up to 50 calls");
+    expect(ask.textContent).not.toContain("goes to");
+  });
+
+  it("shows today's use of the model in Permissions…, with Turn off and no Clear storage", async () => {
+    const { api } = fake({ grants: [{ capability: "model", allowed: true, decided_at: "x" }] });
+    const { barSlot } = setup(api, { asks: ["model"] });
+    fireEvent.click(await waitFor(() => within(barSlot).getByRole("button", { name: "Permissions…" })));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).getByText("Today: 12 calls · about 3,400 tokens of 50,000.")).toBeTruthy();
+    expect(within(dialog).getByRole("button", { name: "Turn off" })).toBeTruthy();
+    expect(within(dialog).queryByRole("button", { name: "Clear storage" })).toBeNull();
   });
 
   it("says storage is full", async () => {
