@@ -138,6 +138,15 @@ pub struct CallbackPayload {
     pub sealed_sha256: String,
 }
 
+/// A sealed callback is the X25519 key it was made with and a ciphertext no longer than the
+/// longest callback and its 16-byte tag; anything else is refused before it is hashed or
+/// opened.
+fn check_sealed(sealed: &Sealed) -> Result<(), Refusal> {
+    (sealed.enc.len() == 32 && sealed.ciphertext.len() <= MAX_CALLBACK + 16)
+        .then_some(())
+        .ok_or(Refusal::SealedMismatch)
+}
+
 /// SHA-256 of a sealed callback: its encapsulated key, then its ciphertext.
 pub fn sealed_sha256(sealed: &Sealed) -> [u8; 32] {
     let mut h = Sha256::new();
@@ -165,6 +174,7 @@ pub fn open_callback(
     signin_id: &[u8; 16],
     sealed: &Sealed,
 ) -> Result<String, Refusal> {
+    check_sealed(sealed)?;
     let plain =
         seal::open_from(node, INFO, signin_id, sealed).map_err(|_| Refusal::SealedMismatch)?;
     String::from_utf8(plain.to_vec()).map_err(|_| Refusal::SealedMismatch)
@@ -217,6 +227,7 @@ pub fn verify_callback(
     sealed: &Sealed,
     ctx: &Ctx<'_>,
 ) -> Result<VerifiedCallback, Refusal> {
+    check_sealed(sealed)?;
     let (envelope, p) = signed::verify::<ConnectCallback>(message, signature, ctx)?;
     if envelope.replaces.is_some() {
         return Err(Refusal::Invalid("a callback replaces nothing".into()));

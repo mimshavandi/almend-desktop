@@ -353,6 +353,19 @@ fn a_sealed_callback_opens_only_for_its_node_and_sign_in() {
         signin::verify_callback(&m, &s, &other, &w.ctx()).unwrap_err(),
         Refusal::SealedMismatch
     );
+    // A sealed callback of the wrong shape is refused before it is hashed or opened.
+    let big = dn_sync::seal::Sealed {
+        enc: sealed.enc.clone(),
+        ciphertext: vec![0; signin::MAX_CALLBACK + 17],
+    };
+    assert_eq!(
+        signin::open_callback(&w.node, &id, &big).unwrap_err(),
+        Refusal::SealedMismatch
+    );
+    assert_eq!(
+        signin::verify_callback(&m, &s, &big, &w.ctx()).unwrap_err(),
+        Refusal::SealedMismatch
+    );
     // A callback too long to seal.
     assert!(
         signin::seal_callback(&w.node.public(), &id, &"a".repeat(signin::MAX_CALLBACK + 1))
