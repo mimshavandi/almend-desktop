@@ -107,6 +107,10 @@ pub fn migrations() -> &'static [&'static str] {
             plugin_id TEXT PRIMARY KEY,
             nonce     BLOB NOT NULL
         );",
+        // The consent nonces moved to dn-sync's `sync_signed_nonces`, shared by every signed
+        // message kind. The table the first version of the entry above made is dropped; a
+        // migration is never edited once it may have run.
+        "DROP TABLE IF EXISTS app_addon_consent_nonces;",
         // What a "Local models only: off" consent covered. 1 is the first wording, which named
         // the Chat model's provider only; every row made before this column is 1. No path
         // writes a later version until the wording for both slots is approved.

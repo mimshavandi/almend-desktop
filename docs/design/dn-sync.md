@@ -271,6 +271,8 @@ When two devices are connected over the paired channel:
 
 While they stay connected, new changes go straight away. The desktop app keeps its connection to the Node open while it runs (ADR-0014 §4).
 
+**Requests that aren't sync (protocol minor 2).** The same channel carries a Node's add-on list (`AddonsRequest` → `Addons`) and a desktop's signed consent for one add-on (`AddonConsent` → `AddonConsentApplied` or `AddonConsentRefused`, ADR-0014 §6a). They're requests with an answer, not synced records: nothing about them goes into the sync log. A device sends them only to a Node at minor 2 or later; to an older one it sends nothing and says to update it. From minor 2, a peer that gets a message it can't read answers `Refused` with its own protocol version and keeps the channel open.
+
 ### 10.2 Relay mailboxes (ADR-0016 §4.3)
 - **Each device has one restricted sync mailbox** on the Relay the user chose, or none. Its id and the Relay's address are part of the device's `Add` event, so every member knows where to deliver.
 - **Each device grants delivery** to every other member's signing key (ADR-0016 §1). Grants are short-lived (30 days) and renewed as devices sync.
