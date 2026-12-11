@@ -437,6 +437,9 @@ pub(crate) fn hidden(c: char) -> bool {
                 | '\u{1160}'
                 | '\u{3164}'
                 | '\u{FFA0}'
+                // Other characters that draw as blanks but aren't spaces.
+                | '\u{2800}'
+                | '\u{180E}'
         )
 }
 
@@ -846,6 +849,8 @@ mod tests {
             "a\u{115F}b",
             "a\u{1160}b",
             "a\u{FFA0}b",
+            "8B \u{2800}.\u{2800} local",
+            "8B \u{180E}.\u{180E} local",
         ] {
             let e = check(vec![text(bad)]).unwrap_err();
             assert!(
