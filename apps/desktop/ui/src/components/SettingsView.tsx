@@ -159,7 +159,11 @@ export function SettingsView({
   useEffect(() => {
     api
       .addonsList()
-      .then((l) => setHasAddons(l.length > 0))
+      .then(async (l) => {
+        // A build with none of its own still has the page when a paired Node reports some.
+        const node = l.length > 0 ? true : await api.nodeAddons().then((n) => n.addons.length > 0).catch(() => false);
+        setHasAddons(node);
+      })
       .catch((e: unknown) => {
         setHasAddons(false);
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
@@ -407,11 +411,16 @@ function ModelsPage({
             {...(slot.slot_id === "embed" && (s.slots["embed"] ?? "") === ""
               ? { note: <p className="dn-help row-note">No model chosen: project files are searched by keywords.</p> }
               : {})}
+            {...(slot.slot_id === "fast" ? { note: backgroundNote(catalog, s.slots["fast"] ?? "") } : {})}
             onChange={(model) => {
               const slots = { ...s.slots };
               if (model === "") delete slots[slot.slot_id];
               else slots[slot.slot_id] = model;
-              onSave({ ...s, slots }, `${slot.label} model`);
+              onSave(
+                { ...s, slots },
+                `${slot.label} model`,
+                slot.slot_id === "fast" && model !== "" ? `Now used for ${slot.label}` : undefined,
+              );
             }}
           />
         ))}
@@ -560,6 +569,21 @@ export function KeychainNotice({
     >
       {message}
       {error !== null && ` ${error}`}
+    </InlineMessage>
+  );
+}
+
+/** Under the Background row: nothing chosen (jobs wait), or the chosen model is gone. */
+function backgroundNote(catalog: ModelCatalog, current: string): ReactNode {
+  if (current === "") {
+    return <p className="dn-help row-note">No model chosen: background jobs that need one wait and say why.</p>;
+  }
+  const model = catalog.models.find((m) => m.model_ref === current);
+  if (model?.available) return null;
+  const name = model?.label ?? current.split(":").pop() ?? current;
+  return (
+    <InlineMessage tone="warning">
+      {name} isn&rsquo;t available any more. Choose another; background jobs wait until then.
     </InlineMessage>
   );
 }
