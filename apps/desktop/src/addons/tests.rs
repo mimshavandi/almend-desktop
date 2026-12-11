@@ -2014,6 +2014,12 @@ fn after_delete_all_no_add_on_db_is_made_again() {
 /// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
 /// are left behind; nothing waits for them).
 fn all_finish(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>) {
+    all_finish_with(what, jobs, &String::new);
+}
+
+/// [`all_finish`], and when a thread doesn't finish in time, the panic says what `report`
+/// found (which locks are held, how far each thread got) instead of only that it hung.
+fn all_finish_with(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>, report: &dyn Fn() -> String) {
     let start = Arc::new(std::sync::Barrier::new(jobs.len()));
     let (tx, rx) = std::sync::mpsc::channel();
     let n = jobs.len();
@@ -2027,7 +2033,7 @@ fn all_finish(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>) {
     }
     for _ in 0..n {
         rx.recv_timeout(std::time::Duration::from_secs(60))
-            .unwrap_or_else(|_| panic!("{what}: a thread hung"));
+            .unwrap_or_else(|_| panic!("{what}: a thread hung\n{}", report()));
     }
 }
 
@@ -2080,6 +2086,46 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
     });
 }
 
+/// Which of the locks a hung test could be waiting on are held at this moment, tried and
+/// let go at once (`std` mutexes don't say who holds them).
+fn lock_report(st: &AppState) -> String {
+    fn held<T>(name: &str, m: &Mutex<T>) -> String {
+        let state = match m.try_lock() {
+            Ok(_) => "free",
+            Err(std::sync::TryLockError::Poisoned(_)) => "poisoned",
+            Err(std::sync::TryLockError::WouldBlock) => "HELD",
+        };
+        format!("{name} {state}")
+    }
+    let a = &st.addons;
+    let jobs_db = match &st.jobs_db {
+        Some(m) => held("jobs db", m),
+        None => "jobs db none".to_owned(),
+    };
+    [
+        held("tool_sync", &a.tool_sync),
+        held("main db", st.db_mutex()),
+        jobs_db,
+        held("entries", &a.entries),
+        held("cloud_refused", &a.cloud_refused),
+        held("cloud_consents", &a.cloud_consents),
+        held("views", &a.views),
+    ]
+    .join(", ")
+}
+
+/// The diagnostic names a lock that is held, and one that isn't.
+#[test]
+fn the_lock_report_names_the_locks_held() {
+    with_state(async |st| {
+        assert!(lock_report(&st).contains("tool_sync free"));
+        let _held = st.addons.tool_sync.lock().unwrap();
+        let report = lock_report(&st);
+        assert!(report.contains("tool_sync HELD"), "{report}");
+        assert!(report.contains("entries free"), "{report}");
+    });
+}
+
 /// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
 /// add-ons doesn't deadlock: the registry is locked only after the main database is read
 /// (the lock order on `Addons`; a bug W-artifacts found).
@@ -2089,21 +2135,49 @@ fn listing_add_ons_while_one_is_switched_does_not_hang() {
         let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
         Addons::install(&st, vec![Arc::new(a)]);
         let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        // Each thread counts its rounds, so a timeout says whether the threads were still
+        // moving (a slow machine) or stopped (a deadlock).
+        let mut progress: Vec<(&'static str, Arc<AtomicUsize>)> = Vec::new();
         for _ in 0..3 {
             let (st1, st2) = (Arc::clone(&st), Arc::clone(&st));
+            let (n1, n2) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+            progress.push(("switching", Arc::clone(&n1)));
+            progress.push(("listing", Arc::clone(&n2)));
             jobs.push(Box::new(move || {
                 for i in 0..500 {
                     let _ = st1.addons.set_enabled(&st1, "brief", i % 2 == 0);
+                    n1.fetch_add(1, Ordering::Relaxed);
                 }
             }));
             jobs.push(Box::new(move || {
                 for _ in 0..500 {
                     let _ = st2.addons.list(&st2);
                     let _ = st2.addons.pending_consent(&st2);
+                    n2.fetch_add(1, Ordering::Relaxed);
                 }
             }));
         }
-        all_finish("switching against the list", jobs);
+        let report = || {
+            let rounds = |p: &[(&str, Arc<AtomicUsize>)]| {
+                p.iter()
+                    .map(|(w, n)| format!("{w} {}/500", n.load(Ordering::Relaxed)))
+                    .collect::<Vec<_>>()
+            };
+            let before = rounds(&progress);
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            let after = rounds(&progress);
+            let verdict = if before == after {
+                "no thread moved in 2 s: stuck (a deadlock)"
+            } else {
+                "threads were still moving: slow, not stuck"
+            };
+            format!(
+                "{verdict}\nrounds now: {}\nlocks held right now: {}",
+                after.join(", "),
+                lock_report(&st)
+            )
+        };
+        all_finish_with("switching against the list", jobs, &report);
         // Whatever the order the switches ran in, the executor has what the last one left.
         let on = store::state(&st.db().unwrap(), &PluginId::new("brief").unwrap())
             .unwrap()
