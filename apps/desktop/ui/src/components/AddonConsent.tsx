@@ -5,6 +5,8 @@ import {
   errorMessage,
   type AddonConsentRequest,
   type AddonPermission,
+  type NodeShown,
+  type NodeKept,
   type Id,
   type ProjectSummary,
 } from "../ipc/types";
@@ -23,6 +25,8 @@ export function AddonConsent({
   request,
   onDone,
   node,
+  shown,
+  kept = [],
   onChanged,
 }: {
   api: Api;
@@ -32,13 +36,18 @@ export function AddonConsent({
   /** The paired Node's name when this decides what the add-on may do on that Node: the
    * choice is signed here and sent to it (ADR-0014 §6a). */
   node?: string;
+  /** What this dialog lists, as the Node's list had it; sent back so that what is signed
+   * is what was shown. Required with `node`. */
+  shown?: NodeShown;
+  /** Already allowed on the Node from another computer: listed ticked. */
+  kept?: NodeKept[];
   /** The Node refused the choice: its list changed, so the caller reloads it. */
   onChanged?: () => void;
 }) {
   const toast = useToast();
   const base = useId();
   const perms = sortPermissions(request.permissions);
-  const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set());
+  const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set(kept.map((k) => k.permission)));
   const [chatsAll, setChatsAll] = useState(false);
   const [chatProjects, setChatProjects] = useState<Set<Id>>(new Set());
   const [knowledge, setKnowledge] = useState<Set<Id>>(new Set());
@@ -75,7 +84,10 @@ export function AddonConsent({
     };
     try {
       if (node === undefined) await api.addonConsent(request.id, asked, answer);
-      else await api.nodeAddonConsent(request.id, asked, answer);
+      else {
+        if (shown === undefined) throw new Error("A Node's consent needs what was shown.");
+        await api.nodeAddonConsent(request.id, shown, answer);
+      }
       if (allowed.size === 0)
         toast({
           tone: "info",
@@ -89,7 +101,16 @@ export function AddonConsent({
       if (node === undefined) setError(`Couldn't save your choices. Try again. ${errorMessage(e)}`);
       else if (errorCode(e) === "node_unreachable")
         setError(`Couldn't reach ${node}. Nothing was allowed. Your choices are still here.`);
-      else if (errorCode(e) === "node_refused") {
+      else if (errorCode(e) === "node_relay") setError(errorMessage(e));
+      else if (errorCode(e) === "node_unconfirmed") {
+        // It may still apply: the Node's list is read again to show what is in force.
+        setError(errorMessage(e));
+        onChanged?.();
+      } else if (errorCode(e) === "node_changed") {
+        setAllowed(new Set());
+        setError(errorMessage(e));
+        onChanged?.();
+      } else if (errorCode(e) === "node_refused") {
         // The Node's list is the truth: it is read again, and nothing is allowed.
         setAllowed(new Set());
         setError(`${node} refused it: ${errorMessage(e)}`);
@@ -192,6 +213,29 @@ export function AddonConsent({
                 )}
                 {v.permission === "knowledge.search" && on &&
                   projectBoxes(knowledge, setKnowledge, "Projects it may search")}
+              </div>
+            </li>
+          );
+        })}
+        {kept.map((k) => {
+          const id = `${base}-kept-${k.permission}`;
+          return (
+            <li key={`kept-${k.request_sha256}`} className="addon-check-item">
+              <input
+                type="checkbox"
+                id={id}
+                checked={allowed.has(k.permission)}
+                aria-describedby={`${id}-d`}
+                onChange={(e) => toggle(k.permission, e.target.checked)}
+              />
+              <label htmlFor={id}>{permissionLabel(k.permission)}</label>
+              <div className="addon-check-more">
+                <span id={`${id}-d`} className="dn-help">
+                  Allowed from {k.from}
+                  {k.scope !== "" && `. ${k.scope}`}
+                  {k.hosts.length > 0 && `. ${k.hosts.join(", ")}`}
+                  {k.tools.length > 0 && `. ${k.tools.join(", ")}`}
+                </span>
               </div>
             </li>
           );

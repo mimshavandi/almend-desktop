@@ -617,10 +617,11 @@ pub async fn join_cancel(node: &NodeState) {
     }
 }
 
-async fn member_request(
+/// This computer's keys, the paired Node's link and a connection to it as a member. The
+/// errors are the ones the screens show (`node_not_paired`, `node_unreachable`, …).
+pub(crate) async fn member_channel(
     state: &std::sync::Arc<AppState>,
-    message: Message,
-) -> IpcResult<(DeviceKeys, Message)> {
+) -> IpcResult<(DeviceKeys, NodeLink, Channel<TcpStream>)> {
     let st = state.clone();
     let (keys, link) = tauri::async_runtime::spawn_blocking(move || -> IpcResult<_> {
         let link = link::get(&*st.db()?)
@@ -633,9 +634,30 @@ async fn member_request(
     .await
     .map_err(|e| IpcError::new("node", e.to_string()))??;
     let address = link.address.clone().unwrap_or_default();
-    let mut ch = connect_member(&keys, &link)
+    let ch = connect_member(&keys, &link)
         .await
         .map_err(|e| connect_problem(&address, &e))?;
+    Ok((keys, link, ch))
+}
+
+/// What a failure on an open connection says: the Node's words or why it couldn't be used.
+pub(crate) fn channel_problem(link: &NodeLink, e: &SyncError) -> IpcError {
+    match e {
+        SyncError::Refused(reason) => IpcError::new("node_refused", reason.clone()),
+        SyncError::NodeTooOld { .. } => IpcError::new(
+            "node_version",
+            "Your Node is too old to manage its add-ons from here. Update it.",
+        ),
+        _ => connect_problem(link.address.as_deref().unwrap_or_default(), e),
+    }
+}
+
+async fn member_request(
+    state: &std::sync::Arc<AppState>,
+    message: Message,
+) -> IpcResult<(DeviceKeys, Message)> {
+    let (keys, link, mut ch) = member_channel(state).await?;
+    let address = link.address.clone().unwrap_or_default();
     let reply = ask(&mut ch, &message)
         .await
         .map_err(|e| connect_problem(&address, &e))?;
