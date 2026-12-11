@@ -2,7 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorCode, errorMessage, type NodeAddonRow, type NodeAddons } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
-import { Badge, Button, InlineMessage, Skeleton } from "./primitives";
+import { Badge, Button, InlineMessage, Skeleton, Switch } from "./primitives";
+import { useToast } from "./toast";
 
 /** What "this version can't ask a Node yet" answers with; the card then isn't shown. */
 export const NODE_ADDONS_UNAVAILABLE = "node_addons_unavailable";
@@ -33,6 +34,9 @@ export function allowedFromText(row: NodeAddonRow): string | null {
  * What is allowed is signed here and checked on the Node, and nothing is queued.
  */
 export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: boolean) => void }) {
+  const toast = useToast();
+  const [paused, setPaused] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [review, setReview] = useState<string | null>(null);
   const [announce, setAnnounce] = useState("");
@@ -46,6 +50,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
       try {
         const value = await api.nodeAddons();
         name.current = value.node;
+        setPaused(value.jobs_paused);
         setLoad(value.addons.length === 0 ? { kind: "none" } : { kind: "ready", value });
         onFound?.(value.addons.length > 0);
       } catch (e) {
@@ -62,6 +67,22 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
 
   if (load.kind === "none") return null;
   const node = name.current;
+
+  // The switch shows what the Node says: it moves only once the Node has answered.
+  const setPause = (v: boolean) => {
+    setPausing(true);
+    api
+      .nodeAddonsSetPaused(v)
+      .then((held) => {
+        setPaused(held);
+        setAnnounce(held ? `Background jobs on ${node} paused` : `Background jobs on ${node} resumed`);
+      })
+      .catch((e: unknown) => {
+        toast({ tone: "error", title: errorMessage(e) });
+        void reload(true);
+      })
+      .finally(() => setPausing(false));
+  };
 
   const reviewing = load.kind === "ready" ? load.value.addons.find((a) => a.id === review) : undefined;
   return (
@@ -101,6 +122,16 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
       )}
       {load.kind === "ready" && (
         <>
+          {load.value.addons.some((a) => a.has_jobs) && (
+            <Switch
+              label="Pause all background jobs"
+              ariaLabel={`Pause all background jobs on ${node}`}
+              description={`Stops every job on ${node} until you turn it back on.`}
+              checked={paused}
+              disabled={pausing}
+              onCheckedChange={setPause}
+            />
+          )}
           <ul className="addon-list">
             {load.value.addons.map((a) => (
               <li key={a.id} className="row" data-testid={`node-addon-row-${a.id}`}>

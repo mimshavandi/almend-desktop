@@ -21,6 +21,7 @@ type AddonApi = Pick<
   | "addonsSetPaused"
   | "nodeAddons"
   | "nodeAddonConsent"
+  | "nodeAddonsSetPaused"
   | "addonsBudget"
   | "addonsSetBudget"
   | "addonSetJobEnabled"
@@ -38,6 +39,7 @@ export function mockAddons(): AddonApi {
   let watch: (() => void) | null = null;
   let paused = false;
   let nodeAllowed = false;
+  let nodePaused = false;
   let budget: number | null = null;
   let enabled = true;
   let localOnly = true;
@@ -154,6 +156,7 @@ export function mockAddons(): AddonApi {
     },
     nodeAddons: async () => ({
       node: "Home server",
+      jobs_paused: nodePaused,
       addons: [
         {
           id: "triage",
@@ -186,6 +189,10 @@ export function mockAddons(): AddonApi {
         },
       ],
     }),
+    nodeAddonsSetPaused: async (p) => {
+      nodePaused = p;
+      return p;
+    },
     nodeAddonConsent: async () => {
       nodeAllowed = true;
       return null;

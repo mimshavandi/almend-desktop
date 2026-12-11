@@ -374,6 +374,36 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     expect(await screen.findByTestId("node-addon-row-triage")).toBeTruthy();
   });
 
+  it("moves the pause switch only once the Node has answered, and keeps it put when it hasn't", async () => {
+    const answers: ((v: boolean) => void)[] = [];
+    const set = vi.fn(() => new Promise<boolean>((r) => answers.push(r)));
+    wrap(<AddonsPage api={api({ nodeAddonsSetPaused: set })} />);
+    const sw = await screen.findByRole("switch", { name: "Pause all background jobs on Home server" });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    expect(set).toHaveBeenCalledWith(true);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect((sw as HTMLButtonElement).disabled).toBe(true);
+    answers[0]?.(true);
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("true"));
+  });
+
+  it("says why when the Node didn't take the pause, and shows what it holds", async () => {
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddonsSetPaused: async () => {
+            throw { code: "node_unconfirmed", message: "Home server hasn't confirmed." };
+          },
+        })}
+      />,
+    );
+    const sw = await screen.findByRole("switch", { name: "Pause all background jobs on Home server" });
+    fireEvent.click(sw);
+    expect(await screen.findByText(/hasn't confirmed/)).toBeTruthy();
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+  });
+
   it("is not shown when this version can't ask a Node yet, or the Node reports no add-ons", async () => {
     wrap(
       <AddonsPage
@@ -387,7 +417,7 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
     cleanup();
-    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", addons: [] }) })} />);
+    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", jobs_paused: false, addons: [] }) })} />);
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
   });
