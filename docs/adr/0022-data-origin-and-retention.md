@@ -175,7 +175,7 @@ Until now an add-on never got content of a ruled origin: its tool calls to such 
   6. **`chats_read` is desktop-only.** A grant reached only through `chats_read` is honoured on a desktop only. A Node refuses it with `not_asked` until §6a of ADR-0014 is amended to say how a Node gets chats.
   7. **Cloud consent travels with the grant.** Each `origins` entry in `dn-addon-consent` carries `cloud: bool`, and a missing entry means no consent. The consent stack in W-inference's branch must add this field before its PRs open.
   10. **Which providers can be offered consent.** Cloud consent for a ruled origin is offered only for providers whose API terms exclude training on inputs, and the prompt names the provider.
-  11. **What "reviewed" means.** An add-on is offered a grant only if its build's signed manifest carries `ruled_origins: reviewed`, which is set after a named checklist kept in the repo. Reviewed isn't a claim that the add-on is safe against a hostile author; it says the checklist was done for that build.
+  11. **What "reviewed" means.** An add-on is offered a grant only if its build's signed manifest carries `ruled_origins: reviewed`, which is set after a named checklist kept in the repo. Reviewed isn't a claim that the add-on is safe against a hostile author; it says the checklist was done for that build. For static add-ons the marker's trust root is the signed app build (ADR-0013 §1). A separately signed list of reviewed add-ons is required before any add-on can be loaded from outside the build (#748).
 - **Tests:**
   - the no-leftovers test (test 6) also covers an add-on's memories, held calls and database rows, after a disconnect and after the grant is taken away;
   - a tagged add-on run is refused a cloud model without consent;

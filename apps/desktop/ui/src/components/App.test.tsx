@@ -35,7 +35,7 @@ const noAddons = {
     throw { code: "node_addons_unavailable", message: "unavailable" };
   },
   nodeAddonConsent: async () => null,
-  nodeAddonsSetPaused: async () => null,
+  nodeAddonsSetPaused: async (p: boolean) => p,
   addonsWatch: async () => null,
   addonDetail: async () => {
     throw { code: "invalid", message: "no add-ons" };
@@ -43,8 +43,9 @@ const noAddons = {
   addonsPendingConsent: async () => [],
   addonConsent: async () => null,
   addonSetPermission: async () => null,
+  addonSetToolAlwaysAsk: async () => null,
   addonSetEnabled: async () => null,
-  addonCloudConsentBegin: async () => "consent",
+  addonCloudConsentBegin: async () => ({ token: "consent", chat_provider: "OpenAI", background_provider: "OpenAI" }),
   addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
@@ -276,6 +277,7 @@ function fakeApi() {
     signInMcpServer: async () => null,
     signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
+    addonSetOriginGrant: async () => null,
     setCloudConsent: async () => ({ allowed: true, asked: true }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolAlwaysAsk: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
@@ -610,6 +612,8 @@ function fakeApi() {
     setModelContextSize: async (_ref: string, tokens: number | null) =>
       ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),
+    serverAddress: async () => ({ place: "this_computer", named: false }),
+    setRemoteServerForwards: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
     watchLocalModels: async (onEvent) => {
@@ -646,7 +650,7 @@ function fakeApi() {
       if (!a) throw { code: "not_found", message: "gone" };
       return structuredClone(a);
     },
-    artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false }),
+    artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false, model: null, model_calls: 0, model_tokens: 0, model_max_calls: 50, model_max_tokens: 50_000 }),
     artifactSetGrant: async (_cid, _aid, capability, allowed) => ({ capability, allowed, decided_at: "" }),
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "r", token: "t" }),
@@ -2287,6 +2291,8 @@ describe("Settings sections (#174)", () => {
         waiting: 0,
         has_jobs: false,
         cloud_refused: null,
+        cloud_review: false,
+        budget_reached: null,
       },
     ];
     render(<App api={api} />);

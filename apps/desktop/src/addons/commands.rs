@@ -81,6 +81,20 @@ pub async fn addon_set_permission(
     .await
 }
 
+/// Marks an add-on's tool "always ask first", or takes the person's own mark off (#740).
+#[tauri::command]
+pub async fn addon_set_tool_always_ask(
+    state: AppStateRef<'_>,
+    id: String,
+    tool: String,
+    on: bool,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        s.addons.set_tool_always_ask(s, &id, &tool, on).map_err(bad)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn addon_set_enabled(state: AppStateRef<'_>, id: String, on: bool) -> IpcResult<()> {
     blocking(&state, move |s| {
@@ -107,12 +121,30 @@ pub async fn addon_set_models_local_only(
     .await
 }
 
-/// A one-time consent for turning an add-on's "Local models only" off, issued when the
-/// confirm dialog opens and valid for two minutes.
+/// What "Let ‹add-on› use cloud models?" needs to open: a one-time consent for turning an
+/// add-on's "Local models only" off, valid for two minutes, and the providers it names.
+#[derive(serde::Serialize)]
+pub struct CloudConsentBegun {
+    pub token: String,
+    pub chat_provider: Option<String>,
+    pub background_provider: Option<String>,
+}
+
+/// Issued when the question opens (from the switch, or from "Review…" on a refused run).
 #[tauri::command]
-pub async fn addon_cloud_consent_begin(state: AppStateRef<'_>, id: String) -> IpcResult<String> {
+pub async fn addon_cloud_consent_begin(
+    state: AppStateRef<'_>,
+    id: String,
+) -> IpcResult<CloudConsentBegun> {
     blocking(&state, move |s| {
-        s.addons.begin_cloud_consent(&id).map_err(bad)
+        let shown = super::model::consent_providers(s).map_err(bad)?;
+        // What the dialog names is what allowing records, whatever the settings say by then.
+        let token = s.addons.begin_cloud_consent(&id, shown.ids).map_err(bad)?;
+        Ok(CloudConsentBegun {
+            token,
+            chat_provider: shown.chat_name,
+            background_provider: shown.background_name,
+        })
     })
     .await
 }
@@ -173,36 +205,160 @@ pub async fn addons_set_budget(state: AppStateRef<'_>, tokens: Option<u64>) -> I
     .await
 }
 
-/// What the three Node commands answer until a Node's add-ons can be listed and its
-/// consent signed and sent (ADR-0014 §6a, ADR-0016 Amendment B). The window then shows no
-/// "On ‹Node›" card, and nothing pretends to have reached a Node.
-fn node_addons_unavailable<T>() -> IpcResult<T> {
-    Err(IpcError::new(
-        "node_addons_unavailable",
-        "Managing a Node's add-ons from this computer isn't available in this version yet.",
-    ))
-}
-
-/// The add-ons the paired Node reports (the "On ‹Node›" card).
+/// The add-ons the paired Node reports (the "On ‹Node›" card), asked now. Nothing is
+/// remembered: a Node that can't be reached shows no list.
 #[tauri::command]
-pub async fn node_addons() -> IpcResult<serde_json::Value> {
-    node_addons_unavailable()
+pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons::NodeAddons> {
+    let (_, link, mut ch) = crate::node::member_channel(state.inner()).await?;
+    let answer = dn_sync::transport::request_addon_list(&mut ch).await;
+    let _ = ch.close().await;
+    let l = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
+    Ok(super::node_addons::view(&l.node, l.jobs_paused, &l.addons))
 }
 
-/// The person's choice for a Node's add-on, to be signed here and sent to the Node.
+/// Pauses or resumes every background job on the Node: signed here, sent once, never queued
+/// (ADR-0014 §6a). `Ok` is the state the Node now holds, which the switch shows; an answer
+/// that doesn't come is `node_unconfirmed` and the switch stays where the Node last said.
+#[tauri::command]
+pub async fn node_addons_set_paused(state: AppStateRef<'_>, paused: bool) -> IpcResult<bool> {
+    use dn_sync::transport;
+    const ANSWER_SECS: u64 = 30;
+    let (keys, link, mut ch) = crate::node::member_channel(state.inner()).await?;
+    let result = async {
+        let nonce = dn_sync::change::GroupId::random()
+            .map_err(|e| IpcError::new("node", e.to_string()))?
+            .0;
+        let (message, signature) =
+            dn_sync::pause::sign_pause(&keys, link.node.id, paused, dn_store::now_ms(), nonce)
+                .map_err(|e| IpcError::new("node", e))?;
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_secs(ANSWER_SECS),
+            transport::send_set_paused(&mut ch, &message, &signature),
+        )
+        .await;
+        match sent {
+            Ok(Ok(Ok(applied))) => Ok(applied.paused),
+            Ok(Ok(Err((reason, _)))) if reason == transport::UNAVAILABLE => Err(IpcError::new(
+                "node_unavailable",
+                "The Node couldn't check it just now. Nothing changed. Try again.",
+            )),
+            Ok(Ok(Err((reason, detail)))) => Err(IpcError::new(
+                "node_refused",
+                detail.unwrap_or_else(|| format!("refused ({reason})")),
+            )),
+            Ok(Err(dn_sync::SyncError::Refused(reason))) => {
+                Err(IpcError::new("node_refused", reason))
+            }
+            Ok(Err(e @ dn_sync::SyncError::NodeTooOld { .. })) => {
+                Err(crate::node::channel_problem(&link, &e))
+            }
+            Ok(Err(_)) | Err(_) => Err(IpcError::new(
+                "node_unconfirmed",
+                "The Node hasn't confirmed. It applies the change only if it arrives within 10 minutes.",
+            )),
+        }
+    }
+    .await;
+    let _ = ch.close().await;
+    result
+}
+
+/// The person's choice for a Node's add-on: signed here with this computer's key and sent
+/// once to the Node, which checks it and answers. What is signed is what the dialog
+/// showed (`shown`), never what the Node lists afterwards: an add-on that changed meanwhile
+/// is `node_changed`. `node_refused` carries the Node's reason; `node_unavailable` says the
+/// Node couldn't check it now; `node_unconfirmed` says the message left and no answer came,
+/// so it may still apply.
 #[tauri::command]
 pub async fn node_addon_consent(
-    _id: String,
-    _asked: Vec<String>,
-    _answer: ConsentAnswer,
+    state: AppStateRef<'_>,
+    id: String,
+    shown: super::node_addons::Shown,
+    answer: ConsentAnswer,
 ) -> IpcResult<()> {
-    node_addons_unavailable()
-}
-
-/// Pauses or resumes every background job on the Node.
-#[tauri::command]
-pub async fn node_addons_set_paused(_paused: bool) -> IpcResult<()> {
-    node_addons_unavailable()
+    use super::node_addons as na;
+    use dn_sync::transport::{self, ConsentAnswer as NodeAnswer};
+    /// How long to wait for the Node's answer once the message has left.
+    const ANSWER_SECS: u64 = 30;
+    let (keys, link, mut ch) = crate::node::member_channel(state.inner()).await?;
+    let result = async {
+        // The Node's own list now: the same add-on as shown, and its last nonce.
+        let (node_name, _, addons) = transport::request_addons(&mut ch)
+            .await
+            .map_err(|e| crate::node::channel_problem(&link, &e))?;
+        let addon = addons.iter().find(|a| a.id == id).ok_or_else(|| {
+            IpcError::new("node_refused", "The Node doesn't have that add-on any more.")
+        })?;
+        let db_err = |e: rusqlite::Error| IpcError::new("node", e.to_string());
+        // What this computer signed before, if it is what the Node has in force.
+        let carried = match &addon.last_nonce {
+            Some(n) => na::recorded(&*state.inner().db()?, &id, n)
+                .map_err(db_err)?
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let nonce = dn_sync::change::GroupId::random()
+            .map_err(|e| IpcError::new("node", e.to_string()))?
+            .0;
+        let signed_at = dn_store::now_ms();
+        let built = na::build_consent(
+            link.node.id,
+            &keys,
+            addon,
+            &shown,
+            &answer,
+            &carried,
+            signed_at,
+            nonce,
+        )
+        .map_err(|e| {
+            if e == na::CHANGED {
+                IpcError::new("node_changed", e)
+            } else {
+                IpcError::new("node", e)
+            }
+        })?;
+        // Kept before it is sent, so a consent that applies late still carries over.
+        na::record(
+            &*state.inner().db()?,
+            &id,
+            &dn_addons::signed_consent::hex(&nonce),
+            &built.decisions,
+            signed_at,
+        )
+        .map_err(db_err)?;
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_secs(ANSWER_SECS),
+            transport::send_addon_consent(&mut ch, &built.message, &built.signature),
+        )
+        .await;
+        match sent {
+            Ok(Ok(NodeAnswer::Applied(_))) => Ok(()),
+            Ok(Ok(NodeAnswer::Refused { reason, .. })) if reason == transport::UNAVAILABLE => {
+                Err(IpcError::new(
+                    "node_unavailable",
+                    "The Node couldn't check it just now. Nothing changed. Try again.",
+                ))
+            }
+            Ok(Ok(NodeAnswer::Refused { reason, detail })) => Err(IpcError::new(
+                "node_refused",
+                detail.unwrap_or_else(|| format!("refused ({reason})")),
+            )),
+            Ok(Err(dn_sync::SyncError::Refused(reason))) => {
+                Err(IpcError::new("node_refused", reason))
+            }
+            // The message may have left: no answer isn't a no.
+            Ok(Err(_)) | Err(_) => Err(IpcError::new(
+                "node_unconfirmed",
+                format!(
+                    "{node_name} hasn't confirmed. It applies the change only if it arrives within 10 minutes."
+                ),
+            )),
+        }
+    }
+    .await;
+    let _ = ch.close().await;
+    result
 }
 
 /// The person's missed-run rule; `None` goes back to the add-on's proposal.

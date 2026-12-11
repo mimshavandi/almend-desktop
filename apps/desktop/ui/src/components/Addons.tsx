@@ -1,7 +1,8 @@
 import { ChevronDown, ChevronLeft, ChevronRight, CircleOff, Hand, OctagonAlert, ShieldAlert, ShieldQuestion } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import {
+  type AddonViewSummary,
   errorCode,
   errorMessage,
   type AddonBudget,
@@ -10,13 +11,29 @@ import {
   type AddonJob,
   type AddonPermissionView,
   type AddonSummary,
+  type CloudConsentBegun,
   type HeldCall,
   type MissedRunRule,
 } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
+import { AddonTools } from "./AddonTools";
 import { NodeAddonsCard } from "./NodeAddons";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { permissionHelp, permissionLabel, ruleLabel, runText, scheduleText, sortPermissions, timeText } from "./addonText";
+import {
+  dayText,
+  isOverBudget,
+  originHelp,
+  permissionHelp,
+  permissionLabel,
+  CLOUD_HELP_BOTH,
+  CLOUD_HELP_CHAT,
+  ruleLabel,
+  runText,
+  scheduleText,
+  sortPermissions,
+  timeText,
+  tokensText,
+} from "./addonText";
 import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
 import { useToast } from "./toast";
 
@@ -45,7 +62,18 @@ function useLoad<T>(fetch: () => Promise<T>) {
  * one add-on's page with what it may do and its background jobs. Shown only in a build
  * with add-ons.
  */
-export function AddonsPage({ api, open: initialOpen }: { api: Api; open?: string | undefined }) {
+export function AddonsPage({
+  api,
+  open: initialOpen,
+  settingsViews = [],
+  renderView,
+}: {
+  api: Api;
+  open?: string | undefined;
+  /** The views add-ons placed in their own page here. */
+  settingsViews?: AddonViewSummary[] | undefined;
+  renderView?: ((v: AddonViewSummary) => ReactNode) | undefined;
+}) {
   const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   const [list, reloadList] = useLoad(useCallback(() => api.addonsList(), [api]));
   const [paused, setPaused] = useState<boolean | null>(null);
@@ -81,6 +109,8 @@ export function AddonsPage({ api, open: initialOpen }: { api: Api; open?: string
         api={api}
         id={open}
         version={version}
+        views={settingsViews.filter((v) => v.addon === open)}
+        renderView={renderView}
         onBack={back}
         onSetBudget={() => {
           setOpen(null);
@@ -376,6 +406,12 @@ function StatusBadge({ a, paused }: { a: AddonSummary; paused: boolean }) {
         Needs your OK
       </Badge>
     );
+  if (a.budget_reached !== null)
+    return (
+      <Badge tone="warning" icon={<OctagonAlert {...BADGE_ICON} aria-hidden="true" />}>
+        Budget reached · {timeText(a.budget_reached)}
+      </Badge>
+    );
   if (paused && a.has_jobs) return <Badge>Paused</Badge>;
   return null;
 }
@@ -384,12 +420,16 @@ function AddonPage({
   api,
   id,
   version,
+  views,
+  renderView,
   onBack,
   onSetBudget,
 }: {
   api: Api;
   id: string;
   version: number;
+  views: AddonViewSummary[];
+  renderView: ((v: AddonViewSummary) => ReactNode) | undefined;
   onBack: () => void;
   onSetBudget: () => void;
 }) {
@@ -397,6 +437,9 @@ function AddonPage({
   const [detail, reload] = useLoad(useCallback(() => api.addonDetail(id), [api, id]));
   const [consent, setConsent] = useState<AddonConsentRequest | null>(null);
   const [announce, setAnnounce] = useState("");
+  // "Let ‹add-on› use cloud models?", from the switch or from "Review…" on a refused run.
+  const [cloudAsk, setCloudAsk] = useState<CloudConsentBegun | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
   // The job whose switch stayed off because no daily token budget is set.
   const [needsBudget, setNeedsBudget] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -406,14 +449,17 @@ function AddonPage({
   }, [reload, version]);
   useEffect(() => heading.current?.focus(), [detail.kind === "ready"]);
 
-  const act = async (what: Promise<unknown>, done?: string) => {
+  const act = async (what: Promise<unknown>, done?: string): Promise<boolean> => {
+    let ok = true;
     try {
       await what;
       if (done !== undefined) setAnnounce(done);
     } catch (e) {
+      ok = false;
       toast({ tone: "error", title: errorMessage(e) });
     }
     await reload(true);
+    return ok;
   };
 
   const turnJob = async (job: AddonJob, on: boolean) => {
@@ -435,6 +481,15 @@ function AddonPage({
       if (mine !== undefined) setConsent(mine);
     } catch (e) {
       toast({ tone: "error", title: errorMessage(e) });
+    }
+  };
+
+  const askCloud = async () => {
+    setCloudError(null);
+    try {
+      setCloudAsk(await api.addonCloudConsentBegin(id));
+    } catch (e) {
+      setCloudError(errorMessage(e));
     }
   };
 
@@ -495,7 +550,33 @@ function AddonPage({
         )}
       </div>
       {!running && a.reason !== null && <InlineMessage tone="error">{a.reason}</InlineMessage>}
-      {running && a.cloud_refused !== null && <InlineMessage tone="warning">{a.cloud_refused}</InlineMessage>}
+      {running && a.cloud_refused !== null && (
+        <InlineMessage
+          tone="warning"
+          action={
+            a.cloud_review ? (
+              <Button size="sm" onClick={() => void askCloud()}>
+                Review…
+              </Button>
+            ) : undefined
+          }
+        >
+          {a.cloud_refused}
+        </InlineMessage>
+      )}
+      {cloudError !== null && cloudAsk === null && <InlineMessage tone="error">{cloudError}</InlineMessage>}
+      {running && a.budget_reached !== null && (
+        <InlineMessage
+          tone="warning"
+          action={
+            <Button size="sm" onClick={onSetBudget}>
+              Change budget
+            </Button>
+          }
+        >
+          Daily budget reached at {timeText(a.budget_reached)}. Its jobs run again tomorrow, or raise the budget.
+        </InlineMessage>
+      )}
 
       {d.permissions.length > 0 && (
         <section className="card" aria-labelledby="addon-perms-h">
@@ -529,20 +610,53 @@ function AddonPage({
                     );
                 }}
               />
+              {p.permission === "tools.call" &&
+                (d.origins ?? []).map((o) => (
+                  <Switch
+                    key={o.origin}
+                    label={`Read what ${o.service} returns`}
+                    description={originHelp(a.name, o.service, o.granted)}
+                    checked={o.granted}
+                    disabled={!running}
+                    onCheckedChange={(on) =>
+                      void act(
+                        api.addonSetOriginGrant(a.id, o.origin, on),
+                        on
+                          ? `${a.name} can read what ${o.service} returns`
+                          : `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.`,
+                      ).then((ok) => {
+                        if (ok && !on) toast({ tone: "info", title: `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.` });
+                      })
+                    }
+                  />
+                ))}
               {p.permission === "models" && (
                 <LocalOnlyRow
                   api={api}
                   id={a.id}
                   name={a.name}
                   on={d.models_local_only}
+                  coversBackground={d.cloud_covers_background}
                   allowed={p.allowed}
                   disabled={!running}
                   act={act}
+                  onAsk={() => void askCloud()}
                 />
               )}
             </div>
           ))}
         </section>
+      )}
+
+      {d.tools.length > 0 && (
+        <AddonTools
+          api={api}
+          id={a.id}
+          name={a.name}
+          tools={d.tools}
+          off={!running || a.state === "off"}
+          onChanged={() => void reload(true)}
+        />
       )}
 
       {d.jobs.length > 0 && (
@@ -570,9 +684,19 @@ function AddonPage({
         </section>
       )}
 
+      {renderView !== undefined && views.map((v) => <div key={v.view}>{renderView(v)}</div>)}
+
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
+      <CloudConsentQuestion
+        api={api}
+        id={a.id}
+        name={a.name}
+        begun={cloudAsk}
+        onClose={() => setCloudAsk(null)}
+        act={act}
+      />
       {consent !== null && (
         <AddonConsent
           api={api}
@@ -595,83 +719,115 @@ function firstSentence(text: string): string {
 
 /**
  * "Local models only" under "Use your models" (Design System v49, AddonsSettings): on by
- * default, disabled while the permission is off. Turning it off asks once; the confirm
- * opens with a one-time consent from the backend, which turning it off needs.
+ * default, disabled while the permission is off. Turning it off opens the question
+ * ([`CloudConsentQuestion`]), which the page owns, as "Review…" opens it too.
  */
 function LocalOnlyRow({
   api,
   id,
   name,
   on,
+  coversBackground,
   allowed,
   disabled,
   act,
+  onAsk,
 }: {
   api: Api;
   id: string;
   name: string;
   on: boolean;
+  /** The cloud consent names the Chat and the Background model's providers. */
+  coversBackground: boolean;
   allowed: boolean;
   disabled: boolean;
-  act: (what: Promise<unknown>, done?: string) => Promise<void>;
+  act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
+  onAsk: () => void;
 }) {
-  const [consent, setConsent] = useState<string | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const help = !allowed
     ? "Allow “Use your models” first."
     : on
       ? `${name} uses your Chat model only when it runs on this computer.`
-      : `${name} uses your Chat model wherever it runs, including in the cloud. What it reads goes to that model.`;
-  const ask = async () => {
-    setError(null);
-    try {
-      setConsent(await api.addonCloudConsentBegin(id));
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    }
-  };
+      : coversBackground
+        ? CLOUD_HELP_BOTH
+        : CLOUD_HELP_CHAT;
   return (
-    <>
-      <Switch
-        label="Local models only"
-        ariaLabel={`Local models only for ${name}`}
-        description={help}
-        checked={on}
-        disabled={disabled || !allowed}
-        onCheckedChange={(v) => {
-          if (v) void act(api.addonSetModelsLocalOnly(id, true), `Local models only is on for ${name}`);
-          else void ask();
-        }}
-      />
-      {error !== null && consent === null && <InlineMessage tone="error">{error}</InlineMessage>}
-      <ConfirmDialog
-        open={consent !== null}
-        onOpenChange={(o) => {
-          if (!o && !busy) setConsent(null);
-        }}
-        title={`Let ${name} use a cloud model?`}
-        cancelLabel="Keep local only"
-        confirmLabel="Allow cloud"
-        busy={busy}
-        error={error}
-        onConfirm={() => {
-          if (consent === null) return;
-          setBusy(true);
+    <Switch
+      label="Local models only"
+      ariaLabel={`Local models only for ${name}`}
+      description={help}
+      checked={on}
+      disabled={disabled || !allowed}
+      onCheckedChange={(v) => {
+        if (v) void act(api.addonSetModelsLocalOnly(id, true), `Local models only is on for ${name}`);
+        else onAsk();
+      }}
+    />
+  );
+}
+
+/** The question's body: the approved text names the providers of the Chat and Background models. */
+export function cloudQuestionBody(name: string, b: CloudConsentBegun): string {
+  // No cloud Background model: the dialog that shipped before, word for word.
+  if (b.background_provider === null)
+    return `What ${name} reads (your chats, files or tool results) may then be sent to your Chat model’s provider.`;
+  const to =
+    b.chat_provider !== null && b.background_provider !== null
+      ? `your Chat model’s provider (${b.chat_provider}) and your Background model’s provider (${b.background_provider})`
+      : `your Background model’s provider (${b.background_provider})`;
+  return `${name} reads your mail and other content. If you allow this, what it reads may be sent to ${to}. Each provider’s terms apply.`;
+}
+
+/**
+ * "Let ‹add-on› use cloud models?": asked once per add-on, naming the Chat and the Background
+ * model's providers. Open while `begun` is set; the one-time consent in it is what turning
+ * "Local models only" off needs. "Keep local only" is the default.
+ */
+function CloudConsentQuestion({
+  api,
+  id,
+  name,
+  begun,
+  onClose,
+  act,
+}: {
+  api: Api;
+  id: string;
+  name: string;
+  begun: CloudConsentBegun | null;
+  onClose: () => void;
+  act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
+}) {
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  return (
+    <ConfirmDialog
+      open={begun !== null}
+      onOpenChange={(o) => {
+        if (!o && !busy) {
           setError(null);
-          void api
-            .addonSetModelsLocalOnly(id, false, consent)
-            .then(() => act(Promise.resolve(), `${name} may use a cloud model`))
-            .then(() => setConsent(null))
-            .catch((e: unknown) => setError(e instanceof Error ? e.message : String(e)))
-            .finally(() => setBusy(false));
-        }}
-      >
-        <p>
-          What {name} reads (your chats, files or tool results) may then be sent to your Chat model&rsquo;s provider.
-        </p>
-      </ConfirmDialog>
-    </>
+          onClose();
+        }
+      }}
+      title={begun?.background_provider === null ? `Let ${name} use a cloud model?` : `Let ${name} use cloud models?`}
+      cancelLabel="Keep local only"
+      confirmLabel={begun?.background_provider === null ? "Allow cloud" : "Allow cloud models"}
+      busy={busy}
+      error={error}
+      onConfirm={() => {
+        if (begun === null) return;
+        setBusy(true);
+        setError(null);
+        void api
+          .addonSetModelsLocalOnly(id, false, begun.token)
+          .then(() => act(Promise.resolve(), `${name} may use cloud models`))
+          .then(onClose)
+          .catch((e: unknown) => setError(errorMessage(e)))
+          .finally(() => setBusy(false));
+      }}
+    >
+      <p>{begun === null ? null : cloudQuestionBody(name, begun)}</p>
+    </ConfirmDialog>
   );
 }
 
@@ -759,7 +915,14 @@ function JobRow({
         <span className="dn-help">{scheduleText(job.schedule)}</span>
         <span className="dn-help">
           {latest === undefined ? (job.enabled ? "Hasn't run yet" : "Off") : runText(latest)}
+          {latest !== undefined && isOverBudget(latest) && (
+            <>
+              {" "}
+              <Badge>Over budget</Badge>
+            </>
+          )}
         </span>
+        {tokensText(job.usage) !== null && <span className="dn-help">{tokensText(job.usage)}</span>}
         <div className="addon-job-controls">
           <label className="dn-help" htmlFor={ruleId}>
             If missed
@@ -795,11 +958,38 @@ function JobRow({
             </Button>
           )}
         </div>
+        {history && job.usage[0] !== undefined && (
+          <table className="addon-usage" aria-label={`Token use by day for ${job.name}`}>
+            <caption className="dn-help">Token use by day</caption>
+            <thead>
+              <tr>
+                <th scope="col">Day</th>
+                <th scope="col">Runs</th>
+                <th scope="col">Tokens</th>
+              </tr>
+            </thead>
+            <tbody>
+              {job.usage.map((d) => (
+                <tr key={d.day}>
+                  <th scope="row">{dayText(d.day, job.usage[0]?.day ?? d.day)}</th>
+                  <td>{d.runs === 0 ? "No runs" : d.runs}</td>
+                  <td>{d.tokens.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         {history && (
           <ul className="addon-history">
             {job.history.map((r) => (
               <li key={r.id} className="dn-help">
                 {runText(r)}
+                {isOverBudget(r) && (
+                  <>
+                    {" "}
+                    <Badge>Over budget</Badge>
+                  </>
+                )}
               </li>
             ))}
           </ul>

@@ -261,7 +261,18 @@ import type { SandboxIssue } from "../types";
     delete: (key: string) => request("storage.delete", { key: text(key, "key") }) as Promise<boolean>,
     keys: () => request("storage.keys", {}) as Promise<string[]>,
   });
-  Object.defineProperty(window, "almend", { value: Object.freeze({ storage }), configurable: false, writable: false });
+  // The person's own chat model, within the budget they set (ADR-0024 §4.2). Only turns go
+  // out; the host checks the shape again, so this only fails early on the obvious.
+  const model = Object.freeze({
+    complete: (messages: { role: "user" | "assistant"; content: string }[], options?: { max_tokens?: number }) => {
+      if (!Array.isArray(messages)) throw new TypeError("messages must be a list");
+      const turns = messages.map((m) => ({ role: text(m?.role, "role"), content: text(m?.content, "content") }));
+      const params: Record<string, unknown> = { messages: turns };
+      if (options?.max_tokens !== undefined) params["max_tokens"] = options.max_tokens;
+      return request("model.complete", params) as Promise<{ text: string }>;
+    },
+  });
+  Object.defineProperty(window, "almend", { value: Object.freeze({ storage, model }), configurable: false, writable: false });
 
   // Renderers (markdown, mermaid, react) report their own failures through this hook.
   (window as unknown as { __dnIssue: typeof issue }).__dnIssue = issue;

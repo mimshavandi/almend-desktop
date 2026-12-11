@@ -59,6 +59,7 @@ import type {
   ModelCatalog,
   ModelContext,
   RemoteServerStatus,
+  ServerAddress,
   Settings,
   StoredMessage,
   TurnStarted,
@@ -83,7 +84,9 @@ import type {
   AddonBudget,
   AddonSummary,
   NodeAddons,
+  NodeShown,
   AddonDetail,
+  CloudConsentBegun,
   AddonConsentRequest,
   AddonConsentAnswer,
   AddonPermission,
@@ -92,8 +95,8 @@ import type {
 
 interface Commands {
   node_addons: { args: Record<string, never>; ret: NodeAddons };
-  node_addon_consent: { args: { id: string; asked: string[]; answer: AddonConsentAnswer }; ret: null };
-  node_addons_set_paused: { args: { paused: boolean }; ret: null };
+  node_addons_set_paused: { args: { paused: boolean }; ret: boolean };
+  node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
   addon_detail: { args: { id: string }; ret: AddonDetail };
@@ -103,9 +106,11 @@ interface Commands {
   addon_view_press: { args: { addon: string; view: string; verb: HostVerb }; ret: VerbTarget };
   addon_views_watch: { args: { onChange: Channel<[string, string]> }; ret: null };
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
+  addon_set_origin_grant: { args: { id: string; origin: string; allowed: boolean }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
+  addon_set_tool_always_ask: { args: { id: string; tool: string; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
-  addon_cloud_consent_begin: { args: { id: string }; ret: string };
+  addon_cloud_consent_begin: { args: { id: string }; ret: CloudConsentBegun };
   addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
@@ -250,7 +255,12 @@ interface Commands {
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
-  add_remote_server: { args: { name: string; baseUrl: string; apiKey: string | null }; ret: ModelCatalog };
+  add_remote_server: {
+    args: { name: string; baseUrl: string; apiKey: string | null; forwards: boolean | null };
+    ret: ModelCatalog;
+  };
+  server_address: { args: { baseUrl: string }; ret: ServerAddress };
+  set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -552,8 +562,11 @@ export const api = {
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),
   restoreProviderKey: (providerId: string) => call("restore_provider_key", { providerId }),
-  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null) =>
-    call("add_remote_server", { name, baseUrl, apiKey }),
+  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null, forwards: boolean | null) =>
+    call("add_remote_server", { name, baseUrl, apiKey, forwards }),
+  serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
+  setRemoteServerForwards: (serverId: string, forwards: boolean) =>
+    call("set_remote_server_forwards", { serverId, forwards }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),
@@ -608,10 +621,11 @@ export const api = {
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
   /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
   nodeAddons: () => call("node_addons", {}),
-  /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
-  nodeAddonConsent: (id: string, asked: string[], answer: AddonConsentAnswer) =>
-    call("node_addon_consent", { id, asked, answer }),
+  /** Resolves with the state the Node now holds. */
   nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
+  /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
+  nodeAddonConsent: (id: string, shown: NodeShown, answer: AddonConsentAnswer) =>
+    call("node_addon_consent", { id, shown, answer }),
   addonsList: () => call("addons_list", {}),
   /** Calls `onChange` when a job ran or a call was held or answered. */
   addonsWatch: (onChange: () => void) => call("addons_watch", { onChange: channel<null>(() => onChange()) }),
@@ -628,8 +642,14 @@ export const api = {
   addonConsent: (id: string, asked: AddonPermission[], answer: AddonConsentAnswer) =>
     call("addon_consent", { id, asked, answer }),
   /** Turns one permission off at once, or back on (only one already asked about). */
+  /** Lets an add-on read a connected service's content, or takes it away (and what it kept). */
+  addonSetOriginGrant: (id: string, origin: string, allowed: boolean) =>
+    call("addon_set_origin_grant", { id, origin, allowed }),
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
+  /** Marks an add-on's tool "always ask first", or takes the person's own mark off. */
+  addonSetToolAlwaysAsk: (id: string, tool: string, on: boolean) =>
+    call("addon_set_tool_always_ask", { id, tool, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
   /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
   addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),

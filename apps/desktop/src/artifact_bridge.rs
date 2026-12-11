@@ -40,7 +40,7 @@ pub struct BridgeError {
 }
 
 impl BridgeError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: &'static str, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -68,7 +68,10 @@ struct Record {
 
 /// The live renders.
 #[derive(Default)]
-pub struct Renders(Mutex<HashMap<String, Record>>);
+pub struct Renders(
+    Mutex<HashMap<String, Record>>,
+    Mutex<std::collections::HashSet<Id>>,
+);
 
 fn lock(m: &Mutex<HashMap<String, Record>>) -> std::sync::MutexGuard<'_, HashMap<String, Record>> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -127,6 +130,13 @@ impl Renders {
         }
     }
 
+    /// Whether `render` is still the live render of `webview`, with this token (no count).
+    pub(crate) fn live(&self, webview: &str, render: &str, token: &str) -> bool {
+        lock(&self.0)
+            .get(render)
+            .is_some_and(|r| same(&r.token, token) && r.webview == webview)
+    }
+
     /// The render's artifact, version, chat and epoch, after the render, token, webview and
     /// rate checks.
     fn check(
@@ -161,6 +171,7 @@ fn needs(method: &str) -> Option<ArtifactCapability> {
         "storage.get" | "storage.set" | "storage.delete" | "storage.keys" => {
             Some(ArtifactCapability::Storage)
         }
+        "model.complete" => Some(ArtifactCapability::Model),
         _ => None,
     }
 }
@@ -224,6 +235,146 @@ pub fn render_facts(
     Ok((a.conversation_id, epoch))
 }
 
+/// The checks every method passes after the render's own: the storage epoch hasn't moved, the
+/// version declared the item, the chat isn't incognito, and the person allowed it. Checked under
+/// the caller's database lock.
+fn gate(
+    db: &rusqlite::Connection,
+    artifact: Id,
+    version: u32,
+    conversation: Id,
+    epoch: i64,
+    item: ArtifactCapability,
+) -> Result<(), BridgeError> {
+    // The words the artifact's own code shows to the person.
+    let (didnt_ask, incognito_msg, not_allowed) = match item {
+        ArtifactCapability::Storage => (
+            "This artifact didn't ask for storage, so it can't use it",
+            "Storage isn't available in an incognito chat",
+            "Storage isn't allowed for this artifact",
+        ),
+        ArtifactCapability::Model => (
+            "This artifact didn't ask for your model, so it can't use it",
+            "Your model isn't available to artifacts in an incognito chat",
+            "Your model isn't allowed for this artifact",
+        ),
+    };
+    // Checked under the same database lock as the read or write that follows.
+    if ArtifactData::new(db).epoch(artifact).map_err(store_error)? != epoch {
+        return Err(BridgeError::new(
+            "ended",
+            "Some of this artifact's data was removed: show it again",
+        ));
+    }
+    let declared = ArtifactStore::new(db)
+        .version(artifact, version)
+        .map_err(store_error)?
+        .capabilities
+        .contains(&item);
+    if !declared {
+        return Err(BridgeError::new("not_declared", didnt_ask));
+    }
+    let incognito =
+        dn_store::chat::get_conversation(db, conversation).map_or(true, |c| c.incognito);
+    if incognito {
+        return Err(BridgeError::new("incognito", incognito_msg));
+    }
+    if !ArtifactData::new(db)
+        .is_allowed(artifact, item)
+        .map_err(store_error)?
+    {
+        return Err(BridgeError::new("not_allowed", not_allowed));
+    }
+    Ok(())
+}
+
+/// The render's own checks, the size limit and the gate, for a method that needs `item`: the
+/// artifact and version it is for. Blocking (the database).
+fn checked(
+    state: &AppState,
+    renders: &Renders,
+    webview: &str,
+    render: &str,
+    token: &str,
+    params: &Value,
+    item: ArtifactCapability,
+) -> Result<(Id, u32, i64), BridgeError> {
+    let (artifact, version, conversation, epoch) = renders.check(webview, render, token)?;
+    if serde_json::to_string(params).map_or(true, |s| s.len() > MAX_PARAMS_BYTES) {
+        return Err(BridgeError::new("too_large", "The request is too large"));
+    }
+    let db = state
+        .db()
+        .map_err(|_| BridgeError::new("failed", "Couldn't read this artifact"))?;
+    gate(&db, artifact, version, conversation, epoch, item)?;
+    Ok((artifact, version, epoch))
+}
+
+/// [`call`] for the host's async command: `model.complete` runs on the person's model, the
+/// rest in a blocking task. Every check is the same.
+pub async fn call_async(
+    state: std::sync::Arc<AppState>,
+    renders: std::sync::Arc<Renders>,
+    webview: String,
+    render: String,
+    token: String,
+    method: String,
+    params: Value,
+) -> Result<Value, BridgeError> {
+    let failed = |_| BridgeError::new("failed", "Something went wrong. Try again.");
+    if method != "model.complete" {
+        return tauri::async_runtime::spawn_blocking(move || {
+            call(
+                &state, &renders, &webview, &render, &token, &method, &params,
+            )
+        })
+        .await
+        .map_err(failed)?;
+    }
+    let (artifact, version, epoch) = {
+        let (state, renders, params) = (
+            std::sync::Arc::clone(&state),
+            std::sync::Arc::clone(&renders),
+            params.clone(),
+        );
+        let (webview, render, token) = (webview.clone(), render.clone(), token.clone());
+        tauri::async_runtime::spawn_blocking(move || {
+            checked(
+                &state,
+                &renders,
+                &webview,
+                &render,
+                &token,
+                &params,
+                ArtifactCapability::Model,
+            )
+        })
+        .await
+        .map_err(failed)??
+    };
+    // One request in flight per artifact: a loop can't take over the shared local model.
+    let _one = crate::artifact_model::begin(&renders.1, artifact)?;
+    // While it runs: the render is still the live one, the person's answer is still yes, and
+    // nothing was removed from the artifact. Otherwise the call stops.
+    let alive: crate::artifact_model::Alive = {
+        let (state, renders) = (
+            std::sync::Arc::clone(&state),
+            std::sync::Arc::clone(&renders),
+        );
+        std::sync::Arc::new(move || {
+            renders.live(&webview, &render, &token)
+                && state.db().is_ok_and(|db| {
+                    let data = ArtifactData::new(&db);
+                    data.epoch(artifact).is_ok_and(|e| e == epoch)
+                        && data
+                            .is_allowed(artifact, ArtifactCapability::Model)
+                            .unwrap_or(false)
+                })
+        })
+    };
+    crate::artifact_model::complete(state, artifact, version, params, alive).await
+}
+
 /// One request from a render: every check, then the store. Blocking (the database).
 pub fn call(
     state: &AppState,
@@ -247,43 +398,8 @@ pub fn call(
     let db = state
         .db()
         .map_err(|_| BridgeError::new("failed", "Couldn't read this artifact"))?;
-    // Checked under the same database lock as the read or write below.
-    if ArtifactData::new(&db)
-        .epoch(artifact)
-        .map_err(store_error)?
-        != epoch
-    {
-        return Err(BridgeError::new(
-            "ended",
-            "Some of this artifact's data was removed: show it again",
-        ));
-    }
-    let declared = ArtifactStore::new(&db)
-        .version(artifact, version)
-        .map_err(store_error)?
-        .capabilities
-        .contains(&item);
-    if !declared {
-        return Err(BridgeError::new(
-            "not_declared",
-            "This artifact didn't ask for storage, so it can't use it",
-        ));
-    }
-    let incognito =
-        dn_store::chat::get_conversation(&db, conversation).map_or(true, |c| c.incognito);
-    if incognito {
-        return Err(BridgeError::new(
-            "incognito",
-            "Storage isn't available in an incognito chat",
-        ));
-    }
+    gate(&db, artifact, version, conversation, epoch, item)?;
     let data = ArtifactData::new(&db);
-    if !data.is_allowed(artifact, item).map_err(store_error)? {
-        return Err(BridgeError::new(
-            "not_allowed",
-            "Storage isn't allowed for this artifact",
-        ));
-    }
     match method {
         "storage.get" => Ok(data
             .get(artifact, param(params, "key")?)
@@ -353,6 +469,45 @@ mod tests {
             "storage.set",
             &json!({"key": key, "value": "v"}),
         )
+    }
+
+    /// `model.complete` meets the same checks as storage, before any model is asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_model_is_refused_until_declared_and_allowed() {
+        let dir = std::env::temp_dir().join(format!("dn-bridge-{}", Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let renders = std::sync::Arc::new(Renders::default());
+        let ask = |t: &RenderTicket| {
+            call_async(
+                st.clone(),
+                renders.clone(),
+                "main".into(),
+                t.render.clone(),
+                t.token.clone(),
+                "model.complete".into(),
+                json!({"messages": [{"role": "user", "content": "hi"}]}),
+            )
+        };
+        // Declared storage only: the model wasn't asked for.
+        let (only_storage, conv) = artifact(&st, false, &[ArtifactCapability::Storage]);
+        let t = renders.open("main", only_storage, 1, conv, 0);
+        assert_eq!(ask(&t).await.unwrap_err().code, "not_declared");
+        // Declared, not allowed: never by default.
+        let (id, conv) = artifact(&st, false, &[ArtifactCapability::Model]);
+        let t = renders.open("main", id, 1, conv, 0);
+        assert_eq!(ask(&t).await.unwrap_err().code, "not_allowed");
+        // Incognito.
+        let (secret, conv) = artifact(&st, true, &[ArtifactCapability::Model]);
+        let t = renders.open("main", secret, 1, conv, 0);
+        assert_eq!(ask(&t).await.unwrap_err().code, "incognito");
+        // A render that isn't live, or has a wrong token.
+        let t = renders.open("main", id, 1, conv, 0);
+        let wrong = RenderTicket {
+            render: t.render.clone(),
+            token: "nope".into(),
+        };
+        assert_eq!(ask(&wrong).await.unwrap_err().code, "ended");
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -690,10 +845,6 @@ pub mod commands {
     ) -> IpcResult<Result<serde_json::Value, BridgeError>> {
         let st = std::sync::Arc::clone(state.inner());
         let renders = std::sync::Arc::clone(renders.inner());
-        tauri::async_runtime::spawn_blocking(move || {
-            super::call(&st, &renders, "main", &render, &token, &method, &params)
-        })
-        .await
-        .map_err(|_| IpcError::new("internal", "Something went wrong. Try again."))
+        Ok(super::call_async(st, renders, "main".into(), render, token, method, params).await)
     }
 }

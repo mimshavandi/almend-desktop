@@ -454,18 +454,30 @@ fn bridge_response<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &[u8]) ->
     ) else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
+    // The model's answer takes minutes; this route answers at once, so it doesn't carry it.
+    if r.method == "model.complete" {
+        let error = crate::artifact_bridge::BridgeError::new(
+            "unavailable",
+            "Your model isn't available to artifacts in this window yet",
+        );
+        return json_reply(&serde_json::json!({ "ok": false, "error": error }));
+    }
     let reply = match crate::artifact_bridge::call(
         &state, &renders, LABEL, &r.render, &r.token, &r.method, &r.params,
     ) {
         Ok(value) => serde_json::json!({ "ok": true, "value": value }),
         Err(error) => serde_json::json!({ "ok": false, "error": error }),
     };
+    json_reply(&reply)
+}
+
+fn json_reply(reply: &serde_json::Value) -> Response<Vec<u8>> {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, "application/json")
         .header("X-Content-Type-Options", "nosniff")
         .header(header::CACHE_CONTROL, "no-store")
-        .body(serde_json::to_vec(&reply).unwrap_or_default())
+        .body(serde_json::to_vec(reply).unwrap_or_default())
         .expect("static response")
 }
 

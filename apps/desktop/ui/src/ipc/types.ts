@@ -245,6 +245,8 @@ export interface StoredMessage {
   updated_at: number;
   /** The pages the model's own web search cited (#369). */
   web_citations?: WebCitation[];
+  /** Google's Search Suggestions are kept for this answer (#707); shown only in their frame. */
+  has_search_suggestions?: boolean;
 }
 
 // ---- app ----
@@ -588,6 +590,16 @@ export interface RemoteModelView {
   tool_support: ToolSupport;
   /** The server said it itself (otherwise the user's answer, or nothing, counts). */
   tool_support_reported: boolean;
+  /** A model Ollama runs on its own cloud: cloud whatever the server's answer. */
+  ollama_cloud: boolean;
+  /** An Ollama model it couldn't check: counted as cloud too. */
+  ollama_unchecked: boolean;
+}
+
+/** Where a model server's address is (ADR-0022 §4a); `named`: a local address given by a name. */
+export interface ServerAddress {
+  place: "this_computer" | "network" | "cloud";
+  named: boolean;
 }
 
 /** Whether a model server answers now (from `check_remote_server`). */
@@ -602,6 +614,9 @@ export interface RemoteServerView {
   name: string;
   base_url: string;
   key: KeyState;
+  address: ServerAddress;
+  /** Whether it passes requests on to another service, as the person answered; null: not answered. */
+  forwards: boolean | null;
   /** Chats on it can reach a cloud (not a local server that answers by itself). */
   cloud?: boolean;
   models: RemoteModelView[];
@@ -1058,6 +1073,13 @@ export interface ArtifactPermissionsView {
   storage_max: number;
   /** Nothing is asked in an incognito chat: storage is refused there anyway. */
   incognito: boolean;
+  /** The model an artifact's questions would go to (the Chat slot's), if one resolves. */
+  model: string | null;
+  /** What its model calls used today, and the day's limits. */
+  model_calls: number;
+  model_tokens: number;
+  model_max_calls: number;
+  model_max_tokens: number;
 }
 
 /** A version plus the model that made it (`null` for the user's own restores). */
@@ -1095,6 +1117,25 @@ export interface NodeAllowedFrom {
   at: number;
 }
 
+/** What the consent dialog showed for a Node's add-on, sent back with the answer: what is
+ * signed is exactly this, and a Node that changed meanwhile gets nothing signed. */
+export interface NodeShown {
+  manifest_sha256: string;
+  version: string;
+  requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+}
+
+/** A permission already in force on the Node, allowed from another computer: the dialog
+ * lists it ticked, and it is signed again only if it stays ticked. */
+export interface NodeKept {
+  permission: AddonPermission;
+  request_sha256: string;
+  from: string;
+  scope: string;
+  tools: string[];
+  hosts: string[];
+}
+
 /** One add-on a paired Node reports, as a row of the "On ‹Node›" card. */
 export interface NodeAddonRow {
   id: string;
@@ -1109,14 +1150,17 @@ export interface NodeAddonRow {
   allowed_from: NodeAllowedFrom | null;
   /** What the consent dialog lists, from the Node's own list. */
   consent: AddonConsentRequest;
+  shown: NodeShown;
+  kept: NodeKept[];
 }
 
 /** What a paired Node reports about its add-ons. */
 export interface NodeAddons {
   /** The Node's name. */
   node: string;
-  addons: NodeAddonRow[];
+  /** Whether the Node has background jobs paused, as it reports. */
   jobs_paused: boolean;
+  addons: NodeAddonRow[];
 }
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */
@@ -1145,6 +1189,10 @@ export interface AddonSummary {
   has_jobs: boolean;
   /** Set when "Local models only" refused its last model run: the warning on its page and row. */
   cloud_refused: string | null;
+  /** The refusal is the one "Review…" answers: the question naming both providers. */
+  cloud_review: boolean;
+  /** Unix seconds when today's use reached the daily token budget, for an add-on with a job on. */
+  budget_reached: number | null;
 }
 
 export interface AddonPermissionView {
@@ -1191,6 +1239,16 @@ export interface AddonJob {
   /** "Run it now?", when one is waiting. */
   question: { scheduled_for: number; missed: number } | null;
   running: boolean;
+  /** The last 7 local days, newest first, today included (zeros for a quiet day); empty before the job clock runs. */
+  usage: JobDayUsage[];
+}
+
+/** What a job's runs used on one local day. */
+export interface JobDayUsage {
+  /** Days since 1970-01-01, in the person's time zone. */
+  day: number;
+  runs: number;
+  tokens: number;
 }
 
 /** A job's call held for the person. */
@@ -1208,13 +1266,38 @@ export interface HeldCall {
 export interface AddonDetail {
   summary: AddonSummary;
   permissions: AddonPermissionView[];
+  /** Connected services with data rules whose content it may read (ADR-0022 Amendment A). */
+  origins?: AddonOrigin[];
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** The tools it gives models to call. */
+  tools: AddonToolView[];
   jobs: AddonJob[];
   held: HeldCall[];
   /** "Local models only" for its use of the person's models. */
   models_local_only: boolean;
+  /** Its cloud consent names the Chat and the Background model's providers. */
+  cloud_covers_background: boolean;
+}
+
+/** What "Let ‹add-on› use cloud models?" opens with. */
+export interface CloudConsentBegun {
+  /** The one-time consent that turning "Local models only" off needs. */
+  token: string;
+  /** The cloud provider of the Chat model; null for a model on this computer. */
+  chat_provider: string | null;
+  /** The cloud provider of the Background model; null when it is local or none is chosen. */
+  background_provider: string | null;
+}
+
+/** A tool an add-on adds. `approval_required_by` "addon" is its own code's mark: locked. */
+export interface AddonToolView {
+  name: string;
+  description: string;
+  tier: RiskTier;
+  approval_required: boolean;
+  approval_required_by: "you" | "addon" | null;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */
@@ -1225,6 +1308,16 @@ export interface AddonConsentRequest {
   /** First start (true) or a new version asking for more. */
   first: boolean;
   permissions: AddonPermissionView[];
+  /** Services with data rules its tools reach. */
+  origins?: AddonOrigin[];
+}
+
+export interface AddonOrigin {
+  /** `mcp:<server id>`. */
+  origin: string;
+  /** The service's name for the person: "Gmail". */
+  service: string;
+  granted: boolean;
 }
 
 export interface AddonConsentAnswer {

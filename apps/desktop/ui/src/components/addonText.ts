@@ -1,7 +1,7 @@
 // Words for add-on permissions, schedules and job runs (design system: AddonConsent and
 // AddonsSettings). The consent dialog and the add-on's page use the same labels.
 
-import type { AddonPermission, AddonPermissionView, JobRun, JobSchedule, MissedRunRule } from "../ipc/types";
+import type { AddonPermission, AddonPermissionView, JobDayUsage, JobRun, JobSchedule, MissedRunRule } from "../ipc/types";
 
 export const PERMISSION_ORDER: AddonPermission[] = [
   "chats.read",
@@ -57,6 +57,12 @@ export function permissionHelp(v: AddonPermissionView): string {
   }
 }
 
+/** The help under "Local models only" when it's off, before the question naming both providers is answered. */
+export const CLOUD_HELP_CHAT =
+  "Uses your Chat model wherever it runs. Background jobs use only models on this computer until you allow more.";
+/** The same, after it is answered. */
+export const CLOUD_HELP_BOTH = "Uses your Chat and Background models wherever they run.";
+
 /** Word for word the app's `addons::model::CONSENT_TEXT` (a Rust test checks it). */
 export const MODELS_HELP =
   "Can use your Chat and Background models. It may send what it reads to them. With “Local models only” on, it uses only models on this computer.";
@@ -82,6 +88,27 @@ export function timeText(unix: number, now: number = Date.now() / 1000): string 
   const today = new Date(now * 1000);
   if (d.toDateString() === today.toDateString()) return t;
   return `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${t}`;
+}
+
+/** "Tokens: 3,100 today · 18,400 in the last 7 days", or the sentence for a quiet week. */
+export function tokensText(usage: JobDayUsage[]): string | null {
+  const [first] = usage;
+  if (first === undefined) return null;
+  const week = usage.reduce((n, d) => n + d.tokens, 0);
+  if (week === 0) return "No tokens used in the last 7 days";
+  return `Tokens: ${first.tokens.toLocaleString()} today · ${week.toLocaleString()} in the last 7 days`;
+}
+
+/** A day of the usage table, "Today", "Yesterday" or the date. `day` counts from 1970-01-01. */
+export function dayText(day: number, today: number): string {
+  if (day === today) return "Today";
+  if (day === today - 1) return "Yesterday";
+  return new Date(day * 86_400_000).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+}
+
+/** A run skipped because it didn't fit the daily token budget (its stored reason is the error). */
+export function isOverBudget(r: JobRun): boolean {
+  return r.outcome === "skipped" && r.error !== null;
 }
 
 export function hoursText(secs: number): string {
@@ -113,6 +140,7 @@ export function runText(r: JobRun): string {
         ? `Missed at ${timeText(r.scheduled_for)} · Ran late at ${timeText(r.started_at)}`
         : `Last ran ${timeText(r.started_at)}`;
     case "skipped":
+      if (r.error !== null) return `Skipped ${timeText(r.scheduled_for)}: ${r.error}`;
       return r.not_fresh
         ? `Skipped ${timeText(r.scheduled_for)}: it was no longer useful by the time Almend was open`
         : `Skipped ${timeText(r.scheduled_for)}`;
@@ -125,4 +153,10 @@ export function runText(r: JobRun): string {
     case "interrupted":
       return `Last run at ${timeText(r.started_at)} was interrupted when Almend closed`;
   }
+}
+
+/** The help under "Read what ‹service› returns" (ADR-0022 Amendment A, design AddonConsent). */
+export function originHelp(addon: string, service: string, granted: boolean): string {
+  const base = `${addon} can read what ${service}'s tools return and what came from ${service} in your chats. What it keeps from it follows Google's rules: it's removed after 30 days, and when you disconnect ${service} or take this away. It goes to a cloud model only if you've allowed that for ${service}.`;
+  return granted ? `${base} Turning this off removes what it kept from ${service}.` : base;
 }

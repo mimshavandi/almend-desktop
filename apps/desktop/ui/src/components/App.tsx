@@ -1223,6 +1223,22 @@ function Shell({ api }: { api: Api }) {
             launchUpdate={launchUpdate}
             revealUpdates={revealUpdates}
             onContextSizeSaved={contextSizeSaved}
+            settingsViews={addonViews.filter((v) => v.placement === "settings")}
+            renderAddonView={(v) => (
+              <AddonView
+                key={`${v.addon}/${v.view}`}
+                api={api}
+                addon={v.addon}
+                addonName={v.addon_name}
+                view={v.view}
+                title={v.title}
+                changed={viewTicks[`${v.addon}/${v.view}`] ?? 0}
+                describe={(ref) => describeModel(ref, catalog)}
+                onSettings={goSettings}
+                onOpenView={(addon, view) => setView({ kind: "addon", addon, view })}
+                onOpenLink={openLink}
+              />
+            )}
           />
         )}
       </main>
@@ -1236,6 +1252,10 @@ function Shell({ api }: { api: Api }) {
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
           modelName={(ref) => modelName(ref, catalog)}
+          modelLine={(ref) => {
+            const info = describeModel(ref, catalog);
+            return info === null ? null : { name: info.text, provider: providerName(ref, catalog) };
+          }}
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
           onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}

@@ -15,6 +15,9 @@ use dn_sync::{DeviceKeys, SyncError, b64};
 use reqwest::{Client, Method, StatusCode, redirect};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+mod restricted;
+pub use restricted::{CallRelayError, Fetched, Page};
+
 type Result<T> = std::result::Result<T, SyncError>;
 
 /// The most of a Relay's answer that is read. A pairing message is a few KiB; a Relay that
@@ -137,6 +140,7 @@ impl HttpRelay {
 impl PairingRelay for HttpRelay {
     async fn create(&self, owner: &DeviceKeys, expires_at: u64) -> Result<()> {
         let new = NewMailbox {
+            caps: crate::store::Caps::default(),
             owner: owner.public(),
             kind: Kind::OneMessage,
             ttl: None,

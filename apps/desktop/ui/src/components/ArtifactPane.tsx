@@ -10,7 +10,7 @@ import { ArtifactWebviewFrame } from "../artifactWebview";
 import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
-import { ArtifactPermissions } from "./ArtifactPermissions";
+import { ArtifactPermissions, type ModelLine } from "./ArtifactPermissions";
 import { Button, ICON, InlineMessage } from "./primitives";
 
 /** Lower-case hex SHA-256 of `text` (UTF-8), as the bridge's `content_hash` makes it. */
@@ -33,6 +33,8 @@ export interface ArtifactPaneProps {
   onFix: (prompt: string) => void;
   /** Display name of a model ref, for "Made by <model>". */
   modelName: (ref: string) => string;
+  /** Names the Chat model for the permissions' model line. */
+  modelLine: (ref: string | null) => ModelLine | null;
   /** Content as rendered, with the AI-generated marker; stored versions stay unchanged. */
   mark?: (type: ArtifactType, version: ArtifactVersionView) => string;
   onClose: () => void;
@@ -284,6 +286,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
               asks={shown.asks}
               barSlot={viewRef.current.barSlot}
               noticeSlot={viewRef.current.noticeSlot}
+              modelLine={p.modelLine}
               notNow={notNow.has(p.detail.id)}
               onNotNow={() => {
                 const id = p.detail?.id;

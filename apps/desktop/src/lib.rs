@@ -10,6 +10,7 @@ pub mod agent;
 pub mod artifact_bridge;
 pub mod artifact_child;
 pub mod artifact_files;
+pub mod artifact_model;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
@@ -42,6 +43,7 @@ pub mod removed;
 pub mod runs;
 pub mod sandbox;
 pub mod sandbox_permission;
+pub mod search_suggestions;
 pub mod secrets;
 pub mod settings;
 pub mod skills;
@@ -216,6 +218,16 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         // On Windows also the artifact webview's host page (artifact_child.rs, ADR-0012).
         .register_uri_scheme_protocol(artifacts::SCHEME, |ctx, request| {
             let label = ctx.webview_label();
+            // Google's Search Suggestions (#707): main window only; never in the artifact
+            // webview.
+            if label != artifact_child::LABEL
+                && artifacts::is_frame_origin(request.uri())
+                && search_suggestions::is_path(request.uri().path())
+            {
+                use tauri::Manager;
+                let state = ctx.app_handle().state::<state::AppState>();
+                return search_suggestions::response(&state, &request);
+            }
             artifact_child::host_response(ctx.app_handle(), label, &request).unwrap_or_else(|| {
                 artifacts::frame_response(&request, label == artifact_child::LABEL)
             })
@@ -283,6 +295,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
+            addons::commands::addon_set_tool_always_ask,
             addons::commands::addon_set_origin_grant,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,
@@ -424,6 +437,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             remote::restore_remote_server,
             remote::check_remote_server,
             remote::set_remote_model_tools,
+            remote::server_address,
+            remote::set_remote_server_forwards,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,

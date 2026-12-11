@@ -525,18 +525,21 @@ fn set_always_ask(settings: &mut Settings, cap: &McpCapability, on: bool) -> Ipc
             "The Connect list marks this tool, so it can't be turned off here.",
         ));
     }
-    let mut ov = settings
-        .tool_overrides
-        .remove(&cap.spec.id)
-        .unwrap_or_default();
+    mark_always_ask(settings, &cap.spec.id, on);
+    Ok(())
+}
+
+/// The person's own "always ask first" mark on the capability `id`, set or cleared. Clearing
+/// also drops the stored choice, so an older "run without asking" never comes back by itself.
+pub(crate) fn mark_always_ask(settings: &mut Settings, id: &str, on: bool) {
+    let mut ov = settings.tool_overrides.remove(id).unwrap_or_default();
     ov.approval_required = on;
     if !on {
         ov.approval = None;
     }
     if ov != CapabilityOverride::default() {
-        settings.tool_overrides.insert(cap.spec.id.clone(), ov);
+        settings.tool_overrides.insert(id.to_owned(), ov);
     }
-    Ok(())
 }
 
 /// A tool the user marked reviewed, with the fingerprint the screen showed them.

@@ -48,15 +48,22 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     and images or fonts in Base64. A React artifact that should remember things between visits \
     asks for `capabilities: [\"storage\"]` and uses `window.almend.storage` (`get(key)`, \
     `set(key, value)`, `delete(key)`, `keys()`; values are strings, so use JSON; up to 5 MB). \
-    The person decides whether to allow it, and each call can fail (`error.code` \
-    `not_allowed`), so the artifact must still work without it. Returns the artifact id.";
+    An artifact that should ask the person's own AI model questions asks for \
+    `capabilities: [\"model\"]` and uses `await window.almend.model.complete(messages, { max_tokens })`, \
+    where `messages` is a list of `{ role: \"user\" | \"assistant\", content }` ending with a user \
+    turn, and the answer is `{ text }` (plain text: show it as text; it can be wrong or incomplete). \
+    There is a daily limit of 50 calls or 50,000 tokens, and no tools or other models. \
+    The person decides whether to allow each capability, and each call can fail (`error.code` \
+    `not_allowed`, `budget`, `unavailable`), so the artifact must still work without it. \
+    Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
-pub const CAPABILITY_NAMES: [&str; 1] = ["storage"];
+pub const CAPABILITY_NAMES: [&str; 2] = ["storage", "model"];
 
 fn parse_capability(name: &str) -> Option<ArtifactCapability> {
     match name {
         "storage" => Some(ArtifactCapability::Storage),
+        "model" => Some(ArtifactCapability::Model),
         _ => None,
     }
 }
@@ -97,7 +104,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     },
                     "capabilities": {
                         "type": "array",
-                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB).",
+                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit.",
                         "items": { "type": "string", "enum": CAPABILITY_NAMES }
                     }
                 },
@@ -139,7 +146,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "path": { "type": "string", "description": "The file to replace or add, for an artifact of several files." },
                     "capabilities": {
                         "type": "array",
-                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB).",
+                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit.",
                         "items": { "type": "string", "enum": CAPABILITY_NAMES }
                     },
                     "content": { "type": "string", "description": "New full content." }

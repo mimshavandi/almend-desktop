@@ -11,7 +11,7 @@ export const NODE_ADDONS_UNAVAILABLE = "node_addons_unavailable";
 type Load =
   | { kind: "loading" }
   | { kind: "none" }
-  | { kind: "unreachable"; message: string }
+  | { kind: "unreachable"; message: string; relay: boolean }
   | { kind: "ready"; value: NodeAddons };
 
 /** "2 Dec" in the person's locale, from Unix seconds. */
@@ -35,9 +35,10 @@ export function allowedFromText(row: NodeAddonRow): string | null {
  */
 export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: boolean) => void }) {
   const toast = useToast();
+  const [paused, setPaused] = useState(false);
+  const [pausing, setPausing] = useState(false);
   const [load, setLoad] = useState<Load>({ kind: "loading" });
   const [review, setReview] = useState<string | null>(null);
-  const [paused, setPaused] = useState(false);
   const [announce, setAnnounce] = useState("");
   // The Node's name is only known once it has answered once.
   const name = useRef("Your Node");
@@ -54,7 +55,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
         onFound?.(value.addons.length > 0);
       } catch (e) {
         if (errorCode(e) === NODE_ADDONS_UNAVAILABLE) setLoad({ kind: "none" });
-        else setLoad({ kind: "unreachable", message: errorMessage(e) });
+        else setLoad({ kind: "unreachable", message: errorMessage(e), relay: errorCode(e) === "node_relay" });
       }
     },
     [api, onFound],
@@ -67,15 +68,20 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
   if (load.kind === "none") return null;
   const node = name.current;
 
+  // The switch shows what the Node says: it moves only once the Node has answered.
   const setPause = (v: boolean) => {
-    setPaused(v);
+    setPausing(true);
     api
       .nodeAddonsSetPaused(v)
-      .then(() => setAnnounce(v ? `Background jobs on ${node} paused` : `Background jobs on ${node} resumed`))
+      .then((held) => {
+        setPaused(held);
+        setAnnounce(held ? `Background jobs on ${node} paused` : `Background jobs on ${node} resumed`);
+      })
       .catch((e: unknown) => {
-        setPaused(!v);
-        toast({ tone: "error", title: `Couldn't reach ${node}. Nothing changed. ${errorMessage(e)}` });
-      });
+        toast({ tone: "error", title: errorMessage(e) });
+        void reload(true);
+      })
+      .finally(() => setPausing(false));
   };
 
   const reviewing = load.kind === "ready" ? load.value.addons.find((a) => a.id === review) : undefined;
@@ -109,17 +115,20 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
             </Button>
           }
         >
-          {node} isn't reachable right now, so its add-ons can't be shown or changed. {load.message}
+          {load.relay
+            ? load.message
+            : `${node} isn't reachable right now, so its add-ons can't be shown or changed. ${load.message}`}
         </InlineMessage>
       )}
       {load.kind === "ready" && (
         <>
-          {load.value.addons.some((a) => a.has_jobs) && (
+          {(load.value.jobs_paused || load.value.addons.some((a) => a.has_jobs)) && (
             <Switch
               label="Pause all background jobs"
               ariaLabel={`Pause all background jobs on ${node}`}
               description={`Stops every job on ${node} until you turn it back on.`}
               checked={paused}
+              disabled={pausing}
               onCheckedChange={setPause}
             />
           )}
@@ -159,6 +168,8 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
         <AddonConsent
           api={api}
           request={reviewing.consent}
+          shown={reviewing.shown}
+          kept={reviewing.kept}
           node={node}
           onChanged={() => void reload(true)}
           onDone={(answered) => {
