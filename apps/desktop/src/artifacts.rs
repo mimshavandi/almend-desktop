@@ -161,7 +161,7 @@ pub fn is_frame_origin(uri: &tauri::http::Uri) -> bool {
 
 /// Who may embed the frame: the app's own window only (on Windows: the artifact webview's host
 /// page, which is on the artifact origin itself).
-fn frame_ancestors(in_child: bool) -> &'static str {
+pub(crate) fn frame_ancestors(in_child: bool) -> &'static str {
     if in_child {
         "frame-ancestors http://artifact.localhost"
     } else if cfg!(debug_assertions) {
