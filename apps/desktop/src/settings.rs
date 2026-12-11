@@ -118,13 +118,12 @@ pub const SLOTS: &[SlotInfo] = &[
         shown: true,
     },
     SlotInfo {
+        // The saved id stays `fast`, so no settings migrate (ModelSlots, #494).
         slot_id: "fast",
-        label: "Fast",
-        description: "Titles, summaries and other quick background tasks.",
+        label: "Background",
+        description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.",
         capability: Capability::Chat,
-        // Nothing uses it yet (chat titles are the first message). Show it again when
-        // something reads `slot("fast")`.
-        shown: false,
+        shown: true,
     },
     SlotInfo {
         slot_id: "embed",
@@ -446,7 +445,7 @@ mod tests {
             load(&c).unwrap().slot("fast").unwrap().to_string(),
             "local:dev-fake"
         );
-        assert!(!SLOTS.iter().find(|s| s.slot_id == "fast").unwrap().shown);
+        assert!(SLOTS.iter().find(|s| s.slot_id == "fast").unwrap().shown);
     }
 
     #[test]

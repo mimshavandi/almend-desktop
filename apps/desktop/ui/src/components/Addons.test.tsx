@@ -160,7 +160,7 @@ describe("Settings › Add-ons", () => {
     await waitFor(() => expect(addonsSetBudget).toHaveBeenCalledWith(1500));
   });
 
-  /** The mock add-on with "Use your Chat model" allowed. */
+  /** The mock add-on with "Use your models" allowed. */
   function withModels(over: Partial<Api> = {}): Api {
     const m = mockAddons();
     return api({
@@ -178,16 +178,16 @@ describe("Settings › Add-ons", () => {
     } as Partial<Api>);
   }
 
-  it("Use your Chat model shows the app's consent text, and Local models only waits for it", async () => {
+  it("Use your models shows the app's consent text, and Local models only waits for it", async () => {
     wrap(<AddonsPage api={api()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
     const page = await screen.findByTestId("addon-page-brief");
-    expect(within(page).getByText("Use your Chat model")).toBeTruthy();
-    expect(within(page).getByText(/It may send what it reads to that model/)).toBeTruthy();
+    expect(within(page).getByText("Use your models")).toBeTruthy();
+    expect(within(page).getByText(/It may send what it reads to them/)).toBeTruthy();
     const local = within(page).getByRole("switch", { name: "Local models only for Daily brief" });
     expect(local.getAttribute("aria-checked")).toBe("true");
     expect((local as HTMLButtonElement).disabled).toBe(true);
-    expect(within(page).getByText("Allow \u201cUse your Chat model\u201d first.")).toBeTruthy();
+    expect(within(page).getByText("Allow \u201cUse your models\u201d first.")).toBeTruthy();
   });
 
   it("turning Local models only off asks once, defaults to Keep local only, and sends the consent", async () => {
