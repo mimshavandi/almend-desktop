@@ -414,14 +414,20 @@ pub fn verify_consent(
 /// permissions whose requests are unchanged. Only `message` and `signature` are read; the
 /// row's other columns grant nothing. Uses `ctx.node` and `ctx.devices` only.
 pub fn verify_stored(row: &StoredConsent, ctx: &VerifyCtx<'_>) -> Result<SignedGrants, Refusal> {
-    let (e, m) = signed::open::<AddonConsent>(&row.message)?;
+    let opened = signed::open_envelope::<AddonConsent>(&row.message)?;
+    signed::check_signer::<AddonConsent>(
+        &opened.envelope,
+        &row.message,
+        &row.signature,
+        &ctx.envelope(),
+    )?;
+    let (_, m) = opened.payload::<AddonConsent>()?;
     if m.addon != row.plugin {
         return Err(Refusal::Malformed(format!(
             "it's stored for `{}`, and its message is for `{}`",
             row.plugin, m.addon
         )));
     }
-    signed::check_signer::<AddonConsent>(&e, &row.message, &row.signature, &ctx.envelope())?;
     Ok(m.grants())
 }
 

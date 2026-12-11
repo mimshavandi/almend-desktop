@@ -452,7 +452,7 @@ mod tests {
         assert_eq!(
             e,
             ConsentRefusal::TooMany {
-                room_at_ms: now + 500
+                room_at_ms: now + 501
             }
         );
         assert_eq!(e.code(), Some("too_many"));
@@ -480,7 +480,7 @@ mod tests {
         assert_eq!(
             e,
             ConsentRefusal::TooMany {
-                room_at_ms: now + 100
+                room_at_ms: now + 101
             }
         );
         assert_eq!(nonces(&c), NONCES_TOTAL);
@@ -491,8 +491,8 @@ mod tests {
     fn nonces_past_their_expiry_are_pruned_before_the_insert() {
         let c = db();
         fill(&c, &device("aa"), NONCES_PER_SIGNER, 1_000_000, 500);
-        // At 500 the oldest has expired: room for one.
-        apply_consent(&c, &consent("twin", "aa", 1, None), 500, |_| true, || {}).unwrap();
+        // Past 500 the oldest has expired: room for one.
+        apply_consent(&c, &consent("twin", "aa", 1, None), 501, |_| true, || {}).unwrap();
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
         let expires: i64 = c
             .query_row(
@@ -501,9 +501,9 @@ mod tests {
                 |r| r.get(0),
             )
             .unwrap();
-        assert_eq!(expires, 500 + NONCE_KEPT_MS);
+        assert_eq!(expires, 501 + NONCE_KEPT_MS);
         assert_eq!(
-            prune_nonces(&c, 500 + NONCE_KEPT_MS).unwrap(),
+            prune_nonces(&c, 502 + NONCE_KEPT_MS).unwrap(),
             NONCES_PER_SIGNER as usize
         );
         assert_eq!(nonces(&c), 0);

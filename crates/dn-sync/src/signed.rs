@@ -132,21 +132,40 @@ pub fn verify<K: Kind>(
     signature: &[u8],
     ctx: &Ctx<'_>,
 ) -> Result<(Envelope, K::Payload), Refusal> {
-    let (envelope, payload) = open::<K>(message)?;
-    check_signer::<K>(&envelope, message, signature, ctx)?;
-    if (i128::from(envelope.signed_at) - i128::from(ctx.now_ms)).abs() > i128::from(WINDOW_MS) {
+    let opened = open_envelope::<K>(message)?;
+    check_signer::<K>(&opened.envelope, message, signature, ctx)?;
+    if (i128::from(opened.envelope.signed_at) - i128::from(ctx.now_ms)).abs()
+        > i128::from(WINDOW_MS)
+    {
         return Err(Refusal::Clock {
-            signed_at: envelope.signed_at,
+            signed_at: opened.envelope.signed_at,
             now_ms: ctx.now_ms,
         });
     }
-    Ok((envelope, payload))
+    opened.payload::<K>()
+}
+
+/// A message whose envelope is read and whose payload is not parsed yet: the signature is
+/// checked before `K`'s own fields are looked at.
+pub struct Opened {
+    pub envelope: Envelope,
+    fields: serde_json::Map<String, serde_json::Value>,
+}
+
+impl Opened {
+    /// `K`'s own fields, parsed. Call it after [`check_signer`].
+    pub fn payload<K: Kind>(self) -> Result<(Envelope, K::Payload), Refusal> {
+        let payload =
+            K::parse(serde_json::Value::Object(self.fields)).map_err(Refusal::Malformed)?;
+        Ok((self.envelope, payload))
+    }
 }
 
 /// Step 1: the size cap, the label, one JSON object that canonical JSON writes again as the
 /// same bytes (no whitespace, keys in order, no key twice, integers only and none beyond
-/// 2^53 − 1), the envelope's fields, and `K`'s own.
-pub fn open<K: Kind>(message: &[u8]) -> Result<(Envelope, K::Payload), Refusal> {
+/// 2^53 − 1), and the envelope's fields. `K`'s own fields are parsed later, by
+/// [`Opened::payload`], once the signature holds.
+pub fn open_envelope<K: Kind>(message: &[u8]) -> Result<Opened, Refusal> {
     let bad = Refusal::Malformed;
     if message.len() > K::MAX_MESSAGE {
         return Err(bad(format!(
@@ -181,7 +200,6 @@ pub fn open<K: Kind>(message: &[u8]) -> Result<(Envelope, K::Payload), Refusal> 
     }
     let w: EnvelopeWire =
         serde_json::from_value(serde_json::Value::Object(own)).map_err(|e| bad(e.to_string()))?;
-    let payload = K::parse(serde_json::Value::Object(fields)).map_err(bad)?;
     let envelope = Envelope {
         node: DeviceId(lower_hex(&w.node, "node").map_err(bad)?),
         signer: DeviceId(lower_hex(&w.signer, "signer").map_err(bad)?),
@@ -194,7 +212,7 @@ pub fn open<K: Kind>(message: &[u8]) -> Result<(Envelope, K::Payload), Refusal> 
             .transpose()
             .map_err(bad)?,
     };
-    Ok((envelope, payload))
+    Ok(Opened { envelope, fields })
 }
 
 /// Steps 2 and 3: `node` is this Node; the signer a current member of a kind in
@@ -372,11 +390,12 @@ impl From<rusqlite::Error> for ApplyRefusal {
     }
 }
 
-/// Deletes nonces past `expires_at`. The Node runs it at start; [`apply`] runs it before
+/// Deletes nonces whose `expires_at` has passed (strictly: at `expires_at` itself a message
+/// is still inside its window, so its nonce stays). The Node runs it at start; [`apply`] runs it before
 /// each insert.
 pub fn prune_nonces(conn: &Connection, now_ms: i64) -> rusqlite::Result<usize> {
     conn.execute(
-        "DELETE FROM sync_signed_nonces WHERE expires_at <= ?1",
+        "DELETE FROM sync_signed_nonces WHERE expires_at < ?1",
         [now_ms],
     )
 }
@@ -459,7 +478,8 @@ pub fn apply<E: From<ApplyRefusal>>(
     {
         if count >= cap {
             return Err(ApplyRefusal::TooMany {
-                room_at_ms: first_expiry.unwrap_or(now_ms),
+                // The nonces go once `now` is past their expiry.
+                room_at_ms: first_expiry.map_or(now_ms, |t| t + 1),
             }
             .into());
         }
@@ -665,7 +685,7 @@ mod tests {
         assert_eq!(
             put(&c, "aa", 1, None, now),
             Err(ApplyRefusal::TooMany {
-                room_at_ms: now + 500
+                room_at_ms: now + 501
             })
         );
         assert_eq!(nonces(&c), NONCES_PER_SIGNER);
@@ -690,16 +710,33 @@ mod tests {
             (
                 Some("too_many"),
                 ApplyRefusal::TooMany {
-                    room_at_ms: now + 100
+                    room_at_ms: now + 101
                 }
             )
         );
         assert_eq!(nonces(&c), NONCES_TOTAL);
         // Once the oldest expire, there's room again: they're pruned before the insert.
-        put(&c, "cc", 2, Some(1), now + 100).unwrap();
+        put(&c, "cc", 2, Some(1), now + 101).unwrap();
         assert!(prune_nonces(&c, now + 10_000).unwrap() > 0);
         assert_eq!(nonces(&c), 2, "bb's and cc's are kept for 20 minutes");
-        assert_eq!(prune_nonces(&c, now + 100 + NONCE_KEPT_MS).unwrap(), 2);
+        assert_eq!(prune_nonces(&c, now + 102 + NONCE_KEPT_MS).unwrap(), 2);
+    }
+
+    /// A nonce is kept through the last moment a message it covers can still be accepted:
+    /// signed at most `WINDOW_MS` ahead, then valid until `WINDOW_MS` after that, which is
+    /// `NONCE_KEPT_MS` after it was recorded. At exactly that moment it is still there.
+    #[test]
+    fn a_nonce_lives_through_the_last_moment_its_message_can_be_accepted() {
+        assert_eq!(NONCE_KEPT_MS, 2 * WINDOW_MS);
+        let c = with_table();
+        let now = 1_000_000;
+        put(&c, "aa", 1, None, now).unwrap();
+        assert_eq!(prune_nonces(&c, now + NONCE_KEPT_MS).unwrap(), 0);
+        assert_eq!(
+            put(&c, "aa", 1, Some(1), now + NONCE_KEPT_MS),
+            Err(ApplyRefusal::Replayed)
+        );
+        assert_eq!(prune_nonces(&c, now + NONCE_KEPT_MS + 1).unwrap(), 1);
     }
 }
 
@@ -867,6 +904,13 @@ mod kind_tests {
                 Err(Refusal::Malformed(_))
             ));
         }
+        // The signature comes before the payload is read: a bad one is `bad_signature` even
+        // when the payload is malformed too.
+        let mut b = w.ping(&w.laptop, 7, "x");
+        b["extra"] = json!(1);
+        let (m, mut s) = sign::<Ping>(&w.laptop, &b).unwrap();
+        s[0] ^= 1;
+        assert_eq!(verify::<Ping>(&m, &s, &w.ctx()), Err(Refusal::BadSignature));
         // The size cap is the kind's own.
         let big = w.ping(&w.laptop, 5, &"x".repeat(Ping::MAX_MESSAGE));
         let (m, s) = sign::<Ping>(&w.laptop, &big).unwrap();

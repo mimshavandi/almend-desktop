@@ -598,7 +598,9 @@ struct AddonEntry {
     manifest: dn_plugin_api::PluginManifest,
     grants: dn_plugin_api::GrantsHandle,
     /// What the signed consent grants besides `grants`: the origins and the cloud-models
-    /// choice. Always replaced together with `grants` (see `set_in_force`).
+    /// choice. Always replaced together with `grants` (see `set_in_force`): a reader that needs
+    /// both takes this lock first and reads `grants` while holding it, so it never sees one
+    /// new and one old.
     extras: Arc<Mutex<SignedExtras>>,
     /// Whether it loaded. Only a running add-on takes a consent.
     running: bool,
@@ -618,8 +620,10 @@ impl AddonEntry {
     /// Puts a consent in force: grants, origins and cloud choice in one step, with the
     /// database still held by the caller.
     fn set_in_force(&self, grants: dn_plugin_api::Grants, extras: SignedExtras) {
+        // Both are written under the extras lock, the one a reader of both takes first.
+        let mut held = self.extras.lock().unwrap_or_else(|p| p.into_inner());
         self.grants.replace(grants);
-        *self.extras.lock().unwrap_or_else(|p| p.into_inner()) = extras;
+        *held = extras;
     }
 
     /// Takes everything a consent granted away.
