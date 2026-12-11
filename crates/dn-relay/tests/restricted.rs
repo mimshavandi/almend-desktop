@@ -250,3 +250,77 @@ async fn a_call_mailbox_holds_16_messages_of_65584_bytes_and_refuses_the_rest() 
         16
     );
 }
+
+/// A Relay that answers every request with `body`, and the requests it saw.
+async fn fake_relay(body: String) -> (HttpRelay, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let (body, log) = (body.clone(), log.clone());
+            tokio::spawn(async move {
+                let mut buf = vec![0u8; 1 << 20];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_owned();
+                log.lock().unwrap().push(line);
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(reply.as_bytes()).await;
+            });
+        }
+    });
+    (HttpRelay::new(&url).unwrap(), seen)
+}
+
+#[tokio::test]
+async fn a_relay_that_says_more_with_nothing_in_it_doesnt_spin_the_pull() {
+    let (relay, seen) = fake_relay(r#"{"messages":[],"more":true}"#.into()).await;
+    let owner = DeviceKeys::generate().unwrap();
+    let n = relay.pull(&owner, 0, |_| true).await.unwrap();
+    assert_eq!(n, 0);
+    assert_eq!(seen.lock().unwrap().len(), 1, "one fetch, then it stops");
+}
+
+#[tokio::test]
+async fn a_relay_that_replays_an_acknowledged_message_runs_the_handler_once() {
+    let id = dn_sync::b64::encode(&[7u8; 16]);
+    let body = format!(r#"{{"messages":[{{"id":"{id}","body":"AQ"}}],"more":true}}"#);
+    let (relay, seen) = fake_relay(body).await;
+    let owner = DeviceKeys::generate().unwrap();
+    let mut calls = 0;
+    let n = relay
+        .pull(&owner, 0, |_| {
+            calls += 1;
+            true
+        })
+        .await
+        .unwrap();
+    assert_eq!((n, calls), (1, 1));
+    // fetch, ack, fetch (the replay: stop).
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn an_ack_of_many_messages_goes_in_requests_of_at_most_1000() {
+    let (relay, seen) = fake_relay("{}".into()).await;
+    let owner = DeviceKeys::generate().unwrap();
+    let ids: Vec<[u8; 16]> = (0..2_500u32)
+        .map(|n| {
+            let mut id = [0u8; 16];
+            id[..4].copy_from_slice(&n.to_be_bytes());
+            id
+        })
+        .collect();
+    relay.ack(&owner, &ids).await.unwrap();
+    assert_eq!(seen.lock().unwrap().len(), 3);
+}

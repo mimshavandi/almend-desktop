@@ -411,7 +411,9 @@ fn page(found: Vec<crate::store::Message>) -> (Vec<crate::store::Message>, bool)
     let mut rest = found.into_iter();
     let mut more = false;
     for m in rest.by_ref() {
-        if !out.is_empty() && used + m.body.len() > FETCH_BUDGET {
+        if !out.is_empty()
+            && (used + m.body.len() > FETCH_BUDGET || out.len() >= crate::store::MAX_ACK_IDS)
+        {
             more = true;
             break;
         }
@@ -548,6 +550,24 @@ async fn close(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_never_holds_more_messages_than_one_ack_takes() {
+        let tiny: Vec<crate::store::Message> = (0..10_000u32)
+            .map(|n| {
+                let mut id = [0u8; 16];
+                id[..4].copy_from_slice(&n.to_be_bytes());
+                crate::store::Message {
+                    id,
+                    body: vec![1],
+                    arrived_at: 0,
+                }
+            })
+            .collect();
+        let (first, more) = super::page(tiny);
+        assert_eq!(first.len(), crate::store::MAX_ACK_IDS);
+        assert!(more);
+    }
+
     use super::*;
 
     fn ip(t: &str) -> IpAddr {

@@ -636,7 +636,11 @@ impl<'a> Store<'a> {
     fn stats(&self, id: &MailboxId, now: u64) -> Result<Stats> {
         let row = self.row(id, now)?;
         let (messages, bytes) = self.totals(id, now, row.ttl)?;
-        let cap = self.limits.messages(row.kind);
+        let cap = row
+            .caps
+            .max_messages
+            .unwrap_or(u64::MAX)
+            .min(self.limits.messages(row.kind));
         Ok(Stats {
             messages,
             bytes,
@@ -1226,6 +1230,9 @@ mod tests {
             got.iter().map(|m| m.body.len()).collect::<Vec<_>>(),
             [10, 3]
         );
+        // Stats report the mailbox's own count: two of two.
+        let st = s.stats(&id, 1005).unwrap();
+        assert_eq!((st.messages, st.refusing), (2, true));
         // After the hour they are gone and there is room again.
         assert!(s.fetch(&id, 1002 + 3600).unwrap().len() <= 1);
         // Limits above the Relay's own, or on another kind, are refused; a short TTL is for

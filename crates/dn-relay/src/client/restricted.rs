@@ -16,6 +16,8 @@ use reqwest::{Method, StatusCode};
 use std::time::Duration;
 
 /// The most a fetch answer is read to: above a page's 4 MiB of bodies as base64.
+/// Pages one `pull` reads: a mailbox that is still not empty is read again at the next pull.
+const MAX_PULL_PAGES: usize = 64;
 const FETCH_ALL_MAX: usize = 8 * 1024 * 1024; // above a page's 4 MiB of bodies, as base64
 /// A long poll may be asked to wait this long (the Relay caps it at 25).
 pub const MAX_WAIT_SECS: u64 = 25;
@@ -205,8 +207,15 @@ impl HttpRelay {
     ) -> Res<usize> {
         let mut handled = 0;
         let mut wait = wait_secs;
-        loop {
+        let mut seen = std::collections::HashSet::new();
+        for _ in 0..MAX_PULL_PAGES {
             let page = self.fetch_page(owner, wait).await?;
+            // An empty page ends it, whatever `more` says; so does a message already seen in
+            // this pull (a Relay that replays what was acknowledged), which is not handled
+            // again.
+            if page.messages.is_empty() || page.messages.iter().any(|m| !seen.insert(m.id)) {
+                return Ok(handled);
+            }
             let done: Vec<[u8; 16]> = page
                 .messages
                 .iter()
@@ -224,6 +233,7 @@ impl HttpRelay {
             }
             wait = 0;
         }
+        Ok(handled)
     }
 
     /// One page of `owner`'s mailbox, oldest first, waiting up to `wait_secs` (at most 25)
@@ -269,13 +279,15 @@ impl HttpRelay {
         Ok(Page { messages, more })
     }
 
-    /// Deletes the named messages (at most 1,000) once they are handled.
+    /// Deletes the named messages once they are handled, in requests of at most 1,000.
     pub async fn ack(&self, owner: &DeviceKeys, ids: &[[u8; 16]]) -> Res<()> {
-        if ids.len() > crate::store::MAX_ACK_IDS {
-            return Err(CallRelayError::Invalid(
-                "too many messages to acknowledge".into(),
-            ));
+        for chunk in ids.chunks(crate::store::MAX_ACK_IDS) {
+            self.ack_chunk(owner, chunk).await?;
         }
+        Ok(())
+    }
+
+    async fn ack_chunk(&self, owner: &DeviceKeys, ids: &[[u8; 16]]) -> Res<()> {
         let (id, sig) = Self::signed(owner, Op::Ack, &ids.concat())?;
         let body =
             serde_json::json!({ "ids": ids.iter().map(|i| b64::encode(i)).collect::<Vec<_>>() });
