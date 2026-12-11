@@ -232,8 +232,8 @@ fn checked(shared: &Shared, message: &str, signature: &str) -> Result<Applied, R
 }
 
 /// Checks a removal, ends the server's sign-in at its service, deletes the tokens, then
-/// removes the server. The first step that fails stops the rest: a service that can't be
-/// reached leaves the server and its tokens, and the same message can be sent again.
+/// removes the server. A service that can't cancel the sign-in doesn't stop it (the answer
+/// carries a warning); deleting the tokens failing does, and the same message can be sent again.
 async fn removed(shared: &Shared, message: &str, signature: &str) -> Result<Applied, Refused> {
     let (message, signature) = decode(message, signature)?;
     let (envelope, name, target) = {
@@ -267,7 +267,8 @@ async fn removed(shared: &Shared, message: &str, signature: &str) -> Result<Appl
 }
 
 /// Revokes a server's tokens at its service and deletes them from the Node's secret store.
-/// An error means the service couldn't be asked or refused: nothing was deleted.
+/// The service not cancelling is a warning, not an error: the tokens are deleted all the
+/// same. An error means they couldn't be deleted.
 async fn end_sign_in(
     shared: &Shared,
     entry: &dn_tools::catalogue::Entry,
