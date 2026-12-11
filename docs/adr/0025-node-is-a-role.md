@@ -230,7 +230,7 @@ Fields of each (all in addition to the envelope):
 
 ### 9. Licensing: decided by the owner
 
-**The Node is not free; it is a Pro feature.** ADR-0014 §9a's licence check stays exactly as it is: the signed, offline licence file or trial (ADR-0013 §6), checked by the official Node build, never phoning home, with the same 14-day trial (30 days once a Node is set up).
+**The Node is not free; it is a Pro feature.** ADR-0014 §9a's licence check stays exactly as it is: the signed, offline licence file or trial (ADR-0013 §6), checked by the official Node build, never phoning home, with a 14-day trial in every case and no extension. The trial is a signed licence that the licence service issues on request; the app can't sign one itself.
 
 - **Without Pro (or a trial),** the desktop app has **no Node**. It works exactly as today: chat, models, tools on that computer, no background jobs while the app is closed, no held approvals. Settings › Node shows "Node is a Pro feature" with **Get Pro** (§10). The Node runtime ships in the app but isn't started as a role.
 - **When Pro or a trial is activated,** the **first desktop becomes the Node**, and that is when the **recovery code** is created and shown (§4.7). A group that already has a standalone Node keeps it.
