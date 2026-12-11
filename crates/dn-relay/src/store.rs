@@ -282,6 +282,7 @@ impl<'a> Store<'a> {
     /// different one. An id that has existed (closed, ended or idle) is remembered and
     /// never made again. `ttl` is seconds, within the Relay's range; `expires_at` ends the
     /// mailbox itself (a pairing offer's) and is required for a one-message mailbox.
+    #[cfg(test)]
     fn create(
         &self,
         owner: &PublicIdentity,
@@ -515,7 +516,7 @@ impl<'a> Store<'a> {
         let max_message = row
             .caps
             .max_message
-            .map_or(u64::MAX, |m| m)
+            .unwrap_or(u64::MAX)
             .min(self.limits.message_bytes(row.kind) as u64);
         if body.is_empty() || body.len() as u64 > max_message {
             return Err(RelayError::TooLarge);
@@ -529,7 +530,7 @@ impl<'a> Store<'a> {
         let cap = row
             .caps
             .max_messages
-            .map_or(u64::MAX, |m| m)
+            .unwrap_or(u64::MAX)
             .min(self.limits.messages(row.kind));
         if count >= cap || bytes + body.len() as u64 > self.limits.bytes(row.kind) {
             return Err(RelayError::Full);
