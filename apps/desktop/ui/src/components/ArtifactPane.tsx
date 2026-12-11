@@ -284,6 +284,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
               artifactId={p.detail.id}
               title={p.detail.title}
               asks={shown.asks}
+              version={shown.n}
               barSlot={viewRef.current.barSlot}
               noticeSlot={viewRef.current.noticeSlot}
               modelLine={p.modelLine}

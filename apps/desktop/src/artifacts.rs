@@ -386,6 +386,39 @@ pub fn set_grant(
         .map_err(store_error)
 }
 
+/// "Keep its permissions?" (ADR-0024 §4): restore exactly the answers a model's version paused,
+/// or turn them off. `seen_version` is the version the notice showed: if the artifact has
+/// changed again since, nothing is decided and the person sees the new notice. Blocking.
+pub fn resolve_paused(
+    state: &AppState,
+    conversation_id: Id,
+    artifact_id: Id,
+    seen_version: u32,
+    keep: bool,
+) -> IpcResult<Vec<dn_core::artifact::ArtifactCapability>> {
+    let db = state.db()?;
+    let (a, incognito) = in_chat(&db, conversation_id, artifact_id)?;
+    if incognito {
+        return Err(IpcError::new(
+            "incognito",
+            "Artifacts can't be given permissions in an incognito chat.",
+        ));
+    }
+    if a.versions.last().map(|v| v.n) != Some(seen_version) {
+        return Err(IpcError::new(
+            "changed",
+            "This artifact changed again. Look at it and decide again.",
+        ));
+    }
+    let data = dn_artifacts::ArtifactData::new(&db);
+    if keep {
+        data.keep_paused(artifact_id)
+    } else {
+        data.turn_off_paused(artifact_id)
+    }
+    .map_err(store_error)
+}
+
 /// Clear storage: everything the artifact stored, and the origins it held. Its open render
 /// can't use storage after this; the pane shows it again. Blocking.
 pub fn clear_storage(state: &AppState, conversation_id: Id, artifact_id: Id) -> IpcResult<usize> {
@@ -1090,6 +1123,43 @@ mod permission_tests {
             )
             .unwrap();
         (conv, a.artifact_id)
+    }
+
+    #[test]
+    fn keeping_restores_what_a_model_version_paused_and_only_for_the_version_seen() {
+        with_state(|st| {
+            let (storage, model) = (ArtifactCapability::Storage, ArtifactCapability::Model);
+            let (conv, id) = artifact(st, false, &[storage, model]);
+            set_grant(st, conv, id, storage, true).unwrap();
+            set_grant(st, conv, id, model, true).unwrap();
+            let db = st.db().unwrap();
+            ArtifactStore::new(&db)
+                .update(conv, id, None, "x", "y", &OpContext::model(None))
+                .unwrap();
+            drop(db);
+            let g = permissions(st, conv, id).unwrap().grants;
+            assert!(g.iter().any(|g| g.capability == model && g.paused));
+            // A stale notice decides nothing.
+            assert!(resolve_paused(st, conv, id, 1, true).is_err());
+            assert_eq!(resolve_paused(st, conv, id, 2, true).unwrap(), vec![model]);
+            let g = permissions(st, conv, id).unwrap().grants;
+            assert!(g.iter().all(|g| g.allowed && !g.paused));
+            // Nothing is paused now, so a second answer restores nothing new.
+            assert!(resolve_paused(st, conv, id, 2, true).unwrap().is_empty());
+            // Turning them off after another model version.
+            let db = st.db().unwrap();
+            ArtifactStore::new(&db)
+                .update(conv, id, None, "y", "z", &OpContext::model(None))
+                .unwrap();
+            drop(db);
+            assert_eq!(resolve_paused(st, conv, id, 3, false).unwrap(), vec![model]);
+            let g = permissions(st, conv, id).unwrap().grants;
+            assert!(
+                g.iter()
+                    .any(|g| g.capability == model && !g.allowed && !g.paused)
+            );
+            assert!(g.iter().any(|g| g.capability == storage && g.allowed));
+        });
     }
 
     #[test]
