@@ -43,11 +43,21 @@ const noAddons = {
   addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
+  addonsBudget: async () => ({ tokens: null, used_today: 0, suggested: null, reached_at: null }),
+  addonsSetBudget: async () => null,
   addonsSetPaused: async () => null,
   addonSetJobEnabled: async () => null,
   addonSetMissedRule: async () => null,
   addonAnswerQuestion: async () => null,
   addonAnswerHeld: async () => null,
+  addonViews: async () => [],
+  addonViewRender: async () => {
+    throw { code: "invalid", message: "no add-ons" };
+  },
+  addonViewPress: async () => {
+    throw { code: "invalid", message: "no add-ons" };
+  },
+  addonViewsWatch: async () => null,
 } satisfies Partial<Api>;
 
 afterEach(() => {
@@ -2254,6 +2264,29 @@ describe("Settings sections (#174)", () => {
         "Add-ons",
       ]),
     );
+  });
+
+  it("opens an add-on's view from its sidebar entry and draws it again when the add-on asks", async () => {
+    const { api } = fakeApi();
+    let n = 0;
+    let changed: (addon: string, view: string) => void = () => {};
+    api.addonViews = async () => [
+      { addon: "brief", addon_name: "Brief", view: "today", title: "Morning brief", placement: "sidebar" },
+    ];
+    api.addonViewRender = async () => ({
+      title: "Morning brief",
+      blocks: [{ kind: "text", text: `Drawn ${++n}` }],
+    });
+    api.addonViewsWatch = async (f) => {
+      changed = f;
+      return null;
+    };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("addon-view-item"));
+    expect(await screen.findByText("Drawn 1")).toBeTruthy();
+    expect(screen.getByText("From Brief")).toBeTruthy();
+    act(() => changed("brief", "today"));
+    expect(await screen.findByText("Drawn 2")).toBeTruthy();
   });
 
   it("opens Tools and Skills on their own pages", async () => {

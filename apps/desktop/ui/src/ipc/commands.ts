@@ -3,6 +3,10 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  AddonViewSummary,
+  HostVerb,
+  RenderedView,
+  VerbTarget,
   ChatSummary,
   JoinStarted,
   NodeOverview,
@@ -76,6 +80,7 @@ import type {
   AddModelLink,
   UpdateCheck,
   UpdateProgress,
+  AddonBudget,
   AddonSummary,
   AddonDetail,
   AddonConsentRequest,
@@ -89,6 +94,10 @@ interface Commands {
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
   addon_detail: { args: { id: string }; ret: AddonDetail };
   addons_pending_consent: { args: Record<string, never>; ret: AddonConsentRequest[] };
+  addon_views: { args: Record<string, never>; ret: AddonViewSummary[] };
+  addon_view_render: { args: { addon: string; view: string }; ret: RenderedView };
+  addon_view_press: { args: { addon: string; view: string; verb: HostVerb }; ret: VerbTarget };
+  addon_views_watch: { args: { onChange: Channel<[string, string]> }; ret: null };
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
@@ -97,6 +106,8 @@ interface Commands {
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
   addons_set_paused: { args: { paused: boolean }; ret: null };
+  addons_budget: { args: Record<string, never>; ret: AddonBudget };
+  addons_set_budget: { args: { tokens: number | null }; ret: null };
   addon_set_job_enabled: { args: { id: string; job: string; on: boolean }; ret: null };
   addon_set_missed_rule: { args: { id: string; job: string; rule: MissedRunRule | null }; ret: null };
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
@@ -598,6 +609,12 @@ export const api = {
   /** Add-ons whose consent dialog should open (first start, or a new version asks for more). */
   addonsPendingConsent: () => call("addons_pending_consent", {}),
   /** The consent dialog's answer, for the permissions it showed (`asked`). */
+  addonViews: () => call("addon_views", {}),
+  addonViewRender: (addon: string, view: string) => call("addon_view_render", { addon, view }),
+  addonViewPress: (addon: string, view: string, verb: HostVerb) => call("addon_view_press", { addon, view, verb }),
+  /** Tells when an add-on asked for one of its views to be drawn again. */
+  addonViewsWatch: (onChange: (addon: string, view: string) => void) =>
+    call("addon_views_watch", { onChange: channel<[string, string]>(([a, v]) => onChange(a, v)) }),
   addonConsent: (id: string, asked: AddonPermission[], answer: AddonConsentAnswer) =>
     call("addon_consent", { id, asked, answer }),
   /** Turns one permission off at once, or back on (only one already asked about). */
@@ -613,6 +630,9 @@ export const api = {
   addonsStartJobs: () => call("addons_start_jobs", {}),
   addonsPaused: () => call("addons_paused", {}),
   addonsSetPaused: (paused: boolean) => call("addons_set_paused", { paused }),
+  addonsBudget: () => call("addons_budget", {}),
+  /** A whole number of tokens a day, or null to remove the limit. */
+  addonsSetBudget: (tokens: number | null) => call("addons_set_budget", { tokens }),
   addonSetJobEnabled: (id: string, job: string, on: boolean) => call("addon_set_job_enabled", { id, job, on }),
   /** The person's missed-run rule; null goes back to the add-on's proposal. */
   addonSetMissedRule: (id: string, job: string, rule: MissedRunRule | null) =>

@@ -82,12 +82,18 @@ pub enum Event {
         used: u64,
         budget: u64,
     },
+    /// A run didn't start because no daily token budget is set. It's recorded as skipped,
+    /// with the reason ([`crate::budget::no_budget_message`]).
+    NoBudget {
+        job: JobKey,
+    },
 }
 
 /// What the start check decided.
 enum Start {
     Run(dn_core::Id, Option<i64>),
     OverBudget { used: u64, budget: u64 },
+    NoBudget,
 }
 
 /// The host boundary: the desktop app and `dn node run` each implement it.
@@ -308,24 +314,37 @@ impl Scheduler {
                 return Ok(None);
             }
             let day = budget::local_day(now, &*self.clock);
-            if let budget::Check::Over {
-                used,
-                budget: limit,
-                expected,
-            } = budget::check(conn, &job.key, day)?
-            {
-                store::record_budget_skip(
-                    conn,
-                    &job.key,
-                    planned.scheduled_for,
-                    planned.covers_runs,
-                    &budget::over_budget_message(used, limit, expected),
-                    now,
-                )?;
-                return Ok(Some(Start::OverBudget {
+            match budget::check(conn, &job.key, day)? {
+                budget::Check::Fits => {}
+                budget::Check::NoBudget => {
+                    store::record_budget_skip(
+                        conn,
+                        &job.key,
+                        planned.scheduled_for,
+                        planned.covers_runs,
+                        &budget::no_budget_message(),
+                        now,
+                    )?;
+                    return Ok(Some(Start::NoBudget));
+                }
+                budget::Check::Over {
                     used,
                     budget: limit,
-                }));
+                    expected,
+                } => {
+                    store::record_budget_skip(
+                        conn,
+                        &job.key,
+                        planned.scheduled_for,
+                        planned.covers_runs,
+                        &budget::over_budget_message(used, limit, expected),
+                        now,
+                    )?;
+                    return Ok(Some(Start::OverBudget {
+                        used,
+                        budget: limit,
+                    }));
+                }
             }
             match store::start_run(
                 conn,
@@ -342,6 +361,13 @@ impl Scheduler {
         });
         let (run, last_success) = match started {
             Ok(Some(Start::Run(run, last_success))) => (run, last_success),
+            Ok(Some(Start::NoBudget)) => {
+                *self.current.lock().unwrap_or_else(|p| p.into_inner()) = None;
+                self.host.changed(Event::NoBudget {
+                    job: job.key.clone(),
+                });
+                return Ok(Some(Outcome::Skipped));
+            }
             Ok(Some(Start::OverBudget { used, budget })) => {
                 *self.current.lock().unwrap_or_else(|p| p.into_inner()) = None;
                 self.host.changed(Event::OverBudget {
@@ -580,7 +606,14 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::tests::{db, key};
+    use crate::store::tests::key;
+
+    /// A job database with a daily token budget set, as every job needs one to start.
+    fn db() -> Connection {
+        let conn = crate::store::tests::db();
+        budget::set_daily_budget(&conn, Some(1_000_000)).unwrap();
+        conn
+    }
     use dn_plugin_api::{MissedRunRule, Schedule};
     use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
 
@@ -1207,6 +1240,91 @@ mod tests {
         clock.0.store(MON + 31 * H, Ordering::SeqCst);
         assert_eq!(s.run_due().await.unwrap(), 1);
         assert_eq!(host.runs.load(Ordering::SeqCst), runs_before + 1);
+    }
+
+    /// No budget, no run: whatever starts a job (its time, a catch-up, "Run now") is
+    /// skipped with the reason and the host hears of it.
+    fn no_budget(s: &Scheduler) {
+        budget::set_daily_budget(&s.db.lock().unwrap(), None).unwrap();
+    }
+
+    fn skipped_for_no_budget(host: &FakeHost, s: &Scheduler, k: &JobKey) {
+        let h = store::history(&s.db.lock().unwrap(), k, 1).unwrap();
+        assert_eq!(h[0].outcome, Outcome::Skipped);
+        assert!(
+            h[0].error
+                .as_deref()
+                .unwrap()
+                .contains("no daily token budget"),
+            "{:?}",
+            h[0].error
+        );
+        assert!(
+            host.events
+                .lock()
+                .unwrap()
+                .contains(&Event::NoBudget { job: k.clone() })
+        );
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_run_without_a_budget_is_skipped_and_runs_after_one_is_set() {
+        let (host, s, clock) = setup(FRESH, MON, MON + 7 * H + 10);
+        let k = key("daily");
+        no_budget(&s);
+        s.run_due().await.unwrap();
+        assert_eq!(host.runs.load(Ordering::SeqCst), 0, "never started");
+        skipped_for_no_budget(&host, &s, &k);
+        // The person sets a budget: the next day's run starts.
+        budget::set_daily_budget(&s.db.lock().unwrap(), Some(1_000)).unwrap();
+        clock.0.store(MON + 31 * H, Ordering::SeqCst);
+        assert_eq!(s.run_due().await.unwrap(), 1);
+        assert_eq!(host.runs.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn removing_the_budget_stops_a_job_that_was_already_on() {
+        let (host, s, clock) = setup(FRESH, MON, MON + 7 * H + 10);
+        let k = key("daily");
+        assert_eq!(s.run_due().await.unwrap(), 1);
+        no_budget(&s);
+        clock.0.store(MON + 31 * H, Ordering::SeqCst);
+        s.run_due().await.unwrap();
+        assert_eq!(host.runs.load(Ordering::SeqCst), 1, "only the first ran");
+        skipped_for_no_budget(&host, &s, &k);
+    }
+
+    #[tokio::test]
+    async fn a_catch_up_and_run_now_without_a_budget_are_skipped() {
+        // Off for three days, back at 08:00: the catch-up is planned.
+        let (host, s, _) = setup(FRESH, MON, MON + 72 * H + 8 * H);
+        let k = key("daily");
+        no_budget(&s);
+        s.run_due().await.unwrap();
+        assert_eq!(host.runs.load(Ordering::SeqCst), 0);
+        skipped_for_no_budget(&host, &s, &k);
+        // "Run it now?" answered yes for a missed run.
+        host.events.lock().unwrap().clear();
+        store::ask(&s.db.lock().unwrap(), &k, MON + 7 * H, 1, MON + 80 * H).unwrap();
+        assert_eq!(
+            s.answer_question(&k, true).await.unwrap(),
+            Some(Outcome::Skipped)
+        );
+        assert_eq!(host.runs.load(Ordering::SeqCst), 0, "never started");
+        skipped_for_no_budget(&host, &s, &k);
+    }
+
+    #[tokio::test]
+    async fn turning_a_job_off_and_on_does_not_get_around_the_budget() {
+        let (host, s, clock) = setup(FRESH, MON, MON + 7 * H + 10);
+        let k = key("daily");
+        no_budget(&s);
+        s.set_enabled(&k, false).unwrap();
+        s.set_enabled(&k, true).unwrap();
+        clock.0.store(MON + 31 * H, Ordering::SeqCst);
+        s.run_due().await.unwrap();
+        assert_eq!(host.runs.load(Ordering::SeqCst), 0);
+        skipped_for_no_budget(&host, &s, &k);
     }
 
     #[tokio::test]

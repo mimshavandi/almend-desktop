@@ -289,6 +289,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
             addons::commands::addon_set_job_enabled,
+            addons::commands::addons_budget,
+            addons::commands::addons_set_budget,
             addons::commands::addon_set_missed_rule,
             addons::commands::addon_answer_question,
             addons::commands::addon_answer_held,

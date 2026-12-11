@@ -828,3 +828,27 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 @media (max-width: 720px) { .memory-form-row { grid-template-columns: 1fr; } }
 .memory-open { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .memory-open:hover .row-title { text-decoration: underline; }
+
+/* An add-on's view (AddonView): plain text in the app's own components */
+.addon-view { display: grid; gap: var(--dn-space-4); justify-items: stretch; align-content: start; }
+.addon-view-from { margin: 0; }
+.addon-view-title { font-size: var(--dn-text-lg); line-height: var(--dn-leading-lg); font-weight: var(--dn-weight-semibold); margin: 0; }
+.addon-view-heading { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); margin: 0; }
+.addon-view-text { margin: 0; overflow-wrap: anywhere; }
+.addon-view-section { display: grid; gap: var(--dn-space-3); }
+.addon-view-skeleton { margin-block: var(--dn-space-2); }
+.addon-view-kv { display: grid; gap: var(--dn-space-2); margin: 0; }
+.addon-view-kv > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--dn-space-3); }
+.addon-view-kv dt { color: var(--dn-color-text-muted); }
+.addon-view-kv dd { margin: 0; overflow-wrap: anywhere; }
+.addon-view-items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--dn-space-3); }
+.addon-view-item { display: grid; gap: var(--dn-space-1); overflow-wrap: anywhere; }
+.addon-view-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
+.addon-view-item-title { font-weight: var(--dn-weight-medium); }
+.addon-view-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
+.addon-view-model-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--dn-space-2); overflow-wrap: anywhere; }
+.addon-view-label { font-weight: var(--dn-weight-medium); }
+.addon-view-draft { display: grid; gap: var(--dn-space-3); }
+.addon-view-draft-body { border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); padding: var(--dn-space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.addon-view-draft-body .diff-add { background: var(--dn-color-success-soft); }
+.addon-view-draft-body .diff-del { text-decoration: line-through; }
