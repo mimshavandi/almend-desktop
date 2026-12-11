@@ -627,6 +627,19 @@ struct SignedExtras {
 }
 
 impl AddonEntry {
+    /// Whether its consent in force holds the origin `mcp:<server>`.
+    fn grants_origin(&self, server: &str) -> bool {
+        let Ok(origin) = dn_core::origin::OriginId::mcp(server) else {
+            return false;
+        };
+        self.extras
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .origins
+            .iter()
+            .any(|o| o.origin == origin)
+    }
+
     /// Puts a consent in force: grants, origins and cloud choice in one step, with the
     /// database still held by the caller.
     fn set_in_force(&self, grants: dn_plugin_api::Grants, extras: SignedExtras) {
@@ -826,6 +839,7 @@ impl Node {
             store.clone() as Arc<dyn SecretStore>,
             keys.id(),
         );
+        tools.set_addons(addon_grants.clone());
         backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
@@ -3399,6 +3413,56 @@ mod tests {
         assert_eq!(*entry.extras.lock().unwrap(), on);
         entry.clear_in_force();
         assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
+    }
+
+    /// An add-on may use a Connect server's tools only while its consent in force holds the
+    /// origin `mcp:<server>`: not without it, not for another server, not after it is taken
+    /// away.
+    #[test]
+    fn an_addon_uses_a_server_only_with_its_grant() {
+        let id = dn_plugin_api::PluginId::new("twin").unwrap();
+        let entry = AddonEntry {
+            manifest: dn_plugin_api::PluginManifest::new(id.clone(), "Twin", "1.0.0"),
+            grants: dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+            extras: Arc::new(Mutex::new(SignedExtras::default())),
+            running: true,
+            not_running: None,
+        };
+        let addons: AddonGrants = Arc::from(vec![entry]);
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        assert!(!tools.may_use(&id, "linear"), "nothing set up refuses");
+        tools.set_addons(addons.clone());
+        assert!(!tools.may_use(&id, "linear"), "no grant refuses");
+        addons[0].set_in_force(
+            dn_plugin_api::Grants::none(),
+            SignedExtras {
+                origins: vec![dn_addons::load::GrantedOrigin {
+                    origin: dn_core::origin::OriginId::mcp("linear").unwrap(),
+                    cloud: false,
+                }],
+                models_cloud: false,
+            },
+        );
+        assert!(tools.may_use(&id, "linear"));
+        assert!(!tools.may_use(&id, "notion"), "another server refuses");
+        let other = dn_plugin_api::PluginId::new("brief").unwrap();
+        assert!(!tools.may_use(&other, "linear"), "another add-on refuses");
+        addons[0].clear_in_force();
+        assert!(
+            !tools.may_use(&id, "linear"),
+            "a consent taken away refuses"
+        );
     }
 
     /// A pairing that fails after the device was listed takes it off again with the consents

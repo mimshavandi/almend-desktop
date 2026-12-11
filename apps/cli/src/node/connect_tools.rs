@@ -34,6 +34,9 @@ pub(super) struct ConnectTools {
     /// Each job's declared tier, by (add-on, job); set once the add-ons are loaded.
     job_tiers:
         std::sync::OnceLock<HashMap<(String, String), Option<dn_core::capability::RiskTier>>>,
+    /// The add-ons and their live consent, whose `mcp:<server>` grants decide who may use a
+    /// server's tools.
+    addons: std::sync::OnceLock<super::AddonGrants>,
 }
 
 impl ConnectTools {
@@ -56,6 +59,7 @@ impl ConnectTools {
             stale: AtomicBool::new(true),
             one_sync: tokio::sync::Mutex::new(()),
             job_tiers: std::sync::OnceLock::new(),
+            addons: std::sync::OnceLock::new(),
         })
     }
 
@@ -66,6 +70,24 @@ impl ConnectTools {
         tiers: HashMap<(String, String), Option<dn_core::capability::RiskTier>>,
     ) {
         let _ = self.job_tiers.set(tiers);
+    }
+
+    pub(super) fn set_addons(&self, addons: super::AddonGrants) {
+        let _ = self.addons.set(addons);
+    }
+
+    /// Whether the person allowed `plugin` to use `server`'s tools: its signed consent, as
+    /// it stands now, holds the origin `mcp:<server>` (ADR-0022 Amendment A). Without it, no
+    /// call to that server is held or run for the add-on. An unknown add-on, or one whose
+    /// consent was taken away, may not.
+    pub(super) fn may_use(&self, plugin: &dn_plugin_api::PluginId, server: &str) -> bool {
+        let Some(addons) = self.addons.get() else {
+            return false;
+        };
+        addons
+            .iter()
+            .find(|a| a.manifest.id == *plugin)
+            .is_some_and(|a| a.grants_origin(server))
     }
 
     pub(super) fn executor(&self) -> &Executor {
@@ -230,6 +252,12 @@ impl ConnectTools {
             .resolve(&call.tool)
             .map(|c| c.server_id)
             .ok_or_else(|| format!("there is no tool `{}` now", call.tool))?;
+        if !self.may_use(&call.job.plugin, &server) {
+            return Err(format!(
+                "{plugin} isn't allowed to use {server} on this Node (any more), so the call \
+                 wasn't run"
+            ));
+        }
         let bound = store::held_revision(&lock(&self.db), &call.id.to_string())
             .map_err(|e| e.to_string())?;
         match bound {
