@@ -204,6 +204,11 @@ CREATE TABLE artifact_model_use (
     PRIMARY KEY (artifact_id, day)
 ) WITHOUT ROWID;
 "#,
+        // ADR-0024 §4: a version the model wrote pauses the model grant (it is kept, not
+        // deleted) until the person answers "Keep its permissions?".
+        r#"
+ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));
+"#,
     ]
 }
 
@@ -967,12 +972,13 @@ fn insert_version(
         ],
         |r| r.get(0),
     )?;
-    // A version the model wrote asks again for the model (ADR-0024 §4: model and network are
-    // paused until the person confirms): its code may send other text to it than the version
-    // the person allowed. Storage stays. A version the person edited or restored keeps it.
+    // A version the model wrote pauses the model grant (ADR-0024 §4) until the person confirms:
+    // its code may send other text to it than the version the person allowed. Storage stays.
+    // A version the person edited or restored keeps it.
     if ctx.author == Author::Model && n > 1 {
         conn.execute(
-            "DELETE FROM artifact_grants WHERE artifact_id = ?1 AND capability = 'model'",
+            "UPDATE artifact_grants SET paused = 1
+             WHERE artifact_id = ?1 AND capability = 'model' AND allowed = 1",
             [id.to_string()],
         )?;
     }
@@ -2394,9 +2400,14 @@ mod capability_tests {
         assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, storage).unwrap());
         // The model's new version drops only the model's grant.
         s.update(conv, id, None, "y", "z", &ctx).unwrap();
-        assert!(!d.is_allowed(id, model).unwrap(), "asked again");
+        assert!(!d.is_allowed(id, model).unwrap(), "paused");
         assert!(d.is_allowed(id, storage).unwrap(), "storage stays");
-        assert!(d.grants(id).unwrap().iter().all(|g| g.capability != model));
+        let g = d.grants(id).unwrap();
+        assert!(g.iter().any(|g| g.capability == model && g.paused));
+        assert!(g.iter().all(|g| g.capability != storage || !g.paused));
+        // Keep restores exactly what was paused.
+        assert_eq!(d.keep_paused(id).unwrap(), vec![model]);
+        assert!(d.is_allowed(id, model).unwrap());
     }
 
     #[test]
