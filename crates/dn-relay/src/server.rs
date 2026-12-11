@@ -17,7 +17,7 @@
 use crate::guard::{Admitted, Guard};
 use crate::limits::{Kind, Limits};
 use crate::request::{DeliveryGrant, Op, SignedRequest};
-use crate::store::{MessageId, NewMailbox, Sender, Store, create_body};
+use crate::store::{Caps, MessageId, NewMailbox, Sender, Store, create_body};
 use crate::{RelayError, Result};
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -282,6 +282,10 @@ struct CreateBody {
     kind: String,
     ttl: Option<u64>,
     expires_at: Option<u64>,
+    #[serde(default)]
+    max_message: Option<u64>,
+    #[serde(default)]
+    max_messages: Option<u64>,
     ed25519: String,
     x25519: String,
 }
@@ -311,6 +315,10 @@ async fn create(
         x25519: key(&b.x25519)?,
     };
     let new = NewMailbox {
+        caps: Caps {
+            max_message: b.max_message,
+            max_messages: b.max_messages,
+        },
         owner,
         kind,
         ttl: b.ttl,
@@ -388,6 +396,31 @@ struct MessageOut {
 #[derive(Serialize)]
 struct Messages {
     messages: Vec<MessageOut>,
+    /// More are waiting: acknowledge these and fetch again.
+    more: bool,
+}
+
+/// The most message bytes one fetch answer holds, so a mailbox of any size can be read in
+/// pages (the first message always comes, whatever its size).
+pub const FETCH_BUDGET: usize = 4 * 1024 * 1024;
+
+/// The messages that fit one answer, and whether any are left.
+fn page(found: Vec<crate::store::Message>) -> (Vec<crate::store::Message>, bool) {
+    let mut used = 0usize;
+    let mut out = Vec::new();
+    let mut rest = found.into_iter();
+    let mut more = false;
+    for m in rest.by_ref() {
+        if !out.is_empty()
+            && (used + m.body.len() > FETCH_BUDGET || out.len() >= crate::store::MAX_ACK_IDS)
+        {
+            more = true;
+            break;
+        }
+        used += m.body.len();
+        out.push(m);
+    }
+    (out, more)
 }
 
 #[derive(Deserialize)]
@@ -420,7 +453,9 @@ async fn fetch(
             Store::new(&g.conn, &st.limits).fetch_ticket(&ticket, now)?
         };
         if !found.is_empty() || started.elapsed() >= wait {
+            let (found, more) = page(found);
             return Ok(axum::Json(Messages {
+                more,
                 messages: found
                     .into_iter()
                     .map(|m| MessageOut {
@@ -515,6 +550,24 @@ async fn close(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_page_never_holds_more_messages_than_one_ack_takes() {
+        let tiny: Vec<crate::store::Message> = (0..10_000u32)
+            .map(|n| {
+                let mut id = [0u8; 16];
+                id[..4].copy_from_slice(&n.to_be_bytes());
+                crate::store::Message {
+                    id,
+                    body: vec![1],
+                    arrived_at: 0,
+                }
+            })
+            .collect();
+        let (first, more) = super::page(tiny);
+        assert_eq!(first.len(), crate::store::MAX_ACK_IDS);
+        assert!(more);
+    }
+
     use super::*;
 
     fn ip(t: &str) -> IpAddr {
