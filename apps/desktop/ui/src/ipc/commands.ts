@@ -106,6 +106,7 @@ interface Commands {
   addon_views_watch: { args: { onChange: Channel<[string, string]> }; ret: null };
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
+  addon_set_tool_always_ask: { args: { id: string; tool: string; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
   addon_cloud_consent_begin: { args: { id: string }; ret: string };
   addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
@@ -641,6 +642,9 @@ export const api = {
   /** Turns one permission off at once, or back on (only one already asked about). */
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
+  /** Marks an add-on's tool "always ask first", or takes the person's own mark off. */
+  addonSetToolAlwaysAsk: (id: string, tool: string, on: boolean) =>
+    call("addon_set_tool_always_ask", { id, tool, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
   /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
   addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),

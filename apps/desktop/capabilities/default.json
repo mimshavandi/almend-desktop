@@ -165,6 +165,7 @@
     "allow-addons-pending-consent",
     "allow-addon-consent",
     "allow-addon-set-permission",
+    "allow-addon-set-tool-always-ask",
     "allow-addon-set-origin-grant",
     "allow-addon-set-enabled",
     "allow-addon-set-models-local-only",

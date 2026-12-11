@@ -43,6 +43,7 @@ const noAddons = {
   addonsPendingConsent: async () => [],
   addonConsent: async () => null,
   addonSetPermission: async () => null,
+  addonSetToolAlwaysAsk: async () => null,
   addonSetEnabled: async () => null,
   addonCloudConsentBegin: async () => "consent",
   addonSetModelsLocalOnly: async () => null,
