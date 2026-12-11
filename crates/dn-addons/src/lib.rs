@@ -2,6 +2,8 @@
 //! by the desktop app and, next, the Node.
 //!
 //! - [`consent`]: a Node's add-on consent, signed on a paired desktop (ADR-0014 §6a).
+//! - [`signed_consent`]: that consent as a signed message: the desktop builds and signs it,
+//!   the Node verifies it, with the same code.
 //! - [`db`]: each add-on's own database, encrypted with SQLCipher, with the host's tags on
 //!   rows that hold content from a service with its own rules (ADR-0022).
 //! - [`load`]: loading a build's add-ons, the same checks on every runtime.
@@ -21,6 +23,7 @@ pub mod db;
 pub mod load;
 pub mod model;
 pub mod runtime;
+pub mod signed_consent;
 pub mod store;
 
 use dn_plugin_api::{
