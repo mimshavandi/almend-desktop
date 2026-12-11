@@ -866,6 +866,15 @@ mod tests {
             "Qwen3 8B • x",
             "Qwen3 8B . local",
             ".",
+            // U+00B7 and each look-alike, between words and alone.
+            "Qwen3 8B \u{00B7} local",
+            "Qwen3 8B \u{2022} local",
+            "Qwen3 8B \u{2219} local",
+            "Qwen3 8B \u{22C5} local",
+            "Qwen3 8B \u{30FB} local",
+            "Qwen3 8B \u{FF65} local",
+            "Qwen3 8B\u{2219}local",
+            "\u{22C5}",
             "Verified",
         ] {
             let mut i = Item::new("Ruben");
@@ -961,6 +970,13 @@ mod tests {
             "CL\u{039F}UD",
             // Hangul fillers draw as blanks.
             "On\u{3164}this device",
+            // The model line label and the note's source can't draw the host's "·" either.
+            "Qwen3 8B \u{00B7} local",
+            "Qwen3 8B \u{2022} local",
+            "Qwen3 8B \u{2219} local",
+            "Qwen3 8B \u{22C5} local",
+            "Qwen3 8B \u{30FB} local",
+            "Qwen3 8B \u{FF65} local",
         ] {
             assert!(check(vec![block(bad)]).is_err(), "{bad}");
             // The note's source is drawn beside the badge too.
