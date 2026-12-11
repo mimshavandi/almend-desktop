@@ -48,11 +48,21 @@ const noAddons = {
   addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
+  addonsBudget: async () => ({ tokens: null, used_today: 0, suggested: null, reached_at: null }),
+  addonsSetBudget: async () => null,
   addonsSetPaused: async () => null,
   addonSetJobEnabled: async () => null,
   addonSetMissedRule: async () => null,
   addonAnswerQuestion: async () => null,
   addonAnswerHeld: async () => null,
+  addonViews: async () => [],
+  addonViewRender: async () => {
+    throw { code: "invalid", message: "no add-ons" };
+  },
+  addonViewPress: async () => {
+    throw { code: "invalid", message: "no add-ons" };
+  },
+  addonViewsWatch: async () => null,
 } satisfies Partial<Api>;
 
 afterEach(() => {
@@ -267,6 +277,7 @@ function fakeApi() {
     signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
+    setMcpToolAlwaysAsk: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     markMcpToolsReviewed: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     openLink: async (url) => {
       links.push(url);
@@ -1378,6 +1389,37 @@ describe("App", () => {
     await waitFor(() => expect(f.responses[1]).toEqual(["r-destructive", "deny"]));
   });
 
+  it("a tool that always asks offers Allow once and Deny only, and says why", async () => {
+    const f = fakeApi();
+    const c = await f.api.createConversation();
+    render(<App api={f.api} />);
+    await screen.findByRole("button", { name: "New chat" });
+    act(() =>
+      f.approve({
+        type: "requested",
+        prompt: {
+          request_id: "r-send",
+          scope: `conv:${c.id}`,
+          capability_id: "mcp.mail.send",
+          title: "Send a message",
+          description: "",
+          risk: "external_write",
+          policy: "ask_once_per_conversation",
+          approval_required: true,
+          arguments: { to: "a@example.com" },
+          requester: { kind: "model" },
+        },
+      }),
+    );
+    const card = await screen.findByTestId("approval-card");
+    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
+    const why = screen.getByTestId("approval-why");
+    expect(why.textContent).toContain("This tool always asks, and each use is recorded.");
+    expect(card.getAttribute("aria-describedby")).toBe(why.id);
+  });
+
   it("asks the user to resolve an unknown outcome", async () => {
     const f = fakeApi();
     await f.api.createConversation();
@@ -2200,6 +2242,29 @@ describe("Settings sections (#174)", () => {
         "Add-ons",
       ]),
     );
+  });
+
+  it("opens an add-on's view from its sidebar entry and draws it again when the add-on asks", async () => {
+    const { api } = fakeApi();
+    let n = 0;
+    let changed: (addon: string, view: string) => void = () => {};
+    api.addonViews = async () => [
+      { addon: "brief", addon_name: "Brief", view: "today", title: "Morning brief", placement: "sidebar" },
+    ];
+    api.addonViewRender = async () => ({
+      title: "Morning brief",
+      blocks: [{ kind: "text", text: `Drawn ${++n}` }],
+    });
+    api.addonViewsWatch = async (f) => {
+      changed = f;
+      return null;
+    };
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByTestId("addon-view-item"));
+    expect(await screen.findByText("Drawn 1")).toBeTruthy();
+    expect(screen.getByText("From Brief")).toBeTruthy();
+    act(() => changed("brief", "today"));
+    expect(await screen.findByText("Drawn 2")).toBeTruthy();
   });
 
   it("opens Tools and Skills on their own pages", async () => {

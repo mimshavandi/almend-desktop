@@ -55,6 +55,9 @@ export interface SettingsRoute {
   tab?: ModelsTab;
   /** A model whose context size field to focus (a chat's "Set context size"). */
   focus?: string;
+  /** For Add-ons: the add-on whose page opens, and its setting (an add-on view's button). */
+  addon?: string;
+  setting?: string;
 }
 
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
@@ -347,7 +350,7 @@ export function SettingsView({
           {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings api={api} />}
-          {section === "addons" && <AddonsPage api={api} />}
+          {section === "addons" && <AddonsPage key={route.addon ?? ""} api={api} open={route.addon} />}
         </div>
       </div>
     </section>

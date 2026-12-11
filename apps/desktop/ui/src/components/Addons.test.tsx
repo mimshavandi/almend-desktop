@@ -109,6 +109,57 @@ describe("Settings › Add-ons", () => {
     );
   });
 
+  it("a job can't be turned on without a daily token budget, and Set budget leads to the field", async () => {
+    const addonsSetBudget = vi.fn(async () => null);
+    const m = mockAddons();
+    wrap(<AddonsPage api={api({ ...m, addonsSetBudget: (t) => (addonsSetBudget(), m.addonsSetBudget(t)) })} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+    const job = await screen.findByTestId("addon-job-morning");
+    const jobSwitch = () => within(job).getByRole("switch", { name: "Run Morning summary" });
+    // The mock job starts on; turn it off (no budget needed), then try to turn it on.
+    if (jobSwitch().getAttribute("aria-checked") === "true") {
+      fireEvent.click(jobSwitch());
+      await waitFor(() => expect(jobSwitch().getAttribute("aria-checked")).toBe("false"));
+    }
+    fireEvent.click(jobSwitch());
+    const message = await within(job).findByText(/Set a daily token budget before turning on a job/);
+    expect(message).toBeTruthy();
+    expect(jobSwitch().getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(within(job).getByRole("button", { name: "Set budget" }));
+    const card = await screen.findByTestId("addon-budget");
+    const field = within(card).getByLabelText("Tokens a day") as HTMLInputElement;
+    await waitFor(() => expect(document.activeElement).toBe(field));
+    // Nothing was saved behind the person's back.
+    expect(addonsSetBudget).not.toHaveBeenCalled();
+    fireEvent.change(field, { target: { value: "50000" } });
+    fireEvent.blur(field);
+    await waitFor(() => expect(addonsSetBudget).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(field.value).toBe((50000).toLocaleString()));
+  });
+
+  it("the budget field starts empty with the most the jobs used shown, and refuses a number under 1,000", async () => {
+    const addonsSetBudget = vi.fn(async () => null);
+    wrap(<AddonsPage api={api({ addonsSetBudget })} />);
+    const card = await screen.findByTestId("addon-budget");
+    fireEvent.click(await within(card).findByRole("switch", { name: "Limit tokens a day" }));
+    const field = within(card).getByLabelText("Tokens a day") as HTMLInputElement;
+    expect(field.value).toBe("");
+    expect(await within(card).findByText(/used at most 12,400 tokens on one day in the last 7 days/)).toBeTruthy();
+    fireEvent.change(field, { target: { value: "999" } });
+    fireEvent.blur(field);
+    expect(await within(card).findByText("Enter a whole number of 1,000 or more.")).toBeTruthy();
+    expect(addonsSetBudget).not.toHaveBeenCalled();
+    // A decimal is refused, not read as 15005.
+    fireEvent.change(field, { target: { value: "1500.5" } });
+    fireEvent.blur(field);
+    expect(await within(card).findByText("Enter a whole number of 1,000 or more.")).toBeTruthy();
+    expect(addonsSetBudget).not.toHaveBeenCalled();
+    // A dot as a thousands separator is still a whole number.
+    fireEvent.change(field, { target: { value: "1.500" } });
+    fireEvent.blur(field);
+    await waitFor(() => expect(addonsSetBudget).toHaveBeenCalledWith(1500));
+  });
+
   /** The mock add-on with "Use your Chat model" allowed. */
   function withModels(over: Partial<Api> = {}): Api {
     const m = mockAddons();

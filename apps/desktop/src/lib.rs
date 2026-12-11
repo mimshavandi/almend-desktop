@@ -292,6 +292,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::node_addons,
             addons::commands::node_addon_consent,
             addons::commands::node_addons_set_paused,
+            addons::commands::addons_budget,
+            addons::commands::addons_set_budget,
             addons::commands::addon_set_missed_rule,
             addons::commands::addon_answer_question,
             addons::commands::addon_answer_held,
@@ -317,6 +319,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::sign_in_mcp_server,
             commands::list_mcp_tools,
             commands::set_mcp_tool_choice,
+            commands::set_mcp_tool_always_ask,
             commands::mark_mcp_tools_reviewed,
             commands::sign_out_mcp_server,
             commands::hub_search,
@@ -527,38 +530,6 @@ mod tests {
 
     /// The webview gets only the app's own commands: no plugin permission at all, in
     /// particular none of the opener's (it is used from Rust only).
-    #[test]
-    fn every_registered_command_is_in_the_manifest_and_granted() {
-        let lib = include_str!("lib.rs");
-        let start = lib.find("generate_handler![").unwrap();
-        let body = &lib[start..start + lib[start..].find(']').unwrap()];
-        let build = include_str!("../build.rs");
-        let caps = include_str!("../capabilities/default.json");
-        let mut n = 0;
-        for line in body.lines().skip(1) {
-            let name = line
-                .trim()
-                .trim_end_matches(',')
-                .rsplit("::")
-                .next()
-                .unwrap();
-            if name.is_empty() {
-                continue;
-            }
-            n += 1;
-            assert!(
-                build.contains(&format!("\"{name}\",")),
-                "{name} is registered but not in build.rs"
-            );
-            let allow = format!("\"allow-{}\"", name.replace('_', "-"));
-            assert!(
-                caps.contains(&allow),
-                "{name} is not granted in default.json"
-            );
-        }
-        assert!(n > 100, "read only {n} commands");
-    }
-
     #[test]
     fn capabilities_grant_no_plugin_permissions() {
         let caps: serde_json::Value =

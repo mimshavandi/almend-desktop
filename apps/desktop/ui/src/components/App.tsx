@@ -4,6 +4,7 @@ import { api as realApi, type Api } from "../ipc/commands";
 import {
   errorMessage,
   messageText,
+  type AddonViewSummary,
   type AppInfo,
   type ApprovalDecision,
   type ApprovalPrompt,
@@ -33,6 +34,7 @@ import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
 import { configureSources } from "./Sources";
+import { AddonView } from "./AddonView";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ModelBadge } from "./ModelBadge";
 import { NewProjectView, ProjectView, type ProjectDraft } from "./ProjectView";
@@ -45,7 +47,8 @@ import { useChatFiles } from "./useChatFiles";
 type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
-  | { kind: "project"; id: Id | "new" };
+  | { kind: "project"; id: Id | "new" }
+  | { kind: "addon"; addon: string; view: string };
 
 export function App({ api = realApi }: { api?: Api }) {
   configureSources(api.messageSources, api.knowledgeStatus);
@@ -104,6 +107,10 @@ function Shell({ api }: { api: Api }) {
   // Unsaved project edits survive a look at a chat and back.
   const [projectDrafts, setProjectDrafts] = useState<Record<Id, ProjectDraft>>({});
   const [view, setView] = useState<View>({ kind: "chat" });
+  // Add-on views (ADR-0013 §9.3): the list, and a counter per view that grows when the
+  // add-on asks for it to be drawn again.
+  const [addonViews, setAddonViews] = useState<AddonViewSummary[]>([]);
+  const [viewTicks, setViewTicks] = useState<Record<string, number>>({});
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -910,12 +917,30 @@ function Shell({ api }: { api: Api }) {
     onCreated: adoptAttachedChat,
     focusComposer: () => composerRef.current?.focus(),
   });
+  useEffect(() => {
+    const load = () =>
+      api
+        .addonViews()
+        .then(setAddonViews)
+        .catch(() => setAddonViews([]));
+    load();
+    api.addonsWatch(load).catch(() => undefined);
+    api
+      .addonViewsWatch((addon, v) =>
+        setViewTicks((t) => ({ ...t, [`${addon}/${v}`]: (t[`${addon}/${v}`] ?? 0) + 1 })),
+      )
+      .catch(() => undefined);
+  }, [api]);
   const openProject =
     view.kind === "project" && view.id !== "new" ? projects.find((p) => p.id === view.id) : undefined;
   const chatTitle = activeConversation?.title ?? "New chat";
+  const openAddonView =
+    view.kind === "addon" ? addonViews.find((v) => v.addon === view.addon && v.view === view.view) : undefined;
   const title =
     view.kind === "settings"
       ? "Settings"
+      : view.kind === "addon"
+        ? (openAddonView?.title ?? "Add-on")
       : view.kind === "project"
         ? (openProject?.name ?? "New project")
         : chatProject !== undefined
@@ -962,6 +987,9 @@ function Shell({ api }: { api: Api }) {
           onNewProject={() => setView({ kind: "project", id: "new" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
+          addonViews={addonViews.filter((v) => v.placement === "sidebar")}
+          activeAddonView={view.kind === "addon" ? view : null}
+          onOpenAddonView={(addon, v) => setView({ kind: "addon", addon, view: v })}
           settingsOpen={view.kind === "settings"}
           onNew={newChat}
           onOpen={(id) => void open(id)}
@@ -1134,6 +1162,24 @@ function Shell({ api }: { api: Api }) {
               onFilesChanged={() => void refreshProjects()}
             />
           )
+        ) : view.kind === "addon" ? (
+          <div className="settings">
+            <div className="settings-column">
+              <AddonView
+                key={`${view.addon}/${view.view}`}
+                api={api}
+                addon={view.addon}
+                addonName={openAddonView?.addon_name ?? view.addon}
+                view={view.view}
+                title={openAddonView?.title ?? ""}
+                changed={viewTicks[`${view.addon}/${view.view}`] ?? 0}
+                describe={(ref) => describeModel(ref, catalog)}
+                onSettings={goSettings}
+                onOpenView={(addon, v) => setView({ kind: "addon", addon, view: v })}
+                onOpenLink={openLink}
+              />
+            </div>
+          </div>
         ) : (
           <SettingsView
             api={api}
