@@ -86,7 +86,7 @@ export interface ArtifactPermissionsProps {
   modelLine: (ref: string | null) => ModelLine | null;
   /** What the version on screen asks for (its `capabilities`, from the model's tool call). */
   asks: ArtifactCapability[];
-  /** The newest version, which the "Keep its permissions?" notice answers for. */
+  /** The version on screen: "Keep its permissions?" answers for it, and the host refuses if a newer one exists. */
   version: number;
   /** The view's host-drawn parts: in the bar, and under it. */
   barSlot: HTMLElement;
@@ -130,7 +130,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const text = (c: ArtifactCapability) => itemText(c, perms, p.modelLine(perms.model));
   const grant = (c: ArtifactCapability) => perms.grants.find((g) => g.capability === c);
   const unanswered = p.asks.filter((c) => grant(c) === undefined);
-  const paused = p.asks.filter((c) => grant(c)?.paused === true);
+  const paused = perms.grants.filter((g) => g.paused).map((g) => g.capability);
 
   const answer = async (c: ArtifactCapability, allowed: boolean) => {
     setBusy(true);
