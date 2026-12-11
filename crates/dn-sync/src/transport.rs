@@ -54,15 +54,17 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 /// - 2: the add-on messages (`AddonsRequest`, `AddonConsent` and their answers, ADR-0014
 ///   §6a), and a message a peer can't read is answered `Refused` with the protocol
 ///   version, the channel kept open.
-/// - 3: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
+/// - 3: the call mailbox (ADR-0016 Amendment C, #759).
+/// - 4: Node pause (#767).
+/// - 5: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
 ///   Node" §3a), and `HeldItem.origins`.
-pub const PROTOCOL_MINOR: u16 = 3;
+pub const PROTOCOL_MINOR: u16 = 5;
 /// The first minor with the add-on messages: a device sends them only to a Node at this
 /// minor or later ([`request_addons`], [`send_addon_consent`]).
 pub const ADDONS_MINOR: u16 = 2;
 /// The first minor with `HeldAnswer`: a device sends it only to a Node at this minor or
 /// later ([`send_held_answer`]).
-pub const HELD_ANSWER_MINOR: u16 = 3;
+pub const HELD_ANSWER_MINOR: u16 = 5;
 /// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
 pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
