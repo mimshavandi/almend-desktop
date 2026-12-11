@@ -141,7 +141,7 @@ Multi-device use needs a licence. The desktop app on one computer is free; the N
 
 - **Check.** The official Node build (`dn node run`, `dn node pair`) verifies the same signed, offline licence file as add-ons (ADR-0013 §6): a licence or a trial. It never phones home; an online refresh happens only when the user asks.
 - **Without a valid licence** the Node doesn't start, and pairing refuses, each with a clear message naming what's missing and how to get it. A licence that expires while the Node runs stops sync and jobs at the next check, keeps all data on every device readable and exportable, and never deletes anything (ADR-0013: data is never locked behind the licence).
-- **Trial.** The 14-day trial, extended once to 30 days when a Node is set up, works through the same signed trial licence.
+- **Trial.** The trial is **14 days in every case**, with no extension. It is a signed trial licence that the licence service issues on request; the app can't sign one itself. It works through the same offline check as any licence.
 - **What this is not.** The Relay stays ungated in code (ADR-0016), and the desktop app needs no licence. The Node's source stays public under PolyForm Shield 1.0.0 (ADR-0017): a person may remove the check for their own non-competing use; offering a modified Node to others is a competing use and stays forbidden. This is the first licence check in the public engine, made deliberately.
 - **Existing Nodes** started before this change get the trial when they first update.
 
