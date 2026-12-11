@@ -1244,6 +1244,7 @@ mod tests {
                 finish_reason: None,
                 error: None,
                 web_citations: vec![],
+                search_suggestions: None,
             },
             &tag,
         )

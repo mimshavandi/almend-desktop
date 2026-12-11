@@ -12,7 +12,7 @@ import { useToast } from "./toast";
 export function searchHelp(provider: ProviderInfo): string {
   const sent = `What it searches for goes to ${provider.name}, which runs the search.`;
   if (provider.id === "gemini")
-    return `Can't be turned on yet: Google's terms ask that its search suggestions be shown with every answer, and Almend doesn't show them yet. Gemini's page links also go through Google: opening one tells Google, and the links stop working after a while. ${sent}`;
+    return `${sent} Google's search suggestions are shown under each answer that searched, as Google's terms require. Gemini's page links go through Google: opening one tells Google, and the links stop working after a while.`;
   return sent;
 }
 
@@ -47,8 +47,6 @@ export function NativeSearch({
       description={searchHelp(provider)}
       ariaLabel={`Search the web with ${name}`}
       checked={on}
-      // Gemini can be turned off but not on until its search suggestions are shown (#707).
-      disabled={provider.id === "gemini" && !on}
       onCheckedChange={(v) => {
         setOn(v);
         api.setNativeWebSearch(modelRef, v).catch((e: unknown) => {

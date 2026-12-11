@@ -40,6 +40,7 @@ pub mod remote;
 pub mod runs;
 pub mod sandbox;
 pub mod sandbox_permission;
+pub mod search_suggestions;
 pub mod secrets;
 pub mod settings;
 pub mod skills;
@@ -214,6 +215,16 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         // On Windows also the artifact webview's host page (artifact_child.rs, ADR-0012).
         .register_uri_scheme_protocol(artifacts::SCHEME, |ctx, request| {
             let label = ctx.webview_label();
+            // Google's Search Suggestions (#707): main window only; never in the artifact
+            // webview.
+            if label != artifact_child::LABEL
+                && artifacts::is_frame_origin(request.uri())
+                && search_suggestions::is_path(request.uri().path())
+            {
+                use tauri::Manager;
+                let state = ctx.app_handle().state::<state::AppState>();
+                return search_suggestions::response(&state, &request);
+            }
             artifact_child::host_response(ctx.app_handle(), label, &request).unwrap_or_else(|| {
                 artifacts::frame_response(&request, label == artifact_child::LABEL)
             })
