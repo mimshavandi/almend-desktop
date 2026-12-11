@@ -467,7 +467,7 @@ impl Jobs {
         if !approve {
             return Ok(());
         }
-        let call = held::take_approved(&lock(&db), id).map_err(err)?;
+        let call = held::take_approved(&lock(&db), id, now).map_err(err)?;
         let result = run_approved(state, call).await;
         held::finish(&lock(&db), id, result.clone()).map_err(err)?;
         self.changed();

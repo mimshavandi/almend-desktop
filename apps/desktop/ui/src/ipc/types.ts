@@ -1151,6 +1151,8 @@ export interface NodeAddonRow {
 export interface NodeAddons {
   /** The Node's name. */
   node: string;
+  /** Whether the Node has background jobs paused, as it reports. */
+  jobs_paused: boolean;
   addons: NodeAddonRow[];
 }
 
@@ -1258,10 +1260,21 @@ export interface AddonDetail {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** The tools it gives models to call. */
+  tools: AddonToolView[];
   jobs: AddonJob[];
   held: HeldCall[];
   /** "Local models only" for its use of the person's models. */
   models_local_only: boolean;
+}
+
+/** A tool an add-on adds. `approval_required_by` "addon" is its own code's mark: locked. */
+export interface AddonToolView {
+  name: string;
+  description: string;
+  tier: RiskTier;
+  approval_required: boolean;
+  approval_required_by: "you" | "addon" | null;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */

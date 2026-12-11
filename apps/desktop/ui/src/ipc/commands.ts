@@ -94,6 +94,7 @@ import type {
 
 interface Commands {
   node_addons: { args: Record<string, never>; ret: NodeAddons };
+  node_addons_set_paused: { args: { paused: boolean }; ret: boolean };
   node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
@@ -105,6 +106,7 @@ interface Commands {
   addon_views_watch: { args: { onChange: Channel<[string, string]> }; ret: null };
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
+  addon_set_tool_always_ask: { args: { id: string; tool: string; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
   addon_cloud_consent_begin: { args: { id: string }; ret: string };
   addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
@@ -617,6 +619,8 @@ export const api = {
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
   /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
   nodeAddons: () => call("node_addons", {}),
+  /** Resolves with the state the Node now holds. */
+  nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
   /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
   nodeAddonConsent: (id: string, shown: NodeShown, answer: AddonConsentAnswer) =>
     call("node_addon_consent", { id, shown, answer }),
@@ -638,6 +642,9 @@ export const api = {
   /** Turns one permission off at once, or back on (only one already asked about). */
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
+  /** Marks an add-on's tool "always ask first", or takes the person's own mark off. */
+  addonSetToolAlwaysAsk: (id: string, tool: string, on: boolean) =>
+    call("addon_set_tool_always_ask", { id, tool, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
   /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
   addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),
