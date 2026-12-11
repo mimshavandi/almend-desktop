@@ -1,6 +1,6 @@
 # ADR-0024: Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps
 
-**Status:** Accepted (owner, 2026-11-30: "All as you recommended"); [Amendment A](#amendment-a-proposed-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is proposed · **Date:** 2026-11-30 · **Deciders:** project owner, lead · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
+**Status:** Accepted (owner, 2026-11-30: "All as you recommended"); [Amendment A](#amendment-a-accepted-2026-12-11-typed-documents-docs-sheets-slides-board-with-exports-to-pdf-and-office-formats) (typed documents) is accepted · **Date:** 2026-11-30 · **Deciders:** project owner, lead · **Amends:** [ADR-0004](0004-artifacts-runtime.md) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0013](0013-plugin-api.md), [ADR-0015](0015-encrypted-sharing-and-forms.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md) (Amendment A), [ADR-0022](0022-data-origin-and-retention.md) · **Threat model:** [artifact-sandbox.md](../security/artifact-sandbox.md) · **Issue:** #515 (egress proxy), this PR
 
 The owner decided the five points below in chat ("All five artifacts as you recommended", 2026-11-30). This ADR writes them down with what they need: the library set and its licences, the bridge protocol, installed apps, the threat-model changes and a rollout order. Every library, and the one new crate it names, needed the owner's OK here; the answers are at the end.
 
@@ -284,9 +284,9 @@ Each step is its own PR (or a few), with its threat-model section, escape tests 
 
 Also decided: the `.deb` depends on `pkexec` (ADR-0021 Amendment B's consent flow).
 
-## Amendment A (proposed, 2026-12-11): typed documents (Docs, Sheets, Slides, Board) with exports to PDF and Office formats
+## Amendment A (accepted, 2026-12-11): typed documents (Docs, Sheets, Slides, Board) with exports to PDF and Office formats
 
-**Status:** Proposed. The owner decides before anything is built. This amendment changes no code. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions only the owner can answer, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
+**Status:** Accepted (owner, 2026-12-11: "all as recommended", on all thirteen questions in A.15). This amendment itself changes no code; each step in A.13 is built in its own PR. It adds four artifact types, their exporters and a quality loop to the engine this ADR already describes, and it ends with the questions only the owner can answer, each with a recommended answer. Two independent reviews (security and design) were run on the first draft; what they found is in "Reviews of this draft" at the end.
 
 ### A.1 Why, and what this is not
 
@@ -416,7 +416,7 @@ The frame loads one renderer per type from `/lib/` (§3: built by us, hashed, in
 ### A.4b Board
 
 - **Candidate: Excalidraw** (`@excalidraw/excalidraw`, MIT, 0.18.1), as the canvas and editor, and its `exportToSvg` and `exportToBlob` for PNG and SVG. **tldraw is excluded**: it needs a commercial licence key in production, read from its licence file.
-- **Our schema stays ours.** The Board type is a closed subset of element kinds (A.2), validated by us. We convert between our schema and Excalidraw's internal one with our own functions, never passing the model's JSON to Excalidraw's `restore`. Excalidraw `link` and `embeddable` elements, and unknown fields, are dropped by the converter with a visible note, never saved silently.
+- **The schema is a validated subset of Excalidraw's own element shape (A.10a).** Our validator accepts only the kinds in A.2 and their listed fields, so the editor opens a stored board with no converter. Excalidraw `link` and `embeddable` elements, free-draw strokes and unknown fields are refused by the validator, with a typed error for the model and a visible note for an imported or pasted board, never saved silently. Excalidraw's `restore` is only ever given validated data.
 - **Offline, and only what we load.** The package is vendored with its fonts subset and inlined as `data:` URLs, and `EXCALIDRAW_ASSET_PATH` pointed at nothing outside the app. Embeds, the library browser, text-to-diagram and collaboration are **blocked by the CSP and the frame guard, not only by configuration**, because configured-off code is still shipped code. A test per feature shows the board makes no network request and opens no nested frame; the library's CDN font fallback is shown to be unreachable. A pasted image goes through the asset guard (A.2).
 - **Links** in Boards, Docs and Slides never open from the frame. Opening one goes through the host, which shows the full URL (in punycode) first (the `open_link` path).
 - **Size.** Excalidraw and its fonts take the library set past §3's budget unless fonts are subset hard (owner question 6). Whether it runs with `worker-src 'none'` (its main-thread fallback) is a check in the Board step.
@@ -508,6 +508,50 @@ Every row needs the owner's OK (owner question 5) and a line in `docs/dependenci
 - **Considered and not chosen:** `docx-rs` and `umya-spreadsheet` (pinned to a `zip` with open advisories), the `docx` and PptxGenJS npm packages (good, MIT, kept as option B), Typst (Apache-2.0, tagged PDF, a second layout engine and about 350 packages with a `quick-xml` advisory, RUSTSEC-2026-0194 and RUSTSEC-2026-0195), `pdf-lib`, `jsPDF` and `pdfmake` (a PDF written by code in the frame would have to cross the bridge as bytes), `fast-xml-parser` and `jszip` (the importer is in Rust), Univer and FortuneSheet (grid UIs without our export needs, with commercial parts in Univer's case), `mammoth` (its XML parser is old), ExcelJS (stale and large). HyperFormula and tldraw are excluded by their licences.
 - **Budget.** §3's table says about 4.8 MB; `docs/dependencies.md` records about 4.3 MB measured, and this amendment uses the measured figure. The additions, all lazy, project to: IronCalc 2.3 MB, Excalidraw 3 MB plus about 3 MB of subset fonts, Tiptap and ProseMirror about 0.5 MB, the four renderers about 1.5 MB, the layout library 0.1 MB: about 10 MB more, **about 14 MB in all**. Owner question 6 asks to raise the bound from 10 MB to 20 MB.
 
+### A.10a What can be reused (checked 2026-12-11)
+
+Licences below were read from each project's own licence file or registry field, not from memory. "Depend" means use as a library or tool; "adapt" means copy or adapt text or code into this repository with credit and the licence kept; "read" means ideas only. Anything not read from a primary source is marked as unverified and is read-only for us. Each step re-reads the licence at the commit or version it uses.
+
+**Anthropic's published skills** (`github.com/anthropics/skills`, read at commit `c82f95b`). The repository has no root licence file. Its README says the skills, **including the document skills `docx`, `pdf`, `pptx` and `xlsx`, are open source under Apache-2.0**, and the `LICENSE.txt` of each of those skills, of `skill-creator` and of the others read is the standard Apache-2.0 text. (`doc-coauthoring` has no licence file, so it is read-only.) What we may adapt, with credit, the licence text kept and changes marked:
+
+| What | Where it helps | Notes |
+|---|---|---|
+| The QA checklists and gotcha lists in the `docx`, `pptx` and `xlsx` skills (leftover placeholders, font substitution, unescaped `&`, formula errors, "a passing validator is not proof Office opens it") | The guides (A.6) and the layout report's checks | Text; adapt freely with credit |
+| The shape of `validate.py` (unpack, check against schemas, compare with the original, report with a fix hint) and the render-then-look loop (convert to PDF, then to page images, then inspect) | The export tests and the visual check (A.4, A.6) | Their scripts are Python for a skill sandbox; we reuse the method, not the scripts |
+| `skill-creator`'s eval layout (cases, a grader prompt, a with-and-without benchmark, JSON schemas for results) | `dn eval artifacts` (A.6) | Adapt the grader and benchmark structure |
+| The 10 slide themes in `theme-factory` (colours and font pairings) | The fixed themes (A.3) | Palettes only; each font's licence is checked before it is bundled |
+| `recalc.py`'s idea: recalculate on a copy and report errors and uncomputed cells | The formula checks at export (A.4a) | Our engine does this in Rust |
+
+**Read only:** the OOXML schema files bundled inside those skills (their own terms are unverified; the schemas come from ECMA-376 or the Open XML SDK instead), the fonts in `canvas-design`, and anything `THIRD_PARTY_NOTICES.md` lists.
+
+**Validators, oracles and test patterns** (all run in CI, none is shipped):
+
+| Tool | Licence (read) | Use |
+|---|---|---|
+| Open XML SDK validator (`dotnet/Open-XML-SDK`) | MIT | Depend; the schema gate per Office version |
+| OOXML-Validator CLI (`mikeebowen/OOXML-Validator`) | MIT | Depend; wraps the SDK validator for `.docx`, `.pptx`, `.xlsx`, JSON output |
+| python-docx, python-pptx, openpyxl | MIT | Depend; independent readers that check our files' text, sheets and formulas |
+| XlsxWriter and `rust_xlsxwriter` tests | BSD-2-Clause; MIT or Apache-2.0 | Adapt the pattern of comparing output with files made by Excel |
+| LibreOffice headless | MPL-2.0 and LGPL-3.0+ for the code (a GPL-3.0 notice file is also in the repository) | A separate CI program for round trips and page images; never linked or bundled |
+| veraPDF | GPL-3.0 and MPL-2.0 (dual) | A CI program, under its MPL-2.0 option, for PDF/UA and PDF/A checks; never bundled |
+| qpdf, `pdf.js` | Apache-2.0 | CI structure checks and render checks |
+| axe-core | MPL-2.0 | A dev dependency for the renderers' accessibility tests; unmodified use is fine |
+| poppler (`pdftoppm`, `pdftotext`) | Not read (understood to be GPL) | A CI program only |
+
+No real-world corpus (Apache POI's test files, GovDocs, SafeDocs) is redistributable as far as read, so **golden and eval inputs are synthetic, built by our own writers.**
+
+**Eval sets.** No existing set is both about generating documents and redistributable. PPTC and PPTAgent are MIT (repository licence only; their datasets have their own terms, unread): we take their task design and judge rubric (content, design, coherence), not their data. SpreadsheetBench (CC BY-SA 4.0 in its README) and SheetCopilot (GPL-3.0) are read only: ShareAlike or GPL would pull our eval set under their licences. DocBench has no licence and measures reading, not generation. Our cases stay synthetic.
+
+**Schemas and models, and what they change.**
+
+- **Board adopts Excalidraw's element shape (MIT)** for its closed schema, a validated subset of it (rect, ellipse, diamond, text, line, arrow, frame, image, with its bound-element and binding fields for connectors), so the vendored editor opens a board without a converter. Kinds our exporters can't write (free-draw, embeddables, links) are refused by the validator. This replaces A.4b's "converter in both directions" with a validator.
+- **Docs: the A1 step decides** whether the closed schema in A.2 is Tiptap's own JSON (`{type, attrs, content, marks}`, MIT) restricted by our validator to our blocks and marks, or ours with a mapping. Adopting Tiptap's shape saves the editor mapping; the cost is that tool calls carry its nesting. The decision and its reason are recorded in the step's PR.
+- **Sheets: the IronCalc workbook** (`MIT OR Apache-2.0`) is the model behind our typed sheet; our `cells` map is a thin view of it.
+- **Slides** has no open model to adopt. PptxGenJS's objects (MIT) and Google's Slides API page-element shapes (read for ideas only; not copied) are the references.
+- **Read for ideas only:** Lexical and Slate (MIT, nothing gained over Tiptap), JSON Canvas (MIT, too small for Board, possible later as an import), Marp, Slidev and reveal.js (MIT, Markdown-based, possible later as an import), Pandoc's AST (GPL-2.0).
+
+**What this changes in the amendment.** The quality loop's scripts in those skills are Python meant for a skill sandbox, and ours run in Rust on the device, so we reuse their checklists, report formats and grader structure, not the scripts. A.4b's converter becomes a validator. The CI list in A.10 gains OOXML-Validator, python-docx, python-pptx, openpyxl, veraPDF, qpdf and axe-core. Each is listed with its licence in `docs/dependencies.md` as a CI-only tool when its step adds it, and anything adapted from the skills is credited ("adapted from anthropics/skills, Apache-2.0, commit …") in the file that uses it and in `docs/dependencies.md`.
+
 ### A.11 Threat model changes
 
 `docs/security/artifact-sandbox.md` gets a section per step before it ships.
@@ -550,7 +594,7 @@ Each step is its own PR (or a few) and has its threat-model section, escape test
 4. **A4: the Docs editor,** the typed diff and history, the layout report, then the visual check for Docs. *Design System: the editor, the history list, the "Visual check skipped" status.*
 5. **A5: Sheets:** the schema, the engine in Rust and the frame, the per-type CSP, the grid, `.xlsx` export and import, charts. *Design System: the grid, the tab bar, the formula bar and the chart dialog.*
 6. **A6: Slides:** themes, layouts, tables and charts, the form editor, `.pptx` export and import. *Design System: the slide strip, the layout picker, the theme picker.*
-7. **A7: Board:** Excalidraw vendoring, the schema converter, layout, PNG and SVG export. *Design System: the board chrome around the canvas.*
+7. **A7: Board:** Excalidraw vendoring, the element validator, layout, PNG and SVG export. *Design System: the board chrome around the canvas.*
 8. **A8: `dn eval artifacts` and the published scores,** which gate the "recommended" label of each type, run per type as it lands.
 
 Docs, PDF and `.docx` go first because they are the most asked for, they use the least new technology, and they test the PDF question that Slides and Board also depend on.
@@ -561,7 +605,15 @@ Docs, PDF and `.docx` go first because they are the most asked for, they use the
 - **Harder:** four schemas, renderers and editors to build and keep; our own OOXML writers to keep valid across Office releases; the PDF look differs by operating system; the library set grows; two frame types get a looser CSP.
 - **Revisit:** the exporter choice (option B) if validity bugs outweigh the benefits; PDF/UA tagging if a path gives it; the theme set and layouts after the first evals; a template gallery on this engine.
 
-### A.15 Questions for the owner, with recommended answers
+### A.14a Reuse first
+
+The owner's standing rule for this work is: **wherever possible, don't reinvent the wheel.** Reuse open-source tools, libraries and skills instead of writing our own, as far as their licences allow.
+
+- **Before each step in A.13 is built,** its PR looks for existing open-source work (libraries, validators, guides, skills, eval sets, schemas) and records in the PR body and in `docs/dependencies.md` or the skill files **what was reused and why anything wasn't.** A step that writes something an open-source project already does well needs a stated reason.
+- **Licences are read from the source,** not remembered. A licence that allows depending on a library is not one that allows copying its text; "source-available" is read-only for us. What we adapt is credited where it is used.
+- **What this changes in the design:** nothing in A.2 to A.12 is withdrawn. Where a reuse candidate would replace something we planned to write (a validator, a schema, a guide), the step adopts it and records the change. The first findings are in A.10a.
+
+### A.15 Questions for the owner, with recommended answers (all accepted as recommended, 2026-12-11)
 
 1. **Typed models, instead of free HTML or React, for Docs, Sheets, Slides and Board?** Recommended: yes. They are what makes real, editable exports possible, and they remove model-written script from these four types.
 2. **PDF and the visual check's page capture through each engine's own calls, with a new `dn-print` crate and an `unsafe` exception (a few files, Windows and macOS, pinned like the sandbox launcher)?** Recommended: yes, after the verification spike passes on all three. **No also means no visual check**, and PDF falls back to the print dialog (F) until the owner decides again.
