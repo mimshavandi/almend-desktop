@@ -189,7 +189,7 @@ The Node adds where the approval happens:
 
 **Why:** ADR-0013 §3 has the person consent per permission, in plain words, when an add-on first starts and again when a new version asks for more. A Node has no window. Consent and settings don't sync yet (dn-sync §3.2), so the desktop's own consent can't simply reach the Node. Consent typed at the Node's terminal was considered and not chosen: it splits one decision across two places, and on a VPS the terminal is the hardest place for the person to reach.
 
-**This slice is consent only:** Use ‹add-on› (on or off), each permission, and each permission's scope. Each job on or off, its missed-run choice, the daily token budget and pause-all come in the next slice, in the same signed envelope with no new trust rule. They aren't designed here.
+**This slice is consent only:** Use ‹add-on› (on or off), each permission, and each permission's scope. Each job on or off, its missed-run choice and the daily token budget come in a later slice, in the same signed envelope with no new trust rule. They aren't designed here. **Pause-all is designed below** ("Pause all background jobs on a Node").
 
 #### What the person sees
 - **Settings › Add-ons on a paired desktop lists the Node's add-ons** in their own group, "On ‹Node›", next to this computer's.
@@ -347,6 +347,24 @@ It adds no table for nonces and no new trust rule.
 - **The Node's terminal is read-only for add-ons:** `dn node addons` lists them, what each may do, their jobs and today's usage. It changes nothing.
 - **"Delete all" for add-ons** (one add-on's data, or all add-ons' data, §8) clears `app_addon_signed_consent` with the rest. It never clears `sync_signed_nonces` or `app_addon_consent_tombstone`: they hold only nonces, and keep a replay of an earlier consent, even the add-on's first, refused.
 - **A wipe of the Node** (`dn node delete-all`) deletes the whole database, these tables with it, and the Node's device keys. It relies on something else: the Node comes back with new device keys, so a consent signed before names a Node id that no longer exists and is refused (`wrong_node`).
+
+#### Pause all background jobs on a Node
+> **Status: proposed** (2026-12-11, #753). It adds one message kind to the envelope above and changes no trust rule.
+
+**What the person sees.** The "On ‹Node›" card has the switch "Pause all background jobs", shown when any add-on there has jobs. It shows what the Node reports, never what the person last clicked: it moves only when the Node answers that it applied the change, and the card reads the Node's state each time it opens. A pause the Node hasn't confirmed says what §6a says for consent ("‹Node› hasn't confirmed. It applies the change only if it arrives within 10 minutes."). The Node's status shows "Background jobs are paused (from ‹Work laptop› on 2 Dec)".
+
+**The message.** A kind of the shared envelope, `dn-node-pause v1`: the envelope's fields (`node`, `signer`, `signed_at`, `nonce`, `replaces`) and one more, `paused` (a boolean). It is signed by a **desktop** member, bound to this Node like every kind, at most 1 KiB. `replaces` is always `null`: pause has no chain of consents to order, so the ordering rule is its own (below).
+
+**What the Node checks and does.**
+- The generic steps 1 to 4 (size, envelope, member and signature, clock window) as for a consent, then `paused` must be present and a boolean, and nothing else may be.
+- **Latest signature wins.** It keeps the `signed_at` and signer of the last pause message it applied. A message whose `signed_at` is not later than that is refused `superseded`, so a late or replayed older "resume" can't undo a newer "pause". Two messages with the same `signed_at` from different devices: the one that arrives second is refused.
+- **Idempotent.** Applying the state it already has still succeeds and records the message (so the answer shows who and when). It goes through `dn_sync::signed::apply` with the nonce table, so a nonce is used once and the per-signer and total caps hold, as for a consent.
+- **In one transaction:** the nonce, `paused`, who and when are stored together with the membership check, and the jobs scheduler's pause flag is set in force once committed, with the connection still held (as for a consent).
+- **Nothing is queued** on the Node or the desktop. It is a request with an answer.
+
+**Wire.** Protocol minor **4** (3 is Amendment C's `CallMailbox` in ADR-0016): `SetPaused {message, signature}`, answered with `SetPausedApplied {paused, signer_name, at}` or `SetPausedRefused {reason, detail}` (the same codes as the consent's). The Node's `Addons` answer gains `jobs_paused`, and `paused_by` and `paused_at` when set. A desktop doesn't send it to a Node below minor 4 ("‹Node› runs an older version. Update it to pause its jobs.") Through the Relay it is a call (ADR-0016 Amendment B), with the same wrapper and rules as `AddonConsent`.
+
+**What is not changed.** Pause stops jobs from starting and holds approved calls (as on a desktop); it doesn't stop a run in progress, and doesn't revoke any consent. It is the same flag the Node's own `dn` command and the wipe already set; the new thing is only that a paired desktop may set it, and only by this message.
 
 #### Security review
 - **Replay:** three checks refuse it. The nonce table remembers a nonce for 20 minutes, the time window refuses anything older, and `replaces` refuses any consent but the one that follows the last one applied. The last holds even if the Node's clock is set back. `replaces: null` passes only for an add-on that never had a consent, and "Delete all" keeps the tombstone and the nonce table, so even the first consent can't be replayed after it.
