@@ -1,6 +1,6 @@
 # ADR-0016: Demios Relay: encrypted store-and-forward mailboxes, addressed by public key
 
-**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys; Amendment B, node calls, accepted 2026-12-10) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-demios-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
+**Status:** Accepted (owner, 2026-11-26) · **Date:** 2026-11-25 (amended 2026-11-26: licence, ADR-0017; 2026-12-02: mailbox id binds both keys; Amendment B, node calls, accepted 2026-12-10; Amendment C, call-mailbox exchange, proposed 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0009](0009-security-baseline.md), [ADR-0014](0014-demios-node.md), [ADR-0015](0015-encrypted-sharing-and-forms.md) · **Issue:** #207
 
 ## Context
 Several features need to hand something to a device that isn't online right now:
@@ -259,7 +259,7 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 **Delivery:** to the receiver's **call mailbox**, B3. The sender holds a delivery grant for it as for any restricted mailbox (§1).
 
 ### B3. The call mailbox, buckets and padding
-- **Each device has a call mailbox,** restricted, made and rotated like its sync mailbox (dn-sync §10.2) and listed with it in the device's `Add` event. It holds calls and nothing else, so the receiver never has to tell a call from a sync envelope.
+- **Each device has a call mailbox,** restricted, made and rotated like its sync mailbox (dn-sync §10.2) and kept with the device's record in the device list (Amendment C). It holds calls and nothing else, so the receiver never has to tell a call from a sync envelope.
 - **One bucket: every call, request or answer, is padded to 64 KiB.** The padding is a 4-byte big-endian length of the plaintext, the plaintext, and zeros to 65,536 bytes. A receiver refuses a length over 65,532 and any non-zero byte in the padding.
 - **The sealed message is therefore exactly 65,584 bytes** (the padding, HPKE's 32-byte encapsulated key and 16-byte tag). A receiver tries to open a message only at exactly that size, and drops any other without trying.
 - **The inner message is at most 16 KiB.** Base64, the wrapper's fields and the signature fit in the bucket with room to spare.
@@ -301,5 +301,62 @@ It can't read a call and can't forge one, as it holds no device key. A forged or
 1. **One signature shape.** Every call is signed by its sender's device key as in B2, and a receiver acts only on a current member's call. That is the only authorisation a read-only request (`AddonsRequest`) has, and a consent has its own on top of it.
 2. **An answer goes only to the key and mailbox `from` has in the receiver's own device list,** never to ones named in the request.
 3. **In `AddonConsent`, the inner `signer` equals `from`.**
-4. **No new keys, primitives or crates.** HPKE, Ed25519, SHA-256, `canonical_json` and `dn_sync::seal` are all in already.
+4. **No new identity keys, primitives or crates** (a key pair per mailbox is not a new identity key, Amendment C1). HPKE, Ed25519, SHA-256, `canonical_json` and `dn_sync::seal` are all in already.
 5. **It doesn't carry sync, blobs or pairing.** Those have their own forms (§4.3, §10.3, §10.4). The Relay's grant decides who may deliver, not who may ask.
+
+## Amendment C: how two devices learn each other's call mailbox, and how grants are kept (proposed, 2026-12-11)
+
+> **Status of this section: proposed.** The lead gave the go-ahead to write it under the owner's delegation; it needs an independent security review before it is built. Issue: #754. It fills in what Amendment B leaves open ("listed with it in the device's `Add` event" has no event to ride on yet). It changes only the wording of B3 and B7.4 where it says so, and nothing else in this ADR.
+
+**Why:** a call goes through the Relay only if the sender knows the receiver's call mailbox (its id and keys) and holds a delivery grant for it (§1). Amendment B says a device's call mailbox is "listed in its `Add` event", but no device list in code carries mailboxes. This section says how the mailboxes and grants are exchanged, kept fresh and rotated, so a Node paired through a Relay can be managed from a desktop.
+
+### C1. The call mailbox keys
+- **Each device has its own call-mailbox key pair** (X25519 and Ed25519), made when the device first needs one and kept in the device's secret store (dn-secrets) under its own name, apart from the device's identity key. The mailbox id is the hash of both public keys (§1), so one key pair is one mailbox.
+- **B7.4 "no new keys" means no new identity keys and no new primitives.** It doesn't forbid a key pair per mailbox: §1 already says mailboxes are per device and per purpose, and that is what an id made of two keys means. The call-mailbox keys are the same kinds of keys as a device's other keys and use the same primitives. They never sign or open anything but the mailbox's own requests and the calls sealed to it.
+- **The descriptor** is what a device tells another about its call mailbox: `{id, x25519, ed25519, epoch, relay}`, where `epoch` is a counter that starts at 1 and goes up by one each time the keys are replaced (C5) and `relay` is the Relay's `https` address it was made on. It is signed by the device's **identity** key (the one in the device list) as the signed bytes `dn-call-mailbox v1`, a newline byte `0x0A`, the device's id (32 raw bytes) and the descriptor's `canonical_json`. The identity key vouches for the call keys; the call keys never vouch for the identity.
+- **The receiver keeps the descriptor with the device's record in its device list** (B5's "its own device list has them" means this), together with the grant it was given for that mailbox (C3). A descriptor with an `epoch` not above the one it already holds is ignored.
+
+### C2. Exchanging them
+**Rule: a descriptor and its grant are accepted only inside something that is already authenticated, and are never taken from a call or a mailbox the sender could have been swapped in.**
+
+1. **Pairing through the Relay** (ADR-0014 §4a, dn-sync §10.4):
+   - The joiner's join request carries **its descriptor and a grant for the Node** (the grant names the Node's identity key). The Node's confirmation to the joiner's reply mailbox carries **the Node's descriptor and a grant for the joiner**.
+   - **The check phrase covers them.** Both sides compute the numbers from a hash under the label `dn-pair v2 check` of both identities **and both descriptors** (id, both keys, epoch, Relay address), so a Relay that swaps a descriptor makes the two screens differ, and the person's yes on matching numbers covers the mailboxes too. A grant is signed by the call key whose id is in the numbers, so it can't be swapped for another.
+   - Both sides must send descriptors to use the v2 numbers. If one side doesn't (an older app), the pairing uses the v1 numbers and neither side stores a descriptor: the pairing works as before, and calls through the Relay need C2.2 or a new pairing.
+2. **Direct pairing, and any device paired before this amendment:** over the paired TLS channel (mutually authenticated by the pinned identity keys), each side sends `CallMailbox {descriptor, grant}` at protocol **minor 2** and expects the other's. It is signed as in C1 and is sent right after the connection is open, on every connection, so a mailbox that changed is learned at the next direct connect. A peer below minor 2 is never sent it. The check phrase is not changed for a direct pairing: the TLS channel is already bound to the keys the phrase shows, and no Relay is in the path.
+3. **Through a call:** `CallMailboxUpdate` (C3, C5), only from a device that is a current member, and only for the sender's own mailbox.
+
+**What a receiver checks:** the descriptor's signature against the sender's identity key from its own device list; the id equals the hash of the two keys; the grant's signature against the descriptor's Ed25519 key, its mailbox is the receiver's own call mailbox, and it names the receiver's identity key. Anything else is dropped without an answer.
+
+### C3. Grants: lifetime and renewal
+- **A grant lasts 14 days.** It names the sender's identity key and its expiry (§1), is signed by the mailbox owner's call key, and is held by the sender next to the mailbox's descriptor.
+- **It is renewed over the call channel itself:** when less than 7 days remain, and at most once a day, a device sends each peer a call `CallMailboxUpdate {descriptor, grant}` carrying its current descriptor and a **fresh grant for that peer**. The inner message is signed under `dn-call-mailbox v1` by the identity key (C1), so it needs no new form. A receiver replaces the stored grant if the new one expires later. Renewal is idempotent: the same update twice, or an older one after a newer one, changes nothing.
+- **Renewal needs the old grant to still work.** A device that has been away for 14 days has lapsed grants on both sides. It re-exchanges them on its next direct connect (C2.2), or by pairing again. The device list says "‹Node› can't be reached through the Relay until this computer connects to it once", never a silent failure.
+- **Removing a device revokes its grant.** When a device is removed (ADR-0014 §2), the Node deletes the device's descriptor and grant, stops delivering to its mailbox, and rotates its own call mailbox (C5): the new mailbox has grants only for the devices that remain, so the removed device can no longer deliver to the Node, and it no longer reaches the new one with an old grant, which names another mailbox.
+
+### C4. What this changes about calls
+- A call is sealed to the descriptor's X25519 key and delivered to its mailbox with the grant. That replaces B5's "as its own device list has them" with "as its device list has them, from a descriptor that passed C2".
+- A device that has no descriptor for a peer, or only a lapsed grant, doesn't send; the window says why (C3) and, when the Node is on the same network, uses the direct channel (B5 "Which route").
+
+### C5. Rotation
+A device replaces its call-mailbox keys, and so its mailbox, **only** when:
+1. **A device is removed** (the Node rotates, C3).
+2. **The Relay reports the mailbox closed, purged or full beyond repair.** An id that has existed is never created again (§1), so a new key pair is the only way back. 
+3. **The person asks** ("Reset this computer's Relay mailbox" in Settings › Node), for example after a suspected leak of the device's keychain.
+4. **The device moves to another Relay.**
+
+**How: the new mailbox is created first,** with a new key pair and `epoch + 1`. The device then sends each peer, through that peer's call mailbox with the grant it holds, a `CallMailboxUpdate` with the new descriptor and a fresh grant for that peer. It keeps the **old mailbox open for one hour** (the call TTL, B3) so that late calls to it are still read, then closes it.
+
+**How the other side learns it:** from that update (C2.3), or from the next direct connect (C2.2), whichever comes first. A peer that is offline for more than an hour and isn't reachable directly loses the update with the old mailbox. Its next call is refused as "closed", it shows "‹Node› changed its Relay mailbox. Connect to it once on the same network, or pair again", and it asks nothing else. **Nothing falls back to a mailbox the peer didn't sign.**
+
+**What a rotation costs the removed device:** it can't deliver to the Node (its grant named the closed mailbox), can't learn the new descriptor (updates aren't sent to it) and, being off the device list, can't connect directly either.
+
+### C6. What the Relay can see
+Nothing new in kind. It sees one more mailbox per device, the ids of both mailboxes when a grant is presented, the sizes and times of calls (B6), and the timing of renewals (about once a week per pair) and rotations. It sees no key, descriptor or grant content: they are inside sealed calls, or inside the pairing messages, which are sealed (ADR-0014 §4a). It can drop an update, which looks like "no answer" and is handled as in C3 and C5.
+
+### C7. Rules that hold for every exchange
+1. A descriptor is believed only when signed by the identity key of a current member and carried inside an authenticated channel, a sealed call from a member or the pairing messages covered by the check phrase.
+2. A grant is believed only when signed by the call key in the descriptor it came with.
+3. Epochs only go up, and nothing is ever sent to a descriptor of a lower epoch than the one held.
+4. A device that is not a current member gets no update and no new grant.
+5. No new primitive, crate or identity key.
