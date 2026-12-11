@@ -1,4 +1,4 @@
-> **Draft for the owner's review. Not published:** goes into docs/legal/privacy-policy.md and almend.ai/privacy only when the Almend Relay is switched on in a release. Items in **[brackets]** need the owner's decision or a fact that isn't known yet. It isn't legal advice (ADR-0016 §9).
+> **Draft for the owner's review. Not published:** goes into docs/legal/privacy-policy.md and almend.ai/privacy only when the Almend Relay is switched on in a release. Items in **[brackets]** are still open: the hosting provider, the server location and the processor's data agreement. It isn't legal advice (ADR-0016 §9).
 
 # The Almend Relay (draft section for the privacy policy)
 
@@ -26,7 +26,7 @@ The Relay is a small mailbox service that we run. It is **off unless you set up 
 - A mailbox that isn't used for 90 days is closed.
 - When you delete all data in the app, or remove a device, the app closes your mailboxes on the Relay first. If your device can't reach the Relay at that moment, the app tells you the date the messages will expire.
 
-**Where it runs.** On a server rented from Hostinger **[in the EU, location to be confirmed when the server is ordered]**. Hostinger is our processor; see below.
+**Where it runs.** On a server rented from **[hosting provider]**, **[in the EU, location to be confirmed when the host is chosen]**. The provider is our processor; see below.
 
 **Run your own.** The Relay's code is in the project's repository. You can run your own Relay and tell the app to use it; then none of this applies to us. The app uses one Relay at a time, and Settings shows which.
 
@@ -34,19 +34,24 @@ The Relay is a small mailbox service that we run. It is **off unless you set up 
 
 | Situation | Data | Do we receive it? | Legal basis |
 |---|---|---|---|
-| Pairing a device with your Node, or approving a request, through our Relay | Encrypted messages, their size and time, the mailbox code, your IP address (kept in memory only as a scrambled value, for at most a day) | **Yes, as encrypted messages we can't read, plus the metadata beside them.** | Our legitimate interest in running the service you asked for and keeping it secure (Art. 6(1)(f) GDPR). **[Or Art. 6(1)(b), if the Node is sold under a contract: owner to decide with the licence terms.]** |
+| Pairing a device with your Node, or approving a request, through our Relay | Encrypted messages, their size and time, the mailbox code, your IP address (kept in memory only as a scrambled value, for at most a day) | **Yes, as encrypted messages we can't read, plus the metadata beside them.** | Our legitimate interest in running the service you asked for and keeping it secure (Art. 6(1)(f) GDPR). |
 
 ## Lines to add elsewhere
 
 - **How long we keep it:** *Relay messages:* deleted when picked up, or after 7 days at most (1 to 30 days if you choose). *Relay mailboxes:* deleted when you close them, or after 90 days without use. *Relay logs:* counts and errors only, 14 days.
-- **Recipients and processors:** **Hostinger** (Hostinger International Ltd., Cyprus) also hosts the Relay server as our processor (Art. 28 GDPR), under its [data processing agreement](https://www.hostinger.com/legal/dpa).
-- **Transfers outside the EU:** the Relay server is in **[EU location]**. If data leaves the EU or EEA, the Standard Contractual Clauses in Hostinger's data processing agreement apply.
+- **Recipients and processors:** **[hosting provider]** also hosts the Relay server as our processor (Art. 28 GDPR), under **[its data processing agreement: to be linked once the host is chosen]**.
+- **Transfers outside the EU:** the Relay server is in **[EU location]**. If data leaves the EU or EEA, the Standard Contractual Clauses in the provider's data processing agreement apply.
 
 ## For the owner: decisions and facts this draft depends on
 
-1. **Who runs the Relay.** ADR-0016 §9 names *DigiNote, Inc.* as the operator, but this policy names *Mahdi Shavandi* as the controller. The draft says "we", which follows the policy. If the operator is the company, the **Who we are** and **Controller** sections need to change too.
-2. **Legal basis** (see the table row).
-3. **Server location.** A Hostinger VPS is placed in a data centre chosen when it is ordered. Pick an EU one, and put its name in the text.
-4. **Hostinger as processor for a VPS.** The linked data processing agreement is the one the policy already uses for the website. Check it also covers VPS hosting.
-5. **Logs.** The draft says 14 days (ADR-0016 §6). The Relay's web server must be set to match: no request logging beyond counts and errors.
+Decided by the owner:
+
+1. **Who runs the Relay.** The owner, Mahdi Shavandi, is the controller until the UG exists. The draft's "we" follows the policy as it is. When the UG takes over, the **Who we are** and **Controller** sections change with it.
+2. **Legal basis.** Legitimate interest, Art. 6(1)(f).
+3. **Logs.** 14 days, counts and errors only (ADR-0016 §6). The Relay's web server must be set to match: no request logging beyond counts and errors.
+
+Still open:
+
+4. **Hosting provider and server location.** Hostinger VPS or Cloudflare is being weighed. Once chosen, put the provider and an EU location in the text. If it is Cloudflare, this section is redrafted for the owner's OK.
+5. **Data processing agreement.** Link the chosen provider's agreement and check it covers the product used (a VPS is not the website hosting the policy already links).
 6. **Push and webhooks** (ADR-0016 §4.2, §4.5) are not in this draft. Each needs its own paragraph before it is switched on; webhooks pass the sender's message through the Relay in the clear for an instant.
