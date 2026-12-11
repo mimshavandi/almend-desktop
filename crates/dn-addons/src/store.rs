@@ -115,23 +115,61 @@ pub fn migrations() -> &'static [&'static str] {
         // the Chat model's provider only; every row made before this column is 1. No path
         // writes a later version until the wording for both slots is approved.
         "ALTER TABLE app_addon_state ADD COLUMN cloud_consent_version INTEGER NOT NULL DEFAULT 1;",
+        // The build a grant was given for (its manifest's hash): another build asks again
+        // (ADR-0022 amendment 11). A grant from before this column has none, so it is asked
+        // again once.
+        "ALTER TABLE app_addon_origin_grants ADD COLUMN manifest_sha256 BLOB;",
     ]
 }
 
-/// Lets `plugin` read content from `origin`, recorded at `at_ms`. A grant already there
-/// keeps its first time.
+/// Lets `plugin` read content from `origin`, recorded at `at_ms` for the build whose
+/// manifest hash is `manifest_sha256`. A grant already there keeps its first time and build.
 pub fn grant_origin(
     conn: &Connection,
     plugin: &PluginId,
     origin: &OriginId,
     at_ms: i64,
+    manifest_sha256: &[u8; 32],
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO app_addon_origin_grants (plugin_id, origin, granted_at) VALUES (?1, ?2, ?3)
+        "INSERT INTO app_addon_origin_grants (plugin_id, origin, granted_at, manifest_sha256)
+         VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (plugin_id, origin) DO NOTHING",
-        params![plugin.as_str(), origin.as_str(), at_ms],
+        params![
+            plugin.as_str(),
+            origin.as_str(),
+            at_ms,
+            manifest_sha256.as_slice()
+        ],
     )?;
     Ok(())
+}
+
+/// The origins `plugin` holds a grant for that were not given for the build with this
+/// manifest hash (ADR-0022 amendment 11): they are taken away and asked again.
+pub fn stale_origin_grants(
+    conn: &Connection,
+    plugin: &PluginId,
+    manifest_sha256: &[u8; 32],
+) -> Result<Vec<OriginId>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT origin FROM app_addon_origin_grants
+             WHERE plugin_id = ?1 AND (manifest_sha256 IS NULL OR manifest_sha256 != ?2)
+             ORDER BY origin",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map(params![plugin.as_str(), manifest_sha256.as_slice()], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let o = row.map_err(|e| e.to_string())?;
+        out.push(OriginId::new(&o).map_err(|e| format!("a stored origin grant `{o}`: {e}"))?);
+    }
+    Ok(out)
 }
 
 /// Takes the grant away. Returns whether there was one (the host then removes the add-on's
@@ -835,10 +873,10 @@ mod tests {
         let gmail = OriginId::mcp("google-gmail").unwrap();
         let cal = OriginId::mcp("google-calendar").unwrap();
         assert!(!has_origin_grant(&c, &id("a"), &gmail).unwrap());
-        grant_origin(&c, &id("a"), &gmail, 10).unwrap();
+        grant_origin(&c, &id("a"), &gmail, 10, &[0; 32]).unwrap();
         // A second grant keeps the first time.
-        grant_origin(&c, &id("a"), &gmail, 99).unwrap();
-        grant_origin(&c, &id("a"), &cal, 20).unwrap();
+        grant_origin(&c, &id("a"), &gmail, 99, &[0; 32]).unwrap();
+        grant_origin(&c, &id("a"), &cal, 20, &[0; 32]).unwrap();
         assert!(has_origin_grant(&c, &id("a"), &gmail).unwrap());
         assert!(!has_origin_grant(&c, &id("b"), &gmail).unwrap());
         assert_eq!(
@@ -847,7 +885,7 @@ mod tests {
         );
         assert!(revoke_origin(&c, &id("a"), &cal).unwrap());
         assert!(!revoke_origin(&c, &id("a"), &cal).unwrap());
-        grant_origin(&c, &id("b"), &gmail, 30).unwrap();
+        grant_origin(&c, &id("b"), &gmail, 30, &[0; 32]).unwrap();
         delete_plugin(&c, "a").unwrap();
         assert!(origin_grants(&c, &id("a")).unwrap().is_empty());
         assert!(has_origin_grant(&c, &id("b"), &gmail).unwrap());
