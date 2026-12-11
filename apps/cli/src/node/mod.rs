@@ -2169,6 +2169,8 @@ mod tests {
         assert_eq!(servers[0].server, "linear");
         assert_eq!(servers[0].revision, revision(2));
         assert_eq!(servers[0].tools_off, vec!["delete_issue"]);
+        // Added, not signed in yet: the desktop shows "Needs sign-in".
+        assert!(!servers[0].signed_in);
         assert_eq!(servers[0].signer, laptop.id().to_hex());
         // A change that doesn't name the revision is refused; naming it replaces the server.
         assert_eq!(

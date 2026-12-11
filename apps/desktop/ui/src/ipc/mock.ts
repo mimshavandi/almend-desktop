@@ -527,7 +527,10 @@ export function createMockApi(): Api {
     sign_in: "oauth" as const,
     own_app_ready: false,
     server_id: null,
+    node_ok: true,
   }));
+  // The paired Node's services (server → signed in), for the Connect card's "On Home server" line.
+  const nodeConnect = new Map<string, boolean>();
   const connectView = (): ConnectView => ({
     entries: connectEntries.map((e) => ({
       ...e,
@@ -1636,6 +1639,21 @@ export function createMockApi(): Api {
     ],
     pickMcpFolder: async () => "/Users/you/Documents/notes",
     connectCatalogue: async () => connectView(),
+    nodeConnectServers: async () => ({ node: "Home server", servers: [...nodeConnect].map(([server, signed_in]) => ({ server, signed_in })) }),
+    nodeConnectAdd: async (entryId) => {
+      nodeConnect.set(entryId, false);
+      return { warning: null };
+    },
+    nodeConnectRemove: async (server) => {
+      nodeConnect.delete(server);
+      return { warning: null };
+    },
+    nodeConnectSignin: async (server) => {
+      await new Promise((r) => setTimeout(r, 800));
+      nodeConnect.set(server, true);
+      return null;
+    },
+    nodeConnectCancelSignin: async () => null,
     connectOwnApp: async () => {
       throw { code: "not_found", message: "That service isn't in the list any more." };
     },

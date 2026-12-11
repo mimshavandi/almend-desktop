@@ -72,7 +72,7 @@ impl From<ApplyError> for Refused {
     }
 }
 
-fn shown(s: store::StoredServer) -> NodeConnectServer {
+fn shown(s: store::StoredServer, signed_in: bool) -> NodeConnectServer {
     NodeConnectServer {
         server: s.server,
         serial: s.serial,
@@ -82,6 +82,7 @@ fn shown(s: store::StoredServer) -> NodeConnectServer {
         signed_at: s.signed_at,
         revision: hex(&s.nonce),
         applied_at: s.applied_at,
+        signed_in,
     }
 }
 
@@ -89,7 +90,16 @@ fn shown(s: store::StoredServer) -> NodeConnectServer {
 pub(super) fn list(shared: &Shared) -> Message {
     match store::list(&lock(&shared.db)) {
         Ok(rows) => Message::ConnectServers {
-            servers: rows.into_iter().map(shown).collect(),
+            servers: rows
+                .into_iter()
+                .map(|s| {
+                    // A store that can't be read says "not signed in": the person is asked
+                    // to sign in, and that says why if it still can't.
+                    let id = dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id(&s.server));
+                    let signed_in = matches!(shared.secrets.get(&id), Ok(Some(_)));
+                    shown(s, signed_in)
+                })
+                .collect(),
         },
         Err(e) => {
             eprintln!("dn node: listing the Connect servers failed: {e}");
