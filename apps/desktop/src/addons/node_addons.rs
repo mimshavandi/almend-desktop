@@ -225,6 +225,7 @@ fn row(a: &NodeAddon) -> NodeAddonRow {
             version: a.version.clone(),
             first,
             permissions,
+            origins: Vec::new(),
         },
         shown,
         kept,
