@@ -357,7 +357,10 @@ It adds no table for nonces and no new trust rule.
 
 **What the Node checks and does.**
 - The generic steps 1 to 4 (size, envelope, member and signature, clock window) as for a consent, then `paused` must be present and a boolean, and nothing else may be.
-- **Latest signature wins.** It keeps the `signed_at` and signer of the last pause message it applied. A message whose `signed_at` is not later than that is refused `superseded`, so a late or replayed older "resume" can't undo a newer "pause". Two messages with the same `signed_at` from different devices: the one that arrives second is refused.
+- **Clock bounds** (checked before ordering): a `signed_at` more than **5 minutes ahead** of the Node's own clock is refused `clock`, and one older than the usual freshness window (10 minutes) is refused `stale`. Without the first, one desktop with a fast clock could pin the state and block every other device's later message.
+- **Latest signature wins.** It keeps the `signed_at` and signer of the last pause message it applied. An unpause (`paused: false`) whose `signed_at` is not later than that is refused `superseded`, so a late or replayed older "resume" can't undo a newer "pause". Two messages with the same `signed_at` from different devices: the one that arrives second is refused.
+- **Pausing always takes effect.** A `paused: true` that loses only on ordering still pauses if the current state is unpaused, since pausing twice is harmless. Only an unpause can be `superseded`.
+- **Membership at apply time.** The signer must be a current member in the same transaction that applies it: a removed device's pending message is refused (`not_a_member`) even if it was signed before the removal.
 - **Idempotent.** Applying the state it already has still succeeds and records the message (so the answer shows who and when). It goes through `dn_sync::signed::apply` with the nonce table, so a nonce is used once and the per-signer and total caps hold, as for a consent.
 - **In one transaction:** the nonce, `paused`, who and when are stored together with the membership check, and the jobs scheduler's pause flag is set in force once committed, with the connection still held (as for a consent).
 - **Nothing is queued** on the Node or the desktop. It is a request with an answer.
