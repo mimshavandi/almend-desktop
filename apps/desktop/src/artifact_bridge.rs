@@ -130,6 +130,13 @@ impl Renders {
         }
     }
 
+    /// Whether `render` is still the live render of `webview`, with this token (no count).
+    pub(crate) fn live(&self, webview: &str, render: &str, token: &str) -> bool {
+        lock(&self.0)
+            .get(render)
+            .is_some_and(|r| same(&r.token, token) && r.webview == webview)
+    }
+
     /// The render's artifact, version, chat and epoch, after the render, token, webview and
     /// rate checks.
     fn check(
@@ -291,7 +298,7 @@ fn checked(
     token: &str,
     params: &Value,
     item: ArtifactCapability,
-) -> Result<(Id, u32), BridgeError> {
+) -> Result<(Id, u32, i64), BridgeError> {
     let (artifact, version, conversation, epoch) = renders.check(webview, render, token)?;
     if serde_json::to_string(params).map_or(true, |s| s.len() > MAX_PARAMS_BYTES) {
         return Err(BridgeError::new("too_large", "The request is too large"));
@@ -300,7 +307,7 @@ fn checked(
         .db()
         .map_err(|_| BridgeError::new("failed", "Couldn't read this artifact"))?;
     gate(&db, artifact, version, conversation, epoch, item)?;
-    Ok((artifact, version))
+    Ok((artifact, version, epoch))
 }
 
 /// [`call`] for the host's async command: `model.complete` runs on the person's model, the
@@ -324,12 +331,13 @@ pub async fn call_async(
         .await
         .map_err(failed)?;
     }
-    let (artifact, version) = {
+    let (artifact, version, epoch) = {
         let (state, renders, params) = (
             std::sync::Arc::clone(&state),
             std::sync::Arc::clone(&renders),
             params.clone(),
         );
+        let (webview, render, token) = (webview.clone(), render.clone(), token.clone());
         tauri::async_runtime::spawn_blocking(move || {
             checked(
                 &state,
@@ -346,7 +354,25 @@ pub async fn call_async(
     };
     // One request in flight per artifact: a loop can't take over the shared local model.
     let _one = crate::artifact_model::begin(&renders.1, artifact)?;
-    crate::artifact_model::complete(state, artifact, version, params).await
+    // While it runs: the render is still the live one, the person's answer is still yes, and
+    // nothing was removed from the artifact. Otherwise the call stops.
+    let alive: crate::artifact_model::Alive = {
+        let (state, renders) = (
+            std::sync::Arc::clone(&state),
+            std::sync::Arc::clone(&renders),
+        );
+        std::sync::Arc::new(move || {
+            renders.live(&webview, &render, &token)
+                && state.db().is_ok_and(|db| {
+                    let data = ArtifactData::new(&db);
+                    data.epoch(artifact).is_ok_and(|e| e == epoch)
+                        && data
+                            .is_allowed(artifact, ArtifactCapability::Model)
+                            .unwrap_or(false)
+                })
+        })
+    };
+    crate::artifact_model::complete(state, artifact, version, params, alive).await
 }
 
 /// One request from a render: every check, then the store. Blocking (the database).

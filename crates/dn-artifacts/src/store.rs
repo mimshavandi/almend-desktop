@@ -967,6 +967,15 @@ fn insert_version(
         ],
         |r| r.get(0),
     )?;
+    // A version the model wrote asks again for the model (ADR-0024 §4: model and network are
+    // paused until the person confirms): its code may send other text to it than the version
+    // the person allowed. Storage stays. A version the person edited or restored keeps it.
+    if ctx.author == Author::Model && n > 1 {
+        conn.execute(
+            "DELETE FROM artifact_grants WHERE artifact_id = ?1 AND capability = 'model'",
+            [id.to_string()],
+        )?;
+    }
     Ok(ArtifactVersion {
         n,
         content: body.content.to_owned(),
@@ -2354,6 +2363,41 @@ mod multi_file_tests {
 mod capability_tests {
     use super::tests::db;
     use super::*;
+
+    /// A version the model writes asks again for the model; storage and the person's own
+    /// edits keep their grants.
+    #[test]
+    fn a_new_model_version_asks_again_for_the_model() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let (storage, model) = (ArtifactCapability::Storage, ArtifactCapability::Model);
+        let ctx = OpContext::model(None);
+        let id = s
+            .create(
+                conv,
+                &ArtifactType::React,
+                "A",
+                "x",
+                &[],
+                &[storage, model],
+                &ctx,
+            )
+            .unwrap()
+            .artifact_id;
+        let d = crate::ArtifactData::new(&c);
+        d.set_grant(id, storage, true).unwrap();
+        d.set_grant(id, model, true).unwrap();
+        // The person's edit keeps both.
+        s.update(conv, id, None, "x", "y", &OpContext::user())
+            .unwrap();
+        assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, storage).unwrap());
+        // The model's new version drops only the model's grant.
+        s.update(conv, id, None, "y", "z", &ctx).unwrap();
+        assert!(!d.is_allowed(id, model).unwrap(), "asked again");
+        assert!(d.is_allowed(id, storage).unwrap(), "storage stays");
+        assert!(d.grants(id).unwrap().iter().all(|g| g.capability != model));
+    }
 
     #[test]
     fn a_version_keeps_what_it_asks_for() {

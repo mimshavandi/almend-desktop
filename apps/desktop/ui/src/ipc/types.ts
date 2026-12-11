@@ -1058,6 +1058,13 @@ export interface ArtifactPermissionsView {
   storage_max: number;
   /** Nothing is asked in an incognito chat: storage is refused there anyway. */
   incognito: boolean;
+  /** The model an artifact's questions would go to (the Chat slot's), if one resolves. */
+  model: string | null;
+  /** What its model calls used today, and the day's limits. */
+  model_calls: number;
+  model_tokens: number;
+  model_max_calls: number;
+  model_max_tokens: number;
 }
 
 /** A version plus the model that made it (`null` for the user's own restores). */

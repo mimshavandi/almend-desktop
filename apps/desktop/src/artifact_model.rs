@@ -49,7 +49,7 @@ fn err(code: &'static str, message: impl Into<String>) -> BridgeError {
 }
 
 /// The request's turns and output cap, if well formed. Unknown fields are ignored, never passed.
-pub fn parse(params: &Value) -> Result<(Vec<ChatMessage>, u32, u64), BridgeError> {
+pub fn parse(params: &Value) -> Result<(Vec<ChatMessage>, u32, Counts), BridgeError> {
     let turns = params
         .get("messages")
         .and_then(Value::as_array)
@@ -61,6 +61,7 @@ pub fn parse(params: &Value) -> Result<(Vec<ChatMessage>, u32, u64), BridgeError
         ));
     }
     let mut chars = 0;
+    let mut ascii = 0u64;
     let mut out = Vec::with_capacity(turns.len());
     for t in turns {
         let role = match t.get("role").and_then(Value::as_str) {
@@ -78,6 +79,7 @@ pub fn parse(params: &Value) -> Result<(Vec<ChatMessage>, u32, u64), BridgeError
             .and_then(Value::as_str)
             .ok_or_else(|| err("invalid", "each turn's `content` must be a string"))?;
         chars += content.chars().count();
+        ascii += content.chars().filter(char::is_ascii).count() as u64;
         out.push(ChatMessage::text(role, content));
     }
     if chars > MAX_INPUT_CHARS {
@@ -97,7 +99,8 @@ pub fn parse(params: &Value) -> Result<(Vec<ChatMessage>, u32, u64), BridgeError
             .and_then(|n| u32::try_from(n).ok())
             .ok_or_else(|| err("invalid", format!("`max_tokens` must be 1 to {MAX_OUTPUT}")))?,
     };
-    Ok((out, max, chars as u64))
+    let other = chars as u64 - ascii;
+    Ok((out, max, Counts { ascii, other }))
 }
 
 /// What the fixed system line and the turns' framing take, in tokens (an upper bound).
@@ -105,8 +108,17 @@ const OVERHEAD_TOKENS: u64 = 150;
 
 /// What a call may use: the input at four characters a token, the host's own text, and the
 /// most it may write.
-pub fn estimate(input_chars: u64, max_tokens: u32) -> u64 {
-    input_chars.div_ceil(4) + OVERHEAD_TOKENS + u64::from(max_tokens)
+pub fn estimate(input: &Counts, max_tokens: u32) -> u64 {
+    // Plain ASCII runs about four characters a token; anything else (CJK, emoji, encoded data)
+    // can take a token or more a character, so it counts so.
+    input.ascii.div_ceil(4) + input.other + OVERHEAD_TOKENS + u64::from(max_tokens)
+}
+
+/// The input's characters, plain ASCII apart from the rest.
+#[derive(Debug)]
+pub struct Counts {
+    pub ascii: u64,
+    pub other: u64,
 }
 /// Holds the artifact's one request in flight; ends when dropped.
 pub struct InFlight<'a>(&'a std::sync::Mutex<std::collections::HashSet<Id>>, Id);
@@ -134,15 +146,20 @@ pub fn begin(
     Ok(InFlight(set, artifact))
 }
 
+/// Whether the call is still wanted: the render is live, the person's yes stands, nothing was
+/// removed. Polled while it runs.
+pub type Alive = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// The answer, after the bridge's checks (render, declared, granted, not incognito).
 pub async fn complete(
     app: Arc<AppState>,
     artifact: Id,
     version: u32,
     params: Value,
+    alive: Alive,
 ) -> Result<Value, BridgeError> {
     let (turns, max_tokens, chars) = parse(&params)?;
-    let reserved = estimate(chars, max_tokens);
+    let reserved = estimate(&chars, max_tokens);
     let prep = {
         let app = Arc::clone(&app);
         tauri::async_runtime::spawn_blocking(move || prepare(&app, artifact, version, reserved))
@@ -173,6 +190,27 @@ pub async fn complete(
     cfg.max_tokens = Some(max_tokens);
     cfg.reasoning = Reasoning::Auto;
     let cancel = CancelToken::new();
+    // Checked once more right before the model is asked, then while it answers.
+    if !alive() {
+        let _ = settle_now(&app, artifact, day, reserved, 0).await;
+        return Err(err(
+            "ended",
+            "This artifact was closed, or its permission was turned off",
+        ));
+    }
+    let done = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    {
+        let (cancel, done, alive) = (cancel.clone(), Arc::clone(&done), Arc::clone(&alive));
+        tauri::async_runtime::spawn(async move {
+            while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                if !alive() {
+                    cancel.cancel();
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+            }
+        });
+    }
     let streamed = std::sync::atomic::AtomicU64::new(0);
     let outcome = dn_agent::run_loop_with(
         &*backend,
@@ -191,6 +229,7 @@ pub async fn complete(
         },
     )
     .await;
+    done.store(true, std::sync::atomic::Ordering::Relaxed);
     // What the call really used, back to the day's count (whatever came of the call).
     let (used, result) = match &outcome {
         Ok(o) => (
@@ -232,7 +271,7 @@ pub async fn complete(
 
 /// Today as the person's own calendar counts it, from the system's time zone; an error when it
 /// can't be read, never UTC instead.
-fn local_day() -> Result<i64, BridgeError> {
+pub(crate) fn local_day() -> Result<i64, BridgeError> {
     let zone = dn_jobs::zone::Zone::system().map_err(|e| {
         tracing::info!("artifact model: {e}");
         err("unavailable", "Couldn't read this computer's time zone")
@@ -241,6 +280,17 @@ fn local_day() -> Result<i64, BridgeError> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(0));
     Ok(dn_jobs::budget::local_day(now, &zone))
+}
+
+/// Gives back a reservation that wasn't used.
+async fn settle_now(app: &Arc<AppState>, artifact: Id, day: i64, reserved: u64, used: u64) {
+    let app = Arc::clone(app);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        if let Ok(db) = app.db() {
+            let _ = model_use::settle(&db, artifact, day, reserved, used);
+        }
+    })
+    .await;
 }
 
 struct Prepared {
@@ -277,8 +327,10 @@ fn prepare(
         .db()
         .map_err(|_| err("failed", "Couldn't read this artifact"))?;
     let store = dn_artifacts::ArtifactStore::new(&db);
+    // The title goes into the system line, so its origins count too (ADR-0022).
     let origins = store
         .version_origins(artifact, version)
+        .and_then(|o| store.title_origins(artifact).map(|t| o.union(&t)))
         .map_err(|_| err("failed", "Couldn't read this artifact"))?;
     // A version with a service's data goes to a cloud model only with that service's consent.
     let locality = crate::origins::locality(&settings, &model);
@@ -427,6 +479,10 @@ mod tests {
             .artifact_id
     }
 
+    fn always() -> Alive {
+        Arc::new(|| true)
+    }
+
     fn ask() -> Value {
         json!({"messages": [{"role": "user", "content": "What is 2 + 2?"}], "max_tokens": 64})
     }
@@ -454,7 +510,7 @@ mod tests {
             "tools": [{"name": "x"}], "tool_choice": "auto", "model": "other"
         }))
         .unwrap();
-        assert_eq!((turns.len(), max, chars), (3, DEFAULT_OUTPUT, 3));
+        assert_eq!((turns.len(), max, chars.ascii), (3, DEFAULT_OUTPUT, 3));
         let bad = |v: Value| parse(&v).unwrap_err().code;
         assert_eq!(bad(json!({})), "invalid");
         assert_eq!(bad(json!({"messages": []})), "invalid");
@@ -478,7 +534,9 @@ mod tests {
         let rec = Arc::new(Rec::default());
         let st = state("local:qwen3-8b-q4_k_m", rec.clone());
         let a = artifact(&st, false);
-        let v = complete(Arc::clone(&st), a, 1, ask()).await.unwrap();
+        let v = complete(Arc::clone(&st), a, 1, ask(), always())
+            .await
+            .unwrap();
         assert_eq!(v, json!({"text": "Four."}));
         let reqs = rec.0.lock().unwrap();
         assert_eq!(reqs.len(), 1, "one step");
@@ -497,7 +555,15 @@ mod tests {
         let used = model_use::used(&st.db().unwrap(), a, day).unwrap();
         assert_eq!(used.calls, 1);
         assert!(
-            used.tokens > 0 && used.tokens <= estimate(14, 64),
+            used.tokens > 0
+                && used.tokens
+                    <= estimate(
+                        &Counts {
+                            ascii: 14,
+                            other: 0
+                        },
+                        64
+                    ),
             "{used:?}"
         );
     }
@@ -509,7 +575,9 @@ mod tests {
         let rec = Arc::new(Rec::default());
         let st = state("remote:box:big-model", rec.clone());
         let a = artifact(&st, true);
-        let e = complete(Arc::clone(&st), a, 1, ask()).await.unwrap_err();
+        let e = complete(Arc::clone(&st), a, 1, ask(), always())
+            .await
+            .unwrap_err();
         assert_eq!(e.code, "consent_needed", "{e:?}");
         assert!(e.message.contains("cloud models"), "{}", e.message);
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
@@ -519,7 +587,7 @@ mod tests {
         let mut settings = st.settings().unwrap();
         settings.cloud_consent.insert("mcp:gmail".into());
         st.save_settings(&settings).unwrap();
-        let r = complete(Arc::clone(&st), a, 1, ask()).await;
+        let r = complete(Arc::clone(&st), a, 1, ask(), always()).await;
         assert!(
             r.as_ref()
                 .map_or_else(|e| e.code != "consent_needed", |_| true),
@@ -529,7 +597,7 @@ mod tests {
         let rec = Arc::new(Rec::default());
         let local = state("local:qwen3-8b-q4_k_m", rec.clone());
         let b = artifact(&local, true);
-        complete(local, b, 1, ask()).await.unwrap();
+        complete(local, b, 1, ask(), always()).await.unwrap();
         assert_eq!(rec.0.lock().unwrap().len(), 1);
     }
 
@@ -543,7 +611,9 @@ mod tests {
             .slots
             .insert("chat".into(), "local:not-installed".into());
         st.save_settings(&settings).unwrap();
-        let e = complete(Arc::clone(&st), a, 1, ask()).await.unwrap_err();
+        let e = complete(Arc::clone(&st), a, 1, ask(), always())
+            .await
+            .unwrap_err();
         assert_eq!(e.code, "unavailable", "{e:?}");
         assert!(rec.0.lock().unwrap().is_empty(), "no other model was used");
     }
@@ -554,14 +624,81 @@ mod tests {
         let st = state("local:qwen3-8b-q4_k_m", rec.clone());
         let a = artifact(&st, false);
         for _ in 0..model_use::DAILY_CALLS {
-            complete(Arc::clone(&st), a, 1, ask()).await.unwrap();
+            complete(Arc::clone(&st), a, 1, ask(), always())
+                .await
+                .unwrap();
         }
-        let e = complete(Arc::clone(&st), a, 1, ask()).await.unwrap_err();
+        let e = complete(Arc::clone(&st), a, 1, ask(), always())
+            .await
+            .unwrap_err();
         assert_eq!(e.code, "budget", "{e:?}");
         assert_eq!(
             rec.0.lock().unwrap().len(),
             50,
             "the 51st never reached the model"
+        );
+    }
+
+    /// The title goes into the system line, so a title that came from mail needs the consent.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_title_from_gmail_needs_consent_for_a_cloud_model() {
+        let rec = Arc::new(Rec::default());
+        let st = state("remote:box:big-model", rec.clone());
+        let a = artifact(&st, false);
+        {
+            let db = st.db().unwrap();
+            let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+            let tagged = dn_core::origin::Origins::one(
+                gmail.clone(),
+                dn_store::retention::stamp(&db, &gmail).unwrap(),
+            );
+            db.execute(
+                "UPDATE artifact_artifacts SET title_origins = ?2 WHERE id = ?1",
+                rusqlite::params![a.to_string(), tagged.to_json()],
+            )
+            .unwrap();
+        }
+        let e = complete(Arc::clone(&st), a, 1, ask(), always())
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "consent_needed", "{e:?}");
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    #[test]
+    fn text_that_isnt_plain_ascii_is_counted_dearly() {
+        let ascii = Counts {
+            ascii: 400,
+            other: 0,
+        };
+        let cjk = Counts {
+            ascii: 0,
+            other: 400,
+        };
+        assert!(estimate(&cjk, 64) > estimate(&ascii, 64) + 250);
+        let (_, _, c) =
+            parse(&json!({"messages": [{"role": "user", "content": "ab\u{4e2d}\u{1F600}"}]}))
+                .unwrap();
+        assert_eq!((c.ascii, c.other), (2, 2));
+    }
+
+    /// A call whose render closed or whose permission was turned off doesn't reach the model.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_call_that_is_no_longer_wanted_isnt_sent() {
+        let rec = Arc::new(Rec::default());
+        let st = state("local:qwen3-8b-q4_k_m", rec.clone());
+        let a = artifact(&st, false);
+        let gone: Alive = Arc::new(|| false);
+        let e = complete(Arc::clone(&st), a, 1, ask(), gone)
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "ended", "{e:?}");
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+        // Its reservation was given back.
+        let day = local_day().unwrap();
+        assert_eq!(
+            model_use::used(&st.db().unwrap(), a, day).unwrap().tokens,
+            0
         );
     }
 

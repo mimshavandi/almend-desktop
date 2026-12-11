@@ -1767,6 +1767,11 @@ export function createMockApi(): Api {
       storage_used: 0,
       storage_max: 5 * 1024 * 1024,
       incognito: false,
+      model: "local:qwen3-8b",
+      model_calls: 0,
+      model_tokens: 0,
+      model_max_calls: 50,
+      model_max_tokens: 50_000,
     }),
     artifactSetGrant: async (_cid, aid, capability, allowed) => {
       const g = { id: aid, capability, allowed, decided_at: iso() };

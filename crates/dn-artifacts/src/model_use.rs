@@ -79,7 +79,9 @@ pub fn reserve(
     Ok(Ok(()))
 }
 
-/// Gives back what a call reserved and didn't use (`reserved - actual`), once it finished.
+/// Sets a finished call's cost to what it really used: less than it reserved gives the
+/// difference back, more (the estimate was low) counts the excess, so the day's total is true
+/// and the next call is refused sooner.
 pub fn settle(conn: &Connection, artifact: Id, day: i64, reserved: u64, actual: u64) -> Result<()> {
     conn.execute(
         "UPDATE artifact_model_use SET tokens = MAX(0, tokens - ?3 + ?4)
@@ -88,7 +90,7 @@ pub fn settle(conn: &Connection, artifact: Id, day: i64, reserved: u64, actual: 
             artifact.to_string(),
             day,
             i64::try_from(reserved).unwrap_or(i64::MAX),
-            i64::try_from(actual.min(reserved)).unwrap_or(i64::MAX)
+            i64::try_from(actual).unwrap_or(i64::MAX)
         ],
     )
     .map_err(ArtifactError::from)?;
@@ -151,10 +153,10 @@ mod tests {
     }
 
     #[test]
-    fn a_call_never_counts_for_more_than_it_reserved() {
+    fn a_call_that_used_more_than_it_reserved_counts_what_it_used() {
         let (c, id) = conn();
         reserve(&c, id, 1, 100).unwrap().unwrap();
         settle(&c, id, 1, 100, 5_000).unwrap();
-        assert_eq!(used(&c, id, 1).unwrap().tokens, 100);
+        assert_eq!(used(&c, id, 1).unwrap().tokens, 5_000);
     }
 }

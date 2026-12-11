@@ -1236,6 +1236,10 @@ function Shell({ api }: { api: Api }) {
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
           modelName={(ref) => modelName(ref, catalog)}
+          modelLine={(ref) => {
+            const info = describeModel(ref, catalog);
+            return info === null ? null : { name: info.text, provider: providerName(ref, catalog) };
+          }}
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
           onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}

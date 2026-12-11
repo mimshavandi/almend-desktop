@@ -641,7 +641,7 @@ function fakeApi() {
       if (!a) throw { code: "not_found", message: "gone" };
       return structuredClone(a);
     },
-    artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false }),
+    artifactPermissions: async () => ({ grants: [], storage_used: 0, storage_max: 5 * 1024 * 1024, incognito: false, model: null, model_calls: 0, model_tokens: 0, model_max_calls: 50, model_max_tokens: 50_000 }),
     artifactSetGrant: async (_cid, _aid, capability, allowed) => ({ capability, allowed, decided_at: "" }),
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "r", token: "t" }),

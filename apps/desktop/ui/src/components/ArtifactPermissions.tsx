@@ -1,7 +1,7 @@
 // What an artifact may do beyond showing itself, and the person's answer for each item
 // (ADR-0024 §4; Design System "ArtifactPermissions", approved 2026-12-01). Drawn by the app in
 // the artifact pane, outside the frame: the artifact can't reach it, and no line's text comes
-// from the artifact. The first release has one item, storage.
+// from the artifact. Items: storage, and the person's model (with its daily budget).
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -16,14 +16,40 @@ import { useToast } from "./toast";
 export const UNDO_MS = 10_000;
 
 /** One item, in the person's words. */
-const ITEM: Record<ArtifactCapability, { ask: string; detail: string; name: string; without: string }> = {
-  storage: {
+interface ItemText {
+  ask: string;
+  detail: string;
+  name: string;
+  without: string;
+}
+
+const num = (n: number) => n.toLocaleString("en-US");
+
+/** The model line names the model and the daily limits; a cloud model also says where the text goes. */
+function itemText(c: ArtifactCapability, perms: ArtifactPermissionsView, line: ModelLine | null): ItemText {
+  if (c === "model") {
+    const limits = `up to ${num(perms.model_max_calls)} calls or ${num(perms.model_max_tokens)} tokens a day`;
+    return {
+      ask: `Ask your model questions: ${line === null ? "the Chat model you choose" : line.name}, ${limits}.`,
+      detail: line?.provider != null ? `The text it sends goes to ${line.provider}.` : "",
+      name: "Ask your model",
+      without: "This artifact can't ask your model questions.",
+    };
+  }
+  return {
     ask: "Remember things on this computer",
     detail: "Up to 5 MB, only for this artifact.",
     name: "Remember things",
     without: "This artifact can't remember things.",
-  },
-};
+  };
+}
+
+/** The model the artifact's questions would go to, as the pane names it. */
+export interface ModelLine {
+  name: string;
+  /** The provider's name for a model that isn't on this computer. */
+  provider: string | null;
+}
 
 const KB = 1024;
 const MB = 1024 * 1024;
@@ -42,11 +68,22 @@ function storageLine(p: ArtifactPermissionsView): string {
   return p.storage_used >= p.storage_max ? `Full: ${max} of ${max}.` : `${used} of ${max} on this computer.`;
 }
 
+/** What the Permissions… dialog says about an allowed item. */
+function rowLine(c: ArtifactCapability, p: ArtifactPermissionsView): string {
+  if (c === "model") {
+    const calls = `${num(p.model_calls)} ${p.model_calls === 1 ? "call" : "calls"}`;
+    return `Today: ${calls} · about ${num(p.model_tokens)} tokens of ${num(p.model_max_tokens)}.`;
+  }
+  return storageLine(p);
+}
+
 export interface ArtifactPermissionsProps {
   api: Pick<Api, "artifactPermissions" | "artifactSetGrant" | "artifactClearStorage">;
   conversationId: Id;
   artifactId: Id;
   title: string;
+  /** Names a model ref for the model line; `null` when the Chat model isn't known. */
+  modelLine: (ref: string | null) => ModelLine | null;
   /** What the version on screen asks for (its `capabilities`, from the model's tool call). */
   asks: ArtifactCapability[];
   /** The view's host-drawn parts: in the bar, and under it. */
@@ -88,6 +125,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
 
   if (perms === null || perms.incognito || p.asks.length === 0) return null;
 
+  const text = (c: ArtifactCapability) => itemText(c, perms, p.modelLine(perms.model));
   const grant = (c: ArtifactCapability) => perms.grants.find((g) => g.capability === c);
   const unanswered = p.asks.filter((c) => grant(c) === undefined);
 
@@ -96,7 +134,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
     try {
       await api.artifactSetGrant(conversationId, artifactId, c, allowed);
       setSaveFailed(false);
-      setAnnounce(`${allowed ? "Allowed" : "Not allowed"}: ${ITEM[c].name}`);
+      setAnnounce(`${allowed ? "Allowed" : "Not allowed"}: ${text(c).name}`);
       await refresh();
       if (allowed) {
         toast({ tone: "success", title: "Allowed for this artifact." });
@@ -118,7 +156,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
       setDialog(false);
       toast({
         tone: "info",
-        title: `Turned off “${ITEM[c].name}” for this artifact.`,
+        title: `Turned off “${text(c).name}” for this artifact.`,
         duration: UNDO_MS,
         action: {
           label: "Undo",
@@ -173,7 +211,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const notice =
     unanswered.length === 0 ? null : p.notNow ? (
       <div className="ap-fold" data-testid="artifact-permissions-folded">
-        <span>{ITEM[unanswered[0]!].without}</span>
+        <span>{text(unanswered[0]!).without}</span>
         <button type="button" className="ap-link" onClick={() => setDialog(true)}>
           Permissions…
         </button>
@@ -184,20 +222,20 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
         <p className="ap-title">This artifact asks to:</p>
         <ul className="ap-lines">
           {unanswered.map((c) => (
-            <li key={c} className="ap-line" role="group" aria-label={`${ITEM[c].ask}. ${ITEM[c].detail}`}>
+            <li key={c} className="ap-line" role="group" aria-label={`${text(c).ask} ${text(c).detail}`.trim()}>
               <span>
-                {ITEM[c].ask}
-                <span className="ap-sub">{ITEM[c].detail}</span>
+                {text(c).ask}
+                {text(c).detail !== "" && <span className="ap-sub">{text(c).detail}</span>}
               </span>
               <span className="ap-actions">
-                <Button size="sm" disabled={busy} aria-label={`Don't allow: ${ITEM[c].name}`} onClick={() => void answer(c, false)}>
+                <Button size="sm" disabled={busy} aria-label={`Don't allow: ${text(c).name}`} onClick={() => void answer(c, false)}>
                   Don&apos;t allow
                 </Button>
                 <Button
                   variant="primary"
                   size="sm"
                   disabled={busy}
-                  aria-label={`Allow: ${ITEM[c].name}`}
+                  aria-label={`Allow: ${text(c).name}`}
                   data-testid={`artifact-permission-allow-${c}`}
                   onClick={() => void answer(c, true)}
                 >
@@ -236,8 +274,8 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
             return (
               <div key={c} className="ap-row">
                 <div className="ap-row-main">
-                  <strong>{ITEM[c].name}</strong>
-                  <span className="dn-help">{allowed ? storageLine(perms) : "Not allowed."}</span>
+                  <strong>{text(c).name}</strong>
+                  <span className="dn-help">{allowed ? rowLine(c, perms) : "Not allowed."}</span>
                 </div>
                 <div className="ap-actions">
                   {allowed ? (
@@ -245,9 +283,11 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
                       <Button size="sm" onClick={() => void turnOff(c)}>
                         Turn off
                       </Button>
-                      <Button size="sm" onClick={() => setConfirmClear(true)}>
-                        Clear storage
-                      </Button>
+                      {c === "storage" && (
+                        <Button size="sm" onClick={() => setConfirmClear(true)}>
+                          Clear storage
+                        </Button>
+                      )}
                     </>
                   ) : (
                     <Button size="sm" onClick={() => void allowFromDialog(c)}>
