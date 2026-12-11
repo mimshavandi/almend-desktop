@@ -8,12 +8,9 @@ import { errorMessage, type ProviderInfo } from "../ipc/types";
 import { Switch } from "./primitives";
 import { useToast } from "./toast";
 
-/** What each provider's own search needs, said before anyone turns it on (#369). */
+/** The approved help for a provider's own search (Design System, WebSearchSettings). */
 export function searchHelp(provider: ProviderInfo): string {
-  const sent = `What it searches for goes to ${provider.name}, which runs the search.`;
-  if (provider.id === "gemini")
-    return `${sent} Google's search suggestions are shown under each answer that searched, as Google's terms require. Gemini's page links go through Google: opening one tells Google, and the links stop working after a while.`;
-  return sent;
+  return `${provider.name} searches the web for this chat. What it finds goes to the model directly; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.`;
 }
 
 /** A provider model's own web search, on or off (#369). */

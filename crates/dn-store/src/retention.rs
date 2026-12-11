@@ -36,6 +36,68 @@ CREATE TABLE store_origin_clock (
 );
 ";
 
+/// #484: a message removed because its content expired keeps which service it came from,
+/// so the person can search that service again. Only the origin id (`mcp:<server>`,
+/// checked by [`OriginId`]): no content, no id from the service. Cleared when the service
+/// is disconnected or its access revoked.
+pub(crate) const HINT_MIGRATION: &str = "ALTER TABLE store_messages ADD COLUMN expired_from TEXT;";
+
+/// A message whose content expired (#484): the service it came from, and the message's
+/// own place and time in its chat. Nothing else is kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchHint {
+    pub message_id: dn_core::Id,
+    pub conversation_id: dn_core::Id,
+    pub origin: OriginId,
+    pub at_ms: i64,
+}
+
+const HINT_COLUMNS: &str = "id, conversation_id, expired_from, created_at";
+
+fn hint_row(r: &rusqlite::Row) -> rusqlite::Result<(String, String, String, i64)> {
+    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+}
+
+fn hint_of((id, conv, origin, at): (String, String, String, i64)) -> Result<SearchHint> {
+    Ok(SearchHint {
+        message_id: crate::chat::parse_id(&id)?,
+        conversation_id: crate::chat::parse_id(&conv)?,
+        origin: OriginId::new(&origin).map_err(invalid)?,
+        at_ms: at,
+    })
+}
+
+/// The search hint of one message, if its content expired and its service is still allowed.
+pub fn search_hint(conn: &Connection, message_id: dn_core::Id) -> Result<Option<SearchHint>> {
+    conn.query_row(
+        &format!(
+            "SELECT {HINT_COLUMNS} FROM store_messages
+             WHERE id = ?1 AND expired_from IS NOT NULL AND redacted_at IS NOT NULL"
+        ),
+        [message_id.to_string()],
+        hint_row,
+    )
+    .optional()?
+    .map(hint_of)
+    .transpose()
+}
+
+/// The search hints in these chats, oldest first.
+pub fn search_hints(conn: &Connection, conversations: &[dn_core::Id]) -> Result<Vec<SearchHint>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {HINT_COLUMNS} FROM store_messages
+         WHERE conversation_id = ?1 AND expired_from IS NOT NULL AND redacted_at IS NOT NULL
+         ORDER BY created_at, id"
+    ))?;
+    let mut out = Vec::new();
+    for c in conversations {
+        for row in stmt.query_map([c.to_string()], hint_row)? {
+            out.push(hint_of(row?)?);
+        }
+    }
+    Ok(out)
+}
+
 /// The title a chat gets back when the one made from tagged content is removed.
 pub const UNTITLED: &str = "Untitled chat";
 
@@ -284,6 +346,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     let marker = serde_json::json!([{ "type": "text", "text": removal.marker() }]).to_string();
     let now = now_ms();
     let (msg_where, bound) = matching("origins", removal);
+    // An expired message keeps which service it came from (#484); a revoked one doesn't.
+    let expired_from = match removal {
+        Removal::Expire { .. } => Some(origin),
+        Removal::Revoke { .. } => None,
+    };
     // Tool calls keep their id and name (a later tool result answers them); their
     // arguments, which may quote the content, go.
     let mut changed = conn.execute(
@@ -295,12 +362,20 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                  error = NULL,
                  web_citations = '[]',
                  search_suggestions = NULL,
+                 expired_from = ?5,
                  redacted_at = ?4,
                  updated_at = ?4
              WHERE {msg_where} AND redacted_at IS NULL"
         ),
-        params![origin, bound, marker, now],
+        params![origin, bound, marker, now, expired_from],
     )?;
+    // Access ended: no search of that service is offered any more, from any marker.
+    if let Removal::Revoke { .. } = removal {
+        conn.execute(
+            "UPDATE store_messages SET expired_from = NULL WHERE expired_from = ?1",
+            [origin],
+        )?;
+    }
     // A summary of tagged content goes whole: the next long turn summarises what's left.
     let (sum_where, bound) = matching("origins", removal);
     changed += conn.execute(
@@ -769,6 +844,71 @@ mod tests {
             !everything(&c).contains(SENTINEL),
             "no copy left anywhere in the database"
         );
+    }
+
+    /// #484: an expired message keeps only which service it came from and its own place and
+    /// time, as a typed hint; no content and nothing from the service (no message id).
+    #[test]
+    fn an_expired_message_keeps_only_its_origin_as_a_search_hint() {
+        let mut c = db();
+        let (conv, ids) = chat_with_mail(&c);
+        let removers: &[RemoveFn] = &[remove_by_origin];
+        let expire = Removal::Expire {
+            origin: id("mcp:gmail"),
+            before_ms: 1_000,
+        };
+        run(&mut c, &expire, removers).unwrap();
+        let msgs = chat::list_messages(&c, conv).unwrap();
+        let hint = search_hint(&c, ids[1]).unwrap().expect("a hint");
+        assert_eq!(hint.origin, id("mcp:gmail"));
+        assert_eq!(hint.conversation_id, conv);
+        let marker = msgs.iter().find(|m| m.id == ids[1]).unwrap();
+        assert_eq!(hint.at_ms, marker.created_at);
+        assert_eq!(marker.text(), MARKER_EXPIRED);
+        // The hint column holds the origin id and nothing else.
+        let stored: Vec<String> = c
+            .prepare("SELECT expired_from FROM store_messages WHERE expired_from IS NOT NULL")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .map(|r| r.unwrap())
+            .collect();
+        assert_eq!(stored, ["mcp:gmail", "mcp:gmail"]);
+        assert!(!everything(&c).contains(SENTINEL));
+        // A message that wasn't removed, or came from elsewhere, has no hint.
+        assert_eq!(search_hint(&c, ids[0]).unwrap(), None);
+        assert_eq!(search_hint(&c, ids[3]).unwrap(), None);
+        let all = search_hints(&c, &[conv]).unwrap();
+        assert_eq!(
+            all.iter().map(|h| h.message_id).collect::<Vec<_>>(),
+            [ids[1], ids[2]]
+        );
+    }
+
+    /// #484: when access ends, every search hint of that service goes, and a message
+    /// removed by the revocation itself never gets one.
+    #[test]
+    fn revocation_clears_search_hints_and_leaves_none() {
+        let mut c = db();
+        let (conv, ids) = chat_with_mail(&c);
+        let removers: &[RemoveFn] = &[remove_by_origin];
+        let expire = Removal::Expire {
+            origin: id("mcp:gmail"),
+            before_ms: 1_000,
+        };
+        run(&mut c, &expire, removers).unwrap();
+        assert_eq!(search_hints(&c, &[conv]).unwrap().len(), 2);
+        revoke_and_remove(&mut c, &id("mcp:gmail"), removers).unwrap();
+        assert!(search_hints(&c, &[conv]).unwrap().is_empty());
+        assert_eq!(search_hint(&c, ids[1]).unwrap(), None);
+
+        // Revoked before it expired: removed, with no hint.
+        let mut c = db();
+        let (conv, ids) = chat_with_mail(&c);
+        revoke_and_remove(&mut c, &id("mcp:gmail"), removers).unwrap();
+        let msgs = chat::list_messages(&c, conv).unwrap();
+        assert!(msgs.iter().find(|m| m.id == ids[1]).unwrap().redacted);
+        assert!(search_hints(&c, &[conv]).unwrap().is_empty());
     }
 
     #[test]

@@ -79,10 +79,12 @@ fn stored(state: &AppState, id: Id) -> Option<String> {
     }
 }
 
-/// Google's markup unchanged, then our script.
+/// Our script in `<head>`, then Google's markup unchanged: markup that is left open (a
+/// `<script>`, `<!--`, `<textarea>`, `<plaintext>`) can't swallow our script, which is
+/// already listening on `document`.
 pub fn page(google_html: &str) -> Response<Vec<u8>> {
     let body = format!(
-        "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>{google_html}<script>{CLICK_SCRIPT}</script></body></html>"
+        "<!doctype html><html><head><meta charset=\"utf-8\"><script>{CLICK_SCRIPT}</script></head><body>{google_html}</body></html>"
     );
     Response::builder()
         .status(StatusCode::OK)
@@ -90,6 +92,7 @@ pub fn page(google_html: &str) -> Response<Vec<u8>> {
         .header(header::CONTENT_SECURITY_POLICY, csp())
         .header("X-Content-Type-Options", "nosniff")
         .header(header::REFERRER_POLICY, "no-referrer")
+        .header("X-DNS-Prefetch-Control", "off")
         .header(header::CACHE_CONTROL, "no-store")
         .body(body.into_bytes())
         .expect("static response")
@@ -169,13 +172,28 @@ mod tests {
         assert_eq!(r.headers()[header::CONTENT_SECURITY_POLICY], csp());
     }
 
+    /// Our script comes first, in `<head>`; Google's markup follows unchanged, so markup
+    /// left open can't swallow it.
     #[test]
-    fn google_markup_is_served_unchanged_before_our_script() {
-        let google = "<style>.chip{}</style><div class=\"chip\">rust release</div>";
-        let r = page(google);
-        let body = String::from_utf8(r.body().clone()).unwrap();
-        let at = body.find(google).expect("unchanged");
-        assert!(body[at + google.len()..].starts_with(&format!("<script>{CLICK_SCRIPT}</script>")));
+    fn our_script_comes_before_google_markup_even_left_open() {
+        for google in [
+            "<style>.chip{}</style><div class=\"chip\">rust release</div>",
+            "<a href=\"https://www.google.com/\">x</a><script>",
+            "<a href=\"https://www.google.com/\">x</a><plaintext>",
+            "<!--<textarea>",
+        ] {
+            let r = page(google);
+            assert_eq!(r.headers()["X-DNS-Prefetch-Control"], "off");
+            let body = String::from_utf8(r.body().clone()).unwrap();
+            let ours = body
+                .find(&format!(
+                    "<head><meta charset=\"utf-8\"><script>{CLICK_SCRIPT}</script></head>"
+                ))
+                .expect("our script in head");
+            let at = body.find(google).expect("unchanged");
+            assert!(ours < at, "{google}");
+            assert!(body[at..].starts_with(google));
+        }
     }
 
     #[test]
