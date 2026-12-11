@@ -595,20 +595,6 @@ impl Addons {
                 }
             })
             .collect();
-        let summary = summary(
-            e,
-            &st,
-            waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-            self.refused(&e.manifest.id),
-        );
-        let plugin = e.manifest.id.clone();
-        let registrations = e.registrations.clone();
-        // The registry lock ends here: the jobs database comes before it in the lock order.
-        drop(entries);
-        let jobs = match &registrations {
-            Some(r) => jobs::views(state, &plugin, r),
-            None => Ok(Vec::new()),
-        }?;
         let mut summary = summary(
             e,
             &st,
@@ -618,6 +604,14 @@ impl Addons {
         summary.budget_reached = reached
             .at
             .filter(|_| reached.job_on.contains(&e.manifest.id));
+        let plugin = e.manifest.id.clone();
+        let registrations = e.registrations.clone();
+        // The registry lock ends here: the jobs database comes before it in the lock order.
+        drop(entries);
+        let jobs = match &registrations {
+            Some(r) => jobs::views(state, &plugin, r),
+            None => Ok(Vec::new()),
+        }?;
         Ok(AddonDetail {
             summary,
             chats_all: matches!(st.chats, dn_plugin_api::ChatScope::All),
