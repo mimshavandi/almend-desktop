@@ -630,7 +630,7 @@ pub fn chat_origins(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use dn_core::origin::Stamp;
 

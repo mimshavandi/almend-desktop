@@ -165,6 +165,27 @@ describe("Settings › Add-ons", () => {
     expect(await screen.findAllByText("Daily brief no longer reads Gmail. What it kept from Gmail was removed.")).not.toHaveLength(0);
   });
 
+  it("draws the views an add-on placed in its page, and no one else's", async () => {
+    const view = (addon: string, id: string) => ({
+      addon,
+      addon_name: "Daily brief",
+      view: id,
+      title: id,
+      placement: "settings" as const,
+    });
+    wrap(
+      <AddonsPage
+        api={api()}
+        open="brief"
+        settingsViews={[view("brief", "digest"), view("other", "not-mine")]}
+        renderView={(v) => <p>drawn {v.view}</p>}
+      />,
+    );
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText("drawn digest")).toBeTruthy();
+    expect(within(page).queryByText("drawn not-mine")).toBeNull();
+  });
+
   it("a held call shows the add-on, the job and the exact arguments, and Allow once sends their hash", async () => {
     const addonAnswerHeld = vi.fn(async () => null);
     wrap(<AddonsPage api={api({ addonAnswerHeld })} />);
