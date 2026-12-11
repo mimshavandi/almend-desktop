@@ -395,6 +395,7 @@ fn mail_chat(st: &AppState, text: &str) -> Id {
             finish_reason: None,
             error: None,
             web_citations: vec![],
+            search_suggestions: None,
         },
         &dn_core::origin::Origins::one(
             gmail.clone(),

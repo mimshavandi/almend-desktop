@@ -803,7 +803,7 @@ async fn run(a: RunArgs) -> Result<(), String> {
                 let _ = writeln!(out, "\n[tool call] {} {}", call.name, call.arguments);
             }
             // `dn run` never asks for the provider's own search.
-            StreamEvent::WebCitations { .. } => {}
+            StreamEvent::WebCitations { .. } | StreamEvent::SearchSuggestions { .. } => {}
             StreamEvent::Done {
                 finish_reason,
                 usage,

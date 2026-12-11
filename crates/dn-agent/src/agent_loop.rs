@@ -367,6 +367,7 @@ async fn run(
         let mut stream = model.chat(req);
         let mut text = String::new();
         let mut web_citations = Vec::new();
+        let mut search_suggestions = None;
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
@@ -413,6 +414,9 @@ async fn run(
                 Some(Ok(StreamEvent::ToolCall { call })) => calls.push(call),
                 Some(Ok(StreamEvent::WebCitations { citations })) => {
                     web_citations.extend(citations);
+                }
+                Some(Ok(StreamEvent::SearchSuggestions { html })) => {
+                    search_suggestions = Some(accept_suggestions(cfg, html)?);
                 }
                 Some(Ok(StreamEvent::Done {
                     finish_reason,
@@ -491,6 +495,7 @@ async fn run(
             tool_calls: calls.clone(),
             tool_call_id: None,
             web_citations,
+            search_suggestions,
         });
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
@@ -703,6 +708,7 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         tool_calls: vec![],
         tool_call_id: Some(call.id.clone()),
         web_citations: vec![],
+        search_suggestions: None,
     }
 }
 
@@ -722,4 +728,26 @@ fn error_kind(e: &CoreError) -> String {
         }
         CoreError::Cancelled => "cancelled".to_owned(),
     }
+}
+
+/// Google's Search Suggestions are kept only for a Gemini model whose own search the
+/// person turned on, and only up to [`dn_core::chat::MAX_SEARCH_SUGGESTIONS`] (#707). Any
+/// other is refused: this markup is shown in a frame, and nothing else may put it there.
+fn accept_suggestions(cfg: &LoopConfig, html: String) -> Result<String, CoreError> {
+    let gemini =
+        matches!(&cfg.model, ModelRef::Byok { provider_id, .. } if provider_id == "gemini");
+    let why = if !gemini || cfg.native_web_search.is_none() {
+        "search suggestions from a model that isn't Gemini with its own search on"
+    } else if html.len() > dn_core::chat::MAX_SEARCH_SUGGESTIONS {
+        "search suggestions larger than 64 KiB"
+    } else {
+        return Ok(html);
+    };
+    Err(CoreError::ModelUnavailable {
+        user_message:
+            "The model's answer came with search suggestions Almend can't show, so it was stopped."
+                .into(),
+        developer_message: why.into(),
+        recovery: vec![],
+    })
 }

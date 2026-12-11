@@ -361,6 +361,7 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
                                FROM json_each(store_messages.tool_calls)),
                  error = NULL,
                  web_citations = '[]',
+                 search_suggestions = NULL,
                  expired_from = ?5,
                  redacted_at = ?4,
                  updated_at = ?4
@@ -593,6 +594,7 @@ mod tests {
                     title: None,
                     cited_text: Some(SENTINEL.into()),
                 }],
+                search_suggestions: None,
             },
         )
         .unwrap();
@@ -647,6 +649,7 @@ mod tests {
                     title: None,
                     cited_text: Some(SENTINEL.into()),
                 }],
+                search_suggestions: None,
             },
             &old,
         )
@@ -789,6 +792,7 @@ mod tests {
                     title: None,
                     cited_text: Some(SENTINEL.into()),
                 }],
+                search_suggestions: None,
             },
             &gmail,
         )
@@ -970,6 +974,7 @@ mod tests {
                     title: None,
                     cited_text: Some(SENTINEL.into()),
                 }],
+                search_suggestions: None,
             },
         )
         .unwrap();
