@@ -336,7 +336,7 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
     cleanup();
-    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", jobs_paused: false, addons: [] }) })} />);
+    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", addons: [] }) })} />);
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
   });

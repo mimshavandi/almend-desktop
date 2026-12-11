@@ -35,7 +35,6 @@ const noAddons = {
     throw { code: "node_addons_unavailable", message: "unavailable" };
   },
   nodeAddonConsent: async () => null,
-  nodeAddonsSetPaused: async () => null,
   addonsWatch: async () => null,
   addonDetail: async () => {
     throw { code: "invalid", message: "no add-ons" };

@@ -173,36 +173,73 @@ pub async fn addons_set_budget(state: AppStateRef<'_>, tokens: Option<u64>) -> I
     .await
 }
 
-/// What the three Node commands answer until a Node's add-ons can be listed and its
-/// consent signed and sent (ADR-0014 §6a, ADR-0016 Amendment B). The window then shows no
-/// "On ‹Node›" card, and nothing pretends to have reached a Node.
-fn node_addons_unavailable<T>() -> IpcResult<T> {
-    Err(IpcError::new(
-        "node_addons_unavailable",
-        "Managing a Node's add-ons from this computer isn't available in this version yet.",
-    ))
-}
-
-/// The add-ons the paired Node reports (the "On ‹Node›" card).
+/// The add-ons the paired Node reports (the "On ‹Node›" card), asked now. Nothing is
+/// remembered: a Node that can't be reached shows no list.
 #[tauri::command]
-pub async fn node_addons() -> IpcResult<serde_json::Value> {
-    node_addons_unavailable()
+pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons::NodeAddons> {
+    let (_, link, mut ch) = crate::node::member_channel(state.inner()).await?;
+    let answer = dn_sync::transport::request_addons(&mut ch).await;
+    let _ = ch.close().await;
+    let (name, _, addons) = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
+    Ok(super::node_addons::view(&name, &addons))
 }
 
-/// The person's choice for a Node's add-on, to be signed here and sent to the Node.
+/// The person's choice for a Node's add-on: signed here with this computer's key and sent
+/// once to the Node, which checks it and answers. `node_refused` carries the Node's reason;
+/// `node_unavailable` says the Node couldn't check it now, and nothing changed.
 #[tauri::command]
 pub async fn node_addon_consent(
-    _id: String,
-    _asked: Vec<String>,
-    _answer: ConsentAnswer,
+    state: AppStateRef<'_>,
+    id: String,
+    asked: Vec<String>,
+    answer: ConsentAnswer,
 ) -> IpcResult<()> {
-    node_addons_unavailable()
-}
-
-/// Pauses or resumes every background job on the Node.
-#[tauri::command]
-pub async fn node_addons_set_paused(_paused: bool) -> IpcResult<()> {
-    node_addons_unavailable()
+    use dn_sync::transport::{self, ConsentAnswer as NodeAnswer};
+    let (keys, link, mut ch) = crate::node::member_channel(state.inner()).await?;
+    let result = async {
+        // The Node's own list now, so what is signed is what it runs and its last nonce.
+        let (_, _, addons) = transport::request_addons(&mut ch)
+            .await
+            .map_err(|e| crate::node::channel_problem(&link, &e))?;
+        let addon = addons.iter().find(|a| a.id == id).ok_or_else(|| {
+            IpcError::new(
+                "node_refused",
+                "The Node doesn't have that add-on any more.",
+            )
+        })?;
+        let nonce = dn_sync::change::GroupId::random()
+            .map_err(|e| IpcError::new("node", e.to_string()))?
+            .0;
+        let (message, signature) = super::node_addons::build_consent(
+            link.node.id,
+            &keys,
+            addon,
+            &asked,
+            &answer,
+            dn_store::now_ms(),
+            nonce,
+        )
+        .map_err(|e| IpcError::new("node", e))?;
+        match transport::send_addon_consent(&mut ch, &message, &signature)
+            .await
+            .map_err(|e| crate::node::channel_problem(&link, &e))?
+        {
+            NodeAnswer::Applied(_) => Ok(()),
+            NodeAnswer::Refused { reason, .. } if reason == transport::UNAVAILABLE => {
+                Err(IpcError::new(
+                    "node_unavailable",
+                    "The Node couldn't check it just now. Nothing changed. Try again.",
+                ))
+            }
+            NodeAnswer::Refused { reason, detail } => Err(IpcError::new(
+                "node_refused",
+                detail.unwrap_or_else(|| format!("refused ({reason})")),
+            )),
+        }
+    }
+    .await;
+    let _ = ch.close().await;
+    result
 }
 
 /// The person's missed-run rule; `None` goes back to the add-on's proposal.

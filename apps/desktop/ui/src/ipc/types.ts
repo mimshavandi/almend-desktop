@@ -1102,7 +1102,6 @@ export interface NodeAddons {
   /** The Node's name. */
   node: string;
   addons: NodeAddonRow[];
-  jobs_paused: boolean;
 }
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */
