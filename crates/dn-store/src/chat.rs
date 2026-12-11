@@ -63,6 +63,7 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::summary::MIGRATION,
     // #369: the web pages a cloud model's own search cited, shown with the answer.
     "ALTER TABLE store_messages ADD COLUMN web_citations TEXT NOT NULL DEFAULT '[]';",
+    crate::retention::HINT_MIGRATION,
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -549,11 +550,35 @@ pub fn delete_all(conn: &Connection) -> Result<()> {
 }
 
 pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Result<StoredMessage> {
+    insert_message(conn, conversation_id, m, None)
+}
+
+/// Adds `m` right after the message `after` in its chat (#484: content put back after
+/// the marker it replaces), rather than at the end.
+pub fn add_message_after(conn: &Connection, after: Id, m: NewMessage) -> Result<StoredMessage> {
+    let (conversation_id, at): (String, i64) = conn
+        .query_row(
+            "SELECT conversation_id, created_at FROM store_messages WHERE id = ?1",
+            [after.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound(format!("message {after}")))?;
+    insert_message(conn, parse_id(&conversation_id)?, m, Some(at + 1))
+}
+
+fn insert_message(
+    conn: &Connection,
+    conversation_id: Id,
+    m: NewMessage,
+    created_at: Option<i64>,
+) -> Result<StoredMessage> {
     let tx = conn.unchecked_transaction()?;
     // Fail with NotFound rather than a foreign-key error.
     get_conversation(&tx, conversation_id)?;
     crate::retention::check_writable(&tx, &m.origins)?;
     let now = now_ms();
+    let created = created_at.unwrap_or(now);
     let msg = StoredMessage {
         id: Id::new(),
         conversation_id,
@@ -565,7 +590,7 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
         status: m.status,
         finish_reason: None,
         error: None,
-        created_at: now,
+        created_at: created,
         updated_at: now,
         origins: m.origins,
         redacted: false,
@@ -576,7 +601,7 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
         "INSERT INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
             finish_reason, error, created_at, updated_at, incognito, origins)
-         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, NULL, ?8, ?8, incognito, ?9
+         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, NULL, ?10, ?8, incognito, ?9
          FROM store_conversations WHERE id = ?2",
         params![
             msg.id.to_string(),
@@ -588,6 +613,7 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
             msg.status.as_str(),
             now,
             msg.origins.to_json(),
+            created,
         ],
     )?;
     // The INSERT … SELECT writes nothing for a missing chat: never report that as done.
@@ -853,6 +879,28 @@ mod tests {
 
     fn text(t: &str) -> Vec<ContentPart> {
         vec![ContentPart::Text { text: t.into() }]
+    }
+
+    /// #484: content put back goes right after the message it replaces, not at the end.
+    #[test]
+    fn a_message_added_after_another_sits_right_after_it() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap().id;
+        let first = add_message(&c, conv, NewMessage::user_text("one")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        add_message(&c, conv, NewMessage::user_text("three")).unwrap();
+        let put = add_message_after(&c, first.id, NewMessage::user_text("two")).unwrap();
+        assert_eq!(put.created_at, first.created_at + 1);
+        let texts: Vec<String> = list_messages(&c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.text())
+            .collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+        assert!(matches!(
+            add_message_after(&c, dn_core::Id::new(), NewMessage::user_text("x")),
+            Err(StoreError::NotFound(_))
+        ));
     }
 
     #[test]
