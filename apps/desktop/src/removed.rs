@@ -10,7 +10,7 @@
 
 use crate::error::{IpcError, IpcResult};
 use crate::state::AppState;
-use dn_core::chat::{ContentPart, Role, ToolCall};
+use dn_core::chat::{Role, ToolCall};
 use dn_core::origin::Origins;
 use dn_core::{CoreError, Id};
 use dn_store::chat::{MessageOutcome, MessageStatus, NewMessage, StoredMessage};
