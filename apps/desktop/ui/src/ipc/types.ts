@@ -1116,6 +1116,7 @@ export interface NodeShown {
   manifest_sha256: string;
   version: string;
   requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+  origins?: { origin: string; request_sha256: string | null }[];
 }
 
 /** A permission already in force on the Node, allowed from another computer: the dialog
@@ -1272,6 +1273,10 @@ export interface AddonOrigin {
   /** The service's name for the person: "Gmail". */
   service: string;
   granted: boolean;
+  /** "Removed from ‹Node›." and the like. */
+  note?: string | null;
+  /** False for a grant nothing asks for any more: shown, and can't be kept. */
+  keepable?: boolean;
 }
 
 export interface AddonConsentAnswer {

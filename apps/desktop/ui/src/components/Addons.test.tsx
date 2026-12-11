@@ -94,6 +94,29 @@ describe("AddonConsent", () => {
     expect(addonSetOriginGrant).not.toHaveBeenCalled();
   });
 
+  it("a grant in force that nothing asks for any more is shown, labelled, and can't be kept", () => {
+    const gone: AddonConsentRequest = {
+      ...request,
+      permissions: [{ permission: "tools.call", asked: false, allowed: false, tools: ["mcp.gmail.*"], hosts: [] }],
+      origins: [
+        { origin: "mcp:old", service: "old", granted: true, keepable: false, note: "No longer used by this add-on. It is removed when you save." },
+      ],
+    };
+    wrap(
+      <AddonConsent
+        api={api({})}
+        request={gone}
+        node="Home server"
+        shown={{ manifest_sha256: "00", version: "1", requests: [] }}
+        onDone={() => {}}
+      />,
+    );
+    const box = screen.getByLabelText("Read what old returns on Home server") as HTMLInputElement;
+    expect(box.checked).toBe(false);
+    expect(box.disabled).toBe(true);
+    expect(screen.getByText(/No longer used by this add-on/)).toBeTruthy();
+  });
+
   it("keeps the choices and says so when saving fails", async () => {
     const addonConsent = vi.fn(async () => {
       throw { code: "storage", message: "Disk full." };

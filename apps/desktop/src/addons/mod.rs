@@ -1093,15 +1093,26 @@ pub struct OriginView {
     pub origin: String,
     pub service: String,
     pub granted: bool,
+    /// Why a row stands as it does ("Removed from ‹Node›"), when it isn't an ordinary offer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    /// False for a grant in force that nothing the add-on asks for reaches any more: it is
+    /// shown so it isn't dropped unseen, and it can't be kept.
+    pub keepable: bool,
 }
 
 /// Whether the tool pattern `pattern` (an exact id or a prefix ending in `*`) can match a
 /// tool of tool server `server`.
 pub(crate) fn pattern_reaches(pattern: &str, server: &str) -> bool {
+    // A tool of `server` is `mcp.<server>.<tool>`, and a tool's own name has no dot, so what
+    // follows the probe must have none: `mcp.a.b.x` is a tool of `a.b`, not of `a`.
     let probe = format!("mcp.{server}.");
+    let own = |rest: &str| !rest.contains('.');
     match pattern.strip_suffix('*') {
-        Some(prefix) => prefix.starts_with(&probe) || probe.starts_with(prefix),
-        None => pattern.starts_with(&probe),
+        Some(prefix) => prefix
+            .strip_prefix(&probe)
+            .map_or_else(|| probe.starts_with(prefix), own),
+        None => pattern.strip_prefix(&probe).is_some_and(own),
     }
 }
 
@@ -1154,6 +1165,8 @@ fn origin_rows(
             origin: origin.clone(),
             service: crate::origins::service_name(&settings, &id),
             granted: store::has_origin_grant(&db, &manifest.id, &id).map_err(|e| e.to_string())?,
+            note: None,
+            keepable: true,
         });
     }
     Ok(out)
