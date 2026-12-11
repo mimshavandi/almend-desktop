@@ -2080,6 +2080,46 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
     });
 }
 
+/// An add-on's page (`detail`, which reads the jobs database) against switching it and
+/// listing: the jobs database is taken before the registry, never while holding it. The
+/// add-on has a job, so switching rebuilds the schedule and the page reads its runs.
+#[test]
+fn opening_an_add_ons_page_while_it_is_switched_does_not_hang() {
+    with_state(async |st| {
+        let a = TestAddon::new(
+            "notes",
+            vec![PermissionRequest::Jobs],
+            Does::CallMailFromJob,
+        );
+        Addons::install(&st, vec![Arc::new(a)]);
+        st.addons.jobs.set_budget(&st, Some(1_000_000)).unwrap();
+        let key = dn_jobs::JobKey::new(PluginId::new("notes").unwrap(), "daily");
+        st.addons.jobs.set_enabled(&st, &key, true).unwrap();
+        let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        for _ in 0..3 {
+            let (st1, st2, st3) = (Arc::clone(&st), Arc::clone(&st), Arc::clone(&st));
+            let key = key.clone();
+            jobs.push(Box::new(move || {
+                for i in 0..300 {
+                    let _ = st1.addons.set_enabled(&st1, "notes", i % 2 == 0);
+                    let _ = st1.addons.jobs.set_enabled(&st1, &key, i % 3 == 0);
+                }
+            }));
+            jobs.push(Box::new(move || {
+                for _ in 0..300 {
+                    st2.addons.detail(&st2, "notes").unwrap();
+                }
+            }));
+            jobs.push(Box::new(move || {
+                for _ in 0..300 {
+                    let _ = st3.addons.list(&st3);
+                }
+            }));
+        }
+        all_finish("the page against switching and the list", jobs);
+    });
+}
+
 /// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
 /// add-ons doesn't deadlock: the registry is locked only after the main database is read
 /// (the lock order on `Addons`; a bug W-artifacts found).
