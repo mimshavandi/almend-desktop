@@ -591,7 +591,7 @@ impl Emitter<'_, '_> {
                     return Flow::Closed;
                 }
             }
-            if self.vocab.is_eog(token) {
+            if h.stopped() || self.vocab.is_eog(token) {
                 return Flow::Stop(FinishReason::Stop);
             }
             self.generated += 1;
@@ -610,6 +610,10 @@ impl Emitter<'_, '_> {
                 if !send(self.tx, ev) {
                     return Flow::Closed;
                 }
+            }
+            // A harmony model that began a turn that isn't the assistant's.
+            if matches!(&self.parser, Reader::Harmony(h) if h.stopped()) {
+                return Flow::Stop(FinishReason::Stop);
             }
         }
         if self.generated >= self.max_new {
