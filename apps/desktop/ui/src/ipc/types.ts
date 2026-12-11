@@ -245,6 +245,8 @@ export interface StoredMessage {
   updated_at: number;
   /** The pages the model's own web search cited (#369). */
   web_citations?: WebCitation[];
+  /** Google's Search Suggestions are kept for this answer (#707); shown only in their frame. */
+  has_search_suggestions?: boolean;
 }
 
 // ---- app ----

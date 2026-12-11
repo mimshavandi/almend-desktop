@@ -8,12 +8,9 @@ import { errorMessage, type ProviderInfo } from "../ipc/types";
 import { Switch } from "./primitives";
 import { useToast } from "./toast";
 
-/** What each provider's own search needs, said before anyone turns it on (#369). */
+/** The approved help for a provider's own search (Design System, WebSearchSettings). */
 export function searchHelp(provider: ProviderInfo): string {
-  const sent = `What it searches for goes to ${provider.name}, which runs the search.`;
-  if (provider.id === "gemini")
-    return `Can't be turned on yet: Google's terms ask that its search suggestions be shown with every answer, and Almend doesn't show them yet. Gemini's page links also go through Google: opening one tells Google, and the links stop working after a while. ${sent}`;
-  return sent;
+  return `${provider.name} searches the web for this chat. What it finds goes to the model directly; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.`;
 }
 
 /** A provider model's own web search, on or off (#369). */
@@ -47,8 +44,6 @@ export function NativeSearch({
       description={searchHelp(provider)}
       ariaLabel={`Search the web with ${name}`}
       checked={on}
-      // Gemini can be turned off but not on until its search suggestions are shown (#707).
-      disabled={provider.id === "gemini" && !on}
       onCheckedChange={(v) => {
         setOn(v);
         api.setNativeWebSearch(modelRef, v).catch((e: unknown) => {

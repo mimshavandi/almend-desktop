@@ -650,19 +650,24 @@ impl Addons {
                 }
             })
             .collect();
-        let jobs = match &e.registrations {
-            Some(r) => jobs::views(state, &e.manifest.id, r),
+        let summary = summary(
+            e,
+            &st,
+            waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
+            self.refused(&e.manifest.id),
+        );
+        let plugin = e.manifest.id.clone();
+        let registrations = e.registrations.clone();
+        let manifest = e.manifest.clone();
+        // The registry lock ends here: the jobs database comes before it in the lock order.
+        drop(entries);
+        let jobs = match &registrations {
+            Some(r) => jobs::views(state, &plugin, r),
             None => Ok(Vec::new()),
         }?;
-        let manifest = e.manifest.clone();
         Ok((
             AddonDetail {
-                summary: summary(
-                    e,
-                    &st,
-                    waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-                    self.refused(&e.manifest.id),
-                ),
+                summary,
                 chats_all: matches!(st.chats, dn_plugin_api::ChatScope::All),
                 chats_projects: match &st.chats {
                     dn_plugin_api::ChatScope::Projects(p) => p.clone(),
@@ -672,7 +677,7 @@ impl Addons {
                 permissions,
                 origins: Vec::new(),
                 jobs,
-                held: jobs::held_for(state, &e.manifest.id)?,
+                held: jobs::held_for(state, &plugin)?,
                 models_local_only,
             },
             manifest,

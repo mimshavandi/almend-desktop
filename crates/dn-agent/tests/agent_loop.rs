@@ -548,6 +548,7 @@ async fn ids_already_in_history_are_never_reused() {
             }],
             tool_call_id: None,
             web_citations: vec![],
+            search_suggestions: None,
         });
         h.push(ChatMessage {
             role: Role::Tool,
@@ -555,6 +556,7 @@ async fn ids_already_in_history_are_never_reused() {
             tool_calls: vec![],
             tool_call_id: Some(id.into()),
             web_citations: vec![],
+            search_suggestions: None,
         });
     }
     let model = ScriptedModel::new(vec![
@@ -965,4 +967,55 @@ async fn an_incognito_run_says_so_to_its_tools() {
     .await
     .unwrap();
     assert_eq!(*seen.0.lock().unwrap(), [true]);
+}
+
+/// #707: Google's Search Suggestions are kept on the answer only from a Gemini model with
+/// its own search on, and only up to 64 KiB; anything else stops the run.
+#[tokio::test]
+async fn search_suggestions_only_from_gemini_with_search_on_and_within_the_cap() {
+    let suggestions = |html: String| {
+        vec![
+            text("Rust 1.99 is out."),
+            StreamEvent::SearchSuggestions { html },
+            done(FinishReason::Stop, 1, 1),
+        ]
+    };
+    let gemini = |search: bool| {
+        let mut c = LoopConfig::new(
+            "assistant.default",
+            "byok:gemini:gemini-2.5-flash".parse().unwrap(),
+        );
+        c.native_web_search = search.then_some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+        c
+    };
+    let run = |c: LoopConfig, html: String| async move {
+        let model = ScriptedModel::new(vec![suggestions(html)]);
+        run_loop(
+            &model,
+            &NotesTools::default(),
+            &c,
+            history(),
+            &CancelToken::new(),
+            &mut |_| {},
+        )
+        .await
+    };
+
+    let ok = run(gemini(true), "<div>chips</div>".into()).await.unwrap();
+    let last = ok.messages.last().unwrap();
+    assert_eq!(last.search_suggestions.as_deref(), Some("<div>chips</div>"));
+
+    let mut openai = cfg();
+    openai.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
+    for (c, html) in [
+        (gemini(false), "<div/>".to_string()),
+        (openai, "<div/>".to_string()),
+        (
+            gemini(true),
+            "x".repeat(dn_core::chat::MAX_SEARCH_SUGGESTIONS + 1),
+        ),
+    ] {
+        let err = run(c, html).await.unwrap_err();
+        assert!(matches!(err, CoreError::ModelUnavailable { .. }), "{err:?}");
+    }
 }
