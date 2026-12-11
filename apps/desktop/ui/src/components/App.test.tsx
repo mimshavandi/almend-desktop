@@ -35,7 +35,6 @@ const noAddons = {
     throw { code: "node_addons_unavailable", message: "unavailable" };
   },
   nodeAddonConsent: async () => null,
-  nodeAddonsSetPaused: async () => null,
   addonsWatch: async () => null,
   addonDetail: async () => {
     throw { code: "invalid", message: "no add-ons" };
@@ -610,6 +609,8 @@ function fakeApi() {
     setModelContextSize: async (_ref: string, tokens: number | null) =>
       ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),
+    serverAddress: async () => ({ place: "this_computer", named: false }),
+    setRemoteServerForwards: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
     watchLocalModels: async (onEvent) => {
@@ -1166,6 +1167,40 @@ describe("App", () => {
     const chosen = screen.getByRole("combobox", { name: "Project search" });
     expect(chosen.getAttribute("title")).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
     expect(chosen.querySelector(".dn-select-value")?.textContent).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
+  });
+
+  it("the Background slot says jobs wait while empty, then names a chosen model that is gone", async () => {
+    const { api } = fakeApi();
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
+      return { ...c, slots: [...c.slots, slot] };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    const picker = await screen.findByRole("combobox", { name: "Background" });
+    expect(picker.textContent).toContain("Not set");
+    expect(screen.getByText("No model chosen: background jobs that need one wait and say why.")).toBeTruthy();
+    picker.focus();
+    fireEvent.keyDown(picker, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: /dev-fake|Dev/i }));
+    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBeTruthy());
+    expect(screen.queryByText("No model chosen: background jobs that need one wait and say why.")).toBeNull();
+  });
+
+  it("a Background model that is gone shows a warning in its row", async () => {
+    const { api } = fakeApi();
+    await api.updateSettings({ slots: { chat: "local:dev-fake", fast: "local:deleted-model" }, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
+      return { ...c, slots: [...c.slots, slot] };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    expect(await screen.findByText(/deleted-model isn.t available any more\. Choose another; background jobs wait until then\./)).toBeTruthy();
   });
 
   it("recommended catalogue models carry a Recommended chip, from the catalogue's flag", async () => {

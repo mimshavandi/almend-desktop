@@ -118,13 +118,12 @@ pub const SLOTS: &[SlotInfo] = &[
         shown: true,
     },
     SlotInfo {
+        // The saved id stays `fast`, so no settings migrate (ModelSlots, #494).
         slot_id: "fast",
-        label: "Fast",
-        description: "Titles, summaries and other quick background tasks.",
+        label: "Background",
+        description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.",
         capability: Capability::Chat,
-        // Nothing uses it yet (chat titles are the first message). Show it again when
-        // something reads `slot("fast")`.
-        shown: false,
+        shown: true,
     },
     SlotInfo {
         slot_id: "embed",
@@ -245,6 +244,10 @@ pub struct RemoteModel {
     pub tool_calls_user: Option<bool>,
     #[serde(default)]
     pub embedding: bool,
+    /// Ollama only: whether it runs the model on its cloud, from `/api/show` when the list
+    /// was last read; `None` when that couldn't be read (counts as cloud, ADR-0022 §4a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_remotely: Option<bool>,
 }
 
 /// Whether `id` can name a remote server.
@@ -446,7 +449,7 @@ mod tests {
             load(&c).unwrap().slot("fast").unwrap().to_string(),
             "local:dev-fake"
         );
-        assert!(!SLOTS.iter().find(|s| s.slot_id == "fast").unwrap().shown);
+        assert!(SLOTS.iter().find(|s| s.slot_id == "fast").unwrap().shown);
     }
 
     #[test]
