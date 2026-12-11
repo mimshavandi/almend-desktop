@@ -1,6 +1,6 @@
 //! #484, ADR-0022 §5: a provider's error body never reaches a log line. A 400 can quote the
 //! prompt back, and the prompt can hold mail. The failing call goes through the agent loop,
-//! which logs `model call failed` with the error, and every span and event is captured.
+//! which logs `model call failed` with the error's kind, and every span and event is captured.
 
 mod common;
 
@@ -126,9 +126,14 @@ fn a_failed_model_call_through_the_agent_loop_logs_no_body_text() {
     );
     let leaked: Vec<&String> = all.iter().filter(|l| l.contains("SENTINEL")).collect();
     assert!(leaked.is_empty(), "body text in log lines: {leaked:#?}");
+    // Only the error's kind: not even the provider's sanitised detail.
     assert!(
         all.iter()
-            .any(|l| l.contains("HTTP 400") && l.contains("invalid_request_error")),
-        "the status and error type are logged: {all:#?}"
+            .any(|l| l.contains("error.type=model unavailable")),
+        "the error kind is logged: {all:#?}"
+    );
+    assert!(
+        !all.iter().any(|l| l.contains("invalid_request_error")),
+        "no provider error text in log lines: {all:#?}"
     );
 }
