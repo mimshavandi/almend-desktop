@@ -205,3 +205,42 @@ pub(crate) fn check_server_id(id: &str) -> Result<(), Refusal> {
 
 #[cfg(test)]
 mod tests;
+
+/// What the executor is told about the tools of a verified server: the entry's rules (a tool
+/// is never less strict than the entry says; "only listed tools" turns the rest off) and the
+/// tools the person turned off. Read from the verified entry and message, never from columns.
+/// Annotations are not trusted (as on the desktop for a server the person added), so every
+/// tool asks unless its level says otherwise; a Node runs no tool without an answer anyway.
+pub fn tool_overrides(
+    v: &server::Verified,
+    caps: &[dn_tools::McpCapability],
+) -> std::collections::HashMap<String, dn_tools::capability::CapabilityOverride> {
+    let rules = v.entry.tool_rules();
+    let mut out = std::collections::HashMap::new();
+    for cap in caps.iter().filter(|c| c.server_id == v.entry.id) {
+        let mut ov = dn_tools::capability::CapabilityOverride::default();
+        if v.tools_off.contains(&cap.tool_name) {
+            ov.disabled = true;
+        }
+        match rules.tool(&cap.tool_name) {
+            Some(t) => {
+                let seeded = dn_tools::capability::seed_risk(&cap.hints, false);
+                if t.risk > seeded {
+                    ov.risk = Some(t.risk);
+                }
+                if t.approval_required {
+                    ov.approval_required = true;
+                }
+            }
+            None if rules.only_listed => ov.disabled = true,
+            None => {}
+        }
+        if ov.approval_required
+            && let Some(r) = ov.risk
+        {
+            ov.risk = Some(dn_tools::capability::floored_risk(true, r));
+        }
+        out.insert(cap.spec.id.clone(), ov);
+    }
+    out
+}

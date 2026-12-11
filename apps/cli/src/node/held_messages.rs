@@ -100,11 +100,17 @@ pub(super) fn apply(
     signature: &str,
 ) -> Message {
     match checked_and_applied(shared, message, signature) {
-        Ok((state, signer)) => {
+        Ok((state, signer, approval)) => {
             eprintln!(
                 "dn node: {signer} answered a held call: {state} (sent by {} ({}))",
                 from.name, from.id
             );
+            // An allowed call runs now, once, with this answer as its approval.
+            if state == "approved"
+                && let Ok(id) = dn_jobs::parse_id(&approval)
+            {
+                tokio::spawn(shared.tools.clone().run_held(id));
+            }
             Message::HeldAnswered { state }
         }
         Err(r) => {
@@ -124,7 +130,7 @@ fn checked_and_applied(
     shared: &Shared,
     message: &str,
     signature: &str,
-) -> Result<(String, String), Refused> {
+) -> Result<(String, String, String), Refused> {
     let (Some(message), Some(signature)) = (b64::decode(message), b64::decode(signature)) else {
         return Err(Refused::said(
             "malformed",
@@ -198,5 +204,9 @@ fn checked_and_applied(
         (f, _) => Refused::from(f),
     })?;
     let state = state.ok_or_else(|| Refused::unavailable("the answer wrote nothing".into()))?;
-    Ok((format!("{state:?}").to_lowercase(), signer))
+    Ok((
+        format!("{state:?}").to_lowercase(),
+        signer,
+        answer.approval.clone(),
+    ))
 }

@@ -103,7 +103,12 @@ pub(super) fn add(
     message: &str,
     signature: &str,
 ) -> Message {
-    answer(from, "add a server", checked(shared, message, signature))
+    answer(
+        shared,
+        from,
+        "add a server",
+        checked(shared, message, signature),
+    )
 }
 
 /// `ConnectRemove` from `from`. The server's tokens are revoked at its service and deleted
@@ -115,6 +120,7 @@ pub(super) async fn remove(
     signature: &str,
 ) -> Message {
     answer(
+        shared,
         from,
         "remove a server",
         removed(shared, message, signature).await,
@@ -122,12 +128,14 @@ pub(super) async fn remove(
 }
 
 fn answer(
+    shared: &Shared,
     from: &dn_sync::Device,
     what: &str,
     result: Result<(String, Option<String>, String), Refused>,
 ) -> Message {
     match result {
         Ok((server, revision, signer)) => {
+            shared.tools.changed();
             eprintln!(
                 "dn node: {signer} did {what}: {server} (sent by {} ({}))",
                 from.name, from.id

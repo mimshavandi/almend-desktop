@@ -203,6 +203,7 @@ pub(super) async fn callback(
 ) -> Message {
     match finished(shared, message, signature, enc, ciphertext).await {
         Ok((server, signer)) => {
+            shared.tools.changed();
             eprintln!(
                 "dn node: {signer} finished the sign-in to {server}; the Node holds the tokens \
                  (sent by {} ({}))",

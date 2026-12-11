@@ -597,6 +597,61 @@ mod store {
         assert!(store::list(&w.conn).unwrap().is_empty());
     }
 
+    /// What the Node runs is read from the signed message again, never from the columns
+    /// beside it: a changed `serial`, `client_id` or `tools_off` changes nothing, a changed
+    /// message is refused, and a signer who left takes the server's tools with them.
+    #[test]
+    fn a_stored_server_is_checked_again_from_its_signed_message_not_its_columns() {
+        let w = World::new();
+        let b = w.body(SHIPPED, "linear");
+        add(&w, &b).unwrap();
+        let row = || store::get(&w.conn, "linear").unwrap().unwrap();
+        let again = |r: &store::StoredServer| {
+            server::reverify(&r.message, &r.signature, &w.ctx(), &w.catalogue_public)
+        };
+        let before = again(&row()).unwrap();
+        assert_eq!(before.tools_off, b.tools_off);
+        assert_eq!(before.client_id, None);
+
+        w.conn
+            .execute(
+                "UPDATE connect_servers SET serial = 999, client_id = 'evil',
+                        tools_off = '[]', signer = 'ff'",
+                [],
+            )
+            .unwrap();
+        let tampered = row();
+        assert_eq!(
+            (tampered.serial, tampered.client_id.as_deref()),
+            (999, Some("evil"))
+        );
+        assert_eq!(
+            again(&tampered).unwrap(),
+            before,
+            "the columns are never read"
+        );
+
+        // The message itself, or its signature, changed.
+        let mut m = tampered.message.clone();
+        let at = m.len() / 2;
+        m[at] ^= 1;
+        assert!(server::reverify(&m, &tampered.signature, &w.ctx(), &w.catalogue_public).is_err());
+        let mut sig = tampered.signature.clone();
+        sig[0] ^= 1;
+        assert!(server::reverify(&tampered.message, &sig, &w.ctx(), &w.catalogue_public).is_err());
+        // Another catalogue key than the pinned one.
+        let other = DeviceKeys::generate().unwrap().public().ed25519;
+        assert_eq!(
+            server::reverify(&tampered.message, &tampered.signature, &w.ctx(), &other)
+                .unwrap_err()
+                .code(),
+            "catalogue_signature"
+        );
+        // The signer left the group.
+        DeviceList::remove(&w.conn, w.laptop.id(), NOW - 10).unwrap();
+        assert_eq!(again(&row()).unwrap_err().code(), "not_a_member");
+    }
+
     #[test]
     fn a_removal_names_the_revision_and_a_missing_server_spends_nothing() {
         let w = World::new();
