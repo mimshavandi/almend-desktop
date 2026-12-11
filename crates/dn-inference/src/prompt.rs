@@ -15,6 +15,21 @@ pub struct Turn {
     pub content: String,
 }
 
+/// The turns with the leading system turn put into the first user turn (system text, a blank
+/// line, the user's text), for a chat template that refuses the system role. `None` when there
+/// is no system turn first or no user turn to put it in: the caller must not drop the system
+/// text.
+pub fn merge_system(turns: &[Turn]) -> Option<Vec<Turn>> {
+    let (first, rest) = turns.split_first()?;
+    if first.role != "system" {
+        return None;
+    }
+    let user = rest.iter().position(|t| t.role == "user")?;
+    let mut out = rest.to_vec();
+    out[user].content = format!("{}\n\n{}", first.content, out[user].content);
+    Some(out)
+}
+
 pub fn tool_system_prompt(tools: &[ToolSpec]) -> String {
     let mut s = String::from(
         "# Tools\n\nYou may call one or more functions to assist with the user query.\n\n\
@@ -199,6 +214,27 @@ pub fn split_rendered(rendered: &str, turns: &[Turn]) -> Option<Vec<Segment>> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_system_turn_goes_into_the_first_user_turn() {
+        let t = |role, c: &str| super::Turn {
+            role,
+            content: c.into(),
+        };
+        let m = super::merge_system(&[
+            t("system", "S"),
+            t("user", "U1"),
+            t("assistant", "A"),
+            t("user", "U2"),
+        ])
+        .unwrap();
+        assert_eq!(
+            m,
+            [t("user", "S\n\nU1"), t("assistant", "A"), t("user", "U2")]
+        );
+        assert!(super::merge_system(&[t("user", "U")]).is_none());
+        assert!(super::merge_system(&[t("system", "S")]).is_none());
+    }
+
     use super::*;
     use dn_core::chat::ToolCall;
 
