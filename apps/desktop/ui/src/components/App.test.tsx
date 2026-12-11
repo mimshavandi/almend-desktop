@@ -2288,6 +2288,7 @@ describe("Settings sections (#174)", () => {
         waiting: 0,
         has_jobs: false,
         cloud_refused: null,
+        budget_reached: null,
       },
     ];
     render(<App api={api} />);

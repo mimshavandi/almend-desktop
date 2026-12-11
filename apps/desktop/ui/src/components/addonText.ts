@@ -1,7 +1,7 @@
 // Words for add-on permissions, schedules and job runs (design system: AddonConsent and
 // AddonsSettings). The consent dialog and the add-on's page use the same labels.
 
-import type { AddonPermission, AddonPermissionView, JobRun, JobSchedule, MissedRunRule } from "../ipc/types";
+import type { AddonPermission, AddonPermissionView, JobDayUsage, JobRun, JobSchedule, MissedRunRule } from "../ipc/types";
 
 export const PERMISSION_ORDER: AddonPermission[] = [
   "chats.read",
@@ -84,6 +84,27 @@ export function timeText(unix: number, now: number = Date.now() / 1000): string 
   return `${d.toLocaleDateString(undefined, { day: "numeric", month: "short" })} ${t}`;
 }
 
+/** "Tokens: 3,100 today · 18,400 in the last 7 days", or the sentence for a quiet week. */
+export function tokensText(usage: JobDayUsage[]): string | null {
+  const [first] = usage;
+  if (first === undefined) return null;
+  const week = usage.reduce((n, d) => n + d.tokens, 0);
+  if (week === 0) return "No tokens used in the last 7 days";
+  return `Tokens: ${first.tokens.toLocaleString()} today · ${week.toLocaleString()} in the last 7 days`;
+}
+
+/** A day of the usage table, "Today", "Yesterday" or the date. `day` counts from 1970-01-01. */
+export function dayText(day: number, today: number): string {
+  if (day === today) return "Today";
+  if (day === today - 1) return "Yesterday";
+  return new Date(day * 86_400_000).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+}
+
+/** A run skipped because it didn't fit the daily token budget (its stored reason is the error). */
+export function isOverBudget(r: JobRun): boolean {
+  return r.outcome === "skipped" && r.error !== null;
+}
+
 export function hoursText(secs: number): string {
   const h = Math.round(secs / 3600);
   if (h >= 1) return h === 1 ? "within 1 hour" : `within ${h} hours`;
@@ -113,6 +134,7 @@ export function runText(r: JobRun): string {
         ? `Missed at ${timeText(r.scheduled_for)} · Ran late at ${timeText(r.started_at)}`
         : `Last ran ${timeText(r.started_at)}`;
     case "skipped":
+      if (r.error !== null) return `Skipped ${timeText(r.scheduled_for)}: ${r.error}`;
       return r.not_fresh
         ? `Skipped ${timeText(r.scheduled_for)}: it was no longer useful by the time Almend was open`
         : `Skipped ${timeText(r.scheduled_for)}`;

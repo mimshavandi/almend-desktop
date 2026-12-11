@@ -72,6 +72,15 @@ export function mockAddons(): AddonApi {
     ],
     question: null,
     running: false,
+    usage: [
+      { day: 20_800, runs: 1, tokens: 3_100 },
+      { day: 20_799, runs: 1, tokens: 5_200 },
+      { day: 20_798, runs: 0, tokens: 0 },
+      { day: 20_797, runs: 2, tokens: 10_100 },
+      { day: 20_796, runs: 0, tokens: 0 },
+      { day: 20_795, runs: 0, tokens: 0 },
+      { day: 20_794, runs: 0, tokens: 0 },
+    ],
   };
   let held: HeldCall[] = [
     {
@@ -94,6 +103,7 @@ export function mockAddons(): AddonApi {
     waiting: held.length,
     has_jobs: true,
     cloud_refused: null,
+    budget_reached: null,
   });
   return {
     addonsList: async () => [summary()],

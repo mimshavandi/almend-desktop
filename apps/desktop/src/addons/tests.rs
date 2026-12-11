@@ -1693,6 +1693,80 @@ mod time_zone {
         });
     }
 
+    /// The add-on's page shows each job's tokens for the last 7 days, and the row and page say
+    /// "budget reached" only for an add-on with a job turned on.
+    #[test]
+    fn the_page_shows_token_use_and_the_budget_reached() {
+        with_state(async |st| {
+            let a = TestAddon::new(
+                "notes",
+                vec![PermissionRequest::Jobs],
+                Does::CallMailFromJob,
+            );
+            let manifest = a.m.clone();
+            Addons::install(&st, vec![Arc::new(a)]);
+            let key = dn_jobs::JobKey::new(manifest.id.clone(), "daily");
+            let (source, _) = switchable("Europe/Berlin");
+            st.addons.jobs.start_with(&st, source).unwrap();
+            let today = st.addons.jobs.local_day_now().unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            st.addons.jobs.set_budget(&st, Some(1_000)).unwrap();
+            st.addons.jobs.set_enabled(&st, &key, true).unwrap();
+            {
+                let db = st.jobs_db.clone().unwrap();
+                let db = db.lock().unwrap();
+                let run = dn_jobs::store::start_run(&db, &key, now, false, 1, now).unwrap();
+                dn_jobs::budget::record_usage(&db, run, today, 400).unwrap();
+                dn_jobs::budget::record_usage(&db, run, today - 2, 250).unwrap();
+            }
+            let d = st.addons.detail(&st, "notes").unwrap();
+            let usage = &d.jobs[0].usage;
+            assert_eq!(usage.len(), 7);
+            assert_eq!(
+                (usage[0].day, usage[0].tokens, usage[0].runs),
+                (today, 400, 1)
+            );
+            assert_eq!(
+                (usage[1].tokens, usage[1].runs),
+                (0, 0),
+                "a quiet day is there, in zeros"
+            );
+            assert_eq!(usage[2].tokens, 250);
+            assert_eq!(
+                d.summary.budget_reached, None,
+                "400 of 1000 isn't the budget"
+            );
+            {
+                let db = st.jobs_db.clone().unwrap();
+                let db = db.lock().unwrap();
+                let run = dn_jobs::store::history(&db, &key, 1).unwrap()[0].id;
+                dn_jobs::budget::record_usage(&db, run, today, 700).unwrap();
+            }
+            let reached = st
+                .addons
+                .detail(&st, "notes")
+                .unwrap()
+                .summary
+                .budget_reached;
+            assert!(reached.is_some(), "1100 of 1000 is");
+            assert_eq!(st.addons.list(&st).unwrap()[0].budget_reached, reached);
+            // With its job off the add-on isn't held back, so neither the row nor the page says so.
+            st.addons.jobs.set_enabled(&st, &key, false).unwrap();
+            assert_eq!(st.addons.list(&st).unwrap()[0].budget_reached, None);
+            assert_eq!(
+                st.addons
+                    .detail(&st, "notes")
+                    .unwrap()
+                    .summary
+                    .budget_reached,
+                None
+            );
+        });
+    }
+
     /// A run's `JobContext` names the zone the job clock follows, and follows a change.
     #[test]
     fn the_job_clock_names_its_time_zone() {
