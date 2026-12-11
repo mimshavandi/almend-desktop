@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import { mockAddons } from "../ipc/mockAddons";
-import type { AddonConsentRequest } from "../ipc/types";
+import type { AddonConsentRequest, NodeShown } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
 import { AddonsPage } from "./Addons";
 import { allowedFromText } from "./NodeAddons";
@@ -344,8 +344,8 @@ describe("Settings › Add-ons › On ‹Node›", () => {
 
   it("lists what the Node reports, and its consent is signed here and sent to the Node, not decided locally", async () => {
     const m = mockAddons();
-    const nodeAddonConsent = vi.fn(async (id: string, asked: string[], answer: Parameters<Api["nodeAddonConsent"]>[2]) =>
-      m.nodeAddonConsent(id, asked, answer),
+    const nodeAddonConsent = vi.fn(async (id: string, shown: NodeShown, answer: Parameters<Api["nodeAddonConsent"]>[2]) =>
+      m.nodeAddonConsent(id, shown, answer),
     );
     const addonConsent = vi.fn(async () => null);
     const dialog = await openReview({ ...m, nodeAddonConsent, addonConsent });
@@ -356,12 +356,23 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     fireEvent.click(within(dialog).getByLabelText("Remember things between chats"));
     fireEvent.click(within(dialog).getByRole("button", { name: "Allow on Home server" }));
     await waitFor(() => expect(nodeAddonConsent).toHaveBeenCalledTimes(1));
-    expect(nodeAddonConsent).toHaveBeenCalledWith("triage", ["memory", "jobs"], {
-      allowed: ["memory"],
-      chats_all: false,
-      chats_projects: [],
-      knowledge_projects: [],
-    });
+    expect(nodeAddonConsent).toHaveBeenCalledWith(
+      "triage",
+      {
+        manifest_sha256: "a".repeat(64),
+        version: "1.0.0",
+        requests: [
+          { permission: "memory", request_sha256: "b".repeat(64) },
+          { permission: "jobs", request_sha256: "c".repeat(64) },
+        ],
+      },
+      {
+        allowed: ["memory"],
+        chats_all: false,
+        chats_projects: [],
+        knowledge_projects: [],
+      },
+    );
     expect(addonConsent).not.toHaveBeenCalled();
     // The row then says where it was allowed from.
     expect(await screen.findByText(/Allowed from Work laptop on /)).toBeTruthy();
@@ -391,6 +402,25 @@ describe("Settings › Add-ons › On ‹Node›", () => {
       ),
     ).toBeTruthy();
     expect((within(dialog).getByLabelText("Remember things between chats") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("says when the Node changed meanwhile, hasn't confirmed, or is behind a Relay", async () => {
+    for (const [code, message, expected] of [
+      ["node_changed", "The Node's add-on changed since you opened this. Review it again.", /changed since you opened this/],
+      ["node_unconfirmed", "Home server hasn't confirmed. It applies the change only if it arrives within 10 minutes.", /hasn't confirmed\. It applies the change only if it arrives/],
+      ["node_relay", "This Node is reached through a Relay. Not in this version yet.", /reached through a Relay/],
+    ] as const) {
+      const nodeAddonConsent = vi.fn(async () => {
+        throw { code, message };
+      });
+      const dialog = await openReview({ nodeAddonConsent });
+      fireEvent.click(within(dialog).getByLabelText("Remember things between chats"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Allow on Home server" }));
+      expect(await within(dialog).findByText(expected)).toBeTruthy();
+      // None of them says "Nothing was allowed" after the message may have been applied.
+      if (code === "node_unconfirmed") expect(within(dialog).queryByText(/Nothing was allowed/)).toBeNull();
+      cleanup();
+    }
   });
 
   it("an unreachable Node shows a warning with Retry and no stale list", async () => {
@@ -426,7 +456,7 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
     cleanup();
-    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", jobs_paused: false, addons: [] }) })} />);
+    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", addons: [] }) })} />);
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
   });
