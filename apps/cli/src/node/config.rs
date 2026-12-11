@@ -171,6 +171,10 @@ pub struct AddonModels {
 pub struct CheckedModel {
     /// SHA-256 of the GGUF file, lowercase hex.
     pub sha256: String,
+    /// SHA-256 of each further part of a split model, in part order (the parts after the
+    /// first, which `sha256` covers); empty for a single file.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts_sha256: Vec<String>,
     /// The person accepted the check's Warnings for this file.
     #[serde(default)]
     pub accept_warnings: bool,
@@ -594,6 +598,7 @@ mod tests {
         c.addon_models.background = Some("qwen3-4b".into());
         c.addon_models.background_checked = Some(CheckedModel {
             sha256: "ab".repeat(32),
+            parts_sha256: vec!["cd".repeat(32)],
             accept_warnings: true,
         });
         c.replace(&dir).unwrap();
