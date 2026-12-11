@@ -71,6 +71,7 @@ fn open_db(data_dir: &Path) -> Result<dn_store::Connection, String> {
         &[
             MigrationSet::new("sync", dn_sync::migrations()),
             MigrationSet::new("jobs", dn_jobs::migrations()),
+            MigrationSet::new("connect", dn_connect::store::migrations()),
         ],
     )
     .map_err(|e| format!("couldn't open the Node's database: {e}"))
@@ -186,6 +187,64 @@ fn delete_keys(
         );
     }
     Ok(deleted)
+}
+
+/// Ends the Node's sign-in to every Connect server at its service and deletes the tokens,
+/// before anything else is deleted (design note "Connect on the Node", section 5). A service
+/// that can't be reached stops the deletion with nothing else deleted, so the tokens aren't
+/// left live at the service with no record of them; run it again when it can be. A store
+/// kept as a passphrase file can't be read, so its tokens go with the file, unrevoked, and
+/// that is said.
+pub async fn end_connect_sign_ins(data_dir: &Path, env: server::Env<'_>) -> Result<usize, String> {
+    let config = NodeConfig::load(data_dir)?;
+    if !data_dir.join(DATABASE_FILE).exists() {
+        return Ok(0);
+    }
+    let rows = dn_connect::store::list(&open_db(data_dir)?)
+        .map_err(|e| format!("couldn't read the Node's Connect servers: {e}"))?;
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let store = server::open(&config.secrets.choice(), data_dir, env)
+        .map_err(|e| format!("couldn't open the secret store to end the Connect sign-ins: {e}"))?;
+    if store.report().locked {
+        eprintln!(
+            "dn node: the secret store is locked, so the Connect sign-ins can't be revoked; \
+             end them in the accounts at each service"
+        );
+        return Ok(0);
+    }
+    let key = dn_connect::pinned_catalogue_key()
+        .map_err(|e| format!("the pinned catalogue key: {e}"))?
+        .ok_or("this build has no catalogue key, so the Connect sign-ins can't be revoked")?;
+    let store: std::sync::Arc<dyn server::ServerStore> = std::sync::Arc::from(store);
+    let secrets = store as std::sync::Arc<dyn SecretStore>;
+    let oauth = dn_tools::OAuthManager::new(std::sync::Arc::new(dn_tools::DnSecrets(secrets)))
+        .named("Almend Node");
+    let mut ended = 0;
+    for row in rows {
+        let entry = dn_connect::server::stored_entry(&row.message, &key)
+            .map_err(|e| format!("couldn't read the server {}: {e}", row.server))?;
+        let cfg = dn_connect::mcp_config(&entry);
+        let stop = |e: String| {
+            format!(
+                "couldn't end the sign-in to {} at its service ({e}). Nothing was deleted; \
+                 run this again when the service can be reached",
+                row.server
+            )
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(30), oauth.revoke(&cfg)).await {
+            Ok(Ok(_)) => {}
+            Ok(Err(e)) => return Err(stop(e.to_string())),
+            Err(_) => return Err(stop("it didn't answer in time".into())),
+        }
+        oauth
+            .sign_out(&cfg)
+            .await
+            .map_err(|e| format!("couldn't delete the tokens for {}: {e}", row.server))?;
+        ended += 1;
+    }
+    Ok(ended)
 }
 
 /// Deletes everything. The caller has checked that the Node is stopped and that the person
