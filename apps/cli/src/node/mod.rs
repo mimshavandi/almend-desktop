@@ -2731,7 +2731,10 @@ mod tests {
                 .await
                 .unwrap();
             let (node, minor, addons) = transport::request_addons(&mut ch).await.unwrap();
-            assert_eq!((node.as_str(), minor), ("Home server", 2));
+            assert_eq!(
+                (node.as_str(), minor),
+                ("Home server", transport::PROTOCOL_MINOR)
+            );
             ch.send(&Message::Done).await.unwrap();
             addons
         }
@@ -3024,7 +3027,7 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.2"), "{reason}");
+        assert!(reason.contains("protocol 1.3"), "{reason}");
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();
