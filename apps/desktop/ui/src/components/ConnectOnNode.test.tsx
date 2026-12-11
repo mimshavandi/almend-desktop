@@ -131,4 +131,45 @@ describe("ConnectOnNode", () => {
     expect(within(line).getByText("Not on a Node yet: its content can't be kept off the Node's disk.")).toBeTruthy();
     expect(within(line).queryByRole("button")).toBeNull();
   });
+
+  it("a service the Node has can always be removed, even if its entry changed or is gone", async () => {
+    const { api, calls } = fake({
+      servers: [
+        ["northwind", true],
+        ["oldsvc", false],
+      ],
+      entries: [entry({ reviewed: false, node_ok: false })],
+    });
+    ui(api);
+    const rows = await screen.findAllByTestId("connect-node");
+    expect(rows).toHaveLength(2);
+    // Changed entry: Remove stays, adding and signing in don't.
+    expect(within(rows[0]!).getByRole("button", { name: "Remove Northwind Issues from Home server" })).toBeTruthy();
+    expect(within(rows[0]!).queryByRole("button", { name: /^Add / })).toBeNull();
+    // Gone from the list: still listed, Remove only, no Sign in.
+    expect(within(rows[1]!).getByRole("button", { name: "Remove oldsvc from Home server" })).toBeTruthy();
+    expect(within(rows[1]!).queryByRole("button", { name: /^Sign in/ })).toBeNull();
+    fireEvent.click(within(rows[1]!).getByRole("button", { name: "Remove oldsvc from Home server" }));
+    const dialog = await screen.findByRole("alertdialog");
+    const confirm = within(dialog).getByRole("button", { name: "Remove from Home server" });
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(confirm);
+    await waitFor(() => expect(calls).toEqual([["remove", "oldsvc"]]));
+  });
+
+  it("removing while the Node is unreachable says to try again when it is back, and changes nothing", async () => {
+    const { api } = fake({ servers: [["northwind", true]] });
+    (api as unknown as { nodeConnectRemove: () => Promise<never> }).nodeConnectRemove = async () => {
+      throw { code: "node_offline", message: "Home server is offline. Try again when Home server is back." };
+    };
+    ui(api);
+    const line = await screen.findByTestId("connect-node");
+    await within(line).findByRole("button", { name: "Remove Northwind Issues from Home server" });
+    fireEvent.click(within(line).getByRole("button", { name: "Remove Northwind Issues from Home server" }));
+    const dialog = await screen.findByRole("alertdialog");
+    const confirm = within(dialog).getByRole("button", { name: "Remove from Home server" });
+    await waitFor(() => expect((confirm as HTMLButtonElement).disabled).toBe(false));
+    fireEvent.click(confirm);
+    expect(await within(dialog).findByText("Home server is offline. Try again when Home server is back.")).toBeTruthy();
+  });
 });

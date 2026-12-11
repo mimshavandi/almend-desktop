@@ -41,8 +41,11 @@ export function ConnectOnNode({
   const on = node.kind === "ok" ? node.servers.find((s) => s.server === entry.id) : undefined;
   const offline = node.kind === "offline";
 
-  if (!entry.reviewed) return null;
-  if (!entry.node_ok) {
+  // A service the Node already has can always be removed, whatever its entry has become; only
+  // adding and signing in need a reviewed entry a Node can take.
+  const canAct = entry.reviewed && entry.node_ok;
+  if (on === undefined && !entry.reviewed) return null;
+  if (on === undefined && !entry.node_ok) {
     return (
       <div className="row connect-node" data-testid="connect-node">
         <div className="row-main">
@@ -98,7 +101,12 @@ export function ConnectOnNode({
       window.setTimeout(() => addRef.current?.focus(), 0);
     } catch (e) {
       // Kept in the dialog: nothing changed on the Node.
-      setError(errorMessage(e));
+      const code = (e as { code?: string } | null)?.code;
+      setError(
+        code === "node_unreachable" || code === "node_relay" || code === "node_offline"
+          ? `${name} is offline. Try again when ${name} is back.`
+          : errorMessage(e),
+      );
     } finally {
       setDoing(null);
     }
@@ -147,9 +155,11 @@ export function ConnectOnNode({
         <Badge tone="warning" icon={<LogIn {...ICON} aria-hidden="true" />}>
           Needs sign-in on {name}
         </Badge>
-        <Button disabled={offline} title={offlineWhy} aria-label={`Sign in to ${svc} on ${name}`} onClick={() => void signIn()}>
-          Sign in on {name}
-        </Button>
+        {canAct && (
+          <Button disabled={offline} title={offlineWhy} aria-label={`Sign in to ${svc} on ${name}`} onClick={() => void signIn()}>
+            Sign in on {name}
+          </Button>
+        )}
         <Button variant="ghost" size="sm" disabled={offline} title={offlineWhy} aria-label={`Remove ${svc} from ${name}`} onClick={() => setConfirm(true)}>
           Remove from {name}
         </Button>

@@ -121,6 +121,20 @@ fn entry(id: &str) -> IpcResult<dn_tools::catalogue::Entry> {
         .ok_or_else(|| IpcError::new("not_found", "That service isn't in the list any more."))
 }
 
+/// An entry a Node can take now (phase 1): offered, signing in in the browser, and with no
+/// data rules, whose content can't be kept off the Node's disk. Adding and signing in both
+/// ask; removal never does.
+fn takes(id: &str) -> IpcResult<dn_tools::catalogue::Entry> {
+    let e = entry(id)?;
+    if e.provider().is_some() || e.data_rules.is_some() {
+        return Err(IpcError::invalid(format!(
+            "{} isn't available on a Node yet.",
+            e.service
+        )));
+    }
+    Ok(e)
+}
+
 /// The services the paired Node has, and whether it is signed in to each.
 #[tauri::command]
 pub async fn node_connect_servers(state: AppStateRef<'_>) -> IpcResult<NodeConnect> {
@@ -147,13 +161,7 @@ pub async fn node_connect_add(
     state: AppStateRef<'_>,
     entry_id: String,
 ) -> IpcResult<NodeConnectDone> {
-    let e = entry(&entry_id)?;
-    if e.provider().is_some() || e.data_rules.is_some() {
-        return Err(IpcError::invalid(format!(
-            "{} isn't available on a Node yet.",
-            e.service
-        )));
-    }
+    let e = takes(&entry_id)?;
     let (catalogue, catalogue_sig) =
         crate::connect::shipped().map_err(|e| crate::connect::unavailable(&e))?;
     let (keys, link, mut ch) = crate::node::member_channel(state.inner()).await?;
@@ -191,7 +199,17 @@ pub async fn node_connect_remove(
         // The revision the Node holds now, so the removal names what the person saw.
         let servers = transport::request_connect_servers(&mut ch)
             .await
-            .map_err(|e| crate::node::channel_problem(&link, &e))?;
+            .map_err(|e| match e {
+                dn_sync::SyncError::Refused(reason) => IpcError::new("node_refused", reason),
+                // The Node can't be asked now: nothing changed, and removal can be tried again.
+                _ => IpcError::new(
+                    "node_offline",
+                    format!(
+                        "{} is offline. Try again when {} is back.",
+                        link.node.name, link.node.name
+                    ),
+                ),
+            })?;
         let Some(current) = servers.iter().find(|s| s.server == server) else {
             return Err(IpcError::new(
                 "node_refused",
@@ -246,7 +264,7 @@ pub async fn node_connect_signin(
     server: String,
 ) -> IpcResult<()> {
     use tauri_plugin_opener::OpenerExt;
-    let e = entry(&server)?;
+    let e = takes(&server)?;
     let host = dn_connect::server_host(&e.server.url).ok_or_else(|| {
         IpcError::new(
             "sign_in",
