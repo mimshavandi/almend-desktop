@@ -1,0 +1,23 @@
+[package]
+name = "almend-whisper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The bundled speech-to-text helper (ADR-0026 §2.1, amended): whisper.cpp with its Silero voice detector, in its own process because it can't share llama.cpp's ggml in one binary."
+
+[[bin]]
+name = "almend-whisper"
+path = "src/main.rs"
+
+[dependencies]
+dn-whisper = { path = "../dn-whisper" }
+whisper-rs = "0.16.0"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16.0", features = ["metal"] }
+
+[lints]
+workspace = true

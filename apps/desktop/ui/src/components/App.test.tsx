@@ -228,6 +228,21 @@ function fakeApi() {
     compute: null,
   });
   const api: Api = {
+    voiceStatus: async () => ({
+      settings: { dictation: null, model: null, language: null, close_on_blur: true, max_seconds: 60 },
+      models: [],
+      active_model: null,
+      dictation_on: false,
+      problem: null,
+      languages: [],
+      max_seconds_choices: [30, 60, 120, 300],
+    }),
+    voiceSetSettings: async () => {
+      throw new Error("not in these tests");
+    },
+    voiceDownload: async () => null,
+    voiceCancel: async () => null,
+    voiceTranscribe: async () => ({ text: "" }),
     mcpSandboxActivity: async () => [],
     pickMcpFolder: async () => null,
     // The Windows artifact webview has no browser equivalent.
@@ -2264,10 +2279,10 @@ describe("Settings sections (#174)", () => {
     await openSettings("General");
     const nav = screen.getByRole("navigation", { name: "Settings sections" });
     const items = within(nav).getAllByRole("button");
-    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Tools", "Skills", "Memory", "Node"]);
+    expect(items.map((b) => b.textContent)).toEqual(["General", "Models", "Voice", "Tools", "Skills", "Memory", "Node"]);
     expect(items[0]!.getAttribute("aria-current")).toBe("page");
     // Roving focus: only the open section is in the Tab order.
-    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1]);
+    expect(items.map((b) => b.tabIndex)).toEqual([0, -1, -1, -1, -1, -1, -1]);
     items[0]!.focus();
     fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
     expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
@@ -2302,6 +2317,7 @@ describe("Settings sections (#174)", () => {
       expect(within(nav).getAllByRole("button").map((b) => b.textContent)).toEqual([
         "General",
         "Models",
+        "Voice",
         "Tools",
         "Skills",
         "Memory",

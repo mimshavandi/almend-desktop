@@ -37,6 +37,9 @@
         "base-uri": "'none'",
         "form-action": "'none'"
       },
+      "headers": {
+        "Permissions-Policy": "microphone=(self)"
+      },
       "freezePrototype": false
     }
   },

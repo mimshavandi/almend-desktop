@@ -3,6 +3,8 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  VoiceSettings,
+  VoiceStatus,
   AddonViewSummary,
   HostVerb,
   RenderedView,
@@ -220,6 +222,10 @@ interface Commands {
   };
   remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
   restore_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
+  voice_status: { args: Record<string, never>; ret: VoiceStatus };
+  voice_set_settings: { args: { settings: VoiceSettings }; ret: VoiceStatus };
+  voice_download: { args: { id: string }; ret: null };
+  voice_cancel: { args: Record<string, never>; ret: null };
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
@@ -512,6 +518,15 @@ export const api = {
   /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
   removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
   restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),
+  /** Dictation (ADR-0026 stage 1): speech models and Settings › Voice. */
+  voiceStatus: () => call("voice_status", {}),
+  voiceSetSettings: (settings: VoiceSettings) => call("voice_set_settings", { settings }),
+  /** Downloads a speech model (and the voice detector); only from the person's click. */
+  voiceDownload: (id: string) => call("voice_download", { id }),
+  voiceCancel: () => call("voice_cancel", {}),
+  /** One clip, 16 kHz mono samples, sent as the raw body (no JSON). Returns the text heard. */
+  voiceTranscribe: (pcm: Float32Array): Promise<{ text: string }> =>
+    invoke<{ text: string }>("voice_transcribe", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
   renameConversation: (conversationId: Id, title: string) =>
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),

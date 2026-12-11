@@ -1,0 +1,51 @@
+// Builds the speech helper and stages it where Tauri's `externalBin` expects it
+// (ADR-0026 §2.1, amended): `apps/desktop/binaries/almend-whisper-<target triple>[.exe]`.
+//
+//   node scripts/package/stage-whisper.mjs [--target <triple>]
+//
+// A release build then lists it through `tauri.sandbox.conf.json` (macOS, Linux) or
+// `tauri.vulkan-windows.conf.json` (Windows), and Tauri puts it next to the app's own
+// executable: macOS Contents/MacOS, signed with the app, hardened runtime and notarised with
+// it; Linux /usr/bin; Windows the install folder. Development builds find the one
+// `cargo build -p almend-whisper` puts in the same `target` folder.
+
+import { execFileSync } from "node:child_process";
+import { copyFileSync, existsSync, mkdirSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { hostTriple } from "./stage-sandbox-launcher.mjs";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
+const NAME = "almend-whisper";
+
+/** Where the built helper sits: `target/[<triple>/]release/almend-whisper[.exe]`. */
+export function builtPath(triple, explicitTarget) {
+  const exe = triple.includes("windows") ? ".exe" : "";
+  return join(root, "target", ...(explicitTarget ? [triple] : []), "release", `${NAME}${exe}`);
+}
+
+/** The name Tauri's `externalBin` wants: the base name, a dash and the target triple. */
+export function stagedPath(triple) {
+  const exe = triple.includes("windows") ? ".exe" : "";
+  return join(root, "apps", "desktop", "binaries", `${NAME}-${triple}${exe}`);
+}
+
+function main(argv) {
+  const i = argv.indexOf("--target");
+  const explicitTarget = i >= 0 ? argv[i + 1] : undefined;
+  if (i >= 0 && !explicitTarget) throw new Error("--target needs a triple");
+  const triple = explicitTarget ?? hostTriple(execFileSync("rustc", ["-vV"], { encoding: "utf8" }));
+  const args = ["build", "--release", "--locked", "-p", NAME, "--bin", NAME];
+  if (explicitTarget) args.push("--target", explicitTarget);
+  execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
+  const from = builtPath(triple, explicitTarget !== undefined);
+  if (!existsSync(from)) throw new Error(`the speech helper wasn't built at ${from}`);
+  const to = stagedPath(triple);
+  mkdirSync(dirname(to), { recursive: true });
+  copyFileSync(from, to);
+  console.log(`staged ${to}`);
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2));
+}

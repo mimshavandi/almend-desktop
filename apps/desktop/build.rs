@@ -197,6 +197,12 @@ const COMMANDS: &[&str] = &[
     "add_chat_files",
     "remove_chat_file",
     "restore_chat_file",
+    // Dictation (voice.rs, ADR-0026 stage 1).
+    "voice_status",
+    "voice_set_settings",
+    "voice_download",
+    "voice_cancel",
+    "voice_transcribe",
     // The embedding-model offer (#171).
     "knowledge_status",
     "knowledge_offer",

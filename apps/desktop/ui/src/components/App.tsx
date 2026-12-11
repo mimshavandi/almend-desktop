@@ -1111,6 +1111,7 @@ function Shell({ api }: { api: Api }) {
             onAllowConsent={() => setConsentOpen(true)}
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
+            voiceApi={api}
             onSend={send}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}

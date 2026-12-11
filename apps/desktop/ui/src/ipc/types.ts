@@ -1554,3 +1554,43 @@ export type VerbTarget =
   | { open: "model_choice"; slot: "chat" | "background" }
   | { open: "addon_setting"; addon: string; key: string }
   | { open: "link"; url: string };
+
+/** Settings › Voice (voice.rs `VoiceSettings`, ADR-0026 stage 1). */
+export interface VoiceSettings {
+  /** The mic button; `null`: on once a speech model is ready. */
+  dictation: boolean | null;
+  model: string | null;
+  /** A Whisper language code; `null` detects the language. */
+  language: string | null;
+  close_on_blur: boolean;
+  max_seconds: number;
+}
+
+export type SpeechDownload =
+  | { state: "not_downloaded" }
+  | { state: "downloading"; done: number; total: number }
+  | { state: "verifying" }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
+
+export interface SpeechModelRow {
+  id: string;
+  name: string;
+  size: number;
+  memory_mb: number;
+  license: string;
+  model_card: string;
+  recommended: boolean;
+  fit: "ready" | "caution" | "wont_fit";
+  download: SpeechDownload;
+}
+
+export interface VoiceStatus {
+  settings: VoiceSettings;
+  models: SpeechModelRow[];
+  active_model: string | null;
+  dictation_on: boolean;
+  problem: string | null;
+  languages: string[];
+  max_seconds_choices: number[];
+}
