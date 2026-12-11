@@ -1,4 +1,5 @@
 import { Check, ChevronDown, ChevronRight, ExternalLink, KeyRound, LogIn, Plug, RotateCcw, TriangleAlert } from "lucide-react";
+import { CloudConsentDialog } from "./CloudConsentDialog";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type ConnectEntryView, type ConnectView, type McpServerStatus, type OwnAppInput } from "../ipc/types";
@@ -76,10 +77,22 @@ export function ConnectCard({
       return next;
     });
 
+  // Once sign-in works, a service with Google's data rules asks once about cloud models.
+  const [consentFor, setConsentFor] = useState<{ serverId: string; service: string } | null>(null);
+  const askConsent = async (serverId: string, service: string) => {
+    try {
+      const s = (await api.listMcpServers()).servers.find((x) => x.id === serverId);
+      if (s?.cloud_consent != null && !s.cloud_consent.asked) setConsentFor({ serverId, service });
+    } catch {
+      // Not asking now is safe: nothing goes to a cloud model without an answer.
+    }
+  };
+
   const signIn = async (e: ConnectEntryView, serverId: string) => {
     cancelled.current.delete(serverId);
     try {
       await api.signInMcpServer(serverId);
+      void askConsent(serverId, e.service);
     } catch (err) {
       if (!cancelled.current.has(serverId)) setError(e.id, `Couldn't add ${e.service}: ${errorMessage(err)}`);
     }
@@ -117,6 +130,7 @@ export function ConnectCard({
     if (serverId !== null) {
       cancelled.current.delete(serverId);
       await api.signInMcpServer(serverId);
+      void askConsent(serverId, e.service);
     }
   };
 
@@ -418,6 +432,15 @@ export function ConnectCard({
             onConnect={(app) => connectOwnApp(e, app)}
           />
         ))}
+      {consentFor !== null && (
+        <CloudConsentDialog
+          api={api}
+          serverId={consentFor.serverId}
+          service={consentFor.service}
+          open
+          onOpenChange={(o) => !o && setConsentFor(null)}
+        />
+      )}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>

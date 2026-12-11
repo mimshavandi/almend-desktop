@@ -39,6 +39,10 @@ interface Props {
   /** Model the next answer will use. */
   model: string | null;
   error: string | null;
+  /** The error is a cloud model refused for this service's content (#478). */
+  consent?: { server_id: string; name: string } | null;
+  onAllowConsent?: () => void;
+  onChooseLocal?: () => void;
   composerRef: RefObject<HTMLTextAreaElement | null>;
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
@@ -328,6 +332,16 @@ export function ChatView(p: Props) {
           {p.error !== null && (
             <InlineMessage tone="error">
               {p.error}
+              {p.consent != null && (
+                <span className="consent-actions">
+                  <Button size="sm" variant="ghost" aria-label={`Allow ${p.consent.name}'s content for cloud models`} onClick={() => p.onAllowConsent?.()}>
+                    Allow for {p.consent.name}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => p.onChooseLocal?.()}>
+                    Choose a local model
+                  </Button>
+                </span>
+              )}
             </InlineMessage>
           )}
         </div>
