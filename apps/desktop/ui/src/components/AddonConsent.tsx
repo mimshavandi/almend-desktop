@@ -6,6 +6,7 @@ import {
   type AddonConsentRequest,
   type AddonPermission,
   type NodeShown,
+  type NodeKept,
   type Id,
   type ProjectSummary,
 } from "../ipc/types";
@@ -25,6 +26,7 @@ export function AddonConsent({
   onDone,
   node,
   shown,
+  kept = [],
   onChanged,
 }: {
   api: Api;
@@ -37,13 +39,15 @@ export function AddonConsent({
   /** What this dialog lists, as the Node's list had it; sent back so that what is signed
    * is what was shown. Required with `node`. */
   shown?: NodeShown;
+  /** Already allowed on the Node from another computer: listed ticked. */
+  kept?: NodeKept[];
   /** The Node refused the choice: its list changed, so the caller reloads it. */
   onChanged?: () => void;
 }) {
   const toast = useToast();
   const base = useId();
   const perms = sortPermissions(request.permissions);
-  const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set());
+  const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set(kept.map((k) => k.permission)));
   const [chatsAll, setChatsAll] = useState(false);
   const [chatProjects, setChatProjects] = useState<Set<Id>>(new Set());
   const [knowledge, setKnowledge] = useState<Set<Id>>(new Set());
@@ -209,6 +213,29 @@ export function AddonConsent({
                 )}
                 {v.permission === "knowledge.search" && on &&
                   projectBoxes(knowledge, setKnowledge, "Projects it may search")}
+              </div>
+            </li>
+          );
+        })}
+        {kept.map((k) => {
+          const id = `${base}-kept-${k.permission}`;
+          return (
+            <li key={`kept-${k.request_sha256}`} className="addon-check-item">
+              <input
+                type="checkbox"
+                id={id}
+                checked={allowed.has(k.permission)}
+                aria-describedby={`${id}-d`}
+                onChange={(e) => toggle(k.permission, e.target.checked)}
+              />
+              <label htmlFor={id}>{permissionLabel(k.permission)}</label>
+              <div className="addon-check-more">
+                <span id={`${id}-d`} className="dn-help">
+                  Allowed from {k.from}
+                  {k.scope !== "" && `. ${k.scope}`}
+                  {k.hosts.length > 0 && `. ${k.hosts.join(", ")}`}
+                  {k.tools.length > 0 && `. ${k.tools.join(", ")}`}
+                </span>
               </div>
             </li>
           );

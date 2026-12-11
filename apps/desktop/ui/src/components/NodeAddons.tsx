@@ -138,6 +138,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
           api={api}
           request={reviewing.consent}
           shown={reviewing.shown}
+          kept={reviewing.kept}
           node={node}
           onChanged={() => void reload(true)}
           onDone={(answered) => {

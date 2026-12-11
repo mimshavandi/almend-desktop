@@ -39,6 +39,37 @@ pub struct NodeAddonRow {
     pub consent: ConsentRequest,
     /// What the dialog lists, to be sent back with the answer.
     pub shown: Shown,
+    /// What is in force already, allowed from another computer: the dialog lists it as its
+    /// own rows, ticked, and it is signed again only if it is left ticked.
+    pub kept: Vec<Kept>,
+}
+
+/// An allowed permission the dialog shows beside what is asked.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Kept {
+    pub permission: &'static str,
+    pub request_sha256: String,
+    /// Who allowed it.
+    pub from: String,
+    /// What it covers, in words: "All chats", "Local models only", "Including cloud models".
+    pub scope: String,
+    pub tools: Vec<String>,
+    pub hosts: Vec<String>,
+}
+
+fn scope_words(scope: &SignedScope) -> String {
+    match scope {
+        SignedScope::Models { cloud: true } => "Including cloud models".into(),
+        SignedScope::Models { cloud: false } => "Local models only".into(),
+        other => match serde_json::to_value(other) {
+            Ok(v) if v["scope"] == "all" => "All chats".into(),
+            Ok(v) => match v["projects"].as_array() {
+                Some(p) => format!("{} project{}", p.len(), if p.len() == 1 { "" } else { "s" }),
+                None => String::new(),
+            },
+            Err(_) => String::new(),
+        },
+    }
 }
 
 /// What the Node reports about its add-ons.
@@ -86,6 +117,40 @@ fn row(a: &NodeAddon) -> NodeAddonRow {
         .iter()
         .filter(|(h, _)| first || a.needs_consent.iter().any(|n| n == h))
         .collect();
+    let from = a
+        .consent
+        .as_ref()
+        .and_then(|c| c.signer_name.clone())
+        .unwrap_or_else(|| "a removed device".into());
+    // Allowed already, by a consent the Node reports, and not asked about again.
+    let kept: Vec<(Kept, serde_json::Value)> = if first {
+        Vec::new()
+    } else {
+        requests
+            .iter()
+            .filter(|(h, _)| !a.needs_consent.iter().any(|n| n == h))
+            .filter_map(|(h, req)| {
+                let entry = a.allowed.iter().find(|x| x.request_sha256 == *h)?;
+                let scope = parse_scope_for(req.permission(), &entry.scope).ok()?;
+                let (tools, hosts) = match req {
+                    PermissionRequest::ToolsCall { tools } => (tools.clone(), Vec::new()),
+                    PermissionRequest::Network { hosts } => (Vec::new(), hosts.clone()),
+                    _ => (Vec::new(), Vec::new()),
+                };
+                Some((
+                    Kept {
+                        permission: dotted(req.permission()),
+                        request_sha256: (*h).to_owned(),
+                        from: from.clone(),
+                        scope: scope_words(&scope),
+                        tools,
+                        hosts,
+                    },
+                    entry.scope.clone(),
+                ))
+            })
+            .collect()
+    };
     let shown = Shown {
         manifest_sha256: a.manifest_sha256.clone(),
         version: a.version.clone(),
@@ -94,9 +159,16 @@ fn row(a: &NodeAddon) -> NodeAddonRow {
             .map(|(h, req)| ShownRequest {
                 permission: dotted(req.permission()).to_owned(),
                 request_sha256: (*h).to_owned(),
+                kept_scope: None,
             })
+            .chain(kept.iter().map(|(k, scope)| ShownRequest {
+                permission: k.permission.to_owned(),
+                request_sha256: k.request_sha256.clone(),
+                kept_scope: Some(scope.clone()),
+            }))
             .collect(),
     };
+    let kept: Vec<Kept> = kept.into_iter().map(|(k, _)| k).collect();
     let permissions = asked
         .iter()
         .map(|(_, req)| {
@@ -152,6 +224,7 @@ fn row(a: &NodeAddon) -> NodeAddonRow {
             permissions,
         },
         shown,
+        kept,
     }
 }
 
@@ -194,6 +267,10 @@ pub struct ShownRequest {
     /// The permission as the window names it (`network`, `chats.read`).
     pub permission: String,
     pub request_sha256: String,
+    /// For what is in force already: the scope that was shown with it, which is signed
+    /// again only if the person leaves it ticked, and only if the Node still reports it.
+    #[serde(default)]
+    pub kept_scope: Option<serde_json::Value>,
 }
 
 /// One decision of a consent this computer signed: what the Node reports as in force is
@@ -348,7 +425,22 @@ pub fn build_consent(
             if s.permission != name {
                 return Err(CHANGED.to_owned());
             }
-            if answer.allowed.iter().any(|a| a == name) {
+            if let Some(kept) = &s.kept_scope {
+                // What was shown as in force must still be what the Node holds.
+                let same = addon
+                    .allowed
+                    .iter()
+                    .any(|x| x.request_sha256 == r.request_sha256 && x.scope == *kept);
+                if !same {
+                    return Err(CHANGED.to_owned());
+                }
+                let scope = parse_scope_for(permission, kept).map_err(|e| e.to_string())?;
+                if answer.allowed.iter().any(|a| a == name) {
+                    (true, scope)
+                } else {
+                    (false, unallowed_scope(permission)?)
+                }
+            } else if answer.allowed.iter().any(|a| a == name) {
                 (true, chosen_scope(permission, answer)?)
             } else {
                 (false, unallowed_scope(permission)?)
@@ -525,6 +617,7 @@ mod tests {
                     names.contains(&name).then(|| ShownRequest {
                         permission: name.to_owned(),
                         request_sha256: r.request_sha256.clone(),
+                        kept_scope: None,
                     })
                 })
                 .collect(),
@@ -807,6 +900,67 @@ mod tests {
         assert_eq!(
             row.shown.requests[0].request_sha256,
             a.permissions[1].request_sha256
+        );
+    }
+
+    /// What is in force from another computer is shown, ticked, and signed again only if it
+    /// is left ticked, with the scope that was shown (a cloud model only if shown as such).
+    #[test]
+    fn what_another_computer_allowed_is_shown_and_signed_only_if_left_ticked() {
+        let w = world();
+        let m = {
+            let mut m = twin();
+            m.permissions.push(PermissionRequest::Models);
+            m
+        };
+        let mut a = listed();
+        let req = PermissionRequest::Models;
+        a.permissions.push(NodeRequest {
+            permission: "models".into(),
+            request_sha256: hex(&permission_request_sha256(m.api_major, &req)),
+            request: serde_json::to_value(&req).unwrap(),
+        });
+        a.manifest_sha256 = hex(&manifest_sha256(&m));
+        a.enabled = true;
+        a.consent = Some(NodeConsent {
+            signer: "ab".into(),
+            signer_name: Some("Office laptop".into()),
+            signed_at: 1_796_000_000_000,
+            version: "1.0.0".into(),
+            manifest_sha256: a.manifest_sha256.clone(),
+            nonce: hex(&[1; 16]),
+            holds: true,
+        });
+        let cloud = serde_json::json!({"kind": "models", "cloud": true});
+        a.allowed = vec![NodeAllowed {
+            request_sha256: a.permissions[4].request_sha256.clone(),
+            scope: cloud.clone(),
+        }];
+        a.needs_consent = vec![a.permissions[1].request_sha256.clone()];
+        let row = view("Node", std::slice::from_ref(&a)).addons.remove(0);
+        assert_eq!(row.kept.len(), 1);
+        assert_eq!(row.kept[0].from, "Office laptop");
+        assert_eq!(row.kept[0].scope, "Including cloud models");
+        // Left ticked: signed as shown.
+        let b = build(&w, &a, &row.shown, &answer(&["network", "models"]), &[]).unwrap();
+        assert!(
+            String::from_utf8(b.message)
+                .unwrap()
+                .contains("\"cloud\":true")
+        );
+        // Unticked: not allowed.
+        let b = build(&w, &a, &row.shown, &answer(&["network"]), &[]).unwrap();
+        assert!(
+            !String::from_utf8(b.message)
+                .unwrap()
+                .contains("\"cloud\":true")
+        );
+        // The Node's scope changed after it was shown: nothing is signed.
+        let mut changed = a.clone();
+        changed.allowed[0].scope = serde_json::json!({"kind": "models", "cloud": false});
+        assert_eq!(
+            build(&w, &changed, &row.shown, &answer(&["models"]), &[]).unwrap_err(),
+            CHANGED
         );
     }
 }
