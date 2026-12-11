@@ -15,7 +15,18 @@ import {
 } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { permissionHelp, permissionLabel, ruleLabel, runText, scheduleText, sortPermissions, timeText } from "./addonText";
+import {
+  dayText,
+  isOverBudget,
+  permissionHelp,
+  permissionLabel,
+  ruleLabel,
+  runText,
+  scheduleText,
+  sortPermissions,
+  timeText,
+  tokensText,
+} from "./addonText";
 import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
 import { useToast } from "./toast";
 
@@ -374,6 +385,12 @@ function StatusBadge({ a, paused }: { a: AddonSummary; paused: boolean }) {
         Needs your OK
       </Badge>
     );
+  if (a.budget_reached !== null)
+    return (
+      <Badge tone="warning" icon={<OctagonAlert {...BADGE_ICON} aria-hidden="true" />}>
+        Budget reached · {timeText(a.budget_reached)}
+      </Badge>
+    );
   if (paused && a.has_jobs) return <Badge>Paused</Badge>;
   return null;
 }
@@ -494,6 +511,18 @@ function AddonPage({
       </div>
       {!running && a.reason !== null && <InlineMessage tone="error">{a.reason}</InlineMessage>}
       {running && a.cloud_refused !== null && <InlineMessage tone="warning">{a.cloud_refused}</InlineMessage>}
+      {running && a.budget_reached !== null && (
+        <InlineMessage
+          tone="warning"
+          action={
+            <Button size="sm" onClick={onSetBudget}>
+              Change budget
+            </Button>
+          }
+        >
+          Daily budget reached at {timeText(a.budget_reached)}. Its jobs run again tomorrow, or raise the budget.
+        </InlineMessage>
+      )}
 
       {d.permissions.length > 0 && (
         <section className="card" aria-labelledby="addon-perms-h">
@@ -757,7 +786,14 @@ function JobRow({
         <span className="dn-help">{scheduleText(job.schedule)}</span>
         <span className="dn-help">
           {latest === undefined ? (job.enabled ? "Hasn't run yet" : "Off") : runText(latest)}
+          {latest !== undefined && isOverBudget(latest) && (
+            <>
+              {" "}
+              <Badge>Over budget</Badge>
+            </>
+          )}
         </span>
+        {tokensText(job.usage) !== null && <span className="dn-help">{tokensText(job.usage)}</span>}
         <div className="addon-job-controls">
           <label className="dn-help" htmlFor={ruleId}>
             If missed
@@ -793,11 +829,38 @@ function JobRow({
             </Button>
           )}
         </div>
+        {history && job.usage[0] !== undefined && (
+          <table className="addon-usage" aria-label={`Token use by day for ${job.name}`}>
+            <caption className="dn-help">Token use by day</caption>
+            <thead>
+              <tr>
+                <th scope="col">Day</th>
+                <th scope="col">Runs</th>
+                <th scope="col">Tokens</th>
+              </tr>
+            </thead>
+            <tbody>
+              {job.usage.map((d) => (
+                <tr key={d.day}>
+                  <th scope="row">{dayText(d.day, job.usage[0]?.day ?? d.day)}</th>
+                  <td>{d.runs === 0 ? "No runs" : d.runs}</td>
+                  <td>{d.tokens.toLocaleString()}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
         {history && (
           <ul className="addon-history">
             {job.history.map((r) => (
               <li key={r.id} className="dn-help">
                 {runText(r)}
+                {isOverBudget(r) && (
+                  <>
+                    {" "}
+                    <Badge>Over budget</Badge>
+                  </>
+                )}
               </li>
             ))}
           </ul>

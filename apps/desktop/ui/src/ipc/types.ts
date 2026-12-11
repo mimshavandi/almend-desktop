@@ -1097,6 +1097,8 @@ export interface AddonSummary {
   has_jobs: boolean;
   /** Set when "Local models only" refused its last model run: the warning on its page and row. */
   cloud_refused: string | null;
+  /** Unix seconds when today's use reached the daily token budget, for an add-on with a job on. */
+  budget_reached: number | null;
 }
 
 export interface AddonPermissionView {
@@ -1143,6 +1145,16 @@ export interface AddonJob {
   /** "Run it now?", when one is waiting. */
   question: { scheduled_for: number; missed: number } | null;
   running: boolean;
+  /** The last 7 local days, newest first, today included (zeros for a quiet day); empty before the job clock runs. */
+  usage: JobDayUsage[];
+}
+
+/** What a job's runs used on one local day. */
+export interface JobDayUsage {
+  /** Days since 1970-01-01, in the person's time zone. */
+  day: number;
+  runs: number;
+  tokens: number;
 }
 
 /** A job's call held for the person. */

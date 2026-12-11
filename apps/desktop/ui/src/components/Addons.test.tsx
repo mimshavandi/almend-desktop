@@ -5,7 +5,7 @@ import { mockAddons } from "../ipc/mockAddons";
 import type { AddonConsentRequest } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
 import { AddonsPage } from "./Addons";
-import { scheduleText, runText } from "./addonText";
+import { scheduleText, runText, tokensText } from "./addonText";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -229,6 +229,56 @@ describe("Settings › Add-ons", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Open Daily brief" }));
     const page = await screen.findByTestId("addon-page-brief");
     expect(within(page).getByText(text)).toBeTruthy();
+  });
+
+  it("shows token use per job, a day table, and the budget reached on the row and the page", async () => {
+    const m = mockAddons();
+    const at = 1_800_000_000;
+    const over = {
+      id: "00000000-0000-7000-8000-000000000009",
+      job: { plugin: "brief", job: "morning" },
+      scheduled_for: at,
+      started_at: at,
+      finished_at: null,
+      late: false,
+      covers_runs: 1,
+      outcome: "skipped" as const,
+      not_fresh: false,
+      error: "The daily token budget is used up (9000 of 9000 tokens).",
+    };
+    const reached = api({
+      addonsList: async () => (await m.addonsList()).map((a) => ({ ...a, waiting: 0, needs_consent: false, budget_reached: at })),
+      addonDetail: async (id: string) => {
+        const d = await m.addonDetail(id);
+        return {
+          ...d,
+          summary: { ...d.summary, budget_reached: at },
+          jobs: d.jobs.map((j) => ({ ...j, history: [over, ...j.history] })),
+        };
+      },
+    });
+    wrap(<AddonsPage api={reached} />);
+    const row = await screen.findByTestId("addon-row-brief");
+    fireEvent.click(within(row).getByRole("button", { name: "Open Daily brief" }));
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText(/Daily budget reached at .* Its jobs run again tomorrow/)).toBeTruthy();
+    expect(within(page).getByRole("button", { name: "Change budget" })).toBeTruthy();
+    const job = within(page).getByTestId("addon-job-morning");
+    expect(within(job).getByText("Tokens: 3,100 today · 18,400 in the last 7 days")).toBeTruthy();
+    expect(within(job).getAllByText("Over budget").length).toBe(1);
+    fireEvent.click(within(job).getByRole("button", { name: "History of Morning summary" }));
+    const table = within(job).getByRole("table", { name: "Token use by day for Morning summary" });
+    expect(within(table).getByText("Today")).toBeTruthy();
+    expect(within(table).getByText("Yesterday")).toBeTruthy();
+    expect(within(table).getAllByText("No runs").length).toBe(4);
+    expect(within(job).getAllByText("Over budget").length).toBe(2);
+    fireEvent.click(within(page).getByRole("button", { name: "Add-ons" }));
+    expect(await screen.findByText(/Budget reached/)).toBeTruthy();
+  });
+
+  it("says plainly when a job used no tokens all week", () => {
+    expect(tokensText([{ day: 5, runs: 0, tokens: 0 }])).toBe("No tokens used in the last 7 days");
+    expect(tokensText([])).toBeNull();
   });
 
   it("a list that can't be read says so with Retry, and shows no stale list", async () => {
