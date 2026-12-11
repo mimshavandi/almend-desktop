@@ -804,18 +804,25 @@ mod tests {
 
     /// The real helper with a stand-in model: it starts (under the sandbox profile on macOS),
     /// answers through the framing, and says why the model can't load. Needs the helper
-    /// built next to the test binary's folder (`cargo build -p almend-whisper`); skipped
-    /// without it.
+    /// built in the workspace's `target/debug` (`cargo build -p almend-whisper`). Without
+    /// it the test is skipped, and fails instead when `DN_REQUIRE_SPEECH_HELPER` is set.
+    /// (Not found from the test binary's own path: newer Cargo puts test binaries under
+    /// `target/debug/build/…/out/`, where an earlier lookup never found the helper.)
     #[test]
     fn the_helper_runs_and_reports_a_bad_model() {
-        let Some(helper) = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent()?.parent().map(|d| d.join(HELPER)))
-            .filter(|p| p.is_file())
-        else {
-            eprintln!("skipped: no almend-whisper next to the tests");
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+        let helper = target.join("debug").join(HELPER);
+        if !helper.is_file() {
+            assert!(
+                std::env::var_os("DN_REQUIRE_SPEECH_HELPER").is_none(),
+                "no speech helper at {}: run `cargo build -p almend-whisper`",
+                helper.display()
+            );
+            eprintln!("skipped: no speech helper at {}", helper.display());
             return;
-        };
+        }
         let dir = std::env::temp_dir().join(format!("dn-voice-helper-{}", std::process::id()));
         // Not a model, but with a matching checksum: the helper must say it can't load
         // it, not crash or hang.
