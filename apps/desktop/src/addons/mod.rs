@@ -513,16 +513,21 @@ impl Addons {
     pub fn list(&self, state: &AppState) -> Result<Vec<AddonSummary>, String> {
         let db = state.db().map_err(|e| e.message)?;
         let waiting = jobs::waiting_counts(state);
+        let reached = self.budget_reached(state);
         let entries = lock(&self.entries);
         let mut v = Vec::new();
         for e in entries.iter() {
             let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
-            v.push(summary(
+            let mut s = summary(
                 e,
                 &st,
                 waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
                 self.refused(&e.manifest.id),
-            ));
+            );
+            s.budget_reached = reached
+                .at
+                .filter(|_| reached.job_on.contains(&e.manifest.id));
+            v.push(s);
         }
         v.sort_by_key(|a| a.name.to_lowercase());
         Ok(v)
@@ -605,6 +610,23 @@ impl Addons {
         Ok(())
     }
 
+    /// When today's use reached the daily token budget, and which add-ons have a job turned
+    /// on. Read before the registry is locked (the lock order on `Addons`).
+    fn budget_reached(&self, state: &AppState) -> BudgetReached {
+        let at = self.jobs.budget(state).ok().and_then(|b| b.reached_at);
+        let job_on = if at.is_some() {
+            self.loaded()
+                .into_iter()
+                .filter(|(_, _, regs)| !regs.jobs.is_empty())
+                .filter(|(m, _, regs)| jobs::any_on(state, &m.id, regs))
+                .map(|(m, _, _)| m.id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        BudgetReached { at, job_on }
+    }
+
     pub fn detail(&self, state: &AppState, id: &str) -> Result<AddonDetail, String> {
         let (mut detail, manifest) = self.detail_without_origins(state, id)?;
         // After the registry lock is released: the rows read the settings and the main
@@ -620,6 +642,7 @@ impl Addons {
     ) -> Result<(AddonDetail, dn_plugin_api::PluginManifest), String> {
         let db = state.db().map_err(|e| e.message)?;
         let waiting = jobs::waiting_counts(state);
+        let reached = self.budget_reached(state);
         let entries = lock(&self.entries);
         let e = entries
             .iter()
@@ -650,12 +673,15 @@ impl Addons {
                 }
             })
             .collect();
-        let summary = summary(
+        let mut summary = summary(
             e,
             &st,
             waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
             self.refused(&e.manifest.id),
         );
+        summary.budget_reached = reached
+            .at
+            .filter(|_| reached.job_on.contains(&e.manifest.id));
         let plugin = e.manifest.id.clone();
         let registrations = e.registrations.clone();
         let manifest = e.manifest.clone();
@@ -996,6 +1022,12 @@ pub struct ConsentAnswer {
     pub knowledge_projects: Vec<dn_core::Id>,
 }
 
+/// What the list and an add-on's page need to show "Budget reached".
+struct BudgetReached {
+    at: Option<i64>,
+    job_on: BTreeSet<PluginId>,
+}
+
 /// A row of the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AddonSummary {
@@ -1014,6 +1046,9 @@ pub struct AddonSummary {
     /// Set when "Local models only" refused its last model run: the warning on its page
     /// and row.
     pub cloud_refused: Option<String>,
+    /// Unix seconds when today's use reached the daily token budget, for an add-on with a job
+    /// turned on: its row's "Budget reached" badge and the message on its page.
+    pub budget_reached: Option<i64>,
 }
 
 fn summary(
@@ -1040,6 +1075,7 @@ fn summary(
         waiting,
         has_jobs: e.registrations.as_ref().is_some_and(|r| !r.jobs.is_empty()),
         cloud_refused: refused.map(|slot| cloud_refused_text(&e.manifest.name, slot)),
+        budget_reached: None,
     }
 }
 

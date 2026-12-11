@@ -779,6 +779,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .addon-job .row-main { gap: var(--dn-space-1); }
 .addon-job-controls { display: flex; align-items: center; gap: var(--dn-space-3); flex-wrap: wrap; }
 .addon-history { margin: 0; padding-left: var(--dn-space-4); display: grid; gap: var(--dn-space-1); }
+.addon-usage { border-collapse: collapse; font-size: var(--dn-text-sm, 0.875rem); }
+.addon-usage caption { text-align: left; padding-bottom: var(--dn-space-1); }
+.addon-usage th, .addon-usage td { text-align: left; padding: var(--dn-space-1) var(--dn-space-3) var(--dn-space-1) 0; font-weight: normal; }
+.addon-usage thead th { font-weight: 600; }
 .addon-who { margin: 0; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
 .addon-consent-list { list-style: none; margin: var(--dn-space-3) 0; padding: 0; display: grid; gap: var(--dn-space-4); }
 .addon-check-item { display: grid; grid-template-columns: max-content 1fr; gap: var(--dn-space-1) var(--dn-space-3); align-items: start; }
