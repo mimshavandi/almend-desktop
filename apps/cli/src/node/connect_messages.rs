@@ -115,8 +115,10 @@ pub(super) fn add(
     )
 }
 
-/// `ConnectRemove` from `from`. The server's tokens are revoked at its service and deleted
-/// first; if the service can't be reached the server stays, and the desktop may try again.
+/// `ConnectRemove` from `from`. The server's tokens are revoked at its service (a service
+/// that can't cancel the sign-in is a warning in the answer) and deleted first; if they
+/// can't be deleted (the secret store is locked), the server stays so the removal can be
+/// tried again.
 pub(super) async fn remove(
     shared: &Shared,
     from: &dn_sync::Device,
@@ -233,7 +235,8 @@ fn checked(shared: &Shared, message: &str, signature: &str) -> Result<Applied, R
 
 /// Checks a removal, ends the server's sign-in at its service, deletes the tokens, then
 /// removes the server. A service that can't cancel the sign-in doesn't stop it (the answer
-/// carries a warning); deleting the tokens failing does, and the same message can be sent again.
+/// carries a warning); tokens that can't be deleted do (nothing was removed, and the same
+/// message can be sent again).
 async fn removed(shared: &Shared, message: &str, signature: &str) -> Result<Applied, Refused> {
     let (message, signature) = decode(message, signature)?;
     let (envelope, name, target) = {
@@ -268,12 +271,15 @@ async fn removed(shared: &Shared, message: &str, signature: &str) -> Result<Appl
 
 /// Revokes a server's tokens at its service and deletes them from the Node's secret store.
 /// The service not cancelling is a warning, not an error: the tokens are deleted all the
-/// same. An error means they couldn't be deleted.
+/// same. An error means they couldn't be deleted, and the server stays; a locked secret
+/// store is checked first, so it asks nothing of the service either.
 async fn end_sign_in(
     shared: &Shared,
     entry: &dn_tools::catalogue::Entry,
 ) -> Result<Option<String>, Refused> {
     let config = dn_connect::mcp_config(entry);
+    let node = &shared.base.name;
+    unlocked(&*shared.secrets, &entry.id, node, &entry.service)?;
     let oauth = super::connect_signin::oauth(shared);
     let ask = std::time::Duration::from_secs(30);
     // A broken server must always be removable: a service that can't cancel the sign-in
@@ -294,11 +300,39 @@ async fn end_sign_in(
             Some(no_revocation_warning(&entry.service))
         }
     };
-    oauth
-        .sign_out(&config)
-        .await
-        .map_err(|e| Refused::unavailable(format!("deleting the tokens failed: {e}")))?;
+    oauth.sign_out(&config).await.map_err(|e| {
+        Refused::said_with(
+            "tokens_not_deleted",
+            &format!(
+                "{node} couldn't delete {}'s sign-in, so nothing was removed. Try again.",
+                entry.service
+            ),
+            e.to_string(),
+        )
+    })?;
     Ok(warning)
+}
+
+/// A locked secret store keeps the server, so no tokens are orphaned and the removal can be
+/// tried again once it is unlocked.
+fn unlocked(
+    secrets: &dyn dn_secrets::SecretStore,
+    server: &str,
+    node: &str,
+    service: &str,
+) -> Result<(), Refused> {
+    let id = dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id(server));
+    match secrets.get(&id) {
+        Err(dn_secrets::SecretError::Locked) => Err(Refused::said(
+            "store_locked",
+            format!(
+                "{node}'s secret store is locked, so Almend couldn't remove {service}'s sign-in. \
+                 Unlock it and try again."
+            ),
+        )),
+        // Other errors surface where the tokens are deleted.
+        _ => Ok(()),
+    }
 }
 
 /// What a person does themselves when a service can't cancel a sign-in.
@@ -307,4 +341,43 @@ pub(crate) fn no_revocation_warning(service: &str) -> String {
         "Almend couldn't cancel this sign-in at {service}; remove Almend's access in your \
          {service} account settings"
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Locked;
+    impl dn_secrets::SecretStore for Locked {
+        fn get(
+            &self,
+            _: &dn_secrets::SecretId,
+        ) -> Result<Option<dn_secrets::Secret>, dn_secrets::SecretError> {
+            Err(dn_secrets::SecretError::Locked)
+        }
+        fn set(
+            &self,
+            _: &dn_secrets::SecretId,
+            _: &dn_secrets::Secret,
+        ) -> Result<(), dn_secrets::SecretError> {
+            Err(dn_secrets::SecretError::Locked)
+        }
+        fn delete(&self, _: &dn_secrets::SecretId) -> Result<bool, dn_secrets::SecretError> {
+            Err(dn_secrets::SecretError::Locked)
+        }
+    }
+
+    /// A locked store refuses with the sentence, before the service is asked anything.
+    #[test]
+    fn a_locked_secret_store_keeps_the_server_with_a_sentence() {
+        let r = unlocked(&Locked, "linear", "Home server", "Linear").unwrap_err();
+        assert_eq!(r.code, "store_locked");
+        assert_eq!(
+            r.detail.as_deref(),
+            Some(
+                "Home server's secret store is locked, so Almend couldn't remove Linear's \
+                 sign-in. Unlock it and try again."
+            )
+        );
+    }
 }
