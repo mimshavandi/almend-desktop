@@ -421,6 +421,25 @@ function StatusBadge({
   );
 }
 
+/** Ollama's cloud models, and those it couldn't check, count as cloud (ADR-0022 §4a). */
+function CloudBadge({ model: m }: { model: RemoteModelView }) {
+  if (m.ollama_cloud) return <Badge tone="neutral">Ollama cloud</Badge>;
+  if (m.ollama_unchecked) return <Badge tone="warning">Not checked</Badge>;
+  return null;
+}
+
+function CloudNote({ model: m }: { model: RemoteModelView }) {
+  if (m.ollama_cloud) return <span className="dn-help">Ollama runs this model on its cloud.</span>;
+  if (m.ollama_unchecked)
+    return (
+      <span className="dn-help">
+        Almend couldn't check whether Ollama runs this model on its cloud, so it treats it as cloud. Choose Refresh to
+        check again.
+      </span>
+    );
+  return null;
+}
+
 function ModelRow({
   api,
   server,
@@ -443,10 +462,10 @@ function ModelRow({
             checked={m.tool_support === "supported"}
             onCheckedChange={onTools}
           />
-          {m.ollama_cloud && <span className="dn-help">Ollama runs this model on its cloud.</span>}
+          <CloudNote model={m} />
           {size}
         </div>
-        {m.ollama_cloud && <Badge tone="neutral">Ollama cloud</Badge>}
+        <CloudBadge model={m} />
         <span className="row-actions">
           <SetDefault modelRef={m.model_ref} name={m.id} />
         </span>
@@ -457,10 +476,10 @@ function ModelRow({
     <div className="row" data-testid="remote-model" data-model={m.id}>
       <div className="row-main">
         <span className="row-title">{m.id}</span>
-        {m.ollama_cloud && <span className="dn-help">Ollama runs this model on its cloud.</span>}
+        <CloudNote model={m} />
         {size}
       </div>
-      {m.ollama_cloud && <Badge tone="neutral">Ollama cloud</Badge>}
+      <CloudBadge model={m} />
       {m.embedding ? (
         <Badge tone="neutral">Embeddings</Badge>
       ) : m.tool_support === "supported" ? (
@@ -500,10 +519,10 @@ function AddServerForm({
   // Ask the forwarding question only for an address on this computer or the network.
   useEffect(() => {
     let live = true;
-    if (url.trim() === "") {
-      setAddress(null);
-      return;
-    }
+    // Until the new address is known, the question isn't shown (an answer then would be
+    // for the old one).
+    setAddress(null);
+    if (url.trim() === "") return;
     api
       .serverAddress(url)
       .then((a) => {
@@ -517,6 +536,11 @@ function AddServerForm({
     };
   }, [api, url]);
   const local = address !== null && address.place !== "cloud";
+  // The answer is about one address: a new place or host asks again.
+  const host = hostOf(url);
+  useEffect(() => {
+    setForwards(null);
+  }, [address?.place, host]);
 
   const add = async () => {
     if (url.trim() === "") {

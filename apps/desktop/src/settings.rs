@@ -241,6 +241,10 @@ pub struct RemoteModel {
     pub tool_calls_user: Option<bool>,
     #[serde(default)]
     pub embedding: bool,
+    /// Ollama only: whether it runs the model on its cloud, from `/api/show` when the list
+    /// was last read; `None` when that couldn't be read (counts as cloud, ADR-0022 §4a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_remotely: Option<bool>,
 }
 
 /// Whether `id` can name a remote server.

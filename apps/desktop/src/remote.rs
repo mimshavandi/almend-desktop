@@ -317,6 +317,7 @@ async fn probe(mut cfg: ProviderConfig) -> IpcResult<(ServerFamily, Vec<RemoteMo
                 tool_calls: if embedding { Some(false) } else { m.tool_calls },
                 tool_calls_user: None,
                 embedding,
+                runs_remotely: m.runs_remotely,
             }
         })
         .collect();
@@ -612,6 +613,51 @@ mod tests {
             set_forwards(&st, "far", false).is_err(),
             "nothing to ask a cloud server"
         );
+    }
+
+    #[test]
+    fn an_ollama_model_counts_as_local_only_once_ollama_said_it_runs_it_there() {
+        use dn_core::origin::Locality;
+        let (st, _) = state_with(no_keychain);
+        let mut ol = server("ol");
+        ol.family = ServerFamily::Ollama;
+        let model = |id: &str, runs_remotely| RemoteModel {
+            id: id.into(),
+            runs_remotely,
+            ..Default::default()
+        };
+        // `mine` was made with `ollama create` FROM a cloud model: no `-cloud` in its name.
+        ol.models = vec![
+            model("mine", Some(true)),
+            model("qwen3:8b", Some(false)),
+            model("unchecked", None),
+        ];
+        save_new_server(&st, ol, None).unwrap();
+        let c = set_forwards(&st, "ol", false).unwrap();
+        let where_ = |m: &str| {
+            crate::origins::locality(
+                &st.settings().unwrap(),
+                &dn_core::model::ModelRef::Remote {
+                    endpoint_id: "ol".into(),
+                    model_id: m.into(),
+                },
+            )
+        };
+        assert_eq!(where_("qwen3:8b"), Locality::LocalNetwork);
+        assert_eq!(
+            where_("mine"),
+            Locality::Cloud,
+            "Ollama runs it on its cloud"
+        );
+        assert_eq!(where_("unchecked"), Locality::Cloud, "never guessed local");
+        let view = &c.remote_servers[0].models;
+        let flags = |id: &str| {
+            let m = view.iter().find(|m| m.id == id).unwrap();
+            (m.ollama_cloud, m.ollama_unchecked)
+        };
+        assert_eq!(flags("mine"), (true, false));
+        assert_eq!(flags("unchecked"), (false, true));
+        assert_eq!(flags("qwen3:8b"), (false, false));
     }
 
     #[test]

@@ -471,9 +471,6 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
             endpoint_id,
             model_id,
         } => {
-            if is_ollama_cloud(model_id) {
-                return Locality::Cloud;
-            }
             let Some(server) = settings
                 .remote_servers
                 .iter()
@@ -481,6 +478,9 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
             else {
                 return Locality::Cloud;
             };
+            if runs_on_ollama_cloud(server, model_id) != OllamaCloud::No {
+                return Locality::Cloud;
+            }
             let local_address = url::Url::parse(&server.base_url)
                 .ok()
                 .and_then(|u| u.host_str().map(str::to_owned))
@@ -492,6 +492,30 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
             }
         }
         ModelRef::Byok { .. } => Locality::Cloud,
+    }
+}
+
+/// Whether a server's model runs on Ollama's cloud.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OllamaCloud {
+    No,
+    /// By its name, or as Ollama's `/api/show` says (a model made from a cloud model).
+    Yes,
+    /// An Ollama server whose `/api/show` for it couldn't be read: counted as cloud.
+    Unchecked,
+}
+
+/// ADR-0022 §4a: a model Ollama runs on its cloud counts as cloud whatever the server's
+/// answer, and so does an Ollama model it couldn't check. Nothing is guessed local.
+pub fn runs_on_ollama_cloud(server: &crate::settings::RemoteServer, model_id: &str) -> OllamaCloud {
+    if is_ollama_cloud(model_id) {
+        return OllamaCloud::Yes;
+    }
+    match server.model(model_id).and_then(|m| m.runs_remotely) {
+        Some(true) => OllamaCloud::Yes,
+        Some(false) => OllamaCloud::No,
+        None if server.family == dn_providers::ServerFamily::Ollama => OllamaCloud::Unchecked,
+        None => OllamaCloud::No,
     }
 }
 

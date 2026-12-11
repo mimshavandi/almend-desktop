@@ -588,6 +588,8 @@ export interface RemoteModelView {
   tool_support_reported: boolean;
   /** A model Ollama runs on its own cloud: cloud whatever the server's answer. */
   ollama_cloud: boolean;
+  /** An Ollama model it couldn't check: counted as cloud too. */
+  ollama_unchecked: boolean;
 }
 
 /** Where a model server's address is (ADR-0022 §4a); `named`: a local address given by a name. */

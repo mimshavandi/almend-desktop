@@ -461,6 +461,8 @@ pub struct RemoteModelView {
     pub tool_support_reported: bool,
     /// A model Ollama runs on its own cloud: cloud whatever the server's answer.
     pub ollama_cloud: bool,
+    /// An Ollama model whose `/api/show` couldn't be read: counted as cloud.
+    pub ollama_unchecked: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -585,7 +587,10 @@ pub fn catalog(
                 embedding: m.embedding,
                 tool_support: registry.tool_support(&model),
                 tool_support_reported: m.tool_calls.is_some(),
-                ollama_cloud: crate::origins::is_ollama_cloud(&m.id),
+                ollama_cloud: crate::origins::runs_on_ollama_cloud(r, &m.id)
+                    == crate::origins::OllamaCloud::Yes,
+                ollama_unchecked: crate::origins::runs_on_ollama_cloud(r, &m.id)
+                    == crate::origins::OllamaCloud::Unchecked,
             });
         }
         remote_servers.push(RemoteServerView {
@@ -732,6 +737,7 @@ mod tests {
             tool_calls: reported,
             tool_calls_user: user,
             embedding: false,
+            runs_remotely: None,
         }
     }
 

@@ -23,10 +23,10 @@ const ollama: RemoteServerView = {
   address: { place: "this_computer", named: false },
   forwards: null,
   models: [
-    { id: "qwen3:8b", model_ref: "remote:ollama:qwen3:8b", embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false },
-    { id: "tiny", model_ref: "remote:ollama:tiny", embedding: false, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false },
-    { id: "mystery", model_ref: "remote:ollama:mystery", embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false },
-    { id: "nomic-embed-text", model_ref: "remote:ollama:nomic-embed-text", embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false },
+    { id: "qwen3:8b", model_ref: "remote:ollama:qwen3:8b", embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+    { id: "tiny", model_ref: "remote:ollama:tiny", embedding: false, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+    { id: "mystery", model_ref: "remote:ollama:mystery", embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false, ollama_unchecked: false },
+    { id: "nomic-embed-text", model_ref: "remote:ollama:nomic-embed-text", embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
   ],
 };
 
@@ -206,6 +206,16 @@ describe("RemoteServersCard", () => {
     expect(screen.queryByTestId("named-host-help")).toBeNull();
     fireEvent.click(no);
     expect(screen.getByTestId("named-host-help").textContent).toContain("studio.local");
+    // Another address asks again.
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://localhost:11434" } });
+    await waitFor(() =>
+      expect((screen.getByRole("radio", { name: /No, it answers by itself/ }) as HTMLInputElement).checked).toBe(false),
+    );
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://studio.local:11434" } });
+    await waitFor(() =>
+      expect((screen.getByRole("radio", { name: /No, it answers by itself/ }) as HTMLInputElement).checked).toBe(false),
+    );
+    fireEvent.click(screen.getByRole("radio", { name: /No, it answers by itself/ }));
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     await waitFor(() => expect(f.calls[0]).toEqual(["add", "", "http://studio.local:11434", null, false]));
   });
@@ -257,5 +267,14 @@ describe("RemoteServersCard", () => {
     expect(within(server).queryByRole("button", { name: /Answer for/ })).toBeNull();
     expect(within(server).getByText("Ollama cloud")).toBeTruthy();
     expect(within(server).getByText("Ollama runs this model on its cloud.")).toBeTruthy();
+  });
+
+  it("counts an Ollama model it couldn't check as cloud", async () => {
+    const f = fake();
+    f.add({ ...ollama, models: [{ ...ollama.models[0]!, ollama_unchecked: true }] });
+    render(<Harness api={f.api} initial={f.catalog()} />);
+    const server = await screen.findByTestId("remote-server");
+    expect(within(server).getByText("Not checked")).toBeTruthy();
+    expect(within(server).getByText(/so it treats it as cloud/)).toBeTruthy();
   });
 });

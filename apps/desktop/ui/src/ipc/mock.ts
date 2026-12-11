@@ -1509,10 +1509,10 @@ export function createMockApi(): Api {
           address: mockAddress(url),
           forwards: mockAddress(url).place === "cloud" ? null : forwards,
           models: [
-            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false },
-            { id: "gpt-oss:120b-cloud", model_ref: ref("gpt-oss:120b-cloud"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: true },
-            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false },
-            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false },
+            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+            { id: "gpt-oss:120b-cloud", model_ref: ref("gpt-oss:120b-cloud"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: true, ollama_unchecked: false },
+            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false, ollama_unchecked: false },
+            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
           ],
         },
       ];
