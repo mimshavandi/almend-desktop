@@ -465,4 +465,21 @@ mod tests {
         assert!(!dir.join("pwned.txt").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_saved_file_gets_the_zone_identifier_on_windows() {
+        let dir = std::env::temp_dir().join(format!("almend-zone-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("plan.md");
+        std::fs::write(&file, b"x").unwrap();
+        mark_downloaded(&file).unwrap();
+        let mut stream = file.as_os_str().to_os_string();
+        stream.push(":Zone.Identifier");
+        let text = std::fs::read_to_string(stream).unwrap();
+        assert!(text.starts_with("[ZoneTransfer]\r\nZoneId=3"), "{text:?}");
+        // The file's own bytes are untouched.
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 }
