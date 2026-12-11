@@ -443,6 +443,11 @@ pub struct RemoteServerView {
     pub name: String,
     pub base_url: String,
     pub key: KeyState,
+    /// Where its address is, and whether it's a name (ADR-0022 §4a).
+    pub address: crate::remote::ServerAddress,
+    /// The person's answer: `Some(true)` it passes requests on, `Some(false)` it answers by
+    /// itself, `None` not answered.
+    pub forwards: Option<bool>,
     pub models: Vec<RemoteModelView>,
 }
 
@@ -454,6 +459,8 @@ pub struct RemoteModelView {
     pub tool_support: ToolSupport,
     /// Whether the server reported tool support itself (else the user's answer counts).
     pub tool_support_reported: bool,
+    /// A model Ollama runs on its own cloud: cloud whatever the server's answer.
+    pub ollama_cloud: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -578,6 +585,7 @@ pub fn catalog(
                 embedding: m.embedding,
                 tool_support: registry.tool_support(&model),
                 tool_support_reported: m.tool_calls.is_some(),
+                ollama_cloud: crate::origins::is_ollama_cloud(&m.id),
             });
         }
         remote_servers.push(RemoteServerView {
@@ -585,6 +593,8 @@ pub fn catalog(
             name: r.name.clone(),
             base_url: r.base_url.clone(),
             key: keys.state(&r.key_id()),
+            address: crate::remote::address_of(&r.base_url),
+            forwards: r.forwards,
             models: views,
         });
     }

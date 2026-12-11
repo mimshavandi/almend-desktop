@@ -1,5 +1,5 @@
 import { Plus, RefreshCw, Trash2, Wrench } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { type RefObject, useCallback, useEffect, useId, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
   errorMessage,
@@ -8,7 +8,9 @@ import {
   type RemoteModelView,
   type RemoteServerStatus,
   type RemoteServerView,
+  type ServerAddress,
 } from "../ipc/types";
+import { Dialog } from "./Dialog";
 import { Badge, Button, EmptyState, ICON, InlineMessage, Switch, TextField } from "./primitives";
 import { ContextSize } from "./ContextSize";
 import { SetDefault } from "./SetDefault";
@@ -24,6 +26,9 @@ const UNDO_MS = 10_000;
  * - Each model shows whether it makes tool calls, as the server reports it. When the server
  *   doesn't say, the user can turn tool calls on; nothing is assumed.
  * - Remove takes effect at once, with Undo for 10 seconds.
+ * - A server on this computer or the local network is asked whether it passes requests on
+ *   to another service (design ModelServerForwarding, ADR-0022 §4a). Until it's answered,
+ *   it counts as cloud.
  */
 export function RemoteServersCard({
   api,
@@ -41,6 +46,10 @@ export function RemoteServersCard({
   const formId = useId();
   const addRef = useRef<HTMLButtonElement>(null);
   const servers = catalog.remote_servers;
+  const [answering, setAnswering] = useState<RemoteServerView | null>(null);
+  const [announce, setAnnounce] = useState("");
+  const changeRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const returnTo = useRef<HTMLElement | null>(null);
 
   const check = useCallback(
     async (id: string) => {
@@ -161,9 +170,32 @@ export function RemoteServersCard({
               <span className="dn-help">
                 {s.base_url} · {s.models.length === 1 ? "1 model" : `${s.models.length} models`}
               </span>
+              <PlaceHelp
+                server={s}
+                onAnswer={(el) => {
+                  returnTo.current = el;
+                  setAnswering(s);
+                }}
+              />
             </div>
             <StatusBadge status={status[s.id]} keyState={s.key} onRetry={() => void check(s.id)} />
+            <PlaceBadge server={s} />
             <div className="row-actions">
+              {s.address.place !== "cloud" && s.forwards !== null && (
+                <Button
+                  variant="ghost"
+                  ref={(el) => {
+                    changeRefs.current[s.id] = el;
+                  }}
+                  aria-label={`Change where ${s.name} answers`}
+                  onClick={(e) => {
+                    returnTo.current = e.currentTarget;
+                    setAnswering(s);
+                  }}
+                >
+                  Change
+                </Button>
+              )}
               <Button
                 variant="secondary"
                 loading={busy === `refresh:${s.id}`}
@@ -194,7 +226,164 @@ export function RemoteServersCard({
           ))}
         </div>
       ))}
+      <div className="dn-visually-hidden" role="status" aria-live="polite" data-testid="forwarding-announce">
+        {announce}
+      </div>
+      {answering !== null && (
+        <ForwardingDialog
+          server={answering}
+          returnTo={returnTo}
+          onCancel={() => setAnswering(null)}
+          onSave={async (forwards) => {
+            const c = await api.setRemoteServerForwards(answering.id, forwards);
+            onCatalog(c);
+            const id = answering.id;
+            const saved = c.remote_servers.find((r) => r.id === id);
+            // Focus goes to the row's Change button, which exists once it's answered.
+            returnTo.current = null;
+            setAnswering(null);
+            setTimeout(() => changeRefs.current[id]?.focus(), 0);
+            if (saved !== undefined) setAnnounce(`${saved.name}: ${placeLabel(saved)}`);
+          }}
+        />
+      )}
     </section>
+  );
+}
+
+/** The Badge text for where a server answers. */
+function placeLabel(s: RemoteServerView): string {
+  if (s.address.place === "cloud") return "Cloud";
+  if (s.forwards === null) return "Not answered";
+  if (s.forwards) return "Passes requests on";
+  return s.address.place === "this_computer" ? "On this computer" : "On your network";
+}
+
+function PlaceBadge({ server: s }: { server: RemoteServerView }) {
+  return (
+    <Badge tone={s.address.place !== "cloud" && s.forwards === null ? "warning" : "neutral"}>
+      {placeLabel(s)}
+    </Badge>
+  );
+}
+
+/** The help line under the address, with Answer while it isn't answered. */
+function PlaceHelp({ server: s, onAnswer }: { server: RemoteServerView; onAnswer: (el: HTMLElement) => void }) {
+  if (s.address.place === "cloud" || s.forwards === false) return null;
+  if (s.forwards === true) return <span className="dn-help">Almend treats it as a cloud service.</span>;
+  return (
+    <span className="dn-help">
+      Almend treats it as a cloud service. Answer to change that.{" "}
+      <Button size="sm" variant="ghost" aria-label={`Answer for ${s.name}`} onClick={(e) => onAnswer(e.currentTarget)}>
+        Answer
+      </Button>
+    </span>
+  );
+}
+
+/**
+ * Does this server send requests on to another service? Neither answer is preselected.
+ * `host` is the address's host when it's a name, for the help under "answers by itself".
+ */
+function ForwardingQuestion({
+  value,
+  onChange,
+  namedHost,
+  help,
+}: {
+  value: boolean | null;
+  onChange: (forwards: boolean) => void;
+  namedHost: string | null;
+  help: string;
+}) {
+  const name = useId();
+  const helpId = useId();
+  return (
+    <fieldset className="mcp-kind" aria-describedby={helpId} data-testid="forwarding-question">
+      <legend>Does this server send requests on to another service?</legend>
+      <label>
+        <input type="radio" name={name} checked={value === false} onChange={() => onChange(false)} />
+        No, it answers by itself
+        <span className="dn-help"> Like Ollama or LM Studio running a model on this computer.</span>
+      </label>
+      <label>
+        <input type="radio" name={name} checked={value === true} onChange={() => onChange(true)} />
+        Yes, it passes them on
+        <span className="dn-help"> Like a proxy or gateway that sends them to a cloud provider.</span>
+      </label>
+      <p className="dn-help" id={helpId}>
+        {help}
+      </p>
+      {value === false && namedHost !== null && (
+        <p className="dn-help" data-testid="named-host-help">
+          Almend trusts this server by its name, {namedHost}. If that name could later point to another machine, use its IP
+          address instead.
+        </p>
+      )}
+    </fieldset>
+  );
+}
+
+function hostOf(url: string): string | null {
+  try {
+    return new URL(url.trim()).hostname;
+  } catch {
+    return null;
+  }
+}
+
+function ForwardingDialog({
+  server: s,
+  returnTo,
+  onCancel,
+  onSave,
+}: {
+  server: RemoteServerView;
+  returnTo: RefObject<HTMLElement | null>;
+  onCancel: () => void;
+  onSave: (forwards: boolean) => Promise<void>;
+}) {
+  const [value, setValue] = useState<boolean | null>(s.forwards);
+  const [saving, setSaving] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const save = async () => {
+    if (value === null) return;
+    setSaving(true);
+    setFailed(false);
+    try {
+      await onSave(value);
+    } catch {
+      setFailed(true);
+      setSaving(false);
+    }
+  };
+  return (
+    <Dialog
+      open
+      onOpenChange={(o) => {
+        if (!o) onCancel();
+      }}
+      title={`Where ${s.name} answers`}
+      size="medium"
+      returnFocusTo={returnTo}
+      testId="forwarding-dialog"
+    >
+      <ForwardingQuestion
+        value={value}
+        onChange={setValue}
+        namedHost={s.address.named ? hostOf(s.base_url) : null}
+        help="Content from services like Gmail goes to a local server without asking. To a cloud one, only if you've allowed it."
+      />
+      {failed && <InlineMessage tone="error">Couldn't save your answer. Try again.</InlineMessage>}
+      <div className="mcp-form-actions">
+        <Button variant="ghost" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button variant="primary" loading={saving} disabled={value === null} onClick={() => void save()}>
+          Save
+        </Button>
+      </div>
+    </Dialog>
   );
 }
 
@@ -254,8 +443,10 @@ function ModelRow({
             checked={m.tool_support === "supported"}
             onCheckedChange={onTools}
           />
+          {m.ollama_cloud && <span className="dn-help">Ollama runs this model on its cloud.</span>}
           {size}
         </div>
+        {m.ollama_cloud && <Badge tone="neutral">Ollama cloud</Badge>}
         <span className="row-actions">
           <SetDefault modelRef={m.model_ref} name={m.id} />
         </span>
@@ -266,8 +457,10 @@ function ModelRow({
     <div className="row" data-testid="remote-model" data-model={m.id}>
       <div className="row-main">
         <span className="row-title">{m.id}</span>
+        {m.ollama_cloud && <span className="dn-help">Ollama runs this model on its cloud.</span>}
         {size}
       </div>
+      {m.ollama_cloud && <Badge tone="neutral">Ollama cloud</Badge>}
       {m.embedding ? (
         <Badge tone="neutral">Embeddings</Badge>
       ) : m.tool_support === "supported" ? (
@@ -301,6 +494,29 @@ function AddServerForm({
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [address, setAddress] = useState<ServerAddress | null>(null);
+  const [forwards, setForwards] = useState<boolean | null>(null);
+
+  // Ask the forwarding question only for an address on this computer or the network.
+  useEffect(() => {
+    let live = true;
+    if (url.trim() === "") {
+      setAddress(null);
+      return;
+    }
+    api
+      .serverAddress(url)
+      .then((a) => {
+        if (live) setAddress(a);
+      })
+      .catch(() => {
+        if (live) setAddress(null);
+      });
+    return () => {
+      live = false;
+    };
+  }, [api, url]);
+  const local = address !== null && address.place !== "cloud";
 
   const add = async () => {
     if (url.trim() === "") {
@@ -310,7 +526,7 @@ function AddServerForm({
     setBusy(true);
     setError(null);
     try {
-      const c = await api.addRemoteServer(name, url, key.trim() === "" ? null : key);
+      const c = await api.addRemoteServer(name, url, key.trim() === "" ? null : key, local ? forwards : null);
       onCatalog(c);
       const added = c.remote_servers.at(-1);
       const n = added?.models.length ?? 0;
@@ -353,6 +569,14 @@ function AddServerForm({
           if (error !== null) setError(null);
         }}
       />
+      {local && (
+        <ForwardingQuestion
+          value={forwards}
+          onChange={setForwards}
+          namedHost={address.named ? hostOf(url) : null}
+          help="Not sure? Leave it. Almend treats it as a cloud service until you answer."
+        />
+      )}
       <TextField
         label="Name (optional)"
         value={name}

@@ -127,6 +127,8 @@ const COMMANDS: &[&str] = &[
     "restore_remote_server",
     "check_remote_server",
     "set_remote_model_tools",
+    "server_address",
+    "set_remote_server_forwards",
     "delete_provider_key",
     "restore_provider_key",
     "watch_tools",

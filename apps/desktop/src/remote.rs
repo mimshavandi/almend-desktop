@@ -26,8 +26,11 @@ pub async fn add_remote_server(
     name: String,
     base_url: String,
     api_key: Option<String>,
+    forwards: Option<bool>,
 ) -> IpcResult<ModelCatalog> {
     let url = dn_providers::check_server_url(&base_url).map_err(|e| IpcError::invalid(e.0))?;
+    // Asked only for a local address (ADR-0022 §4a); any other server is cloud anyway.
+    let forwards = forwards.filter(|_| address_of(url.as_str()).place != ServerPlace::Cloud);
     let key = clean_key(api_key)?;
     let name = clean_name(&name, url.host_str().unwrap_or("Server"))?;
     let existing = blocking(&state, |s| Ok(s.settings()?.remote_servers)).await?;
@@ -50,9 +53,9 @@ pub async fn add_remote_server(
         base_url: url.to_string(),
         family,
         models,
-        // Not answered yet: it counts as cloud until the person says (ADR-0022 §4a). The
-        // answer is about this address: a future "edit address" must reset it to None.
-        forwards: None,
+        // `None` (not answered) counts as cloud (ADR-0022 §4a). The answer is about this
+        // address: a future "edit address" must reset it to None.
+        forwards,
     };
     blocking(&state, move |s| save_new_server(s, server, key)).await
 }
@@ -327,6 +330,97 @@ fn find<'a>(servers: &'a [RemoteServer], id: &str) -> IpcResult<&'a RemoteServer
         .ok_or_else(|| IpcError::invalid("This server was already removed."))
 }
 
+/// Where a server's address is, for the forwarding question (ADR-0022 §4a).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ServerPlace {
+    ThisComputer,
+    Network,
+    /// Not a local address: the server counts as cloud and nothing is asked.
+    Cloud,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct ServerAddress {
+    pub place: ServerPlace,
+    /// A local address given by a name (`nas`, `studio.local`), which could later point to
+    /// another machine; `localhost` and IP addresses aren't.
+    pub named: bool,
+}
+
+/// Where `base_url` is, by the same test as `origins::locality`
+/// ([`dn_providers::is_local_host`]).
+pub fn address_of(base_url: &str) -> ServerAddress {
+    let cloud = ServerAddress {
+        place: ServerPlace::Cloud,
+        named: false,
+    };
+    let Some(host) = url::Url::parse(base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+    else {
+        return cloud;
+    };
+    if !dn_providers::is_local_host(&host) {
+        return cloud;
+    }
+    let h = host
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim_end_matches('.')
+        .to_ascii_lowercase();
+    let ip = h.parse::<std::net::IpAddr>().ok();
+    let this = h == "localhost"
+        || h.ends_with(".localhost")
+        || ip.is_some_and(|ip| match ip {
+            std::net::IpAddr::V4(v4) => v4.is_loopback(),
+            std::net::IpAddr::V6(v6) => {
+                v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback())
+            }
+        });
+    ServerAddress {
+        place: if this {
+            ServerPlace::ThisComputer
+        } else {
+            ServerPlace::Network
+        },
+        named: ip.is_none() && !this,
+    }
+}
+
+/// Where an address typed in the add form is, so the form asks the forwarding question
+/// only for a local one. Refused for an address the server can't be added at.
+#[tauri::command]
+pub fn server_address(base_url: String) -> IpcResult<ServerAddress> {
+    let url = dn_providers::check_server_url(&base_url).map_err(|e| IpcError::invalid(e.0))?;
+    Ok(address_of(url.as_str()))
+}
+
+/// The person's answer: whether a server at a local address sends requests on to another
+/// service (ADR-0022 §4a). Applies from the next message. Refused for a server that isn't at
+/// a local address: it counts as cloud whatever the answer.
+#[tauri::command]
+pub async fn set_remote_server_forwards(
+    state: AppStateRef<'_>,
+    server_id: String,
+    forwards: bool,
+) -> IpcResult<ModelCatalog> {
+    blocking(&state, move |s| set_forwards(s, &server_id, forwards)).await
+}
+
+fn set_forwards(s: &AppState, server_id: &str, forwards: bool) -> IpcResult<ModelCatalog> {
+    let mut settings = s.settings()?;
+    let r = find_mut(&mut settings.remote_servers, server_id)?;
+    if address_of(&r.base_url).place == ServerPlace::Cloud {
+        return Err(IpcError::invalid(
+            "This server isn't on this computer or your network, so it counts as cloud.",
+        ));
+    }
+    r.forwards = Some(forwards);
+    s.save_settings(&settings)?;
+    catalog(s)
+}
+
 fn find_mut<'a>(servers: &'a mut [RemoteServer], id: &str) -> IpcResult<&'a mut RemoteServer> {
     servers
         .iter_mut()
@@ -447,6 +541,77 @@ mod tests {
 
     fn no_keychain() -> SecretError {
         SecretError::Unavailable("no Secret Service".into())
+    }
+
+    #[test]
+    fn an_address_is_on_this_computer_the_network_or_the_cloud() {
+        let at = |u: &str| {
+            let a = address_of(u);
+            (a.place, a.named)
+        };
+        use ServerPlace::*;
+        assert_eq!(at("http://localhost:11434/v1"), (ThisComputer, false));
+        assert_eq!(at("http://127.0.0.1:1234/v1"), (ThisComputer, false));
+        assert_eq!(at("http://[::1]:8080/v1"), (ThisComputer, false));
+        assert_eq!(at("http://192.168.1.20:11434/v1"), (Network, false));
+        assert_eq!(at("http://studio.local:11434/v1"), (Network, true));
+        assert_eq!(at("http://nas:11434/v1"), (Network, true));
+        assert_eq!(at("https://api.example.com/v1"), (Cloud, false));
+    }
+
+    #[test]
+    fn the_answer_decides_whether_a_local_server_counts_as_local() {
+        use dn_core::origin::Locality;
+        let (st, _) = state_with(no_keychain);
+        let mut lan = server("lan");
+        lan.base_url = "http://192.168.1.20:11434/v1".into();
+        lan.models = vec![
+            RemoteModel {
+                id: "llama3".into(),
+                ..Default::default()
+            },
+            RemoteModel {
+                id: "gpt-oss:120b-cloud".into(),
+                ..Default::default()
+            },
+        ];
+        save_new_server(&st, lan, None).unwrap();
+        let mut far = server("far");
+        far.base_url = "https://api.example.com/v1".into();
+        save_new_server(&st, far, None).unwrap();
+        let where_ = |model: &str| {
+            crate::origins::locality(
+                &st.settings().unwrap(),
+                &dn_core::model::ModelRef::Remote {
+                    endpoint_id: "lan".into(),
+                    model_id: model.into(),
+                },
+            )
+        };
+
+        assert_eq!(
+            where_("llama3"),
+            Locality::Cloud,
+            "not answered counts as cloud"
+        );
+        let c = set_forwards(&st, "lan", false).unwrap();
+        assert_eq!(where_("llama3"), Locality::LocalNetwork);
+        assert_eq!(
+            where_("gpt-oss:120b-cloud"),
+            Locality::Cloud,
+            "Ollama's cloud"
+        );
+        let view = c.remote_servers.iter().find(|r| r.id == "lan").unwrap();
+        assert_eq!(view.forwards, Some(false));
+        assert_eq!(view.address.place, ServerPlace::Network);
+        assert!(view.models.iter().any(|m| m.ollama_cloud));
+
+        set_forwards(&st, "lan", true).unwrap();
+        assert_eq!(where_("llama3"), Locality::Cloud, "passes requests on");
+        assert!(
+            set_forwards(&st, "far", false).is_err(),
+            "nothing to ask a cloud server"
+        );
     }
 
     #[test]

@@ -129,6 +129,8 @@
     "allow-restore-remote-server",
     "allow-check-remote-server",
     "allow-set-remote-model-tools",
+    "allow-server-address",
+    "allow-set-remote-server-forwards",
     "allow-watch-tools",
     "allow-respond-approval",
     "allow-list-unknown-outcomes",

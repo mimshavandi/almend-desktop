@@ -415,6 +415,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             remote::restore_remote_server,
             remote::check_remote_server,
             remote::set_remote_model_tools,
+            remote::server_address,
+            remote::set_remote_server_forwards,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,

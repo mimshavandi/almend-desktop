@@ -586,6 +586,14 @@ export interface RemoteModelView {
   tool_support: ToolSupport;
   /** The server said it itself (otherwise the user's answer, or nothing, counts). */
   tool_support_reported: boolean;
+  /** A model Ollama runs on its own cloud: cloud whatever the server's answer. */
+  ollama_cloud: boolean;
+}
+
+/** Where a model server's address is (ADR-0022 §4a); `named`: a local address given by a name. */
+export interface ServerAddress {
+  place: "this_computer" | "network" | "cloud";
+  named: boolean;
 }
 
 /** Whether a model server answers now (from `check_remote_server`). */
@@ -600,6 +608,9 @@ export interface RemoteServerView {
   name: string;
   base_url: string;
   key: KeyState;
+  address: ServerAddress;
+  /** Whether it passes requests on to another service, as the person answered; null: not answered. */
+  forwards: boolean | null;
   models: RemoteModelView[];
 }
 
