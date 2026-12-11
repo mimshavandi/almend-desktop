@@ -88,6 +88,21 @@ fn slot_label(slot: ModelSlot) -> &'static str {
     }
 }
 
+/// What a Background run on a cloud model says under a consent that covered the Chat
+/// model's provider only.
+pub fn background_cloud_needs_new_consent(name: &str) -> String {
+    format!(
+        "{name} didn\u{2019}t run: your Background model is a cloud model, and {name} may only \
+         use your Chat model\u{2019}s provider."
+    )
+}
+
+fn cloud_consent_version(app: &AppState, caller: &Caller) -> Result<i64, PluginError> {
+    let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
+    store::cloud_consent_version(&db, &caller.plugin_id)
+        .map_err(|e| PluginError::failed(format!("the local database failed: {e}")))
+}
+
 fn local_only(app: &AppState, caller: &Caller) -> Result<bool, PluginError> {
     let db = app.db().map_err(|e| PluginError::unavailable(e.message))?;
     store::models_local_only(&db, &caller.plugin_id)
@@ -355,6 +370,17 @@ async fn run_model_of(
                 return Err(PluginError::new(
                     ErrorKind::NotAllowed,
                     super::cloud_refused_text(&caller.plugin_name, slot_label(slot)),
+                ));
+            }
+            // A consent given for the Chat model's provider doesn't cover a Background model in
+            // the cloud: refused until the person confirms the wording for both.
+            if matches!(slot, ModelSlot::Background)
+                && !matches!(model, ModelRef::Local { .. })
+                && cloud_consent_version(&app, &caller)? < 2
+            {
+                return Err(PluginError::new(
+                    ErrorKind::NotAllowed,
+                    background_cloud_needs_new_consent(&caller.plugin_name),
                 ));
             }
             let settings = app
@@ -927,6 +953,51 @@ mod tests {
             super::super::cloud_refused_text("Mailer", "Background")
         );
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// A "Local models only: off" consent given for the Chat model's provider (version 1, every
+    /// consent made so far) doesn't cover a Background model in the cloud.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_cloud_consent_covers_chat_but_not_a_cloud_background_model() {
+        let rec = Arc::new(Rec::default());
+        let st = state("remote:box:big-model", rec.clone());
+        store::set_models_local_only(&st.db().unwrap(), &caller().plugin_id, false).unwrap();
+        assert_eq!(
+            store::cloud_consent_version(&st.db().unwrap(), &caller().plugin_id).unwrap(),
+            1
+        );
+        let mut settings = st.settings().unwrap();
+        let model = settings.slots["chat"].clone();
+        settings.slots.insert("fast".into(), model);
+        st.save_settings(&settings).unwrap();
+        let e = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Background,
+            prompt(),
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
+        assert_eq!(e.message, background_cloud_needs_new_consent("Mailer"));
+        assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
+        // Chat keeps working on the same consent: it isn't refused for it.
+        let r = run(
+            Arc::clone(&st),
+            caller(),
+            ModelSlot::Chat,
+            prompt(),
+            Default::default(),
+        )
+        .await;
+        assert!(
+            r.as_ref().map_or_else(
+                |e| e.message != background_cloud_needs_new_consent("Mailer"),
+                |_| true
+            ),
+            "{r:?}"
+        );
     }
 
     #[tokio::test(flavor = "multi_thread")]

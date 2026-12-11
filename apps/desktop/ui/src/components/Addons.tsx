@@ -403,8 +403,8 @@ function LocalOnlyRow({
   const help = !allowed
     ? "Allow “Use your models” first."
     : on
-      ? `${name} uses your Chat and Background models only when they run on this computer.`
-      : `${name} uses your Chat and Background models wherever they run, including in the cloud. What it reads goes to them.`;
+      ? `${name} uses your Chat model only when it runs on this computer.`
+      : `${name} uses your Chat model wherever it runs, including in the cloud. What it reads goes to that model.`;
   const ask = async () => {
     setError(null);
     try {
@@ -450,7 +450,7 @@ function LocalOnlyRow({
         }}
       >
         <p>
-          What {name} reads (your chats, files or tool results) may then be sent to your models&rsquo; providers.
+          What {name} reads (your chats, files or tool results) may then be sent to your Chat model&rsquo;s provider.
         </p>
       </ConfirmDialog>
     </>
