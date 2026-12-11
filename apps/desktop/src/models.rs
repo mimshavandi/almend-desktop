@@ -449,6 +449,11 @@ pub struct RemoteServerView {
     pub name: String,
     pub base_url: String,
     pub key: KeyState,
+    /// Where its address is, and whether it's a name (ADR-0022 §4a).
+    pub address: crate::remote::ServerAddress,
+    /// The person's answer: `Some(true)` it passes requests on, `Some(false)` it answers by
+    /// itself, `None` not answered.
+    pub forwards: Option<bool>,
     /// Chats on it can send content to a cloud (ADR-0022 §4a), by the same rule as `origins::locality`.
     pub cloud: bool,
     pub models: Vec<RemoteModelView>,
@@ -462,6 +467,10 @@ pub struct RemoteModelView {
     pub tool_support: ToolSupport,
     /// Whether the server reported tool support itself (else the user's answer counts).
     pub tool_support_reported: bool,
+    /// A model Ollama runs on its own cloud: cloud whatever the server's answer.
+    pub ollama_cloud: bool,
+    /// An Ollama model whose `/api/show` couldn't be read: counted as cloud.
+    pub ollama_unchecked: bool,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -587,6 +596,10 @@ pub fn catalog(
                 embedding: m.embedding,
                 tool_support: registry.tool_support(&model),
                 tool_support_reported: m.tool_calls.is_some(),
+                ollama_cloud: crate::origins::runs_on_ollama_cloud(r, &m.id)
+                    == crate::origins::OllamaCloud::Yes,
+                ollama_unchecked: crate::origins::runs_on_ollama_cloud(r, &m.id)
+                    == crate::origins::OllamaCloud::Unchecked,
             });
         }
         remote_servers.push(RemoteServerView {
@@ -594,6 +607,8 @@ pub fn catalog(
             name: r.name.clone(),
             base_url: r.base_url.clone(),
             key: keys.state(&r.key_id()),
+            address: crate::remote::address_of(&r.base_url),
+            forwards: r.forwards,
             cloud: crate::origins::server_is_cloud(r),
             models: views,
         });
@@ -646,9 +661,9 @@ mod tests {
         );
         assert!(c.models.iter().all(|m| m.source != ModelSource::Byok));
         assert!(c.providers.iter().all(|p| p.key == KeyState::None));
-        // "fast" is valid but hidden until something reads it.
+        // Chat, Background (saved as "fast") and Project search, in that order.
         let ids: Vec<_> = c.slots.iter().map(|s| s.slot_id).collect();
-        assert_eq!(ids, ["chat", "embed"]);
+        assert_eq!(ids, ["chat", "fast", "embed"]);
 
         keys.set("anthropic", &Secret::new("x")).unwrap();
         let c = catalog(
@@ -732,6 +747,7 @@ mod tests {
             tool_calls: reported,
             tool_calls_user: user,
             embedding: false,
+            runs_remotely: None,
         }
     }
 
