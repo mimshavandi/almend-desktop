@@ -437,6 +437,9 @@ pub(crate) fn hidden(c: char) -> bool {
                 | '\u{1160}'
                 | '\u{3164}'
                 | '\u{FFA0}'
+                // Other characters that draw as blanks but aren't spaces.
+                | '\u{2800}'
+                | '\u{180E}'
         )
 }
 
@@ -444,7 +447,7 @@ pub(crate) fn hidden(c: char) -> bool {
 /// them. NFKC (fullwidth and compatibility forms become plain ones), then the UTS #39
 /// confusables skeleton (Cyrillic "С" is "C"), combining marks dropped (precomposed accents
 /// too), lower case, any run of any kind of space as one space (a page collapses them, so
-/// "On  this device" looks like the host's mark), and the dots that look like "·" as "·".
+/// "On  this device" looks like the host's mark), and the dots that look like "·" as "·" (a full stop only when it stands alone between spaces).
 ///
 /// The skeleton reads capitals and lower case differently ("I" is "l", "i" isn't; "m" is "rn",
 /// "M" isn't), so a text gets two forms, lower-cased before the skeleton and after it, and
@@ -457,11 +460,22 @@ fn badge_skeletons(badge: &str) -> [String; 2] {
 }
 
 fn fold(s: &str) -> String {
-    let folded: String = skeleton(s)
+    let chars: Vec<char> = skeleton(s)
         .flat_map(char::to_lowercase)
         .filter(|c| !is_combining_mark(*c))
-        .map(|c| match c {
-            '•' | '⋅' | '∙' | '・' | '･' | '‧' | '⸱' | '.' => '·',
+        .collect();
+    // A full stop is the host's "·" only when it stands alone between spaces ("a . b"); inside
+    // honest text ("v1.2", "Dr. Smith") it's a full stop.
+    let alone = |i: usize| {
+        let space = |j: Option<usize>| j.is_none_or(|j| chars[j].is_whitespace());
+        space(i.checked_sub(1)) && space((i + 1 < chars.len()).then_some(i + 1))
+    };
+    let folded: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| match c {
+            '•' | '⋅' | '∙' | '・' | '･' | '‧' | '⸱' => '·',
+            '.' if alone(i) => '·',
             c => c,
         })
         .collect();
@@ -835,6 +849,8 @@ mod tests {
             "a\u{115F}b",
             "a\u{1160}b",
             "a\u{FFA0}b",
+            "8B \u{2800}.\u{2800} local",
+            "8B \u{180E}.\u{180E} local",
         ] {
             let e = check(vec![text(bad)]).unwrap_err();
             assert!(
@@ -853,6 +869,17 @@ mod tests {
             "Cloud",
             "Qwen3 8B · local",
             "Qwen3 8B • x",
+            "Qwen3 8B . local",
+            ".",
+            // U+00B7 and each look-alike, between words and alone.
+            "Qwen3 8B \u{00B7} local",
+            "Qwen3 8B \u{2022} local",
+            "Qwen3 8B \u{2219} local",
+            "Qwen3 8B \u{22C5} local",
+            "Qwen3 8B \u{30FB} local",
+            "Qwen3 8B \u{FF65} local",
+            "Qwen3 8B\u{2219}local",
+            "\u{22C5}",
             "Verified",
         ] {
             let mut i = Item::new("Ruben");
@@ -948,6 +975,13 @@ mod tests {
             "CL\u{039F}UD",
             // Hangul fillers draw as blanks.
             "On\u{3164}this device",
+            // The model line label and the note's source can't draw the host's "·" either.
+            "Qwen3 8B \u{00B7} local",
+            "Qwen3 8B \u{2022} local",
+            "Qwen3 8B \u{2219} local",
+            "Qwen3 8B \u{22C5} local",
+            "Qwen3 8B \u{30FB} local",
+            "Qwen3 8B \u{FF65} local",
         ] {
             assert!(check(vec![block(bad)]).is_err(), "{bad}");
             // The note's source is drawn beside the badge too.
@@ -961,7 +995,16 @@ mod tests {
         }
         assert!(check(vec![block("Ruben Osei, you're waiting for")]).is_ok());
         // Ordinary words with l or i are still fine.
-        for ok in ["Inbox", "Clean", "Hello", "Bill"] {
+        for ok in [
+            "Inbox",
+            "Clean",
+            "Hello",
+            "Bill",
+            "v1.2",
+            "Dr. Smith",
+            "Q3 plan.",
+            "Ends.",
+        ] {
             assert!(check(vec![block(ok)]).is_ok(), "{ok}");
         }
         // An accented name is still fine.
