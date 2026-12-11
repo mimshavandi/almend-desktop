@@ -35,7 +35,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
   3. Both sides then show the same **short check phrase** (a hash of both public keys), and the user confirms on the Node side, or on the device that started the pairing.
   4. The Node adds the device's public key to the group, and the one-time secret is used up.
 - **Authentication after pairing:** every connection is mutually authenticated with the two long-term keys. There are no passwords or bearer tokens, and no account.
-- **Removing a device** is possible from any paired device, after a confirmation. The Node drops the key at once, and the removed device can't connect again. Its local copy isn't wiped, because a removed device may be stolen and offline. The confirmation says so, and offers "Delete all" (§8) on that device if it's in reach.
+- **Removing a device** is possible from any paired device, after a confirmation. The Node drops the key at once, and the removed device can't connect again. Through the Relay it can't deliver either: the Node deletes its call-mailbox grant and rotates its own call mailbox (ADR-0016 Amendment C3, C5). Its local copy isn't wiped, because a removed device may be stolen and offline. The confirmation says so, and offers "Delete all" (§8) on that device if it's in reach.
 - **Transport:** TLS 1.3 with `rustls`, already in the dependency tree. Both sides present self-signed certificates whose keys are the paired keys, and each side pins the other's key, so no certificate authority is involved. The Noise protocol is the alternative (options table).
 
 ### 3. End-to-end encrypted sync of chats, memory and settings
@@ -116,7 +116,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
 - **Pairing through the Relay,** for a Node that shares no network with the device (a VPS):
   - The pairing code (§2) also carries an **open, one-message pairing mailbox** on the Node's Relay, like an invitation (ADR-0016 §4.4).
   - The new device seals its join request (its public keys and the proof of the one-time secret) to the Node's key and delivers it there.
-  - Both sides show the check phrase, and the user confirms as in §2.
+  - Both sides show the check phrase, and the user confirms as in §2. Each side's **call mailbox** travels in the signed, sealed pairing messages (ADR-0016 Amendment C2), so a Relay can't swap or strip it.
   - There's no TLS channel to bind the proof to, so the proof is bound to the Node's key, the mailbox id and the one-time secret. The mailbox takes one message and closes, so a proof can't be replayed.
   - The pairing code expires after 10 minutes as before.
 
@@ -234,7 +234,7 @@ The Node adds where the approval happens:
   - From minor 2, a peer that gets a message it can't read answers `Refused`, naming its own protocol version, and keeps the channel open.
 - **Through the Relay** (§4a), the same messages travel in a wrapper made the way Relay pairing messages are (dn-sync §10.4):
   - signed by the sender's device key under `dn-node-call v1 request` (or `dn-node-call v1 answer`);
-  - sealed with HPKE to the receiver's X25519 key, padded to one 64 KiB bucket, and delivered to the receiver's **call mailbox**, a restricted mailbox for calls only, made and rotated like its sync mailbox (ADR-0016 Amendment B);
+  - sealed with HPKE to the receiver's X25519 key, padded to one 64 KiB bucket, and delivered to the receiver's **call mailbox**, a restricted mailbox for calls only, made and rotated like its sync mailbox (ADR-0016 Amendments B and C, which also say how the two sides learn each other's);
   - the wrapper carries a random request id, the sender's device id, its protocol minor and the time. An answer names the request's id and hash;
   - the receiver checks the signature against the device list before it reads anything else, and drops a call more than 10 minutes old.
 
