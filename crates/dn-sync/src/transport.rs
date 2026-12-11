@@ -335,7 +335,7 @@ pub enum Message {
     Held {
         items: Vec<HeldItem>,
     },
-    /// A desktop's signed answer to one held call (minor 3, `dn-held-answer v1`): `message`
+    /// A desktop's signed answer to one held call (minor 5, `dn-held-answer v1`): `message`
     /// is the signed bytes and `signature` its Ed25519 signature, both base64url.
     HeldAnswer {
         message: String,
@@ -657,6 +657,15 @@ pub struct HeldItem {
     /// Unix seconds, as the Node's job clock keeps them.
     pub created_at: i64,
     pub expires_at: Option<i64>,
+}
+
+impl HeldItem {
+    /// What a desktop signs to answer this call: the hash of the call exactly as it was
+    /// received, its `arguments` string untouched (not parsed and written again), so it is
+    /// the hash the Node computes from its own row ([`crate::held_answer::call_sha256`]).
+    pub fn call_sha256(&self) -> [u8; 32] {
+        crate::held_answer::call_sha256(&self.id, &self.tool, &self.arguments, &self.origins)
+    }
 }
 
 /// One membership chain entry on the wire (base64).

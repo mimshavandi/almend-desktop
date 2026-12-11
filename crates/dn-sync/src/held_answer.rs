@@ -274,4 +274,36 @@ mod tests {
             call_sha256("a", "bc", "{}", &[])
         );
     }
+
+    #[test]
+    fn a_desktop_hashes_the_arguments_string_exactly_as_it_received_it() {
+        let item = |arguments: &str| crate::transport::HeldItem {
+            id: APPROVAL.into(),
+            plugin: "brief".into(),
+            job: "morning".into(),
+            tool: "plugin.brief.send_mail".into(),
+            summary: "Send an email".into(),
+            arguments: arguments.into(),
+            arguments_sha256: String::new(),
+            origins: vec!["mcp:b".into(), "mcp:a".into()],
+            created_at: 0,
+            expires_at: None,
+        };
+        let received = r#"{"to": ["ana@example.com"],  "n": 1.50}"#;
+        // The Node's side: its row's text, its origins sorted.
+        let node = call_sha256(
+            APPROVAL,
+            "plugin.brief.send_mail",
+            received,
+            &["mcp:a".into(), "mcp:b".into()],
+        );
+        assert_eq!(item(received).call_sha256(), node);
+        // The same JSON written another way (spacing, a number's form) is another call.
+        for rewritten in [
+            r#"{"to":["ana@example.com"],"n":1.5}"#,
+            r#"{"n": 1.50, "to": ["ana@example.com"]}"#,
+        ] {
+            assert_ne!(item(rewritten).call_sha256(), node, "{rewritten}");
+        }
+    }
 }

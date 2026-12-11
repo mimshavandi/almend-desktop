@@ -675,11 +675,19 @@ impl std::ops::Deref for Approved {
 
 /// Hands an approved call to the runner, once. A second call gets [`JobsError::NotApproved`].
 /// Nothing is handed out while jobs are paused or the job is off or removed; the call
-/// stays approved until then.
-pub fn take_approved(conn: &Connection, id: Id) -> Result<Approved> {
+/// stays approved until then. A call whose time ran out before it was taken (say, after a
+/// pause) becomes `expired` and is not run: [`JobsError::Expired`].
+pub fn take_approved(conn: &Connection, id: Id, now: i64) -> Result<Approved> {
     let call = get(conn, id)?;
     if call.state != HeldState::Approved {
         return Err(JobsError::NotApproved);
+    }
+    if call.expires_at.is_some_and(|e| e <= now) {
+        conn.execute(
+            "UPDATE held_approvals SET state = 'expired' WHERE id = ?1 AND state = 'approved'",
+            [id.to_string()],
+        )?;
+        return Err(JobsError::Expired);
     }
     if crate::store::paused(conn)? {
         return Err(JobsError::Paused);
@@ -888,7 +896,25 @@ mod tests {
             "no expiry, no timeout"
         );
         assert!(matches!(
-            take_approved(&conn, h.id),
+            take_approved(&conn, h.id, 200),
+            Err(JobsError::NotApproved)
+        ));
+    }
+
+    #[test]
+    fn an_approved_call_that_ran_out_of_time_before_it_was_taken_doesnt_run() {
+        let conn = db();
+        crate::store::set_enabled(&conn, &key("daily"), true, 1).unwrap();
+        let h = hold(&conn, &request(), Some(150), 100).unwrap();
+        answer(&conn, &PHONE, &answer_for(&h, "phone", true), 110).unwrap();
+        // Taken after its time (a pause, say): it expires, and runs never.
+        assert!(matches!(
+            take_approved(&conn, h.id, 150),
+            Err(JobsError::Expired)
+        ));
+        assert_eq!(get(&conn, h.id).unwrap().state, HeldState::Expired);
+        assert!(matches!(
+            take_approved(&conn, h.id, 151),
             Err(JobsError::NotApproved)
         ));
     }
@@ -910,10 +936,10 @@ mod tests {
             answer(&conn, &PHONE, &other, 112),
             Err(JobsError::NotHeld)
         ));
-        let taken = take_approved(&conn, h.id).unwrap();
+        let taken = take_approved(&conn, h.id, 200).unwrap();
         assert_eq!(taken.answered_by.as_deref(), Some("phone"));
         assert!(matches!(
-            take_approved(&conn, h.id),
+            take_approved(&conn, h.id, 200),
             Err(JobsError::NotApproved)
         ));
         finish(&conn, h.id, Ok(())).unwrap();
@@ -926,19 +952,25 @@ mod tests {
         let k = key("daily");
         let h = hold(&conn, &request(), None, 100).unwrap();
         answer(&conn, &PHONE, &answer_for(&h, "phone", true), 101).unwrap();
-        assert!(matches!(take_approved(&conn, h.id), Err(JobsError::JobOff)));
+        assert!(matches!(
+            take_approved(&conn, h.id, 200),
+            Err(JobsError::JobOff)
+        ));
         crate::store::set_enabled(&conn, &k, true, 1).unwrap();
         crate::store::set_paused(&conn, true).unwrap();
-        assert!(matches!(take_approved(&conn, h.id), Err(JobsError::Paused)));
+        assert!(matches!(
+            take_approved(&conn, h.id, 200),
+            Err(JobsError::Paused)
+        ));
         crate::store::set_paused(&conn, false).unwrap();
         assert_eq!(get(&conn, h.id).unwrap().state, HeldState::Approved);
-        take_approved(&conn, h.id).unwrap();
+        take_approved(&conn, h.id, 200).unwrap();
         assert_eq!(recover(&conn).unwrap(), 1);
         let after = get(&conn, h.id).unwrap();
         assert_eq!(after.state, HeldState::Failed);
         assert_eq!(after.error.as_deref(), Some("interrupted"));
         assert!(matches!(
-            take_approved(&conn, h.id),
+            take_approved(&conn, h.id, 200),
             Err(JobsError::NotApproved)
         ));
     }
@@ -996,7 +1028,7 @@ mod tests {
         assert_eq!(get(&conn, h.id).unwrap().state, HeldState::Expired);
         assert!(waiting(&conn, 300).unwrap().is_empty());
         assert!(matches!(
-            take_approved(&conn, h.id),
+            take_approved(&conn, h.id, 200),
             Err(JobsError::NotApproved)
         ));
         let h2 = hold(&conn, &request(), Some(500), 100).unwrap();
@@ -1012,7 +1044,7 @@ mod tests {
         dismiss(&conn, h.id).unwrap();
         assert!(matches!(dismiss(&conn, h.id), Err(JobsError::NotHeld)));
         assert!(matches!(
-            take_approved(&conn, h.id),
+            take_approved(&conn, h.id, 200),
             Err(JobsError::NotApproved)
         ));
         let d = hold(&conn, &request(), None, 100).unwrap();
@@ -1021,7 +1053,7 @@ mod tests {
             HeldState::Denied
         );
         assert!(matches!(
-            take_approved(&conn, d.id),
+            take_approved(&conn, d.id, 200),
             Err(JobsError::NotApproved)
         ));
         assert!(matches!(

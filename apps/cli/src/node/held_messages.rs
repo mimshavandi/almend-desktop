@@ -1,4 +1,4 @@
-//! A desktop's signed answer to a held call (`dn-held-answer v1`, protocol minor 3; design
+//! A desktop's signed answer to a held call (`dn-held-answer v1`, protocol minor 5; design
 //! note "Connect on the Node" §3a). The connection loop has already checked that the sender
 //! is a current member.
 //!
@@ -100,16 +100,16 @@ pub(super) fn apply(
     signature: &str,
 ) -> Message {
     match checked_and_applied(shared, message, signature) {
-        Ok(state) => {
+        Ok((state, signer)) => {
             eprintln!(
-                "dn node: {} ({}) answered a held call: {state}",
+                "dn node: {signer} answered a held call: {state} (sent by {} ({}))",
                 from.name, from.id
             );
             Message::HeldAnswered { state }
         }
         Err(r) => {
             eprintln!(
-                "dn node: a held-call answer from {} ({}) was refused ({}): {}",
+                "dn node: a held-call answer sent by {} ({}) was refused ({}): {}",
                 from.name, from.id, r.code, r.log
             );
             Message::HeldAnswerRefused {
@@ -120,7 +120,11 @@ pub(super) fn apply(
     }
 }
 
-fn checked_and_applied(shared: &Shared, message: &str, signature: &str) -> Result<String, Refused> {
+fn checked_and_applied(
+    shared: &Shared,
+    message: &str,
+    signature: &str,
+) -> Result<(String, String), Refused> {
     let (Some(message), Some(signature)) = (b64::decode(message), b64::decode(signature)) else {
         return Err(Refused::said(
             "malformed",
@@ -148,6 +152,7 @@ fn checked_and_applied(shared: &Shared, message: &str, signature: &str) -> Resul
     let (envelope, answer) = held_answer::verify(&message, &signature, &ctx)?;
     let signer = envelope.signer.to_hex();
     let mut state = None;
+    let mut unreadable = None;
     signed::apply::<Failed>(
         &conn,
         &Nonce {
@@ -156,7 +161,13 @@ fn checked_and_applied(shared: &Shared, message: &str, signature: &str) -> Resul
             replaces: None,
         },
         now_ms,
-        |tx| signer_holds::<HeldAnswer>(tx, envelope.signer, envelope.signed_at).unwrap_or(false),
+        |tx| match signer_holds::<HeldAnswer>(tx, envelope.signer, envelope.signed_at) {
+            Ok(holds) => holds,
+            Err(e) => {
+                unreadable = Some(e);
+                false
+            }
+        },
         |_| Ok(None),
         |tx| {
             let settled = dn_jobs::held::answer_checked(
@@ -180,7 +191,12 @@ fn checked_and_applied(shared: &Shared, message: &str, signature: &str) -> Resul
             Ok(())
         },
         || {},
-    )?;
+    )
+    .map_err(|f| match (f, unreadable) {
+        // A device list that couldn't be read isn't a signer who left.
+        (Failed::Apply(ApplyRefusal::NotAMember), Some(e)) => Refused::unavailable(e),
+        (f, _) => Refused::from(f),
+    })?;
     let state = state.ok_or_else(|| Refused::unavailable("the answer wrote nothing".into()))?;
-    Ok(format!("{state:?}").to_lowercase())
+    Ok((format!("{state:?}").to_lowercase(), signer))
 }
