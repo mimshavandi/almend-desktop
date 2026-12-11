@@ -245,6 +245,8 @@ export interface StoredMessage {
   updated_at: number;
   /** The pages the model's own web search cited (#369). */
   web_citations?: WebCitation[];
+  /** Google's Search Suggestions are kept for this answer (#707); shown only in their frame. */
+  has_search_suggestions?: boolean;
 }
 
 // ---- app ----
@@ -1114,6 +1116,7 @@ export interface NodeShown {
   manifest_sha256: string;
   version: string;
   requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+  origins?: { origin: string; request_sha256: string | null }[];
 }
 
 /** A permission already in force on the Node, allowed from another computer: the dialog
@@ -1241,6 +1244,8 @@ export interface HeldCall {
 export interface AddonDetail {
   summary: AddonSummary;
   permissions: AddonPermissionView[];
+  /** Connected services with data rules whose content it may read (ADR-0022 Amendment A). */
+  origins?: AddonOrigin[];
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
@@ -1258,6 +1263,20 @@ export interface AddonConsentRequest {
   /** First start (true) or a new version asking for more. */
   first: boolean;
   permissions: AddonPermissionView[];
+  /** Services with data rules its tools reach. */
+  origins?: AddonOrigin[];
+}
+
+export interface AddonOrigin {
+  /** `mcp:<server id>`. */
+  origin: string;
+  /** The service's name for the person: "Gmail". */
+  service: string;
+  granted: boolean;
+  /** "Removed from ‹Node›." and the like. */
+  note?: string | null;
+  /** False for a grant nothing asks for any more: shown, and can't be kept. */
+  keepable?: boolean;
 }
 
 export interface AddonConsentAnswer {
@@ -1265,6 +1284,8 @@ export interface AddonConsentAnswer {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** A Node's dialog: the services (`mcp:<server>`) whose results it may read there. */
+  origins?: string[];
 }
 
 // ---- Settings › Memory (MemorySettings)

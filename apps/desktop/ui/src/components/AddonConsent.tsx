@@ -10,7 +10,7 @@ import {
   type Id,
   type ProjectSummary,
 } from "../ipc/types";
-import { permissionHelp, permissionLabel, sortPermissions } from "./addonText";
+import { nodeOriginHelp, originHelp, permissionHelp, permissionLabel, sortPermissions } from "./addonText";
 import { Dialog } from "./Dialog";
 import { Button, InlineMessage, Select } from "./primitives";
 import { useToast } from "./toast";
@@ -48,6 +48,11 @@ export function AddonConsent({
   const base = useId();
   const perms = sortPermissions(request.permissions);
   const [allowed, setAllowed] = useState<Set<AddonPermission>>(new Set(kept.map((k) => k.permission)));
+  // Services with data rules whose content it may read, chosen here (ADR-0022 Amendment A).
+  // On a Node, the ones it reads already are listed ticked, and signed again only if left so.
+  const [origins, setOrigins] = useState<Set<string>>(
+    new Set(node === undefined ? [] : (request.origins ?? []).filter((o) => o.granted && o.keepable !== false).map((o) => o.origin)),
+  );
   const [chatsAll, setChatsAll] = useState(false);
   const [chatProjects, setChatProjects] = useState<Set<Id>>(new Set());
   const [knowledge, setKnowledge] = useState<Set<Id>>(new Set());
@@ -81,6 +86,7 @@ export function AddonConsent({
       chats_all: chatsAll,
       chats_projects: [...chatProjects],
       knowledge_projects: [...knowledge],
+      ...(node === undefined || (request.origins ?? []).length === 0 ? {} : { origins: [...origins] }),
     };
     try {
       if (node === undefined) await api.addonConsent(request.id, asked, answer);
@@ -88,7 +94,13 @@ export function AddonConsent({
         if (shown === undefined) throw new Error("A Node's consent needs what was shown.");
         await api.nodeAddonConsent(request.id, shown, answer);
       }
-      if (allowed.size === 0)
+      // Each ticked service is its own grant, after the permissions are saved (this device).
+      if (node === undefined) {
+        for (const o of request.origins ?? []) {
+          if (origins.has(o.origin)) await api.addonSetOriginGrant(request.id, o.origin, true);
+        }
+      }
+      if (allowed.size === 0 && (node !== undefined || origins.size === 0))
         toast({
           tone: "info",
           title:
@@ -113,6 +125,7 @@ export function AddonConsent({
       } else if (errorCode(e) === "node_refused") {
         // The Node's list is the truth: it is read again, and nothing is allowed.
         setAllowed(new Set());
+        setOrigins(new Set());
         setError(`${node} refused it: ${errorMessage(e)}`);
         onChanged?.();
       } else setError(`Couldn't send your choices to ${node}. Nothing was allowed. ${errorMessage(e)}`);
@@ -213,6 +226,35 @@ export function AddonConsent({
                 )}
                 {v.permission === "knowledge.search" && on &&
                   projectBoxes(knowledge, setKnowledge, "Projects it may search")}
+              </div>
+            </li>
+          );
+        })}
+        {(request.origins ?? []).map((o) => {
+          const id = `${base}-origin-${o.origin}`;
+          return (
+            <li key={o.origin} className="addon-check-item">
+              <input
+                type="checkbox"
+                id={id}
+                checked={origins.has(o.origin)}
+                disabled={o.keepable === false}
+                aria-describedby={`${id}-d`}
+                onChange={(e) =>
+                  setOrigins((s) => {
+                    const n = new Set(s);
+                    if (e.target.checked) n.add(o.origin);
+                    else n.delete(o.origin);
+                    return n;
+                  })
+                }
+              />
+              <label htmlFor={id}>{node === undefined ? `Read what ${o.service} returns` : `Read what ${o.service} returns on ${node}`}</label>
+              <div className="addon-check-more">
+                <span id={`${id}-d`} className="dn-help">
+                  {node === undefined ? originHelp(request.name, o.service, false) : nodeOriginHelp(request.name, o.service, node)}
+                  {o.note !== undefined && o.note !== null ? ` ${o.note}` : ""}
+                </span>
               </div>
             </li>
           );

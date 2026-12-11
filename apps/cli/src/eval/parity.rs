@@ -1002,6 +1002,7 @@ pub fn history(set: &Set, root: &SetRoot, case: &Case) -> Result<Vec<ChatMessage
             tool_calls: vec![],
             tool_call_id: None,
             web_citations: Vec::new(),
+            search_suggestions: None,
         }
     }));
     Ok(h)
