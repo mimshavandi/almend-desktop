@@ -71,6 +71,7 @@ describe("AddonConsent", () => {
         api={api({ nodeAddonConsent, addonSetOriginGrant })}
         request={withGmail}
         node="Home server"
+        shown={{ manifest_sha256: "00", version: "1", requests: [] }}
         onDone={() => {}}
       />,
     );
