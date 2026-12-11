@@ -1081,6 +1081,50 @@ mod tests {
         assert_eq!(e.kind, ErrorKind::PermissionDenied, "{e:?}");
     }
 
+    /// The Node's scheduler is the same one the app uses: with no daily token budget set,
+    /// a job that is on is skipped with the reason and the add-on's code never runs.
+    #[tokio::test]
+    async fn a_node_job_is_skipped_while_no_budget_is_set() {
+        use dn_jobs::scheduler::Scheduler;
+        let (b, mut loaded) = setup();
+        {
+            let db = b.db.lock().unwrap();
+            store::set_enabled(&db, &loaded[0].manifest.id, true).unwrap();
+            store::save_consent(
+                &db,
+                &loaded[0].manifest,
+                &[Permission::Jobs],
+                &dn_plugin_api::Consent::new([Permission::Jobs]),
+            )
+            .unwrap();
+            let st = store::state(&db, &loaded[0].manifest.id).unwrap();
+            loaded[0].grants = GrantsHandle::new(dn_addons::grants_for(&loaded[0].manifest, &st));
+        }
+        let (host, jobs) = NodeJobHost::new(Arc::clone(&b), &loaded);
+        let key = jobs[0].key.clone();
+        // Turned on long ago, so its hourly time has passed; no budget was ever set.
+        dn_jobs::store::set_enabled(&b.db.lock().unwrap(), &key, true, 1).unwrap();
+        assert_eq!(budget::daily_budget(&b.db.lock().unwrap()).unwrap(), None);
+        let scheduler = Scheduler::new(host, jobs, Arc::clone(&b.db), Arc::new(Utc));
+        scheduler.run_due().await.unwrap();
+        let history = dn_jobs::store::history(&b.db.lock().unwrap(), &key, 5).unwrap();
+        assert!(!history.is_empty());
+        for run in &history {
+            assert_eq!(run.outcome, dn_jobs::store::Outcome::Skipped);
+            assert!(
+                run.error
+                    .as_deref()
+                    .unwrap()
+                    .contains("no daily token budget")
+            );
+        }
+        assert_eq!(
+            b.setting_get(&caller(), "ran".into()).await.unwrap(),
+            None,
+            "the add-on never ran"
+        );
+    }
+
     mod background {
         use super::*;
         use dn_core::CoreError;

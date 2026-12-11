@@ -1071,6 +1071,17 @@ export type AddonPermission =
   | "jobs"
   | "models";
 
+/** The daily token budget for every add-on's background jobs, and today's use of it. */
+export interface AddonBudget {
+  /** The limit, or null when none is set. */
+  tokens: number | null;
+  used_today: number;
+  /** The most the jobs used on one day in the last 7 days; null when they used nothing. */
+  suggested: number | null;
+  /** Unix seconds when today's use reached the limit, once it has. */
+  reached_at: number | null;
+}
+
 /** A row of Settings › Add-ons. */
 export interface AddonSummary {
   id: string;
