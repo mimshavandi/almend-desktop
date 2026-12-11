@@ -147,7 +147,7 @@ Multi-device use needs a licence. The desktop app on one computer is free; the N
 - **Trial.** The 14-day trial, extended once to 30 days when a Node is set up, works through the same signed trial licence.
 - **What this is not.** The Relay stays ungated in code (ADR-0016), and the desktop app needs no licence. The Node's source stays public under PolyForm Shield 1.0.0 (ADR-0017): a person may remove the check for their own non-competing use; offering a modified Node to others is a competing use and stays forbidden. This is the first licence check in the public engine, made deliberately.
 - **Existing Nodes** started before this change get the trial when they first update.
-- **Open, the owner's decision ([ADR-0025](0025-node-is-a-role.md) §9):** with the Node runtime in every desktop, whether Node features need a licence even on one computer, or only more than one device does. This section stands as written until the owner chooses.
+- **Proposed amendment ([ADR-0025](0025-node-is-a-role.md) §9, decided by the owner):** with the Node runtime in every desktop, the Node is a **Pro feature**. The desktop app without Pro (or a trial) has no Node and needs no licence. A lapsed licence pauses the Node's work and deletes nothing. The check above is unchanged. This section stands as written until ADR-0025 is accepted.
 
 ## Options considered
 | Option | Away from home | Exposure | Setup | Notes |
