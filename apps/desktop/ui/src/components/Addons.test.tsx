@@ -404,6 +404,22 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     expect(sw.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("still offers Resume on a paused Node when no add-on has jobs", async () => {
+    const m = mockAddons();
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddons: async () => {
+            const v = await m.nodeAddons();
+            return { ...v, jobs_paused: true, addons: v.addons.map((a) => ({ ...a, has_jobs: false })) };
+          },
+        })}
+      />,
+    );
+    const sw = await screen.findByRole("switch", { name: "Pause all background jobs on Home server" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("is not shown when this version can't ask a Node yet, or the Node reports no add-ons", async () => {
     wrap(
       <AddonsPage

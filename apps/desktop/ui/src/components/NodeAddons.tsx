@@ -122,7 +122,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
       )}
       {load.kind === "ready" && (
         <>
-          {load.value.addons.some((a) => a.has_jobs) && (
+          {(load.value.jobs_paused || load.value.addons.some((a) => a.has_jobs)) && (
             <Switch
               label="Pause all background jobs"
               ariaLabel={`Pause all background jobs on ${node}`}

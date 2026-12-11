@@ -618,9 +618,9 @@ export const api = {
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
   /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
   nodeAddons: () => call("node_addons", {}),
-  /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
   /** Resolves with the state the Node now holds. */
   nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
+  /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
   nodeAddonConsent: (id: string, shown: NodeShown, answer: AddonConsentAnswer) =>
     call("node_addon_consent", { id, shown, answer }),
   addonsList: () => call("addons_list", {}),
