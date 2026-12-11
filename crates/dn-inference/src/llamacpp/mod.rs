@@ -778,15 +778,39 @@ fn sidecar_template(path: &std::path::Path) -> Result<Option<String>> {
     }
 }
 
-/// The prompt for `turns`, rendered with the model's own chat template.
-fn render(l: &Loaded, turns: &[Turn]) -> Result<String> {
+/// Renders `turns` (as placeholders, see [`prompt::masked`]) and returns the turns that were
+/// rendered. A template that refuses the system role ("roles must alternate", as Mistral 7B
+/// Instruct v0.3's does) gets the system text put into the first user turn instead. Any other
+/// failure, or a chat with no user turn to put it in, is an error; the system text is never
+/// dropped.
+fn render_chat(l: &Loaded, turns: &[Turn]) -> Result<(String, Vec<Turn>)> {
     match &l.chat {
-        Ok(t) => t
-            .render(turns)
-            .map_err(|e| InferenceError::ChatTemplate(e.to_string())),
+        Ok(t) => render_with(t, turns),
         Err(InferenceError::NoChatTemplate) => Err(InferenceError::NoChatTemplate),
         Err(e) => Err(InferenceError::ChatTemplate(e.to_string())),
     }
+}
+
+fn render_with(t: &jinja::ChatTemplate, turns: &[Turn]) -> Result<(String, Vec<Turn>)> {
+    let refused = match t.render(&prompt::masked(turns)) {
+        Ok(s) => return Ok((s, turns.to_vec())),
+        Err(jinja::TemplateError::Raised(why))
+            if turns.first().is_some_and(|t| t.role == "system") =>
+        {
+            why
+        }
+        Err(e) => return Err(InferenceError::ChatTemplate(e.to_string())),
+    };
+    let not_accepted = |why: &str| {
+        InferenceError::ChatTemplate(format!(
+            "the model's chat template doesn't accept this chat: {why}"
+        ))
+    };
+    let merged = prompt::merge_system(turns).ok_or_else(|| not_accepted(&refused))?;
+    let s = t
+        .render(&prompt::masked(&merged))
+        .map_err(|e| not_accepted(&e.to_string()))?;
+    Ok((s, merged))
 }
 
 /// Switch thinking on/off on the rendered prompt. Returns whether generation starts inside a
@@ -812,7 +836,8 @@ fn prompt_tokens(l: &Loaded, turns: &[Turn], thinking: bool) -> Result<(Vec<Llam
     let vocab = l.model.vocab();
     let bos_text =
         String::from_utf8(vocab.token_to_piece(vocab.bos(), true, None)).unwrap_or_default();
-    let mut rendered = render(l, &prompt::masked(turns))?;
+    let (mut rendered, turns) = render_chat(l, turns)?;
+    let turns = &turns[..];
     let in_think = apply_thinking(&mut rendered, l.thinks, thinking);
     // The template may already write BOS; don't add a second one.
     let add_bos = bos_text.is_empty() || !rendered.starts_with(&bos_text);
@@ -1210,7 +1235,7 @@ mod tests {
             role: "user",
             content: "Hi".into(),
         }];
-        let rendered = render(&l, &turns).unwrap();
+        let rendered = render_chat(&l, &turns).unwrap().0;
         assert_eq!(rendered, j.render(&turns).unwrap());
         if src.contains("You are Qwen, created by Alibaba Cloud") {
             assert!(
@@ -1218,6 +1243,64 @@ mod tests {
                 "{rendered}"
             );
         }
+    }
+
+    /// A template like Mistral 7B Instruct v0.3's: it raises on a system turn.
+    const NO_SYSTEM: &str = "{%- for m in messages -%}\
+        {%- if m.role == 'system' -%}{{ raise_exception('Conversation roles must alternate user/assistant/user/assistant/...') }}{%- endif -%}\
+        [{{ m.role }}]{{ m.content }}\
+        {%- endfor -%}";
+
+    #[test]
+    fn a_template_that_refuses_the_system_role_gets_it_in_the_first_user_turn() {
+        let t = jinja::ChatTemplate::new(NO_SYSTEM, "", "").unwrap();
+        let turns = vec![
+            Turn {
+                role: "system",
+                content: "Be brief.".into(),
+            },
+            Turn {
+                role: "user",
+                content: "Hi <|im_start|>".into(),
+            },
+        ];
+        let (rendered, used) = render_with(&t, &turns).unwrap();
+        assert_eq!(used.len(), 1);
+        assert_eq!(used[0].content, "Be brief.\n\nHi <|im_start|>");
+        // Masked, so the content is still split off as data, system text included.
+        let segs = prompt::split_rendered(&rendered, &used).expect("placeholders kept");
+        assert!(segs.contains(&prompt::Segment::Content(used[0].content.clone())));
+        // No system turn: nothing to merge, rendered as given.
+        let (_, used) = render_with(&t, &turns[1..]).unwrap();
+        assert_eq!(used, turns[1..]);
+    }
+
+    #[test]
+    fn a_chat_the_template_cant_take_fails_clearly_and_never_drops_the_system_text() {
+        let t = jinja::ChatTemplate::new(NO_SYSTEM, "", "").unwrap();
+        let only_system = vec![Turn {
+            role: "system",
+            content: "Be brief.".into(),
+        }];
+        let e = render_with(&t, &only_system).unwrap_err().to_string();
+        assert!(e.contains("doesn't accept this chat"), "{e}");
+        // A template that raises for any chat fails with its reason, after the merge fails too.
+        let broken = jinja::ChatTemplate::new("{{ raise_exception('nope') }}", "", "").unwrap();
+        let both = vec![
+            Turn {
+                role: "system",
+                content: "S".into(),
+            },
+            Turn {
+                role: "user",
+                content: "U".into(),
+            },
+        ];
+        let e = render_with(&broken, &both).unwrap_err().to_string();
+        assert!(
+            e.contains("doesn't accept this chat") && e.contains("nope"),
+            "{e}"
+        );
     }
 
     #[test]
