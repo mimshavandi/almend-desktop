@@ -652,6 +652,30 @@ mod store {
         assert_eq!(again(&row()).unwrap_err().code(), "not_a_member");
     }
 
+    /// A held call is bound to the revision of the server it was held against: replacing
+    /// the server (or removing and adding it) leaves the old binding behind a new revision.
+    #[test]
+    fn a_held_call_is_bound_to_the_revision_it_was_held_against() {
+        let w = World::new();
+        add(&w, &w.body(SHIPPED, "linear")).unwrap();
+        let now = store::revision(&w.conn, "linear").unwrap().unwrap();
+        assert_eq!(store::held_revision(&w.conn, "call-1").unwrap(), None);
+        store::bind_held(&w.conn, "call-1", "linear", &now).unwrap();
+        let bound = store::held_revision(&w.conn, "call-1").unwrap().unwrap();
+        assert_eq!(bound, ("linear".to_owned(), now.to_vec()));
+        // The server is replaced by a newer message.
+        let mut b = w.body(SHIPPED, "linear");
+        b.nonce = [7; 16];
+        b.replaces = Some(now);
+        add(&w, &b).unwrap();
+        let after = store::revision(&w.conn, "linear").unwrap().unwrap();
+        assert_ne!(
+            after.to_vec(),
+            bound.1,
+            "the call is refused when it comes to run"
+        );
+    }
+
     #[test]
     fn a_removal_names_the_revision_and_a_missing_server_spends_nothing() {
         let w = World::new();

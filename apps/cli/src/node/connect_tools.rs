@@ -85,11 +85,13 @@ impl ConnectTools {
     /// Brings the executor in line with the stored servers when they may have changed. A
     /// server that can't be checked or reached is left out (and said in the log); the next
     /// call tries again.
-    pub(super) async fn sync(&self) {
-        let _one = self.one_sync.lock().await;
-        if !self.stale.swap(false, Ordering::SeqCst) {
-            return;
-        }
+    ///
+    /// Always looks again at the stored messages (a member who left, a replaced server), and
+    /// returns with the lock held: while it is, no sync can change the executor, so a call
+    /// never sees old or half-set overrides.
+    pub(super) async fn sync(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        let one = self.one_sync.lock().await;
+        self.stale.store(false, Ordering::SeqCst);
         let verified = self.verified();
         let wanted: HashMap<String, [u8; 16]> = verified
             .iter()
@@ -124,6 +126,12 @@ impl ConnectTools {
         if again {
             self.stale.store(true, Ordering::SeqCst);
         }
+        one
+    }
+
+    /// The revision of a server as built now.
+    pub(super) fn revision_of(&self, server: &str) -> Option<[u8; 16]> {
+        lock_map(&self.built).get(server).copied()
     }
 
     async fn add(&self, v: &Verified) -> Result<(), String> {
@@ -214,8 +222,27 @@ impl ConnectTools {
             }
         }
         // The server's own message is checked again, now.
-        self.changed();
-        self.sync().await;
+        let _synced = self.sync().await;
+        // The call was allowed against one revision of one server: a replaced server, or a
+        // call never bound to one, doesn't run.
+        let server = self
+            .exec
+            .resolve(&call.tool)
+            .map(|c| c.server_id)
+            .ok_or_else(|| format!("there is no tool `{}` now", call.tool))?;
+        let bound = store::held_revision(&lock(&self.db), &call.id.to_string())
+            .map_err(|e| e.to_string())?;
+        match bound {
+            Some((s, r))
+                if s == server
+                    && Some(r.as_slice())
+                        == self.revision_of(&server).as_ref().map(|r| r.as_slice()) => {}
+            _ => {
+                return Err(format!(
+                    "{server} was replaced or removed since the call was held, so it wasn't run"
+                ));
+            }
+        }
         let tier = self
             .exec
             .call_tier(&call.tool)

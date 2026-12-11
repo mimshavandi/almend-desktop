@@ -485,7 +485,7 @@ impl NodeBackend {
         let tools = self.tools.get().ok_or_else(|| {
             PluginError::unavailable("this Node has no connected services".to_owned())
         })?;
-        tools.sync().await;
+        let _synced = tools.sync().await;
         let exec = tools.executor();
         // A tool the person turned off, or one the entry doesn't list, isn't offered to a
         // job either (and its name can't be probed by the difference).
@@ -515,8 +515,17 @@ impl NodeBackend {
             .resolve(&capability_id)
             .map(|c| c.title.unwrap_or(c.tool_name))
             .unwrap_or_else(|| capability_id.clone());
-        dn_jobs::held::hold(
-            &self.db.lock().unwrap_or_else(|p| p.into_inner()),
+        let server = exec.resolve(&capability_id).map(|c| c.server_id);
+        let revision = server.as_deref().and_then(|s| tools.revision_of(s));
+        let (Some(server), Some(revision)) = (server, revision) else {
+            return Err(PluginError::not_allowed(format!(
+                "{} has no tool `{capability_id}` on this Node",
+                caller.plugin_name
+            )));
+        };
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let held = dn_jobs::held::hold(
+            &db,
             &dn_jobs::held::HoldRequest {
                 job: dn_jobs::JobKey::new(caller.plugin_id.clone(), job_id.clone()),
                 run: caller.run,
@@ -528,6 +537,9 @@ impl NodeBackend {
             self.clock.now(),
         )
         .map_err(|e| PluginError::failed(e.to_string()))?;
+        // Not bound, a call is refused when it comes to run.
+        dn_connect::store::bind_held(&db, &held.id.to_string(), &server, &revision)
+            .map_err(|e| PluginError::failed(e.to_string()))?;
         Err(PluginError::new(
             ErrorKind::Held,
             "This call waits for your answer from a paired desktop before it runs",
