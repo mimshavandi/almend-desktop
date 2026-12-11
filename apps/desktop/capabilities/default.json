@@ -167,6 +167,8 @@
     "allow-addons-paused",
     "allow-addons-set-paused",
     "allow-addon-set-job-enabled",
+    "allow-addons-budget",
+    "allow-addons-set-budget",
     "allow-addon-set-missed-rule",
     "allow-addon-answer-question",
     "allow-addon-answer-held",

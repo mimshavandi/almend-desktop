@@ -147,7 +147,28 @@ pub async fn addon_set_job_enabled(
 ) -> IpcResult<()> {
     blocking(&state, move |s| {
         let k = key(&id, &job)?;
-        s.addons.jobs.set_enabled(s, &k, on).map_err(bad)
+        s.addons.jobs.set_enabled(s, &k, on).map_err(|e| {
+            if e == super::jobs::BUDGET_REQUIRED {
+                IpcError::new("budget_required", e)
+            } else {
+                bad(e)
+            }
+        })
+    })
+    .await
+}
+
+/// The daily token budget for every add-on's background jobs and today's use of it.
+#[tauri::command]
+pub async fn addons_budget(state: AppStateRef<'_>) -> IpcResult<super::jobs::BudgetView> {
+    blocking(&state, |s| s.addons.jobs.budget(s).map_err(bad)).await
+}
+
+/// Sets the daily token budget, or removes it with `None`.
+#[tauri::command]
+pub async fn addons_set_budget(state: AppStateRef<'_>, tokens: Option<u64>) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        s.addons.jobs.set_budget(s, tokens).map_err(bad)
     })
     .await
 }
