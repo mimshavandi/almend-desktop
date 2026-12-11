@@ -104,6 +104,7 @@ interface Commands {
   addon_view_press: { args: { addon: string; view: string; verb: HostVerb }; ret: VerbTarget };
   addon_views_watch: { args: { onChange: Channel<[string, string]> }; ret: null };
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
+  addon_set_origin_grant: { args: { id: string; origin: string; allowed: boolean }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
   addon_cloud_consent_begin: { args: { id: string }; ret: string };
@@ -636,6 +637,9 @@ export const api = {
   addonConsent: (id: string, asked: AddonPermission[], answer: AddonConsentAnswer) =>
     call("addon_consent", { id, asked, answer }),
   /** Turns one permission off at once, or back on (only one already asked about). */
+  /** Lets an add-on read a connected service's content, or takes it away (and what it kept). */
+  addonSetOriginGrant: (id: string, origin: string, allowed: boolean) =>
+    call("addon_set_origin_grant", { id, origin, allowed }),
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),

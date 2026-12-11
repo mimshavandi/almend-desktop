@@ -13,6 +13,7 @@ type AddonApi = Pick<
   | "addonsPendingConsent"
   | "addonConsent"
   | "addonSetPermission"
+  | "addonSetOriginGrant"
   | "addonSetEnabled"
   | "addonCloudConsentBegin"
   | "addonSetModelsLocalOnly"
@@ -132,6 +133,7 @@ export function mockAddons(): AddonApi {
       }
       return null;
     },
+    addonSetOriginGrant: async () => null,
     addonSetPermission: async (_id, permission, on) => {
       const p = perms.find((x) => x.permission === permission);
       if (p !== undefined) p.allowed = on;

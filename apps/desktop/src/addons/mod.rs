@@ -237,9 +237,53 @@ impl Addons {
         // a removal left from before, or the ones just recorded for add-ons that left.
         db::retry_pending(state);
         *lock(&me.entries) = entries;
+        me.drop_stale_grants(state);
         me.forget_drawn(None);
         me.sync_tools(state);
         me.jobs.rebuild(state);
+    }
+
+    /// Takes away the service grants that were not given for this build, or whose build isn't
+    /// reviewed any more, with what the add-on kept from them (ADR-0022 amendment 11). The
+    /// person is asked again on the add-on's page. An add-on whose stale grant can't be taken
+    /// away doesn't run, so it never reads with a grant it no longer has.
+    fn drop_stale_grants(&self, state: &Arc<AppState>) {
+        let manifests: Vec<dn_plugin_api::PluginManifest> = lock(&self.entries)
+            .iter()
+            .map(|e| e.manifest.clone())
+            .collect();
+        for m in manifests {
+            let stale = match state.db().map_err(|e| e.message).and_then(|db| {
+                if m.ruled_origins_reviewed {
+                    store::stale_origin_grants(&db, &m.id, &dn_plugin_api::manifest_sha256(&m))
+                } else {
+                    store::origin_grants(&db, &m.id)
+                        .map(|g| g.into_iter().map(|(o, _)| o).collect())
+                }
+            }) {
+                Ok(s) => s,
+                Err(e) => {
+                    self.stop_with(&m.id, format!("its service grants can't be read ({e})"));
+                    continue;
+                }
+            };
+            for origin in stale {
+                if let Err(e) = self.set_origin_grant(state, m.id.as_str(), origin.as_str(), false)
+                {
+                    self.stop_with(&m.id, e);
+                    break;
+                }
+            }
+        }
+    }
+
+    fn stop_with(&self, id: &dn_plugin_api::PluginId, message: String) {
+        if let Some(e) = lock(&self.entries)
+            .iter_mut()
+            .find(|e| e.manifest.id == *id)
+        {
+            e.not_running = Some(NotRunning::FailedToStart { message });
+        }
     }
 
     /// Lets add-on `id` read content from the connected service `origin`, or takes that
@@ -256,15 +300,37 @@ impl Addons {
         let origin = dn_core::origin::OriginId::new(origin).map_err(|e| e.to_string())?;
         let settings = state.settings().map_err(|e| e.message)?;
         // Turning a grant off works for a service that's gone too.
-        if allowed && !settings.data_rules.contains_key(origin.as_str()) {
-            return Err(format!(
-                "{origin} isn't a connected service with data rules"
-            ));
+        if allowed {
+            if !settings.data_rules.contains_key(origin.as_str()) {
+                return Err(format!(
+                    "{origin} isn't a connected service with data rules"
+                ));
+            }
+            // Only a reviewed build is offered a grant, and only for a service its tools
+            // reach (ADR-0022 amendment 11).
+            if !manifest.ruled_origins_reviewed {
+                return Err(format!(
+                    "{} hasn't been reviewed for reading a connected service's content",
+                    manifest.name
+                ));
+            }
+            if !reaches(&manifest, &origin) {
+                return Err(format!(
+                    "{} doesn't list any tool of {origin}",
+                    manifest.name
+                ));
+            }
         }
         let db = state.db().map_err(|e| e.message)?;
         if allowed {
-            return store::grant_origin(&db, &manifest.id, &origin, dn_store::now_ms())
-                .map_err(|e| e.to_string());
+            return store::grant_origin(
+                &db,
+                &manifest.id,
+                &origin,
+                dn_store::now_ms(),
+                &dn_plugin_api::manifest_sha256(&manifest),
+            )
+            .map_err(|e| e.to_string());
         }
         // The grant and what the add-on kept from it go together, or neither does: a
         // failure leaves the grant on, so taking it away again retries the removal.
@@ -540,6 +606,18 @@ impl Addons {
     }
 
     pub fn detail(&self, state: &AppState, id: &str) -> Result<AddonDetail, String> {
+        let (mut detail, manifest) = self.detail_without_origins(state, id)?;
+        // After the registry lock is released: the rows read the settings and the main
+        // database, which come before it in the lock order.
+        detail.origins = origin_rows(state, &manifest, true)?;
+        Ok(detail)
+    }
+
+    fn detail_without_origins(
+        &self,
+        state: &AppState,
+        id: &str,
+    ) -> Result<(AddonDetail, dn_plugin_api::PluginManifest), String> {
         let db = state.db().map_err(|e| e.message)?;
         let waiting = jobs::waiting_counts(state);
         let entries = lock(&self.entries);
@@ -580,25 +658,30 @@ impl Addons {
         );
         let plugin = e.manifest.id.clone();
         let registrations = e.registrations.clone();
+        let manifest = e.manifest.clone();
         // The registry lock ends here: the jobs database comes before it in the lock order.
         drop(entries);
         let jobs = match &registrations {
             Some(r) => jobs::views(state, &plugin, r),
             None => Ok(Vec::new()),
         }?;
-        Ok(AddonDetail {
-            summary,
-            chats_all: matches!(st.chats, dn_plugin_api::ChatScope::All),
-            chats_projects: match &st.chats {
-                dn_plugin_api::ChatScope::Projects(p) => p.clone(),
-                _ => Vec::new(),
+        Ok((
+            AddonDetail {
+                summary,
+                chats_all: matches!(st.chats, dn_plugin_api::ChatScope::All),
+                chats_projects: match &st.chats {
+                    dn_plugin_api::ChatScope::Projects(p) => p.clone(),
+                    _ => Vec::new(),
+                },
+                knowledge_projects: st.knowledge.clone(),
+                permissions,
+                origins: Vec::new(),
+                jobs,
+                held: jobs::held_for(state, &plugin)?,
+                models_local_only,
             },
-            knowledge_projects: st.knowledge.clone(),
-            permissions,
-            jobs,
-            held: jobs::held_for(state, &plugin)?,
-            models_local_only,
-        })
+            manifest,
+        ))
     }
 
     /// The add-ons whose consent dialog should open: never answered, or a new version asks
@@ -606,6 +689,7 @@ impl Addons {
     pub fn pending_consent(&self, state: &AppState) -> Result<Vec<ConsentRequest>, String> {
         let db = state.db().map_err(|e| e.message)?;
         let mut out = Vec::new();
+        let mut with_origins = Vec::new();
         for e in lock(&self.entries).iter().filter(|e| e.loaded()) {
             let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
             let new: Vec<Permission> = store::not_asked(&st, &e.manifest);
@@ -636,7 +720,16 @@ impl Addons {
                         },
                     })
                     .collect(),
+                origins: Vec::new(),
             });
+            if new.contains(&Permission::ToolsCall) {
+                with_origins.push((out.len() - 1, e.manifest.clone()));
+            }
+        }
+        // After the loop: the rows take the database lock themselves.
+        drop(db);
+        for (i, manifest) in with_origins {
+            out[i].origins = origin_rows(state, &manifest, false)?;
         }
         Ok(out)
     }
@@ -967,6 +1060,8 @@ pub struct PermissionView {
 pub struct AddonDetail {
     pub summary: AddonSummary,
     pub permissions: Vec<PermissionView>,
+    /// The connected services whose content it may read: one switch each (Amendment A).
+    pub origins: Vec<OriginView>,
     pub chats_all: bool,
     pub chats_projects: Vec<dn_core::Id>,
     pub knowledge_projects: Vec<dn_core::Id>,
@@ -985,6 +1080,80 @@ pub struct ConsentRequest {
     /// First start (true) or a new version asking for more (false).
     pub first: bool,
     pub permissions: Vec<PermissionView>,
+    /// Services with data rules that its tools reach, to be asked with the rest.
+    pub origins: Vec<OriginView>,
+}
+
+/// A connected service with data rules whose content an add-on may be allowed to read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct OriginView {
+    pub origin: String,
+    pub service: String,
+    pub granted: bool,
+}
+
+/// Whether the tool pattern `pattern` (an exact id or a prefix ending in `*`) can match a
+/// tool of tool server `server`.
+fn pattern_reaches(pattern: &str, server: &str) -> bool {
+    let probe = format!("mcp.{server}.");
+    match pattern.strip_suffix('*') {
+        Some(prefix) => prefix.starts_with(&probe) || probe.starts_with(prefix),
+        None => pattern.starts_with(&probe),
+    }
+}
+
+/// Whether the add-on's `tools.call` patterns can reach a tool of the service `origin`
+/// (`mcp:<server>`).
+fn reaches(manifest: &dn_plugin_api::PluginManifest, origin: &dn_core::origin::OriginId) -> bool {
+    let Some(server) = origin.as_str().strip_prefix("mcp:") else {
+        return false;
+    };
+    manifest
+        .tool_patterns()
+        .iter()
+        .any(|p| pattern_reaches(p, server))
+}
+
+/// The ruled services (`data_rules`) whose tools `manifest` lists, plus any it holds a grant
+/// for, so a grant can always be taken away. `reached_only` is false for the consent
+/// dialog, which lists only what its tools reach.
+fn origin_rows(
+    state: &AppState,
+    manifest: &dn_plugin_api::PluginManifest,
+    with_granted: bool,
+) -> Result<Vec<OriginView>, String> {
+    let settings = state.settings().map_err(|e| e.message)?;
+    let db = state.db().map_err(|e| e.message)?;
+    let held: Vec<String> = if with_granted {
+        store::origin_grants(&db, &manifest.id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|(o, _)| o.to_string())
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let mut out: Vec<OriginView> = Vec::new();
+    for origin in settings.data_rules.keys() {
+        if !origin.starts_with("mcp:") {
+            continue;
+        }
+        let offered = manifest.ruled_origins_reviewed
+            && reaches(
+                manifest,
+                &dn_core::origin::OriginId::new(origin).map_err(|e| e.to_string())?,
+            );
+        if !offered && !held.contains(origin) {
+            continue;
+        }
+        let id = dn_core::origin::OriginId::new(origin).map_err(|e| e.to_string())?;
+        out.push(OriginView {
+            origin: origin.clone(),
+            service: crate::origins::service_name(&settings, &id),
+            granted: store::has_origin_grant(&db, &manifest.id, &id).map_err(|e| e.to_string())?,
+        });
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
