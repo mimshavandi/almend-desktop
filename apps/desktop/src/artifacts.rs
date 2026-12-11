@@ -291,6 +291,13 @@ pub struct PermissionsView {
     pub storage_max: usize,
     /// In an incognito chat nothing is asked: the bridge refuses storage there anyway.
     pub incognito: bool,
+    /// The model an artifact's questions would go to (the Chat slot's), if one resolves.
+    pub model: Option<String>,
+    /// What the artifact's model calls used today, and the day's limits.
+    pub model_calls: u32,
+    pub model_tokens: u64,
+    pub model_max_calls: u32,
+    pub model_max_tokens: u64,
 }
 
 /// The artifact, if it belongs to `conversation_id`, and whether that chat is incognito.
@@ -320,14 +327,33 @@ pub fn permissions(
     conversation_id: Id,
     artifact_id: Id,
 ) -> IpcResult<PermissionsView> {
+    // The Chat slot's choice, as the pane names it, read before the database is held (settings
+    // use it too). Whether it can run is the call's business: the keychain isn't read here.
+    let model = state
+        .settings()
+        .ok()
+        .and_then(|s| s.slots.get("chat").cloned())
+        .filter(|m| !m.is_empty());
     let db = state.db()?;
     let (_, incognito) = in_chat(&db, conversation_id, artifact_id)?;
     let data = dn_artifacts::ArtifactData::new(&db);
+    let used = crate::artifact_model::local_day()
+        .ok()
+        .and_then(|day| dn_artifacts::model_use::used(&db, artifact_id, day).ok())
+        .unwrap_or(dn_artifacts::model_use::Use {
+            calls: 0,
+            tokens: 0,
+        });
     Ok(PermissionsView {
         grants: data.grants(artifact_id).map_err(store_error)?,
         storage_used: data.usage(artifact_id).map_err(store_error)?,
         storage_max: dn_artifacts::MAX_STORAGE_BYTES,
         incognito,
+        model,
+        model_calls: used.calls,
+        model_tokens: used.tokens,
+        model_max_calls: dn_artifacts::model_use::DAILY_CALLS,
+        model_max_tokens: dn_artifacts::model_use::DAILY_TOKENS,
     })
 }
 

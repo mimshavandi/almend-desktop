@@ -46,6 +46,11 @@ function openBridge(a: Artifact): Promise<BridgeSession> {
           return { ok: true, value: store.delete(p.key ?? "") };
         case "storage.keys":
           return { ok: true, value: [...store.keys()] };
+        case "model.complete": {
+          // Stands in for the app's model: it answers with the last turn it was sent.
+          const turns = (params as { messages?: { content?: string }[] }).messages ?? [];
+          return { ok: true, value: { text: `echo: ${turns[turns.length - 1]?.content ?? ""}` } };
+        }
         default:
           return refuse("unknown_method", `\`${method}\` isn't part of window.almend`);
       }

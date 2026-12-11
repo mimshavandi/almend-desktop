@@ -32,6 +32,8 @@ pub enum Author {
 pub enum ArtifactCapability {
     /// A key-value store of its own on this computer (`artifact_storage_*`, 5 MB).
     Storage,
+    /// The person's own chat model, within a daily budget (`window.almend.model`, ADR-0024 §4.2).
+    Model,
 }
 
 /// One file of a multi-file artifact (ADR-0024 §2): a relative path and its content.

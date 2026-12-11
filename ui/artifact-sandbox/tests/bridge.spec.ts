@@ -66,6 +66,30 @@ test("with the host's allow, storage round-trips as data", async ({ page }) => {
   expect(r["frozen"]).toBe("ok:null");
 });
 
+test("model.complete sends turns and gets text back as data, refused until allowed", async ({ page }) => {
+  const ask = `return window.almend.model.complete([{ role: "user", content: "hi" }], { max_tokens: 8 });`;
+  await show(page, { kind: "html" }, run({ before: ask }));
+  expect((await probes(page, 1))["before"]).toBe("err:not_allowed");
+  await page.evaluate(() => {
+    window.dnDemo.bridge.state.allow = true;
+  });
+  await show(
+    page,
+    { kind: "html" },
+    run({
+      ok: ask,
+      notAList: `return window.almend.model.complete("hi");`,
+      notText: `return window.almend.model.complete([{ role: "user", content: 1 }]);`,
+      frozen: `window.almend.model.complete = () => "forged"; return typeof window.almend.model.complete;`,
+    }),
+  );
+  const r = await probes(page, 5);
+  expect(r["ok"]).toBe('ok:{"text":"echo: hi"}');
+  expect(r["notAList"]).toMatch(/^err:TypeError/);
+  expect(r["notText"]).toMatch(/^err:TypeError/);
+  expect(r["frozen"]).toBe('ok:"function"');
+});
+
 test("each render has its own session, and a new render ends the one before", async ({ page }) => {
   await show(page, { kind: "html" }, "<p>one</p>");
   await show(page, { kind: "html" }, "<p>two</p>");
