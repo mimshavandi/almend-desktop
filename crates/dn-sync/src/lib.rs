@@ -32,6 +32,7 @@ pub mod inbox;
 pub mod link;
 pub mod membership;
 pub mod pairing;
+pub mod pause;
 pub mod records;
 pub mod relay_pair;
 pub mod seal;
@@ -57,6 +58,7 @@ pub fn migrations() -> &'static [&'static str] {
         snapshot::MIGRATION,
         devices::MIGRATION_NODE_LINK_RELAY,
         signed::MIGRATION,
+        pause::MIGRATION,
     ]
 }
 
