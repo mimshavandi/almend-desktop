@@ -1,6 +1,6 @@
 # ADR-0022: Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes
 
-**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (lead, by the owner's delegation, 2026-12-10) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
+**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (lead, by the owner's delegation, 2026-12-10); amended 2026-12-10 (§3b, searching again, owner) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
 
 ## Context
 
@@ -77,6 +77,25 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - **Sync's own copies go too.** Sync's logs, queues, conflicts and snapshots hold the content of every change, on devices and on the Node. Each change records its origins in its unencrypted metadata. Removal drops the matching log entries, inbox and outbox rows and conflicts, then makes a new snapshot without them.
   - **On disk:** the stores turn on SQLite's `secure_delete`, which also covers the full-text index tables, and checkpoint the write-ahead log after a sweep, so deleted text doesn't stay in free pages. Copies the app can't reach (Time Machine, iCloud or other OS backups) are named in the privacy text.
 - Redacting a message also redacts every copy of it: the index chunk built from it, and memories whose only sources it was. That is the same cascade ADR-0020 §4.1 already uses.
+
+### 3b. Amendment (owner, 2026-12-10): expired content can be searched for again, never rebuilt from what was kept
+
+An earlier proposal kept the Gmail message or thread id in the marker so a removed message could be opened again. The owner rejected it: no id or other data from the service is kept past its rule (#484). Instead:
+
+- **What the marker keeps.** A chat message whose content expired keeps only:
+  - the origin id it came from (`mcp:<server>`), as a checked id with no free text;
+  - its own place and time in the chat, which it already had.
+
+  No subject, sender, snippet, label, id or other text from the service is kept. A message removed because access ended (revocation) keeps no origin at all. When access to a service ends, every marker of that service loses its origin too. This applies to chat messages only; other stores keep their plain markers.
+- **Searching again.** Only when the person asks, the app builds a search of that service:
+  - from the person's own words in the chat near the removed message (letters and digits only, so nothing they wrote becomes a search operator);
+  - limited to about 7 days either side of the message's time.
+
+  The search runs like any tool call: approval, the ledger, and an origin stamp taken when it starts. Nothing runs by itself, on a schedule, or for all chats at once.
+- **Putting back.** The matches wait in memory until the person chooses. What they choose becomes a new message right after the marker, carrying the origin stamped when the search ran, so it starts a new 30-day period. The marker stays.
+- **A whole chat or project.** The person can search again for every removed message in one chat or one project in one run, up to a fixed number of searches per run (#732). Messages that would send the same search share it. The matches come back grouped by message for review before anything is put back.
+- **Refusals.** A search is refused when the service is no longer connected, its sign-in has ended, or its access was revoked (the marker then has no origin left).
+- Services that can be searched again: Gmail and Google Calendar.
 
 ### 4. Consent before tagged content goes to a cloud model
 
@@ -185,6 +204,13 @@ Each rule has a test that fails if the rule breaks. The design note lists them p
 7. With a cloud model and no consent, the tool call is refused and the assembler refuses a request holding tagged content. With consent or a local model, both go ahead.
 8. A run's logs at `debug` contain no tool-result text (a sentinel string is checked).
 9. Servers without a rule are untouched by all of this.
+
+Searching again (§3b):
+- An expired message keeps only its origin, and the database holds none of its content or the service's ids.
+- A revocation clears every marker's origin.
+- No search runs unless the person asks; a run over a chat or project stops at its limit.
+- A search is refused after disconnecting, when sign-in has ended, and after revocation.
+- What is put back sits after the marker and expires 30 days after the search.
 
 ## Consequences
 

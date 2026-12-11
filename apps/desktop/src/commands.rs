@@ -1769,3 +1769,40 @@ pub async fn set_model_context_size(
     })
     .await
 }
+
+/// #484: searches the service a removed message came from again, from the person's own
+/// words around it and its time. Returns the matches; nothing is written.
+#[tauri::command]
+pub async fn search_removed(
+    state: AppStateRef<'_>,
+    message_id: dn_core::Id,
+) -> IpcResult<crate::removed::Candidates> {
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    crate::removed::search_one(&st, &*exec, message_id).await
+}
+
+/// #484: the same for every removed message in a chat or project, up to
+/// `removed::MAX_SEARCHES_PER_RUN` searches, grouped by message for review.
+#[tauri::command]
+pub async fn search_removed_in(
+    state: AppStateRef<'_>,
+    scope: crate::removed::Scope,
+) -> IpcResult<crate::removed::Batch> {
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    crate::removed::search_in(&st, &*exec, scope).await
+}
+
+/// #484: puts back the matches the person chose, after the removed message.
+#[tauri::command]
+pub async fn put_back_removed(
+    state: AppStateRef<'_>,
+    search_id: dn_core::Id,
+    chosen: Vec<usize>,
+) -> IpcResult<dn_store::chat::StoredMessage> {
+    blocking(&state, move |s| {
+        crate::removed::put_back(s, search_id, &chosen)
+    })
+    .await
+}
