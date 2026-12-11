@@ -1223,6 +1223,22 @@ function Shell({ api }: { api: Api }) {
             launchUpdate={launchUpdate}
             revealUpdates={revealUpdates}
             onContextSizeSaved={contextSizeSaved}
+            settingsViews={addonViews.filter((v) => v.placement === "settings")}
+            renderAddonView={(v) => (
+              <AddonView
+                key={`${v.addon}/${v.view}`}
+                api={api}
+                addon={v.addon}
+                addonName={v.addon_name}
+                view={v.view}
+                title={v.title}
+                changed={viewTicks[`${v.addon}/${v.view}`] ?? 0}
+                describe={(ref) => describeModel(ref, catalog)}
+                onSettings={goSettings}
+                onOpenView={(addon, view) => setView({ kind: "addon", addon, view })}
+                onOpenLink={openLink}
+              />
+            )}
           />
         )}
       </main>
