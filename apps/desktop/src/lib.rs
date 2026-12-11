@@ -37,6 +37,7 @@ pub mod node_sync;
 pub mod origins;
 pub mod projects;
 pub mod remote;
+pub mod removed;
 pub mod runs;
 pub mod sandbox;
 pub mod sandbox_permission;
@@ -289,6 +290,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
             addons::commands::addon_set_job_enabled,
+            addons::commands::node_addons,
+            addons::commands::node_addon_consent,
+            addons::commands::node_addons_set_paused,
             addons::commands::addons_budget,
             addons::commands::addons_set_budget,
             addons::commands::addon_set_missed_rule,
@@ -316,6 +320,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::sign_in_mcp_server,
             commands::list_mcp_tools,
             commands::set_mcp_tool_choice,
+            commands::set_cloud_consent,
             commands::set_mcp_tool_always_ask,
             commands::mark_mcp_tools_reviewed,
             commands::sign_out_mcp_server,
@@ -398,6 +403,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::model_context,
             commands::set_model_context_size,
             commands::set_native_web_search,
+            commands::search_removed,
+            commands::search_removed_in,
+            commands::put_back_removed,
             commands::list_models,
             commands::check_keys,
             commands::node_overview,
