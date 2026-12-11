@@ -22,6 +22,7 @@ pub mod commands;
 pub mod db;
 pub mod jobs;
 pub mod model;
+pub mod node_addons;
 
 pub(crate) use dn_addons::not_offered;
 pub use dn_addons::{NotRunning, store};

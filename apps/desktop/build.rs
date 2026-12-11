@@ -178,7 +178,6 @@ const COMMANDS: &[&str] = &[
     // A paired Node's add-ons, allowed from this computer (ADR-0014 §6a).
     "node_addons",
     "node_addon_consent",
-    "node_addons_set_paused",
     "addons_budget",
     "addons_set_budget",
     "addon_set_missed_rule",

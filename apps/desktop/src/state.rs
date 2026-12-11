@@ -99,6 +99,10 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("memory", dn_memory::migrations()),
         MigrationSet::new("sync", dn_sync::migrations()),
         MigrationSet::new("app_addons", crate::addons::store::migrations()),
+        MigrationSet::new(
+            "app_node_consents",
+            crate::addons::node_addons::migrations(),
+        ),
         MigrationSet::new("jobs", dn_jobs::migrations()),
         MigrationSet::new("app_runs", crate::runs::migrations()),
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
