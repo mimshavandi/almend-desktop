@@ -82,6 +82,7 @@ import type {
   AddonBudget,
   AddonSummary,
   NodeAddons,
+  NodeShown,
   AddonDetail,
   AddonConsentRequest,
   AddonConsentAnswer,
@@ -91,7 +92,7 @@ import type {
 
 interface Commands {
   node_addons: { args: Record<string, never>; ret: NodeAddons };
-  node_addon_consent: { args: { id: string; asked: string[]; answer: AddonConsentAnswer }; ret: null };
+  node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
   addon_detail: { args: { id: string }; ret: AddonDetail };
@@ -604,8 +605,8 @@ export const api = {
   /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
   nodeAddons: () => call("node_addons", {}),
   /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
-  nodeAddonConsent: (id: string, asked: string[], answer: AddonConsentAnswer) =>
-    call("node_addon_consent", { id, asked, answer }),
+  nodeAddonConsent: (id: string, shown: NodeShown, answer: AddonConsentAnswer) =>
+    call("node_addon_consent", { id, shown, answer }),
   addonsList: () => call("addons_list", {}),
   /** Calls `onChange` when a job ran or a call was held or answered. */
   addonsWatch: (onChange: () => void) => call("addons_watch", { onChange: channel<null>(() => onChange()) }),

@@ -174,6 +174,14 @@ export function mockAddons(): AddonApi {
               { permission: "jobs", asked: false, allowed: false, tools: [], hosts: [] },
             ],
           },
+          shown: {
+            manifest_sha256: "a".repeat(64),
+            version: "1.0.0",
+            requests: [
+              { permission: "memory", request_sha256: "b".repeat(64) },
+              { permission: "jobs", request_sha256: "c".repeat(64) },
+            ],
+          },
         },
       ],
     }),

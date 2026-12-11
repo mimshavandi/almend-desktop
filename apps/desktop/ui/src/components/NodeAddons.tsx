@@ -10,7 +10,7 @@ export const NODE_ADDONS_UNAVAILABLE = "node_addons_unavailable";
 type Load =
   | { kind: "loading" }
   | { kind: "none" }
-  | { kind: "unreachable"; message: string }
+  | { kind: "unreachable"; message: string; relay: boolean }
   | { kind: "ready"; value: NodeAddons };
 
 /** "2 Dec" in the person's locale, from Unix seconds. */
@@ -50,7 +50,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
         onFound?.(value.addons.length > 0);
       } catch (e) {
         if (errorCode(e) === NODE_ADDONS_UNAVAILABLE) setLoad({ kind: "none" });
-        else setLoad({ kind: "unreachable", message: errorMessage(e) });
+        else setLoad({ kind: "unreachable", message: errorMessage(e), relay: errorCode(e) === "node_relay" });
       }
     },
     [api, onFound],
@@ -94,7 +94,9 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
             </Button>
           }
         >
-          {node} isn't reachable right now, so its add-ons can't be shown or changed. {load.message}
+          {load.relay
+            ? load.message
+            : `${node} isn't reachable right now, so its add-ons can't be shown or changed. ${load.message}`}
         </InlineMessage>
       )}
       {load.kind === "ready" && (
@@ -135,6 +137,7 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
         <AddonConsent
           api={api}
           request={reviewing.consent}
+          shown={reviewing.shown}
           node={node}
           onChanged={() => void reload(true)}
           onDone={(answered) => {

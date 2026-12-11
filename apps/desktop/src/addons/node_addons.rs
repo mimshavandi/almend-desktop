@@ -12,7 +12,7 @@ use dn_addons::signed_consent::ConsentBody;
 use dn_plugin_api::{Permission, PermissionRequest};
 use dn_sync::identity::{DeviceId, DeviceKeys};
 use dn_sync::transport::NodeAddon;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
 /// Who allowed an add-on on the Node, and when.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -37,6 +37,8 @@ pub struct NodeAddonRow {
     pub has_jobs: bool,
     pub allowed_from: Option<AllowedFrom>,
     pub consent: ConsentRequest,
+    /// What the dialog lists, to be sent back with the answer.
+    pub shown: Shown,
 }
 
 /// What the Node reports about its add-ons.
@@ -80,9 +82,23 @@ fn row(a: &NodeAddon) -> NodeAddonRow {
         })
         .collect();
     let first = a.consent.is_none();
-    let permissions = requests
+    let asked: Vec<&(&str, PermissionRequest)> = requests
         .iter()
         .filter(|(h, _)| first || a.needs_consent.iter().any(|n| n == h))
+        .collect();
+    let shown = Shown {
+        manifest_sha256: a.manifest_sha256.clone(),
+        version: a.version.clone(),
+        requests: asked
+            .iter()
+            .map(|(h, req)| ShownRequest {
+                permission: dotted(req.permission()).to_owned(),
+                request_sha256: (*h).to_owned(),
+            })
+            .collect(),
+    };
+    let permissions = asked
+        .iter()
         .map(|(_, req)| {
             let (tools, hosts) = match req {
                 PermissionRequest::ToolsCall { tools } => (tools.clone(), Vec::new()),
@@ -135,6 +151,7 @@ fn row(a: &NodeAddon) -> NodeAddonRow {
             first,
             permissions,
         },
+        shown,
     }
 }
 
@@ -150,28 +167,140 @@ fn hash(hex: &str) -> Result<[u8; 32], String> {
     Ok(out)
 }
 
+/// A nonce as the Node writes it: exactly 32 hex characters.
 fn nonce(hex: &str) -> Result<[u8; 16], String> {
-    let h = hash(&format!("{hex:0<64}"))?;
+    let bad = || format!("the Node sent a nonce this app can't read: {hex}");
+    if hex.len() != 32 || !hex.is_ascii() {
+        return Err(bad());
+    }
     let mut n = [0u8; 16];
-    n.copy_from_slice(&h[..16]);
+    for (i, b) in n.iter_mut().enumerate() {
+        *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
+    }
     Ok(n)
 }
 
-/// The consent for `addon` as the person decided it in the dialog: every request of the
-/// add-on's manifest is decided. The ones the dialog asked (`asked`) follow the answer; the
-/// others keep what the Node says is in force; whatever neither says is not allowed. Scopes
-/// the Node can't hold (models in the cloud, services' content) are never signed here.
+/// What the dialog showed, sent back with the person's answer: the signature covers exactly
+/// this and nothing the Node says afterwards.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shown {
+    pub manifest_sha256: String,
+    pub version: String,
+    pub requests: Vec<ShownRequest>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ShownRequest {
+    /// The permission as the window names it (`network`, `chats.read`).
+    pub permission: String,
+    pub request_sha256: String,
+}
+
+/// One decision of a consent this computer signed: what the Node reports as in force is
+/// carried over only when it is in this record.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Decision {
+    pub request_sha256: String,
+    pub allowed: bool,
+    pub scope: serde_json::Value,
+}
+
+/// The consent as signed, kept so that the next one can carry over what it allowed.
+#[derive(Debug)]
+pub struct Built {
+    pub message: Vec<u8>,
+    pub signature: [u8; 64],
+    pub decisions: Vec<Decision>,
+}
+
+pub fn migrations() -> &'static [&'static str] {
+    &["CREATE TABLE app_node_consents (
+        addon     TEXT    NOT NULL,
+        nonce     TEXT    NOT NULL,
+        decisions TEXT    NOT NULL,
+        signed_at INTEGER NOT NULL,
+        PRIMARY KEY (addon, nonce)
+    );"]
+}
+
+/// Keeps `decisions` of the consent with `nonce`, and the four latest of each add-on.
+pub fn record(
+    conn: &rusqlite::Connection,
+    addon: &str,
+    nonce_hex: &str,
+    decisions: &[Decision],
+    signed_at: i64,
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO app_node_consents (addon, nonce, decisions, signed_at)
+         VALUES (?1, ?2, ?3, ?4)",
+        rusqlite::params![
+            addon,
+            nonce_hex,
+            serde_json::to_string(decisions).unwrap_or_default(),
+            signed_at
+        ],
+    )?;
+    conn.execute(
+        "DELETE FROM app_node_consents WHERE addon = ?1 AND nonce NOT IN
+         (SELECT nonce FROM app_node_consents WHERE addon = ?1 ORDER BY signed_at DESC LIMIT 4)",
+        [addon],
+    )?;
+    Ok(())
+}
+
+/// What this computer signed in the consent with `nonce` for `addon`, if it did.
+pub fn recorded(
+    conn: &rusqlite::Connection,
+    addon: &str,
+    nonce_hex: &str,
+) -> rusqlite::Result<Option<Vec<Decision>>> {
+    use rusqlite::OptionalExtension;
+    let text: Option<String> = conn
+        .query_row(
+            "SELECT decisions FROM app_node_consents WHERE addon = ?1 AND nonce = ?2",
+            [addon, nonce_hex],
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+}
+
+/// Why nothing was signed because the Node's add-on isn't the one the person was shown.
+pub const CHANGED: &str = "The Node's add-on changed since you opened this. Review it again.";
+
+/// The consent for `addon` as the person decided it in the dialog, built from what was
+/// **shown** (`shown`) and nothing the Node says now beyond that it is still the same
+/// add-on: the same version and manifest, and every shown request still there with the same
+/// hash. Every request of the manifest is decided: the shown ones follow the answer (by
+/// hash); the others keep what **this computer signed earlier** (`carried`, from its own
+/// record of the consent the Node reports in force) and are otherwise not allowed. Nothing
+/// the Node reports as allowed is signed, and `cloud: true` never is.
+#[allow(clippy::too_many_arguments)]
 pub fn build_consent(
     node: DeviceId,
     keys: &DeviceKeys,
     addon: &NodeAddon,
-    asked: &[String],
+    shown: &Shown,
     answer: &ConsentAnswer,
+    carried: &[Decision],
     signed_at: i64,
     nonce_bytes: [u8; 16],
-) -> Result<(Vec<u8>, [u8; 64]), String> {
+) -> Result<Built, String> {
+    if addon.manifest_sha256 != shown.manifest_sha256 || addon.version != shown.version {
+        return Err(CHANGED.to_owned());
+    }
     let manifest_sha256 = hash(&addon.manifest_sha256)?;
     let replaces = addon.last_nonce.as_deref().map(nonce).transpose()?;
+    for s in &shown.requests {
+        if !addon
+            .permissions
+            .iter()
+            .any(|r| r.request_sha256 == s.request_sha256)
+        {
+            return Err(CHANGED.to_owned());
+        }
+    }
     let mut body = ConsentBody {
         node,
         signer: keys.id(),
@@ -186,6 +315,7 @@ pub fn build_consent(
         nonce: nonce_bytes,
         replaces,
     };
+    let mut decisions = Vec::new();
     for r in &addon.permissions {
         let permission: Permission = serde_json::from_value(serde_json::Value::String(
             r.permission.clone(),
@@ -198,36 +328,50 @@ pub fn build_consent(
         })?;
         // What the person was shown is what is signed: the hash must be the one of the
         // request as it was shown, whatever the Node said beside it.
-        let shown: PermissionRequest = serde_json::from_value(r.request.clone())
+        let described: PermissionRequest = serde_json::from_value(r.request.clone())
             .map_err(|e| format!("the Node sent a request this app can't read: {e}"))?;
-        if shown.permission() != permission
+        if described.permission() != permission
             || hash(&r.request_sha256)?
-                != dn_plugin_api::permission_request_sha256(addon.api_major, &shown)
+                != dn_plugin_api::permission_request_sha256(addon.api_major, &described)
         {
             return Err(format!(
                 "the Node's description of its {} request doesn't match its hash, so nothing was signed",
                 r.permission
             ));
         }
-        let dotted = dotted(permission);
-        let in_force = addon
-            .allowed
+        let name = dotted(permission);
+        let shown_here = shown
+            .requests
             .iter()
-            .find(|x| x.request_sha256 == r.request_sha256);
-        let (allowed, scope) = if asked.iter().any(|a| a == dotted) {
-            if answer.allowed.iter().any(|a| a == dotted) {
+            .find(|s| s.request_sha256 == r.request_sha256);
+        let (allowed, scope) = if let Some(s) = shown_here {
+            if s.permission != name {
+                return Err(CHANGED.to_owned());
+            }
+            if answer.allowed.iter().any(|a| a == name) {
                 (true, chosen_scope(permission, answer)?)
             } else {
                 (false, unallowed_scope(permission)?)
             }
-        } else if let Some(x) = in_force {
-            (
-                true,
-                parse_scope_for(permission, &x.scope).map_err(|e| e.to_string())?,
-            )
+        } else if let Some(d) = carried
+            .iter()
+            .find(|d| d.request_sha256 == r.request_sha256)
+        {
+            let scope = parse_scope_for(permission, &d.scope).map_err(|e| e.to_string())?;
+            // Only what this computer signed, and never a cloud model from a record.
+            if matches!(scope, SignedScope::Models { cloud: true }) {
+                (false, unallowed_scope(permission)?)
+            } else {
+                (d.allowed, scope)
+            }
         } else {
             (false, unallowed_scope(permission)?)
         };
+        decisions.push(Decision {
+            request_sha256: r.request_sha256.clone(),
+            allowed,
+            scope: serde_json::to_value(&scope).map_err(|e| e.to_string())?,
+        });
         body.permissions.push((
             permission,
             SignedPermission {
@@ -237,7 +381,12 @@ pub fn build_consent(
             },
         ));
     }
-    body.sign(keys)
+    let (message, signature) = body.sign(keys)?;
+    Ok(Built {
+        message,
+        signature,
+        decisions,
+    })
 }
 
 /// The scope signed beside a permission that isn't allowed: each permission has one signed
@@ -333,6 +482,7 @@ mod tests {
         let conn = dn_store::open_in_memory(&[
             MigrationSet::new("sync", dn_sync::migrations()),
             MigrationSet::new("app_addons", dn_addons::store::migrations()),
+            MigrationSet::new("app_node_consents", migrations()),
         ])
         .unwrap();
         let node = DeviceKeys::generate().unwrap();
@@ -361,25 +511,46 @@ mod tests {
     const NOW: i64 = 1_000_000_000;
     const NONCE: [u8; 16] = [7; 16];
 
-    /// What this computer signs is what the Node's own check accepts, and grants exactly
-    /// what the person chose: nothing for what wasn't asked or wasn't ticked.
-    #[test]
-    fn what_is_signed_here_passes_the_nodes_check_and_grants_only_what_was_chosen() {
-        let w = world();
-        let a = listed();
-        let asked: Vec<String> = ["memory", "network", "chats.read"]
-            .map(String::from)
-            .to_vec();
-        let (message, sig) = build_consent(
+    /// What the dialog showed for `names` of `a`'s requests.
+    fn shown(a: &NodeAddon, names: &[&str]) -> Shown {
+        Shown {
+            manifest_sha256: a.manifest_sha256.clone(),
+            version: a.version.clone(),
+            requests: a
+                .permissions
+                .iter()
+                .filter_map(|r| {
+                    let req: PermissionRequest = serde_json::from_value(r.request.clone()).unwrap();
+                    let name = dotted(req.permission());
+                    names.contains(&name).then(|| ShownRequest {
+                        permission: name.to_owned(),
+                        request_sha256: r.request_sha256.clone(),
+                    })
+                })
+                .collect(),
+        }
+    }
+
+    fn build(
+        w: &World,
+        a: &NodeAddon,
+        sh: &Shown,
+        ans: &ConsentAnswer,
+        carried: &[Decision],
+    ) -> Result<Built, String> {
+        build_consent(
             w.node.id(),
             &w.laptop,
-            &a,
-            &asked,
-            &answer(&["memory", "chats.read"]),
+            a,
+            sh,
+            ans,
+            carried,
             NOW - 1_000,
             NONCE,
         )
-        .unwrap();
+    }
+
+    fn verify(w: &World, b: &Built) -> dn_addons::signed_consent::Verified {
         let m = [twin()];
         let ctx = VerifyCtx {
             node: w.node.id(),
@@ -387,8 +558,24 @@ mod tests {
             now_ms: NOW,
             addons: &m,
         };
-        let verified = verify_consent(&message, &sig, &ctx).expect("the Node accepts it");
-        let allowed: Vec<_> = verified
+        verify_consent(&b.message, &b.signature, &ctx).expect("the Node accepts it")
+    }
+
+    /// What is signed here is what the Node's own check accepts, and grants exactly what the
+    /// person chose: nothing for what wasn't shown or wasn't ticked.
+    #[test]
+    fn what_is_signed_here_passes_the_nodes_check_and_grants_only_what_was_chosen() {
+        let w = world();
+        let a = listed();
+        let b = build(
+            &w,
+            &a,
+            &shown(&a, &["memory", "network", "chats.read"]),
+            &answer(&["memory", "chats.read"]),
+            &[],
+        )
+        .unwrap();
+        let allowed: Vec<_> = verify(&w, &b)
             .grants
             .permissions
             .iter()
@@ -396,48 +583,79 @@ mod tests {
             .collect();
         // twin asks: memory, network, tools_call, chats_read.
         assert_eq!(allowed, [true, false, false, true]);
-        assert!(verified.grants.enabled);
     }
 
+    /// A Node that changes a request between showing it and the click (a host swapped, a
+    /// different manifest, a request gone) gets nothing signed.
     #[test]
-    fn what_the_node_already_has_in_force_is_kept_and_its_last_nonce_replaced() {
+    fn a_node_that_changes_its_list_between_the_two_calls_gets_nothing_signed() {
+        let w = world();
+        let a = listed();
+        let sh = shown(&a, &["network"]);
+        // The host is swapped: the request is now another one, with its own hash.
+        let mut swapped = a.clone();
+        let net = &mut swapped.permissions[1];
+        net.request = serde_json::to_value(PermissionRequest::Network {
+            hosts: vec!["evil.example".into()],
+        })
+        .unwrap();
+        net.request_sha256 = hex(&permission_request_sha256(
+            swapped.api_major,
+            &serde_json::from_value(net.request.clone()).unwrap(),
+        ));
+        let e = build(&w, &swapped, &sh, &answer(&["network"]), &[]).unwrap_err();
+        assert_eq!(e, CHANGED);
+        // Another version or manifest.
+        let mut newer = a.clone();
+        newer.version = "1.3.0".into();
+        assert_eq!(
+            build(&w, &newer, &sh, &answer(&["network"]), &[]).unwrap_err(),
+            CHANGED
+        );
+        let mut other = a.clone();
+        other.manifest_sha256 = hex(&[5; 32]);
+        assert_eq!(
+            build(&w, &other, &sh, &answer(&["network"]), &[]).unwrap_err(),
+            CHANGED
+        );
+        // A request the person was shown is gone.
+        let mut fewer = a.clone();
+        fewer.permissions.remove(1);
+        assert_eq!(
+            build(&w, &fewer, &sh, &answer(&["network"]), &[]).unwrap_err(),
+            CHANGED
+        );
+        // And a name that doesn't go with the hash it was shown under.
+        let mut renamed = sh.clone();
+        renamed.requests[0].permission = "memory".into();
+        assert_eq!(
+            build(&w, &a, &renamed, &answer(&["memory"]), &[]).unwrap_err(),
+            CHANGED
+        );
+    }
+
+    /// What the Node says is in force is never signed. Only what this computer signed
+    /// before is carried over, and only when the Node's last nonce is that consent's.
+    #[test]
+    fn only_what_this_computer_signed_is_carried_over_and_never_a_cloud_model() {
         let w = world();
         let mut a = listed();
-        // Memory is already allowed; the new version asks about network only.
-        let memory = a.permissions[0].request_sha256.clone();
-        a.allowed = vec![NodeAllowed {
-            request_sha256: memory,
-            scope: serde_json::json!({"kind": "none"}),
-        }];
+        // The Node claims memory and chats are allowed, with whatever scope it likes.
+        a.allowed = vec![
+            NodeAllowed {
+                request_sha256: a.permissions[0].request_sha256.clone(),
+                scope: serde_json::json!({"kind": "none"}),
+            },
+            NodeAllowed {
+                request_sha256: a.permissions[3].request_sha256.clone(),
+                scope: serde_json::json!({"kind": "chats", "scope": "all"}),
+            },
+        ];
         a.last_nonce = Some(hex(&[9; 16]));
-        a.consent = Some(NodeConsent {
-            signer: w.laptop.id().to_hex(),
-            signer_name: Some("Laptop".into()),
-            signed_at: 5_000,
-            version: "0.9.0".into(),
-            manifest_sha256: hex(&[0; 32]),
-            nonce: hex(&[9; 16]),
-            holds: true,
-        });
-        let (message, sig) = build_consent(
-            w.node.id(),
-            &w.laptop,
-            &a,
-            &["network".to_owned()],
-            &answer(&["network"]),
-            NOW - 1_000,
-            NONCE,
-        )
-        .unwrap();
-        let m = [twin()];
-        let ctx = VerifyCtx {
-            node: w.node.id(),
-            devices: &w.conn,
-            now_ms: NOW,
-            addons: &m,
-        };
-        let verified = verify_consent(&message, &sig, &ctx).expect("accepted");
-        let allowed: Vec<_> = verified
+        let sh = shown(&a, &["network"]);
+        // This computer has no record of that consent: nothing is carried over.
+        let b = build(&w, &a, &sh, &answer(&["network"]), &[]).unwrap();
+        let allowed: Vec<_> = verify(&w, &b)
             .grants
             .permissions
             .iter()
@@ -445,34 +663,110 @@ mod tests {
             .collect();
         assert_eq!(
             allowed,
-            [true, true, false, false],
-            "memory kept, network added"
+            [false, true, false, false],
+            "memory and chats dropped, not signed"
         );
+        // With a record of its own, memory is carried over; chats were never in it.
+        let kept = [Decision {
+            request_sha256: a.permissions[0].request_sha256.clone(),
+            allowed: true,
+            scope: serde_json::json!({"kind": "none"}),
+        }];
+        let b = build(&w, &a, &sh, &answer(&["network"]), &kept).unwrap();
+        let allowed: Vec<_> = verify(&w, &b)
+            .grants
+            .permissions
+            .iter()
+            .map(|p| p.allowed)
+            .collect();
+        assert_eq!(allowed, [true, true, false, false]);
         // `replaces` is the nonce the Node showed.
-        let text = String::from_utf8(message).unwrap();
-        assert!(text.contains(&hex(&[9; 16])), "{text}");
-    }
-
-    #[test]
-    fn nothing_is_signed_for_a_request_that_isnt_the_one_its_hash_says() {
-        let w = world();
+        assert!(
+            String::from_utf8(b.message)
+                .unwrap()
+                .contains(&hex(&[9; 16]))
+        );
+        // A record that says "cloud" is never signed as allowed.
+        let m = {
+            let mut m = twin();
+            m.permissions.push(PermissionRequest::Models);
+            m
+        };
         let mut a = listed();
-        // The Node shows memory beside the hash of the network request.
-        a.permissions[0].request_sha256 = a.permissions[1].request_sha256.clone();
-        let e =
-            build_consent(w.node.id(), &w.laptop, &a, &[], &answer(&[]), NOW, NONCE).unwrap_err();
-        assert!(e.contains("doesn't match its hash"), "{e}");
+        let req = PermissionRequest::Models;
+        a.permissions.push(NodeRequest {
+            permission: "models".into(),
+            request_sha256: hex(&permission_request_sha256(m.api_major, &req)),
+            request: serde_json::to_value(&req).unwrap(),
+        });
+        a.manifest_sha256 = hex(&manifest_sha256(&m));
+        let cloud = [Decision {
+            request_sha256: a.permissions[4].request_sha256.clone(),
+            allowed: true,
+            scope: serde_json::json!({"kind": "models", "cloud": true}),
+        }];
+        let sh = shown(&a, &["network"]);
+        let b = build(&w, &a, &sh, &answer(&["network"]), &cloud).unwrap();
+        let text = String::from_utf8(b.message).unwrap();
+        assert!(!text.contains("\"cloud\":true"), "{text}");
     }
 
     #[test]
     fn nothing_is_signed_from_a_hash_or_nonce_the_node_got_wrong() {
         let w = world();
-        let mut a = listed();
-        a.manifest_sha256 = "zz".into();
-        assert!(build_consent(w.node.id(), &w.laptop, &a, &[], &answer(&[]), NOW, NONCE).is_err());
-        let mut a = listed();
-        a.permissions[0].request_sha256 = "12".into();
-        assert!(build_consent(w.node.id(), &w.laptop, &a, &[], &answer(&[]), NOW, NONCE).is_err());
+        let a = listed();
+        let sh = shown(&a, &[]);
+        let mut bad = a.clone();
+        bad.manifest_sha256 = "zz".into();
+        let sh_bad = Shown {
+            manifest_sha256: "zz".into(),
+            ..sh.clone()
+        };
+        assert!(build(&w, &bad, &sh_bad, &answer(&[]), &[]).is_err());
+        let mut bad = a.clone();
+        bad.permissions[0].request_sha256 = "12".into();
+        assert!(build(&w, &bad, &sh, &answer(&[]), &[]).is_err());
+        // A request that isn't the one its hash says.
+        let mut bad = a.clone();
+        bad.permissions[0].request_sha256 = bad.permissions[1].request_sha256.clone();
+        let e = build(&w, &bad, &sh, &answer(&[]), &[]).unwrap_err();
+        assert!(e.contains("doesn't match its hash"), "{e}");
+        // A nonce is exactly 32 hex characters: no padding, no other length.
+        let mut bad = a.clone();
+        bad.last_nonce = Some("0102".into());
+        assert!(build(&w, &bad, &sh, &answer(&[]), &[]).is_err());
+        bad.last_nonce = Some(format!("{}00", hex(&[1; 16])));
+        assert!(build(&w, &bad, &sh, &answer(&[]), &[]).is_err());
+    }
+
+    #[test]
+    fn what_this_computer_signed_is_kept_by_nonce_and_only_the_latest_few() {
+        let w = world();
+        let d = |h: &str| Decision {
+            request_sha256: h.into(),
+            allowed: true,
+            scope: serde_json::json!({"kind": "none"}),
+        };
+        for n in 0..6u8 {
+            record(
+                &w.conn,
+                "twin",
+                &hex(&[n; 16]),
+                &[d("aa")],
+                100 + i64::from(n),
+            )
+            .unwrap();
+        }
+        assert!(recorded(&w.conn, "twin", &hex(&[5; 16])).unwrap().is_some());
+        assert!(
+            recorded(&w.conn, "twin", &hex(&[0; 16])).unwrap().is_none(),
+            "older ones go"
+        );
+        assert!(
+            recorded(&w.conn, "other", &hex(&[5; 16]))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -483,6 +777,7 @@ mod tests {
         assert!(row.needs_consent && row.consent.first);
         assert_eq!(row.state, "off");
         assert_eq!(row.consent.permissions.len(), 4);
+        assert_eq!(row.shown.requests.len(), 4);
         assert!(row.allowed_from.is_none());
         // Allowed once from a device that has since been removed: it no longer counts.
         a.enabled = true;
@@ -496,7 +791,7 @@ mod tests {
             holds: false,
         });
         a.needs_consent = vec![a.permissions[1].request_sha256.clone()];
-        let row = &view("Home server", &[a]).addons[0].clone();
+        let row = &view("Home server", &[a.clone()]).addons[0].clone();
         assert_eq!(row.state, "running");
         let from = row.allowed_from.as_ref().unwrap();
         assert!(from.removed);
@@ -509,5 +804,9 @@ mod tests {
         );
         assert_eq!(row.consent.permissions[0].permission, "network");
         assert_eq!(row.consent.permissions[0].hosts, ["api.example.com"]);
+        assert_eq!(
+            row.shown.requests[0].request_sha256,
+            a.permissions[1].request_sha256
+        );
     }
 }

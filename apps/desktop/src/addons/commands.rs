@@ -185,55 +185,95 @@ pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons
 }
 
 /// The person's choice for a Node's add-on: signed here with this computer's key and sent
-/// once to the Node, which checks it and answers. `node_refused` carries the Node's reason;
-/// `node_unavailable` says the Node couldn't check it now, and nothing changed.
+/// once to the Node, which checks it and answers. What is signed is what the dialog
+/// showed (`shown`), never what the Node lists afterwards: an add-on that changed meanwhile
+/// is `node_changed`. `node_refused` carries the Node's reason; `node_unavailable` says the
+/// Node couldn't check it now; `node_unconfirmed` says the message left and no answer came,
+/// so it may still apply.
 #[tauri::command]
 pub async fn node_addon_consent(
     state: AppStateRef<'_>,
     id: String,
-    asked: Vec<String>,
+    shown: super::node_addons::Shown,
     answer: ConsentAnswer,
 ) -> IpcResult<()> {
+    use super::node_addons as na;
     use dn_sync::transport::{self, ConsentAnswer as NodeAnswer};
+    /// How long to wait for the Node's answer once the message has left.
+    const ANSWER_SECS: u64 = 30;
     let (keys, link, mut ch) = crate::node::member_channel(state.inner()).await?;
     let result = async {
-        // The Node's own list now, so what is signed is what it runs and its last nonce.
-        let (_, _, addons) = transport::request_addons(&mut ch)
+        // The Node's own list now: the same add-on as shown, and its last nonce.
+        let (node_name, _, addons) = transport::request_addons(&mut ch)
             .await
             .map_err(|e| crate::node::channel_problem(&link, &e))?;
         let addon = addons.iter().find(|a| a.id == id).ok_or_else(|| {
-            IpcError::new(
-                "node_refused",
-                "The Node doesn't have that add-on any more.",
-            )
+            IpcError::new("node_refused", "The Node doesn't have that add-on any more.")
         })?;
+        let db_err = |e: rusqlite::Error| IpcError::new("node", e.to_string());
+        // What this computer signed before, if it is what the Node has in force.
+        let carried = match &addon.last_nonce {
+            Some(n) => na::recorded(&*state.inner().db()?, &id, n)
+                .map_err(db_err)?
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
         let nonce = dn_sync::change::GroupId::random()
             .map_err(|e| IpcError::new("node", e.to_string()))?
             .0;
-        let (message, signature) = super::node_addons::build_consent(
+        let signed_at = dn_store::now_ms();
+        let built = na::build_consent(
             link.node.id,
             &keys,
             addon,
-            &asked,
+            &shown,
             &answer,
-            dn_store::now_ms(),
+            &carried,
+            signed_at,
             nonce,
         )
-        .map_err(|e| IpcError::new("node", e))?;
-        match transport::send_addon_consent(&mut ch, &message, &signature)
-            .await
-            .map_err(|e| crate::node::channel_problem(&link, &e))?
-        {
-            NodeAnswer::Applied(_) => Ok(()),
-            NodeAnswer::Refused { reason, .. } if reason == transport::UNAVAILABLE => {
+        .map_err(|e| {
+            if e == na::CHANGED {
+                IpcError::new("node_changed", e)
+            } else {
+                IpcError::new("node", e)
+            }
+        })?;
+        // Kept before it is sent, so a consent that applies late still carries over.
+        na::record(
+            &*state.inner().db()?,
+            &id,
+            &dn_addons::signed_consent::hex(&nonce),
+            &built.decisions,
+            signed_at,
+        )
+        .map_err(db_err)?;
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_secs(ANSWER_SECS),
+            transport::send_addon_consent(&mut ch, &built.message, &built.signature),
+        )
+        .await;
+        match sent {
+            Ok(Ok(NodeAnswer::Applied(_))) => Ok(()),
+            Ok(Ok(NodeAnswer::Refused { reason, .. })) if reason == transport::UNAVAILABLE => {
                 Err(IpcError::new(
                     "node_unavailable",
                     "The Node couldn't check it just now. Nothing changed. Try again.",
                 ))
             }
-            NodeAnswer::Refused { reason, detail } => Err(IpcError::new(
+            Ok(Ok(NodeAnswer::Refused { reason, detail })) => Err(IpcError::new(
                 "node_refused",
                 detail.unwrap_or_else(|| format!("refused ({reason})")),
+            )),
+            Ok(Err(dn_sync::SyncError::Refused(reason))) => {
+                Err(IpcError::new("node_refused", reason))
+            }
+            // The message may have left: no answer isn't a no.
+            Ok(Err(_)) | Err(_) => Err(IpcError::new(
+                "node_unconfirmed",
+                format!(
+                    "{node_name} hasn't confirmed. It applies the change only if it arrives within 10 minutes."
+                ),
             )),
         }
     }
