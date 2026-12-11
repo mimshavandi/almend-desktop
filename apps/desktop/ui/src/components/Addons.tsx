@@ -594,7 +594,7 @@ function firstSentence(text: string): string {
 }
 
 /**
- * "Local models only" under "Use your Chat model" (Design System v49, AddonsSettings): on by
+ * "Local models only" under "Use your models" (Design System v49, AddonsSettings): on by
  * default, disabled while the permission is off. Turning it off asks once; the confirm
  * opens with a one-time consent from the backend, which turning it off needs.
  */
@@ -619,7 +619,7 @@ function LocalOnlyRow({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const help = !allowed
-    ? "Allow “Use your Chat model” first."
+    ? "Allow “Use your models” first."
     : on
       ? `${name} uses your Chat model only when it runs on this computer.`
       : `${name} uses your Chat model wherever it runs, including in the cloud. What it reads goes to that model.`;
