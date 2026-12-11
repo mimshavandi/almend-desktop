@@ -2,7 +2,7 @@
 //! sealed 64 KiB message for the receiver's call mailbox (ADR-0016 Amendment B, B2 to B4).
 //!
 //! This module is the wrapper only: building a call ([`build`]), the receiver's steps 1 to 6
-//! ([`open`]) and the seen table that step 6 reads and step 8 writes ([`record_seen`]). It
+//! ([`open`]) and the seen table that step 6 reserves in and step 8 completes ([`delivered`]). It
 //! does no network I/O and doesn't read the inner message. The inner message keeps its own
 //! signature and is handled by its own kind.
 
@@ -64,9 +64,9 @@ impl Direction {
 }
 
 /// Why a call was dropped. The receiver acknowledges and deletes it in every case, and
-/// answers nothing to a call that failed [`Drop::NotAMember`] or anything before it.
+/// answers nothing to a call that failed [`Dropped::NotAMember`] or anything before it.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Drop {
+pub enum Dropped {
     /// Step 1: not the exact size, doesn't open, or its padding is wrong.
     Unopened,
     /// Step 2: the plaintext isn't `{from, body, sig}` with a `from` in its canonical form.
@@ -92,9 +92,20 @@ pub struct Sent {
     pub hash: [u8; 32],
 }
 
-/// A call that passed steps 1 to 6.
+/// A call that passed steps 1 to 6, with its `id` **reserved** in the seen table.
+///
+/// The caller still owes, before it acts on `msg`:
+/// - **step 7:** the inner message is handled as its own kind says, and for `AddonConsent`
+///   its inner `signer` must equal `from` (`malformed` otherwise);
+/// - **B5, for an answer:** it has a pending request with this `id`, `from` is the Node it
+///   asked, and `re` equals that request's [`Sent::hash`].
+///
+/// And at step 8, [`delivered`] once the answer is delivered, or [`release`] if it could not
+/// be, so the Relay's redelivery is handled again. Answer with [`build_answer`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Received {
+    /// SHA-256 of the signed bytes, which an answer's `re` repeats.
+    pub hash: [u8; 32],
     pub from: DeviceId,
     pub id: [u8; 16],
     pub minor: u32,
@@ -142,11 +153,55 @@ fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
     Some(out)
 }
 
+/// A request from `keys` to `to`, sealed and ready for the receiver's call mailbox. The
+/// caller picks `to` from its own device list. Fails if the message is over 16 KiB.
+pub fn build_request(
+    keys: &DeviceKeys,
+    to: &To<'_>,
+    id: [u8; 16],
+    minor: u32,
+    at_ms: i64,
+    msg: &[u8],
+) -> Result<(Vec<u8>, Sent), String> {
+    build(keys, Direction::Request, to, id, None, minor, at_ms, msg)
+}
+
+/// The answer to `request`: its `id`, its `re`, and a key taken from **this device's own
+/// list** for `request.from`, never from anything the request carried. `mailbox` is that
+/// device's call mailbox as the list holds it (Amendment C); a removed or unknown device gets
+/// no answer.
+pub fn build_answer(
+    keys: &DeviceKeys,
+    conn: &Connection,
+    request: &Received,
+    mailbox: [u8; 32],
+    minor: u32,
+    at_ms: i64,
+    msg: &[u8],
+) -> Result<Vec<u8>, String> {
+    let device = DeviceList::get(conn, request.from)
+        .map_err(|e| e.to_string())?
+        .filter(|d| d.is_member())
+        .ok_or("that device isn't a member any more")?;
+    let to = To {
+        device: &device.keys,
+        mailbox,
+    };
+    build(
+        keys,
+        Direction::Answer,
+        &to,
+        request.id,
+        Some(request.hash),
+        minor,
+        at_ms,
+        msg,
+    )
+    .map(|(sealed, _)| sealed)
+}
+
 #[allow(clippy::too_many_arguments)] // one call's fields, each named at the call site
-/// A call from `keys` to `to`, sealed and ready for the receiver's call mailbox. `re` is the
-/// request's [`Sent::hash`] for an answer and `None` for a request. Fails if the inner
-/// message is over 16 KiB.
-pub fn build(
+fn build(
     keys: &DeviceKeys,
     dir: Direction,
     to: &To<'_>,
@@ -191,8 +246,8 @@ pub fn build(
 }
 
 /// Steps 1 to 6 of B4 for a call fetched from `mailbox`, accepting `accept` only. `conn` has
-/// the device list and the seen table. Nothing is written: the caller records the `id` with
-/// [`record_seen`] after the answer is delivered (step 8).
+/// the device list and the seen table. Step 6 reserves the `id` as pending; the caller marks
+/// it [`delivered`] after the answer is delivered (step 8) or [`release`]s it.
 pub fn open(
     me: &DeviceKeys,
     mailbox: &[u8; 32],
@@ -200,90 +255,100 @@ pub fn open(
     sealed: &[u8],
     conn: &Connection,
     now_ms: i64,
-) -> Result<Received, Drop> {
+) -> Result<Received, Dropped> {
     // 1. The exact size, then the seal, then the padding.
     if sealed.len() != SEALED_LEN {
-        return Err(Drop::Unopened);
+        return Err(Dropped::Unopened);
     }
     let sealed = Sealed {
         enc: sealed[..32].to_vec(),
         ciphertext: sealed[32..].to_vec(),
     };
-    let padded = open_from(me, INFO, &aad(mailbox, accept), &sealed).map_err(|_| Drop::Unopened)?;
+    let padded =
+        open_from(me, INFO, &aad(mailbox, accept), &sealed).map_err(|_| Dropped::Unopened)?;
     if padded.len() != BUCKET {
-        return Err(Drop::Unopened);
+        return Err(Dropped::Unopened);
     }
     let len = u32::from_be_bytes(padded[..4].try_into().expect("4 bytes")) as usize;
     if len > MAX_PLAINTEXT || padded[4 + len..].iter().any(|b| *b != 0) {
-        return Err(Drop::Unopened);
+        return Err(Dropped::Unopened);
     }
     // 2. `{from, body, sig}` and nothing else; only `from` is read.
-    let plain: Value = serde_json::from_slice(&padded[4..4 + len]).map_err(|_| Drop::Malformed)?;
-    let obj = plain.as_object().ok_or(Drop::Malformed)?;
+    let plain: Value =
+        serde_json::from_slice(&padded[4..4 + len]).map_err(|_| Dropped::Malformed)?;
+    let obj = plain.as_object().ok_or(Dropped::Malformed)?;
     if obj.len() != 3 {
-        return Err(Drop::Malformed);
+        return Err(Dropped::Malformed);
     }
     let text = |k: &str| obj.get(k).and_then(Value::as_str);
     let (Some(from), Some(body), Some(sig)) = (text("from"), text("body"), text("sig")) else {
-        return Err(Drop::Malformed);
+        return Err(Dropped::Malformed);
     };
-    let from_id = unhex::<16>(from).map(DeviceId).ok_or(Drop::Malformed)?;
+    let from_id = unhex::<16>(from).map(DeviceId).ok_or(Dropped::Malformed)?;
     // 3. A current member, and a strict signature over the bytes this receiver builds.
     let device = DeviceList::get(conn, from_id)
-        .map_err(|e| Drop::Storage(e.to_string()))?
+        .map_err(|e| Dropped::Storage(e.to_string()))?
         .filter(|d| d.is_member())
-        .ok_or(Drop::NotAMember)?;
-    let body = b64::decode(body).ok_or(Drop::NotAMember)?;
-    let sig = b64::decode(sig).ok_or(Drop::NotAMember)?;
+        .ok_or(Dropped::NotAMember)?;
+    let body = b64::decode(body).ok_or(Dropped::NotAMember)?;
+    let sig = b64::decode(sig).ok_or(Dropped::NotAMember)?;
     device
         .keys
         .verify_strict(&signed_bytes(accept, mailbox, &body), &sig)
-        .map_err(|_| Drop::NotAMember)?;
+        .map_err(|_| Dropped::NotAMember)?;
     // 4. The body, canonical, with every field and the right sender, receiver and direction.
-    let value: Value = serde_json::from_slice(&body).map_err(|_| Drop::BadBody("not JSON"))?;
+    let value: Value = serde_json::from_slice(&body).map_err(|_| Dropped::BadBody("not JSON"))?;
     if canonical_json(&value).ok().as_deref() != Some(&body[..]) {
-        return Err(Drop::BadBody("not in canonical form"));
+        return Err(Dropped::BadBody("not in canonical form"));
     }
-    let b = value.as_object().ok_or(Drop::BadBody("not an object"))?;
+    let b = value.as_object().ok_or(Dropped::BadBody("not an object"))?;
     let mut keys: Vec<&str> = b.keys().map(String::as_str).collect();
     keys.sort_unstable();
     if keys != FIELDS {
-        return Err(Drop::BadBody("fields"));
+        return Err(Dropped::BadBody("fields"));
     }
     let s = |k: &str| b[k].as_str();
     if b["v"] != json!(1) || s("dir") != Some(accept.name()) {
-        return Err(Drop::BadBody("version or direction"));
+        return Err(Dropped::BadBody("version or direction"));
     }
     if s("from") != Some(from) {
-        return Err(Drop::BadBody("from differs"));
+        return Err(Dropped::BadBody("from differs"));
     }
     if s("to") != Some(&me.id().to_hex()) {
-        return Err(Drop::BadBody("not for this device"));
+        return Err(Dropped::BadBody("not for this device"));
     }
     let re = match (&b["re"], accept) {
         (Value::Null, Direction::Request) => None,
-        (Value::String(h), Direction::Answer) => Some(unhex::<32>(h).ok_or(Drop::BadBody("re"))?),
-        _ => return Err(Drop::BadBody("re")),
+        (Value::String(h), Direction::Answer) => {
+            Some(unhex::<32>(h).ok_or(Dropped::BadBody("re"))?)
+        }
+        _ => return Err(Dropped::BadBody("re")),
     };
-    let id = s("id").and_then(unhex::<16>).ok_or(Drop::BadBody("id"))?;
+    let id = s("id")
+        .and_then(unhex::<16>)
+        .ok_or(Dropped::BadBody("id"))?;
     let minor = b["minor"]
         .as_u64()
         .and_then(|m| u32::try_from(m).ok())
-        .ok_or(Drop::BadBody("minor"))?;
-    let at = b["at"].as_i64().ok_or(Drop::BadBody("at"))?;
+        .ok_or(Dropped::BadBody("minor"))?;
+    let at = b["at"].as_i64().ok_or(Dropped::BadBody("at"))?;
     let msg = s("msg")
         .and_then(b64::decode)
         .filter(|m| m.len() <= MAX_INNER)
-        .ok_or(Drop::BadBody("msg"))?;
+        .ok_or(Dropped::BadBody("msg"))?;
     // 5. The clock.
     if (i128::from(at) - i128::from(now_ms)).abs() > i128::from(WINDOW_MS) {
-        return Err(Drop::Clock);
+        return Err(Dropped::Clock);
     }
-    // 6. Not seen, and room in the table.
-    if seen_blocks(conn, from, &id, now_ms).map_err(|e| Drop::Storage(e.to_string()))? {
-        return Err(Drop::Seen);
-    }
+    // 6. Not seen, and room in the table: the id is reserved in the same transaction that
+    // checks, so two calls opened at once can't both take the last place.
+    reserve(conn, from, &id, now_ms)?;
+    let hash: [u8; 32] = digest(&SHA256, &signed_bytes(accept, mailbox, &body))
+        .as_ref()
+        .try_into()
+        .expect("32 bytes");
     Ok(Received {
+        hash,
         from: from_id,
         id,
         minor,
@@ -299,6 +364,8 @@ CREATE TABLE sync_call_seen (
     sender     TEXT    NOT NULL,
     id         BLOB    NOT NULL,
     expires_at INTEGER NOT NULL,
+    -- 0 reserved at step 6, 1 answer delivered at step 8.
+    delivered  INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (sender, id)
 );
 CREATE INDEX sync_call_seen_expiry ON sync_call_seen (expires_at);
@@ -327,22 +394,17 @@ fn seen_blocks(
     Ok(mine >= SEEN_PER_SENDER || all >= SEEN_TOTAL)
 }
 
-/// Step 8: records `id` once its answer is delivered. Refuses, recording nothing, if it was
-/// seen or the table has no room: nothing in it is ever evicted.
-pub fn record_seen(
-    conn: &Connection,
-    sender: DeviceId,
-    id: &[u8; 16],
-    now_ms: i64,
-) -> Result<(), Drop> {
-    let s = |e: rusqlite::Error| Drop::Storage(e.to_string());
+/// Step 6's reservation, in one `BEGIN IMMEDIATE` transaction with the check. Refuses with
+/// [`Dropped::Seen`], writing nothing, if the id is held or the table has no room: nothing in
+/// it is ever evicted.
+fn reserve(conn: &Connection, sender: &str, id: &[u8; 16], now_ms: i64) -> Result<(), Dropped> {
+    let s = |e: rusqlite::Error| Dropped::Storage(e.to_string());
     let tx =
         rusqlite::Transaction::new_unchecked(conn, TransactionBehavior::Immediate).map_err(s)?;
     tx.execute("DELETE FROM sync_call_seen WHERE expires_at < ?1", [now_ms])
         .map_err(s)?;
-    let sender = sender.to_hex();
-    if seen_blocks(&tx, &sender, id, now_ms).map_err(s)? {
-        return Err(Drop::Seen);
+    if seen_blocks(&tx, sender, id, now_ms).map_err(s)? {
+        return Err(Dropped::Seen);
     }
     tx.execute(
         "INSERT INTO sync_call_seen (sender, id, expires_at) VALUES (?1, ?2, ?3)",
@@ -350,6 +412,35 @@ pub fn record_seen(
     )
     .map_err(s)?;
     tx.commit().map_err(s)
+}
+
+/// Step 8: the answer to the call with `id` is delivered; the id stays for 20 minutes.
+pub fn delivered(conn: &Connection, sender: DeviceId, id: &[u8; 16]) -> Result<(), Dropped> {
+    conn.execute(
+        "UPDATE sync_call_seen SET delivered = 1 WHERE sender = ?1 AND id = ?2",
+        params![sender.to_hex(), id.as_slice()],
+    )
+    .map(drop)
+    .map_err(|e| Dropped::Storage(e.to_string()))
+}
+
+/// The answer couldn't be delivered: the reservation goes, so the Relay's redelivery of the
+/// call is handled again. A delivered id is never released.
+pub fn release(conn: &Connection, sender: DeviceId, id: &[u8; 16]) -> Result<(), Dropped> {
+    conn.execute(
+        "DELETE FROM sync_call_seen WHERE sender = ?1 AND id = ?2 AND delivered = 0",
+        params![sender.to_hex(), id.as_slice()],
+    )
+    .map(drop)
+    .map_err(|e| Dropped::Storage(e.to_string()))
+}
+
+/// At start: reservations of a process that stopped before it answered are dropped, so the
+/// calls the Relay delivers again are handled.
+pub fn clear_reservations(conn: &Connection) -> Result<(), Dropped> {
+    conn.execute("DELETE FROM sync_call_seen WHERE delivered = 0", [])
+        .map(drop)
+        .map_err(|e| Dropped::Storage(e.to_string()))
 }
 
 #[cfg(test)]
@@ -404,7 +495,7 @@ mod tests {
         .0
     }
 
-    fn node_opens(w: &W, sealed: &[u8]) -> Result<Received, Drop> {
+    fn node_opens(w: &W, sealed: &[u8]) -> Result<Received, Dropped> {
         open(&w.node, &BOX, Direction::Request, sealed, &w.conn, NOW)
     }
 
@@ -461,7 +552,7 @@ mod tests {
         let req = request(&w, 1, NOW, b"x");
         assert_eq!(
             open(&w.laptop, &[4; 32], Direction::Answer, &req, &w.conn, NOW),
-            Err(Drop::Unopened)
+            Err(Dropped::Unopened)
         );
     }
 
@@ -469,22 +560,22 @@ mod tests {
     fn step_1_refuses_other_sizes_mailboxes_directions_and_changed_bytes() {
         let w = world();
         let ok = request(&w, 1, NOW, b"x");
-        assert_eq!(node_opens(&w, &ok[1..]), Err(Drop::Unopened));
+        assert_eq!(node_opens(&w, &ok[1..]), Err(Dropped::Unopened));
         let mut longer = ok.clone();
         longer.push(0);
-        assert_eq!(node_opens(&w, &longer), Err(Drop::Unopened));
+        assert_eq!(node_opens(&w, &longer), Err(Dropped::Unopened));
         let mut flipped = ok.clone();
         flipped[100] ^= 1;
-        assert_eq!(node_opens(&w, &flipped), Err(Drop::Unopened));
+        assert_eq!(node_opens(&w, &flipped), Err(Dropped::Unopened));
         // Another mailbox id.
         assert_eq!(
             open(&w.node, &[5; 32], Direction::Request, &ok, &w.conn, NOW),
-            Err(Drop::Unopened)
+            Err(Dropped::Unopened)
         );
         // Another receiver.
         assert_eq!(
             open(&w.laptop, &BOX, Direction::Request, &ok, &w.conn, NOW),
-            Err(Drop::Unopened)
+            Err(Dropped::Unopened)
         );
     }
 
@@ -513,20 +604,20 @@ mod tests {
         let plain = b"{}";
         assert_eq!(
             node_opens(&w, &seal_raw(&w, pad(plain, 65_533))),
-            Err(Drop::Unopened)
+            Err(Dropped::Unopened)
         );
         let mut dirty = pad(plain, 2);
         dirty[BUCKET - 1] = 1;
-        assert_eq!(node_opens(&w, &seal_raw(&w, dirty)), Err(Drop::Unopened));
+        assert_eq!(node_opens(&w, &seal_raw(&w, dirty)), Err(Dropped::Unopened));
         // A fine length with a plaintext that isn't the call shape is step 2's.
         assert_eq!(
             node_opens(&w, &seal_raw(&w, pad(plain, 2))),
-            Err(Drop::Malformed)
+            Err(Dropped::Malformed)
         );
         let extra = br#"{"body":"","from":"00000000000000000000000000000000","sig":"","x":1}"#;
         assert_eq!(
             node_opens(&w, &seal_raw(&w, pad(extra, extra.len() as u32))),
-            Err(Drop::Malformed)
+            Err(Dropped::Malformed)
         );
     }
 
@@ -551,11 +642,11 @@ mod tests {
         )
         .unwrap()
         .0;
-        assert_eq!(node_opens(&w, &call), Err(Drop::NotAMember));
+        assert_eq!(node_opens(&w, &call), Err(Dropped::NotAMember));
         // A removed one.
         let ok = request(&w, 2, NOW, b"x");
         DeviceList::remove(&w.conn, w.laptop.id(), NOW).unwrap();
-        assert_eq!(node_opens(&w, &ok), Err(Drop::NotAMember));
+        assert_eq!(node_opens(&w, &ok), Err(Dropped::NotAMember));
     }
 
     #[test]
@@ -578,7 +669,7 @@ mod tests {
         )
         .unwrap();
         // It can't even open: the mailbox is in the associated data.
-        assert_eq!(node_opens(&w, &c), Err(Drop::Unopened));
+        assert_eq!(node_opens(&w, &c), Err(Dropped::Unopened));
         // A body signed under the answer label, sealed as a request.
         let mut body = Vec::new();
         let b = json!({"v":1,"dir":"request","id":hex16(&[1;16]),"from":w.laptop.id().to_hex(),
@@ -590,7 +681,7 @@ mod tests {
         .unwrap();
         assert_eq!(
             node_opens(&w, &seal_raw(&w, pad(&plain, plain.len() as u32))),
-            Err(Drop::NotAMember)
+            Err(Dropped::NotAMember)
         );
     }
 
@@ -617,7 +708,7 @@ mod tests {
         let spaced = serde_json::to_vec_pretty(&good_body(&w)).unwrap();
         assert!(matches!(
             node_opens(&w, &call_with(&w, &spaced)),
-            Err(Drop::BadBody(_))
+            Err(Dropped::BadBody(_))
         ));
         for (k, v) in [
             ("v", json!(2)),
@@ -632,7 +723,7 @@ mod tests {
             assert!(
                 matches!(
                     node_opens(&w, &call_with(&w, &canon(&b))),
-                    Err(Drop::BadBody(_))
+                    Err(Dropped::BadBody(_))
                 ),
                 "{k}"
             );
@@ -642,13 +733,13 @@ mod tests {
         b.as_object_mut().unwrap().remove("minor");
         assert!(matches!(
             node_opens(&w, &call_with(&w, &canon(&b))),
-            Err(Drop::BadBody(_))
+            Err(Dropped::BadBody(_))
         ));
         let mut b = good_body(&w);
         b["extra"] = json!(1);
         assert!(matches!(
             node_opens(&w, &call_with(&w, &canon(&b))),
-            Err(Drop::BadBody(_))
+            Err(Dropped::BadBody(_))
         ));
     }
 
@@ -658,12 +749,17 @@ mod tests {
         assert!(node_opens(&w, &request(&w, 1, NOW - WINDOW_MS, b"x")).is_ok());
         assert_eq!(
             node_opens(&w, &request(&w, 2, NOW - WINDOW_MS - 1, b"x")),
-            Err(Drop::Clock)
+            Err(Dropped::Clock)
         );
         assert_eq!(
             node_opens(&w, &request(&w, 3, NOW + WINDOW_MS + 1, b"x")),
-            Err(Drop::Clock)
+            Err(Dropped::Clock)
         );
+    }
+
+    fn count(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM sync_call_seen", [], |r| r.get(0))
+            .unwrap()
     }
 
     #[test]
@@ -671,41 +767,93 @@ mod tests {
         let w = world();
         let c = request(&w, 1, NOW, b"x");
         let r = node_opens(&w, &c).unwrap();
-        // Nothing is recorded until the answer is delivered: a crash leaves it unseen.
-        assert!(node_opens(&w, &c).is_ok());
-        record_seen(&w.conn, r.from, &r.id, NOW).unwrap();
-        assert_eq!(node_opens(&w, &c), Err(Drop::Seen));
-        assert_eq!(record_seen(&w.conn, r.from, &r.id, NOW), Err(Drop::Seen));
+        // Reserved at step 6: the same call again, even while it is being answered, is dropped.
+        assert_eq!(node_opens(&w, &c), Err(Dropped::Seen));
+        // An answer that couldn't be delivered releases it, so a redelivery is handled.
+        release(&w.conn, r.from, &r.id).unwrap();
+        let r = node_opens(&w, &c).unwrap();
+        delivered(&w.conn, r.from, &r.id).unwrap();
+        // A delivered id is never released.
+        release(&w.conn, r.from, &r.id).unwrap();
+        assert_eq!(node_opens(&w, &c), Err(Dropped::Seen));
+        // A restart drops reservations, never delivered ids.
+        let r2 = node_opens(&w, &request(&w, 2, NOW, b"x")).unwrap();
+        clear_reservations(&w.conn).unwrap();
+        assert_eq!(count(&w.conn), 1);
+        assert!(node_opens(&w, &request(&w, 2, NOW, b"x")).is_ok());
+        let _ = r2;
         // After 20 minutes it is forgotten (and the call would be too old by then anyway).
-        assert!(
-            open(
-                &w.node,
-                &BOX,
-                Direction::Request,
-                &request(&w, 1, NOW + SEEN_KEPT_MS, b"x"),
-                &w.conn,
-                NOW + SEEN_KEPT_MS + 1
-            )
-            .is_ok()
-        );
-        // 128 per sender, then it refuses and keeps what it has.
-        for n in 2..=128u8 {
-            record_seen(&w.conn, r.from, &[n; 16], NOW).unwrap();
+        let later = NOW + SEEN_KEPT_MS + 1;
+        let again = request(&w, 1, later, b"x");
+        assert!(open(&w.node, &BOX, Direction::Request, &again, &w.conn, later).is_ok());
+    }
+
+    #[test]
+    fn at_128_a_sender_gets_no_more_and_nothing_is_evicted() {
+        let w = world();
+        for n in 1..=128u8 {
+            let r = node_opens(&w, &request(&w, n, NOW, b"x")).unwrap();
+            delivered(&w.conn, r.from, &r.id).unwrap();
         }
-        let count = |c: &Connection| -> i64 {
-            c.query_row("SELECT COUNT(*) FROM sync_call_seen", [], |r| r.get(0))
-                .unwrap()
-        };
         assert_eq!(count(&w.conn), 128);
-        assert_eq!(
-            record_seen(&w.conn, r.from, &[200; 16], NOW),
-            Err(Drop::Seen)
-        );
         assert_eq!(
             node_opens(&w, &request(&w, 200, NOW, b"x")),
-            Err(Drop::Seen)
+            Err(Dropped::Seen)
         );
         assert_eq!(count(&w.conn), 128);
+    }
+
+    /// Two calls opened at once with one place left: one is reserved, the other dropped.
+    #[test]
+    fn two_opens_at_once_at_the_cap_cant_both_take_the_last_place() {
+        let dir = std::env::temp_dir().join(format!("dn-call-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("db.sqlite");
+        let sets = [MigrationSet::new("sync", crate::migrations())];
+        let conn = dn_store::open(&path, &sets).unwrap();
+        let node = DeviceKeys::generate().unwrap();
+        let laptop = DeviceKeys::generate().unwrap();
+        DeviceList::add(&conn, &node.public(), "Node", DeviceKind::Node, None, 0).unwrap();
+        DeviceList::add(&conn, &laptop.public(), "L", DeviceKind::Desktop, None, 1).unwrap();
+        let to = To {
+            device: &node.public(),
+            mailbox: BOX,
+        };
+        for n in 0..127u8 {
+            conn.execute(
+                "INSERT INTO sync_call_seen (sender, id, expires_at, delivered) VALUES (?1, ?2, ?3, 1)",
+                params![laptop.id().to_hex(), [n; 16].as_slice(), NOW + 1000],
+            )
+            .unwrap();
+        }
+        let calls: Vec<Vec<u8>> = [200u8, 201]
+            .iter()
+            .map(|n| {
+                build_request(&laptop, &to, [*n; 16], 2, NOW, b"x")
+                    .unwrap()
+                    .0
+            })
+            .collect();
+        let results: Vec<Result<Received, Dropped>> = std::thread::scope(|sc| {
+            let hs: Vec<_> = calls
+                .iter()
+                .map(|c| {
+                    let (node, path, sets) = (&node, &path, &sets);
+                    sc.spawn(move || {
+                        let conn = dn_store::open(path, sets).unwrap();
+                        open(node, &BOX, Direction::Request, c, &conn, NOW)
+                    })
+                })
+                .collect();
+            hs.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
+        assert_eq!(count(&conn), 128);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]
@@ -720,7 +868,10 @@ mod tests {
                 )
                 .unwrap();
         }
-        assert_eq!(node_opens(&w, &request(&w, 1, NOW, b"x")), Err(Drop::Seen));
+        assert_eq!(
+            node_opens(&w, &request(&w, 1, NOW, b"x")),
+            Err(Dropped::Seen)
+        );
     }
 
     #[test]
@@ -732,11 +883,28 @@ mod tests {
         let id = DeviceId([5; 16]);
         {
             let conn = dn_store::open(&path, &sets).unwrap();
-            record_seen(&conn, id, &[1; 16], NOW).unwrap();
+            reserve(&conn, &id.to_hex(), &[1; 16], NOW).unwrap();
+            delivered(&conn, id, &[1; 16]).unwrap();
         }
         let conn = dn_store::open(&path, &sets).unwrap();
-        assert_eq!(record_seen(&conn, id, &[1; 16], NOW), Err(Drop::Seen));
+        clear_reservations(&conn).unwrap();
+        assert_eq!(
+            reserve(&conn, &id.to_hex(), &[1; 16], NOW),
+            Err(Dropped::Seen)
+        );
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn an_answer_goes_to_the_key_in_the_list_never_one_from_the_request() {
+        let w = world();
+        let r = node_opens(&w, &request(&w, 9, NOW, b"q")).unwrap();
+        let ans = build_answer(&w.node, &w.conn, &r, [4; 32], 2, NOW, b"a").unwrap();
+        let back = open(&w.laptop, &[4; 32], Direction::Answer, &ans, &w.conn, NOW).unwrap();
+        assert_eq!((back.id, back.re), ([9; 16], Some(r.hash)));
+        // A removed device gets no answer.
+        DeviceList::remove(&w.conn, w.laptop.id(), NOW).unwrap();
+        assert!(build_answer(&w.node, &w.conn, &r, [4; 32], 2, NOW, b"a").is_err());
     }
 
     #[test]
