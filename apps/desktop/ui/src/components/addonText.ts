@@ -154,3 +154,9 @@ export function runText(r: JobRun): string {
       return `Last run at ${timeText(r.started_at)} was interrupted when Almend closed`;
   }
 }
+
+/** The help under "Read what ‹service› returns" (ADR-0022 Amendment A, design AddonConsent). */
+export function originHelp(addon: string, service: string, granted: boolean): string {
+  const base = `${addon} can read what ${service}'s tools return and what came from ${service} in your chats. What it keeps from it follows Google's rules: it's removed after 30 days, and when you disconnect ${service} or take this away. It goes to a cloud model only if you've allowed that for ${service}.`;
+  return granted ? `${base} Turning this off removes what it kept from ${service}.` : base;
+}

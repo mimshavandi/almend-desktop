@@ -22,6 +22,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import {
   dayText,
   isOverBudget,
+  originHelp,
   permissionHelp,
   permissionLabel,
   CLOUD_HELP_BOTH,
@@ -448,14 +449,17 @@ function AddonPage({
   }, [reload, version]);
   useEffect(() => heading.current?.focus(), [detail.kind === "ready"]);
 
-  const act = async (what: Promise<unknown>, done?: string) => {
+  const act = async (what: Promise<unknown>, done?: string): Promise<boolean> => {
+    let ok = true;
     try {
       await what;
       if (done !== undefined) setAnnounce(done);
     } catch (e) {
+      ok = false;
       toast({ tone: "error", title: errorMessage(e) });
     }
     await reload(true);
+    return ok;
   };
 
   const turnJob = async (job: AddonJob, on: boolean) => {
@@ -606,6 +610,26 @@ function AddonPage({
                     );
                 }}
               />
+              {p.permission === "tools.call" &&
+                (d.origins ?? []).map((o) => (
+                  <Switch
+                    key={o.origin}
+                    label={`Read what ${o.service} returns`}
+                    description={originHelp(a.name, o.service, o.granted)}
+                    checked={o.granted}
+                    disabled={!running}
+                    onCheckedChange={(on) =>
+                      void act(
+                        api.addonSetOriginGrant(a.id, o.origin, on),
+                        on
+                          ? `${a.name} can read what ${o.service} returns`
+                          : `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.`,
+                      ).then((ok) => {
+                        if (ok && !on) toast({ tone: "info", title: `${a.name} no longer reads ${o.service}. What it kept from ${o.service} was removed.` });
+                      })
+                    }
+                  />
+                ))}
               {p.permission === "models" && (
                 <LocalOnlyRow
                   api={api}
@@ -717,7 +741,7 @@ function LocalOnlyRow({
   coversBackground: boolean;
   allowed: boolean;
   disabled: boolean;
-  act: (what: Promise<unknown>, done?: string) => Promise<void>;
+  act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
   onAsk: () => void;
 }) {
   const help = !allowed
@@ -772,7 +796,7 @@ function CloudConsentQuestion({
   name: string;
   begun: CloudConsentBegun | null;
   onClose: () => void;
-  act: (what: Promise<unknown>, done?: string) => Promise<void>;
+  act: (what: Promise<unknown>, done?: string) => Promise<unknown>;
 }) {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

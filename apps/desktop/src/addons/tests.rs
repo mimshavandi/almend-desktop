@@ -105,7 +105,26 @@ struct TestAddon {
 }
 
 impl TestAddon {
-    fn new(id: &str, perms: Vec<PermissionRequest>, does: Does) -> Self {
+    /// A reviewed add-on whose tools reach Gmail and Google Calendar (so it can be given a
+    /// grant for either), with `perms` besides.
+    fn new(id: &str, mut perms: Vec<PermissionRequest>, does: Does) -> Self {
+        let reach = ["mcp.gmail.*", "mcp.calendar.*"].map(String::from);
+        match perms.iter_mut().find_map(|p| match p {
+            PermissionRequest::ToolsCall { tools } => Some(tools),
+            _ => None,
+        }) {
+            Some(tools) => tools.extend(reach),
+            None => perms.push(PermissionRequest::ToolsCall {
+                tools: reach.to_vec(),
+            }),
+        }
+        let mut t = Self::exact(id, perms, does);
+        t.m = t.m.with_ruled_origins_reviewed();
+        t
+    }
+
+    /// Exactly the permissions given, and not reviewed.
+    fn exact(id: &str, perms: Vec<PermissionRequest>, does: Does) -> Self {
         let mut m =
             PluginManifest::new(PluginId::new(id).unwrap(), format!("Add-on {id}"), "1.0.0");
         for p in perms {
@@ -433,6 +452,155 @@ fn mail_chat(st: &AppState, text: &str) -> Id {
     c.id
 }
 
+/// The consent dialog and the add-on's page show a switch for each ruled service its tools
+/// reach: not for one they don't, and a grant already held can always be taken away.
+#[test]
+fn a_ruled_service_its_tools_reach_has_a_row_and_a_grant_keeps_its_row() {
+    with_state(async |st| {
+        let mut a = TestAddon::exact(
+            "brief",
+            vec![PermissionRequest::ToolsCall {
+                tools: vec!["mcp.gmail.*".into(), "mcp.notes.read".into()],
+            }],
+            Does::Nothing,
+        );
+        a.m = a.m.with_ruled_origins_reviewed();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        s.data_rules
+            .insert("mcp:calendar".into(), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+
+        let rows = |st: &AppState| st.addons.detail(st, "brief").unwrap().origins;
+        let asked = st.addons.pending_consent(&st).unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(
+            asked[0].origins.len(),
+            1,
+            "only the service its tools reach"
+        );
+        assert_eq!(asked[0].origins[0].origin, "mcp:gmail");
+        assert!(!asked[0].origins[0].granted);
+        assert_eq!(rows(&st).len(), 1);
+
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        assert!(rows(&st)[0].granted);
+        // Not for a service its tools don't list.
+        let e = st
+            .addons
+            .set_origin_grant(&st, "brief", "mcp:calendar", true)
+            .unwrap_err();
+        assert!(e.contains("doesn't list any tool"), "{e}");
+        assert_eq!(rows(&st).len(), 1);
+    });
+}
+
+/// ADR-0022 amendment 11: only a reviewed build is offered a grant, in the list and when
+/// asked for; a build that isn't reviewed any more, or another build, loses its grants.
+#[test]
+fn only_a_reviewed_build_is_offered_a_grant_and_another_build_asks_again() {
+    with_state(async |st| {
+        let tools = || {
+            vec![PermissionRequest::ToolsCall {
+                tools: vec!["mcp.gmail.*".into()],
+            }]
+        };
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+        let id = PluginId::new("brief").unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let held = |st: &AppState| store::has_origin_grant(&st.db().unwrap(), &id, &gmail).unwrap();
+
+        // Not reviewed: no row, and a grant is refused.
+        Addons::install(
+            &st,
+            vec![Arc::new(TestAddon::exact("brief", tools(), Does::Nothing))],
+        );
+        assert!(st.addons.detail(&st, "brief").unwrap().origins.is_empty());
+        assert!(
+            st.addons.pending_consent(&st).unwrap()[0]
+                .origins
+                .is_empty()
+        );
+        let e = st
+            .addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap_err();
+        assert!(e.contains("hasn't been reviewed"), "{e}");
+
+        // Reviewed: granted.
+        let reviewed = |version: &str| {
+            let mut a = TestAddon::exact("brief", tools(), Does::Nothing);
+            a.m.version = version.into();
+            a.m = a.m.with_ruled_origins_reviewed();
+            Arc::new(a)
+        };
+        Addons::install(&st, vec![reviewed("1.0.0")]);
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        assert!(held(&st));
+        // The same build at the next start keeps it.
+        Addons::install(&st, vec![reviewed("1.0.0")]);
+        assert!(held(&st));
+        // Another build (a new version) asks again: the grant and its row are gone.
+        Addons::install(&st, vec![reviewed("1.1.0")]);
+        assert!(!held(&st));
+        let rows = st.addons.detail(&st, "brief").unwrap().origins;
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].granted);
+        // A build that isn't reviewed any more loses it too.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        Addons::install(
+            &st,
+            vec![Arc::new(TestAddon::exact("brief", tools(), Does::Nothing))],
+        );
+        assert!(!held(&st));
+    });
+}
+
+/// Listing add-ons and their pages while a grant is given and taken away doesn't deadlock:
+/// the registry is locked after the settings and the main database (the lock order).
+#[test]
+fn listing_pages_and_grants_together_does_not_hang() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+        let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        for _ in 0..3 {
+            let (st1, st2) = (Arc::clone(&st), Arc::clone(&st));
+            jobs.push(Box::new(move || {
+                for i in 0..200 {
+                    let _ = st1
+                        .addons
+                        .set_origin_grant(&st1, "brief", "mcp:gmail", i % 2 == 0);
+                }
+            }));
+            jobs.push(Box::new(move || {
+                for _ in 0..200 {
+                    let _ = st2.addons.detail(&st2, "brief");
+                    let _ = st2.addons.pending_consent(&st2);
+                    let _ = st2.addons.list(&st2);
+                }
+            }));
+        }
+        let report = || "no progress counters in this test".to_string();
+        all_finish_with("grants against the pages", jobs, &report);
+    });
+}
+
 /// ADR-0022 Amendment A: an add-on reads Gmail only with its grant; what its run then
 /// keeps carries Gmail's origin, a setting can't hold it, and taking the grant away
 /// removes what it kept.
@@ -734,7 +902,14 @@ fn held_calls_and_error_messages_keep_the_tag() {
         let fresh = backend::AppBackend::new(&st);
         assert!(fresh.held_list(&caller).await.unwrap().is_empty());
         assert!(fresh.taint().is_empty());
-        store::grant_origin(&st.db().unwrap(), &id, &gmail, 1).unwrap();
+        store::grant_origin(
+            &st.db().unwrap(),
+            &id,
+            &gmail,
+            1,
+            &dn_plugin_api::manifest_sha256(&manifest),
+        )
+        .unwrap();
 
         let exec = st.executor.clone().unwrap();
         let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &chat_ctx())
@@ -1136,7 +1311,7 @@ fn an_add_on_loads_its_tools_into_the_executor_and_asks_for_consent() {
 #[test]
 fn consent_applies_at_once_and_turning_a_permission_off_bites_on_the_next_call() {
     with_state(async |st| {
-        let a = TestAddon::new("notes", vec![PermissionRequest::ChatsRead], Does::ListChats);
+        let a = TestAddon::exact("notes", vec![PermissionRequest::ChatsRead], Does::ListChats);
         Addons::install(&st, vec![Arc::new(a)]);
         st.addons
             .consent(
@@ -2114,13 +2289,8 @@ fn after_delete_all_no_add_on_db_is_made_again() {
 
 /// Runs `jobs` each on its own thread, released together by a barrier, and panics if they
 /// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
-/// are left behind; nothing waits for them).
-fn all_finish(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>) {
-    all_finish_with(what, jobs, &String::new);
-}
-
-/// [`all_finish`], and when a thread doesn't finish in time, the panic says what `report`
-/// found (which locks are held, how far each thread got) instead of only that it hung.
+/// are left behind; nothing waits for them). The panic says what `report` found (which
+/// locks are held, how far each thread got) instead of only that it hung.
 fn all_finish_with(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>, report: &dyn Fn() -> String) {
     let start = Arc::new(std::sync::Barrier::new(jobs.len()));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2176,7 +2346,11 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
                 }
             })
         };
-        all_finish("writes against the sweep", vec![writes(60), sweeps]);
+        all_finish_with(
+            "writes against the sweep",
+            vec![writes(60), sweeps],
+            &|| lock_report(&st),
+        );
         // The host's part of "Delete all" (`wipe`), with writes in flight.
         let wipe_job: Box<dyn FnOnce() + Send> = {
             let st = Arc::clone(&st);
@@ -2184,7 +2358,11 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
                 wipe(&st);
             })
         };
-        all_finish("writes against Delete all", vec![writes(200), wipe_job]);
+        all_finish_with(
+            "writes against Delete all",
+            vec![writes(200), wipe_job],
+            &|| lock_report(&st),
+        );
     });
 }
 
@@ -2204,28 +2382,71 @@ fn opening_an_add_ons_page_while_it_is_switched_does_not_hang() {
         let key = dn_jobs::JobKey::new(PluginId::new("notes").unwrap(), "daily");
         st.addons.jobs.set_enabled(&st, &key, true).unwrap();
         let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        let mut progress: Vec<(&'static str, Arc<AtomicUsize>)> = Vec::new();
         for _ in 0..3 {
             let (st1, st2, st3) = (Arc::clone(&st), Arc::clone(&st), Arc::clone(&st));
             let key = key.clone();
+            let counts: Vec<Arc<AtomicUsize>> =
+                (0..3).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+            for (what, n) in ["switching", "the page", "listing"]
+                .into_iter()
+                .zip(&counts)
+            {
+                progress.push((what, Arc::clone(n)));
+            }
+            let (n1, n2, n3) = (
+                Arc::clone(&counts[0]),
+                Arc::clone(&counts[1]),
+                Arc::clone(&counts[2]),
+            );
             jobs.push(Box::new(move || {
                 for i in 0..300 {
                     let _ = st1.addons.set_enabled(&st1, "notes", i % 2 == 0);
                     let _ = st1.addons.jobs.set_enabled(&st1, &key, i % 3 == 0);
+                    n1.fetch_add(1, Ordering::Relaxed);
                 }
             }));
             jobs.push(Box::new(move || {
                 for _ in 0..300 {
                     st2.addons.detail(&st2, "notes").unwrap();
+                    n2.fetch_add(1, Ordering::Relaxed);
                 }
             }));
             jobs.push(Box::new(move || {
                 for _ in 0..300 {
                     let _ = st3.addons.list(&st3);
+                    n3.fetch_add(1, Ordering::Relaxed);
                 }
             }));
         }
-        all_finish("the page against switching and the list", jobs);
+        let report = || hang_report(&st, &progress, 300);
+        all_finish_with("the page against switching and the list", jobs, &report);
     });
+}
+
+/// What a timeout says: whether the threads were still moving (a slow machine) or had
+/// stopped (a deadlock), and which locks are held right now. Each of `progress`'s counters
+/// is one thread's finished rounds out of `of`.
+fn hang_report(st: &AppState, progress: &[(&'static str, Arc<AtomicUsize>)], of: usize) -> String {
+    let rounds = || {
+        progress
+            .iter()
+            .map(|(w, n)| format!("{w} {}/{of}", n.load(Ordering::Relaxed)))
+            .collect::<Vec<_>>()
+    };
+    let before = rounds();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let after = rounds();
+    let verdict = if before == after {
+        "no thread moved in 2 s: stuck (a deadlock)"
+    } else {
+        "threads were still moving: slow, not stuck"
+    };
+    format!(
+        "{verdict}\nrounds now: {}\nlocks held right now: {}",
+        after.join(", "),
+        lock_report(st)
+    )
 }
 
 /// Which of the locks a hung test could be waiting on are held at this moment, tried and
@@ -2268,6 +2489,29 @@ fn the_lock_report_names_the_locks_held() {
     });
 }
 
+/// A hang says how far each thread got, whether they were still moving, and the held locks.
+#[test]
+fn a_hang_report_says_stuck_or_slow_and_how_far_each_thread_got() {
+    with_state(async |st| {
+        let n = Arc::new(AtomicUsize::new(7));
+        let progress = vec![("the page", Arc::clone(&n))];
+        let r = hang_report(&st, &progress, 300);
+        assert!(r.contains("stuck"), "{r}");
+        assert!(r.contains("the page 7/300"), "{r}");
+        assert!(r.contains("locks held right now"), "{r}");
+        let mover = Arc::clone(&n);
+        let t = std::thread::spawn(move || {
+            for _ in 0..40 {
+                mover.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let r = hang_report(&st, &progress, 300);
+        assert!(r.contains("slow, not stuck"), "{r}");
+        t.join().unwrap();
+    });
+}
+
 /// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
 /// add-ons doesn't deadlock: the registry is locked only after the main database is read
 /// (the lock order on `Addons`; a bug W-artifacts found).
@@ -2299,26 +2543,7 @@ fn listing_add_ons_while_one_is_switched_does_not_hang() {
                 }
             }));
         }
-        let report = || {
-            let rounds = |p: &[(&str, Arc<AtomicUsize>)]| {
-                p.iter()
-                    .map(|(w, n)| format!("{w} {}/500", n.load(Ordering::Relaxed)))
-                    .collect::<Vec<_>>()
-            };
-            let before = rounds(&progress);
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let after = rounds(&progress);
-            let verdict = if before == after {
-                "no thread moved in 2 s: stuck (a deadlock)"
-            } else {
-                "threads were still moving: slow, not stuck"
-            };
-            format!(
-                "{verdict}\nrounds now: {}\nlocks held right now: {}",
-                after.join(", "),
-                lock_report(&st)
-            )
-        };
+        let report = || hang_report(&st, &progress, 500);
         all_finish_with("switching against the list", jobs, &report);
         // Whatever the order the switches ran in, the executor has what the last one left.
         let on = store::state(&st.db().unwrap(), &PluginId::new("brief").unwrap())

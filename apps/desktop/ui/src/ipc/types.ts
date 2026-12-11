@@ -1266,6 +1266,8 @@ export interface HeldCall {
 export interface AddonDetail {
   summary: AddonSummary;
   permissions: AddonPermissionView[];
+  /** Connected services with data rules whose content it may read (ADR-0022 Amendment A). */
+  origins?: AddonOrigin[];
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
@@ -1306,6 +1308,16 @@ export interface AddonConsentRequest {
   /** First start (true) or a new version asking for more. */
   first: boolean;
   permissions: AddonPermissionView[];
+  /** Services with data rules its tools reach. */
+  origins?: AddonOrigin[];
+}
+
+export interface AddonOrigin {
+  /** `mcp:<server id>`. */
+  origin: string;
+  /** The service's name for the person: "Gmail". */
+  service: string;
+  granted: boolean;
 }
 
 export interface AddonConsentAnswer {
