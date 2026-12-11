@@ -75,6 +75,7 @@ import type {
   AddModelLink,
   UpdateCheck,
   UpdateProgress,
+  AddonBudget,
   AddonSummary,
   AddonDetail,
   AddonConsentRequest,
@@ -96,6 +97,8 @@ interface Commands {
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
   addons_set_paused: { args: { paused: boolean }; ret: null };
+  addons_budget: { args: Record<string, never>; ret: AddonBudget };
+  addons_set_budget: { args: { tokens: number | null }; ret: null };
   addon_set_job_enabled: { args: { id: string; job: string; on: boolean }; ret: null };
   addon_set_missed_rule: { args: { id: string; job: string; rule: MissedRunRule | null }; ret: null };
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
@@ -609,6 +612,9 @@ export const api = {
   addonsStartJobs: () => call("addons_start_jobs", {}),
   addonsPaused: () => call("addons_paused", {}),
   addonsSetPaused: (paused: boolean) => call("addons_set_paused", { paused }),
+  addonsBudget: () => call("addons_budget", {}),
+  /** A whole number of tokens a day, or null to remove the limit. */
+  addonsSetBudget: (tokens: number | null) => call("addons_set_budget", { tokens }),
   addonSetJobEnabled: (id: string, job: string, on: boolean) => call("addon_set_job_enabled", { id, job, on }),
   /** The person's missed-run rule; null goes back to the add-on's proposal. */
   addonSetMissedRule: (id: string, job: string, rule: MissedRunRule | null) =>

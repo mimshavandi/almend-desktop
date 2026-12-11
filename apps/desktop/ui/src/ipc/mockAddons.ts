@@ -19,6 +19,8 @@ type AddonApi = Pick<
   | "addonsStartJobs"
   | "addonsPaused"
   | "addonsSetPaused"
+  | "addonsBudget"
+  | "addonsSetBudget"
   | "addonSetJobEnabled"
   | "addonSetMissedRule"
   | "addonAnswerQuestion"
@@ -29,6 +31,7 @@ export function mockAddons(): AddonApi {
   const now = Math.floor(Date.now() / 1000);
   let watch: (() => void) | null = null;
   let paused = false;
+  let budget: number | null = null;
   let enabled = true;
   let localOnly = true;
   const perms: AddonPermissionView[] = [
@@ -142,7 +145,18 @@ export function mockAddons(): AddonApi {
       paused = p;
       return null;
     },
+    addonsBudget: async () => ({ tokens: budget, used_today: 0, suggested: 12_400, reached_at: null }),
+    addonsSetBudget: async (tokens) => {
+      budget = tokens;
+      return null;
+    },
     addonSetJobEnabled: async (_id, _job, on) => {
+      if (on && budget === null) {
+        throw {
+          code: "budget_required",
+          message: "Set a daily token budget before turning on a job, so background jobs can't use more than you planned.",
+        };
+      }
       job.enabled = on;
       return null;
     },
