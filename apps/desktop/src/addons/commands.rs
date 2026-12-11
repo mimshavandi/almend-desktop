@@ -178,10 +178,57 @@ pub async fn addons_set_budget(state: AppStateRef<'_>, tokens: Option<u64>) -> I
 #[tauri::command]
 pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons::NodeAddons> {
     let (_, link, mut ch) = crate::node::member_channel(state.inner()).await?;
-    let answer = dn_sync::transport::request_addons(&mut ch).await;
+    let answer = dn_sync::transport::request_addon_list(&mut ch).await;
     let _ = ch.close().await;
-    let (name, _, addons) = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
-    Ok(super::node_addons::view(&name, &addons))
+    let l = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
+    Ok(super::node_addons::view(&l.node, l.jobs_paused, &l.addons))
+}
+
+/// Pauses or resumes every background job on the Node: signed here, sent once, never queued
+/// (ADR-0014 §6a). `Ok` is the state the Node now holds, which the switch shows; an answer
+/// that doesn't come is `node_unconfirmed` and the switch stays where the Node last said.
+#[tauri::command]
+pub async fn node_addons_set_paused(state: AppStateRef<'_>, paused: bool) -> IpcResult<bool> {
+    use dn_sync::transport;
+    const ANSWER_SECS: u64 = 30;
+    let (keys, link, mut ch) = crate::node::member_channel(state.inner()).await?;
+    let result = async {
+        let nonce = dn_sync::change::GroupId::random()
+            .map_err(|e| IpcError::new("node", e.to_string()))?
+            .0;
+        let (message, signature) =
+            dn_sync::pause::sign_pause(&keys, link.node.id, paused, dn_store::now_ms(), nonce)
+                .map_err(|e| IpcError::new("node", e))?;
+        let sent = tokio::time::timeout(
+            std::time::Duration::from_secs(ANSWER_SECS),
+            transport::send_set_paused(&mut ch, &message, &signature),
+        )
+        .await;
+        match sent {
+            Ok(Ok(Ok(applied))) => Ok(applied.paused),
+            Ok(Ok(Err((reason, _)))) if reason == transport::UNAVAILABLE => Err(IpcError::new(
+                "node_unavailable",
+                "The Node couldn't check it just now. Nothing changed. Try again.",
+            )),
+            Ok(Ok(Err((reason, detail)))) => Err(IpcError::new(
+                "node_refused",
+                detail.unwrap_or_else(|| format!("refused ({reason})")),
+            )),
+            Ok(Err(dn_sync::SyncError::Refused(reason))) => {
+                Err(IpcError::new("node_refused", reason))
+            }
+            Ok(Err(e @ dn_sync::SyncError::NodeTooOld { .. })) => {
+                Err(crate::node::channel_problem(&link, &e))
+            }
+            Ok(Err(_)) | Err(_) => Err(IpcError::new(
+                "node_unconfirmed",
+                "The Node hasn't confirmed. It applies the change only if it arrives within 10 minutes.",
+            )),
+        }
+    }
+    .await;
+    let _ = ch.close().await;
+    result
 }
 
 /// The person's choice for a Node's add-on: signed here with this computer's key and sent

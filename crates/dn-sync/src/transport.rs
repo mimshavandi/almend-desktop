@@ -600,11 +600,32 @@ fn addons_supported<S>(channel: &Channel<S>) -> Result<()> {
     Ok(())
 }
 
+/// The Node's answer to an add-ons request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeAddonList {
+    pub node: String,
+    pub protocol_minor: u16,
+    pub addons: Vec<NodeAddon>,
+    /// Whether background jobs are paused (a Node below minor 4 reports `false`), and the
+    /// device (hex id) and time (Unix ms) of the pause message that set it, if any.
+    pub jobs_paused: bool,
+    pub paused_by: Option<String>,
+    pub paused_at: Option<i64>,
+}
+
 /// A device asks the Node on `channel` for its add-ons: its name, its protocol minor and
 /// the list. A Node below [`ADDONS_MINOR`] is never asked: [`SyncError::NodeTooOld`].
 pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
 ) -> Result<(String, u16, Vec<NodeAddon>)> {
+    let l = request_addon_list(channel).await?;
+    Ok((l.node, l.protocol_minor, l.addons))
+}
+
+/// [`request_addons`], with the pause state too.
+pub async fn request_addon_list<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<NodeAddonList> {
     addons_supported(channel)?;
     channel.send(&Message::AddonsRequest).await?;
     match channel.recv().await? {
@@ -612,8 +633,17 @@ pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
             node,
             protocol_minor,
             addons,
-            ..
-        } => Ok((node, protocol_minor, addons)),
+            jobs_paused,
+            paused_by,
+            paused_at,
+        } => Ok(NodeAddonList {
+            node,
+            protocol_minor,
+            addons,
+            jobs_paused,
+            paused_by,
+            paused_at,
+        }),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol("expected the Node's add-ons")),
     }
