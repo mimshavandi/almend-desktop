@@ -19,6 +19,9 @@ type AddonApi = Pick<
   | "addonsStartJobs"
   | "addonsPaused"
   | "addonsSetPaused"
+  | "nodeAddons"
+  | "nodeAddonConsent"
+  | "nodeAddonsSetPaused"
   | "addonsBudget"
   | "addonsSetBudget"
   | "addonSetJobEnabled"
@@ -35,6 +38,8 @@ export function mockAddons(): AddonApi {
   const now = Math.floor(Date.now() / 1000);
   let watch: (() => void) | null = null;
   let paused = false;
+  let nodePaused = false;
+  let nodeAllowed = false;
   let budget: number | null = null;
   let enabled = true;
   let localOnly = true;
@@ -157,6 +162,40 @@ export function mockAddons(): AddonApi {
     addonsPaused: async () => paused,
     addonsSetPaused: async (p) => {
       paused = p;
+      return null;
+    },
+    nodeAddons: async () => ({
+      node: "Home server",
+      jobs_paused: nodePaused,
+      addons: [
+        {
+          id: "triage",
+          name: "Inbox triage",
+          version: "1.0.0",
+          state: "running",
+          reason: null,
+          needs_consent: !nodeAllowed,
+          has_jobs: true,
+          allowed_from: nodeAllowed ? { device: "Work laptop", removed: false, at: now } : null,
+          consent: {
+            id: "triage",
+            name: "Inbox triage",
+            version: "1.0.0",
+            first: true,
+            permissions: [
+              { permission: "memory", asked: false, allowed: false, tools: [], hosts: [] },
+              { permission: "jobs", asked: false, allowed: false, tools: [], hosts: [] },
+            ],
+          },
+        },
+      ],
+    }),
+    nodeAddonConsent: async () => {
+      nodeAllowed = true;
+      return null;
+    },
+    nodeAddonsSetPaused: async (p) => {
+      nodePaused = p;
       return null;
     },
     addonsBudget: async () => ({ tokens: budget, used_today: 0, suggested: 12_400, reached_at: null }),

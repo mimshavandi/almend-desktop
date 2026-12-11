@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-addon-consent"
+description = "Enables the node_addon_consent command without any pre-configured scope."
+commands.allow = ["node_addon_consent"]
+
+[[permission]]
+identifier = "deny-node-addon-consent"
+description = "Denies the node_addon_consent command without any pre-configured scope."
+commands.deny = ["node_addon_consent"]

@@ -14,6 +14,7 @@ import {
   type MissedRunRule,
 } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
+import { NodeAddonsCard } from "./NodeAddons";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
   dayText,
@@ -186,6 +187,7 @@ export function AddonsPage({ api, open: initialOpen }: { api: Api; open?: string
       )}
     </section>
     {anyJobs && <BudgetCard api={api} version={version} ask={budgetAsk} />}
+    <NodeAddonsCard api={api} />
     </>
   );
 }
