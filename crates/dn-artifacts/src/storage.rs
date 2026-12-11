@@ -42,12 +42,14 @@ pub struct Grant {
 fn capability_key(c: ArtifactCapability) -> &'static str {
     match c {
         ArtifactCapability::Storage => "storage",
+        ArtifactCapability::Model => "model",
     }
 }
 
 fn parse_capability(s: &str) -> Result<ArtifactCapability> {
     match s {
         "storage" => Ok(ArtifactCapability::Storage),
+        "model" => Ok(ArtifactCapability::Model),
         other => Err(ArtifactError::Corrupt(format!("capability `{other}`"))),
     }
 }
@@ -603,7 +605,8 @@ mod tests {
     fn the_migration_backfills_the_stores_origins() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        let all = crate::store::migrations();
+        // The backfill is the migration before the model-use table.
+        let all = &crate::store::migrations()[..crate::store::migrations().len() - 1];
         for m in &all[..all.len() - 1] {
             c.execute_batch(m).unwrap();
         }

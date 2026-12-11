@@ -8,6 +8,7 @@
 
 pub mod error;
 pub mod files;
+pub mod model_use;
 pub mod protocol;
 pub mod storage;
 pub mod store;

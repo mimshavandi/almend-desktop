@@ -194,6 +194,16 @@ FROM (
 )
 GROUP BY artifact_id;
 "#,
+        // ADR-0024 §4.2: what an artifact's model calls used on a local day, for its daily budget.
+        r#"
+CREATE TABLE artifact_model_use (
+    artifact_id TEXT NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    day         INTEGER NOT NULL,
+    calls       INTEGER NOT NULL,
+    tokens      INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, day)
+) WITHOUT ROWID;
+"#,
     ]
 }
 
