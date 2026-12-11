@@ -42,6 +42,7 @@ ADR-0014 has no way to move the role. Its Node key is the root of the device gro
 ADR-0014 §2 and `dn-sync`'s membership chain (design note §8) have the Node sign each entry and chain them by hash. This ADR adds a **term**, and two entries:
 
 - **`term`** is a whole number carried by every chain entry and by `Create` (value 0). It names which Node held the role. It only goes up. Devices pin the Node key of the highest valid term.
+- **`recovery_key`** is a public key written in `Create` (§4.7): the public half of the recovery code's key. Replacing or revoking it is a signed chain entry, `SetRecovery { recovery_key }`, signed by the Node key (and, when a recovery consumes the code, carried inside the `Takeover`).
 - **`holder`** is the device id of the computer that holds the role, written in `Create` and in every `Handover`, so the chain always says it and nobody has to be told. It is `null` for a standalone `dn` Node that has no desktop device key.
 - **`Handover`** (§4.1): signed by the old Node's key. Fields: `term` (+1), `new_node` (the new Node's two public keys), `old_holder` and `holder` (the target's device id), `based_on` (hash of the last entry), `accepted_by_new` (the same body signed by the new Node's key), `target_statement` (a statement signed by the **target's device key** over group, `term`, `based_on`, `new_node`) and `history_keys` (the current and every earlier group key wrapped to the new Node, as `Add` does). Devices check both signatures, that the target is a current desktop member, and that `old_holder` is the chain's own `holder`. The entry **retires the old Node identity**: it is left out of every later `Rotate` and its signatures stop counting. If the old Node is headless and should stay in the group, it is first paired as a device with a new key; otherwise the handover removes it and rotates the group key.
 - **`Takeover`** (§4.2): signed by the new Node's key. Fields: `term` (+1), `new_node`, `holder` (the claimant's device id), `old_holder` (**read from the chain, never chosen by the claimant**), `based_on`, `claim` (the signed claim), `approval` (the signed approval, or `null`), `overrides` (the hashes of every stop it knows of, each listed by the approval), `removes` (exactly two `Remove`s: the old Node identity and `old_holder`, when it isn't `null`), `rotate` (a `Rotate` wrapped to the remaining members and the new Node only) and `history_keys`. **A `Takeover` with any other `Remove`, or a `Rotate` that wraps to either removed identity, is refused.** A claim, approval and stop all repeat `old_holder` and the screen shows it, so the user sees which computer is being removed.
@@ -95,7 +96,7 @@ For a lost, stolen, broken or wiped Node, another desktop **claims** the role. T
 
 #### 4.3 Which computer can claim
 
-Any paired **desktop** can. A phone can't. A desktop that was removed can't (it isn't a member). A claim is checked against the member list inside the same transaction that applies it, as every signed message is (ADR-0014 §6a).
+Any paired **desktop** can. A phone can't. A desktop that was removed can't (it isn't a member). A claim is checked against the member list inside the same transaction that applies it, as every signed message is (ADR-0014 §6a). **The exception is a recovery (4.7):** its claimant is a new desktop that isn't a member yet. A phone member signs for it, and the `Takeover` of reason `recovery` also carries an `Add` for that desktop (so its `removes` list is still exactly the old Node identity and `old_holder`, plus this one `Add`).
 
 #### 4.4 What a takeover loses, and what the screen says
 
@@ -126,18 +127,32 @@ Every consent is signed for one Node id (ADR-0014 §6a, `node`). The new Node ha
 
 A thief with the old Node's key and a **device that never syncs again** is the one residual case: that device keeps trusting the old Node. It is the same residual case as a removed device that is offline (ADR-0014 §2). The takeover screen says so and offers **Delete all** on any device that is in reach.
 
-#### 4.7 The main user's recovery: one desktop that is the Node, plus a phone
+#### 4.7 Recovery from the phone, when the only desktop is lost (decided by the owner)
 
-If that one desktop is lost, no desktop is left to claim the role, a phone can't claim it, and a new desktop can't join without the Node's signature. **The group can't be recovered by the protocol as written.** This is a product choice and **the owner's decision**; the three options are:
+The main user has one desktop that is the Node, plus a phone. If the desktop is lost, no desktop is left to claim the role (a phone is never the Node, ADR-0019), and a new desktop can't join without the Node's signature. **The phone starts a recovery and a new desktop becomes the Node.** The phone only authorizes; it does not hold the role. There are two ways to finish: wait 72 hours, or use a recovery code and skip the wait.
 
-| | **(a) The phone vouches for a new desktop** | **(b) Start a new group from the phone's copy** | **(c) No recovery; warn instead** |
-|---|---|---|---|
-| What happens | The phone shows "Add a replacement desktop" with a typed confirmation. A signed `dn-node-recover v1` from the phone adds the new desktop as the first desktop and lets it claim the role after a **long wait (for example 7 days)** with notices on every device | The user sets up a new group on the phone's copy of the data (or on the new desktop, importing from the phone). The old group stays as it was and can't be used | Nothing. Settings › Node and the laptop warning say plainly that a lost only desktop can't be recovered |
-| What is lost | Nothing beyond the takeover list (4.4) | Pairing of every device, add-on consents, Relay mailboxes, connector sign-ins, the old group's history of who approved what | The Node and everything only it held |
-| Risk | **A phone becomes a route to the Node.** A stolen unlocked phone can start it. Mitigations: typed confirmation, the 7-day wait, notices on every device. This is a new rule: a phone is otherwise never a candidate (ADR-0019) | The user loses pairings and consents. Safe, because no old key is trusted | None added. Users who don't keep a second desktop, or an export, lose the Node |
-| Fits | Most users | Users who accept a reset | Keeps the model smallest |
+**What recovery never does.** **A Node that is off, for any length of time, with no recovery started, is never affected.** A month away with the power cut changes nothing. Nothing in this ADR removes, expires or demotes a Node because it has been quiet. Only a signed recovery (or a takeover, §4.2) started by a person can, and it never completes by itself.
 
-**Recommendation: (b), with (c)'s warning shown in Settings › Node until a second desktop is paired.** It adds no new route into the Node, it keeps a phone from becoming a root of trust, and the data survives because the phone holds a full copy (ADR-0014 §1). It is the owner's decision.
+**The steps**
+1. **Together.** With the phone and the new desktop in the same place, the phone scans the new desktop's pairing code (ADR-0014 §2.1). The new desktop creates its new Node keys.
+2. **Confirm.** The person types a confirmation (the lost Node's name, which comes from the chain, so it's the computer that would be removed) and unlocks the app on the phone. The phone signs `dn-node-recover v1` (§7).
+3. **Wait, or the code.**
+   - **Without the code,** a **72-hour wait** starts, counted from the recover message's `signed_at` and, on each device, from its own first sight of it (4.2.2 clocks). The phone shows "Recovering your Node" with **Cancel** for the whole wait. Every other device shows it too.
+   - **With the recovery code,** the person types it, the phone adds a signature made with the code's key, and the recovery is **effective at once**, with the same typed confirmation and no wait.
+4. **The old Node reappears.** If the old Node makes an **authenticated contact at the current term** during the wait (an authenticated paired-channel contact from its Node key, or its signed sync record, after the recover message's `signed_at`), the recovery **ends by itself**, and the phone says so. A stolen Node that stays online therefore stops a recovery **without the code**. That is the reason the code exists.
+5. **Finish.** After 72 hours, **the recovery does not complete by itself.** The person taps **Finish recovery** on the phone, which signs `dn-node-recover-finish v1`. The wait must have elapsed on every device's own clock too. (With the code there is nothing to finish.)
+6. **Result.** The new Node writes `Takeover` (reason `recovery`, §3): the old Node identity and `old_holder` are removed, the **group key is rotated** to the remaining members and the new desktop, the new desktop is added as a member, and the old Node's mailboxes are **closed or handed over** as in 4.2.3 (form links re-issued, webhook URLs rotated). **Connector sign-ins and add-on grants are re-confirmed on the new Node** (4.4, 4.5). The phone's copy of the data and the group's history keys go to the new Node, wrapped to its keys, so nothing synced is lost.
+
+**The recovery code**
+- **Made when the first Node is set up**, and shown once, with a screen that asks the person to print it or save it in a password manager and to type part of it back to prove it was saved. It is **128 random bits** written as 26 characters in groups, with a check character.
+- **Only its public key is recorded:** the code is the seed of an Ed25519 key (HKDF, label `dn-recovery v1`), and `recovery_key` in `Create` is the public half. **The code is never stored** on any device after it is shown, never sent to the Relay or to Demios, and never synced. A copy of the chain reveals only the public key.
+- **Verification is offline.** Every device checks the signature made with the code's key against the chain's current `recovery_key`.
+- **It is never enough alone.** The recover message must also be signed by a member (the phone), unlocked and confirmed with the typed text. Someone with **both the unlocked phone and the code can recover at once**, and the save-the-code screen says so plainly. Someone with only the code, or only the phone, can't skip the wait.
+- **Using the code consumes it.** The `Takeover` carries a new `recovery_key` slot that is empty; the new Node asks the person to **make and save a new code** right away, and the new code's public key is written by a signed `SetRecovery` entry, which replaces the old one. Until the person does that, there is no code and the 72-hour path applies.
+- **Settings › Node can make a new code at any time,** with a typed confirmation. The `SetRecovery` entry **revokes the old code**.
+- **Wrong codes are rate-limited locally** (the app allows 5 tries, then waits, doubling up to 1 hour). With 128 random bits this doesn't protect against guessing, which is infeasible anyway. It stops mashing and shows a plain message.
+
+**Threats this path adds.** A phone stolen **and unlocked** with the person's typed confirmation known can start a 72-hour recovery; the person sees "Recovering your Node" on every other device, can **Cancel** from any of them, and the old Node's own contact ends it. Someone with the phone and the code recovers at once; that is the stated trade for being able to recover immediately. The code is a bearer secret, and the screen says: keep it where a thief of the phone can't also find it.
 
 ### 5. "Keep running when Almend is closed"
 
@@ -163,7 +178,8 @@ Settings › Node has a switch, **off by default**.
 | **Downgrade:** an attacker offers a lower term or a chain that skips the move | Devices never accept a lower term. A chain that skips a term is refused as unverifiable (§3) |
 | **A malicious Relay** drops or reorders the move message | It sees only sealed messages. A dropped message leaves the old state. A reordered one is refused by `replaces`, the window and `based_on`. The Relay is already outside the trust boundary (ADR-0016) |
 | **A move used for denial of service:** spam of claims | Claims are signed by members only, each needs a nonce within the caps (ADR-0014 §6a, 128 live per signer). A stop delays a claim and never ends it (4.2.2), so a rogue member or a thief with the old key can't block recovery for ever |
-| **The only desktop is lost** | §4.7: the owner's choice between three options |
+| **The only desktop is lost** | §4.7: the phone starts a recovery. 72 hours with Cancel and a final Finish tap, or the recovery code at once. A quiet Node is never touched. A stolen Node that stays online stops a recovery without the code |
+| **A thief with the unlocked phone** | Needs the typed confirmation, then a 72-hour wait with Cancel on every device. With the code too, recovery is immediate (stated on the save-the-code screen) |
 | **A claimant that lies about its form** (says `server` to avoid warnings) | The form changes wording only (§2) |
 | **Rollback of the Node's own state** after a restore from an old copy | The restored Node's chain has a lower term than its peers hold; it stops serving and tells the user (as the call-mailbox epoch rule does for mailboxes, ADR-0016 Amendment C1) |
 
@@ -179,7 +195,8 @@ All use the signed envelope of ADR-0014 §6a: `<label> v1`, a newline and `canon
 | `dn-node-takeover-approve v1` | a qualifying desktop (4.2.2) | every device | as the claim | as the claim | as the claim | 4 KiB (up to 32 stop hashes) |
 | `dn-node-takeover-stop v1` | any member (phones too), **or the old Node's key**, which is verified as the key pinned at the claim's `term - 1`, not by a member lookup | every device | as the claim | as the claim | as the claim | 1 KiB |
 | `dn-node-resolve v1` | a qualifying desktop other than the claimant | every device | as the claim | as the claim | as the claim | 4 KiB |
-| `dn-node-recover v1` (only if the owner picks §4.7 (a)) | the one phone or desktop member | every device | as the claim | 14 days | as the claim | 2 KiB |
+| `dn-node-recover v1` | any member (the phone) | every device | first-seen, as the claim (4.2.2) | the recovery's life + 7 days | the Node id pinned at the recovery's `term - 1` | 4 KiB |
+| `dn-node-recover-finish v1` | the member that signed the recover message | every device | as the recovery; not before the 72 hours on the device's own clock | as the recovery | as the recovery | 2 KiB |
 
 Fields of each (all in addition to the envelope):
 
@@ -187,12 +204,14 @@ Fields of each (all in addition to the envelope):
 |---|---|---|
 | move | `target` (device id), `target_node` (public keys), `target_statement` (T's device-key signature, §3), `based_on`, `term`, `old_holder` | `null` |
 | move-stop | `move_hash` (SHA-256 of the move's signed bytes and signature) | the move's nonce |
-| takeover | `based_on`, `term`, `new_node`, `claimant`, `old_holder`, `reason` (`unreachable` or `lost`) | `null` |
+| takeover | `based_on`, `term`, `new_node`, `claimant`, `old_holder`, `reason` (`unreachable`, `lost` or `recovery`) | `null` |
 | takeover-approve | `claim_hash`, and a repeat of `claimant`, `old_holder`, `new_node`, `based_on`, `term` (devices check they match), and `overrides` (hashes of every stop seen) | the claim's nonce |
 | takeover-stop | `claim_hash` and the same repeated fields | the claim's nonce |
+| recover | `based_on`, `term`, `new_node`, `new_device` (the new desktop's keys, from the scanned code), `old_holder`, optional `recovery_signature` (made with the code's key over the message) | `null` |
+| recover-finish | `recovery_hash`, `history_keys` (wrapped to `new_node`) | the recover message's nonce |
 | resolve | `claim_hash`, `outcome` (`follow` or `reject`), `stops_considered` | the last resolution's nonce for this claim, or `null` |
 
-`claim_hash` is the SHA-256 of the claim's signed bytes and signature; a stop is named by its own hash in `overrides`. Answers on the paired channel: `NodeMoveApplied {term, new_node, at}`, `NodeMoveRefused {code}`, `NodeMovePending {until}`. Codes: `not_a_member`, `not_a_desktop`, `not_qualified`, `wrong_node`, `stale_term`, `superseded`, `clock`, `stale`, `replayed`, `too_many`, `unavailable` and `replaced` (what the old Node answers after a move). The Node's add-on list and the Settings › Node view gain `role` (`this`, `other`), `term`, `holder` and `pending_move` (who, when, until).
+`claim_hash` (and `recovery_hash`) is the SHA-256 of the message's signed bytes and signature; `dn-node-takeover-stop` also stops a recovery (it names the recovery's hash); a stop is named by its own hash in `overrides`. Answers on the paired channel: `NodeMoveApplied {term, new_node, at}`, `NodeMoveRefused {code}`, `NodeMovePending {until}`. Codes: `not_a_member`, `not_a_desktop`, `not_qualified`, `wrong_node`, `stale_term`, `superseded`, `clock`, `stale`, `replayed`, `too_many`, `unavailable` and `replaced` (what the old Node answers after a move). The Node's add-on list and the Settings › Node view gain `role` (`this`, `other`), `term`, `holder` and `pending_move` (who, when, until).
 
 **The chain** gains the two entries in §3 with their fields, and `holder` on `Create`. That is a contract change in `dn-sync`'s chain format, so it carries a chain version bump. Devices on the old version refuse a chain with these events and ask the user to update. **The Node refuses to start a handover, and a claimant warns before a takeover, while any current member reports a protocol minor below 5**, because such a device would keep trusting the old Node.
 
@@ -339,13 +358,71 @@ Take over as Node on ‹Home desktop›
   "Your Node is online. Use Move the Node instead of taking over."
 ```
 
+
+#### Screen 3: Save your recovery code (shown once, when the first Node is set up; draft wording)
+
+```
+Save your recovery code
+
+If you lose this computer, this code lets you set up a new Node
+at once, from your phone, without waiting 72 hours.
+
+   K7Q2-M9XF-3TWD-84HR-ZP6C-N5
+
+[ Copy code ]   [ Print code ]
+
+Keep it somewhere safe, such as a password manager or a printed
+page. Almend doesn't keep a copy and can't show it again.
+
+⚠ Anyone who has this code and your unlocked phone can take over
+  your Node straight away. Don't keep the code on your phone.
+
+Type the first 4 characters to show you saved it:   [ ____ ]
+[ I saved it ]                      [ Make this later ]
+```
+
+#### Screen 4: Recover your Node (on the phone; draft wording)
+
+```
+Recover your Node
+
+Your Node ‹Work laptop› isn't available. You can set up
+‹New desktop› as your Node.
+
+  What will change
+   • ‹Work laptop› is removed from your devices.
+   • Sign-ins and add-ons on the new Node need your OK again.
+   • 2 approvals that were waiting there are lost.
+
+  Type the name of the old Node to confirm:   [ Work laptop ]
+
+  [ Use recovery code ]      Set up at once, with your code
+  [ Wait 72 hours ]          Nothing changes until you finish
+
+[ Cancel ]
+```
+
+#### Screen 5: Recovering your Node (banner on every device; draft wording)
+
+```
+Recovering your Node
+‹New desktop› will become your Node. 71 hours left.
+If ‹Work laptop› comes back online, this stops by itself.
+[ Cancel recovery ]
+
+(after 72 hours, on the phone that started it)
+Recovering your Node
+The wait is over. Nothing has changed yet.
+[ Finish recovery ]            [ Cancel recovery ]
+```
+
 ## Questions for the owner
 
 - **A1.** "The first install becomes the Node": confirm the role exists from the first start but its network part (listening, Relay mailboxes, jobs) stays off until the first pairing or the first background job.
 - **A2.** Takeover waits: a second desktop's approval with a 24-hour minimum wait, or 72 hours without one; an approver must be a member for 7 days. Longer, shorter, or different?
 - **A3.** Handover moves connector sign-ins after the handover is committed (listed, sealed to the new Node, any can be left out), then the old Node deletes its copies. Or never move them and always ask the user to sign in again?
 - **A4.** Licensing: (a), (b) or (c) (§9). This is the owner's decision, and ADR-0014 §9a stays as it is until then.
-- **A6.** The only-desktop recovery (§4.7): (a) a phone vouches for a new desktop, (b) a new group from the phone's copy, or (c) no recovery. This ADR recommends (b) with a warning until a second desktop is paired.
+- **Decided by the owner (gap 9):** the only-desktop recovery is §4.7: 72 hours, or the recovery code to skip the wait. It is no longer an open question.
 - **A5.** The old Node's confirmation: a desktop old Node always asks. A headless old Node has no one to ask, so its handover needs the takeover approval (a second desktop, or 72 hours). Keep, or loosen it?
 
 ## Options considered
@@ -358,6 +435,8 @@ Take over as Node on ‹Home desktop›
 | **Takeover with no wait and no second approval** | A single compromised desktop could take the role at once, with no one noticing |
 | **Phones as candidates** | A phone can't stay awake, hold a model or run jobs, and loses the Node's privacy rationale (ADR-0019) |
 | **A shared recovery code that can reclaim the role** | A new secret to store and lose, and a second route for an attacker. The paired desktops are the recovery path, as for add-on consent |
+| **Recovery by starting a new group from the phone's copy** | Rejected: the lost Node would stay a valid member of the old group, with its keys and sign-ins |
+| **No recovery for a user with one computer and a phone** | Rejected: too harsh for the most common setup |
 | **Carry consents over silently** | A consent is for one Node's identity and manifest (ADR-0014 §6a). The new Node is a different machine; re-confirming once costs little and keeps the rule that consent is a person's choice |
 
 ## Trade-offs
@@ -383,6 +462,7 @@ Take over as Node on ‹Home desktop›
 3. Takeover rules: second-desktop approval, the 72-hour wait, stop, and the old Node's refusal (`replaced`).
 4. Handover: drain, passing on approvals, the target's statement, retiring the old Node identity, and sealing connector sign-ins to the new Node after the commit.
 5. Re-confirmation of add-on consents on the new Node, and handing over or closing the form, webhook and invitation mailboxes.
+5b. The recovery code, `recovery_key` in `Create`, `SetRecovery`, `dn-node-recover` and `-finish`, and the three screens (§10).
 5a. One Node runtime per computer: the local state handover to and from the service (§5).
 6. Settings › Node and Move the Node screens, with the owner-approved wording.
 7. The background-service switch and the OS prompts per platform.
