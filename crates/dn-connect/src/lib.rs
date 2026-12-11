@@ -23,6 +23,15 @@ pub mod server;
 pub mod signin;
 pub mod store;
 
+/// The public key the owner signs the Connect catalogue with, as this build pins it: the
+/// same file the desktop app compiles in, so both ends trust one key. `None` until the owner
+/// has made one; a Node then refuses every server message, and says so.
+pub fn pinned_catalogue_key() -> Result<Option<[u8; 32]>, dn_tools::catalogue::CatalogueError> {
+    dn_tools::catalogue::parse_public_key(include_str!(
+        "../../../apps/desktop/connect/catalogue.pub"
+    ))
+}
+
 /// The most any Connect message may be: 16 KiB, the most an inner call over the Relay may
 /// be (ADR-0016), so one is accepted or refused the same on the direct route and the Relay.
 pub const MAX_MESSAGE: usize = 16 * 1024;

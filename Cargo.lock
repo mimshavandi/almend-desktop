@@ -1508,6 +1508,7 @@ dependencies = [
  "clap",
  "dn-addons",
  "dn-agent",
+ "dn-connect",
  "dn-core",
  "dn-data",
  "dn-inference",

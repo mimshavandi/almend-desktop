@@ -56,15 +56,20 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   version, the channel kept open.
 /// - 3: the call mailbox (ADR-0016 Amendment C, #759).
 /// - 4: Node pause (#767).
+/// - 6: the Connect server messages (`ConnectServersRequest`, `ConnectServer`,
+///   `ConnectRemove` and their answers; design note "Connect on the Node").
 /// - 5: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
 ///   Node" §3a), and `HeldItem.origins`.
-pub const PROTOCOL_MINOR: u16 = 5;
+pub const PROTOCOL_MINOR: u16 = 6;
 /// The first minor with the add-on messages: a device sends them only to a Node at this
 /// minor or later ([`request_addons`], [`send_addon_consent`]).
 pub const ADDONS_MINOR: u16 = 2;
 /// The first minor with `HeldAnswer`: a device sends it only to a Node at this minor or
 /// later ([`send_held_answer`]).
 pub const HELD_ANSWER_MINOR: u16 = 5;
+/// The first minor with the Connect server messages ([`request_connect_servers`],
+/// [`send_connect_server`], [`send_connect_remove`]).
+pub const CONNECT_MINOR: u16 = 6;
 /// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
 pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
@@ -334,6 +339,36 @@ pub enum Message {
     /// The held calls waiting, oldest first.
     Held {
         items: Vec<HeldItem>,
+    },
+    /// A current member asks for the Node's Connect servers (minor 6). Read-only.
+    ConnectServersRequest,
+    /// The Node's Connect servers, by id.
+    ConnectServers {
+        servers: Vec<NodeConnectServer>,
+    },
+    /// A desktop's signed `dn-connect-server v1` (minor 6): `message` is the signed bytes and
+    /// `signature` its Ed25519 signature, both base64url.
+    ConnectServer {
+        message: String,
+        signature: String,
+    },
+    /// A desktop's signed `dn-connect-remove v1` (minor 6), in the same form.
+    ConnectRemove {
+        message: String,
+        signature: String,
+    },
+    /// The message was applied: the server, and its new revision (none after a removal).
+    ConnectApplied {
+        server: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
+    /// The message was refused and nothing changed. `reason` is a code, or `unavailable`;
+    /// `detail` is one plain sentence, absent for `unavailable`.
+    ConnectRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// A desktop's signed answer to one held call (minor 5, `dn-held-answer v1`): `message`
     /// is the signed bytes and `signature` its Ed25519 signature, both base64url.
@@ -633,6 +668,117 @@ pub fn unreadable_refusal() -> Message {
              message; update it to use it"
         ),
     }
+}
+
+/// A Connect server on the Node, as a device shows it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeConnectServer {
+    /// The catalogue entry's id.
+    pub server: String,
+    /// The serial of the catalogue it came from.
+    pub serial: u64,
+    pub client_id: Option<String>,
+    /// Tools the person turned off.
+    pub tools_off: Vec<String>,
+    /// The desktop that signed it (id, hex) and when (Unix ms, its clock).
+    pub signer: String,
+    pub signed_at: i64,
+    /// The revision a change must name in `replaces` (hex).
+    pub revision: String,
+    /// Unix milliseconds, the Node's clock.
+    pub applied_at: i64,
+}
+
+/// What the Node answered a Connect server message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConnectOutcome {
+    /// Applied: the server, and its new revision (none after a removal).
+    Applied {
+        server: String,
+        revision: Option<String>,
+    },
+    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+fn connect_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < CONNECT_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A device asks the Node on `channel` for its Connect servers. A Node below
+/// [`CONNECT_MINOR`] is never asked: [`SyncError::NodeTooOld`].
+pub async fn request_connect_servers<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<Vec<NodeConnectServer>> {
+    connect_supported(channel)?;
+    channel.send(&Message::ConnectServersRequest).await?;
+    match channel.recv().await? {
+        Message::ConnectServers { servers } => Ok(servers),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's Connect servers")),
+    }
+}
+
+async fn send_connect<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    request: Message,
+) -> Result<ConnectOutcome> {
+    connect_supported(channel)?;
+    channel.send(&request).await?;
+    match channel.recv().await? {
+        Message::ConnectApplied { server, revision } => {
+            Ok(ConnectOutcome::Applied { server, revision })
+        }
+        Message::ConnectRefused { reason, detail } => {
+            Ok(ConnectOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a Connect message",
+        )),
+    }
+}
+
+/// A desktop sends a signed `dn-connect-server v1` to the Node on `channel`. Sent once:
+/// nothing is queued or sent again.
+pub async fn send_connect_server<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<ConnectOutcome> {
+    send_connect(
+        channel,
+        Message::ConnectServer {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        },
+    )
+    .await
+}
+
+/// A desktop sends a signed `dn-connect-remove v1`, in the same way.
+pub async fn send_connect_remove<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<ConnectOutcome> {
+    send_connect(
+        channel,
+        Message::ConnectRemove {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        },
+    )
+    .await
 }
 
 /// A held call as a paired device shows it: everything the review needs.

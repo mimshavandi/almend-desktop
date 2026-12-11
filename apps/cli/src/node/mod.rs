@@ -19,6 +19,7 @@
 mod addon_messages;
 pub mod addons;
 pub mod config;
+mod connect_messages;
 pub mod consent;
 mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
@@ -702,6 +703,7 @@ impl Node {
                 MigrationSet::new("sync", dn_sync::migrations()),
                 MigrationSet::new("jobs", dn_jobs::migrations()),
                 MigrationSet::new("app_addons", dn_addons::store::migrations()),
+                MigrationSet::new("connect", dn_connect::store::migrations()),
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
@@ -1563,6 +1565,13 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             Message::AddonConsent { message, signature } => {
                 addon_messages::apply(shared, &device, &message, &signature)
             }
+            Message::ConnectServersRequest => connect_messages::list(shared),
+            Message::ConnectServer { message, signature } => {
+                connect_messages::add(shared, &device, &message, &signature)
+            }
+            Message::ConnectRemove { message, signature } => {
+                connect_messages::remove(shared, &device, &message, &signature)
+            }
             Message::HeldAnswer { message, signature } => {
                 held_messages::apply(shared, &device, &message, &signature)
             }
@@ -2043,6 +2052,125 @@ mod tests {
                 .await
                 .is_err()
         );
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// Connect servers (protocol minor 6, design note "Connect on the Node"): a paired
+    /// desktop adds one from the signed catalogue, the Node lists it, and a change must name
+    /// the revision it replaces.
+    #[tokio::test]
+    async fn a_desktop_adds_and_removes_a_connect_server() {
+        use dn_connect::remove::RemoveBody;
+        use dn_connect::server::ServerBody;
+        let dir = TempDir::new("connect");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let (node_id, node_key) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            (m.id, m.keys.ed25519)
+        };
+        let laptop = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        // The catalogue as the desktop app ships it, with the owner's signature.
+        let catalogue = include_str!("../../../desktop/connect/catalogue.json");
+        let sig = include_str!("../../../desktop/connect/catalogue.json.sig").trim();
+        let server = |nonce: u8, replaces: Option<[u8; 16]>, sig: &str| {
+            let (m, s) = ServerBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                catalogue: catalogue.into(),
+                catalogue_sig: sig.into(),
+                entry: "linear".into(),
+                client_id: None,
+                tools_off: vec!["delete_issue".into()],
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectServer {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        let remove = |nonce: u8, replaces: Option<[u8; 16]>| {
+            let (m, s) = RemoveBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                server: "linear".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectRemove {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        let outcome = |m: &Message| match m {
+            Message::ConnectApplied { server, revision } => {
+                format!("applied:{server}:{}", revision.clone().unwrap_or_default())
+            }
+            Message::ConnectRefused { reason, .. } => format!("refused:{reason}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        let revision = |n: u8| dn_connect::hex(&[n; 16]);
+        let ask = |m: Message| send_one(addr, &laptop, &node_key, m);
+
+        // A signature that isn't the owner's is refused; the real one adds the server.
+        let forged = "ab".repeat(64);
+        assert_eq!(
+            outcome(&ask(server(1, None, &forged)).await),
+            "refused:catalogue_signature"
+        );
+        assert_eq!(
+            outcome(&ask(server(2, None, sig)).await),
+            format!("applied:linear:{}", revision(2))
+        );
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].server, "linear");
+        assert_eq!(servers[0].revision, revision(2));
+        assert_eq!(servers[0].tools_off, vec!["delete_issue"]);
+        assert_eq!(servers[0].signer, laptop.id().to_hex());
+        // A change that doesn't name the revision is refused; naming it replaces the server.
+        assert_eq!(
+            outcome(&ask(server(3, None, sig)).await),
+            "refused:superseded"
+        );
+        assert_eq!(
+            outcome(&ask(server(4, Some([2; 16]), sig)).await),
+            format!("applied:linear:{}", revision(4))
+        );
+        // A removal names the revision too, and a second removal finds nothing.
+        assert_eq!(
+            outcome(&ask(remove(5, Some([2; 16]))).await),
+            "refused:superseded"
+        );
+        assert_eq!(
+            outcome(&ask(remove(6, Some([4; 16]))).await),
+            "applied:linear:"
+        );
+        assert_eq!(
+            outcome(&ask(remove(7, None)).await),
+            "refused:unknown_server"
+        );
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert!(servers.is_empty());
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
     }
@@ -3027,7 +3155,7 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.5"), "{reason}");
+        assert!(reason.contains("protocol 1.6"), "{reason}");
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();
