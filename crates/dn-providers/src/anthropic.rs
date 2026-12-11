@@ -416,6 +416,7 @@ impl ProviderAdapter for Anthropic {
                         methods: vec![],
                         tool_calls: None,
                         embedding: None,
+                        runs_remotely: None,
                     })
                 })
                 .collect())

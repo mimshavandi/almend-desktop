@@ -320,6 +320,7 @@ impl ProviderAdapter for OpenAi {
                     methods: vec![],
                     tool_calls: None,
                     embedding: None,
+                    runs_remotely: None,
                 })
                 .collect();
             if self.0.cfg.kind == ProviderKind::OpenAiCompatible {

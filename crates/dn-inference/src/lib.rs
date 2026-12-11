@@ -26,6 +26,7 @@
 
 mod backend;
 mod error;
+pub mod harmony;
 pub mod prompt;
 mod stream;
 pub mod tags;

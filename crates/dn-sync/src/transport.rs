@@ -55,12 +55,14 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   §6a), and a message a peer can't read is answered `Refused` with the protocol
 ///   version, the channel kept open.
 /// - 3: the call mailbox (ADR-0016 Amendment C, #759).
-/// - 4: Node pause (#767).
+/// - 4: `SetPaused` and its answers, and `jobs_paused` on `Addons` (ADR-0014 §6a, pause-all).
 /// - 6: the Connect server messages (`ConnectServersRequest`, `ConnectServer`,
 ///   `ConnectRemove` and their answers; design note "Connect on the Node").
 /// - 5: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
 ///   Node" §3a), and `HeldItem.origins`.
 pub const PROTOCOL_MINOR: u16 = 6;
+/// The first minor with `SetPaused`: a desktop sends it only to a Node at this minor or later.
+pub const PAUSE_MINOR: u16 = 4;
 /// The first minor with the add-on messages: a device sends them only to a Node at this
 /// minor or later ([`request_addons`], [`send_addon_consent`]).
 pub const ADDONS_MINOR: u16 = 2;
@@ -453,6 +455,33 @@ pub enum Message {
         node: String,
         protocol_minor: u16,
         addons: Vec<NodeAddon>,
+        /// Whether background jobs are paused (minor 4), and who paused them and when (Unix ms).
+        #[serde(default)]
+        jobs_paused: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paused_by: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paused_at: Option<i64>,
+    },
+    /// A desktop's signed pause or resume of every background job (minor 4): `message` is the
+    /// signed bytes and `signature` its Ed25519 signature, both base64url.
+    SetPaused {
+        message: String,
+        signature: String,
+    },
+    /// The pause message was applied: the state now in force.
+    SetPausedApplied {
+        paused: bool,
+        /// Who set the state now in force (their name, if still a member) and when (Unix ms).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signer_name: Option<String>,
+        at: i64,
+    },
+    /// The pause message was refused and nothing changed (`reason` is a code, as for a consent).
+    SetPausedRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     /// A desktop's signed consent for one add-on (minor 2): `message` is the signed bytes
     /// and `signature` its Ed25519 signature, both base64url.
@@ -583,6 +612,7 @@ pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
             node,
             protocol_minor,
             addons,
+            ..
         } => Ok((node, protocol_minor, addons)),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol("expected the Node's add-ons")),
@@ -656,6 +686,50 @@ pub async fn send_held_answer<S: AsyncRead + AsyncWrite + Unpin>(
         _ => Err(SyncError::Protocol(
             "expected the Node's answer to a held call's answer",
         )),
+    }
+}
+
+/// The state a pause message left in force, as the Node answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseApplied {
+    pub paused: bool,
+    pub signer_name: Option<String>,
+    pub at: i64,
+}
+
+/// A desktop sends a signed pause or resume to the Node on `channel`. Sent once, never
+/// queued. A Node below [`PAUSE_MINOR`] is never sent it: [`SyncError::NodeTooOld`].
+/// `Ok(Ok(applied))` is the state now in force and who set it; `Ok(Err((reason, detail)))` a refusal.
+pub async fn send_set_paused<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<std::result::Result<PauseApplied, (String, Option<String>)>> {
+    if channel.peer_minor < PAUSE_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    channel
+        .send(&Message::SetPaused {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::SetPausedApplied {
+            paused,
+            signer_name,
+            at,
+        } => Ok(Ok(PauseApplied {
+            paused,
+            signer_name,
+            at,
+        })),
+        Message::SetPausedRefused { reason, detail } => Ok(Err((reason, detail))),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's answer to a pause")),
     }
 }
 
