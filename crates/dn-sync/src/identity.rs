@@ -79,6 +79,21 @@ impl PublicIdentity {
             .map_err(|_| SyncError::BadSignature)
     }
 
+    /// Checks an Ed25519 signature under strict verification (ADR-0014 §6a, the rules of
+    /// ed25519-dalek's `verify_strict`): neither the key nor the signature's R is a point of
+    /// small order, and S is below the group order, so one message has one valid signature
+    /// per key. aws-lc-rs refuses S at or above the order itself; the small-order encodings
+    /// are checked here, before it.
+    pub fn verify_strict(&self, message: &[u8], signature: &[u8]) -> Result<()> {
+        if signature.len() != 64
+            || is_small_order(&self.ed25519)
+            || is_small_order(&signature[..32])
+        {
+            return Err(SyncError::BadSignature);
+        }
+        self.verify(message, signature)
+    }
+
     /// The 64 public-key bytes, Ed25519 first.
     pub fn to_bytes(&self) -> [u8; 64] {
         let mut out = [0u8; 64];
@@ -94,6 +109,55 @@ impl PublicIdentity {
         x25519.copy_from_slice(&bytes[32..]);
         Self { ed25519, x25519 }
     }
+}
+
+/// The y-coordinates of Ed25519's eight points of small order (orders 1, 2, 4 and 8), in
+/// every 255-bit encoding, canonical or not: 1, p−1, 0, the two order-8 values, and p and
+/// p+1 (0 and 1 written at or above p). The list libsodium checks against. The sign bit of x
+/// (the top bit of the last byte) is left out, so both signs match.
+const SMALL_ORDER_Y: [[u8; 32]; 7] = {
+    const fn high(first: u8) -> [u8; 32] {
+        let mut out = [0xff; 32];
+        out[0] = first;
+        out[31] = 0x7f;
+        out
+    }
+    const fn low(first: u8) -> [u8; 32] {
+        let mut out = [0; 32];
+        out[0] = first;
+        out
+    }
+    [
+        // 0: order 4.
+        low(0x00),
+        // 1: the identity, order 1.
+        low(0x01),
+        // Order 8.
+        [
+            0x26, 0xe8, 0x95, 0x8f, 0xc2, 0xb2, 0x27, 0xb0, 0x45, 0xc3, 0xf4, 0x89, 0xf2, 0xef,
+            0x98, 0xf0, 0xd5, 0xdf, 0xac, 0x05, 0xd3, 0xc6, 0x33, 0x39, 0xb1, 0x38, 0x02, 0x88,
+            0x6d, 0x53, 0xfc, 0x05,
+        ],
+        // Order 8: p minus the one above.
+        [
+            0xc7, 0x17, 0x6a, 0x70, 0x3d, 0x4d, 0xd8, 0x4f, 0xba, 0x3c, 0x0b, 0x76, 0x0d, 0x10,
+            0x67, 0x0f, 0x2a, 0x20, 0x53, 0xfa, 0x2c, 0x39, 0xcc, 0xc6, 0x4e, 0xc7, 0xfd, 0x77,
+            0x92, 0xac, 0x03, 0x7a,
+        ],
+        // p − 1: order 2.
+        high(0xec),
+        // p, that is 0: order 4.
+        high(0xed),
+        // p + 1, that is 1: order 1.
+        high(0xee),
+    ]
+};
+
+/// Whether `point` encodes a point of small order, in any of its encodings.
+fn is_small_order(point: &[u8]) -> bool {
+    SMALL_ORDER_Y
+        .iter()
+        .any(|y| point.len() == 32 && point[..31] == y[..31] && point[31] & 0x7f == y[31])
 }
 
 impl fmt::Debug for PublicIdentity {
@@ -319,6 +383,217 @@ mod tests {
         assert_eq!(DeviceId::from_hex(&id.to_hex()), Some(id));
         assert_eq!(DeviceId::from_hex("zz"), None);
         assert_eq!(DeviceId::from_hex(&"é".repeat(16)), None);
+    }
+
+    /// Strict Ed25519 (ADR-0014 §6a). Each vector is built here from first principles:
+    /// aws-lc-rs verifies cofactorless, accepting when `encode(S·B − k·A) == R` with
+    /// `k = SHA-512(R ‖ A ‖ M) mod L`. A key made from a seed is `A = a·B`, where `a` is
+    /// SHA-512(seed)'s first half, clamped. Scalars mod L are computed below.
+    mod strict {
+        use super::*;
+        use aws_lc_rs::digest::SHA512;
+
+        /// The group order L, little-endian.
+        const L: [u8; 32] = [
+            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58, 0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9,
+            0xde, 0x14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x10,
+        ];
+
+        /// A 256-bit number, four little-endian limbs.
+        type N = [u64; 4];
+
+        fn n(le: &[u8; 32]) -> N {
+            std::array::from_fn(|i| u64::from_le_bytes(le[i * 8..i * 8 + 8].try_into().unwrap()))
+        }
+
+        fn bytes(x: N) -> [u8; 32] {
+            let mut out = [0; 32];
+            for (i, limb) in x.iter().enumerate() {
+                out[i * 8..i * 8 + 8].copy_from_slice(&limb.to_le_bytes());
+            }
+            out
+        }
+
+        fn add(a: N, b: N) -> N {
+            let mut out = [0; 4];
+            let mut carry = 0u128;
+            for i in 0..4 {
+                let s = a[i] as u128 + b[i] as u128 + carry;
+                out[i] = s as u64;
+                carry = s >> 64;
+            }
+            assert_eq!(carry, 0, "no sum here passes 2^256");
+            out
+        }
+
+        fn ge(a: N, b: N) -> bool {
+            a.iter().rev().cmp(b.iter().rev()) != std::cmp::Ordering::Less
+        }
+
+        fn sub(a: N, b: N) -> N {
+            let mut out = [0; 4];
+            let mut borrow = 0i128;
+            for i in 0..4 {
+                let d = a[i] as i128 - b[i] as i128 - borrow;
+                borrow = i128::from(d < 0);
+                out[i] = (d + (borrow << 64)) as u64;
+            }
+            out
+        }
+
+        /// `(a + b) mod L`, for `a, b < L`.
+        fn add_mod(a: N, b: N) -> N {
+            let s = add(a, b);
+            if ge(s, n(&L)) { sub(s, n(&L)) } else { s }
+        }
+
+        /// A little-endian number of any length, mod L: bit by bit from the top.
+        fn reduce(le: &[u8]) -> N {
+            let mut r = [0; 4];
+            for byte in le.iter().rev() {
+                for bit in (0..8).rev() {
+                    r = add_mod(r, r);
+                    if byte >> bit & 1 == 1 {
+                        r = add_mod(r, [1, 0, 0, 0]);
+                    }
+                }
+            }
+            r
+        }
+
+        /// `(a · b) mod L`, by doubling and adding.
+        fn mul_mod(a: N, b: N) -> N {
+            let mut r = [0; 4];
+            for byte in bytes(b).iter().rev() {
+                for bit in (0..8).rev() {
+                    r = add_mod(r, r);
+                    if byte >> bit & 1 == 1 {
+                        r = add_mod(r, a);
+                    }
+                }
+            }
+            r
+        }
+
+        /// The secret scalar of the key made from `seed`, mod L, and that key.
+        fn key_from(seed: [u8; 32]) -> (N, [u8; 32]) {
+            let h = aws_lc_rs::digest::digest(&SHA512, &seed);
+            let mut a: [u8; 32] = h.as_ref()[..32].try_into().unwrap();
+            a[0] &= 248;
+            a[31] &= 127;
+            a[31] |= 64;
+            let pair = Ed25519KeyPair::from_seed_unchecked(&seed).unwrap();
+            (reduce(&a), pair.public_key().as_ref().try_into().unwrap())
+        }
+
+        /// `k = SHA-512(R ‖ A ‖ M) mod L`.
+        fn challenge(r: &[u8; 32], a: &[u8; 32], m: &[u8]) -> N {
+            let mut all = r.to_vec();
+            all.extend_from_slice(a);
+            all.extend_from_slice(m);
+            reduce(aws_lc_rs::digest::digest(&SHA512, &all).as_ref())
+        }
+
+        fn sig(r: &[u8; 32], s: N) -> [u8; 64] {
+            let mut out = [0; 64];
+            out[..32].copy_from_slice(r);
+            out[32..].copy_from_slice(&bytes(s));
+            out
+        }
+
+        fn key(ed25519: [u8; 32]) -> PublicIdentity {
+            PublicIdentity {
+                ed25519,
+                x25519: [9; 32],
+            }
+        }
+
+        const IDENTITY: [u8; 32] = SMALL_ORDER_Y[1];
+
+        /// A normal signature passes both checks.
+        #[test]
+        fn a_valid_signature_passes() {
+            let keys = DeviceKeys::generate().unwrap();
+            let s = keys.sign(b"m");
+            keys.public().verify(b"m", &s).unwrap();
+            keys.public().verify_strict(b"m", &s).unwrap();
+            // Wrong length, or another message: refused.
+            assert!(keys.public().verify_strict(b"m", &s[..63]).is_err());
+            assert!(keys.public().verify_strict(b"n", &s).is_err());
+        }
+
+        /// Malleated: the same signature with S + L. aws-lc-rs refuses S ≥ L itself.
+        #[test]
+        fn s_plus_the_order_is_refused() {
+            let keys = DeviceKeys::generate().unwrap();
+            let mut s = keys.sign(b"m");
+            let plus = add(n(s[32..].try_into().unwrap()), n(&L));
+            s[32..].copy_from_slice(&bytes(plus));
+            assert!(
+                keys.public().verify(b"m", &s).is_err(),
+                "aws-lc-rs refuses it"
+            );
+            assert!(keys.public().verify_strict(b"m", &s).is_err());
+        }
+
+        /// A small-order key, with a large-order R. With A the identity, `S·B − k·A = S·B`;
+        /// so R is the key made from a seed (`a·B`) and S its scalar `a`, for any message.
+        /// With A of order 8, `k·A` is the identity when `k ≡ 0 (mod 8)`: the message is
+        /// searched for until it is (one in eight).
+        #[test]
+        fn a_small_order_key_is_refused() {
+            let (a, r) = key_from([5; 32]);
+            for small in [IDENTITY, SMALL_ORDER_Y[2], SMALL_ORDER_Y[3]] {
+                let m = (0u32..256)
+                    .map(|i| i.to_le_bytes())
+                    .find(|m| bytes(challenge(&r, &small, m))[0].is_multiple_of(8))
+                    .unwrap();
+                let s = sig(&r, a);
+                assert!(
+                    key(small).verify(&m, &s).is_ok(),
+                    "aws-lc-rs accepts a small-order key"
+                );
+                assert!(key(small).verify_strict(&m, &s).is_err());
+            }
+        }
+
+        /// A small-order R, with a normal key. R is the identity and `S = k·a`, so
+        /// `S·B − k·A = (k·a − k·a)·B`, the identity.
+        #[test]
+        fn a_small_order_r_is_refused() {
+            let (a, pk) = key_from([7; 32]);
+            let s = sig(&IDENTITY, mul_mod(challenge(&IDENTITY, &pk, b"m"), a));
+            assert!(
+                key(pk).verify(b"m", &s).is_ok(),
+                "aws-lc-rs accepts a small-order R"
+            );
+            assert!(key(pk).verify_strict(b"m", &s).is_err());
+        }
+
+        /// Both small: A and R the identity and S zero verify for any message.
+        #[test]
+        fn a_small_order_key_and_r_are_refused() {
+            let s = sig(&IDENTITY, [0; 4]);
+            for m in [&b"m"[..], b"anything"] {
+                assert!(key(IDENTITY).verify(m, &s).is_ok());
+                assert!(key(IDENTITY).verify_strict(m, &s).is_err());
+            }
+        }
+
+        /// Every encoding on the list, either sign, is small; a real key isn't.
+        #[test]
+        fn the_small_order_list_matches_both_signs_only() {
+            for y in SMALL_ORDER_Y {
+                let mut neg = y;
+                neg[31] |= 0x80;
+                assert!(is_small_order(&y) && is_small_order(&neg));
+            }
+            let real = DeviceKeys::generate().unwrap().public().ed25519;
+            assert!(!is_small_order(&real));
+            let mut near = IDENTITY;
+            near[0] = 2;
+            assert!(!is_small_order(&near));
+        }
     }
 
     #[test]
