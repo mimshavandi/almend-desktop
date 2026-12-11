@@ -291,6 +291,25 @@ impl LlamaCppBackend {
             .unwrap_or(false)
     }
 
+    /// The log-probability of each of `answers` as the first token of the model's reply to
+    /// `req` (its messages, rendered with the model's chat template), read from one forward
+    /// pass: nothing is generated. For typed questions (a choice, yes/no) where the odds of
+    /// each answer matter more than the text of one sample. See [`crate::choice`].
+    pub async fn answer_logprobs(
+        &self,
+        h: &ModelHandle,
+        req: &ChatRequest,
+        answers: &[String],
+    ) -> Result<Vec<f32>> {
+        let l = self.get(h)?;
+        check_adapter(&l, req)?;
+        let _permit = acquire(&l.gate, GATE_WAIT).await?;
+        let (turns, answers) = (prompt::turns(req), answers.to_vec());
+        tokio::task::spawn_blocking(move || answer_logprobs_blocking(&l, &turns, &answers))
+            .await
+            .map_err(|e| InferenceError::Runtime(e.to_string()))?
+    }
+
     /// Per text of `input`, whether [`InferenceBackend::embed`] reads only its start: the text
     /// takes more tokens than one embedding reads (the context or the batch, whichever is
     /// smaller). Tokenizes only; nothing is decoded.
@@ -969,6 +988,53 @@ fn embed_blocking(l: &Loaded, input: &[String]) -> Result<Vec<Vec<f32>>> {
         out.push(v);
     }
     Ok(out)
+}
+
+/// The log-probability of each of `answers` as the first token of the reply to `turns`, over
+/// the model's whole vocabulary (so the values don't sum to 1: the rest went to other tokens).
+/// An answer is scored by its first token, so every answer must start with a different one.
+fn answer_logprobs_blocking(l: &Loaded, turns: &[Turn], answers: &[String]) -> Result<Vec<f32>> {
+    let vocab = l.model.vocab();
+    let mut ids = Vec::with_capacity(answers.len());
+    for a in answers {
+        let first = *vocab
+            .tokenize(a.as_bytes(), false, false)
+            .first()
+            .ok_or_else(|| InferenceError::Runtime(format!("`{a}` has no tokens")))?;
+        if ids.contains(&first) {
+            return Err(InferenceError::Runtime(format!(
+                "`{a}` starts with the same token as another answer"
+            )));
+        }
+        ids.push(first);
+    }
+    let (tokens, _) = prompt_tokens(l, turns, false)?;
+    if tokens.is_empty() || tokens.len() > l.n_ctx as usize {
+        return Err(InferenceError::Runtime(format!(
+            "the prompt takes {} tokens; the context holds {}",
+            tokens.len(),
+            l.n_ctx
+        )));
+    }
+    let mut ctx = context(l, false)?;
+    let n_batch = l.opts.n_batch as usize;
+    let mut batch = LlamaBatch::new(n_batch.max(1), 1);
+    let last = tokens.len() - 1;
+    for (c, chunk) in tokens.chunks(n_batch.max(1)).enumerate() {
+        batch.clear();
+        for (j, &t) in chunk.iter().enumerate() {
+            let i = c * n_batch.max(1) + j;
+            batch
+                .add(t, i as i32, &[0], i == last)
+                .map_err(|e| InferenceError::Runtime(e.to_string()))?;
+        }
+        ctx.decode(&mut batch)
+            .map_err(|e| InferenceError::Runtime(format!("decode: {e}")))?;
+    }
+    let logits = ctx.get_logits_ith(batch.n_tokens() - 1);
+    let max = logits.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let norm = max + logits.iter().map(|x| (x - max).exp()).sum::<f32>().ln();
+    Ok(ids.iter().map(|t| logits[t.0 as usize] - norm).collect())
 }
 
 impl InferenceBackend for LlamaCppBackend {

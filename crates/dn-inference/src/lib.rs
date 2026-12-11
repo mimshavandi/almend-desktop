@@ -25,6 +25,7 @@
 //! vulkan` on a machine with the SDK; a separate manual CI job can come later.
 
 mod backend;
+pub mod choice;
 mod error;
 pub mod harmony;
 pub mod prompt;
