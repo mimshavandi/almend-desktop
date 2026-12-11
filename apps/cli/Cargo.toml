@@ -40,6 +40,7 @@ dn-licence.workspace = true
 dn-jobs.workspace = true
 dn-plugin-api.workspace = true
 dn-addons.workspace = true
+dn-connect.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
