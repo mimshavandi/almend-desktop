@@ -57,7 +57,16 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 
    The script checks that the key matches `apps/desktop/connect/catalogue.pub`. The release workflows run `node scripts/connect/check-signature.mjs` first and stop the release if the signature is missing, stale or made with another key; no secret is involved. While `catalogue.pub` is empty, releases go ahead and show Connect as not available (see [Connect catalogue key](#connect-catalogue-key-owner)).
 8. Merge that pull request, then tag the merge commit `v<version>` and push the tag. The release workflow builds, signs and tests the installers and creates a **draft** release (see [Signed releases](#signed-releases)).
-9. Check the draft: the assets, the "-unsigned" labels if any, and the notes. Its notes are the version's section of `CHANGELOG.md`, copied as written. Then select **Publish release**. Publishing makes it the latest release, and installed apps that check for updates are offered it.
+9. **Check dictation's first use on macOS, before publishing** (ADR-0026 stage 1). This needs a person: macOS shows its microphone prompt only to someone at the computer, so no test can answer it. On a Mac where the release's build has never been given the microphone (or after `tccutil reset Microphone ai.almend.app`), install the signed build from the draft release, then:
+   - In **Settings › Voice**, download the recommended speech model. Nothing downloads before the click.
+   - Press the mic in the composer. The macOS prompt shows "Almend uses the microphone only when you press the mic button." Select **Allow**.
+     - Dictation keeps listening after the prompt closes (the prompt taking focus doesn't stop it), and the pill shows the time.
+     - Say a short sentence, then press **Stop dictation**. The text appears in the composer, selected, and nothing is sent.
+   - Start again and switch to another app: the mic closes with "Microphone off: window lost focus".
+   - Start again and press Esc: "Dictation cancelled", nothing added.
+   - Quit Almend, then check in Activity Monitor that no `almend-whisper` is left running.
+   - In System Settings › Privacy & Security › Microphone, turn Almend off and press the mic: the composer says "Almend can't use the microphone. Allow it in System Settings › Privacy & Security › Microphone".
+10. Check the draft: the assets, the "-unsigned" labels if any, and the notes. Its notes are the version's section of `CHANGELOG.md`, copied as written. Then select **Publish release**. Publishing makes it the latest release, and installed apps that check for updates are offered it.
 
 ## Connect catalogue key (owner)
 
