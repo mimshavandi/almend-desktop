@@ -1189,6 +1189,8 @@ export interface AddonSummary {
   has_jobs: boolean;
   /** Set when "Local models only" refused its last model run: the warning on its page and row. */
   cloud_refused: string | null;
+  /** The refusal is the one "Review…" answers: the question naming both providers. */
+  cloud_review: boolean;
   /** Unix seconds when today's use reached the daily token budget, for an add-on with a job on. */
   budget_reached: number | null;
 }
@@ -1275,6 +1277,18 @@ export interface AddonDetail {
   held: HeldCall[];
   /** "Local models only" for its use of the person's models. */
   models_local_only: boolean;
+  /** Its cloud consent names the Chat and the Background model's providers. */
+  cloud_covers_background: boolean;
+}
+
+/** What "Let ‹add-on› use cloud models?" opens with. */
+export interface CloudConsentBegun {
+  /** The one-time consent that turning "Local models only" off needs. */
+  token: string;
+  /** The cloud provider of the Chat model; null for a model on this computer. */
+  chat_provider: string | null;
+  /** The cloud provider of the Background model; null when it is local or none is chosen. */
+  background_provider: string | null;
 }
 
 /** A tool an add-on adds. `approval_required_by` "addon" is its own code's mark: locked. */
