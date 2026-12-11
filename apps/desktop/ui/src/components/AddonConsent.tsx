@@ -1,6 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
+  errorCode,
   errorMessage,
   type AddonConsentRequest,
   type AddonPermission,
@@ -21,11 +22,18 @@ export function AddonConsent({
   api,
   request,
   onDone,
+  node,
+  onChanged,
 }: {
   api: Api;
   request: AddonConsentRequest;
   /** Closed: answered (true) or "Not now" (false). */
   onDone: (answered: boolean) => void;
+  /** The paired Node's name when this decides what the add-on may do on that Node: the
+   * choice is signed here and sent to it (ADR-0014 §6a). */
+  node?: string;
+  /** The Node refused the choice: its list changed, so the caller reloads it. */
+  onChanged?: () => void;
 }) {
   const toast = useToast();
   const base = useId();
@@ -58,21 +66,35 @@ export function AddonConsent({
   const save = async () => {
     setSaving(true);
     setError(null);
+    const asked = perms.map((p) => p.permission);
+    const answer = {
+      allowed: [...allowed],
+      chats_all: chatsAll,
+      chats_projects: [...chatProjects],
+      knowledge_projects: [...knowledge],
+    };
     try {
-      await api.addonConsent(
-        request.id,
-        perms.map((p) => p.permission),
-        {
-          allowed: [...allowed],
-          chats_all: chatsAll,
-          chats_projects: [...chatProjects],
-          knowledge_projects: [...knowledge],
-        },
-      );
-      if (allowed.size === 0) toast({ tone: "info", title: `${request.name} runs without extra permissions.` });
+      if (node === undefined) await api.addonConsent(request.id, asked, answer);
+      else await api.nodeAddonConsent(request.id, asked, answer);
+      if (allowed.size === 0)
+        toast({
+          tone: "info",
+          title:
+            node === undefined
+              ? `${request.name} runs without extra permissions.`
+              : `${request.name} runs on ${node} without extra permissions.`,
+        });
       onDone(true);
     } catch (e) {
-      setError(`Couldn't save your choices. Try again. ${errorMessage(e)}`);
+      if (node === undefined) setError(`Couldn't save your choices. Try again. ${errorMessage(e)}`);
+      else if (errorCode(e) === "node_unreachable")
+        setError(`Couldn't reach ${node}. Nothing was allowed. Your choices are still here.`);
+      else if (errorCode(e) === "node_refused") {
+        // The Node's list is the truth: it is read again, and nothing is allowed.
+        setAllowed(new Set());
+        setError(`${node} refused it: ${errorMessage(e)}`);
+        onChanged?.();
+      } else setError(`Couldn't send your choices to ${node}. Nothing was allowed. ${errorMessage(e)}`);
     } finally {
       setSaving(false);
     }
@@ -109,11 +131,21 @@ export function AddonConsent({
         if (!open) onDone(false);
       }}
       size="medium"
-      title={request.first ? `What may ${request.name} do?` : `${request.name} ${request.version} asks for more`}
+      title={
+        node === undefined
+          ? request.first
+            ? `What may ${request.name} do?`
+            : `${request.name} ${request.version} asks for more`
+          : request.first
+            ? `What may ${request.name} do on ${node}?`
+            : `${request.name} ${request.version} on ${node} asks for more`
+      }
       description={
-        request.first
-          ? `${request.name} is built into this copy of Almend. Choose what it may use. You can change this later in Settings › Add-ons.`
-          : "What you allowed before stays as it is. Choose whether it may also use this."
+        node !== undefined
+          ? `${request.name} runs on ${node}, also while this computer is off. Choose what it may use there. This computer signs your choice, and ${node} checks it.`
+          : request.first
+            ? `${request.name} is built into this copy of Almend. Choose what it may use. You can change this later in Settings › Add-ons.`
+            : "What you allowed before stays as it is. Choose whether it may also use this."
       }
       testId="addon-consent"
     >
@@ -135,7 +167,7 @@ export function AddonConsent({
               <label htmlFor={id}>{permissionLabel(v.permission)}</label>
               <div className="addon-check-more">
                 <span id={`${id}-d`} className="dn-help">
-                  {permissionHelp(v)}
+                  {node === undefined ? permissionHelp(v) : permissionHelp(v).replaceAll("on this computer", `on ${node}`)}
                 </span>
                 {v.permission === "chats.read" && on && (
                   <>
@@ -170,7 +202,7 @@ export function AddonConsent({
           Not now
         </Button>
         <Button variant="primary" onClick={() => void save()} loading={saving}>
-          Allow selected
+          {node === undefined ? "Allow selected" : `Allow on ${node}`}
         </Button>
       </div>
     </Dialog>
