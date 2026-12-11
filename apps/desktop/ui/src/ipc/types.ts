@@ -588,6 +588,16 @@ export interface RemoteModelView {
   tool_support: ToolSupport;
   /** The server said it itself (otherwise the user's answer, or nothing, counts). */
   tool_support_reported: boolean;
+  /** A model Ollama runs on its own cloud: cloud whatever the server's answer. */
+  ollama_cloud: boolean;
+  /** An Ollama model it couldn't check: counted as cloud too. */
+  ollama_unchecked: boolean;
+}
+
+/** Where a model server's address is (ADR-0022 §4a); `named`: a local address given by a name. */
+export interface ServerAddress {
+  place: "this_computer" | "network" | "cloud";
+  named: boolean;
 }
 
 /** Whether a model server answers now (from `check_remote_server`). */
@@ -602,6 +612,9 @@ export interface RemoteServerView {
   name: string;
   base_url: string;
   key: KeyState;
+  address: ServerAddress;
+  /** Whether it passes requests on to another service, as the person answered; null: not answered. */
+  forwards: boolean | null;
   /** Chats on it can reach a cloud (not a local server that answers by itself). */
   cloud?: boolean;
   models: RemoteModelView[];
@@ -1095,6 +1108,25 @@ export interface NodeAllowedFrom {
   at: number;
 }
 
+/** What the consent dialog showed for a Node's add-on, sent back with the answer: what is
+ * signed is exactly this, and a Node that changed meanwhile gets nothing signed. */
+export interface NodeShown {
+  manifest_sha256: string;
+  version: string;
+  requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+}
+
+/** A permission already in force on the Node, allowed from another computer: the dialog
+ * lists it ticked, and it is signed again only if it stays ticked. */
+export interface NodeKept {
+  permission: AddonPermission;
+  request_sha256: string;
+  from: string;
+  scope: string;
+  tools: string[];
+  hosts: string[];
+}
+
 /** One add-on a paired Node reports, as a row of the "On ‹Node›" card. */
 export interface NodeAddonRow {
   id: string;
@@ -1109,6 +1141,8 @@ export interface NodeAddonRow {
   allowed_from: NodeAllowedFrom | null;
   /** What the consent dialog lists, from the Node's own list. */
   consent: AddonConsentRequest;
+  shown: NodeShown;
+  kept: NodeKept[];
 }
 
 /** What a paired Node reports about its add-ons. */
@@ -1116,7 +1150,6 @@ export interface NodeAddons {
   /** The Node's name. */
   node: string;
   addons: NodeAddonRow[];
-  jobs_paused: boolean;
 }
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */

@@ -22,6 +22,7 @@ pub mod commands;
 pub mod db;
 pub mod jobs;
 pub mod model;
+pub mod node_addons;
 
 pub(crate) use dn_addons::not_offered;
 pub use dn_addons::{NotRunning, store};
@@ -571,17 +572,22 @@ impl Addons {
                 }
             })
             .collect();
-        let jobs = match &e.registrations {
-            Some(r) => jobs::views(state, &e.manifest.id, r),
+        let summary = summary(
+            e,
+            &st,
+            waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
+            self.refused(&e.manifest.id),
+        );
+        let plugin = e.manifest.id.clone();
+        let registrations = e.registrations.clone();
+        // The registry lock ends here: the jobs database comes before it in the lock order.
+        drop(entries);
+        let jobs = match &registrations {
+            Some(r) => jobs::views(state, &plugin, r),
             None => Ok(Vec::new()),
         }?;
         Ok(AddonDetail {
-            summary: summary(
-                e,
-                &st,
-                waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-                self.refused(&e.manifest.id),
-            ),
+            summary,
             chats_all: matches!(st.chats, dn_plugin_api::ChatScope::All),
             chats_projects: match &st.chats {
                 dn_plugin_api::ChatScope::Projects(p) => p.clone(),
@@ -590,7 +596,7 @@ impl Addons {
             knowledge_projects: st.knowledge.clone(),
             permissions,
             jobs,
-            held: jobs::held_for(state, &e.manifest.id)?,
+            held: jobs::held_for(state, &plugin)?,
             models_local_only,
         })
     }
