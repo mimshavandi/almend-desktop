@@ -176,12 +176,6 @@ export function useDictation({
         if (mounted.current) setPhase({ kind: "idle" });
         return;
       }
-      if (status.settings.close_on_blur && !document.hasFocus()) {
-        c.cancel();
-        setPhase({ kind: "idle" });
-        toast({ tone: "info", title: "Microphone off: window lost focus" });
-        return;
-      }
       capture.current = c;
       setPhase({ kind: "listening", since: Date.now() });
       setNow(Date.now());
@@ -196,7 +190,7 @@ export function useDictation({
       const p = micProblem(e);
       setMessage({ tone: p === "other" ? "error" : "warning", text: PROBLEM[p], retry: p === "other" });
     }
-  }, [enabled, phase.kind, status, stop, toast]);
+  }, [enabled, phase.kind, status, stop]);
 
   const toggle = useCallback(() => {
     if (phase.kind === "listening") stop();
@@ -244,16 +238,25 @@ export function useDictation({
     };
   }, [cancel, phase.kind, stop, toggle]);
 
-  // Close the mic when the window loses focus (Settings › Voice).
+  // Close the mic when the window loses focus (Settings › Voice). The system's permission
+  // prompt takes focus on first use, so the rule starts only once the mic is open and the
+  // window has focus again; focus lost while opening doesn't count.
   useEffect(() => {
-    if ((phase.kind !== "listening" && phase.kind !== "opening") || status?.settings.close_on_blur === false) return;
+    if (phase.kind !== "listening" || status?.settings.close_on_blur === false) return;
     const blur = () => {
-      if (opening.current !== null) opening.current.aborted = true;
       stop();
       toast({ tone: "info", title: "Microphone off: window lost focus" });
     };
-    window.addEventListener("blur", blur);
-    return () => window.removeEventListener("blur", blur);
+    const arm = () => {
+      window.removeEventListener("focus", arm);
+      window.addEventListener("blur", blur);
+    };
+    if (document.hasFocus()) arm();
+    else window.addEventListener("focus", arm);
+    return () => {
+      window.removeEventListener("focus", arm);
+      window.removeEventListener("blur", blur);
+    };
   }, [phase.kind, status?.settings.close_on_blur, stop, toast]);
 
   // The mic never outlives the composer.

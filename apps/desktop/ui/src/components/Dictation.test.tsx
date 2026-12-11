@@ -184,25 +184,24 @@ describe("Dictation", () => {
       expect(screen.queryByRole("button", { name: "Stop dictation" })).toBeNull();
     });
 
-    it("losing focus closes it", async () => {
+    it("focus lost to the permission prompt doesn't close it; the rule starts once focus is back", async () => {
       const mic = slowMic();
+      const focus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
       render(<Harness api={ready()} />);
       fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
       fireEvent.blur(window);
       await mic.grant();
-      expect(mic.track.stop).toHaveBeenCalled();
-      expect(screen.queryByRole("button", { name: "Stop dictation" })).toBeNull();
-    });
-
-    it("a window without focus when the mic opens closes it at once", async () => {
-      const mic = slowMic();
-      vi.spyOn(document, "hasFocus").mockReturnValue(false);
-      render(<Harness api={ready()} />);
-      fireEvent.click(await screen.findByRole("button", { name: "Dictate" }));
-      await mic.grant();
-      expect(mic.track.stop).toHaveBeenCalled();
-      expect(screen.queryByRole("button", { name: "Stop dictation" })).toBeNull();
-      vi.restoreAllMocks();
+      expect(await screen.findByRole("button", { name: "Stop dictation" })).toBeTruthy();
+      expect(mic.track.stop).not.toHaveBeenCalled();
+      // Still on the prompt: another blur isn't counted.
+      fireEvent.blur(window);
+      expect(screen.getByRole("button", { name: "Stop dictation" })).toBeTruthy();
+      // Focus back, then lost: now the mic closes.
+      focus.mockReturnValue(true);
+      fireEvent.focus(window);
+      fireEvent.blur(window);
+      await waitFor(() => expect(mic.track.stop).toHaveBeenCalled());
+      focus.mockRestore();
     });
   });
 });
