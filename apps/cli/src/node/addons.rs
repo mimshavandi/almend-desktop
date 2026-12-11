@@ -236,6 +236,8 @@ pub struct NodeBackend {
     /// The cancel tokens of the job runs going on now, by run id ([`NodeJobHost`] adds and
     /// removes them), so a model call stops with its run.
     runs: Mutex<HashMap<Id, dn_plugin_api::CancelToken>>,
+    /// The Connect servers' tools; set once at start (`set_tools`).
+    tools: std::sync::OnceLock<Arc<super::connect_tools::ConnectTools>>,
 }
 
 /// A job's model call: the local day it counts against, and the run's cancel token.
@@ -275,7 +277,13 @@ impl NodeBackend {
             loaded: Arc::new(tokio::sync::Mutex::new(None)),
             estimator: Arc::new(dn_runtime::Estimator::default()),
             runs: Mutex::new(HashMap::new()),
+            tools: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Gives the backend the Connect tools, once.
+    pub(super) fn set_tools(&self, tools: Arc<super::connect_tools::ConnectTools>) {
+        let _ = self.tools.set(tools);
     }
 
     /// Notes that job run `run` is going on, with its cancel token, until the guard drops.
@@ -525,17 +533,97 @@ fn ready<T: Send + 'static>(
     Box::pin(std::future::ready(r))
 }
 
-/// Why a Node refuses an add-on's tool call.
-///
-/// TEMPORARY CHOICE (#701): a Node has no connected accounts until Connect on the Node
-/// (#479), so there is nothing a tool could safely call. Remove this when #479 lands and the
-/// Node offers tools through its executor.
-fn tools_refused(caller: &Caller) -> PluginError {
-    PluginError::unavailable(format!(
-        "{} can't use tools on a Node yet: connecting your accounts to a Node isn't available \
-         (#479)",
-        caller.plugin_name
-    ))
+impl NodeBackend {
+    /// A job's tool call on a Node: held for a desktop's signed answer, never run here and
+    /// now. Only a job may call (a Node has no one at hand to ask), only a tool the Node's
+    /// Connect servers offer, and not above the job's tier.
+    async fn hold_tool(
+        &self,
+        caller: &Caller,
+        capability_id: String,
+        arguments: serde_json::Value,
+    ) -> Result<ToolResult, PluginError> {
+        let Origin::Job { job_id } = &caller.origin else {
+            return Err(PluginError::unavailable(format!(
+                "{} can only use tools from a background job on a Node",
+                caller.plugin_name
+            )));
+        };
+        let tools = self.tools.get().ok_or_else(|| {
+            PluginError::unavailable("this Node has no connected services".to_owned())
+        })?;
+        let _synced = tools.sync().await;
+        let exec = tools.executor();
+        // An add-on the person didn't allow to use this server is refused, and nothing is held
+        // for it (ADR-0022 Amendment A: the origin `mcp:<server>` in its signed consent). It
+        // gets the words of a tool that isn't there, so it can't tell which servers exist.
+        if let Some(cap) = exec.resolve(&capability_id)
+            && !tools.may_use(&caller.plugin_id, &cap.server_id)
+        {
+            return Err(PluginError::not_allowed(format!(
+                "{} has no tool `{capability_id}` on this Node: connect the service to the \
+                 Node first",
+                caller.plugin_name
+            )));
+        }
+        // A tool the person turned off, or one the entry doesn't list, isn't offered to a
+        // job either (and its name can't be probed by the difference).
+        if exec.resolve(&capability_id).is_some_and(|c| c.disabled) {
+            return Err(PluginError::not_allowed(format!(
+                "{} has no tool `{capability_id}` on this Node",
+                caller.plugin_name
+            )));
+        }
+        let tier = exec.call_tier(&capability_id).ok_or_else(|| {
+            PluginError::not_allowed(format!(
+                "{} has no tool `{capability_id}` on this Node: connect the service to the \
+                 Node first",
+                caller.plugin_name
+            ))
+        })?;
+        if tier > caller.max_tool_tier {
+            return Err(PluginError::new(
+                ErrorKind::TierLimit,
+                format!(
+                    "{} can't use this tool from this job: it changes more than the job may",
+                    caller.plugin_name
+                ),
+            ));
+        }
+        let summary = exec
+            .resolve(&capability_id)
+            .map(|c| c.title.unwrap_or(c.tool_name))
+            .unwrap_or_else(|| capability_id.clone());
+        let server = exec.resolve(&capability_id).map(|c| c.server_id);
+        let revision = server.as_deref().and_then(|s| tools.revision_of(s));
+        let (Some(server), Some(revision)) = (server, revision) else {
+            return Err(PluginError::not_allowed(format!(
+                "{} has no tool `{capability_id}` on this Node",
+                caller.plugin_name
+            )));
+        };
+        let db = self.db.lock().unwrap_or_else(|p| p.into_inner());
+        let held = dn_jobs::held::hold(
+            &db,
+            &dn_jobs::held::HoldRequest {
+                job: dn_jobs::JobKey::new(caller.plugin_id.clone(), job_id.clone()),
+                run: caller.run,
+                tool: capability_id,
+                arguments,
+                summary,
+            },
+            None,
+            self.clock.now(),
+        )
+        .map_err(|e| PluginError::failed(e.to_string()))?;
+        // Not bound, a call is refused when it comes to run.
+        dn_connect::store::bind_held(&db, &held.id.to_string(), &server, &revision)
+            .map_err(|e| PluginError::failed(e.to_string()))?;
+        Err(PluginError::new(
+            ErrorKind::Held,
+            "This call waits for your answer from a paired desktop before it runs",
+        ))
+    }
 }
 
 impl HostBackend for NodeBackend {
@@ -644,10 +732,10 @@ impl HostBackend for NodeBackend {
     fn call_tool<'a>(
         &'a self,
         caller: &'a Caller,
-        _capability_id: String,
-        _arguments: serde_json::Value,
+        capability_id: String,
+        arguments: serde_json::Value,
     ) -> BoxFuture<'a, Result<ToolResult, PluginError>> {
-        ready(Err(tools_refused(caller)))
+        Box::pin(self.hold_tool(caller, capability_id, arguments))
     }
 
     fn notify<'a>(
@@ -881,6 +969,18 @@ impl NodeJobHost {
             });
         }
         drop(db);
+        if let Some(tools) = backend.tools.get() {
+            tools.set_job_tiers(
+                addons
+                    .iter()
+                    .flat_map(|a| {
+                        a.jobs
+                            .iter()
+                            .map(|j| ((a.manifest.id.to_string(), j.decl.id.clone()), j.decl.tier))
+                    })
+                    .collect(),
+            );
+        }
         (Arc::new(Self { backend, addons }), scheduled)
     }
 }
@@ -1055,7 +1155,7 @@ mod tests {
         assert_eq!(b.secret_get(&c, "token".into()).await.unwrap(), None);
     }
 
-    /// The Node offers no tools until Connect on the Node (#479, #701), and says why; the
+    /// The Node offers a job only the tools of its Connect servers, and says why not; the
     /// services it doesn't offer say which.
     #[tokio::test]
     async fn what_a_node_doesn_t_offer_is_refused_with_the_reason() {
@@ -1066,7 +1166,32 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, ErrorKind::Unavailable);
-        assert!(e.message.contains("#479"), "{}", e.message);
+        assert!(e.message.contains("no connected services"), "{}", e.message);
+        // With the Connect tools in place, a tool no connected server offers is refused
+        // too, and nothing is held for it.
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        b.set_tools(super::super::connect_tools::ConnectTools::new(
+            Arc::clone(&b.db),
+            ledger,
+            Arc::new(MemoryStore::default()),
+            dn_sync::identity::DeviceKeys::generate().unwrap().id(),
+        ));
+        let e = b
+            .call_tool(&c, "mcp.mail.list".into(), serde_json::json!({}))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, ErrorKind::NotAllowed);
+        assert!(e.message.contains("no tool"), "{}", e.message);
+        let held: i64 =
+            b.db.lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM held_approvals", [], |r| r.get(0))
+                .unwrap();
+        assert_eq!(held, 0);
         let e = b.memory_list(&c).await.unwrap_err();
         assert!(e.message.contains("memory"), "{}", e.message);
         let e = b

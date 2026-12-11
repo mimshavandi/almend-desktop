@@ -26,6 +26,7 @@ pub mod change;
 pub mod devices;
 pub mod envelope;
 pub mod group;
+pub mod held_answer;
 pub mod hlc;
 pub mod identity;
 pub mod inbox;
