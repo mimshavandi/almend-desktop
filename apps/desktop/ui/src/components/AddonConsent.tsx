@@ -84,7 +84,7 @@ export function AddonConsent({
           if (origins.has(o.origin)) await api.addonSetOriginGrant(request.id, o.origin, true);
         }
       }
-      if (allowed.size === 0 && origins.size === 0)
+      if (allowed.size === 0 && (node !== undefined || origins.size === 0))
         toast({
           tone: "info",
           title:
@@ -204,7 +204,8 @@ export function AddonConsent({
             </li>
           );
         })}
-        {(request.origins ?? []).map((o) => {
+        {/* Service grants are this device's: a Node's consent doesn't carry them (yet). */}
+        {(node === undefined ? (request.origins ?? []) : []).map((o) => {
           const id = `${base}-origin-${o.origin}`;
           return (
             <li key={o.origin} className="addon-check-item">

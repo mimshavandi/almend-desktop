@@ -58,6 +58,30 @@ describe("AddonConsent", () => {
     });
   });
 
+  it("shows no service rows in a Node's dialog, and a ticked one can't be sent", async () => {
+    const nodeAddonConsent = vi.fn(async () => null);
+    const addonSetOriginGrant = vi.fn(async () => null);
+    const withGmail: AddonConsentRequest = {
+      ...request,
+      permissions: [{ permission: "tools.call", asked: false, allowed: false, tools: ["mcp.gmail.*"], hosts: [] }],
+      origins: [{ origin: "mcp:gmail", service: "Gmail", granted: false }],
+    };
+    wrap(
+      <AddonConsent
+        api={api({ nodeAddonConsent, addonSetOriginGrant })}
+        request={withGmail}
+        node="Home server"
+        onDone={() => {}}
+      />,
+    );
+    expect(screen.queryByLabelText("Read what Gmail returns")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Allow on Home server" }));
+    await waitFor(() => expect(nodeAddonConsent).toHaveBeenCalled());
+    expect(addonSetOriginGrant).not.toHaveBeenCalled();
+    // Nothing was allowed there, so the toast says it runs without extra permissions.
+    expect(await screen.findByText(/runs on Home server without extra permissions/)).toBeTruthy();
+  });
+
   it("keeps the choices and says so when saving fails", async () => {
     const addonConsent = vi.fn(async () => {
       throw { code: "storage", message: "Disk full." };
