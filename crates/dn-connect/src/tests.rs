@@ -23,8 +23,11 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let conn =
-            dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap();
+        let conn = dn_store::open_in_memory(&[
+            MigrationSet::new("sync", dn_sync::migrations()),
+            MigrationSet::new("connect", crate::store::migrations()),
+        ])
+        .unwrap();
         let (node, laptop, phone, catalogue_key) = (
             DeviceKeys::generate().unwrap(),
             DeviceKeys::generate().unwrap(),
@@ -483,4 +486,331 @@ fn a_pending_sign_in_never_prints_its_verifier() {
     let w = World::new();
     let (p, _) = pending_and_callback(&w);
     assert!(!format!("{p:?}").contains("secret-verifier"));
+}
+
+mod store {
+    use super::*;
+    use crate::remove::RemoveBody;
+    use crate::store::{self, ApplyError};
+
+    /// The shipped catalogue with its serial set to `serial`.
+    fn catalogue_at(serial: u64) -> String {
+        let now = dn_tools::catalogue::parse(SHIPPED.as_bytes())
+            .unwrap()
+            .serial;
+        let from = format!("\"serial\": {now}");
+        assert!(SHIPPED.contains(&from));
+        SHIPPED.replacen(&from, &format!("\"serial\": {serial}"), 1)
+    }
+
+    /// Signs, verifies as the Node would (with the serial it last applied) and applies.
+    fn add(w: &World, b: &ServerBody) -> Result<(), ApplyError> {
+        let (m, s) = b.sign(&w.laptop).unwrap();
+        let last = store::last_serial(&w.conn).unwrap();
+        let v = server::verify(&m, &s, &w.vctx(last)).unwrap();
+        store::apply_server(&w.conn, &m, &s, &v, NOW, || {})
+    }
+
+    fn drop_server(
+        w: &World,
+        server: &str,
+        nonce: u8,
+        replaces: Option<[u8; 16]>,
+    ) -> Result<(), ApplyError> {
+        let b = RemoveBody {
+            node: w.node.id(),
+            signer: w.laptop.id(),
+            signed_at: NOW - 1_000,
+            nonce: [nonce; 16],
+            replaces,
+            server: server.into(),
+        };
+        let (m, s) = b.sign(&w.laptop).unwrap();
+        let (env, name) = remove::verify(&m, &s, &w.ctx()).unwrap();
+        store::apply_remove(&w.conn, &env, &name, NOW, || {})
+    }
+
+    fn code(r: Result<(), ApplyError>) -> String {
+        let e = r.unwrap_err();
+        e.code()
+            .map_or_else(|| format!("unavailable: {e}"), str::to_owned)
+    }
+
+    #[test]
+    fn a_server_replaces_the_one_before_only_when_it_names_its_revision() {
+        let w = World::new();
+        let mut b = w.body(SHIPPED, "linear");
+        add(&w, &b).unwrap();
+        let rows = store::list(&w.conn).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].server, "linear");
+        assert_eq!(rows[0].nonce, [1; 16]);
+        assert_eq!(rows[0].tools_off, vec!["delete_issue", "update_issue"]);
+        assert_eq!(rows[0].signer, w.laptop.id().to_hex());
+        // The same message again is refused (it names no revision, and one exists now).
+        assert_eq!(code(add(&w, &b)), "superseded");
+        // Another desktop that never saw the revision is refused, and changes nothing.
+        b.nonce = [2; 16];
+        assert_eq!(code(add(&w, &b)), "superseded");
+        // Naming the revision replaces it whole.
+        b.replaces = Some([1; 16]);
+        b.tools_off = vec![];
+        add(&w, &b).unwrap();
+        let rows = store::list(&w.conn).unwrap();
+        assert_eq!((rows[0].nonce, rows[0].tools_off.len()), ([2; 16], 0));
+    }
+
+    #[test]
+    fn a_catalogue_older_than_the_last_applied_is_refused_inside_the_transaction() {
+        let w = World::new();
+        add(&w, &w.body(&catalogue_at(9), "linear")).unwrap();
+        assert_eq!(store::last_serial(&w.conn).unwrap(), 9);
+        // Checked as the Node would, a lower serial is refused before the transaction...
+        let mut low = w.body(&catalogue_at(3), "notion");
+        low.nonce = [4; 16];
+        let (m, s) = low.sign(&w.laptop).unwrap();
+        assert_eq!(
+            server::verify(&m, &s, &w.vctx(9)).unwrap_err().code(),
+            "old_catalogue"
+        );
+        // ...and inside it, even if another message moved the serial in between.
+        let v = server::verify(&m, &s, &w.vctx(0)).unwrap();
+        assert_eq!(
+            code(store::apply_server(&w.conn, &m, &s, &v, NOW, || {})),
+            "old_catalogue"
+        );
+        assert_eq!(store::list(&w.conn).unwrap().len(), 1);
+        assert_eq!(store::last_serial(&w.conn).unwrap(), 9);
+    }
+
+    #[test]
+    fn a_signer_who_left_between_the_check_and_the_write_changes_nothing() {
+        let w = World::new();
+        let b = w.body(SHIPPED, "linear");
+        let (m, s) = b.sign(&w.laptop).unwrap();
+        let v = server::verify(&m, &s, &w.vctx(0)).unwrap();
+        DeviceList::remove(&w.conn, w.laptop.id(), NOW - 10).unwrap();
+        assert_eq!(
+            code(store::apply_server(&w.conn, &m, &s, &v, NOW, || {})),
+            "not_a_member"
+        );
+        assert!(store::list(&w.conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removal_names_the_revision_and_a_missing_server_spends_nothing() {
+        let w = World::new();
+        assert_eq!(code(drop_server(&w, "linear", 5, None)), "unknown_server");
+        add(&w, &w.body(SHIPPED, "linear")).unwrap();
+        // The nonce of the failed removal wasn't spent; a stale revision is refused.
+        assert_eq!(code(drop_server(&w, "linear", 5, None)), "superseded");
+        assert_eq!(
+            code(drop_server(&w, "linear", 5, Some([9; 16]))),
+            "superseded"
+        );
+        drop_server(&w, "linear", 5, Some([1; 16])).unwrap();
+        assert!(store::list(&w.conn).unwrap().is_empty());
+        // Adding it again starts a new history.
+        let mut b = w.body(SHIPPED, "linear");
+        b.nonce = [6; 16];
+        add(&w, &b).unwrap();
+        assert_eq!(store::revision(&w.conn, "linear").unwrap(), Some([6; 16]));
+    }
+}
+
+mod relay {
+    use super::*;
+    use crate::signin::{AuthUrl, PendingSignin};
+    use crate::store::{self, ApplyError};
+    use std::cell::RefCell;
+
+    const ID: [u8; 16] = [9; 16];
+    const GOOD: &str = "http://127.0.0.1:54321/callback?code=abc&state=st4te_value-1";
+
+    fn pending(w: &World) -> PendingSignin {
+        PendingSignin {
+            id: ID,
+            server: "linear".into(),
+            signer: w.laptop.id(),
+            redirect_uri: "http://127.0.0.1:54321/callback".into(),
+            state: "st4te_value-1".into(),
+            verifier: String::new(),
+            expires_at: NOW + 600_000,
+        }
+    }
+
+    /// A callback message with `nonce`, verified as the Node would, and the sealed address.
+    fn callback(w: &World, nonce: u8, url: &str) -> signin::VerifiedCallback {
+        let sealed = signin::seal_callback(&w.node.public(), &ID, url).unwrap();
+        let (m, s) = CallbackBody {
+            node: w.node.id(),
+            signer: w.laptop.id(),
+            signed_at: NOW,
+            nonce: [nonce; 16],
+            server: "linear".into(),
+            signin_id: ID,
+            sealed_sha256: signin::sealed_sha256(&sealed),
+        }
+        .sign(&w.laptop)
+        .unwrap();
+        let v = signin::verify_callback(&m, &s, &sealed, &w.ctx()).unwrap();
+        assert_eq!(signin::open_callback(&w.node, &ID, &sealed).unwrap(), url);
+        v
+    }
+
+    /// What the Node does inside the transaction: take the pending sign-in out, check it.
+    fn apply(
+        w: &World,
+        memory: &RefCell<Option<PendingSignin>>,
+        v: &signin::VerifiedCallback,
+        url: &str,
+    ) -> Result<(), ApplyError> {
+        store::apply_callback(&w.conn, &v.envelope, NOW, || {
+            let p = memory.borrow_mut().take().ok_or(Refusal::WrongSignin)?;
+            signin::check_callback(&p, v, url, NOW)
+        })
+    }
+
+    fn code(r: Result<(), ApplyError>) -> &'static str {
+        r.unwrap_err().code().unwrap()
+    }
+
+    #[test]
+    fn a_callback_counts_once_and_a_replay_finds_its_nonce_spent() {
+        let w = World::new();
+        let memory = RefCell::new(Some(pending(&w)));
+        let v = callback(&w, 5, GOOD);
+        apply(&w, &memory, &v, GOOD).unwrap();
+        assert!(memory.borrow().is_none(), "the pending sign-in is gone");
+        // The same message again, even with the pending sign-in somehow back.
+        *memory.borrow_mut() = Some(pending(&w));
+        assert_eq!(code(apply(&w, &memory, &v, GOOD)), "replayed");
+        assert!(
+            memory.borrow().is_some(),
+            "a replay never reaches the check"
+        );
+        // A new message for a sign-in that is no longer pending.
+        memory.borrow_mut().take();
+        let v2 = callback(&w, 6, GOOD);
+        assert_eq!(code(apply(&w, &memory, &v2, GOOD)), "wrong_signin");
+    }
+
+    #[test]
+    fn a_refused_callback_spends_no_nonce_and_costs_the_sign_in() {
+        let w = World::new();
+        let memory = RefCell::new(Some(pending(&w)));
+        let bad = "http://127.0.0.1:54321/callback?code=abc&state=other";
+        let v = callback(&w, 5, bad);
+        assert_eq!(code(apply(&w, &memory, &v, bad)), "bad_state");
+        assert!(
+            memory.borrow().is_none(),
+            "a refused callback ends the sign-in"
+        );
+        // The nonce went back with the transaction: the same message counts when the check
+        // passes (here, a fresh pending sign-in and the right address).
+        *memory.borrow_mut() = Some(pending(&w));
+        let again = callback(&w, 5, GOOD);
+        apply(&w, &memory, &again, GOOD).unwrap();
+    }
+
+    #[test]
+    fn a_sign_in_start_is_used_once() {
+        let w = World::new();
+        let (m, s) = SigninBody {
+            node: w.node.id(),
+            signer: w.laptop.id(),
+            signed_at: NOW,
+            nonce: [3; 16],
+            server: "linear".into(),
+            redirect_uri: "http://127.0.0.1:54321/callback".into(),
+        }
+        .sign(&w.laptop)
+        .unwrap();
+        let (env, _) = signin::verify_signin(&m, &s, &w.ctx()).unwrap();
+        store::apply_signin(&w.conn, &env, NOW).unwrap();
+        assert_eq!(code(store::apply_signin(&w.conn, &env, NOW)), "replayed");
+    }
+
+    #[test]
+    fn the_address_the_desktop_opens_is_the_nodes_and_for_this_sign_in() {
+        let w = World::new();
+        let url = "https://linear.app/oauth/authorize?state=x";
+        let (m, s) = AuthUrl {
+            node: w.node.id(),
+            signin_id: ID,
+            server: "linear".into(),
+            url: url.into(),
+        }
+        .sign(&w.node);
+        let node = w.node.public();
+        let ok = signin::verify_auth_url(&node, &m, &s, "linear", &ID).unwrap();
+        assert_eq!(ok.url, url);
+        let refused = |r: Result<AuthUrl, Refusal>| r.unwrap_err().code();
+        assert_eq!(
+            refused(signin::verify_auth_url(&node, &m, &s, "github", &ID)),
+            "wrong_signin"
+        );
+        assert_eq!(
+            refused(signin::verify_auth_url(&node, &m, &s, "linear", &[1; 16])),
+            "wrong_signin"
+        );
+        // Signed by another device, or changed on the way.
+        let forged = w.laptop.sign(&m);
+        assert_eq!(
+            refused(signin::verify_auth_url(&node, &m, &forged, "linear", &ID)),
+            "bad_signature"
+        );
+        let mut changed = m.clone();
+        let at = changed.len() - 5;
+        changed[at] ^= 1;
+        assert_eq!(
+            refused(signin::verify_auth_url(&node, &changed, &s, "linear", &ID)),
+            "bad_signature"
+        );
+    }
+
+    #[test]
+    fn only_https_on_the_host_itself_is_opened() {
+        let on = signin::url_is_on_host;
+        assert!(on("https://linear.app/oauth/authorize?x=1", "linear.app"));
+        assert!(on("https://linear.app", "linear.app"));
+        assert!(!on("http://linear.app/a", "linear.app"));
+        assert!(!on("https://linear.app.evil.example/a", "linear.app"));
+        assert!(!on(
+            "https://evil.example/https://linear.app/",
+            "linear.app"
+        ));
+        assert!(!on("https://user@linear.app/a", "linear.app"));
+        assert!(!on("https://linear.app:8443/a", "linear.app"));
+        assert!(!on("https://linear.app@evil.example/a", "linear.app"));
+    }
+}
+
+/// Sign-in, tokens and revocation may only go to the host of the signed server address.
+#[test]
+fn a_servers_sign_in_is_pinned_to_the_host_of_its_signed_address() {
+    let cat = dn_tools::catalogue::parse(SHIPPED.as_bytes()).unwrap();
+    for e in cat
+        .entries
+        .iter()
+        .filter(|e| e.sign_in == dn_tools::catalogue::SignIn::Oauth)
+    {
+        let cfg = crate::mcp_config(e);
+        let dn_tools::McpTransport::StreamableHttp { oauth: Some(o), .. } = &cfg.transport else {
+            panic!("an http server with oauth");
+        };
+        assert_eq!(o.auth_hosts.len(), 1, "{}", e.id);
+        assert_eq!(
+            Some(o.auth_hosts[0].as_str()),
+            crate::server_host(&e.server.url).as_deref()
+        );
+        assert!(!o.auth_hosts[0].is_empty());
+    }
+    assert_eq!(
+        crate::server_host("https://MCP.Example.com/mcp?x#y").as_deref(),
+        Some("mcp.example.com")
+    );
+    assert_eq!(crate::server_host("http://mcp.example.com/"), None);
+    assert_eq!(crate::server_host("https://u@mcp.example.com/"), None);
+    assert_eq!(crate::server_host("https://mcp.example.com:8443/"), None);
 }

@@ -10,6 +10,7 @@ description = "Connect on the Node: the signed messages a paired desktop sends, 
 
 [dependencies]
 dn-sync.workspace = true
+rusqlite.workspace = true
 dn-tools = { path = "../dn-tools", version = "0.1.0" }
 serde.workspace = true
 serde_json.workspace = true

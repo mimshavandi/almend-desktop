@@ -3,6 +3,7 @@
 //!
 //! - [`server`]: `dn-connect-server v1`, add a catalogue server for the Node;
 //! - [`remove`]: `dn-connect-remove v1`, remove one;
+//! - [`store`]: what the Node keeps of the servers it was given, and applying a message to it;
 //! - [`signin`]: `dn-connect-signin v1`, start the Node's own sign-in, and
 //!   `dn-connect-callback v1`, the browser's answer, sealed to the Node.
 //!
@@ -20,6 +21,52 @@
 pub mod remove;
 pub mod server;
 pub mod signin;
+pub mod store;
+
+/// The tool server a verified entry is on a Node: its address and scopes from the entry, a
+/// sign-in that registers itself, and the tokens under `mcp.<id>.oauth` in the Node's own
+/// secret store.
+pub fn mcp_config(entry: &dn_tools::catalogue::Entry) -> dn_tools::McpServerConfig {
+    let mut cfg = dn_tools::McpServerConfig::http(entry.id.clone(), entry.server.url.clone());
+    cfg.display_name = Some(entry.service.clone());
+    if let dn_tools::McpTransport::StreamableHttp { oauth, .. } = &mut cfg.transport {
+        *oauth = Some(dn_tools::OAuthSettings {
+            credential_secret_id: oauth_secret_id(&entry.id),
+            scopes: entry.scopes.clone(),
+            client_id: None,
+            client_secret_id: None,
+            // The authorization and token endpoints must be https on the host of the signed
+            // server address: the OAuth library refuses sign-in, token use and revocation
+            // anywhere else (a server's own metadata can't send the grant elsewhere).
+            // (An address that isn't https can't be in a catalogue that parses; if one got
+            // here, the empty host matches nothing and sign-in is refused.)
+            auth_hosts: vec![server_host(&entry.server.url).unwrap_or_default()],
+        });
+    }
+    cfg
+}
+
+/// The host of an https address, lowercase; none for anything else.
+pub fn server_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    (!authority.is_empty() && !authority.contains(['@', ':']))
+        .then(|| authority.to_ascii_lowercase())
+}
+
+/// Where a server's tokens are kept in the Node's secret store.
+pub fn oauth_secret_id(server: &str) -> String {
+    format!("mcp.{server}.oauth")
+}
+
+/// The public key the owner signs the Connect catalogue with, as this build pins it: the
+/// same file the desktop app compiles in, so both ends trust one key. `None` until the owner
+/// has made one; a Node then refuses every server message, and says so.
+pub fn pinned_catalogue_key() -> Result<Option<[u8; 32]>, dn_tools::catalogue::CatalogueError> {
+    dn_tools::catalogue::parse_public_key(include_str!(
+        "../../../apps/desktop/connect/catalogue.pub"
+    ))
+}
 
 /// The most any Connect message may be: 16 KiB, the most an inner call over the Relay may
 /// be (ADR-0016), so one is accepted or refused the same on the direct route and the Relay.
