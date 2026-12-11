@@ -269,17 +269,10 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
                 // catalogue id it matched, or as the file's absolute path, so it doesn't
                 // depend on the folder the command ran in.
                 let path = crate::resolve_model(&m)?;
-                if addons::is_split_name(&path) {
-                    return Err(format!(
-                        "{} is split into parts. A Node can't check a split model, so choose a \
-                         single-file GGUF.",
-                        path.display()
-                    ));
-                }
                 crate::check_model(&path, &accept).await?;
-                // The file as checked: the Node loads it only if it still has this hash.
-                let sha256 = dn_models::check::sha256_file(&path, |_| {})
-                    .map_err(|e| format!("couldn't read {}: {e}", path.display()))?;
+                // The files as checked, every part of a split model: the Node loads them
+                // only if each still has its hash.
+                let (sha256, parts_sha256) = addons::hash_model(&path).await?;
                 let stored = if !std::path::Path::new(&m).is_file()
                     && dn_models::Catalog::builtin().get(&m).is_some()
                 {
@@ -294,6 +287,7 @@ pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), S
                 config.addon_models.background = Some(m.clone());
                 config.addon_models.background_checked = Some(config::CheckedModel {
                     sha256,
+                    parts_sha256,
                     accept_warnings: accept.warnings,
                 });
                 config.replace(&data_dir)?;
