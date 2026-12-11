@@ -646,9 +646,9 @@ mod tests {
         );
         assert!(c.models.iter().all(|m| m.source != ModelSource::Byok));
         assert!(c.providers.iter().all(|p| p.key == KeyState::None));
-        // "fast" is valid but hidden until something reads it.
+        // Chat, Background (saved as "fast") and Project search, in that order.
         let ids: Vec<_> = c.slots.iter().map(|s| s.slot_id).collect();
-        assert_eq!(ids, ["chat", "embed"]);
+        assert_eq!(ids, ["chat", "fast", "embed"]);
 
         keys.set("anthropic", &Secret::new("x")).unwrap();
         let c = catalog(

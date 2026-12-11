@@ -31,7 +31,7 @@ export function permissionLabel(p: AddonPermission): string {
     case "jobs":
       return "Run background jobs";
     case "models":
-      return "Use your Chat model";
+      return "Use your models";
   }
 }
 
@@ -59,7 +59,7 @@ export function permissionHelp(v: AddonPermissionView): string {
 
 /** Word for word the app's `addons::model::CONSENT_TEXT` (a Rust test checks it). */
 export const MODELS_HELP =
-  "Can use your Chat model. It may send what it reads to that model. With “Local models only” on, it uses only a model on this computer.";
+  "Can use your Chat and Background models. It may send what it reads to them. With “Local models only” on, it uses only models on this computer.";
 
 export function sortPermissions(v: AddonPermissionView[]): AddonPermissionView[] {
   return [...v].sort((a, b) => PERMISSION_ORDER.indexOf(a.permission) - PERMISSION_ORDER.indexOf(b.permission));
