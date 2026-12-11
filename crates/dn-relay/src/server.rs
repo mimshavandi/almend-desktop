@@ -17,7 +17,7 @@
 use crate::guard::{Admitted, Guard};
 use crate::limits::{Kind, Limits};
 use crate::request::{DeliveryGrant, Op, SignedRequest};
-use crate::store::{MessageId, NewMailbox, Sender, Store, create_body};
+use crate::store::{Caps, MessageId, NewMailbox, Sender, Store, create_body};
 use crate::{RelayError, Result};
 use axum::Router;
 use axum::body::{Body, Bytes};
@@ -282,6 +282,10 @@ struct CreateBody {
     kind: String,
     ttl: Option<u64>,
     expires_at: Option<u64>,
+    #[serde(default)]
+    max_message: Option<u64>,
+    #[serde(default)]
+    max_messages: Option<u64>,
     ed25519: String,
     x25519: String,
 }
@@ -311,6 +315,10 @@ async fn create(
         x25519: key(&b.x25519)?,
     };
     let new = NewMailbox {
+        caps: Caps {
+            max_message: b.max_message,
+            max_messages: b.max_messages,
+        },
         owner,
         kind,
         ttl: b.ttl,

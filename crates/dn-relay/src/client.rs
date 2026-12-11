@@ -137,6 +137,7 @@ impl HttpRelay {
 impl PairingRelay for HttpRelay {
     async fn create(&self, owner: &DeviceKeys, expires_at: u64) -> Result<()> {
         let new = NewMailbox {
+            caps: crate::store::Caps::default(),
             owner: owner.public(),
             kind: Kind::OneMessage,
             ttl: None,
