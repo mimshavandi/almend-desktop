@@ -899,6 +899,7 @@ impl Node {
                 records: self.records.clone(),
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
+                scheduler: self.scheduler.clone(),
             });
             tokio::spawn(control::serve(
                 self.control,
@@ -954,6 +955,7 @@ impl Node {
                 #[cfg(unix)]
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
+                scheduler: self.scheduler.clone(),
             };
             tokio::spawn(async move {
                 handle(stream, peer, &shared).await;
@@ -1049,6 +1051,8 @@ struct Shared {
     #[cfg(unix)]
     recheck: Arc<Notify>,
     addon_grants: AddonGrants,
+    /// Woken when pause-all is lifted, so due jobs run at once.
+    scheduler: Arc<Scheduler>,
 }
 
 /// Loads the group (creating it on first start), and brings it in line with the device
@@ -2972,6 +2976,7 @@ mod tests {
             group: node.group.clone(),
             records: node.records.clone(),
             addon_grants: node.addon_grants.clone(),
+            scheduler: node.scheduler.clone(),
         };
         let failing = shared(Arc::new(NoWrites(node.secrets.clone())));
         assert!(remove_member(&failing, laptop.id(), node.keys.id()).is_err());
@@ -3008,6 +3013,7 @@ mod tests {
             #[cfg(unix)]
             recheck: node.recheck.clone(),
             addon_grants: node.addon_grants.clone(),
+            scheduler: node.scheduler.clone(),
         }
     }
 
@@ -3189,10 +3195,18 @@ mod tests {
         };
         let flag = || dn_jobs::store::paused(&lock(&node.db)).unwrap();
         let now = dn_store::now_ms();
-        assert!(matches!(
-            send(true, now, 1),
-            Message::SetPausedApplied { paused: true }
-        ));
+        match send(true, now, 1) {
+            Message::SetPausedApplied {
+                paused,
+                signer_name,
+                at,
+            } => {
+                assert!(paused);
+                assert_eq!(signer_name.as_deref(), Some("Desk"));
+                assert_eq!(at, now);
+            }
+            other => panic!("{other:?}"),
+        }
         assert!(flag());
         match addon_messages::list(&shared) {
             Message::Addons {
@@ -3214,7 +3228,7 @@ mod tests {
         assert!(flag(), "an older resume changed nothing");
         assert!(matches!(
             send(false, now + 1, 3),
-            Message::SetPausedApplied { paused: false }
+            Message::SetPausedApplied { paused: false, .. }
         ));
         assert!(!flag());
     }

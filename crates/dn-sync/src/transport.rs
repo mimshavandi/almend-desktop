@@ -415,6 +415,10 @@ pub enum Message {
     /// The pause message was applied: the state now in force.
     SetPausedApplied {
         paused: bool,
+        /// Who set the state now in force (their name, if still a member) and when (Unix ms).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        signer_name: Option<String>,
+        at: i64,
     },
     /// The pause message was refused and nothing changed (`reason` is a code, as for a consent).
     SetPausedRefused {
@@ -584,14 +588,22 @@ pub async fn send_addon_consent<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+/// The state a pause message left in force, as the Node answers it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PauseApplied {
+    pub paused: bool,
+    pub signer_name: Option<String>,
+    pub at: i64,
+}
+
 /// A desktop sends a signed pause or resume to the Node on `channel`. Sent once, never
 /// queued. A Node below [`PAUSE_MINOR`] is never sent it: [`SyncError::NodeTooOld`].
-/// `Ok(Ok(paused))` is the state now in force; `Ok(Err((reason, detail)))` a refusal.
+/// `Ok(Ok(applied))` is the state now in force and who set it; `Ok(Err((reason, detail)))` a refusal.
 pub async fn send_set_paused<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
     message: &[u8],
     signature: &[u8],
-) -> Result<std::result::Result<bool, (String, Option<String>)>> {
+) -> Result<std::result::Result<PauseApplied, (String, Option<String>)>> {
     if channel.peer_minor < PAUSE_MINOR {
         return Err(SyncError::NodeTooOld {
             major: PROTOCOL_MAJOR,
@@ -605,7 +617,15 @@ pub async fn send_set_paused<S: AsyncRead + AsyncWrite + Unpin>(
         })
         .await?;
     match channel.recv().await? {
-        Message::SetPausedApplied { paused } => Ok(Ok(paused)),
+        Message::SetPausedApplied {
+            paused,
+            signer_name,
+            at,
+        } => Ok(Ok(PauseApplied {
+            paused,
+            signer_name,
+            at,
+        })),
         Message::SetPausedRefused { reason, detail } => Ok(Err((reason, detail))),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol("expected the Node's answer to a pause")),

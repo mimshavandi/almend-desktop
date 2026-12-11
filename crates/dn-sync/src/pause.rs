@@ -14,7 +14,6 @@ use crate::signed::{self, ApplyRefusal, Ctx, Envelope, Kind, Nonce, Refusal};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Deserialize;
 use serde_json::json;
-use std::cell::Cell;
 
 /// The most a pause message may be.
 pub const MAX_MESSAGE: usize = 1024;
@@ -195,27 +194,38 @@ pub fn state(conn: &Connection) -> rusqlite::Result<Option<PauseState>> {
 ///   change if it is paused already: pausing twice is harmless;
 /// - an unpause that isn't later is [`PauseRefusal::Superseded`].
 ///
-/// `in_force(paused)` runs once the commit succeeded, with the state now in force, while
-/// `conn` is still borrowed (as for a consent). Returns that state.
+/// `set_flag(tx, paused)` runs inside the transaction, every time the message succeeds, with
+/// the state to hold: if it fails, nothing is committed and the refusal is a storage
+/// failure, so a desktop is never told "paused" while jobs keep running. `in_force(paused)`
+/// runs once the commit succeeded, while `conn` is still borrowed. Returns the state now
+/// held: who set it and when, which for an idempotent pause is the earlier message's.
 pub fn apply(
     conn: &Connection,
     envelope: &Envelope,
     paused: bool,
     now_ms: i64,
+    set_flag: impl FnOnce(&Connection, bool) -> Result<(), String>,
     in_force: impl FnOnce(bool),
-) -> Result<bool, PauseRefusal> {
+) -> Result<PauseState, PauseRefusal> {
     let signer = envelope.signer.to_hex();
-    let result = Cell::new(paused);
+    let result = std::cell::RefCell::new(None);
+    let unreadable = std::cell::RefCell::new(None);
     let nonce = Nonce {
         signer: &signer,
         nonce: envelope.nonce,
         replaces: None,
     };
-    signed::apply::<PauseRefusal>(
+    let applied = signed::apply::<PauseRefusal>(
         conn,
         &nonce,
         now_ms,
-        |tx| signed::signer_holds::<SetPaused>(tx, envelope.signer, envelope.signed_at) == Ok(true),
+        |tx| match signed::signer_holds::<SetPaused>(tx, envelope.signer, envelope.signed_at) {
+            Ok(holds) => holds,
+            Err(e) => {
+                *unreadable.borrow_mut() = Some(e);
+                false
+            }
+        },
         |_| Ok(None),
         |tx| {
             let current = state_and_order(tx)?;
@@ -227,20 +237,42 @@ pub fn apply(
                 Some((cur, _)) if paused && cur => (true, false),
                 Some(_) => return Err(PauseRefusal::Superseded),
             };
-            result.set(now_paused);
-            if write {
+            let held = if write {
                 let ordered = current.map_or(at, |(_, o)| o.max(at));
                 tx.execute(
                     "INSERT OR REPLACE INTO sync_pause (id, paused, ordered_at, signer, signed_at)
                      VALUES (1, ?1, ?2, ?3, ?4)",
                     params![i64::from(now_paused), ordered, signer, at],
                 )?;
-            }
+                PauseState {
+                    paused: now_paused,
+                    signer: signer.clone(),
+                    signed_at: at,
+                }
+            } else {
+                state(tx)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?
+            };
+            set_flag(tx, now_paused).map_err(|e| PauseRefusal::Apply(ApplyRefusal::Storage(e)))?;
+            *result.borrow_mut() = Some(held);
             Ok(())
         },
-        || in_force(result.get()),
-    )?;
-    Ok(result.get())
+        || in_force(paused_now(&result)),
+    );
+    match (applied, unreadable.into_inner()) {
+        (Ok(()), _) => {
+            Ok(result
+                .into_inner()
+                .ok_or(PauseRefusal::Apply(ApplyRefusal::Storage(
+                    "applied with no state".into(),
+                )))?)
+        }
+        (Err(_), Some(cause)) => Err(PauseRefusal::Apply(ApplyRefusal::Storage(cause))),
+        (Err(e), None) => Err(e),
+    }
+}
+
+fn paused_now(r: &std::cell::RefCell<Option<PauseState>>) -> bool {
+    r.borrow().as_ref().is_some_and(|s| s.paused)
 }
 
 fn state_and_order(conn: &Connection) -> rusqlite::Result<Option<(bool, i64)>> {
@@ -308,7 +340,7 @@ mod tests {
             now_ms: NOW,
         };
         let (env, p) = verify(&m, &s, &ctx)?;
-        apply(&w.conn, &env, p, NOW, |_| {})
+        apply(&w.conn, &env, p, NOW, |_, _| Ok(()), |_| {}).map(|s| s.paused)
     }
 
     #[test]
@@ -336,14 +368,14 @@ mod tests {
         };
         let (env, p) = verify(&m, &s, &ctx).unwrap();
         let mut seen = None;
-        apply(&w.conn, &env, p, NOW, |v| seen = Some(v)).unwrap();
+        apply(&w.conn, &env, p, NOW, |_, _| Ok(()), |v| seen = Some(v)).unwrap();
         assert_eq!(seen, Some(true));
         // A refused one never runs it.
         let (m, s) = sign_pause(&w.laptop, w.node.id(), false, NOW - 5000, [2; 16]).unwrap();
         let (env, p) = verify(&m, &s, &ctx).unwrap();
         let mut ran = false;
         assert_eq!(
-            apply(&w.conn, &env, p, NOW, |_| ran = true),
+            apply(&w.conn, &env, p, NOW, |_, _| Ok(()), |_| ran = true).map(|s| s.paused),
             Err(PauseRefusal::Superseded)
         );
         assert!(!ran);
@@ -483,13 +515,89 @@ mod tests {
         let (env, p) = verify(&m, &s, &ctx).unwrap();
         DeviceList::remove(&w.conn, w.office.id(), NOW).unwrap();
         assert_eq!(
-            apply(&w.conn, &env, p, NOW, |_| {}),
+            apply(&w.conn, &env, p, NOW, |_, _| Ok(()), |_| {}).map(|s| s.paused),
             Err(PauseRefusal::Apply(ApplyRefusal::NotAMember))
         );
         assert!(state(&w.conn).unwrap().unwrap().paused);
         assert_eq!(
             PauseRefusal::Apply(ApplyRefusal::NotAMember).code(),
             Some("not_a_member")
+        );
+    }
+
+    #[test]
+    fn a_failing_flag_write_rolls_everything_back() {
+        let w = world();
+        let (m, s) = sign_pause(&w.laptop, w.node.id(), true, NOW, [1; 16]).unwrap();
+        let ctx = Ctx {
+            node: w.node.id(),
+            devices: &w.conn,
+            now_ms: NOW,
+        };
+        let (env, p) = verify(&m, &s, &ctx).unwrap();
+        let mut ran = false;
+        let r = apply(
+            &w.conn,
+            &env,
+            p,
+            NOW,
+            |_, _| Err("disk full".into()),
+            |_| ran = true,
+        );
+        assert!(matches!(
+            r,
+            Err(PauseRefusal::Apply(ApplyRefusal::Storage(_)))
+        ));
+        assert!(!ran);
+        assert_eq!(state(&w.conn).unwrap(), None, "no state kept");
+        // The nonce wasn't spent: the same message works once the write does.
+        assert!(apply(&w.conn, &env, p, NOW, |_, _| Ok(()), |_| {}).is_ok());
+    }
+
+    #[test]
+    fn an_idempotent_pause_answers_with_the_earlier_who_and_when() {
+        let w = world();
+        send(&w, &w.laptop, true, NOW - 1000, 1).unwrap();
+        let (m, s) = sign_pause(&w.office, w.node.id(), true, NOW - 5000, [2; 16]).unwrap();
+        let ctx = Ctx {
+            node: w.node.id(),
+            devices: &w.conn,
+            now_ms: NOW,
+        };
+        let (env, p) = verify(&m, &s, &ctx).unwrap();
+        let held = apply(
+            &w.conn,
+            &env,
+            p,
+            NOW,
+            |_, v| {
+                assert!(v);
+                Ok(())
+            },
+            |_| {},
+        )
+        .unwrap();
+        assert_eq!(held.signer, w.laptop.id().to_hex());
+        assert_eq!(held.signed_at, NOW - 1000);
+    }
+
+    #[test]
+    fn a_device_list_that_cant_be_read_isnt_not_a_member() {
+        let w = world();
+        let (m, s) = sign_pause(&w.laptop, w.node.id(), true, NOW, [1; 16]).unwrap();
+        let ctx = Ctx {
+            node: w.node.id(),
+            devices: &w.conn,
+            now_ms: NOW,
+        };
+        let (env, p) = verify(&m, &s, &ctx).unwrap();
+        w.conn
+            .execute_batch("ALTER TABLE sync_devices RENAME TO gone")
+            .unwrap();
+        let r = apply(&w.conn, &env, p, NOW, |_, _| Ok(()), |_| {});
+        assert!(
+            matches!(r, Err(PauseRefusal::Apply(ApplyRefusal::Storage(_)))),
+            "{r:?}"
         );
     }
 }

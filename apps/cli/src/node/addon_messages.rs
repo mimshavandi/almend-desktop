@@ -398,25 +398,38 @@ pub(super) fn set_paused(
         now_ms,
     };
     let result = dn_sync::pause::verify(&message, &signature, &ctx).and_then(|(env, paused)| {
-        let mut flag = Ok(());
-        let r = dn_sync::pause::apply(&conn, &env, paused, now_ms, |v| {
-            flag = dn_jobs::store::set_paused(&conn, v).map_err(|e| e.to_string());
-        });
-        if let Err(e) = flag {
-            // The record says what the message set; the scheduler's flag is what runs.
-            eprintln!("dn node: setting the jobs pause flag failed: {e}");
-        }
-        r
+        // The flag is written inside the transaction: if it fails, nothing is kept.
+        dn_sync::pause::apply(
+            &conn,
+            &env,
+            paused,
+            now_ms,
+            |tx, v| dn_jobs::store::set_paused(tx, v).map_err(|e| e.to_string()),
+            |_| {},
+        )
     });
+    let name = result
+        .as_ref()
+        .ok()
+        .and_then(|s| signer_name(&conn, &s.signer).ok().flatten());
+    drop(conn);
     match result {
-        Ok(paused) => {
+        Ok(held) => {
+            if !held.paused {
+                // Due jobs run at once, not at the scheduler's next look.
+                shared.scheduler.wake();
+            }
             eprintln!(
                 "dn node: {} ({}) set background jobs {}",
                 from.name,
                 from.id,
-                if paused { "paused" } else { "running" }
+                if held.paused { "paused" } else { "running" }
             );
-            Message::SetPausedApplied { paused }
+            Message::SetPausedApplied {
+                paused: held.paused,
+                signer_name: name,
+                at: held.signed_at,
+            }
         }
         Err(r) => match r.code() {
             Some(code) => refuse(code, Some(r.to_string()), &r.to_string()),
