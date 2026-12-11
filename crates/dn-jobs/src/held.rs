@@ -373,21 +373,12 @@ pub fn answer(
 ) -> Result<HeldState> {
     let tx = conn.unchecked_transaction()?;
     let current = get(&tx, answer.approval)?;
-    if current.state == HeldState::Held && current.expires_at.is_some_and(|e| e <= now) {
-        expire_due(&tx, now)?;
-        tx.commit()?;
-        return Err(JobsError::Expired);
-    }
-    match current.state {
-        HeldState::Held => {}
-        HeldState::Expired => return Err(JobsError::Expired),
-        HeldState::Withdrawn => return Err(JobsError::Withdrawn { replaced_by: None }),
-        HeldState::Replaced => {
-            return Err(JobsError::Withdrawn {
-                replaced_by: replacement_of(&tx, current.id)?,
-            });
+    if let Err(e) = check_open(&tx, &current, now) {
+        if matches!(e, JobsError::Expired) {
+            // The expiry itself is kept.
+            tx.commit()?;
         }
-        _ => return Err(JobsError::NotHeld),
+        return Err(e);
     }
     if answer.arguments_sha256 != current.arguments_sha256 {
         return Err(JobsError::ArgumentsChanged);
@@ -401,26 +392,87 @@ pub fn answer(
     verifier
         .verify(&answer.answered_by, &message, answer.signature.as_deref())
         .map_err(JobsError::BadAnswer)?;
-    let state = if answer.approve {
+    let state = mark(
+        &tx,
+        answer.approval,
+        answer.approve,
+        &answer.answered_by,
+        answer.signature.as_deref(),
+        now,
+    )?;
+    tx.commit()?;
+    Ok(state)
+}
+
+/// Applies an answer whose signature the caller checked already, inside the transaction the
+/// caller holds (the Node's `dn_sync::signed::apply` does: the nonce, the
+/// signer's membership and this write are one commit, so a call is answered once whichever
+/// answers race). `matches` is given the held call and says whether the answer covers
+/// exactly it ([`JobsError::ArgumentsChanged`] if not). Opens no transaction and commits
+/// nothing: on an error the caller rolls back, an expiry included (it is found again).
+pub fn answer_checked(
+    conn: &Connection,
+    approval: &str,
+    approve: bool,
+    matches: impl FnOnce(&HeldApproval) -> bool,
+    answered_by: &str,
+    signature: Option<&[u8]>,
+    now: i64,
+) -> Result<HeldState> {
+    let approval = parse_id(approval).map_err(|_| JobsError::UnknownApproval)?;
+    let current = get(conn, approval)?;
+    check_open(conn, &current, now)?;
+    if !matches(&current) {
+        return Err(JobsError::ArgumentsChanged);
+    }
+    mark(conn, approval, approve, answered_by, signature, now)
+}
+
+/// Whether `current` can still be answered at `now`; the error says why not.
+fn check_open(conn: &Connection, current: &HeldApproval, now: i64) -> Result<()> {
+    if current.state == HeldState::Held && current.expires_at.is_some_and(|e| e <= now) {
+        expire_due(conn, now)?;
+        return Err(JobsError::Expired);
+    }
+    match current.state {
+        HeldState::Held => Ok(()),
+        HeldState::Expired => Err(JobsError::Expired),
+        HeldState::Withdrawn => Err(JobsError::Withdrawn { replaced_by: None }),
+        HeldState::Replaced => Err(JobsError::Withdrawn {
+            replaced_by: replacement_of(conn, current.id)?,
+        }),
+        _ => Err(JobsError::NotHeld),
+    }
+}
+
+/// Moves a held call to approved or denied, once.
+fn mark(
+    conn: &Connection,
+    approval: Id,
+    approve: bool,
+    answered_by: &str,
+    signature: Option<&[u8]>,
+    now: i64,
+) -> Result<HeldState> {
+    let state = if approve {
         HeldState::Approved
     } else {
         HeldState::Denied
     };
-    let changed = tx.execute(
+    let changed = conn.execute(
         "UPDATE held_approvals SET state = ?2, answered_by = ?3, answered_at = ?4, signature = ?5
          WHERE id = ?1 AND state = 'held'",
         params![
-            answer.approval.to_string(),
+            approval.to_string(),
             state.as_str(),
-            answer.answered_by,
+            answered_by,
             now,
-            answer.signature
+            signature
         ],
     )?;
     if changed != 1 {
         return Err(JobsError::NotHeld);
     }
-    tx.commit()?;
     Ok(state)
 }
 
