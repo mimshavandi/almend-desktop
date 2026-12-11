@@ -2,7 +2,9 @@ import { ChevronDown, ChevronLeft, ChevronRight, CircleOff, Hand, OctagonAlert, 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { Api } from "../ipc/commands";
 import {
+  errorCode,
   errorMessage,
+  type AddonBudget,
   type AddonConsentRequest,
   type AddonDetail,
   type AddonJob,
@@ -14,7 +16,7 @@ import {
 import { AddonConsent } from "./AddonConsent";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { permissionHelp, permissionLabel, ruleLabel, runText, scheduleText, sortPermissions, timeText } from "./addonText";
-import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch } from "./primitives";
+import { Badge, Button, ICON, InlineMessage, Select, Skeleton, Switch, TextField } from "./primitives";
 import { useToast } from "./toast";
 
 const BADGE_ICON = { size: 12, strokeWidth: 1.5 } as const;
@@ -42,13 +44,15 @@ function useLoad<T>(fetch: () => Promise<T>) {
  * one add-on's page with what it may do and its background jobs. Shown only in a build
  * with add-ons.
  */
-export function AddonsPage({ api }: { api: Api }) {
-  const [open, setOpen] = useState<string | null>(null);
+export function AddonsPage({ api, open: initialOpen }: { api: Api; open?: string | undefined }) {
+  const [open, setOpen] = useState<string | null>(initialOpen ?? null);
   const [list, reloadList] = useLoad(useCallback(() => api.addonsList(), [api]));
   const [paused, setPaused] = useState<boolean | null>(null);
   const toast = useToast();
   const openButtons = useRef(new Map<string, HTMLButtonElement>());
   const [version, setVersion] = useState(0);
+  // "Set budget" on an add-on's page comes back here and asks the budget card for its field.
+  const [budgetAsk, setBudgetAsk] = useState(0);
 
   useEffect(() => {
     void reloadList();
@@ -71,11 +75,24 @@ export function AddonsPage({ api }: { api: Api }) {
   };
 
   if (open !== null) {
-    return <AddonPage api={api} id={open} version={version} onBack={back} />;
+    return (
+      <AddonPage
+        api={api}
+        id={open}
+        version={version}
+        onBack={back}
+        onSetBudget={() => {
+          setOpen(null);
+          void reloadList(true);
+          setBudgetAsk((n) => n + 1);
+        }}
+      />
+    );
   }
 
   const anyJobs = list.kind === "ready" && list.value.some((a) => a.has_jobs);
   return (
+    <>
     <section className="card" aria-label="Add-ons in this copy of Almend" aria-busy={list.kind === "loading"}>
       <p className="dn-help">
         Built into this copy of Almend. They follow the same rules as everything else: tools ask before they change
@@ -157,6 +174,178 @@ export function AddonsPage({ api }: { api: Api }) {
         </ul>
       )}
     </section>
+    {anyJobs && <BudgetCard api={api} version={version} ask={budgetAsk} />}
+    </>
+  );
+}
+
+const MIN_BUDGET = 1000;
+
+/** A whole number from what was typed ("12,400", "12 400"), or null. */
+function parseTokens(text: string): number | null {
+  // Commas, spaces and underscores group digits; a dot only as a thousands separator
+  // ("1.500"), so "1500.5" is refused, not read as 15005.
+  const t = text.trim();
+  const digits = /^\d{1,3}(\.\d{3})+$/.test(t) ? t.replace(/\./g, "") : t.replace(/[\s,_]/g, "");
+  if (!/^\d+$/.test(digits)) return null;
+  const n = Number(digits);
+  return Number.isSafeInteger(n) ? n : null;
+}
+
+/**
+ * The daily token budget (design system: AddonsSettings, #314): one limit for the background
+ * jobs of every add-on together. No job can be turned on without one.
+ */
+function BudgetCard({ api, version, ask }: { api: Api; version: number; ask: number }) {
+  const toast = useToast();
+  const [view, reload] = useLoad(useCallback(() => api.addonsBudget(), [api]));
+  const [on, setOn] = useState(false);
+  const [text, setText] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [announce, setAnnounce] = useState("");
+  // The number the switch brings back after being turned off.
+  const remembered = useRef<number | null>(null);
+  const field = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (version > 0) void reload(true);
+  }, [version, reload]);
+
+  useEffect(() => {
+    if (view.kind !== "ready") return;
+    const t = view.value.tokens;
+    if (t === null) return;
+    setOn(true);
+    remembered.current = t;
+    setText((typed) => (parseTokens(typed) === t ? typed : t.toLocaleString()));
+  }, [view]);
+
+  // "Set budget" from a job: the switch goes on and the field is ready, nothing is saved yet.
+  useEffect(() => {
+    if (ask === 0) return;
+    setOn(true);
+    requestAnimationFrame(() => field.current?.focus());
+  }, [ask]);
+
+  const save = async (value: string) => {
+    if (value.trim() === "") return;
+    const n = parseTokens(value);
+    if (n === null || n < MIN_BUDGET) {
+      setError(`Enter a whole number of ${MIN_BUDGET.toLocaleString()} or more.`);
+      return;
+    }
+    setError(null);
+    if (view.kind === "ready" && view.value.tokens === n) return;
+    try {
+      await api.addonsSetBudget(n);
+      setAnnounce("Budget saved");
+      remembered.current = n;
+      setText(n.toLocaleString());
+      await reload(true);
+    } catch (e) {
+      toast({ tone: "error", title: `Couldn't save the budget. ${errorMessage(e)}` });
+    }
+  };
+
+  const toggle = async (next: boolean) => {
+    setOn(next);
+    setError(null);
+    try {
+      if (!next) {
+        await api.addonsSetBudget(null);
+        setAnnounce("Limit removed");
+      } else if (remembered.current !== null) {
+        await api.addonsSetBudget(remembered.current);
+        setText(remembered.current.toLocaleString());
+        setAnnounce("Budget saved");
+      } else {
+        requestAnimationFrame(() => field.current?.focus());
+      }
+      await reload(true);
+    } catch (e) {
+      setOn(!next);
+      toast({ tone: "error", title: `Couldn't change that. ${errorMessage(e)}` });
+    }
+  };
+
+  const b: AddonBudget | null = view.kind === "ready" ? view.value : null;
+  const limit = b?.tokens ?? null;
+  const reached = b !== null && limit !== null && b.used_today >= limit;
+  return (
+    <section className="card" aria-labelledby="addon-budget-h" data-testid="addon-budget">
+      <h3 id="addon-budget-h">Daily token budget</h3>
+      <p className="dn-help">
+        Counts the tokens background jobs send to your models and get back, all add-ons together. A run that wouldn't fit
+        doesn't start. A run that has started always finishes.
+      </p>
+      {reached && b !== null && b.reached_at !== null && (
+        <InlineMessage tone="warning">
+          Daily budget reached at {timeText(b.reached_at)}. Background jobs run again tomorrow, or raise the budget.
+        </InlineMessage>
+      )}
+      {view.kind === "error" && (
+        <InlineMessage
+          tone="error"
+          action={
+            <Button size="sm" onClick={() => void reload()}>
+              Retry
+            </Button>
+          }
+        >
+          Couldn't read today's token use. {view.message}
+        </InlineMessage>
+      )}
+      <Switch label="Limit tokens a day" checked={on} onCheckedChange={(v) => void toggle(v)} />
+      {on && (
+        <TextField
+          ref={field}
+          label="Tokens a day"
+          inputMode="numeric"
+          autoComplete="off"
+          value={text}
+          error={error}
+          help={
+            b === null
+              ? undefined
+              : b.suggested === null
+                ? "Your jobs haven't used any tokens in the last 7 days."
+                : `Your jobs used at most ${b.suggested.toLocaleString()} tokens on one day in the last 7 days.`
+          }
+          onChange={(e) => {
+            setText(e.target.value);
+            setError(null);
+          }}
+          onBlur={(e) => void save(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") void save(e.currentTarget.value);
+          }}
+        />
+      )}
+      {b !== null &&
+        (limit !== null ? (
+          <div className="dl-progress">
+            <div
+              className="dl-bar"
+              role="meter"
+              aria-label="Tokens used today"
+              aria-valuemin={0}
+              aria-valuemax={limit}
+              aria-valuenow={Math.min(b.used_today, limit)}
+              aria-valuetext={`${b.used_today.toLocaleString()} of ${limit.toLocaleString()} tokens used today`}
+            >
+              <span style={{ width: `${Math.min(100, (b.used_today / limit) * 100)}%` }} />
+            </div>
+            <span className="dn-help">
+              {b.used_today.toLocaleString()} of {limit.toLocaleString()} tokens used today
+            </span>
+          </div>
+        ) : (
+          <span className="dn-help">{b.used_today.toLocaleString()} tokens used today</span>
+        ))}
+      <div className="dn-visually-hidden" role="status" aria-live="polite">
+        {announce}
+      </div>
+    </section>
   );
 }
 
@@ -189,11 +378,25 @@ function StatusBadge({ a, paused }: { a: AddonSummary; paused: boolean }) {
   return null;
 }
 
-function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version: number; onBack: () => void }) {
+function AddonPage({
+  api,
+  id,
+  version,
+  onBack,
+  onSetBudget,
+}: {
+  api: Api;
+  id: string;
+  version: number;
+  onBack: () => void;
+  onSetBudget: () => void;
+}) {
   const toast = useToast();
   const [detail, reload] = useLoad(useCallback(() => api.addonDetail(id), [api, id]));
   const [consent, setConsent] = useState<AddonConsentRequest | null>(null);
   const [announce, setAnnounce] = useState("");
+  // The job whose switch stayed off because no daily token budget is set.
+  const [needsBudget, setNeedsBudget] = useState<string | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
@@ -207,6 +410,18 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
       if (done !== undefined) setAnnounce(done);
     } catch (e) {
       toast({ tone: "error", title: errorMessage(e) });
+    }
+    await reload(true);
+  };
+
+  const turnJob = async (job: AddonJob, on: boolean) => {
+    try {
+      await api.addonSetJobEnabled(id, job.id, on);
+      setNeedsBudget(null);
+      setAnnounce(`${job.name} ${on ? "on" : "off"}`);
+    } catch (e) {
+      if (errorCode(e) === "budget_required") setNeedsBudget(job.id);
+      else toast({ tone: "error", title: errorMessage(e) });
     }
     await reload(true);
   };
@@ -339,7 +554,8 @@ function AddonPage({ api, id, version, onBack }: { api: Api; id: string; version
               held={d.held.filter((h) => h.job_id === j.id)}
               addonName={a.name}
               disabled={!running || a.state === "off"}
-              onEnabled={(on) => void act(api.addonSetJobEnabled(a.id, j.id, on), `${j.name} ${on ? "on" : "off"}`)}
+              onEnabled={(on) => void turnJob(j, on)}
+              needsBudget={needsBudget === j.id ? onSetBudget : null}
               onRule={(r) => void act(api.addonSetMissedRule(a.id, j.id, r))}
               onAnswer={(runNow) =>
                 void act(api.addonAnswerQuestion(a.id, j.id, runNow), runNow ? `${j.name} runs now` : `${j.name} skipped`)
@@ -501,6 +717,7 @@ function JobRow({
   addonName,
   disabled,
   onEnabled,
+  needsBudget,
   onRule,
   onAnswer,
   onHeld,
@@ -510,6 +727,8 @@ function JobRow({
   addonName: string;
   disabled: boolean;
   onEnabled: (on: boolean) => void;
+  /** Set when the switch stayed off for want of a budget: opens the budget card. */
+  needsBudget: (() => void) | null;
   onRule: (r: MissedRunRule | null) => void;
   onAnswer: (runNow: boolean) => void;
   onHeld: (h: HeldCall, approve: boolean) => void;
@@ -624,6 +843,18 @@ function JobRow({
             </div>
           </div>
         ))}
+        {needsBudget !== null && (
+          <InlineMessage
+            tone="info"
+            action={
+              <Button size="sm" onClick={needsBudget}>
+                Set budget
+              </Button>
+            }
+          >
+            Set a daily token budget before turning on a job, so background jobs can't use more than you planned.
+          </InlineMessage>
+        )}
       </div>
       <div className="row-actions">
         <Switch label={`Run ${job.name}`} checked={job.enabled} disabled={disabled} onCheckedChange={onEnabled} />
