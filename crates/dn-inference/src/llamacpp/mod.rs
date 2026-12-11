@@ -126,6 +126,9 @@ struct Loaded {
     chat: std::result::Result<jinja::ChatTemplate, InferenceError>,
     /// The model's template mentions `<think>` (Qwen3, DeepSeek-R1, QwQ, ...).
     thinks: bool,
+    /// The model writes harmony (gpt-oss): its template has `<|channel|>` and `<|message|>`.
+    /// Its output is read by [`crate::harmony::HarmonyParser`] from control tokens (#595).
+    harmony: bool,
     /// The device can't use a quantised KV cache (quantised V needs flash attention): set
     /// after the first failed context, so later calls go straight to f16.
     kv_f16_only: std::sync::atomic::AtomicBool,
@@ -541,6 +544,9 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         }
     };
     let thinks = source.as_deref().is_some_and(|t| t.contains("<think>"));
+    let harmony = source
+        .as_deref()
+        .is_some_and(|t| t.contains("<|channel|>") && t.contains("<|message|>"));
     let vocab = model.vocab();
     let piece = |t| String::from_utf8(vocab.token_to_piece(t, true, None)).unwrap_or_default();
     let chat = match &source {
@@ -579,6 +585,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         model,
         chat,
         thinks,
+        harmony,
         prefix_reuse,
         swa_window,
         draft,
