@@ -116,6 +116,13 @@ An artifact gets nothing beyond rendering unless it **declares** an item in its 
   - **What comes back is data:** strings, a list of keys, or `{code, message}`. `window.almend` is frozen. It isn't a boundary, since artifact code shares its realm and can use the port directly, which the checks above allow for.
   - **On Windows** the artifact webview's host page relays the port to `/host/bridge`, behind the per-session token header, with the same checks and the `artifact` webview's label.
   - **A write takes the rendered version's origins** (C10). A run that later reads stored values into a model will need each row's origins too; nothing does that yet.
+- **Files** (`files.open`, `files.save`, ADR-0024 §4.3; `apps/desktop/src/artifact_files.rs`):
+  - **The host's dialog is the control,** not a click: the frame can't prove a click. The same bridge checks apply first (render, declared, not incognito, allowed), each for its own item.
+  - **`files.open`:** the OS open dialog, parented to the main window. The artifact gets the file's name and bytes (a regular file of at most 20 MB, read whole), never a path.
+  - **`files.save`:** the name is checked against an allow-list (letters, digits, space and `- _ . ( )`; at most 100 characters; no leading dot, no trailing dot or space, no Windows device name) and `.txt` is added to a name that ends like a program. The host shows "Save ‹name› (‹size›) from ‹title›?" in its own native dialog, then the OS save dialog; only then does it write. The file is marked as downloaded (macOS quarantine attribute, Windows `Zone.Identifier`).
+  - **A version with a service's data** saves only if that service's consent is on (as cloud models, ADR-0022).
+  - **One dialog at a time** per artifact, and a 5 second pause after a cancel, so an artifact can't stack or nag. At most 20 MB each way.
+  - **Not available in the Windows artifact webview's relay yet:** those calls get `unavailable`.
 
 ## Shell requirements (W-shell, `apps/desktop`)
 | # | Requirement | Why |

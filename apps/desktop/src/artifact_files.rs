@@ -1,6 +1,6 @@
 //! The parts of `window.almend.files` that don't need a window (ADR-0024 §4.3): the name a
 //! saved file may have, the quarantine mark, the size caps and the one-dialog-at-a-time rule.
-//! The dialogs themselves and the bridge wiring come on top of this.
+//! The dialogs and `files.open` / `files.save` themselves are at the end.
 
 use dn_core::Id;
 use std::collections::HashMap;
@@ -299,6 +299,235 @@ impl Drop for DialogGuard {
     }
 }
 
+// ---- the dialogs (window.almend.files)
+
+use crate::artifact_bridge::BridgeError;
+use crate::state::AppState;
+use base64::Engine as _;
+use serde_json::{Value, json};
+use tauri::Manager;
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+
+fn err(code: &'static str, message: impl Into<String>) -> BridgeError {
+    BridgeError::new(code, message)
+}
+
+fn refused(r: DialogRefused) -> BridgeError {
+    match r {
+        DialogRefused::InFlight => err("busy", "A file dialog for this artifact is already open"),
+        DialogRefused::Paused => err(
+            "cancelled",
+            "The person just cancelled a file dialog: try again in a few seconds",
+        ),
+    }
+}
+
+/// `files.open`: the host's open dialog. The artifact gets the picked file's name and bytes,
+/// and never a path. Checked by the caller: the render, the grant, the chat.
+pub async fn open(
+    app: &tauri::AppHandle,
+    _state: &AppState,
+    dialogs: &Dialogs,
+    artifact: Id,
+) -> Result<Value, BridgeError> {
+    let guard = dialogs.begin(artifact, Instant::now()).map_err(refused)?;
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file();
+    if let Some(w) = app.get_webview_window("main") {
+        dialog = dialog.set_parent(&w);
+    }
+    dialog.pick_file(move |p| {
+        let _ = tx.send(p);
+    });
+    let Some(picked) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+        guard.cancelled(Instant::now());
+        return Err(err("cancelled", "The person didn't pick a file"));
+    };
+    tauri::async_runtime::spawn_blocking(move || read_picked(&picked))
+        .await
+        .map_err(|_| err("failed", "Something went wrong. Try again."))?
+}
+
+/// The picked file's name and bytes: a regular file of at most [`MAX_OPEN_BYTES`].
+fn read_picked(path: &Path) -> Result<Value, BridgeError> {
+    use std::io::Read;
+    let unreadable = || err("failed", "Couldn't read that file");
+    let file = std::fs::File::open(path).map_err(|_| unreadable())?;
+    let meta = file.metadata().map_err(|_| unreadable())?;
+    if !meta.is_file() {
+        return Err(err("invalid", "That isn't a file"));
+    }
+    if meta.len() > MAX_OPEN_BYTES {
+        return Err(err(
+            "too_large",
+            format!("That file is over {}", size_text(MAX_OPEN_BYTES)),
+        ));
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_OPEN_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| unreadable())?;
+    if bytes.len() as u64 > MAX_OPEN_BYTES {
+        return Err(err(
+            "too_large",
+            format!("That file is over {}", size_text(MAX_OPEN_BYTES)),
+        ));
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    Ok(json!({
+        "name": name,
+        "bytes": base64::engine::general_purpose::STANDARD.encode(&bytes),
+    }))
+}
+
+/// What `files.save` was asked to write, checked: a name the host accepts and the bytes.
+pub struct SaveRequest {
+    pub name: SaveName,
+    pub bytes: Vec<u8>,
+}
+
+/// The request's `name` and Base64 `bytes`, within the caps.
+pub fn parse_save(params: &Value) -> Result<SaveRequest, BridgeError> {
+    let text = |k: &str| {
+        params
+            .get(k)
+            .and_then(Value::as_str)
+            .ok_or_else(|| err("invalid", format!("`{k}` must be a string")))
+    };
+    let name = save_name(text("name")?).map_err(|e| {
+        err(
+            "invalid_name",
+            match e {
+                NameError::Empty => "The file needs a name".to_owned(),
+                NameError::TooLong => format!("The file name is over {MAX_NAME} characters"),
+                NameError::Character(_) => {
+                    "The file name may use letters, digits, spaces and - _ . ( ) only".to_owned()
+                }
+                NameError::LeadingDot | NameError::TrailingDotOrSpace => {
+                    "The file name can't start or end with a dot or a space".to_owned()
+                }
+                NameError::Reserved => "That file name isn't allowed".to_owned(),
+            },
+        )
+    })?;
+    let encoded = text("bytes")?;
+    if encoded.len() > MAX_SAVE_BYTES / 3 * 4 + 4 {
+        return Err(err(
+            "too_large",
+            format!("The file is over {}", size_text(MAX_SAVE_BYTES as u64)),
+        ));
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| err("invalid", "`bytes` must be Base64"))?;
+    if bytes.len() > MAX_SAVE_BYTES {
+        return Err(err(
+            "too_large",
+            format!("The file is over {}", size_text(MAX_SAVE_BYTES as u64)),
+        ));
+    }
+    Ok(SaveRequest { name, bytes })
+}
+
+/// `files.save`: the host shows the name and size, then the OS dialog, then writes and marks the
+/// file as downloaded. A version carrying a service's data saves only with that service's
+/// consent (ADR-0022). The answer is `{saved}`: false when the person cancels.
+pub async fn save(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    dialogs: &Dialogs,
+    artifact: Id,
+    version: u32,
+    params: &Value,
+) -> Result<Value, BridgeError> {
+    let request = parse_save(params)?;
+    let title = {
+        let (settings, db) = (
+            state
+                .settings()
+                .map_err(|_| err("failed", "Couldn't read settings"))?,
+            state
+                .db()
+                .map_err(|_| err("failed", "Couldn't read this artifact"))?,
+        );
+        let origins = crate::artifact_model::origins_of(&db, artifact, version)
+            .map_err(|_| err("failed", "Couldn't read this artifact"))?;
+        if let Some(o) =
+            crate::origins::missing_consent(&settings, &origins, dn_core::origin::Locality::Cloud)
+        {
+            let name = crate::origins::service_name(&settings, &o);
+            return Err(err(
+                "consent_needed",
+                format!(
+                    "This artifact has content from {name}. Allow {name}'s content to leave \
+                     this computer in Settings › Tools › {name} to save it."
+                ),
+            ));
+        }
+        crate::artifact_model::clean_title(
+            &dn_artifacts::ArtifactStore::new(&db)
+                .get(artifact)
+                .map_err(|_| err("failed", "Couldn't read this artifact"))?
+                .title,
+        )
+    };
+    let guard = dialogs.begin(artifact, Instant::now()).map_err(refused)?;
+    let main = app.get_webview_window("main");
+    // The host's own words first: the name and size, so the dialog after it is no surprise.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut confirm = app
+        .dialog()
+        .message(save_confirm_text(
+            &request.name,
+            request.bytes.len() as u64,
+            &title,
+        ))
+        .title("Save file?");
+    if let Some(w) = &main {
+        confirm = confirm.parent(w);
+    }
+    confirm
+        .kind(MessageDialogKind::Info)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            "Choose where…".into(),
+            "Don't save".into(),
+        ))
+        .show(move |ok| {
+            let _ = tx.send(ok);
+        });
+    if !rx.await.unwrap_or(false) {
+        guard.cancelled(Instant::now());
+        return Ok(json!({ "saved": false }));
+    }
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut dialog = app.dialog().file().set_file_name(&request.name.name);
+    if let Some(w) = &main {
+        dialog = dialog.set_parent(w);
+    }
+    dialog.save_file(move |p| {
+        let _ = tx.send(p);
+    });
+    let Some(path) = rx.await.ok().flatten().and_then(|p| p.into_path().ok()) else {
+        guard.cancelled(Instant::now());
+        return Ok(json!({ "saved": false }));
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::write(&path, &request.bytes).map_err(|e| {
+            tracing::warn!("artifact file save failed: {e}");
+            err("failed", "Couldn't save the file")
+        })?;
+        if let Err(e) = mark_downloaded(&path) {
+            tracing::warn!("couldn't mark the saved file as downloaded: {e}");
+        }
+        Ok(json!({ "saved": true }))
+    })
+    .await
+    .map_err(|_| err("failed", "Something went wrong. Try again."))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -481,5 +710,48 @@ mod tests {
         // The file's own bytes are untouched.
         assert_eq!(std::fs::read(&file).unwrap(), b"x");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_request_is_checked_before_any_dialog() {
+        let ok = parse_save(&json!({"name": "report.csv", "bytes": "aGk="})).unwrap();
+        assert_eq!(
+            (ok.name.name.as_str(), ok.bytes.as_slice()),
+            ("report.csv", &b"hi"[..])
+        );
+        let bad = |p: Value| parse_save(&p).err().map(|e| e.code);
+        assert_eq!(
+            bad(json!({"name": "../x", "bytes": ""})),
+            Some("invalid_name")
+        );
+        assert_eq!(
+            bad(json!({"name": "x.csv", "bytes": "not base64!"})),
+            Some("invalid")
+        );
+        assert_eq!(bad(json!({"name": "x.csv"})), Some("invalid"));
+        let big = base64::engine::general_purpose::STANDARD.encode(vec![0u8; MAX_SAVE_BYTES + 1]);
+        assert_eq!(
+            bad(json!({"name": "x.csv", "bytes": big})),
+            Some("too_large")
+        );
+    }
+
+    #[test]
+    fn a_picked_file_is_read_whole_or_refused() {
+        let dir = std::env::temp_dir().join(format!("dn-files-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("a.txt");
+        std::fs::write(&f, b"hi").unwrap();
+        let v = read_picked(&f).unwrap();
+        assert_eq!(
+            (v["name"].as_str(), v["bytes"].as_str()),
+            (Some("a.txt"), Some("aGk="))
+        );
+        assert_eq!(read_picked(&dir).err().map(|e| e.code), Some("invalid"));
+        assert_eq!(
+            read_picked(&dir.join("none")).err().map(|e| e.code),
+            Some("failed")
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

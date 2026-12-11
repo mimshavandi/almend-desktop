@@ -31,6 +31,16 @@ use std::time::{Duration, Instant};
 pub const MAX_CALLS_PER_SECOND: u32 = 50;
 /// The largest request arguments (bytes of JSON): a 5 MB value and its key.
 pub const MAX_PARAMS_BYTES: usize = 5 * 1024 * 1024 + 4096;
+/// `files.save` carries up to 20 MB of bytes, in Base64.
+pub const MAX_FILE_PARAMS_BYTES: usize = crate::artifact_files::MAX_SAVE_BYTES / 3 * 4 + 8192;
+
+fn params_limit(item: ArtifactCapability) -> usize {
+    if item == ArtifactCapability::FilesSave {
+        MAX_FILE_PARAMS_BYTES
+    } else {
+        MAX_PARAMS_BYTES
+    }
+}
 
 /// A refused or failed request, as the artifact's code gets it (`error.code`, `error.message`).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -71,6 +81,7 @@ struct Record {
 pub struct Renders(
     Mutex<HashMap<String, Record>>,
     Mutex<std::collections::HashSet<Id>>,
+    pub crate::artifact_files::Dialogs,
 );
 
 fn lock(m: &Mutex<HashMap<String, Record>>) -> std::sync::MutexGuard<'_, HashMap<String, Record>> {
@@ -172,6 +183,8 @@ fn needs(method: &str) -> Option<ArtifactCapability> {
             Some(ArtifactCapability::Storage)
         }
         "model.complete" => Some(ArtifactCapability::Model),
+        "files.open" => Some(ArtifactCapability::FilesOpen),
+        "files.save" => Some(ArtifactCapability::FilesSave),
         _ => None,
     }
 }
@@ -258,6 +271,16 @@ fn gate(
             "Your model isn't available to artifacts in an incognito chat",
             "Your model isn't allowed for this artifact",
         ),
+        ArtifactCapability::FilesOpen => (
+            "This artifact didn't ask to open files, so it can't",
+            "Files aren't available to artifacts in an incognito chat",
+            "Opening files isn't allowed for this artifact",
+        ),
+        ArtifactCapability::FilesSave => (
+            "This artifact didn't ask to save files, so it can't",
+            "Files aren't available to artifacts in an incognito chat",
+            "Saving files isn't allowed for this artifact",
+        ),
     };
     // Checked under the same database lock as the read or write that follows.
     if ArtifactData::new(db).epoch(artifact).map_err(store_error)? != epoch {
@@ -300,7 +323,7 @@ fn checked(
     item: ArtifactCapability,
 ) -> Result<(Id, u32, i64), BridgeError> {
     let (artifact, version, conversation, epoch) = renders.check(webview, render, token)?;
-    if serde_json::to_string(params).map_or(true, |s| s.len() > MAX_PARAMS_BYTES) {
+    if serde_json::to_string(params).map_or(true, |s| s.len() > params_limit(item)) {
         return Err(BridgeError::new("too_large", "The request is too large"));
     }
     let db = state
@@ -375,6 +398,50 @@ pub async fn call_async(
     crate::artifact_model::complete(state, artifact, version, params, alive).await
 }
 
+/// `files.open` and `files.save`: every check, then the host's dialogs (they wait for the
+/// person, so these run on the async route like `model.complete`).
+#[allow(clippy::too_many_arguments)] // the command's own arguments, passed through
+pub async fn call_files(
+    app: tauri::AppHandle,
+    state: std::sync::Arc<AppState>,
+    renders: std::sync::Arc<Renders>,
+    webview: String,
+    render: String,
+    token: String,
+    method: String,
+    params: Value,
+) -> Result<Value, BridgeError> {
+    let failed = |_| BridgeError::new("failed", "Something went wrong. Try again.");
+    let item = needs(&method)
+        .filter(|i| {
+            matches!(
+                i,
+                ArtifactCapability::FilesOpen | ArtifactCapability::FilesSave
+            )
+        })
+        .ok_or_else(|| {
+            BridgeError::new("unknown_method", format!("`{method}` isn't a files method"))
+        })?;
+    let (artifact, version) = {
+        let (state, renders, params) = (
+            std::sync::Arc::clone(&state),
+            std::sync::Arc::clone(&renders),
+            params.clone(),
+        );
+        tauri::async_runtime::spawn_blocking(move || {
+            checked(&state, &renders, &webview, &render, &token, &params, item)
+                .map(|(a, v, _)| (a, v))
+        })
+        .await
+        .map_err(failed)??
+    };
+    if item == ArtifactCapability::FilesOpen {
+        crate::artifact_files::open(&app, &state, &renders.2, artifact).await
+    } else {
+        crate::artifact_files::save(&app, &state, &renders.2, artifact, version, &params).await
+    }
+}
+
 /// One request from a render: every check, then the store. Blocking (the database).
 pub fn call(
     state: &AppState,
@@ -392,7 +459,7 @@ pub fn call(
             format!("`{method}` isn't part of window.almend"),
         )
     })?;
-    if serde_json::to_string(params).map_or(true, |s| s.len() > MAX_PARAMS_BYTES) {
+    if serde_json::to_string(params).map_or(true, |s| s.len() > params_limit(item)) {
         return Err(BridgeError::new("too_large", "The request is too large"));
     }
     let db = state
@@ -423,6 +490,11 @@ pub fn call(
                 .map_err(store_error)?
         )),
         "storage.keys" => Ok(json!(data.keys(artifact).map_err(store_error)?)),
+        // The dialogs are the host's, and wait for the person: only the async route has them.
+        "files.open" | "files.save" => Err(BridgeError::new(
+            "unavailable",
+            "Files aren't available to artifacts in this window yet",
+        )),
         _ => unreachable!("checked by needs()"),
     }
 }
@@ -469,6 +541,39 @@ mod tests {
             "storage.set",
             &json!({"key": key, "value": "v"}),
         )
+    }
+
+    /// The file methods meet the same checks as storage, each for its own item, before any dialog.
+    #[test]
+    fn files_are_refused_until_declared_and_allowed() {
+        with_state(|st| {
+            let r = Renders::default();
+            let code = |t: &RenderTicket, m: &str| {
+                call(
+                    st,
+                    &r,
+                    "main",
+                    &t.render,
+                    &t.token,
+                    m,
+                    &json!({"name": "a.txt", "bytes": ""}),
+                )
+                .unwrap_err()
+                .code
+            };
+            let (id, conv) = artifact(st, false, &[ArtifactCapability::FilesOpen]);
+            let t = r.open("main", id, 1, conv, 0);
+            assert_eq!(code(&t, "files.save"), "not_declared", "its own item");
+            assert_eq!(code(&t, "files.open"), "not_allowed");
+            ArtifactData::new(&st.db().unwrap())
+                .set_grant(id, ArtifactCapability::FilesOpen, true)
+                .unwrap();
+            // Allowed: the dialog is the async route's, never this one.
+            assert_eq!(code(&t, "files.open"), "unavailable");
+            let (secret, conv) = artifact(st, true, &[ArtifactCapability::FilesSave]);
+            let t = r.open("main", secret, 1, conv, 0);
+            assert_eq!(code(&t, "files.save"), "incognito");
+        });
     }
 
     /// `model.complete` meets the same checks as storage, before any model is asked.
@@ -581,7 +686,7 @@ mod tests {
                     "main",
                     &t.render,
                     &t.token,
-                    "files.open",
+                    "network.fetch",
                     &json!({})
                 )
                 .unwrap_err()
@@ -836,6 +941,7 @@ pub mod commands {
     /// a refusal is `{ ok: false, error }` for the artifact to show.
     #[tauri::command]
     pub async fn artifact_bridge_call(
+        app: tauri::AppHandle,
         state: AppStateRef<'_>,
         renders: tauri::State<'_, std::sync::Arc<Renders>>,
         render: String,
@@ -845,6 +951,11 @@ pub mod commands {
     ) -> IpcResult<Result<serde_json::Value, BridgeError>> {
         let st = std::sync::Arc::clone(state.inner());
         let renders = std::sync::Arc::clone(renders.inner());
-        Ok(super::call_async(st, renders, "main".into(), render, token, method, params).await)
+        let webview = "main".into();
+        Ok(if matches!(method.as_str(), "files.open" | "files.save") {
+            super::call_files(app, st, renders, webview, render, token, method, params).await
+        } else {
+            super::call_async(st, renders, webview, render, token, method, params).await
+        })
     }
 }
