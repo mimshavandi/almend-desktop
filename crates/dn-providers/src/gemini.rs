@@ -340,6 +340,7 @@ impl ProviderAdapter for Gemini {
                             .collect(),
                         tool_calls: None,
                         embedding: None,
+                        runs_remotely: None,
                     })
                 })
                 .collect())
