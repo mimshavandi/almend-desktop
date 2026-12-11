@@ -116,7 +116,7 @@ This ADR decides the Node's shape: pairing, sync, models, approvals, secrets, op
 - **Pairing through the Relay,** for a Node that shares no network with the device (a VPS):
   - The pairing code (§2) also carries an **open, one-message pairing mailbox** on the Node's Relay, like an invitation (ADR-0016 §4.4).
   - The new device seals its join request (its public keys and the proof of the one-time secret) to the Node's key and delivers it there.
-  - Both sides show the check phrase, and the user confirms as in §2. The phrase also covers each side's **call mailbox** (ADR-0016 Amendment C2), so a Relay can't swap it.
+  - Both sides show the check phrase, and the user confirms as in §2. Each side's **call mailbox** travels in the signed, sealed pairing messages (ADR-0016 Amendment C2), so a Relay can't swap or strip it.
   - There's no TLS channel to bind the proof to, so the proof is bound to the Node's key, the mailbox id and the one-time secret. The mailbox takes one message and closes, so a proof can't be replayed.
   - The pairing code expires after 10 minutes as before.
 
