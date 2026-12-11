@@ -166,20 +166,6 @@ fn citations(g: &Value) -> crate::web_search::Citations {
 async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result: Result<(), CoreError> = async {
-        // Google's terms want its Search Suggestions shown with every grounded answer; until
-        // Almend shows them (#707), a request for Gemini's own search is refused here, before
-        // anything is sent, whatever the settings say.
-        if req.native_web_search.is_some() {
-            return Err(crate::http::unavailable(
-                format!(
-                    "{id}'s own search can't be used yet: Google's terms ask that its search \
-                     suggestions be shown with every answer, and Almend doesn't show them yet. \
-                     Turn off its own search for this model in Settings."
-                ),
-                format!("{id}: grounding refused until Search Suggestions are shown (#707)"),
-                vec![],
-            ));
-        }
         let model = inner.model_id(&req)?;
         let resp = http::send(Call {
             client: &inner.client,
@@ -272,6 +258,14 @@ async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
             finish = FinishReason::ToolCalls;
         }
         citations(&grounding).send(&tx).await?;
+        // Google's Search Suggestions, unchanged: its terms require showing them with the
+        // grounded answer (#707). The app checks the size and where they came from.
+        if let Some(html) = grounding["searchEntryPoint"]["renderedContent"]
+            .as_str()
+            .filter(|h| !h.is_empty())
+        {
+            emit(&tx, StreamEvent::SearchSuggestions { html: html.into() }).await?;
+        }
         send_done(&tx, finish, usage).await;
         Ok(())
     }
