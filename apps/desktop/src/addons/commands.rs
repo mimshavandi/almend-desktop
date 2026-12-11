@@ -81,6 +81,20 @@ pub async fn addon_set_permission(
     .await
 }
 
+/// Marks an add-on's tool "always ask first", or takes the person's own mark off (#740).
+#[tauri::command]
+pub async fn addon_set_tool_always_ask(
+    state: AppStateRef<'_>,
+    id: String,
+    tool: String,
+    on: bool,
+) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        s.addons.set_tool_always_ask(s, &id, &tool, on).map_err(bad)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn addon_set_enabled(state: AppStateRef<'_>, id: String, on: bool) -> IpcResult<()> {
     blocking(&state, move |s| {

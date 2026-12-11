@@ -595,20 +595,6 @@ impl Addons {
                 }
             })
             .collect();
-        let summary = summary(
-            e,
-            &st,
-            waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-            self.refused(&e.manifest.id),
-        );
-        let plugin = e.manifest.id.clone();
-        let registrations = e.registrations.clone();
-        // The registry lock ends here: the jobs database comes before it in the lock order.
-        drop(entries);
-        let jobs = match &registrations {
-            Some(r) => jobs::views(state, &plugin, r),
-            None => Ok(Vec::new()),
-        }?;
         let mut summary = summary(
             e,
             &st,
@@ -618,6 +604,14 @@ impl Addons {
         summary.budget_reached = reached
             .at
             .filter(|_| reached.job_on.contains(&e.manifest.id));
+        let plugin = e.manifest.id.clone();
+        let registrations = e.registrations.clone();
+        // The registry lock ends here: the jobs database comes before it in the lock order.
+        drop(entries);
+        let jobs = match &registrations {
+            Some(r) => jobs::views(state, &plugin, r),
+            None => Ok(Vec::new()),
+        }?;
         Ok(AddonDetail {
             summary,
             chats_all: matches!(st.chats, dn_plugin_api::ChatScope::All),
@@ -627,10 +621,55 @@ impl Addons {
             },
             knowledge_projects: st.knowledge.clone(),
             permissions,
+            tools: tool_views(state, &plugin, registrations.as_ref())?,
             jobs,
             held: jobs::held_for(state, &plugin)?,
             models_local_only,
         })
+    }
+
+    /// Marks one of an add-on's tools "always ask first", or takes the person's own mark off
+    /// (#740). A mark in the add-on's own code can't be taken off here. Taking it off also
+    /// clears the stored choice, so the tool asks again.
+    pub fn set_tool_always_ask(
+        &self,
+        state: &Arc<AppState>,
+        id: &str,
+        tool: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        let (manifest, _, _) = self.find(id)?;
+        let regs = lock(&self.entries)
+            .iter()
+            .find(|e| e.manifest.id == manifest.id)
+            .and_then(|e| e.registrations.clone())
+            .ok_or_else(|| {
+                format!(
+                    "{} isn't loaded, so it has no tools to mark.",
+                    manifest.name
+                )
+            })?;
+        let t = regs
+            .tools
+            .iter()
+            .find(|t| t.decl.name == tool)
+            .ok_or_else(|| "That tool isn't offered any more.".to_owned())?;
+        if !on && t.decl.approval_required {
+            return Err(format!(
+                "{} requires approval for this tool itself, so it can't be turned off here.",
+                manifest.name
+            ));
+        }
+        let mut settings = state.settings().map_err(|e| e.message)?;
+        crate::tool_review::mark_always_ask(&mut settings, &t.capability_id, on);
+        state.save_settings(&settings).map_err(|e| e.message)?;
+        // In force at once: the executor reads the same overrides as every other tool.
+        if let Some(exec) = state.executor.clone() {
+            state
+                .apply_tool_policy(&exec, None)
+                .map_err(|e| e.message)?;
+        }
+        Ok(())
     }
 
     /// The add-ons whose consent dialog should open: never answered, or a new version asks
@@ -1004,6 +1043,41 @@ pub struct PermissionView {
     pub hosts: Vec<String>,
 }
 
+/// The tools of an add-on, in its order, with who marked each "always ask first". An
+/// add-on's own mark shows as such and wins; the person's is theirs to undo.
+fn tool_views(
+    state: &AppState,
+    plugin: &PluginId,
+    regs: Option<&dn_plugin_api::Registrations>,
+) -> Result<Vec<AddonToolView>, String> {
+    let Some(regs) = regs else {
+        return Ok(Vec::new());
+    };
+    let settings = state.settings().map_err(|e| e.message)?;
+    Ok(regs
+        .tools
+        .iter()
+        .map(|t| {
+            let by_you = settings
+                .tool_overrides
+                .get(&plugin.tool_capability_id(&t.decl.name))
+                .is_some_and(|o| o.approval_required);
+            let by = if t.decl.approval_required {
+                Some(ToolMark::Addon)
+            } else {
+                by_you.then_some(ToolMark::You)
+            };
+            AddonToolView {
+                name: t.decl.name.clone(),
+                description: t.decl.description.clone(),
+                tier: t.decl.risk,
+                approval_required: by.is_some(),
+                approval_required_by: by,
+            }
+        })
+        .collect())
+}
+
 /// An add-on's page.
 #[derive(Clone, Debug, Serialize)]
 pub struct AddonDetail {
@@ -1012,10 +1086,32 @@ pub struct AddonDetail {
     pub chats_all: bool,
     pub chats_projects: Vec<dn_core::Id>,
     pub knowledge_projects: Vec<dn_core::Id>,
+    /// The tools it gives models to call, with who marked each "always ask first" (#740).
+    pub tools: Vec<AddonToolView>,
     pub jobs: Vec<jobs::JobView>,
     pub held: Vec<jobs::HeldView>,
     /// "Local models only" for its use of the person's models (#272).
     pub models_local_only: bool,
+}
+
+/// A tool an add-on adds, as its page shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AddonToolView {
+    pub name: String,
+    pub description: String,
+    /// The tier the add-on declared: its claim.
+    pub tier: dn_core::capability::RiskTier,
+    /// It always needs a fresh approval (ADR-0013 §9.4).
+    pub approval_required: bool,
+    /// Who marked it: the person (can undo), or the add-on's own code (can't be undone here).
+    pub approval_required_by: Option<ToolMark>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolMark {
+    You,
+    Addon,
 }
 
 /// One consent dialog.
