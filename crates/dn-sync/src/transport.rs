@@ -54,10 +54,17 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 /// - 2: the add-on messages (`AddonsRequest`, `AddonConsent` and their answers, ADR-0014
 ///   §6a), and a message a peer can't read is answered `Refused` with the protocol
 ///   version, the channel kept open.
-pub const PROTOCOL_MINOR: u16 = 2;
+/// - 3: the call mailbox (ADR-0016 Amendment C, #759).
+/// - 4: Node pause (#767).
+/// - 5: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
+///   Node" §3a), and `HeldItem.origins`.
+pub const PROTOCOL_MINOR: u16 = 5;
 /// The first minor with the add-on messages: a device sends them only to a Node at this
 /// minor or later ([`request_addons`], [`send_addon_consent`]).
 pub const ADDONS_MINOR: u16 = 2;
+/// The first minor with `HeldAnswer`: a device sends it only to a Node at this minor or
+/// later ([`send_held_answer`]).
+pub const HELD_ANSWER_MINOR: u16 = 5;
 /// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
 pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
@@ -328,6 +335,23 @@ pub enum Message {
     Held {
         items: Vec<HeldItem>,
     },
+    /// A desktop's signed answer to one held call (minor 5, `dn-held-answer v1`): `message`
+    /// is the signed bytes and `signature` its Ed25519 signature, both base64url.
+    HeldAnswer {
+        message: String,
+        signature: String,
+    },
+    /// The answer was applied: the call is now `approved` or `denied`.
+    HeldAnswered {
+        state: String,
+    },
+    /// The answer was refused and nothing changed. `reason` is a code; `detail` is one plain
+    /// sentence, absent for `unavailable`.
+    HeldAnswerRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
     /// The request was done.
     Done,
     /// A device starts a sync round: how much of the membership chain it has, and what it
@@ -556,6 +580,50 @@ pub async fn send_addon_consent<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+/// What the Node answered a held call's answer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeldAnswerOutcome {
+    /// Applied: the call's new state, `approved` or `denied`.
+    Applied(String),
+    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+/// A desktop sends a signed answer to a held call to the Node on `channel` and returns its
+/// answer. Sent once: nothing is queued or sent again. A Node below [`HELD_ANSWER_MINOR`] is
+/// never sent it.
+pub async fn send_held_answer<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<HeldAnswerOutcome> {
+    if channel.peer_minor < HELD_ANSWER_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    channel
+        .send(&Message::HeldAnswer {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::HeldAnswered { state } => Ok(HeldAnswerOutcome::Applied(state)),
+        Message::HeldAnswerRefused { reason, detail } => {
+            Ok(HeldAnswerOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a held call's answer",
+        )),
+    }
+}
+
 /// What a peer at minor 2 or later answers a message it can't read, naming its own version;
 /// the channel stays open.
 pub fn unreadable_refusal() -> Message {
@@ -582,9 +650,22 @@ pub struct HeldItem {
     /// The exact arguments, as stored (JSON text).
     pub arguments: String,
     pub arguments_sha256: String,
+    /// Where the arguments' content came from (origin ids, sorted): part of what an answer
+    /// covers ([`crate::held_answer::call_sha256`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub origins: Vec<String>,
     /// Unix seconds, as the Node's job clock keeps them.
     pub created_at: i64,
     pub expires_at: Option<i64>,
+}
+
+impl HeldItem {
+    /// What a desktop signs to answer this call: the hash of the call exactly as it was
+    /// received, its `arguments` string untouched (not parsed and written again), so it is
+    /// the hash the Node computes from its own row ([`crate::held_answer::call_sha256`]).
+    pub fn call_sha256(&self) -> [u8; 32] {
+        crate::held_answer::call_sha256(&self.id, &self.tool, &self.arguments, &self.origins)
+    }
 }
 
 /// One membership chain entry on the wire (base64).
