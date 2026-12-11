@@ -637,19 +637,33 @@ fn load_adapters(
         }
         // Held until init returns: the descriptor stays open and nobody else moves its offset.
         let file = a.verified()?;
-        let lora = model
-            .lora_adapter_init(held_path(&file, a.path()))
-            .map_err(|e| {
-                InferenceError::Load(format!(
-                    "adapter {} ({}) doesn't fit this model: {e}",
-                    a.id(),
-                    a.path().display()
-                ))
-            })?;
+        let held = held_path(&file, a.path());
+        check_held_path(&held, a)?;
+        let lora = model.lora_adapter_init(held).map_err(|e| {
+            InferenceError::Load(format!(
+                "adapter {} ({}) doesn't fit this model: {e}",
+                a.id(),
+                a.path().display()
+            ))
+        })?;
         drop(file);
         out.insert(a.id().to_string(), Mutex::new(lora));
     }
     Ok(out)
+}
+
+/// A system without a descriptor filesystem (no `/proc/self/fd` or `/dev/fd`) can't hand
+/// llama.cpp the checked file. That is its own failure, not an adapter that doesn't fit.
+fn check_held_path(held: &std::path::Path, a: &crate::AdapterFile) -> Result<()> {
+    if cfg!(unix) && !held.exists() {
+        return Err(InferenceError::Load(format!(
+            "adapter {} ({}) can't be loaded: this system can't pass the checked file to the model ({} doesn't exist)",
+            a.id(),
+            a.path().display(),
+            held.display()
+        )));
+    }
+    Ok(())
 }
 
 /// The path llama.cpp opens to read the held `file`: its descriptor, so it reads the
@@ -1038,6 +1052,29 @@ fn panic_message(p: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn no_descriptor_filesystem_is_not_reported_as_a_misfit() {
+        let f = std::fs::File::open(file!())
+            .or_else(|_| std::fs::File::open(std::env::current_exe().unwrap()))
+            .unwrap();
+        let a = crate::AdapterFile::new("a".into(), f, "00".into(), "/x/a.gguf".into());
+        let e = check_held_path(std::path::Path::new("/nonexistent/fd/7"), &a)
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("can't pass the checked file"), "{e}");
+        assert!(!e.contains("doesn't fit"), "{e}");
+        // A descriptor path that exists passes.
+        let f = std::fs::File::open(file!())
+            .or_else(|_| std::fs::File::open(std::env::current_exe().unwrap()))
+            .unwrap();
+        let held = held_path(&f, std::path::Path::new("/x/a.gguf"));
+        let a = crate::AdapterFile::new("a".into(), f, "00".into(), "/x/a.gguf".into());
+        if held.exists() {
+            check_held_path(&held, &a).unwrap();
+        }
+    }
 
     #[test]
     fn thinking_off_prefills_empty_block() {
