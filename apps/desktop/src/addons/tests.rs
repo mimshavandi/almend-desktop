@@ -2087,13 +2087,8 @@ fn after_delete_all_no_add_on_db_is_made_again() {
 
 /// Runs `jobs` each on its own thread, released together by a barrier, and panics if they
 /// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
-/// are left behind; nothing waits for them).
-fn all_finish(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>) {
-    all_finish_with(what, jobs, &String::new);
-}
-
-/// [`all_finish`], and when a thread doesn't finish in time, the panic says what `report`
-/// found (which locks are held, how far each thread got) instead of only that it hung.
+/// are left behind; nothing waits for them). The panic says what `report` found (which
+/// locks are held, how far each thread got) instead of only that it hung.
 fn all_finish_with(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>, report: &dyn Fn() -> String) {
     let start = Arc::new(std::sync::Barrier::new(jobs.len()));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2149,7 +2144,11 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
                 }
             })
         };
-        all_finish("writes against the sweep", vec![writes(60), sweeps]);
+        all_finish_with(
+            "writes against the sweep",
+            vec![writes(60), sweeps],
+            &|| lock_report(&st),
+        );
         // The host's part of "Delete all" (`wipe`), with writes in flight.
         let wipe_job: Box<dyn FnOnce() + Send> = {
             let st = Arc::clone(&st);
@@ -2157,7 +2156,11 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
                 wipe(&st);
             })
         };
-        all_finish("writes against Delete all", vec![writes(200), wipe_job]);
+        all_finish_with(
+            "writes against Delete all",
+            vec![writes(200), wipe_job],
+            &|| lock_report(&st),
+        );
     });
 }
 
@@ -2177,28 +2180,71 @@ fn opening_an_add_ons_page_while_it_is_switched_does_not_hang() {
         let key = dn_jobs::JobKey::new(PluginId::new("notes").unwrap(), "daily");
         st.addons.jobs.set_enabled(&st, &key, true).unwrap();
         let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        let mut progress: Vec<(&'static str, Arc<AtomicUsize>)> = Vec::new();
         for _ in 0..3 {
             let (st1, st2, st3) = (Arc::clone(&st), Arc::clone(&st), Arc::clone(&st));
             let key = key.clone();
+            let counts: Vec<Arc<AtomicUsize>> =
+                (0..3).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+            for (what, n) in ["switching", "the page", "listing"]
+                .into_iter()
+                .zip(&counts)
+            {
+                progress.push((what, Arc::clone(n)));
+            }
+            let (n1, n2, n3) = (
+                Arc::clone(&counts[0]),
+                Arc::clone(&counts[1]),
+                Arc::clone(&counts[2]),
+            );
             jobs.push(Box::new(move || {
                 for i in 0..300 {
                     let _ = st1.addons.set_enabled(&st1, "notes", i % 2 == 0);
                     let _ = st1.addons.jobs.set_enabled(&st1, &key, i % 3 == 0);
+                    n1.fetch_add(1, Ordering::Relaxed);
                 }
             }));
             jobs.push(Box::new(move || {
                 for _ in 0..300 {
                     st2.addons.detail(&st2, "notes").unwrap();
+                    n2.fetch_add(1, Ordering::Relaxed);
                 }
             }));
             jobs.push(Box::new(move || {
                 for _ in 0..300 {
                     let _ = st3.addons.list(&st3);
+                    n3.fetch_add(1, Ordering::Relaxed);
                 }
             }));
         }
-        all_finish("the page against switching and the list", jobs);
+        let report = || hang_report(&st, &progress, 300);
+        all_finish_with("the page against switching and the list", jobs, &report);
     });
+}
+
+/// What a timeout says: whether the threads were still moving (a slow machine) or had
+/// stopped (a deadlock), and which locks are held right now. Each of `progress`'s counters
+/// is one thread's finished rounds out of `of`.
+fn hang_report(st: &AppState, progress: &[(&'static str, Arc<AtomicUsize>)], of: usize) -> String {
+    let rounds = || {
+        progress
+            .iter()
+            .map(|(w, n)| format!("{w} {}/{of}", n.load(Ordering::Relaxed)))
+            .collect::<Vec<_>>()
+    };
+    let before = rounds();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let after = rounds();
+    let verdict = if before == after {
+        "no thread moved in 2 s: stuck (a deadlock)"
+    } else {
+        "threads were still moving: slow, not stuck"
+    };
+    format!(
+        "{verdict}\nrounds now: {}\nlocks held right now: {}",
+        after.join(", "),
+        lock_report(st)
+    )
 }
 
 /// Which of the locks a hung test could be waiting on are held at this moment, tried and
@@ -2241,6 +2287,29 @@ fn the_lock_report_names_the_locks_held() {
     });
 }
 
+/// A hang says how far each thread got, whether they were still moving, and the held locks.
+#[test]
+fn a_hang_report_says_stuck_or_slow_and_how_far_each_thread_got() {
+    with_state(async |st| {
+        let n = Arc::new(AtomicUsize::new(7));
+        let progress = vec![("the page", Arc::clone(&n))];
+        let r = hang_report(&st, &progress, 300);
+        assert!(r.contains("stuck"), "{r}");
+        assert!(r.contains("the page 7/300"), "{r}");
+        assert!(r.contains("locks held right now"), "{r}");
+        let mover = Arc::clone(&n);
+        let t = std::thread::spawn(move || {
+            for _ in 0..40 {
+                mover.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let r = hang_report(&st, &progress, 300);
+        assert!(r.contains("slow, not stuck"), "{r}");
+        t.join().unwrap();
+    });
+}
+
 /// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
 /// add-ons doesn't deadlock: the registry is locked only after the main database is read
 /// (the lock order on `Addons`; a bug W-artifacts found).
@@ -2272,26 +2341,7 @@ fn listing_add_ons_while_one_is_switched_does_not_hang() {
                 }
             }));
         }
-        let report = || {
-            let rounds = |p: &[(&str, Arc<AtomicUsize>)]| {
-                p.iter()
-                    .map(|(w, n)| format!("{w} {}/500", n.load(Ordering::Relaxed)))
-                    .collect::<Vec<_>>()
-            };
-            let before = rounds(&progress);
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let after = rounds(&progress);
-            let verdict = if before == after {
-                "no thread moved in 2 s: stuck (a deadlock)"
-            } else {
-                "threads were still moving: slow, not stuck"
-            };
-            format!(
-                "{verdict}\nrounds now: {}\nlocks held right now: {}",
-                after.join(", "),
-                lock_report(&st)
-            )
-        };
+        let report = || hang_report(&st, &progress, 500);
         all_finish_with("switching against the list", jobs, &report);
         // Whatever the order the switches ran in, the executor has what the last one left.
         let on = store::state(&st.db().unwrap(), &PluginId::new("brief").unwrap())
