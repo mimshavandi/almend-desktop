@@ -162,4 +162,60 @@ async fn traces_use_gen_ai_names_and_carry_no_content() {
         got.iter().all(|f| !f.contains("SECRET")),
         "content in a trace field: {got:?}"
     );
+
+    // A failed model call logs the error's kind, never its text: a provider's or a local
+    // model's error can echo the request. (One test, so this subscriber is the only one.)
+    fields.0.lock().unwrap().clear();
+    let err = run_loop(
+        &Failing,
+        &Search,
+        &c,
+        vec![ChatMessage::text(Role::User, "hi")],
+        &CancelToken::new(),
+        &mut |_| {},
+    )
+    .await
+    .expect_err("the model failed");
+    assert!(
+        err.to_string().contains("SECRET-ECHO"),
+        "the person still sees it"
+    );
+    let got = fields.0.lock().unwrap().clone();
+    assert!(
+        got.iter().any(|f| f == "error=model unavailable"),
+        "the kind is logged: {got:?}"
+    );
+    assert!(
+        got.iter().any(|f| f == "error.type=model unavailable"),
+        "{got:?}"
+    );
+    assert!(
+        got.iter().all(|f| !f.contains("SECRET")),
+        "error text in a trace field: {got:?}"
+    );
+}
+
+/// A model whose error quotes the request.
+struct Failing;
+
+impl ChatModel for Failing {
+    fn chat(&self, _: ChatRequest) -> EventStream {
+        Box::pin(Once(Some(Err(CoreError::ModelUnavailable {
+            user_message: "The model refused the request.".into(),
+            developer_message: "HTTP 400: Invalid content: SECRET-ECHO".into(),
+            recovery: vec![],
+        }))))
+    }
+}
+
+struct Once(Option<Result<StreamEvent, CoreError>>);
+
+impl futures_core::Stream for Once {
+    type Item = Result<StreamEvent, CoreError>;
+    fn poll_next(
+        mut self: std::pin::Pin<&mut Self>,
+        _: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<Option<Self::Item>> {
+        std::task::Poll::Ready(self.0.take())
+    }
 }
