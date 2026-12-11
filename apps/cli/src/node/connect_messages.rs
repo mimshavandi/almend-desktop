@@ -244,6 +244,8 @@ async fn removed(
             };
         (envelope, name, target)
     };
+    // One at a time with a sign-in finishing for this server.
+    let _one_at_a_time = super::connect_signin::server_lock(&name).await;
     if let Some(entry) = &target {
         end_sign_in(shared, entry).await?;
     }

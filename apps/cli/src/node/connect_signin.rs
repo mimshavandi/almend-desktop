@@ -70,6 +70,22 @@ impl Signins {
     }
 }
 
+/// One lock per server: a sign-in finishing and a removal never overlap, so tokens are never
+/// written for a server that was removed, and never left unrevoked by a removal in between.
+pub(super) async fn server_lock(server: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    static LOCKS: std::sync::OnceLock<
+        Mutex<HashMap<String, std::sync::Arc<tokio::sync::Mutex<()>>>>,
+    > = std::sync::OnceLock::new();
+    let lock = LOCKS
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .entry(server.to_owned())
+        .or_default()
+        .clone();
+    lock.lock_owned().await
+}
+
 pub(super) fn oauth(shared: &Shared) -> OAuthManager {
     OAuthManager::new(std::sync::Arc::new(dn_tools::DnSecrets(
         shared.secrets.clone(),
@@ -239,18 +255,21 @@ async fn finished(
             Ok(())
         })?;
         let live = taken.ok_or_else(|| Refused::unavailable("no sign-in after a check".into()))?;
-        // The server must still be the one this sign-in was started for.
-        let stored = store::get(&conn, &live.pending.server)
-            .map_err(|e| Refused::unavailable(e.to_string()))?;
-        if stored.is_none() {
-            return Err(Refused::said(
-                "unknown_server",
-                "the server was removed while signing in",
-            ));
-        }
         (live, callback, verified.envelope.signer.to_hex())
     };
     let server = live.pending.server.clone();
+    let _one_at_a_time = server_lock(&server).await;
+    // Under the server's lock a removal can't run, so what is checked now holds until the
+    // tokens are written.
+    let still_there = store::get(&lock(&shared.db), &server)
+        .map_err(|e| Refused::unavailable(e.to_string()))?
+        .is_some();
+    if !still_there {
+        return Err(Refused::said(
+            "unknown_server",
+            "the server was removed while signing in",
+        ));
+    }
     timeout(live.auth.complete(&callback)).await?.map_err(|e| {
         Refused::said_with(
             "sign_in_failed",
