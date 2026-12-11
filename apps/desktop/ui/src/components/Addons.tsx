@@ -15,6 +15,7 @@ import {
   type MissedRunRule,
 } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
+import { AddonTools } from "./AddonTools";
 import { NodeAddonsCard } from "./NodeAddons";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
@@ -614,6 +615,17 @@ function AddonPage({
             </div>
           ))}
         </section>
+      )}
+
+      {d.tools.length > 0 && (
+        <AddonTools
+          api={api}
+          id={a.id}
+          name={a.name}
+          tools={d.tools}
+          off={!running || a.state === "off"}
+          onChanged={() => void reload(true)}
+        />
       )}
 
       {d.jobs.length > 0 && (

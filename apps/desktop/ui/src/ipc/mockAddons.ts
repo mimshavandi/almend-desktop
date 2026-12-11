@@ -14,6 +14,7 @@ type AddonApi = Pick<
   | "addonConsent"
   | "addonSetPermission"
   | "addonSetOriginGrant"
+  | "addonSetToolAlwaysAsk"
   | "addonSetEnabled"
   | "addonCloudConsentBegin"
   | "addonSetModelsLocalOnly"
@@ -22,6 +23,7 @@ type AddonApi = Pick<
   | "addonsSetPaused"
   | "nodeAddons"
   | "nodeAddonConsent"
+  | "nodeAddonsSetPaused"
   | "addonsBudget"
   | "addonsSetBudget"
   | "addonSetJobEnabled"
@@ -39,6 +41,7 @@ export function mockAddons(): AddonApi {
   let watch: (() => void) | null = null;
   let paused = false;
   let nodeAllowed = false;
+  let nodePaused = false;
   let budget: number | null = null;
   let enabled = true;
   let localOnly = true;
@@ -118,6 +121,7 @@ export function mockAddons(): AddonApi {
       chats_all: true,
       chats_projects: [],
       knowledge_projects: [],
+      tools: [],
       jobs: [{ ...job }],
       held,
       models_local_only: localOnly,
@@ -149,6 +153,7 @@ export function mockAddons(): AddonApi {
       if (p !== undefined) p.allowed = on;
       return null;
     },
+    addonSetToolAlwaysAsk: async () => null,
     addonSetEnabled: async (_id, on) => {
       enabled = on;
       return null;
@@ -166,6 +171,7 @@ export function mockAddons(): AddonApi {
     },
     nodeAddons: async () => ({
       node: "Home server",
+      jobs_paused: nodePaused,
       addons: [
         {
           id: "triage",
@@ -198,6 +204,10 @@ export function mockAddons(): AddonApi {
         },
       ],
     }),
+    nodeAddonsSetPaused: async (p) => {
+      nodePaused = p;
+      return p;
+    },
     nodeAddonConsent: async () => {
       nodeAllowed = true;
       return null;

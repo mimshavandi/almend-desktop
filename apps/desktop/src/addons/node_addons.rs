@@ -76,6 +76,8 @@ fn scope_words(scope: &SignedScope) -> String {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct NodeAddons {
     pub node: String,
+    /// Whether the Node has background jobs paused, as it reports (never what was clicked).
+    pub jobs_paused: bool,
     pub addons: Vec<NodeAddonRow>,
 }
 
@@ -96,9 +98,10 @@ fn dotted(p: Permission) -> &'static str {
 
 /// What the Node lists, as the window shows it. A request this version can't read isn't
 /// shown and can't be allowed.
-pub fn view(node: &str, addons: &[NodeAddon]) -> NodeAddons {
+pub fn view(node: &str, jobs_paused: bool, addons: &[NodeAddon]) -> NodeAddons {
     NodeAddons {
         node: node.to_owned(),
+        jobs_paused,
         addons: addons.iter().map(row).collect(),
     }
 }
@@ -866,7 +869,7 @@ mod tests {
     #[test]
     fn the_list_shows_what_to_ask_and_who_allowed_it() {
         let mut a = listed();
-        let v = view("Home server", std::slice::from_ref(&a));
+        let v = view("Home server", false, std::slice::from_ref(&a));
         let row = &v.addons[0];
         assert!(row.needs_consent && row.consent.first);
         assert_eq!(row.state, "off");
@@ -885,7 +888,7 @@ mod tests {
             holds: false,
         });
         a.needs_consent = vec![a.permissions[1].request_sha256.clone()];
-        let row = &view("Home server", &[a.clone()]).addons[0].clone();
+        let row = &view("Home server", false, &[a.clone()]).addons[0].clone();
         assert_eq!(row.state, "running");
         let from = row.allowed_from.as_ref().unwrap();
         assert!(from.removed);
@@ -938,7 +941,9 @@ mod tests {
             scope: cloud.clone(),
         }];
         a.needs_consent = vec![a.permissions[1].request_sha256.clone()];
-        let row = view("Node", std::slice::from_ref(&a)).addons.remove(0);
+        let row = view("Node", false, std::slice::from_ref(&a))
+            .addons
+            .remove(0);
         assert_eq!(row.kept.len(), 1);
         assert_eq!(row.kept[0].from, "Office laptop");
         assert_eq!(row.kept[0].scope, "Including cloud models");

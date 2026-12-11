@@ -35,6 +35,7 @@ const noAddons = {
     throw { code: "node_addons_unavailable", message: "unavailable" };
   },
   nodeAddonConsent: async () => null,
+  nodeAddonsSetPaused: async (p: boolean) => p,
   addonsWatch: async () => null,
   addonDetail: async () => {
     throw { code: "invalid", message: "no add-ons" };
@@ -42,6 +43,7 @@ const noAddons = {
   addonsPendingConsent: async () => [],
   addonConsent: async () => null,
   addonSetPermission: async () => null,
+  addonSetToolAlwaysAsk: async () => null,
   addonSetEnabled: async () => null,
   addonCloudConsentBegin: async () => "consent",
   addonSetModelsLocalOnly: async () => null,

@@ -50,7 +50,7 @@ pub type Result<T> = std::result::Result<T, RelayError>;
 
 /// Schema migrations for this crate (tables prefixed `relay_`).
 pub fn migrations() -> &'static [&'static str] {
-    &[store::MIGRATION]
+    &[store::MIGRATION, store::MIGRATION_CAPS]
 }
 
 /// The migration set for `dn_store::migrate::run_migrations`.

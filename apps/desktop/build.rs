@@ -169,6 +169,7 @@ const COMMANDS: &[&str] = &[
     "addons_pending_consent",
     "addon_consent",
     "addon_set_permission",
+    "addon_set_tool_always_ask",
     "addon_set_origin_grant",
     "addon_set_enabled",
     "addon_set_models_local_only",
@@ -180,6 +181,7 @@ const COMMANDS: &[&str] = &[
     // A paired Node's add-ons, allowed from this computer (ADR-0014 §6a).
     "node_addons",
     "node_addon_consent",
+    "node_addons_set_paused",
     "addons_budget",
     "addons_set_budget",
     "addon_set_missed_rule",

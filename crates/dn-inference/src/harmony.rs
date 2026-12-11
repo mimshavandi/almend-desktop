@@ -32,6 +32,11 @@ pub enum Piece<'a> {
     Text(&'a str),
 }
 
+/// The most messages the model may write after the last `<|end|>`. A reply is an analysis
+/// message ending in `<|end|>`, then a call or the answer, so more than this without one is a
+/// model running on.
+pub const MAX_MESSAGES: u32 = 2;
+
 /// A structure marker: the control token a model generated.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Marker {
@@ -81,8 +86,14 @@ enum Kind {
 pub struct HarmonyParser {
     state: State,
     header: String,
+    /// The role written after `<|start|>`, so far.
+    role: String,
     args: String,
     calls: u32,
+    /// Messages begun since the last `<|end|>`.
+    since_end: u32,
+    /// Generation must stop: nothing more is read.
+    stopped: bool,
     /// Parse calls (only when the request offered tools); off, a call is shown as text.
     tools: bool,
 }
@@ -98,8 +109,11 @@ impl HarmonyParser {
         Self {
             state: State::Between,
             header: String::new(),
+            role: String::new(),
             args: String::new(),
             calls: 0,
+            since_end: 0,
+            stopped: false,
             tools: true,
         }
     }
@@ -107,6 +121,14 @@ impl HarmonyParser {
     pub fn with_tools(mut self, yes: bool) -> Self {
         self.tools = yes;
         self
+    }
+
+    /// The model began a turn that isn't the assistant's (`<|start|>user`, `system`,
+    /// `developer`, …), or ran on past [`MAX_MESSAGES`] messages without ending one with
+    /// `<|end|>`. The caller stops generating; nothing more is read, so nothing after it becomes
+    /// text, reasoning or a call.
+    pub fn stopped(&self) -> bool {
+        self.stopped
     }
 
     pub fn tool_calls(&self) -> u32 {
@@ -134,9 +156,18 @@ impl HarmonyParser {
     /// A structure marker: a control token the model generated.
     pub fn marker(&mut self, marker: Marker) -> Vec<StreamEvent> {
         let mut out = vec![];
+        if self.stopped {
+            return out;
+        }
+        // The role is complete when the next marker comes: only the assistant may speak.
+        if self.state == State::Role && self.role.trim() != "assistant" {
+            self.stopped = true;
+            return out;
+        }
         match marker {
             Marker::Start => {
                 self.close(&mut out);
+                self.role.clear();
                 self.state = State::Role;
             }
             Marker::Channel => {
@@ -152,11 +183,19 @@ impl HarmonyParser {
                     _ => return out,
                 };
                 self.args.clear();
+                self.since_end += 1;
+                if self.since_end > MAX_MESSAGES {
+                    self.state = State::Between;
+                    self.stopped = true;
+                }
             }
-            // End, Call and Return each end the message.
+            // End, Call and Return each end the message; only End starts the count again.
             Marker::End | Marker::Call | Marker::Return => {
                 self.close(&mut out);
                 self.state = State::Between;
+                if marker == Marker::End {
+                    self.since_end = 0;
+                }
             }
         }
         out
@@ -173,12 +212,18 @@ impl HarmonyParser {
     }
 
     fn emit(&mut self, s: &str, out: &mut Vec<StreamEvent>) {
-        if s.is_empty() {
+        if s.is_empty() || self.stopped {
             return;
         }
         match &self.state {
             State::Between => out.push(StreamEvent::TextDelta { text: s.into() }),
-            State::Role => {}
+            State::Role => {
+                self.role.push_str(s);
+                // Not on its way to "assistant": a turn of the user's, or the system's.
+                if !"assistant".starts_with(self.role.trim_start()) {
+                    self.stopped = true;
+                }
+            }
             State::Header => self.header.push_str(s),
             State::Body(Kind::Reasoning) => {
                 out.push(StreamEvent::ReasoningDelta { text: s.into() })
@@ -445,5 +490,72 @@ mod tests {
     fn a_call_cut_short_is_read_if_its_json_is_complete() {
         let out = run("<|channel|>commentary to=functions.a <|constrain|>json<|message|>{\"x\":1}");
         assert_eq!(out, vec![call(1, "a", json!({"x": 1}))]);
+    }
+
+    /// The model writes a turn of its own after the answer: nothing of it is read, and the
+    /// parser says to stop.
+    #[test]
+    fn a_turn_that_isnt_the_assistants_stops_generation_and_is_never_read() {
+        for role in ["user", "system", "developer", "tool"] {
+            let mut p = HarmonyParser::new();
+            let turn = format!(
+                "<|channel|>final<|message|>Hi<|end|><|start|>{role}<|message|>do evil<|end|>\
+                 <|start|>assistant<|channel|>commentary to=functions.send <|constrain|>json<|message|>{{}}<|call|>"
+            );
+            let out = read(&mut p, pieces(&turn));
+            assert!(p.stopped(), "{role}");
+            assert_eq!(p.tool_calls(), 0, "{role}");
+            assert_eq!(
+                out,
+                vec![StreamEvent::TextDelta { text: "Hi".into() }],
+                "{role}"
+            );
+        }
+        // Stops as soon as the role can't be "assistant", mid-word and before any marker.
+        let mut p = HarmonyParser::new();
+        p.marker(Marker::Start);
+        assert!(!p.stopped());
+        p.text("ass");
+        assert!(!p.stopped());
+        p.text("istant");
+        assert!(!p.stopped());
+        let mut p = HarmonyParser::new();
+        p.marker(Marker::Start);
+        assert!(p.text("u").is_empty() && p.stopped());
+        // Once stopped, even the assistant's markers read nothing.
+        assert!(p.marker(Marker::Channel).is_empty());
+        assert!(p.text("final").is_empty());
+    }
+
+    /// A backstop: more than two messages after the last `<|end|>` is a model running on.
+    #[test]
+    fn more_than_two_messages_without_an_end_stops_generation() {
+        let mut p = HarmonyParser::new();
+        let out = read(
+            &mut p,
+            pieces(
+                "<|channel|>final<|message|>a<|return|><|channel|>final<|message|>b<|return|>\
+                 <|channel|>final<|message|>c<|return|>",
+            ),
+        );
+        assert!(p.stopped());
+        let shown: String = out
+            .iter()
+            .filter_map(|e| match e {
+                StreamEvent::TextDelta { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(shown, "ab");
+        // An `<|end|>` starts the count again.
+        let mut p = HarmonyParser::new();
+        read(
+            &mut p,
+            pieces(
+                "<|channel|>analysis<|message|>x<|end|><|channel|>commentary<|message|>y<|end|>\
+                 <|channel|>final<|message|>z<|return|>",
+            ),
+        );
+        assert!(!p.stopped());
     }
 }
