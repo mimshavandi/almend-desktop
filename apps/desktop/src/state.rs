@@ -99,6 +99,10 @@ pub fn migration_sets() -> Vec<MigrationSet> {
         MigrationSet::new("memory", dn_memory::migrations()),
         MigrationSet::new("sync", dn_sync::migrations()),
         MigrationSet::new("app_addons", crate::addons::store::migrations()),
+        MigrationSet::new(
+            "app_node_consents",
+            crate::addons::node_addons::migrations(),
+        ),
         MigrationSet::new("jobs", dn_jobs::migrations()),
         MigrationSet::new("app_runs", crate::runs::migrations()),
         MigrationSet::new("app_chat_files", crate::chat_files::migrations()),
@@ -236,6 +240,8 @@ pub struct AppState {
     pub node: crate::node::NodeState,
     /// `almend://models/add` links waiting for or shown on the confirmation screen.
     pub add_links: crate::deeplink::AddLinks,
+    /// Matches of a "search again" waiting for the person to choose (#484), in memory only.
+    pub removed_searches: crate::removed::Pending,
     /// Asks before a local MCP server starts (native dialog in the app; tests set a fake).
     pub launch_approver: std::sync::OnceLock<Arc<dyn crate::mcp::LaunchApprover>>,
     /// Servers whose tools are hidden from the model while they connect (T-SHELL-11).
@@ -387,6 +393,7 @@ impl AppState {
             hub_pulls: Default::default(),
             node: Default::default(),
             add_links: Default::default(),
+            removed_searches: Default::default(),
             launch_approver: std::sync::OnceLock::new(),
             tools_settling: Default::default(),
             project_files: None,

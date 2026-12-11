@@ -2,9 +2,10 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
 import { mockAddons } from "../ipc/mockAddons";
-import type { AddonConsentRequest } from "../ipc/types";
+import type { AddonConsentRequest, NodeShown } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
 import { AddonsPage } from "./Addons";
+import { allowedFromText } from "./NodeAddons";
 import { scheduleText, runText } from "./addonText";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
@@ -95,6 +96,27 @@ describe("Settings › Add-ons", () => {
     expect(within(job).getByText(/Missed at .* · Ran late at /)).toBeTruthy();
   });
 
+  it("draws the views an add-on placed in its page, and no one else's", async () => {
+    const view = (addon: string, id: string) => ({
+      addon,
+      addon_name: "Daily brief",
+      view: id,
+      title: id,
+      placement: "settings" as const,
+    });
+    wrap(
+      <AddonsPage
+        api={api()}
+        open="brief"
+        settingsViews={[view("brief", "digest"), view("other", "not-mine")]}
+        renderView={(v) => <p>drawn {v.view}</p>}
+      />,
+    );
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText("drawn digest")).toBeTruthy();
+    expect(within(page).queryByText("drawn not-mine")).toBeNull();
+  });
+
   it("a held call shows the add-on, the job and the exact arguments, and Allow once sends their hash", async () => {
     const addonAnswerHeld = vi.fn(async () => null);
     wrap(<AddonsPage api={api({ addonAnswerHeld })} />);
@@ -159,7 +181,7 @@ describe("Settings › Add-ons", () => {
     await waitFor(() => expect(addonsSetBudget).toHaveBeenCalledWith(1500));
   });
 
-  /** The mock add-on with "Use your Chat model" allowed. */
+  /** The mock add-on with "Use your models" allowed. */
   function withModels(over: Partial<Api> = {}): Api {
     const m = mockAddons();
     return api({
@@ -177,16 +199,16 @@ describe("Settings › Add-ons", () => {
     } as Partial<Api>);
   }
 
-  it("Use your Chat model shows the app's consent text, and Local models only waits for it", async () => {
+  it("Use your models shows the app's consent text, and Local models only waits for it", async () => {
     wrap(<AddonsPage api={api()} />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
     const page = await screen.findByTestId("addon-page-brief");
-    expect(within(page).getByText("Use your Chat model")).toBeTruthy();
-    expect(within(page).getByText(/It may send what it reads to that model/)).toBeTruthy();
+    expect(within(page).getByText("Use your models")).toBeTruthy();
+    expect(within(page).getByText(/It may send what it reads to them/)).toBeTruthy();
     const local = within(page).getByRole("switch", { name: "Local models only for Daily brief" });
     expect(local.getAttribute("aria-checked")).toBe("true");
     expect((local as HTMLButtonElement).disabled).toBe(true);
-    expect(within(page).getByText("Allow \u201cUse your Chat model\u201d first.")).toBeTruthy();
+    expect(within(page).getByText("Allow \u201cUse your models\u201d first.")).toBeTruthy();
   });
 
   it("turning Local models only off asks once, defaults to Keep local only, and sends the consent", async () => {
@@ -239,6 +261,145 @@ describe("Settings › Add-ons", () => {
     expect(await screen.findByText(/Couldn't load your add-ons/)).toBeTruthy();
     expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
     expect(screen.queryByTestId("addon-row-brief")).toBeNull();
+  });
+});
+
+describe("Settings › Add-ons › On ‹Node›", () => {
+  const openReview = async (over: Partial<Api> = {}) => {
+    wrap(<AddonsPage api={api(over)} />);
+    const row = await screen.findByTestId("node-addon-row-triage");
+    expect(within(row).getByText("Needs your OK")).toBeTruthy();
+    fireEvent.click(within(row).getByRole("button", { name: "Review Inbox triage on Home server" }));
+    return await screen.findByTestId("addon-consent");
+  };
+
+  it("lists what the Node reports, and its consent is signed here and sent to the Node, not decided locally", async () => {
+    const m = mockAddons();
+    const nodeAddonConsent = vi.fn(async (id: string, shown: NodeShown, answer: Parameters<Api["nodeAddonConsent"]>[2]) =>
+      m.nodeAddonConsent(id, shown, answer),
+    );
+    const addonConsent = vi.fn(async () => null);
+    const dialog = await openReview({ ...m, nodeAddonConsent, addonConsent });
+    expect(within(dialog).getByText("What may Inbox triage do on Home server?")).toBeTruthy();
+    expect(within(dialog).getByText(/runs on Home server, also while this computer is off/)).toBeTruthy();
+    const boxes = within(dialog).getAllByRole("checkbox") as HTMLInputElement[];
+    expect(boxes.every((b) => !b.checked)).toBe(true);
+    fireEvent.click(within(dialog).getByLabelText("Remember things between chats"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow on Home server" }));
+    await waitFor(() => expect(nodeAddonConsent).toHaveBeenCalledTimes(1));
+    expect(nodeAddonConsent).toHaveBeenCalledWith(
+      "triage",
+      {
+        manifest_sha256: "a".repeat(64),
+        version: "1.0.0",
+        requests: [
+          { permission: "memory", request_sha256: "b".repeat(64) },
+          { permission: "jobs", request_sha256: "c".repeat(64) },
+        ],
+      },
+      {
+        allowed: ["memory"],
+        chats_all: false,
+        chats_projects: [],
+        knowledge_projects: [],
+      },
+    );
+    expect(addonConsent).not.toHaveBeenCalled();
+    // The row then says where it was allowed from.
+    expect(await screen.findByText(/Allowed from Work laptop on /)).toBeTruthy();
+  });
+
+  it("says plainly when the Node can't be reached, and keeps the choices", async () => {
+    const nodeAddonConsent = vi.fn(async () => {
+      throw { code: "node_unreachable", message: "no route" };
+    });
+    const dialog = await openReview({ nodeAddonConsent });
+    fireEvent.click(within(dialog).getByLabelText("Remember things between chats"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow on Home server" }));
+    expect(await within(dialog).findByText(/Couldn't reach Home server\. Nothing was allowed\./)).toBeTruthy();
+    expect((within(dialog).getByLabelText("Remember things between chats") as HTMLInputElement).checked).toBe(true);
+  });
+
+  it("shows the Node's own reason when it refuses, and allows nothing", async () => {
+    const nodeAddonConsent = vi.fn(async () => {
+      throw { code: "node_refused", message: "Inbox triage was updated to 1.3.0 meanwhile. Review it again." };
+    });
+    const dialog = await openReview({ nodeAddonConsent });
+    fireEvent.click(within(dialog).getByLabelText("Remember things between chats"));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow on Home server" }));
+    expect(
+      await within(dialog).findByText(
+        "Home server refused it: Inbox triage was updated to 1.3.0 meanwhile. Review it again.",
+      ),
+    ).toBeTruthy();
+    expect((within(dialog).getByLabelText("Remember things between chats") as HTMLInputElement).checked).toBe(false);
+  });
+
+  it("says when the Node changed meanwhile, hasn't confirmed, or is behind a Relay", async () => {
+    for (const [code, message, expected] of [
+      ["node_changed", "The Node's add-on changed since you opened this. Review it again.", /changed since you opened this/],
+      ["node_unconfirmed", "Home server hasn't confirmed. It applies the change only if it arrives within 10 minutes.", /hasn't confirmed\. It applies the change only if it arrives/],
+      ["node_relay", "This Node is reached through a Relay. Not in this version yet.", /reached through a Relay/],
+    ] as const) {
+      const nodeAddonConsent = vi.fn(async () => {
+        throw { code, message };
+      });
+      const dialog = await openReview({ nodeAddonConsent });
+      fireEvent.click(within(dialog).getByLabelText("Remember things between chats"));
+      fireEvent.click(within(dialog).getByRole("button", { name: "Allow on Home server" }));
+      expect(await within(dialog).findByText(expected)).toBeTruthy();
+      // None of them says "Nothing was allowed" after the message may have been applied.
+      if (code === "node_unconfirmed") expect(within(dialog).queryByText(/Nothing was allowed/)).toBeNull();
+      cleanup();
+    }
+  });
+
+  it("an unreachable Node shows a warning with Retry and no stale list", async () => {
+    let up = false;
+    const m = mockAddons();
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddons: async () => {
+            if (!up) throw { code: "node_unreachable", message: "no route" };
+            return m.nodeAddons();
+          },
+        })}
+      />,
+    );
+    expect(await screen.findByText(/isn't reachable right now, so its add-ons can't be shown or changed/)).toBeTruthy();
+    expect(screen.queryByTestId("node-addon-row-triage")).toBeNull();
+    up = true;
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByTestId("node-addon-row-triage")).toBeTruthy();
+  });
+
+  it("is not shown when this version can't ask a Node yet, or the Node reports no add-ons", async () => {
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddons: async () => {
+            throw { code: "node_addons_unavailable", message: "not yet" };
+          },
+        })}
+      />,
+    );
+    await screen.findByTestId("addon-row-brief");
+    expect(screen.queryByTestId("node-addons")).toBeNull();
+    cleanup();
+    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", addons: [] }) })} />);
+    await screen.findByTestId("addon-row-brief");
+    expect(screen.queryByTestId("node-addons")).toBeNull();
+  });
+
+  it("names who allowed it, and says when that device was removed", () => {
+    const base = { device: "Work laptop", removed: false, at: 1_796_000_000 };
+    const row = (from: typeof base | null) => ({ allowed_from: from }) as Parameters<typeof allowedFromText>[0];
+    expect(allowedFromText(row(base))).toMatch(/^Allowed from Work laptop on /);
+    expect(allowedFromText(row({ ...base, removed: true }))).toBe(
+      "Allowed from Work laptop, which was removed. This no longer counts.",
+    );
+    expect(allowedFromText(row(null))).toBeNull();
   });
 });
 

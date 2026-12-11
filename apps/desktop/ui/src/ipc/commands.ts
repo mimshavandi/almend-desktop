@@ -59,6 +59,7 @@ import type {
   ModelCatalog,
   ModelContext,
   RemoteServerStatus,
+  ServerAddress,
   Settings,
   StoredMessage,
   TurnStarted,
@@ -82,6 +83,8 @@ import type {
   UpdateProgress,
   AddonBudget,
   AddonSummary,
+  NodeAddons,
+  NodeShown,
   AddonDetail,
   AddonConsentRequest,
   AddonConsentAnswer,
@@ -90,6 +93,8 @@ import type {
 } from "./types";
 
 interface Commands {
+  node_addons: { args: Record<string, never>; ret: NodeAddons };
+  node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
   addon_detail: { args: { id: string }; ret: AddonDetail };
@@ -246,7 +251,12 @@ interface Commands {
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
-  add_remote_server: { args: { name: string; baseUrl: string; apiKey: string | null }; ret: ModelCatalog };
+  add_remote_server: {
+    args: { name: string; baseUrl: string; apiKey: string | null; forwards: boolean | null };
+    ret: ModelCatalog;
+  };
+  server_address: { args: { baseUrl: string }; ret: ServerAddress };
+  set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -548,8 +558,11 @@ export const api = {
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),
   restoreProviderKey: (providerId: string) => call("restore_provider_key", { providerId }),
-  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null) =>
-    call("add_remote_server", { name, baseUrl, apiKey }),
+  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null, forwards: boolean | null) =>
+    call("add_remote_server", { name, baseUrl, apiKey, forwards }),
+  serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
+  setRemoteServerForwards: (serverId: string, forwards: boolean) =>
+    call("set_remote_server_forwards", { serverId, forwards }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),
@@ -602,6 +615,11 @@ export const api = {
    */
   checkModelTools: (modelId: string) => call("check_model_tools", { modelId }),
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
+  /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
+  nodeAddons: () => call("node_addons", {}),
+  /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
+  nodeAddonConsent: (id: string, shown: NodeShown, answer: AddonConsentAnswer) =>
+    call("node_addon_consent", { id, shown, answer }),
   addonsList: () => call("addons_list", {}),
   /** Calls `onChange` when a job ran or a call was held or answered. */
   addonsWatch: (onChange: () => void) => call("addons_watch", { onChange: channel<null>(() => onChange()) }),

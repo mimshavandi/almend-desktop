@@ -597,6 +597,7 @@ export function createMockApi(): Api {
   const listed = (): ModelCatalog => ({
     slots: [
       { slot_id: "chat", label: "Chat", description: "Answers in conversations.", capability: "chat" },
+      { slot_id: "fast", label: "Background", description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.", capability: "chat" },
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
@@ -1486,7 +1487,13 @@ export function createMockApi(): Api {
       keys.add(p);
       return catalog();
     },
-    addRemoteServer: async (name, baseUrl, apiKey) => {
+    serverAddress: async (baseUrl) => mockAddress(baseUrl),
+    setRemoteServerForwards: async (serverId, forwards) => {
+      await new Promise((r) => setTimeout(r, 300));
+      remotes = remotes.map((r) => (r.id === serverId ? { ...r, forwards } : r));
+      return catalog();
+    },
+    addRemoteServer: async (name, baseUrl, apiKey, forwards) => {
       await new Promise((r) => setTimeout(r, 400));
       const url = baseUrl.trim();
       if (!/^https?:\/\//.test(url)) throw { code: "invalid", message: "The address must start with http:// or https://." };
@@ -1501,10 +1508,13 @@ export function createMockApi(): Api {
           name: name.trim() || new URL(url).host,
           base_url: url.replace(/\/$/, "") + (new URL(url).pathname === "/" ? "/v1" : ""),
           key: apiKey !== null && apiKey.trim() !== "" ? "saved" : "none",
+          address: mockAddress(url),
+          forwards: mockAddress(url).place === "cloud" ? null : forwards,
           models: [
-            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true },
-            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false },
-            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true },
+            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+            { id: "gpt-oss:120b-cloud", model_ref: ref("gpt-oss:120b-cloud"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: true, ollama_unchecked: false },
+            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false, ollama_unchecked: false },
+            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
           ],
         },
       ];
@@ -1894,4 +1904,19 @@ export function createMockApi(): Api {
     },
   };
   return api;
+}
+
+/** Where an address is, roughly as the backend says (`remote::address_of`). */
+function mockAddress(baseUrl: string): import("./types").ServerAddress {
+  let host: string;
+  try {
+    host = new URL(baseUrl.trim()).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    throw { code: "invalid", message: "The address must start with http:// or https://." };
+  }
+  if (host === "localhost" || host.startsWith("127.") || host === "::1") return { place: "this_computer", named: false };
+  const ip = /^[\d.]+$/.test(host) || host.includes(":");
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return { place: "network", named: false };
+  if (!ip && (!host.includes(".") || /\.(local|lan|home\.arpa|internal)$/.test(host))) return { place: "network", named: true };
+  return { place: "cloud", named: false };
 }
