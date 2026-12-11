@@ -346,14 +346,17 @@ impl Chain {
             Event::Takeover(t) => parse_identity(&t.new_node)?,
             _ => self.st.node,
         };
-        signer.verify(&entry.bytes, &entry.signature)?;
         if n < self.entries.len() {
+            // An entry already held was checked when it was added, against the Node of its
+            // own term; only a different one at that place is news.
             return if self.entries[n] == entry {
                 Ok(())
             } else {
+                signer.verify(&entry.bytes, &entry.signature)?;
                 Err(SyncError::ForkedChain)
             };
         }
+        signer.verify(&entry.bytes, &entry.signature)?;
         if n != self.entries.len() || n >= MAX_ENTRIES {
             return Err(SyncError::Protocol("chain entry out of order"));
         }
@@ -436,6 +439,11 @@ impl Chain {
                 let id = device(&r.device)?;
                 if id == self.st.node.id() {
                     return Err(SyncError::Protocol("the Node can't be removed"));
+                }
+                if Some(id) == self.st.holder {
+                    return Err(SyncError::Protocol(
+                        "the computer that holds the Node can't be removed; hand the Node over first",
+                    ));
                 }
                 self.remove_member(id, r.last_seq)?;
             }

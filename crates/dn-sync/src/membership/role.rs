@@ -453,7 +453,11 @@ impl Chain {
 
         // Exactly the old Node identity and its holder go, and the claimant asked for it.
         let mut expected = vec![self.st.node.id()];
-        expected.extend(old_holder);
+        // A holder that was never added (a `Create` can name one before its `Add`) has
+        // nothing to remove.
+        expected.extend(
+            old_holder.filter(|h| self.st.members.get(h).is_some_and(|m| m.removed.is_none())),
+        );
         let mut asked: Vec<DeviceId> = t
             .removes
             .iter()
@@ -701,6 +705,15 @@ impl Chain {
                     signature,
                 }),
             ) => {
+                // The computer that holds the Node also holds its key: it can't be the one
+                // that confirms a change the Node key makes.
+                if device(confirmed_by)? == self.st.node.id()
+                    || Some(device(confirmed_by)?) == self.st.holder
+                {
+                    return Err(SyncError::Protocol(
+                        "the holder of the Node can't confirm a change of the recovery code",
+                    ));
+                }
                 if confirmed_at.saturating_sub(*proposed_at) < WAIT_MS {
                     return Err(SyncError::Protocol(
                         "a recovery code change waits 72 hours before it is confirmed",
@@ -830,7 +843,9 @@ impl NodeChain {
             requested_by: holder.to_hex(),
             last_seq: p.old_node_last_seq,
         }];
-        if let Some(h) = old_holder {
+        if let Some(h) =
+            old_holder.filter(|h| st.members.get(h).is_some_and(|m| m.removed.is_none()))
+        {
             removes.push(RemoveBody {
                 device: h.to_hex(),
                 requested_by: holder.to_hex(),
@@ -2021,6 +2036,105 @@ mod tests {
         let ok = confirm(&nc, &phone, 1_000, 1_000 + HOURS_72);
         nc.set_recovery(&node, new, Some(ok)).unwrap();
         assert_eq!(nc.chain().recovery_key(), new);
+    }
+
+    // ---- Review fixes ----
+
+    #[test]
+    fn the_computer_that_holds_the_node_cant_be_removed_so_a_takeover_stays_possible() {
+        let w = world();
+        let mut nc = w.copy();
+        let err = nc
+            .remove(&w.node, w.laptop.id(), w.work.id(), u64::MAX)
+            .unwrap_err();
+        assert!(protocol(err).contains("hand the Node over"));
+        // A group whose `Create` names a holder that was never added can still be taken over.
+        let node = keys();
+        let ghost = keys();
+        let (work, phone) = (keys(), keys());
+        let mut nc = NodeChain::create_with(&node, "Home", Some(ghost.id()), None).unwrap();
+        for (k, kind) in [(&work, DeviceKind::Desktop), (&phone, DeviceKind::Phone)] {
+            nc.add(&node, &k.public(), "D", kind, None, &[]).unwrap();
+        }
+        let chain = nc.chain().clone();
+        let new = keys();
+        let claim = message::<Claim>(
+            &work,
+            &chain,
+            1,
+            None,
+            with(
+                about(&chain, &new.public(), work.id()),
+                json!({"reason": "unreachable"}),
+            ),
+        );
+        let mut mine =
+            NodeChain::from_parts(chain.clone(), GroupKey::from_bytes(0, nc.key().bytes()))
+                .unwrap();
+        let entry = mine.takeover(
+            &new,
+            &TakeoverParts {
+                holder: work.id(),
+                reason: Reason::Unreachable,
+                claim: Some(claim),
+                approval: None,
+                overrides: vec![],
+                old_node_last_seq: 0,
+                old_holder_last_seq: 0,
+                recovery: None,
+                earlier_keys: &[],
+                history_keys: None,
+            },
+        );
+        // Only the old Node is removed: the ghost has nothing to remove.
+        let entry = entry.unwrap();
+        let mut chain = chain;
+        chain.append(entry).unwrap();
+        assert_eq!(chain.term(), 1);
+    }
+
+    #[test]
+    fn the_holder_of_the_node_cant_confirm_a_change_of_the_recovery_code() {
+        let w = world();
+        let mut nc = w.copy();
+        let new = Some(keys().public().ed25519);
+        let (proposed, confirmed) = (1_000, 1_000 + HOURS_72);
+        let bytes = nc
+            .chain()
+            .recovery_confirm_statement(new, proposed, confirmed)
+            .unwrap();
+        for who in [&w.laptop, &w.node] {
+            let proof = RecoveryProof::Waited {
+                proposed_at: proposed,
+                confirmed_by: who.id().to_hex(),
+                confirmed_at: confirmed,
+                signature: b64::encode(&who.sign(&bytes)),
+            };
+            assert!(
+                protocol(nc.set_recovery(&w.node, new, Some(proof)).unwrap_err())
+                    .contains("holder")
+            );
+        }
+        // Another desktop can.
+        let proof = RecoveryProof::Waited {
+            proposed_at: proposed,
+            confirmed_by: w.work.id().to_hex(),
+            confirmed_at: confirmed,
+            signature: b64::encode(&w.work.sign(&bytes)),
+        };
+        nc.set_recovery(&w.node, new, Some(proof)).unwrap();
+    }
+
+    #[test]
+    fn an_entry_from_an_earlier_term_sent_again_is_a_no_op() {
+        let w = world();
+        let new = keys();
+        let (nc, _) = taken_over(&w, &lost(&w, &new), &new);
+        let mut chain = nc.chain().clone();
+        // Entry 0 and the adds were signed by the old Node, now long retired.
+        for e in nc.chain().entries().to_vec() {
+            chain.append(e).unwrap();
+        }
     }
 
     // ---- Versions ----
