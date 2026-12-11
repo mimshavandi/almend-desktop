@@ -601,6 +601,7 @@ impl Addons {
     pub fn pending_consent(&self, state: &AppState) -> Result<Vec<ConsentRequest>, String> {
         let db = state.db().map_err(|e| e.message)?;
         let mut out = Vec::new();
+        let mut with_origins = Vec::new();
         for e in lock(&self.entries).iter().filter(|e| e.loaded()) {
             let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
             let new: Vec<Permission> = store::not_asked(&st, &e.manifest);
@@ -631,12 +632,16 @@ impl Addons {
                         },
                     })
                     .collect(),
-                origins: if new.contains(&Permission::ToolsCall) {
-                    origin_rows(state, &e.manifest, false)?
-                } else {
-                    Vec::new()
-                },
+                origins: Vec::new(),
             });
+            if new.contains(&Permission::ToolsCall) {
+                with_origins.push((out.len() - 1, e.manifest.clone()));
+            }
+        }
+        // After the loop: the rows take the database lock themselves.
+        drop(db);
+        for (i, manifest) in with_origins {
+            out[i].origins = origin_rows(state, &manifest, false)?;
         }
         Ok(out)
     }
