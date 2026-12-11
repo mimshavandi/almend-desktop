@@ -481,18 +481,25 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
             else {
                 return Locality::Cloud;
             };
-            let local_address = url::Url::parse(&server.base_url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .is_some_and(|h| dn_providers::is_local_host(&h));
-            if local_address && server.forwards == Some(false) {
-                Locality::LocalNetwork
-            } else {
+            if server_is_cloud(server) {
                 Locality::Cloud
+            } else {
+                Locality::LocalNetwork
             }
         }
         ModelRef::Byok { .. } => Locality::Cloud,
     }
+}
+
+/// Whether a chat on `server` can reach a cloud: it is not at a local address, or hasn't
+/// been answered as answering by itself, or lists a model Ollama runs on its cloud.
+pub fn server_is_cloud(server: &crate::settings::RemoteServer) -> bool {
+    let local_address = url::Url::parse(&server.base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .is_some_and(|h| dn_providers::is_local_host(&h));
+    !(local_address && server.forwards == Some(false))
+        || server.models.iter().any(|m| is_ollama_cloud(&m.id))
 }
 
 /// A model Ollama runs on its own cloud: `gpt-oss:120b-cloud`, `qwen3-coder:cloud`, in any
@@ -523,6 +530,57 @@ pub fn missing_consent(
         .cloned()
 }
 
+/// A tool server's consent state, when its data rule asks for consent. A server without
+/// its own saved rule has none to show: only a ruled server is asked (Connect saves it).
+pub fn consent_view(settings: &Settings, server_id: &str) -> Option<crate::mcp::CloudConsentView> {
+    let origin = format!("mcp:{server_id}");
+    let ruled = settings
+        .data_rules
+        .get(&origin)
+        .and_then(|n| dn_core::origin::rule_named(n))
+        .is_some_and(|r| r.cloud_consent);
+    ruled.then(|| crate::mcp::CloudConsentView {
+        allowed: settings.cloud_consent.contains(&origin),
+        asked: settings.cloud_consent_asked.contains(&origin),
+    })
+}
+
+impl crate::state::AppState {
+    /// Records the person's answer for one service: allow (or stop allowing) its content
+    /// going to cloud chat models. Only a server with a consent rule can be set. Marks it
+    /// asked either way. Blocking (settings).
+    pub fn set_cloud_consent(
+        &self,
+        server_id: &str,
+        allowed: bool,
+    ) -> crate::error::IpcResult<crate::mcp::CloudConsentView> {
+        let mut settings = self.settings()?;
+        if !settings.mcp_servers.iter().any(|s| s.id == server_id) {
+            return Err(crate::error::IpcError::new(
+                "not_found",
+                "That server no longer exists.",
+            ));
+        }
+        if consent_view(&settings, server_id).is_none() {
+            return Err(crate::error::IpcError::invalid(
+                "That service's content isn't held back, so there's nothing to allow.",
+            ));
+        }
+        let origin = format!("mcp:{server_id}");
+        if allowed {
+            settings.cloud_consent.insert(origin.clone());
+        } else {
+            settings.cloud_consent.remove(&origin);
+        }
+        settings.cloud_consent_asked.insert(origin);
+        self.save_settings(&settings)?;
+        Ok(crate::mcp::CloudConsentView {
+            allowed,
+            asked: true,
+        })
+    }
+}
+
 /// The service's name for the person: the tool server's name, or the connector's.
 pub fn service_name(settings: &Settings, origin: &OriginId) -> String {
     let id = origin.as_str();
@@ -541,9 +599,19 @@ pub fn service_name(settings: &Settings, origin: &OriginId) -> String {
 pub fn consent_message(settings: &Settings, origin: &OriginId) -> String {
     let name = service_name(settings, origin);
     format!(
-        "This chat has content from {name}. Allow {name}'s content to go to your cloud \
-         model in its settings under Tools, or choose a local model."
+        "This chat has content from {name}. Allow {name}'s content to go to cloud models in \
+         Settings › Tools › {name}, or choose a local model."
     )
+}
+
+/// The refusal for `origin`'s content, with what the chat needs to offer to allow it.
+pub fn consent_error(settings: &Settings, origin: &OriginId) -> crate::error::IpcError {
+    let mut e = crate::error::IpcError::new("consent_needed", consent_message(settings, origin));
+    e.consent = Some(crate::error::ConsentNeeded {
+        server_id: origin.as_str().strip_prefix("mcp:").map(str::to_owned),
+        name: service_name(settings, origin),
+    });
+    e
 }
 
 /// The origins of a chat's stored content (messages not yet removed, and a generated
@@ -956,14 +1024,29 @@ mod tests {
                 auth_hosts: vec![],
             },
         };
+        st.set_cloud_consent("gmail", true).unwrap();
         st.save_mcp_server(&edit(Some("Mail"), "gmail.example.test"), Some("gmail"))
             .unwrap();
+        assert!(
+            st.settings().unwrap().cloud_consent.contains("mcp:gmail"),
+            "a rename keeps the answer"
+        );
         assert_eq!(
             tables_holding(&st.db().unwrap(), MAIL),
             vec!["store_messages".to_owned()]
         );
         st.save_mcp_server(&edit(Some("Mail"), "elsewhere.example.test"), Some("gmail"))
             .unwrap();
+        let after = st.settings().unwrap();
+        assert!(!after.cloud_consent.contains("mcp:gmail"));
+        assert!(!after.cloud_consent_asked.contains("mcp:gmail"));
+        let view = consent_view(&after, "gmail").unwrap();
+        assert!(!view.allowed && !view.asked, "Connect asks again");
+        assert_eq!(
+            missing_consent(&after, &tagged("mcp:gmail"), Locality::Cloud).map(|o| o.to_string()),
+            Some("mcp:gmail".to_owned()),
+            "and chat refuses"
+        );
         assert_eq!(
             tables_holding(&st.db().unwrap(), MAIL),
             Vec::<String>::new()
@@ -1165,6 +1248,78 @@ mod tests {
             &tag,
         )
         .unwrap();
+    }
+
+    /// #478: only a server with a consent rule can be asked about; the answer is kept and
+    /// marks it asked either way; the refusal names the server so the chat can offer it.
+    #[test]
+    fn the_person_can_allow_and_withdraw_a_services_content_for_cloud_models() {
+        let st = app();
+        server(&st, "gmail");
+        server(&st, "plain");
+        ruled(&st, "gmail");
+        let shown = |id: &str| {
+            st.mcp_servers_view()
+                .unwrap()
+                .servers
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .cloud_consent
+        };
+        assert_eq!(shown("plain"), None, "no rule, nothing to ask");
+        assert_eq!(
+            st.set_cloud_consent("plain", true).unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(
+            st.set_cloud_consent("gone", true).unwrap_err().code,
+            "not_found"
+        );
+        use crate::mcp::CloudConsentView as V;
+        assert_eq!(
+            shown("gmail"),
+            Some(V {
+                allowed: false,
+                asked: false
+            })
+        );
+
+        let settings = st.settings().unwrap();
+        let e = consent_error(&settings, &OriginId::new("mcp:gmail").unwrap());
+        assert_eq!(e.code, "consent_needed");
+        assert_eq!(
+            e.consent.as_ref().unwrap().server_id.as_deref(),
+            Some("gmail")
+        );
+
+        assert_eq!(
+            st.set_cloud_consent("gmail", false).unwrap(),
+            V {
+                allowed: false,
+                asked: true
+            }
+        );
+        assert_eq!(
+            shown("gmail"),
+            Some(V {
+                allowed: false,
+                asked: true
+            }),
+            "Not now: asked, not allowed"
+        );
+        assert_eq!(
+            st.set_cloud_consent("gmail", true).unwrap(),
+            V {
+                allowed: true,
+                asked: true
+            }
+        );
+        let settings = st.settings().unwrap();
+        assert!(missing_consent(&settings, &tagged("mcp:gmail"), Locality::Cloud).is_none());
+        st.set_cloud_consent("gmail", false).unwrap();
+        let settings = st.settings().unwrap();
+        assert!(missing_consent(&settings, &tagged("mcp:gmail"), Locality::Cloud).is_some());
     }
 
     /// ADR-0022 §4, the backstop: a request on a cloud model that holds content needing
