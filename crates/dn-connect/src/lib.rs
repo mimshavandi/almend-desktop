@@ -35,10 +35,23 @@ pub fn mcp_config(entry: &dn_tools::catalogue::Entry) -> dn_tools::McpServerConf
             scopes: entry.scopes.clone(),
             client_id: None,
             client_secret_id: None,
-            auth_hosts: Vec::new(),
+            // The authorization and token endpoints must be https on the host of the signed
+            // server address: the OAuth library refuses sign-in, token use and revocation
+            // anywhere else (a server's own metadata can't send the grant elsewhere).
+            // (An address that isn't https can't be in a catalogue that parses; if one got
+            // here, the empty host matches nothing and sign-in is refused.)
+            auth_hosts: vec![server_host(&entry.server.url).unwrap_or_default()],
         });
     }
     cfg
+}
+
+/// The host of an https address, lowercase; none for anything else.
+pub fn server_host(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    (!authority.is_empty() && !authority.contains(['@', ':']))
+        .then(|| authority.to_ascii_lowercase())
 }
 
 /// Where a server's tokens are kept in the Node's secret store.

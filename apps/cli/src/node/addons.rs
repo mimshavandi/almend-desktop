@@ -487,6 +487,14 @@ impl NodeBackend {
         })?;
         tools.sync().await;
         let exec = tools.executor();
+        // A tool the person turned off, or one the entry doesn't list, isn't offered to a
+        // job either (and its name can't be probed by the difference).
+        if exec.resolve(&capability_id).is_some_and(|c| c.disabled) {
+            return Err(PluginError::not_allowed(format!(
+                "{} has no tool `{capability_id}` on this Node",
+                caller.plugin_name
+            )));
+        }
         let tier = exec.call_tier(&capability_id).ok_or_else(|| {
             PluginError::not_allowed(format!(
                 "{} has no tool `{capability_id}` on this Node: connect the service to the \
@@ -870,6 +878,18 @@ impl NodeJobHost {
             });
         }
         drop(db);
+        if let Some(tools) = backend.tools.get() {
+            tools.set_job_tiers(
+                addons
+                    .iter()
+                    .flat_map(|a| {
+                        a.jobs
+                            .iter()
+                            .map(|j| ((a.manifest.id.to_string(), j.decl.id.clone()), j.decl.tier))
+                    })
+                    .collect(),
+            );
+        }
         (Arc::new(Self { backend, addons }), scheduled)
     }
 }

@@ -36,6 +36,9 @@ const MAX_PENDING: usize = 8;
 const NETWORK: Duration = Duration::from_secs(30);
 
 struct Live {
+    /// The revision of the stored server the sign-in was started for: a server removed and
+    /// added again is another one, and the old sign-in doesn't finish it.
+    revision: [u8; 16],
     pending: PendingSignin,
     auth: PendingAuthorization,
 }
@@ -63,6 +66,11 @@ impl Signins {
         }
         map.insert(live.pending.id, live);
         Ok(())
+    }
+
+    /// Drops every sign-in waiting on `server` (it was removed).
+    pub(super) fn forget_server(&self, server: &str) {
+        self.map().retain(|_, l| l.pending.server != server);
     }
 
     fn take(&self, id: &[u8; 16]) -> Option<Live> {
@@ -120,7 +128,7 @@ async fn started(
     let (message, signature) = decode(message, signature)?;
     let key = pinned_key()?;
     let now_ms = dn_store::now_ms();
-    let (envelope, p, entry) = {
+    let (envelope, p, entry, revision) = {
         let conn = lock(&shared.db);
         let ctx = Ctx {
             node: shared.keys.id(),
@@ -138,7 +146,7 @@ async fn started(
             })?;
         let v = server::reverify(&stored.message, &stored.signature, &ctx, &key)?;
         store::apply_signin(&conn, &envelope, now_ms)?;
-        (envelope, p, v.entry)
+        (envelope, p, v.entry, stored.nonce)
     };
     let config = dn_connect::mcp_config(&entry);
     let auth = timeout(oauth(shared).begin(&config, &p.redirect_uri))
@@ -161,6 +169,7 @@ async fn started(
     }
     let id = signin::new_signin_id().map_err(Refused::unavailable)?;
     let live = Live {
+        revision,
         pending: PendingSignin {
             id,
             server: p.server.clone(),
@@ -212,6 +221,7 @@ pub(super) async fn callback(
             Message::ConnectApplied {
                 server,
                 revision: None,
+                warning: None,
             }
         }
         Err(r) => refusal(from, "finish a sign-in", r),
@@ -260,17 +270,7 @@ async fn finished(
     };
     let server = live.pending.server.clone();
     let _one_at_a_time = server_lock(&server).await;
-    // Under the server's lock a removal can't run, so what is checked now holds until the
-    // tokens are written.
-    let still_there = store::get(&lock(&shared.db), &server)
-        .map_err(|e| Refused::unavailable(e.to_string()))?
-        .is_some();
-    if !still_there {
-        return Err(Refused::said(
-            "unknown_server",
-            "the server was removed while signing in",
-        ));
-    }
+    bound(&lock(&shared.db), &server, &live.revision)?;
     timeout(live.auth.complete(&callback)).await?.map_err(|e| {
         Refused::said_with(
             "sign_in_failed",
@@ -281,8 +281,63 @@ async fn finished(
     Ok((server, signer))
 }
 
+/// The sign-in's server is still the one it was started for: stored, at the same revision.
+/// A removed server, or one removed and added again, is refused.
+fn bound(conn: &dn_store::Connection, server: &str, revision: &[u8; 16]) -> Result<(), Refused> {
+    match store::revision(conn, server).map_err(|e| Refused::unavailable(e.to_string()))? {
+        Some(now) if &now == revision => Ok(()),
+        Some(_) => Err(Refused::said(
+            "unknown_server",
+            "the server changed while signing in; start the sign-in again",
+        )),
+        None => Err(Refused::said(
+            "unknown_server",
+            "the server was removed while signing in",
+        )),
+    }
+}
+
 async fn timeout<T>(f: impl std::future::Future<Output = T>) -> Result<T, Refused> {
     tokio::time::timeout(NETWORK, f)
         .await
         .map_err(|_| Refused::unavailable("the service didn't answer in time".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A server removed and added again is another server: the sign-in started for the
+    /// first is refused, and one for the current revision is not.
+    #[test]
+    fn a_sign_in_is_bound_to_the_revision_it_started_for() {
+        let conn = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "connect",
+            store::migrations(),
+        )])
+        .unwrap();
+        let put = |nonce: u8| {
+            conn.execute(
+                "INSERT OR REPLACE INTO connect_servers
+                 (server, serial, client_id, tools_off, signer, signed_at, nonce, applied_at,
+                  message, signature)
+                 VALUES ('linear', 1, NULL, '[]', 'aa', 0, ?1, 0, x'00', x'00')",
+                [[nonce; 16].as_slice()],
+            )
+            .unwrap();
+        };
+        put(1);
+        assert!(bound(&conn, "linear", &[1; 16]).is_ok());
+        conn.execute("DELETE FROM connect_servers", []).unwrap();
+        assert_eq!(
+            bound(&conn, "linear", &[1; 16]).unwrap_err().code,
+            "unknown_server"
+        );
+        put(2);
+        assert_eq!(
+            bound(&conn, "linear", &[1; 16]).unwrap_err().code,
+            "unknown_server"
+        );
+        assert!(bound(&conn, "linear", &[2; 16]).is_ok());
+    }
 }
