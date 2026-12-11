@@ -45,7 +45,7 @@ const noAddons = {
   addonSetPermission: async () => null,
   addonSetToolAlwaysAsk: async () => null,
   addonSetEnabled: async () => null,
-  addonCloudConsentBegin: async () => "consent",
+  addonCloudConsentBegin: async () => ({ token: "consent", chat_provider: "OpenAI", background_provider: "OpenAI" }),
   addonSetModelsLocalOnly: async () => null,
   addonsStartJobs: async () => null,
   addonsPaused: async () => false,
@@ -2291,6 +2291,7 @@ describe("Settings sections (#174)", () => {
         waiting: 0,
         has_jobs: false,
         cloud_refused: null,
+        cloud_review: false,
         budget_reached: null,
       },
     ];

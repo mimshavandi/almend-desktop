@@ -86,6 +86,7 @@ import type {
   NodeAddons,
   NodeShown,
   AddonDetail,
+  CloudConsentBegun,
   AddonConsentRequest,
   AddonConsentAnswer,
   AddonPermission,
@@ -109,7 +110,7 @@ interface Commands {
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
   addon_set_tool_always_ask: { args: { id: string; tool: string; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
-  addon_cloud_consent_begin: { args: { id: string }; ret: string };
+  addon_cloud_consent_begin: { args: { id: string }; ret: CloudConsentBegun };
   addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
