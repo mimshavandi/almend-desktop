@@ -268,7 +268,7 @@ pub async fn end_connect_sign_ins(data_dir: &Path, env: server::Env<'_>) -> Resu
             Ok(Ok(dn_tools::oauth::Revoked::NoEndpoint)) => {
                 eprintln!(
                     "dn node: {}",
-                    super::connect_messages::no_revocation_warning(&entry.id, &entry.service)
+                    super::connect_messages::no_revocation_warning(&entry.service)
                 );
             }
             Ok(Err(e)) => by_hand(&row, &format!("the service couldn't end the sign-in ({e})")),

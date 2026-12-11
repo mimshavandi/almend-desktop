@@ -2117,6 +2117,7 @@ mod tests {
         add_device(&dir.0, &laptop.public(), "Laptop");
         let node = started(&dir.0).await;
         let addr = node.local_addr().unwrap();
+        let secrets = Arc::clone(&node.secrets);
         let stop = Arc::new(Notify::new());
         let serving = tokio::spawn(node.serve(stop.clone()));
 
@@ -2255,9 +2256,36 @@ mod tests {
             outcome(&ask(remove(5, Some([2; 16]))).await),
             "refused:superseded"
         );
+        // A stored sign-in the Node can't cancel at the service (here: unreadable, so no
+        // request is even made) doesn't keep the server: it is removed, the tokens are
+        // deleted, and the person is told to remove Almend's access themselves.
+        secrets
+            .set(
+                &dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id("linear")),
+                &dn_secrets::Secret::new("not json"),
+            )
+            .unwrap();
+        let Message::ConnectApplied {
+            server, warning, ..
+        } = ask(remove(6, Some([4; 16]))).await
+        else {
+            panic!("expected the removal to apply");
+        };
+        assert_eq!(server, "linear");
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("couldn't cancel this sign-in at")
+                    && w.contains("account settings")),
+            "{warning:?}"
+        );
         assert_eq!(
-            outcome(&ask(remove(6, Some([4; 16]))).await),
-            "applied:linear:"
+            secrets
+                .get(&dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id(
+                    "linear"
+                )))
+                .unwrap(),
+            None
         );
         assert_eq!(
             outcome(&ask(remove(7, None)).await),

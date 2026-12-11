@@ -275,23 +275,23 @@ async fn end_sign_in(
     let config = dn_connect::mcp_config(entry);
     let oauth = super::connect_signin::oauth(shared);
     let ask = std::time::Duration::from_secs(30);
-    let sorry = |log: String| {
-        Refused::said_with(
-            "revoke_failed",
-            "Almend couldn't end the sign-in at the service, so nothing was removed. \
-             Try again when the service is reachable.",
-            log,
-        )
-    };
+    // A broken server must always be removable: a service that can't cancel the sign-in
+    // (no way to, an error, no answer) is said to the person, and the Node's tokens are
+    // deleted all the same.
     let warning = match tokio::time::timeout(ask, oauth.revoke(&config)).await {
+        Ok(Ok(dn_tools::oauth::Revoked::Done | dn_tools::oauth::Revoked::NothingStored)) => None,
         Ok(Ok(dn_tools::oauth::Revoked::NoEndpoint)) => {
-            let w = no_revocation_warning(&entry.id, &entry.service);
-            eprintln!("dn node: {w}");
-            Some(w)
+            eprintln!("dn node: {} has no way to cancel the sign-in", entry.id);
+            Some(no_revocation_warning(&entry.service))
         }
-        Ok(Ok(_)) => None,
-        Ok(Err(e)) => return Err(sorry(e.to_string())),
-        Err(_) => return Err(sorry("the service didn't answer in time".into())),
+        Ok(Err(e)) => {
+            eprintln!("dn node: couldn't cancel the sign-in to {}: {e}", entry.id);
+            Some(no_revocation_warning(&entry.service))
+        }
+        Err(_) => {
+            eprintln!("dn node: {} didn't answer to the cancelling", entry.id);
+            Some(no_revocation_warning(&entry.service))
+        }
     };
     oauth
         .sign_out(&config)
@@ -301,9 +301,9 @@ async fn end_sign_in(
 }
 
 /// What a person does themselves when a service can't cancel a sign-in.
-pub(crate) fn no_revocation_warning(server: &str, service: &str) -> String {
+pub(crate) fn no_revocation_warning(service: &str) -> String {
     format!(
-        "{server} has no way to cancel this sign-in; remove Almend's access in your {service} \
-         account settings"
+        "Almend couldn't cancel this sign-in at {service}; remove Almend's access in your \
+         {service} account settings"
     )
 }
