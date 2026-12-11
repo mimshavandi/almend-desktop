@@ -47,6 +47,7 @@ fn held() -> HeldItem {
         summary: "Send an email to 1 person".into(),
         arguments: r#"{"to":["ana@example.com"]}"#.into(),
         arguments_sha256: "ab".repeat(32),
+        origins: Vec::new(),
         created_at: 1,
         expires_at: None,
     }

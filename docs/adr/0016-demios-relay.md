@@ -288,6 +288,7 @@ In this order. A message that fails any step is **acknowledged and deleted**, so
 - **Not reachable:** if the Relay refuses the delivery or can't be reached, nothing was sent, and the desktop says "Couldn't reach ‹Node›. Nothing changed."
 - **Freshness:** the Node long-polls its call mailbox, or fetches it at least every 10 seconds, while it runs. **The Node's list is the truth.** After any call that got no answer, the desktop reads the list again when the Node is next reachable and shows what's in force.
 - **Which route:** the desktop uses the direct channel when it can and the Relay when it can't. A call goes through the Relay only after an `Addons` answer from that Node reported minor 2 or later (§6a).
+- **Protocol minors, so the next is clear:** 2 the add-on messages (§6a); 3 the call mailbox (Amendment C, #759); 4 Node pause (#767); 5 signed answers to held calls (`HeldAnswer`, #751); 6 the Connect server messages (#681). A device sends a message only to a Node at its minor or later.
 
 ### B6. What the Relay can see
 It sees nothing new in kind (§3):

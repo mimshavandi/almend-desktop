@@ -23,8 +23,11 @@ struct World {
 
 impl World {
     fn new() -> Self {
-        let conn =
-            dn_store::open_in_memory(&[MigrationSet::new("sync", dn_sync::migrations())]).unwrap();
+        let conn = dn_store::open_in_memory(&[
+            MigrationSet::new("sync", dn_sync::migrations()),
+            MigrationSet::new("connect", crate::store::migrations()),
+        ])
+        .unwrap();
         let (node, laptop, phone, catalogue_key) = (
             DeviceKeys::generate().unwrap(),
             DeviceKeys::generate().unwrap(),
@@ -483,4 +486,134 @@ fn a_pending_sign_in_never_prints_its_verifier() {
     let w = World::new();
     let (p, _) = pending_and_callback(&w);
     assert!(!format!("{p:?}").contains("secret-verifier"));
+}
+
+mod store {
+    use super::*;
+    use crate::remove::RemoveBody;
+    use crate::store::{self, ApplyError};
+
+    /// The shipped catalogue with its serial set to `serial`.
+    fn catalogue_at(serial: u64) -> String {
+        let now = dn_tools::catalogue::parse(SHIPPED.as_bytes())
+            .unwrap()
+            .serial;
+        let from = format!("\"serial\": {now}");
+        assert!(SHIPPED.contains(&from));
+        SHIPPED.replacen(&from, &format!("\"serial\": {serial}"), 1)
+    }
+
+    /// Signs, verifies as the Node would (with the serial it last applied) and applies.
+    fn add(w: &World, b: &ServerBody) -> Result<(), ApplyError> {
+        let (m, s) = b.sign(&w.laptop).unwrap();
+        let last = store::last_serial(&w.conn).unwrap();
+        let v = server::verify(&m, &s, &w.vctx(last)).unwrap();
+        store::apply_server(&w.conn, &m, &s, &v, NOW, || {})
+    }
+
+    fn drop_server(
+        w: &World,
+        server: &str,
+        nonce: u8,
+        replaces: Option<[u8; 16]>,
+    ) -> Result<(), ApplyError> {
+        let b = RemoveBody {
+            node: w.node.id(),
+            signer: w.laptop.id(),
+            signed_at: NOW - 1_000,
+            nonce: [nonce; 16],
+            replaces,
+            server: server.into(),
+        };
+        let (m, s) = b.sign(&w.laptop).unwrap();
+        let (env, name) = remove::verify(&m, &s, &w.ctx()).unwrap();
+        store::apply_remove(&w.conn, &env, &name, NOW, || {})
+    }
+
+    fn code(r: Result<(), ApplyError>) -> String {
+        let e = r.unwrap_err();
+        e.code()
+            .map_or_else(|| format!("unavailable: {e}"), str::to_owned)
+    }
+
+    #[test]
+    fn a_server_replaces_the_one_before_only_when_it_names_its_revision() {
+        let w = World::new();
+        let mut b = w.body(SHIPPED, "linear");
+        add(&w, &b).unwrap();
+        let rows = store::list(&w.conn).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].server, "linear");
+        assert_eq!(rows[0].nonce, [1; 16]);
+        assert_eq!(rows[0].tools_off, vec!["delete_issue", "update_issue"]);
+        assert_eq!(rows[0].signer, w.laptop.id().to_hex());
+        // The same message again is refused (it names no revision, and one exists now).
+        assert_eq!(code(add(&w, &b)), "superseded");
+        // Another desktop that never saw the revision is refused, and changes nothing.
+        b.nonce = [2; 16];
+        assert_eq!(code(add(&w, &b)), "superseded");
+        // Naming the revision replaces it whole.
+        b.replaces = Some([1; 16]);
+        b.tools_off = vec![];
+        add(&w, &b).unwrap();
+        let rows = store::list(&w.conn).unwrap();
+        assert_eq!((rows[0].nonce, rows[0].tools_off.len()), ([2; 16], 0));
+    }
+
+    #[test]
+    fn a_catalogue_older_than_the_last_applied_is_refused_inside_the_transaction() {
+        let w = World::new();
+        add(&w, &w.body(&catalogue_at(9), "linear")).unwrap();
+        assert_eq!(store::last_serial(&w.conn).unwrap(), 9);
+        // Checked as the Node would, a lower serial is refused before the transaction...
+        let mut low = w.body(&catalogue_at(3), "notion");
+        low.nonce = [4; 16];
+        let (m, s) = low.sign(&w.laptop).unwrap();
+        assert_eq!(
+            server::verify(&m, &s, &w.vctx(9)).unwrap_err().code(),
+            "old_catalogue"
+        );
+        // ...and inside it, even if another message moved the serial in between.
+        let v = server::verify(&m, &s, &w.vctx(0)).unwrap();
+        assert_eq!(
+            code(store::apply_server(&w.conn, &m, &s, &v, NOW, || {})),
+            "old_catalogue"
+        );
+        assert_eq!(store::list(&w.conn).unwrap().len(), 1);
+        assert_eq!(store::last_serial(&w.conn).unwrap(), 9);
+    }
+
+    #[test]
+    fn a_signer_who_left_between_the_check_and_the_write_changes_nothing() {
+        let w = World::new();
+        let b = w.body(SHIPPED, "linear");
+        let (m, s) = b.sign(&w.laptop).unwrap();
+        let v = server::verify(&m, &s, &w.vctx(0)).unwrap();
+        DeviceList::remove(&w.conn, w.laptop.id(), NOW - 10).unwrap();
+        assert_eq!(
+            code(store::apply_server(&w.conn, &m, &s, &v, NOW, || {})),
+            "not_a_member"
+        );
+        assert!(store::list(&w.conn).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_removal_names_the_revision_and_a_missing_server_spends_nothing() {
+        let w = World::new();
+        assert_eq!(code(drop_server(&w, "linear", 5, None)), "unknown_server");
+        add(&w, &w.body(SHIPPED, "linear")).unwrap();
+        // The nonce of the failed removal wasn't spent; a stale revision is refused.
+        assert_eq!(code(drop_server(&w, "linear", 5, None)), "superseded");
+        assert_eq!(
+            code(drop_server(&w, "linear", 5, Some([9; 16]))),
+            "superseded"
+        );
+        drop_server(&w, "linear", 5, Some([1; 16])).unwrap();
+        assert!(store::list(&w.conn).unwrap().is_empty());
+        // Adding it again starts a new history.
+        let mut b = w.body(SHIPPED, "linear");
+        b.nonce = [6; 16];
+        add(&w, &b).unwrap();
+        assert_eq!(store::revision(&w.conn, "linear").unwrap(), Some([6; 16]));
+    }
 }

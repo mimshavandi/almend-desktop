@@ -3,6 +3,7 @@
 //!
 //! - [`server`]: `dn-connect-server v1`, add a catalogue server for the Node;
 //! - [`remove`]: `dn-connect-remove v1`, remove one;
+//! - [`store`]: what the Node keeps of the servers it was given, and applying a message to it;
 //! - [`signin`]: `dn-connect-signin v1`, start the Node's own sign-in, and
 //!   `dn-connect-callback v1`, the browser's answer, sealed to the Node.
 //!
@@ -20,6 +21,16 @@
 pub mod remove;
 pub mod server;
 pub mod signin;
+pub mod store;
+
+/// The public key the owner signs the Connect catalogue with, as this build pins it: the
+/// same file the desktop app compiles in, so both ends trust one key. `None` until the owner
+/// has made one; a Node then refuses every server message, and says so.
+pub fn pinned_catalogue_key() -> Result<Option<[u8; 32]>, dn_tools::catalogue::CatalogueError> {
+    dn_tools::catalogue::parse_public_key(include_str!(
+        "../../../apps/desktop/connect/catalogue.pub"
+    ))
+}
 
 /// The most any Connect message may be: 16 KiB, the most an inner call over the Relay may
 /// be (ADR-0016), so one is accepted or refused the same on the direct route and the Relay.

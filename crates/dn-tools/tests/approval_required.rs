@@ -271,7 +271,7 @@ fn hold_and_allow_as(
         11,
     )
     .unwrap();
-    held::take_approved(conn, h.id).unwrap()
+    held::take_approved(conn, h.id, 12).unwrap()
 }
 
 #[tokio::test]
