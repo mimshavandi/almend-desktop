@@ -51,7 +51,15 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 /// Protocol minor version: newer minors only add optional fields and messages a peer sends
 /// only to a peer of that minor or later.
 /// - 1: `SyncStart.applied`, `SyncState.floor` and the snapshot messages (#294).
-pub const PROTOCOL_MINOR: u16 = 1;
+/// - 2: the add-on messages (`AddonsRequest`, `AddonConsent` and their answers, ADR-0014
+///   §6a), and a message a peer can't read is answered `Refused` with the protocol
+///   version, the channel kept open.
+pub const PROTOCOL_MINOR: u16 = 2;
+/// The first minor with the add-on messages: a device sends them only to a Node at this
+/// minor or later ([`request_addons`], [`send_addon_consent`]).
+pub const ADDONS_MINOR: u16 = 2;
+/// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
+pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
 pub const MAX_FRAME: usize = 64 * 1024;
 /// Largest frame once the other side is a checked member and the channel carries sync
@@ -378,6 +386,185 @@ pub enum Message {
     Refused {
         reason: String,
     },
+    /// A current member asks for the Node's add-ons (minor 2, ADR-0014 §6a). Read-only.
+    AddonsRequest,
+    /// The Node's add-ons, one per add-on in its build.
+    Addons {
+        /// The Node's name.
+        node: String,
+        protocol_minor: u16,
+        addons: Vec<NodeAddon>,
+    },
+    /// A desktop's signed consent for one add-on (minor 2): `message` is the signed bytes
+    /// and `signature` its Ed25519 signature, both base64url.
+    AddonConsent {
+        message: String,
+        signature: String,
+    },
+    /// The consent was applied: the add-on as now in force.
+    AddonConsentApplied {
+        addon: Box<NodeAddon>,
+    },
+    /// The consent was refused and nothing changed. `reason` is a code (ADR-0014 §6a, or
+    /// `unavailable`: the Node couldn't check it now, try again); `detail` is one plain
+    /// sentence naming what didn't match, and is absent for `unavailable`.
+    AddonConsentRefused {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+}
+
+/// The refusal code for a consent the Node couldn't check now; the same request may work
+/// later. The cause stays in the Node's log.
+pub const UNAVAILABLE: &str = "unavailable";
+
+/// One add-on of a Node's build, as a paired device lists it (ADR-0014 §6a). Never its
+/// settings, memory, secrets, runs, logs, or the consent's signed bytes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeAddon {
+    pub id: String,
+    /// Shown as plain text.
+    pub name: String,
+    pub version: String,
+    pub api_major: u32,
+    /// Lowercase hex.
+    pub manifest_sha256: String,
+    /// Each request as the manifest declares it.
+    pub permissions: Vec<NodeRequest>,
+    /// As the consent in force says; `false` when there's none.
+    pub enabled: bool,
+    /// The allowed permissions in force, each for a request the running manifest makes.
+    pub allowed: Vec<NodeAllowed>,
+    /// The services whose content it may read (`mcp:<server>`).
+    pub origins: Vec<String>,
+    /// The consent in force, if any.
+    pub consent: Option<NodeConsent>,
+    /// The nonce of the last consent applied (hex), for `replaces`; `None` if never.
+    pub last_nonce: Option<String>,
+    /// The `request_sha256` of each request the consent in force didn't decide.
+    pub needs_consent: Vec<String>,
+    /// Why it isn't running, in plain words; `None` while it runs.
+    pub not_running: Option<String>,
+}
+
+/// One permission request of an add-on's manifest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeRequest {
+    /// The permission, as the signed message names it (e.g. `chats_read`).
+    pub permission: String,
+    /// Lowercase hex.
+    pub request_sha256: String,
+    /// The request as the manifest serialises it, with the tools or hosts it names.
+    pub request: serde_json::Value,
+}
+
+/// An allowed permission and its scope, in the signed form.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeAllowed {
+    pub request_sha256: String,
+    pub scope: serde_json::Value,
+}
+
+/// Who gave the consent in force, and for what.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeConsent {
+    /// The signer's device id (hex).
+    pub signer: String,
+    /// Its name in the device list, if it's listed.
+    pub signer_name: Option<String>,
+    /// Unix milliseconds, on the signer's clock.
+    pub signed_at: i64,
+    pub version: String,
+    pub manifest_sha256: String,
+    pub nonce: String,
+    /// Whether it passes the Node's checks now (a current desktop signed it, for this
+    /// Node). One that doesn't grants nothing.
+    pub holds: bool,
+}
+
+/// What the Node answered a consent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ConsentAnswer {
+    /// Applied: the add-on as now in force.
+    Applied(Box<NodeAddon>),
+    /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+impl ConsentAnswer {
+    /// Whether the same consent may work if sent again later (the Node was unavailable).
+    pub fn retryable(&self) -> bool {
+        matches!(self, Self::Refused { reason, .. } if reason == UNAVAILABLE)
+    }
+}
+
+fn addons_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < ADDONS_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A device asks the Node on `channel` for its add-ons: its name, its protocol minor and
+/// the list. A Node below [`ADDONS_MINOR`] is never asked: [`SyncError::NodeTooOld`].
+pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<(String, u16, Vec<NodeAddon>)> {
+    addons_supported(channel)?;
+    channel.send(&Message::AddonsRequest).await?;
+    match channel.recv().await? {
+        Message::Addons {
+            node,
+            protocol_minor,
+            addons,
+        } => Ok((node, protocol_minor, addons)),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's add-ons")),
+    }
+}
+
+/// A desktop sends a signed consent to the Node on `channel` and returns its answer. Sent
+/// once: nothing is queued or sent again. A Node below [`ADDONS_MINOR`] is never sent it.
+pub async fn send_addon_consent<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<ConsentAnswer> {
+    addons_supported(channel)?;
+    channel
+        .send(&Message::AddonConsent {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::AddonConsentApplied { addon } => Ok(ConsentAnswer::Applied(addon)),
+        Message::AddonConsentRefused { reason, detail } => {
+            Ok(ConsentAnswer::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a consent",
+        )),
+    }
+}
+
+/// What a peer at minor 2 or later answers a message it can't read, naming its own version;
+/// the channel stays open.
+pub fn unreadable_refusal() -> Message {
+    Message::Refused {
+        reason: format!(
+            "this device speaks protocol {PROTOCOL_MAJOR}.{PROTOCOL_MINOR} and can't read that \
+             message; update it to use it"
+        ),
+    }
 }
 
 /// A held call as a paired device shows it: everything the review needs.
@@ -518,16 +705,25 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
 
     pub async fn send(&mut self, message: &Message) -> Result<()> {
         let body = serde_json::to_vec(message).map_err(|_| SyncError::Protocol("encode"))?;
+        self.send_frame(&body).await
+    }
+
+    /// Sends `body` as one frame, as is. [`send`](Self::send) uses it; on its own it's for
+    /// tests of how a peer answers a message it can't read.
+    pub async fn send_frame(&mut self, body: &[u8]) -> Result<()> {
         if body.len() > self.max_frame {
             return Err(SyncError::Protocol("frame too large"));
         }
         let len = u32::try_from(body.len()).map_err(|_| SyncError::Protocol("frame too large"))?;
         self.tls.write_all(&len.to_be_bytes()).await?;
-        self.tls.write_all(&body).await?;
+        self.tls.write_all(body).await?;
         self.tls.flush().await?;
         Ok(())
     }
 
+    /// The next message. A whole frame that isn't a message this side knows is
+    /// `SyncError::Protocol(UNREADABLE)`, and the channel stays in step: the caller may
+    /// answer [`unreadable_refusal`] and go on.
     pub async fn recv(&mut self) -> Result<Message> {
         let mut len = [0u8; 4];
         self.tls.read_exact(&mut len).await?;
@@ -537,7 +733,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Channel<S> {
         }
         let mut body = vec![0u8; len];
         self.tls.read_exact(&mut body).await?;
-        serde_json::from_slice(&body).map_err(|_| SyncError::Protocol("unreadable message"))
+        serde_json::from_slice(&body).map_err(|_| SyncError::Protocol(UNREADABLE))
     }
 
     fn hello() -> Message {
@@ -1092,6 +1288,95 @@ mod tests {
             server.recv().await,
             Err(SyncError::Protocol("unreadable message"))
         ));
+    }
+
+    /// A Node at minor 1 can't read the add-on messages (it would close the channel), so a
+    /// device never sends them to it: it stops before sending, saying to update the Node.
+    #[tokio::test]
+    async fn a_minor_1_node_is_never_sent_the_add_on_messages() {
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let (a, b) = pipe();
+        let old_node = async {
+            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
+                .accept(b)
+                .await
+                .unwrap();
+            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
+            ch.recv().await.unwrap();
+            ch.send(&Message::Hello {
+                protocol: PROTOCOL.into(),
+                major: PROTOCOL_MAJOR,
+                minor: 1,
+            })
+            .await
+            .unwrap();
+            // What the device sends next, if anything: it closes without a message.
+            ch.recv().await
+        };
+        let device = async {
+            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
+            assert_eq!(ch.peer_minor(), 1);
+            let listed = request_addons(&mut ch).await.unwrap_err();
+            let consent = send_addon_consent(&mut ch, b"m", &[0; 64])
+                .await
+                .unwrap_err();
+            ch.close().await.unwrap();
+            (listed, consent)
+        };
+        let (next, (listed, consent)) = tokio::join!(old_node, device);
+        for e in [listed, consent] {
+            assert!(
+                matches!(e, SyncError::NodeTooOld { major: 1, minor: 1 }),
+                "{e}"
+            );
+            assert_eq!(
+                e.to_string(),
+                "the Node runs an older version (protocol 1.1). Update it to manage its add-ons"
+            );
+        }
+        assert!(next.is_err(), "nothing was sent: {next:?}");
+    }
+
+    #[test]
+    fn the_add_on_messages_keep_their_wire_shape() {
+        let refused = Message::AddonConsentRefused {
+            reason: UNAVAILABLE.into(),
+            detail: None,
+        };
+        let text = serde_json::to_string(&refused).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"addon_consent_refused","reason":"unavailable"}"#
+        );
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), refused);
+        assert!(
+            ConsentAnswer::Refused {
+                reason: UNAVAILABLE.into(),
+                detail: None
+            }
+            .retryable()
+        );
+        assert!(
+            !ConsentAnswer::Refused {
+                reason: "clock".into(),
+                detail: Some("x".into())
+            }
+            .retryable()
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::AddonConsent {
+                message: "bQ".into(),
+                signature: "cw".into()
+            })
+            .unwrap(),
+            r#"{"type":"addon_consent","message":"bQ","signature":"cw"}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::AddonsRequest).unwrap(),
+            r#"{"type":"addons_request"}"#
+        );
     }
 
     #[test]

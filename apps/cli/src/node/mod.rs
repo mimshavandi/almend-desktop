@@ -16,8 +16,10 @@
 //! Pairing from the Node (`dn node pair`, #254) comes next. Until then, only devices
 //! already in the list are accepted.
 
+mod addon_messages;
 pub mod addons;
 pub mod config;
+pub mod consent;
 // The control channel is a Unix socket; Windows has none yet (#261).
 #[cfg(unix)]
 pub mod control;
@@ -586,9 +588,49 @@ pub struct Node {
     addon_grants: AddonGrants,
 }
 
-/// The live grants of each loaded add-on, shared with every `Host` it's handed. Removing a
-/// device sets those of the add-ons whose consent it signed to none (ADR-0014 §6a).
-type AddonGrants = Arc<[(dn_plugin_api::PluginId, dn_plugin_api::GrantsHandle)]>;
+/// Each add-on of this build, with its live grants (ADR-0014 §6a).
+type AddonGrants = Arc<[AddonEntry]>;
+
+/// One add-on of this build on the Node. Its grants are shared with every `Host` it's
+/// handed: applying a consent replaces them, and removing a device sets those of the
+/// add-ons whose consent it signed to none.
+struct AddonEntry {
+    manifest: dn_plugin_api::PluginManifest,
+    grants: dn_plugin_api::GrantsHandle,
+    /// What the signed consent grants besides `grants`: the origins and the cloud-models
+    /// choice. Always replaced together with `grants` (see `set_in_force`): a reader that needs
+    /// both takes this lock first and reads `grants` while holding it, so it never sees one
+    /// new and one old.
+    extras: Arc<Mutex<SignedExtras>>,
+    /// Whether it loaded. Only a running add-on takes a consent.
+    running: bool,
+    /// Why it isn't running, in `NotRunning::message`'s words.
+    not_running: Option<String>,
+}
+
+/// The origins and the cloud-models choice a signed consent grants. Nothing on a Node reads
+/// them until Connect and cloud models are there, but they follow the grants exactly.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct SignedExtras {
+    origins: Vec<dn_addons::load::GrantedOrigin>,
+    models_cloud: bool,
+}
+
+impl AddonEntry {
+    /// Puts a consent in force: grants, origins and cloud choice in one step, with the
+    /// database still held by the caller.
+    fn set_in_force(&self, grants: dn_plugin_api::Grants, extras: SignedExtras) {
+        // Both are written under the extras lock, the one a reader of both takes first.
+        let mut held = self.extras.lock().unwrap_or_else(|p| p.into_inner());
+        self.grants.replace(grants);
+        *held = extras;
+    }
+
+    /// Takes everything a consent granted away.
+    fn clear_in_force(&self) {
+        self.set_in_force(dn_plugin_api::Grants::none(), SignedExtras::default());
+    }
+}
 
 fn lock(db: &Mutex<Connection>) -> std::sync::MutexGuard<'_, Connection> {
     db.lock().unwrap_or_else(|p| p.into_inner())
@@ -685,19 +727,38 @@ impl Node {
         }
         // After the Node's own keys are checked, so a Node that won't start writes no
         // ownership claims. On a Node only consent signed on a paired desktop grants
-        // (ADR-0014 §6a), never the app's rows in node.db. Until the Node checks the signed
-        // consents it stores, it passes none, so nothing is allowed.
-        dn_addons::consent::prune_nonces(&conn, dn_store::now_ms())
-            .map_err(|e| format!("couldn't clear old add-on consent nonces: {e}"))?;
-        let signed = dn_addons::load::Consent::Signed(Vec::new());
+        // (ADR-0014 §6a), never the app's rows in node.db: each stored consent is checked
+        // again against the device list, and only those that hold are passed to `load`.
+        dn_sync::signed::prune_nonces(&conn, dn_store::now_ms())
+            .map_err(|e| format!("couldn't clear old signed-message nonces: {e}"))?;
+        // The manifests are the add-ons' own code: one that panics is left out here, and
+        // `load` says why it isn't running.
+        let manifests: Vec<_> = addons
+            .iter()
+            .filter_map(|p| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| p.manifest().clone())).ok()
+            })
+            .collect();
+        let signed = consent::stored_grants(&dn_addons::signed_consent::VerifyCtx {
+            node: keys.id(),
+            devices: &conn,
+            now_ms: dn_store::now_ms(),
+            addons: &manifests,
+        });
+        let consented: Vec<_> = signed.iter().map(|s| s.plugin.clone()).collect();
+        let signed = dn_addons::load::Consent::Signed(signed);
         let loaded = dn_addons::load::load(|| Some(&conn), addons, signed);
         for a in &loaded {
             let (name, version) = (&a.manifest.name, &a.manifest.version);
             match &a.not_running {
+                None if consented.contains(&a.manifest.id) => eprintln!(
+                    "dn node: add-on {name} {version} is loaded with the consent signed on a \
+                     paired desktop. Its tools and jobs don't run on a Node yet."
+                ),
                 None => eprintln!(
                     "dn node: add-on {name} {version} is loaded with nothing allowed: on a \
-                     Node, consent comes from a paired desktop, which this version can't send \
-                     yet. Its tools and jobs don't run on a Node yet."
+                     Node, consent comes from a paired desktop. Its tools and jobs don't run on \
+                     a Node yet."
                 ),
                 Some(why) => eprintln!(
                     "dn node: add-on {name} {version} isn't running: {}",
@@ -707,8 +768,16 @@ impl Node {
         }
         let addon_grants: AddonGrants = loaded
             .iter()
-            .filter(|a| a.loaded())
-            .map(|a| (a.manifest.id.clone(), a.grants.clone()))
+            .map(|a| AddonEntry {
+                manifest: a.manifest.clone(),
+                grants: a.grants.clone(),
+                extras: Arc::new(Mutex::new(SignedExtras {
+                    origins: a.signed_origins.clone(),
+                    models_cloud: a.signed_models_cloud,
+                })),
+                running: a.loaded(),
+                not_running: a.not_running.as_ref().map(|w| w.message(&a.manifest.name)),
+            })
             .collect();
         let records = Arc::new(NodeRecords::new(Arc::new(
             RecordsKeys::load(&conn, store_ref)
@@ -1203,9 +1272,9 @@ fn remove_member(
         // The grants drop while the database is still held: a consent being applied can't
         // slip in between the commit and this, and bring a removed device's grants back.
         if let Ok(forgotten) = &done {
-            for (plugin, grants) in shared.addon_grants.iter() {
-                if forgotten.contains(plugin) {
-                    grants.replace(dn_plugin_api::Grants::none());
+            for a in shared.addon_grants.iter() {
+                if forgotten.contains(&a.manifest.id) {
+                    a.clear_in_force();
                 }
             }
         }
@@ -1237,9 +1306,9 @@ fn undo_pairing(
     DeviceList::remove(&tx, id, dn_store::now_ms())?;
     let forgotten = dn_addons::store::forget_signer(&tx, &id.to_hex())?;
     tx.commit()?;
-    for (plugin, grants) in addon_grants.iter() {
-        if forgotten.contains(plugin) {
-            grants.replace(dn_plugin_api::Grants::none());
+    for a in addon_grants.iter() {
+        if forgotten.contains(&a.manifest.id) {
+            a.clear_in_force();
         }
     }
     Ok(())
@@ -1414,9 +1483,12 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
         peer_minor: channel.peer_minor(),
     };
     loop {
+        // `None`: a whole message this Node can't read (from a newer device). It's answered
+        // with this Node's version, and the channel stays open (minor 2).
         let message =
             match tokio::time::timeout(Duration::from_secs(IDLE_SECS), channel.recv()).await {
-                Ok(Ok(m)) => m,
+                Ok(Ok(m)) => Some(m),
+                Ok(Err(SyncError::Protocol(transport::UNREADABLE))) => None,
                 Ok(Err(SyncError::Io(_))) | Err(_) => break,
                 Ok(Err(e)) => {
                     eprintln!("dn node: {} ({}): {e}", device.name, device.id);
@@ -1429,6 +1501,18 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             eprintln!("dn node: disconnected {} ({}): {e}", device.name, device.id);
             break;
         }
+        let Some(message) = message else {
+            eprintln!(
+                "dn node: {} ({}) sent a message this Node can't read; answered with its \
+                 version",
+                device.name, device.id
+            );
+            if let Err(e) = channel.send(&transport::unreadable_refusal()).await {
+                eprintln!("dn node: {} ({}): {e}", device.name, device.id);
+                break;
+            }
+            continue;
+        };
         let reply = match message {
             Message::Done => break,
             m if NodeSync::handles(&m) && base.licence.refusal().is_some() => Message::Refused {
@@ -1463,6 +1547,10 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
                 }
             },
             Message::RemoveDevice { id } => remove_device(shared, &device, &id),
+            Message::AddonsRequest => addon_messages::list(shared),
+            Message::AddonConsent { message, signature } => {
+                addon_messages::apply(shared, &device, &message, &signature)
+            }
             Message::HeldRequest => match held_items(db) {
                 Ok(items) => Message::Held { items },
                 Err(e) => {
@@ -1784,7 +1872,7 @@ mod tests {
             );
             // A consent nonce past its expiry, to be cleared at the next start.
             conn.execute(
-                "INSERT INTO app_addon_consent_nonces (signer, nonce, recorded_at, expires_at)
+                "INSERT INTO sync_signed_nonces (signer, nonce, recorded_at, expires_at)
                  VALUES ('aa', x'00', 0, 1)",
                 [],
             )
@@ -1800,9 +1888,7 @@ mod tests {
         .await
         .unwrap();
         let left: i64 = lock(&node.db)
-            .query_row("SELECT COUNT(*) FROM app_addon_consent_nonces", [], |r| {
-                r.get(0)
-            })
+            .query_row("SELECT COUNT(*) FROM sync_signed_nonces", [], |r| r.get(0))
             .unwrap();
         assert_eq!(left, 0, "expired nonces are deleted at start");
         drop(node);
@@ -2135,7 +2221,11 @@ mod tests {
 
     /// Whether the add-on may use its memory, asked through a real `Host`.
     async fn may_remember(node_grants: &AddonGrants, m: &dn_plugin_api::PluginManifest) -> bool {
-        let grants = &node_grants.iter().find(|(p, _)| *p == m.id).unwrap().1;
+        let grants = &node_grants
+            .iter()
+            .find(|a| a.manifest.id == m.id)
+            .unwrap()
+            .grants;
         let host = dn_plugin_api::Host::new(
             Arc::new(dn_plugin_api::testing::FakeBackend::new()),
             grants.clone(),
@@ -2145,8 +2235,8 @@ mod tests {
     }
 
     /// A Node with the add-ons `twin` and `brief`, and the desktops `laptop` and `desk`
-    /// paired: `laptop` signed twin's consent and `desk` brief's. The Node doesn't grant
-    /// from its stored consents yet, so the grants they'd give are set here.
+    /// paired: `laptop` signed twin's consent and `desk` brief's. The consents are stored with
+    /// placeholder messages, so the grants they'd give are set here.
     async fn node_with_consents(
         dir: &Path,
     ) -> (
@@ -2178,6 +2268,11 @@ mod tests {
                 DeviceList::add(&conn, &keys.public(), name, DeviceKind::Desktop, None, 1).unwrap();
             }
             for (m, signer, nonce) in [(&manifests[0], &laptop, 1u128), (&manifests[1], &desk, 2)] {
+                let a = node
+                    .addon_grants
+                    .iter()
+                    .find(|a| a.manifest.id == m.id)
+                    .unwrap();
                 dn_addons::consent::apply_consent(
                     &conn,
                     &dn_addons::consent::SignedConsent {
@@ -2192,23 +2287,502 @@ mod tests {
                         signature: vec![1; 64],
                     },
                     2,
-                    || true,
+                    |_| true,
+                    || {
+                        a.grants.replace(
+                            dn_plugin_api::Grants::new(
+                                m,
+                                dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
+                            )
+                            .unwrap(),
+                        )
+                    },
                 )
                 .unwrap();
-                let (_, grants) = node.addon_grants.iter().find(|(p, _)| *p == m.id).unwrap();
-                grants.replace(
-                    dn_plugin_api::Grants::new(
-                        m,
-                        dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
-                    )
-                    .unwrap(),
-                );
             }
         }
         let regrouped =
             node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
         *lock_group(&node.group) = regrouped;
         (node, laptop, desk, manifests)
+    }
+
+    /// ADR-0014 §6a: at start, the Node grants from each stored consent that holds again,
+    /// and nothing from one whose signer was removed since, though its row is still there.
+    #[tokio::test]
+    async fn the_node_grants_at_start_from_the_stored_consents_that_hold() {
+        let dir = TempDir::new("cload");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let m = dn_addons::signed_consent::test_util::twin();
+        let start = || {
+            Node::start_with_addons(
+                &dir.0,
+                Vec::new(),
+                &no_env,
+                vec![Arc::new(Addon(m.clone())) as Arc<dyn Plugin>],
+            )
+        };
+        let node = start().await.unwrap();
+        assert!(
+            !may_remember(&node.addon_grants, &m).await,
+            "no consent yet"
+        );
+        let laptop = DeviceKeys::generate().unwrap();
+        {
+            let conn = lock(&node.db);
+            DeviceList::add(
+                &conn,
+                &laptop.public(),
+                "Laptop",
+                DeviceKind::Desktop,
+                None,
+                1,
+            )
+            .unwrap();
+            let now = dn_store::now_ms();
+            let (msg, sig) = dn_addons::signed_consent::test_util::signed(
+                &laptop,
+                &dn_addons::signed_consent::test_util::consent_body(
+                    node.device_id(),
+                    laptop.id(),
+                    &m,
+                    now,
+                ),
+            );
+            let ctx = dn_addons::signed_consent::VerifyCtx {
+                node: node.device_id(),
+                devices: &conn,
+                now_ms: now,
+                addons: std::slice::from_ref(&m),
+            };
+            let v = dn_addons::signed_consent::verify_consent(&msg, &sig, &ctx).unwrap();
+            dn_addons::consent::apply_consent(&conn, &v.consent, now, |_| true, || {}).unwrap();
+        }
+        drop(node);
+        let node = start().await.unwrap();
+        assert!(may_remember(&node.addon_grants, &m).await);
+        // Removed in the device list alone: the row stays, and fails the member check.
+        DeviceList::remove(&lock(&node.db), laptop.id(), dn_store::now_ms()).unwrap();
+        drop(node);
+        let node = start().await.unwrap();
+        assert!(
+            dn_addons::consent::signed_consent(&lock(&node.db), &m.id)
+                .unwrap()
+                .is_some()
+        );
+        assert!(!may_remember(&node.addon_grants, &m).await);
+    }
+
+    /// A serving Node with `twin` (memory, a network host, Gmail's tools, chats) running,
+    /// and `brief` and `brief.more`, whose ids overlap so neither runs; the desktop `laptop`
+    /// and the phone `phone` are paired.
+    struct Served {
+        _dir: TempDir,
+        addr: SocketAddr,
+        node_key: [u8; 32],
+        node_id: dn_sync::DeviceId,
+        db: Arc<Mutex<Connection>>,
+        grants: AddonGrants,
+        laptop: DeviceKeys,
+        phone: DeviceKeys,
+        twin: dn_plugin_api::PluginManifest,
+        stop: Arc<Notify>,
+        serving: tokio::task::JoinHandle<Result<(), String>>,
+    }
+
+    impl Served {
+        async fn new(tag: &str) -> Self {
+            Self::with_twin(tag, dn_addons::signed_consent::test_util::twin()).await
+        }
+
+        /// As `new`, with `twin` as the add-on the tests send consents for.
+        async fn with_twin(tag: &str, twin: dn_plugin_api::PluginManifest) -> Self {
+            let dir = TempDir::new(tag);
+            init(&dir.0, SecretsConfig::InsecurePlaintext);
+            let node = Node::start_with_addons(
+                &dir.0,
+                Vec::new(),
+                &no_env,
+                vec![
+                    Arc::new(Addon(twin.clone())) as Arc<dyn Plugin>,
+                    addon("brief"),
+                    addon("brief.more"),
+                ],
+            )
+            .await
+            .unwrap();
+            let (laptop, phone) = (
+                DeviceKeys::generate().unwrap(),
+                DeviceKeys::generate().unwrap(),
+            );
+            {
+                let conn = lock(&node.db);
+                DeviceList::add(
+                    &conn,
+                    &laptop.public(),
+                    "Laptop",
+                    DeviceKind::Desktop,
+                    None,
+                    1,
+                )
+                .unwrap();
+                DeviceList::add(&conn, &phone.public(), "Phone", DeviceKind::Phone, None, 1)
+                    .unwrap();
+            }
+            let regrouped =
+                node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+            *lock_group(&node.group) = regrouped;
+            let stop = Arc::new(Notify::new());
+            Self {
+                addr: node.local_addr().unwrap(),
+                node_key: node.keys.public().ed25519,
+                node_id: node.device_id(),
+                db: node.db.clone(),
+                grants: node.addon_grants.clone(),
+                laptop,
+                phone,
+                twin,
+                serving: tokio::spawn(node.serve(stop.clone())),
+                stop,
+                _dir: dir,
+            }
+        }
+
+        /// The laptop's consent for twin, signed now with `nonce`, replacing `replaces`.
+        fn body(&self, nonce: &str, replaces: Option<&str>) -> serde_json::Value {
+            let mut b = dn_addons::signed_consent::test_util::consent_body(
+                self.node_id,
+                self.laptop.id(),
+                &self.twin,
+                dn_store::now_ms(),
+            );
+            b["nonce"] = serde_json::json!(nonce);
+            b["replaces"] = serde_json::json!(replaces);
+            b
+        }
+
+        /// `body` signed by `signer`, sent by the laptop as a paired desktop would.
+        async fn send(
+            &self,
+            signer: &DeviceKeys,
+            body: &serde_json::Value,
+        ) -> transport::ConsentAnswer {
+            let (m, s) = dn_addons::signed_consent::sign_consent(signer, body).unwrap();
+            let stream = TcpStream::connect(self.addr).await.unwrap();
+            let mut ch = transport::connect(stream, &self.laptop, &self.node_key)
+                .await
+                .unwrap();
+            let answer = transport::send_addon_consent(&mut ch, &m, &s)
+                .await
+                .unwrap();
+            ch.send(&Message::Done).await.unwrap();
+            answer
+        }
+
+        async fn list(&self) -> Vec<transport::NodeAddon> {
+            let stream = TcpStream::connect(self.addr).await.unwrap();
+            let mut ch = transport::connect(stream, &self.phone, &self.node_key)
+                .await
+                .unwrap();
+            let (node, minor, addons) = transport::request_addons(&mut ch).await.unwrap();
+            assert_eq!((node.as_str(), minor), ("Home server", 2));
+            ch.send(&Message::Done).await.unwrap();
+            addons
+        }
+
+        fn twin_grants(&self) -> dn_plugin_api::GrantsHandle {
+            self.grants
+                .iter()
+                .find(|a| a.manifest.id == self.twin.id)
+                .unwrap()
+                .grants
+                .clone()
+        }
+
+        fn may(&self, p: dn_plugin_api::Permission) -> bool {
+            !consent::tests::denied(&self.twin_grants(), &self.twin, p)
+        }
+
+        fn twin_extras(&self) -> SignedExtras {
+            let e = self.grants.iter().find(|a| a.manifest.id == self.twin.id);
+            e.unwrap().extras.lock().unwrap().clone()
+        }
+
+        fn stored_nonce(&self) -> Option<[u8; 16]> {
+            dn_addons::consent::signed_consent(&lock(&self.db), &self.twin.id)
+                .unwrap()
+                .map(|c| c.nonce)
+        }
+
+        async fn stop(self) {
+            self.stop.notify_waiters();
+            self.serving.await.unwrap().unwrap();
+        }
+    }
+
+    const N1: &str = "00000000000000000000000000000001";
+    const N2: &str = "00000000000000000000000000000002";
+    const N3: &str = "00000000000000000000000000000003";
+    const N4: &str = "00000000000000000000000000000004";
+
+    fn refused(answer: &transport::ConsentAnswer) -> &str {
+        match answer {
+            transport::ConsentAnswer::Refused { reason, .. } => reason,
+            transport::ConsentAnswer::Applied(a) => panic!("applied: {a:?}"),
+        }
+    }
+
+    /// ADR-0014 §6a: a consent sent from a paired desktop is in force for the running
+    /// add-on at once, with no restart; a later one that denies replaces it live; a refused
+    /// one changes nothing. The list shows what's in force.
+    #[tokio::test]
+    async fn a_consent_from_a_paired_desktop_is_in_force_at_once() {
+        use dn_plugin_api::Permission::{Memory, Network};
+        let s = Served::new("clive").await;
+        let before = s.list().await;
+        assert_eq!(before.len(), 3);
+        let twin = &before[0];
+        assert_eq!(
+            (
+                twin.id.as_str(),
+                twin.enabled,
+                &twin.consent,
+                &twin.last_nonce
+            ),
+            ("twin", false, &None, &None)
+        );
+        assert_eq!(twin.needs_consent.len(), 4);
+        assert_eq!(twin.permissions[1].permission, "network");
+        assert_eq!(
+            twin.permissions[1].request,
+            serde_json::json!({"permission": "network", "hosts": ["api.example.com"]})
+        );
+        assert!(twin.not_running.is_none());
+        assert!(
+            before[1]
+                .not_running
+                .as_deref()
+                .unwrap()
+                .contains("overlaps")
+        );
+        assert!(!s.may(Memory) && !s.may(Network));
+
+        // Allowed: in force at once.
+        let transport::ConsentAnswer::Applied(applied) = s.send(&s.laptop, &s.body(N1, None)).await
+        else {
+            panic!("refused");
+        };
+        assert!(s.may(Memory) && s.may(Network), "no restart needed");
+        assert!(applied.enabled);
+        let c = applied.consent.as_ref().unwrap();
+        assert_eq!(
+            (c.signer.as_str(), c.signer_name.as_deref(), c.holds),
+            (s.laptop.id().to_hex().as_str(), Some("Laptop"), true)
+        );
+        assert_eq!(applied.last_nonce.as_deref(), Some(N1));
+        assert_eq!(applied.allowed.len(), 3, "chats was decided no");
+        assert_eq!(applied.origins, vec!["mcp:google-gmail".to_owned()]);
+        assert!(applied.needs_consent.is_empty());
+        assert_eq!(s.list().await[0], *applied, "the list shows the same");
+        let gmail = dn_core::origin::OriginId::mcp("google-gmail").unwrap();
+        assert_eq!(
+            s.twin_extras().origins,
+            vec![dn_addons::load::GrantedOrigin {
+                origin: gmail,
+                cloud: true
+            }],
+            "the origin is live too"
+        );
+
+        // Memory denied: replaced live, network still allowed.
+        let mut deny = s.body(N2, Some(N1));
+        deny["permissions"][0]["allowed"] = serde_json::json!(false);
+        let answer = s.send(&s.laptop, &deny).await;
+        assert!(
+            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            "{answer:?}"
+        );
+        assert!(!s.may(Memory) && s.may(Network));
+
+        // The tools request denied: its origin goes live with it, in the same step.
+        let mut tools_off = s.body(N4, Some(N2));
+        let i = tools_off["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|p| p["permission"] == "tools_call")
+            .unwrap();
+        tools_off["permissions"][i]["allowed"] = serde_json::json!(false);
+        tools_off["permissions"][0]["allowed"] = serde_json::json!(false);
+        let answer = s.send(&s.laptop, &tools_off).await;
+        assert!(
+            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            "{answer:?}"
+        );
+        assert!(s.twin_extras().origins.is_empty());
+
+        // Refused: another desktop changed it meanwhile (`replaces` isn't the last nonce).
+        // Nothing changes, though it would allow memory again.
+        let answer = s.send(&s.laptop, &s.body(N3, Some(N1))).await;
+        assert_eq!(refused(&answer), "superseded");
+        assert!(!s.may(Memory) && s.may(Network));
+        assert_eq!(s.stored_nonce(), Some(0x4_u128.to_be_bytes()));
+        s.stop().await;
+    }
+
+    /// Every refusal code, once, on the wire; each changes nothing.
+    #[tokio::test]
+    async fn each_refusal_reaches_the_desktop_and_changes_nothing() {
+        use dn_plugin_api::Permission::Memory;
+        let s = Served::new("crefuse").await;
+        let stranger = DeviceKeys::generate().unwrap();
+        let ok = |n| s.body(n, None);
+        let with = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut b = ok(N1);
+            edit(&mut b);
+            b
+        };
+        let cases: Vec<(&str, &DeviceKeys, serde_json::Value)> = vec![
+            (
+                "malformed",
+                &s.laptop,
+                with(&|b| b["nonce"] = serde_json::json!(N1.to_uppercase().replace('0', "A"))),
+            ),
+            (
+                "wrong_node",
+                &s.laptop,
+                with(&|b| b["node"] = serde_json::json!(s.laptop.id().to_hex())),
+            ),
+            (
+                "not_a_member",
+                &stranger,
+                with(&|b| b["signer"] = serde_json::json!(stranger.id().to_hex())),
+            ),
+            (
+                "not_a_desktop",
+                &s.phone,
+                with(&|b| b["signer"] = serde_json::json!(s.phone.id().to_hex())),
+            ),
+            ("bad_signature", &s.phone, ok(N1)),
+            (
+                "before_pairing",
+                &s.laptop,
+                with(&|b| b["signed_at"] = serde_json::json!(0)),
+            ),
+            (
+                "clock",
+                &s.laptop,
+                with(&|b| {
+                    b["signed_at"] =
+                        serde_json::json!(dn_store::now_ms() - dn_sync::signed::WINDOW_MS - 60_000)
+                }),
+            ),
+            // `brief` is in the build but doesn't run.
+            (
+                "unknown_addon",
+                &s.laptop,
+                with(&|b| b["addon"] = serde_json::json!("brief")),
+            ),
+            (
+                "manifest_changed",
+                &s.laptop,
+                with(&|b| b["version"] = serde_json::json!("2.0.0")),
+            ),
+            (
+                "not_asked",
+                &s.laptop,
+                with(&|b| {
+                    b["permissions"][1]["request_sha256"] =
+                        serde_json::json!(dn_addons::signed_consent::test_util::request_hex(
+                            &dn_addons::signed_consent::test_util::twin(),
+                            &dn_addons::signed_consent::test_util::network("evil.example.com")
+                        ))
+                }),
+            ),
+            ("superseded", &s.laptop, s.body(N1, Some(N2))),
+        ];
+        for (code, signer, body) in &cases {
+            let answer = s.send(signer, body).await;
+            assert_eq!(refused(&answer), *code, "{answer:?}");
+            let transport::ConsentAnswer::Refused { detail, .. } = &answer else {
+                unreachable!()
+            };
+            assert!(
+                detail.as_deref().is_some_and(|d| !d.is_empty()),
+                "{code}: a sentence"
+            );
+            assert!(!answer.retryable(), "{code}");
+            assert_eq!(s.stored_nonce(), None, "{code} changed nothing");
+            assert!(!s.may(Memory), "{code} granted nothing");
+        }
+
+        // One applied (memory denied), then the steps that need a recorded nonce.
+        let mut first = ok(N1);
+        first["permissions"][0]["allowed"] = serde_json::json!(false);
+        assert!(matches!(
+            s.send(&s.laptop, &first).await,
+            transport::ConsentAnswer::Applied(_)
+        ));
+        let replay = s.body(N1, Some(N1));
+        assert_eq!(refused(&s.send(&s.laptop, &replay).await), "replayed");
+        {
+            let conn = lock(&s.db);
+            let far = dn_store::now_ms() + 600_000;
+            for i in 0..dn_sync::signed::NONCES_PER_SIGNER {
+                conn.execute(
+                    "INSERT INTO sync_signed_nonces (signer, nonce, recorded_at, expires_at)
+                     VALUES (?1, ?2, 0, ?3)",
+                    (
+                        s.laptop.id().to_hex(),
+                        (1000 + i as u128).to_be_bytes(),
+                        far,
+                    ),
+                )
+                .unwrap();
+            }
+        }
+        assert_eq!(
+            refused(&s.send(&s.laptop, &s.body(N2, Some(N1))).await),
+            "too_many"
+        );
+        // The Node's database fails while storing it: `unavailable`, retryable, no detail.
+        lock(&s.db)
+            .execute_batch("DROP TABLE sync_signed_nonces")
+            .unwrap();
+        let answer = s.send(&s.laptop, &s.body(N2, Some(N1))).await;
+        assert_eq!(
+            answer,
+            transport::ConsentAnswer::Refused {
+                reason: "unavailable".into(),
+                detail: None
+            }
+        );
+        assert!(answer.retryable());
+        assert_eq!(s.stored_nonce(), Some(0x1_u128.to_be_bytes()));
+        assert!(!s.may(Memory), "still the first consent's grants");
+        s.stop().await;
+    }
+
+    /// From minor 2, a message the Node can't read is answered with its version, and the
+    /// channel stays open.
+    #[tokio::test]
+    async fn a_message_the_node_cant_read_is_answered_and_the_channel_stays_open() {
+        let s = Served::new("cfuture").await;
+        let stream = TcpStream::connect(s.addr).await.unwrap();
+        let mut ch = transport::connect(stream, &s.laptop, &s.node_key)
+            .await
+            .unwrap();
+        ch.send_frame(br#"{"type":"from_a_later_version"}"#)
+            .await
+            .unwrap();
+        let Message::Refused { reason } = ch.recv().await.unwrap() else {
+            panic!("expected a refusal");
+        };
+        assert!(reason.contains("protocol 1.2"), "{reason}");
+        ch.send(&Message::StatusRequest).await.unwrap();
+        assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
+        ch.send(&Message::Done).await.unwrap();
+        s.stop().await;
     }
 
     fn consent_signer(db: &Mutex<Connection>, m: &dn_plugin_api::PluginManifest) -> Option<String> {
@@ -2256,6 +2830,71 @@ mod tests {
         );
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
+    }
+
+    /// A consent that allows cloud models turns the choice on at once, through the handler,
+    /// and removing the desktop that signed it turns it off again with the grants.
+    #[tokio::test]
+    async fn an_applied_consent_turns_cloud_models_on_and_removal_turns_them_off() {
+        let twin = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("twin").unwrap(),
+            "Twin",
+            "1.0.0",
+        )
+        .with_permission(dn_plugin_api::PermissionRequest::Memory)
+        .with_permission(dn_plugin_api::PermissionRequest::Models);
+        let s = Served::with_twin("ccloud", twin).await;
+        assert!(!s.twin_extras().models_cloud);
+        let answer = s.send(&s.laptop, &s.body(N1, None)).await;
+        assert!(
+            matches!(answer, transport::ConsentAnswer::Applied(_)),
+            "{answer:?}"
+        );
+        assert!(s.twin_extras().models_cloud, "cloud is on at once");
+        assert!(s.may(dn_plugin_api::Permission::Memory));
+        // Another member removes the desktop that signed it.
+        let stream = TcpStream::connect(s.addr).await.unwrap();
+        let mut ch = transport::connect(stream, &s.phone, &s.node_key)
+            .await
+            .unwrap();
+        ch.send(&Message::RemoveDevice {
+            id: s.laptop.id().to_hex(),
+        })
+        .await
+        .unwrap();
+        assert_eq!(ch.recv().await.unwrap(), Message::Done);
+        assert!(!s.twin_extras().models_cloud, "and off again");
+        assert!(!s.may(dn_plugin_api::Permission::Memory));
+        s.stop().await;
+    }
+
+    /// Putting a consent in force and taking it away change the grants, the origins and the
+    /// cloud-models choice together.
+    #[test]
+    fn grants_origins_and_the_cloud_choice_change_together() {
+        let m = dn_plugin_api::PluginManifest::new(
+            dn_plugin_api::PluginId::new("twin").unwrap(),
+            "Twin",
+            "1.0.0",
+        );
+        let entry = AddonEntry {
+            manifest: m,
+            grants: dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+            extras: Arc::new(Mutex::new(SignedExtras::default())),
+            running: true,
+            not_running: None,
+        };
+        let on = SignedExtras {
+            origins: vec![dn_addons::load::GrantedOrigin {
+                origin: dn_core::origin::OriginId::mcp("google-gmail").unwrap(),
+                cloud: true,
+            }],
+            models_cloud: true,
+        };
+        entry.set_in_force(dn_plugin_api::Grants::none(), on.clone());
+        assert_eq!(*entry.extras.lock().unwrap(), on);
+        entry.clear_in_force();
+        assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
     }
 
     /// A pairing that fails after the device was listed takes it off again with the consents
@@ -2342,6 +2981,180 @@ mod tests {
         remove_member(&shared(node.secrets.clone()), laptop.id(), node.keys.id()).unwrap();
         assert_eq!(consent_signer(&node.db, &twin), None);
         assert!(!may_remember(&node.addon_grants, &twin).await);
+    }
+
+    /// What every connection uses, for a Node that isn't serving.
+    fn shared_of(node: &Node) -> Shared {
+        Shared {
+            keys: node.keys.clone(),
+            db: node.db.clone(),
+            base: Arc::new(StatusBase {
+                name: node.name.clone(),
+                store: node.store.clone(),
+                reach: node.reach,
+                licence: node.licence.clone(),
+            }),
+            #[cfg(unix)]
+            pairing: node.pairing.clone(),
+            secrets: node.secrets.clone(),
+            group: node.group.clone(),
+            records: node.records.clone(),
+            #[cfg(unix)]
+            recheck: node.recheck.clone(),
+            addon_grants: node.addon_grants.clone(),
+        }
+    }
+
+    fn entry<'a>(node: &'a Node, m: &dn_plugin_api::PluginManifest) -> &'a AddonEntry {
+        node.addon_grants
+            .iter()
+            .find(|a| a.manifest.id == m.id)
+            .unwrap()
+    }
+
+    /// A removal of the signer that comes right after a consent's commit, while its live
+    /// grants are being put in force, waits for them and then drops them: it can't land
+    /// between the commit and the live grants and leave them behind.
+    #[tokio::test]
+    async fn a_removal_right_after_the_commit_drops_the_grants_put_in_force() {
+        let dir = TempDir::new("cafter");
+        let (node, laptop, _, [twin, _]) = node_with_consents(&dir.0).await;
+        let shared = shared_of(&node);
+        let entry = entry(&node, &twin);
+        let may =
+            || !consent::tests::denied(&entry.grants, &twin, dn_plugin_api::Permission::Memory);
+        entry.clear_in_force();
+        let (committed_tx, committed) = std::sync::mpsc::channel();
+        let replaced = std::sync::atomic::AtomicBool::new(false);
+        let next = dn_addons::consent::SignedConsent {
+            plugin: twin.id.clone(),
+            signer: laptop.id().to_hex(),
+            signed_at: 1,
+            version: twin.version.clone(),
+            manifest_sha256: dn_plugin_api::manifest_sha256(&twin),
+            nonce: 3u128.to_be_bytes(),
+            replaces: Some(1u128.to_be_bytes()),
+            message: b"dn-addon-consent v1\n{}".to_vec(),
+            signature: vec![1; 64],
+        };
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                let conn = lock(&node.db);
+                dn_addons::consent::apply_consent(
+                    &conn,
+                    &next,
+                    3,
+                    |_| true,
+                    || {
+                        committed_tx.send(()).unwrap();
+                        // Every chance for the removal to slip in, if it could.
+                        std::thread::sleep(Duration::from_millis(200));
+                        entry.set_in_force(
+                            dn_plugin_api::Grants::new(
+                                &twin,
+                                dn_plugin_api::Consent::new([dn_plugin_api::Permission::Memory]),
+                            )
+                            .unwrap(),
+                            SignedExtras {
+                                origins: Vec::new(),
+                                models_cloud: true,
+                            },
+                        );
+                        replaced.store(true, std::sync::atomic::Ordering::SeqCst);
+                    },
+                )
+                .unwrap();
+            });
+            committed.recv().unwrap();
+            remove_member(&shared, laptop.id(), node.keys.id()).unwrap();
+            assert!(
+                replaced.load(std::sync::atomic::Ordering::SeqCst),
+                "the removal waited for the live grants"
+            );
+            assert!(!may(), "and dropped them");
+            assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
+        });
+        assert!(!may());
+        assert_eq!(consent_signer(&node.db, &twin), None);
+    }
+
+    /// A consent applied through the paired channel's handler and its signer removed, from
+    /// two threads with only the database lock between them, many times: whichever goes
+    /// first, once the removal returns the add-on's live grants are none, and stay none.
+    #[tokio::test]
+    async fn applying_and_removing_at_once_never_leaves_a_removed_signers_grants() {
+        let dir = TempDir::new("crace");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let twin = dn_addons::signed_consent::test_util::twin();
+        let node = Node::start_with_addons(
+            &dir.0,
+            Vec::new(),
+            &no_env,
+            vec![Arc::new(Addon(twin.clone())) as Arc<dyn Plugin>],
+        )
+        .await
+        .unwrap();
+        let shared = shared_of(&node);
+        let entry = entry(&node, &twin);
+        let may =
+            || !consent::tests::denied(&entry.grants, &twin, dn_plugin_api::Permission::Memory);
+        let (mut applied, mut refused) = (0, 0);
+        for round in 0..48u128 {
+            let desk = DeviceKeys::generate().unwrap();
+            let device = {
+                let conn = lock(&node.db);
+                let name = format!("Desk {round}");
+                DeviceList::add(&conn, &desk.public(), &name, DeviceKind::Desktop, None, 1)
+                    .unwrap();
+                DeviceList::get(&conn, desk.id()).unwrap().unwrap()
+            };
+            let regrouped =
+                node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+            *lock_group(&node.group) = regrouped;
+            let last = dn_addons::consent::last_nonce(&lock(&node.db), &twin.id).unwrap();
+            let mut body = dn_addons::signed_consent::test_util::consent_body(
+                node.device_id(),
+                desk.id(),
+                &twin,
+                dn_store::now_ms(),
+            );
+            body["nonce"] = serde_json::json!(format!("{:032x}", round + 1));
+            body["replaces"] = serde_json::json!(last.map(|n| dn_addons::signed_consent::hex(&n)));
+            let (m, s) = dn_addons::signed_consent::test_util::signed(&desk, &body);
+            let (m, s) = (dn_sync::b64::encode(&m), dn_sync::b64::encode(&s));
+            let start = std::sync::Barrier::new(2);
+            let answer = std::thread::scope(|sc| {
+                let applying = sc.spawn(|| {
+                    start.wait();
+                    addon_messages::apply(&shared, &device, &m, &s)
+                });
+                let removing = sc.spawn(|| {
+                    start.wait();
+                    // Staggered, so that each of the two goes first in some rounds.
+                    std::thread::sleep(Duration::from_micros(
+                        [0, 0, 100, 300, 1_000, 20_000][round as usize % 6],
+                    ));
+                    remove_member(&shared, desk.id(), node.keys.id()).unwrap();
+                    assert!(!may(), "round {round}: none once the removal returned");
+                });
+                removing.join().unwrap();
+                applying.join().unwrap()
+            });
+            assert!(!may(), "round {round}: and still none");
+            assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
+            match answer {
+                Message::AddonConsentApplied { .. } => applied += 1,
+                Message::AddonConsentRefused { reason, .. } => {
+                    assert_eq!(reason, "not_a_member", "round {round}");
+                    refused += 1;
+                }
+                other => panic!("round {round}: {other:?}"),
+            }
+        }
+        assert!(
+            applied > 0 && refused > 0,
+            "both orders ran: applied first {applied} times, removed first {refused} times"
+        );
     }
 
     #[tokio::test]
