@@ -1295,6 +1295,16 @@ pub async fn set_mcp_tool_choice(
     .await
 }
 
+/// Allows (or stops allowing) a service's content to go to cloud chat models (#478).
+#[tauri::command]
+pub async fn set_cloud_consent(
+    state: AppStateRef<'_>,
+    server_id: String,
+    allowed: bool,
+) -> IpcResult<crate::mcp::CloudConsentView> {
+    blocking(&state, move |s| s.set_cloud_consent(&server_id, allowed)).await
+}
+
 /// Marks a tool "always ask first", or takes the person's own mark off (#330).
 #[tauri::command]
 pub async fn set_mcp_tool_always_ask(

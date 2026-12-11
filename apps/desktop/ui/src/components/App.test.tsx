@@ -31,6 +31,11 @@ import { ToastProvider } from "./toast";
 /** The regular build: no add-ons, so no Add-ons page and no consent dialog. */
 const noAddons = {
   addonsList: async () => [],
+  nodeAddons: async () => {
+    throw { code: "node_addons_unavailable", message: "unavailable" };
+  },
+  nodeAddonConsent: async () => null,
+  nodeAddonsSetPaused: async () => null,
   addonsWatch: async () => null,
   addonDetail: async () => {
     throw { code: "invalid", message: "no add-ons" };
@@ -271,6 +276,7 @@ function fakeApi() {
     signInMcpServer: async () => null,
     signOutMcpServer: async () => ({ servers: [], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } }),
     listMcpTools: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
+    setCloudConsent: async () => ({ allowed: true, asked: true }),
     setMcpToolChoice: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     setMcpToolAlwaysAsk: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
     markMcpToolsReviewed: async (serverId) => ({ server_id: serverId, connected: false, tools: [] }),
@@ -1082,6 +1088,32 @@ describe("App", () => {
     expect(box.value).toBe("keep me");
   });
 
+  it("a cloud model refused for a service's content offers to allow it, and nothing is sent by itself", async () => {
+    const { api } = fakeApi();
+    let sent = 0;
+    api.sendMessage = async () => {
+      sent++;
+      throw {
+        code: "consent_needed",
+        message: "This chat has content from Gmail. Allow Gmail's content to go to cloud models in Settings › Tools › Gmail, or choose a local model.",
+        consent: { server_id: "gmail", name: "Gmail" },
+      };
+    };
+    const asked: [string, boolean][] = [];
+    api.setCloudConsent = async (id, allowed) => (asked.push([id, allowed]), { allowed, asked: true });
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    fireEvent.click(await screen.findByRole("button", { name: "Allow Gmail's content for cloud models" }));
+    expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Allow for cloud models" }));
+    await waitFor(() => expect(asked).toEqual([["gmail", true]]));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "Choose a local model" })).toBeNull());
+    expect(sent).toBe(1);
+    expect(box.value).toBe("hi");
+  });
+
   it("deletes a chat at once and restores it with undo", async () => {
     const { api } = fakeApi();
     await api.createConversation();
@@ -1134,6 +1166,40 @@ describe("App", () => {
     const chosen = screen.getByRole("combobox", { name: "Project search" });
     expect(chosen.getAttribute("title")).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
     expect(chosen.querySelector(".dn-select-value")?.textContent).toBe("Nomic Embed Text v2 MoE · Q5_K_M");
+  });
+
+  it("the Background slot says jobs wait while empty, then names a chosen model that is gone", async () => {
+    const { api } = fakeApi();
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
+      return { ...c, slots: [...c.slots, slot] };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    const picker = await screen.findByRole("combobox", { name: "Background" });
+    expect(picker.textContent).toContain("Not set");
+    expect(screen.getByText("No model chosen: background jobs that need one wait and say why.")).toBeTruthy();
+    picker.focus();
+    fireEvent.keyDown(picker, { key: "ArrowDown" });
+    fireEvent.click(await screen.findByRole("option", { name: /dev-fake|Dev/i }));
+    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBeTruthy());
+    expect(screen.queryByText("No model chosen: background jobs that need one wait and say why.")).toBeNull();
+  });
+
+  it("a Background model that is gone shows a warning in its row", async () => {
+    const { api } = fakeApi();
+    await api.updateSettings({ slots: { chat: "local:dev-fake", fast: "local:deleted-model" }, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const slot = { slot_id: "fast", label: "Background", description: "Background jobs.", capability: "chat" as const };
+      return { ...c, slots: [...c.slots, slot] };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    expect(await screen.findByText(/deleted-model isn.t available any more\. Choose another; background jobs wait until then\./)).toBeTruthy();
   });
 
   it("recommended catalogue models carry a Recommended chip, from the catalogue's flag", async () => {

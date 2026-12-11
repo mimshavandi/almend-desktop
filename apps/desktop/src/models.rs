@@ -378,6 +378,8 @@ fn unavailable(user_message: String, recovery: Vec<RecoveryAction>) -> CoreError
 pub struct ProviderDef {
     pub id: &'static str,
     pub name: &'static str,
+    /// The provider's own terms, linked from the consent question (#484).
+    pub terms_url: &'static str,
     pub kind: ProviderKind,
     /// Model ids offered once a key is set (`list_models` can extend this later).
     pub suggested_models: &'static [&'static str],
@@ -387,18 +389,21 @@ pub const PROVIDERS: &[ProviderDef] = &[
     ProviderDef {
         id: "anthropic",
         name: "Anthropic",
+        terms_url: "https://www.anthropic.com/legal/commercial-terms",
         kind: ProviderKind::Anthropic,
         suggested_models: &["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"],
     },
     ProviderDef {
         id: "openai",
         name: "OpenAI",
+        terms_url: "https://openai.com/policies/business-terms/",
         kind: ProviderKind::OpenAi,
         suggested_models: &["gpt-5", "gpt-5-mini"],
     },
     ProviderDef {
         id: "gemini",
         name: "Google Gemini",
+        terms_url: "https://ai.google.dev/gemini-api/terms",
         kind: ProviderKind::Gemini,
         suggested_models: &["gemini-2.5-pro", "gemini-2.5-flash"],
     },
@@ -434,6 +439,7 @@ pub struct ProviderInfo {
     pub id: String,
     pub name: String,
     pub key: KeyState,
+    pub terms_url: String,
 }
 
 /// An OpenAI-compatible server as the settings screen shows it.
@@ -443,6 +449,8 @@ pub struct RemoteServerView {
     pub name: String,
     pub base_url: String,
     pub key: KeyState,
+    /// Chats on it can send content to a cloud (ADR-0022 §4a), by the same rule as `origins::locality`.
+    pub cloud: bool,
     pub models: Vec<RemoteModelView>,
 }
 
@@ -539,6 +547,7 @@ pub fn catalog(
             id: p.id.into(),
             name: p.name.into(),
             key: keys.state(p.id),
+            terms_url: p.terms_url.into(),
         })
         .collect();
     for (p, info) in PROVIDERS.iter().zip(&providers) {
@@ -585,6 +594,7 @@ pub fn catalog(
             name: r.name.clone(),
             base_url: r.base_url.clone(),
             key: keys.state(&r.key_id()),
+            cloud: crate::origins::server_is_cloud(r),
             models: views,
         });
     }
@@ -636,9 +646,9 @@ mod tests {
         );
         assert!(c.models.iter().all(|m| m.source != ModelSource::Byok));
         assert!(c.providers.iter().all(|p| p.key == KeyState::None));
-        // "fast" is valid but hidden until something reads it.
+        // Chat, Background (saved as "fast") and Project search, in that order.
         let ids: Vec<_> = c.slots.iter().map(|s| s.slot_id).collect();
-        assert_eq!(ids, ["chat", "embed"]);
+        assert_eq!(ids, ["chat", "fast", "embed"]);
 
         keys.set("anthropic", &Secret::new("x")).unwrap();
         let c = catalog(

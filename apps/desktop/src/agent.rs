@@ -168,27 +168,48 @@ impl Agent {
         models: &ModelRegistry,
         keys: &KeyCheck,
     ) -> Result<ModelRef, IpcError> {
-        let slot = self.chat_slot();
         let Some(preference) = settings.slot("chat") else {
             return Err(choose_chat_model_error());
         };
-        let preference = Some(preference);
+        self.resolve_preferred(self.chat_slot(), preference, models, keys)
+    }
+
+    /// The model chosen for Background jobs (the `fast` slot), and only that: no model chosen
+    /// is `None` (the caller says so), never the Chat model in its place (ModelSlots, #494).
+    pub fn resolve_background_model(
+        &self,
+        settings: &Settings,
+        models: &ModelRegistry,
+        keys: &KeyCheck,
+    ) -> Option<Result<ModelRef, IpcError>> {
+        let preference = settings.slot("fast")?;
+        let slot = ModelSlot {
+            slot_id: "fast".into(),
+            capability: Capability::Chat,
+            default_model: None,
+            user_configurable: true,
+        };
+        Some(self.resolve_preferred(slot, preference, models, keys))
+    }
+
+    fn resolve_preferred(
+        &self,
+        slot: ModelSlot,
+        preference: ModelRef,
+        models: &ModelRegistry,
+        keys: &KeyCheck,
+    ) -> Result<ModelRef, IpcError> {
         ModelResolver::new(models.sources(keys))
             .resolve(ResolveInput {
                 agent_id: &self.manifest.id,
                 slot: &slot,
                 request_override: None,
-                slot_preference: preference.as_ref(),
+                slot_preference: Some(&preference),
             })
             .map(|r| r.model)
-            .map_err(|e| {
-                let byok_possible = preference
-                    .as_ref()
-                    .is_none_or(|m| matches!(m, ModelRef::Byok { .. }));
-                match keys.status.error() {
-                    Some(keychain) if byok_possible => keychain,
-                    _ => model_error(e),
-                }
+            .map_err(|e| match keys.status.error() {
+                Some(keychain) if matches!(preference, ModelRef::Byok { .. }) => keychain,
+                _ => model_error(e),
             })
     }
 }
@@ -202,6 +223,7 @@ pub fn choose_chat_model_error() -> IpcError {
             agent_id: AGENT_ID.into(),
             slot_id: "primary".into(),
         }],
+        consent: None,
     }
 }
 
@@ -213,6 +235,7 @@ pub fn model_error(e: CoreError) -> IpcError {
             code: "model_source_required",
             message: "No chat model is set up. Choose one in Settings → Models.".into(),
             recovery,
+            consent: None,
         },
         CoreError::ModelUnavailable {
             user_message,
@@ -222,6 +245,7 @@ pub fn model_error(e: CoreError) -> IpcError {
             code: "model_unavailable",
             message: user_message,
             recovery,
+            consent: None,
         },
         CoreError::Capability { user_message, .. } => IpcError::new("capability", user_message),
         CoreError::Cancelled => IpcError::new("cancelled", "Cancelled."),

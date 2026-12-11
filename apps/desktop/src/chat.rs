@@ -169,6 +169,7 @@ fn wont_fit_error(state: &AppState, model: &ModelRef) -> Option<IpcError> {
             agent_id: crate::agent::AGENT_ID.into(),
             slot_id: "primary".into(),
         }],
+        consent: None,
     })
 }
 
@@ -247,10 +248,7 @@ fn check_consent(
     let origins = crate::origins::chat_origins(db, conversation_id)?;
     let locality = crate::origins::locality(&settings, model);
     match crate::origins::missing_consent(&settings, &origins, locality) {
-        Some(o) => Err(IpcError::new(
-            "consent_needed",
-            crate::origins::consent_message(&settings, &o),
-        )),
+        Some(o) => Err(crate::origins::consent_error(&settings, &o)),
         None => Ok(origins),
     }
 }
