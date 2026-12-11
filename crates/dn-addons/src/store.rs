@@ -115,6 +115,12 @@ pub fn migrations() -> &'static [&'static str] {
         // the Chat model's provider only; every row made before this column is 1. 2 is the
         // wording that names the Chat and the Background model's providers.
         "ALTER TABLE app_addon_state ADD COLUMN cloud_consent_version INTEGER NOT NULL DEFAULT 1;",
+        // The providers the person was shown when they allowed cloud models, per slot (NULL:
+        // that slot was a model on this computer, or none was chosen). Version 1 rows have
+        // none: they covered the Chat model's provider, whichever it was, and no Background
+        // model in the cloud.
+        "ALTER TABLE app_addon_state ADD COLUMN cloud_chat_provider TEXT;
+         ALTER TABLE app_addon_state ADD COLUMN cloud_background_provider TEXT;",
     ]
 }
 
@@ -218,14 +224,57 @@ pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
 /// [`cloud_consent_version`]).
 pub const CLOUD_CONSENT_BOTH: i64 = 2;
 
-/// Turns "Local models only" off for `plugin`, under the consent that names the Chat and the
-/// Background model's providers. Only [`super::Addons::set_models_local_only`] calls it, after
-/// the person confirmed the one-time consent dialog.
-pub fn allow_cloud_models(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
+/// The providers a cloud consent covers, one per slot: a provider's id (its kind and
+/// account or server, not its display name), or `None` for a slot with a model on this
+/// computer or none chosen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudProviders {
+    pub chat: Option<String>,
+    pub background: Option<String>,
+}
+
+/// The consent's version and the providers it recorded (empty for version 1).
+pub fn cloud_consent(
+    conn: &Connection,
+    plugin: &PluginId,
+) -> rusqlite::Result<(i64, CloudProviders)> {
+    Ok(conn
+        .query_row(
+            "SELECT cloud_consent_version, cloud_chat_provider, cloud_background_provider
+             FROM app_addon_state WHERE plugin_id = ?1",
+            [plugin.as_str()],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    CloudProviders {
+                        chat: r.get(1)?,
+                        background: r.get(2)?,
+                    },
+                ))
+            },
+        )
+        .optional()?
+        .unwrap_or((1, CloudProviders::default())))
+}
+
+/// Turns "Local models only" off for `plugin`, recording the providers the person was shown.
+/// Only [`super::Addons::set_models_local_only`] calls it, after the person confirmed the
+/// one-time consent dialog; `providers` are the ones bound to that consent when it began.
+pub fn allow_cloud_models(
+    conn: &Connection,
+    plugin: &PluginId,
+    providers: &CloudProviders,
+) -> rusqlite::Result<()> {
     write_models_local_only(conn, plugin, false)?;
     conn.execute(
-        "UPDATE app_addon_state SET cloud_consent_version = ?2 WHERE plugin_id = ?1",
-        params![plugin.as_str(), CLOUD_CONSENT_BOTH],
+        "UPDATE app_addon_state SET cloud_consent_version = ?2,
+             cloud_chat_provider = ?3, cloud_background_provider = ?4 WHERE plugin_id = ?1",
+        params![
+            plugin.as_str(),
+            CLOUD_CONSENT_BOTH,
+            providers.chat,
+            providers.background
+        ],
     )?;
     Ok(())
 }
@@ -777,9 +826,13 @@ mod tests {
         // A consent from before the wording that names both providers stays at 1.
         set_models_local_only(&c, &p, false).unwrap();
         assert_eq!(cloud_consent_version(&c, &p).unwrap(), 1);
-        allow_cloud_models(&c, &p).unwrap();
+        let shown = CloudProviders {
+            chat: Some("byok:openai".into()),
+            background: None,
+        };
+        allow_cloud_models(&c, &p, &shown).unwrap();
         assert!(!models_local_only(&c, &p).unwrap());
-        assert_eq!(cloud_consent_version(&c, &p).unwrap(), CLOUD_CONSENT_BOTH);
+        assert_eq!(cloud_consent(&c, &p).unwrap(), (CLOUD_CONSENT_BOTH, shown));
         // Keeping models local again doesn't unsay it; the next "off" asks again anyway.
         keep_models_local(&c, &p).unwrap();
         assert!(models_local_only(&c, &p).unwrap());

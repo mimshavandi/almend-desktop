@@ -75,8 +75,9 @@ pub struct Addons {
     entries: Mutex<Vec<Entry>>,
     pub(crate) jobs: jobs::Jobs,
     state: Mutex<Weak<AppState>>,
-    /// One-time consents to let an add-on use a cloud model: (token, add-on, issued).
-    cloud_consents: Mutex<Vec<(String, PluginId, std::time::Instant)>>,
+    /// One-time consents to let an add-on use a cloud model: (token, add-on, the providers
+    /// the dialog showed, issued).
+    cloud_consents: Mutex<Vec<(String, PluginId, store::CloudProviders, std::time::Instant)>>,
     /// Add-ons whose last model run was refused, by "Local models only" or by a cloud
     /// consent that doesn't cover the model: shown on their page and row until a run gets a
     /// model or the person answers the question.
@@ -93,9 +94,14 @@ pub(crate) enum Refused {
     /// "Local models only" is on and the model of the slot ("Chat" or "Background") is in the
     /// cloud.
     LocalOnly(&'static str),
-    /// The cloud consent covers the Chat model's provider only, and the Background model is
-    /// a cloud model of this provider.
-    BackgroundProvider(String),
+    /// The cloud model of the slot is of a provider the person's answer didn't cover (none
+    /// was allowed for that slot, or another one).
+    Provider {
+        /// "Chat" or "Background".
+        slot: &'static str,
+        /// The provider's name.
+        provider: String,
+    },
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -481,16 +487,21 @@ impl Addons {
     /// Settings › Add-ons: one add-on's page.
     /// Starts the "Let ‹add-on› use a cloud model?" dialog: a one-time consent for `id`,
     /// valid for [`CLOUD_CONSENT_TTL`], that [`Addons::set_models_local_only`] takes to turn
-    /// "Local models only" off. 16 random bytes, hex.
-    pub fn begin_cloud_consent(&self, id: &str) -> Result<String, String> {
+    /// "Local models only" off. 16 random bytes, hex. `providers` are the ones the dialog
+    /// shows: allowing records exactly these, whatever the settings say by then.
+    pub fn begin_cloud_consent(
+        &self,
+        id: &str,
+        providers: store::CloudProviders,
+    ) -> Result<String, String> {
         let plugin = self.installed(id)?;
         let bytes = dn_sync::change::GroupId::random()
             .map_err(|e| format!("couldn't make the consent: {e}"))?
             .0;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let mut c = lock(&self.cloud_consents);
-        c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
-        c.push((token.clone(), plugin, std::time::Instant::now()));
+        c.retain(|(_, _, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+        c.push((token.clone(), plugin, providers, std::time::Instant::now()));
         Ok(token)
     }
 
@@ -534,23 +545,20 @@ impl Addons {
         if on {
             return store::keep_models_local(&db, &plugin).map_err(|e| e.to_string());
         }
-        let confirmed = consent.is_some_and(|token| {
+        let confirmed = consent.and_then(|token| {
             let mut c = lock(&self.cloud_consents);
-            c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
-            match c.iter().position(|(t, p, _)| t == token && *p == plugin) {
-                Some(i) => {
-                    c.remove(i);
-                    true
-                }
-                None => false,
-            }
+            c.retain(|(_, _, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+            let i = c
+                .iter()
+                .position(|(t, p, _, _)| t == token && *p == plugin)?;
+            Some(c.remove(i).2)
         });
-        if !confirmed {
+        let Some(providers) = confirmed else {
             return Err(format!(
                 "Letting {id} use a cloud model needs your consent: confirm it in the dialog."
             ));
-        }
-        store::allow_cloud_models(&db, &plugin).map_err(|e| e.to_string())?;
+        };
+        store::allow_cloud_models(&db, &plugin, &providers).map_err(|e| e.to_string())?;
         self.note_cloud_refused(&plugin, None);
         Ok(())
     }
@@ -584,9 +592,11 @@ impl Addons {
         let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
         let models_local_only =
             store::models_local_only(&db, &e.manifest.id).map_err(|e| e.to_string())?;
-        let cloud_covers_background = store::cloud_consent_version(&db, &e.manifest.id)
+        let cloud_covers_background = store::cloud_consent(&db, &e.manifest.id)
             .map_err(|e| e.to_string())?
-            >= store::CLOUD_CONSENT_BOTH;
+            .1
+            .background
+            .is_some();
         drop(db);
         let permissions = e
             .manifest
@@ -1046,11 +1056,11 @@ fn summary(
         has_jobs: e.registrations.as_ref().is_some_and(|r| !r.jobs.is_empty()),
         cloud_refused: refused.map(|r| match r {
             Refused::LocalOnly(slot) => cloud_refused_text(&e.manifest.name, slot),
-            Refused::BackgroundProvider(provider) => {
-                model::background_cloud_needs_new_consent(&e.manifest.name, provider)
+            Refused::Provider { slot, provider } => {
+                model::needs_new_consent(&e.manifest.name, slot, provider)
             }
         }),
-        cloud_review: matches!(refused, Some(Refused::BackgroundProvider(_))),
+        cloud_review: matches!(refused, Some(Refused::Provider { .. })),
         budget_reached: None,
     }
 }

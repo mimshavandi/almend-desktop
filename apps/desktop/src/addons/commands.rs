@@ -137,13 +137,13 @@ pub async fn addon_cloud_consent_begin(
     id: String,
 ) -> IpcResult<CloudConsentBegun> {
     blocking(&state, move |s| {
-        let (chat_provider, background_provider) =
-            super::model::consent_providers(s).map_err(bad)?;
-        let token = s.addons.begin_cloud_consent(&id).map_err(bad)?;
+        let shown = super::model::consent_providers(s).map_err(bad)?;
+        // What the dialog names is what allowing records, whatever the settings say by then.
+        let token = s.addons.begin_cloud_consent(&id, shown.ids).map_err(bad)?;
         Ok(CloudConsentBegun {
             token,
-            chat_provider,
-            background_provider,
+            chat_provider: shown.chat_name,
+            background_provider: shown.background_name,
         })
     })
     .await
