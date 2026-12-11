@@ -56,6 +56,8 @@ futures-core.workspace = true
 aws-lc-rs.workspace = true
 # The in-memory host, to see what a loaded add-on may do.
 dn-plugin-api = { workspace = true, features = ["testing"] }
+# The add-on consents the Node's tests send.
+dn-addons = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
