@@ -596,12 +596,19 @@ mod tests {
             "not answered counts as cloud"
         );
         let c = set_forwards(&st, "lan", false).unwrap();
-        assert_eq!(where_("llama3"), Locality::LocalNetwork);
         assert_eq!(
             where_("gpt-oss:120b-cloud"),
             Locality::Cloud,
             "Ollama's cloud"
         );
+        // A server listing a cloud model counts as cloud as a whole (`server_is_cloud`).
+        assert_eq!(where_("llama3"), Locality::Cloud);
+        let mut settings = st.settings().unwrap();
+        settings.remote_servers[0]
+            .models
+            .retain(|m| m.id == "llama3");
+        st.save_settings(&settings).unwrap();
+        assert_eq!(where_("llama3"), Locality::LocalNetwork);
         let view = c.remote_servers.iter().find(|r| r.id == "lan").unwrap();
         assert_eq!(view.forwards, Some(false));
         assert_eq!(view.address.place, ServerPlace::Network);
@@ -643,7 +650,9 @@ mod tests {
                 },
             )
         };
-        assert_eq!(where_("qwen3:8b"), Locality::LocalNetwork);
+        // A server listing a cloud model counts as cloud as a whole (`server_is_cloud`).
+        assert_eq!(where_("qwen3:8b"), Locality::Cloud);
+        assert!(c.remote_servers[0].cloud);
         assert_eq!(
             where_("mine"),
             Locality::Cloud,
@@ -658,6 +667,14 @@ mod tests {
         assert_eq!(flags("mine"), (true, false));
         assert_eq!(flags("unchecked"), (false, true));
         assert_eq!(flags("qwen3:8b"), (false, false));
+
+        // Once Ollama said every model runs on it, the server is local.
+        let mut settings = st.settings().unwrap();
+        settings.remote_servers[0]
+            .models
+            .retain(|m| m.runs_remotely == Some(false));
+        st.save_settings(&settings).unwrap();
+        assert_eq!(where_("qwen3:8b"), Locality::LocalNetwork);
     }
 
     #[test]

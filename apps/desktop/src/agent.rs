@@ -202,6 +202,7 @@ pub fn choose_chat_model_error() -> IpcError {
             agent_id: AGENT_ID.into(),
             slot_id: "primary".into(),
         }],
+        consent: None,
     }
 }
 
@@ -213,6 +214,7 @@ pub fn model_error(e: CoreError) -> IpcError {
             code: "model_source_required",
             message: "No chat model is set up. Choose one in Settings → Models.".into(),
             recovery,
+            consent: None,
         },
         CoreError::ModelUnavailable {
             user_message,
@@ -222,6 +224,7 @@ pub fn model_error(e: CoreError) -> IpcError {
             code: "model_unavailable",
             message: user_message,
             recovery,
+            consent: None,
         },
         CoreError::Capability { user_message, .. } => IpcError::new("capability", user_message),
         CoreError::Cancelled => IpcError::new("cancelled", "Cancelled."),

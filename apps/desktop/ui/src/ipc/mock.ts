@@ -534,8 +534,9 @@ export function createMockApi(): Api {
       server_id: mcpServers.find((s) => s.transport.type === "streamable_http" && s.transport.url === e.url)?.id ?? null,
     })),
   });
+  const consent = new Map<string, { allowed: boolean; asked: boolean }>();
   const mcpView = (): McpServersView => ({
-    servers: mcpServers.map((s) => ({ ...s, status: mcpStatus.get(s.id) ?? null })),
+    servers: mcpServers.map((s) => ({ ...s, status: mcpStatus.get(s.id) ?? null, cloud_consent: s.id === "gmail" ? (consent.get(s.id) ?? { allowed: false, asked: false }) : null })),
     local_servers_allowed: true,
     sandbox: { available: true, problem: null, state_root: "/Users/you/.local/share/almend/mcp" },
   });
@@ -1721,6 +1722,11 @@ export function createMockApi(): Api {
       return null;
     },
     listMcpTools: async (id) => mcpToolsView(id),
+    setCloudConsent: async (id, allowed) => {
+      const c = { allowed, asked: true };
+      consent.set(id, c);
+      return c;
+    },
     setMcpToolChoice: async (id, tool, choice) => {
       mcpTools = mcpTools.map((t) => (t.name === tool ? { ...t, choice } : t));
       return mcpToolsView(id);

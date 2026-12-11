@@ -68,6 +68,7 @@ import type {
   McpServerInput,
   McpSandboxActivity,
   McpServersView,
+  CloudConsent,
   SandboxPermission,
   McpServerToolsView,
   ToolChoice,
@@ -82,6 +83,7 @@ import type {
   UpdateProgress,
   AddonBudget,
   AddonSummary,
+  NodeAddons,
   AddonDetail,
   AddonConsentRequest,
   AddonConsentAnswer,
@@ -90,6 +92,9 @@ import type {
 } from "./types";
 
 interface Commands {
+  node_addons: { args: Record<string, never>; ret: NodeAddons };
+  node_addon_consent: { args: { id: string; asked: string[]; answer: AddonConsentAnswer }; ret: null };
+  node_addons_set_paused: { args: { paused: boolean }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
   addon_detail: { args: { id: string }; ret: AddonDetail };
@@ -137,6 +142,7 @@ interface Commands {
   sign_in_mcp_server: { args: { serverId: string }; ret: null };
   sign_out_mcp_server: { args: { serverId: string }; ret: McpServersView };
   list_mcp_tools: { args: { serverId: string }; ret: McpServerToolsView };
+  set_cloud_consent: { args: { serverId: string; allowed: boolean }; ret: CloudConsent };
   set_mcp_tool_always_ask: { args: { serverId: string; tool: string; on: boolean }; ret: McpServerToolsView };
   set_mcp_tool_choice: { args: { serverId: string; tool: string; choice: ToolChoice }; ret: McpServerToolsView };
   mark_mcp_tools_reviewed: {
@@ -387,6 +393,8 @@ export const api = {
   signOutMcpServer: (serverId: string) => call("sign_out_mcp_server", { serverId }),
   /** A server's tools with their risk tier, approval and review flag. */
   listMcpTools: (serverId: string) => call("list_mcp_tools", { serverId }),
+  /** Allows (or stops allowing) a service's content going to cloud chat models. */
+  setCloudConsent: (serverId: string, allowed: boolean) => call("set_cloud_consent", { serverId, allowed }),
   /** Saves the user's choice for one tool and applies it now. */
   setMcpToolChoice: (serverId: string, tool: string, choice: ToolChoice) =>
     call("set_mcp_tool_choice", { serverId, tool, choice }),
@@ -607,6 +615,12 @@ export const api = {
    */
   checkModelTools: (modelId: string) => call("check_model_tools", { modelId }),
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
+  /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
+  nodeAddons: () => call("node_addons", {}),
+  /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
+  nodeAddonConsent: (id: string, asked: string[], answer: AddonConsentAnswer) =>
+    call("node_addon_consent", { id, asked, answer }),
+  nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
   addonsList: () => call("addons_list", {}),
   /** Calls `onChange` when a job ran or a call was held or answered. */
   addonsWatch: (onChange: () => void) => call("addons_watch", { onChange: channel<null>(() => onChange()) }),

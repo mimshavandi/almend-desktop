@@ -423,6 +423,8 @@ export interface ProviderInfo {
   id: string;
   name: string;
   key: KeyState;
+  /** The provider's own terms. */
+  terms_url?: string;
 }
 
 /** Where a catalogue model is (design-system §4, Download row). */
@@ -613,6 +615,8 @@ export interface RemoteServerView {
   address: ServerAddress;
   /** Whether it passes requests on to another service, as the person answered; null: not answered. */
   forwards: boolean | null;
+  /** Chats on it can reach a cloud (not a local server that answers by itself). */
+  cloud?: boolean;
   models: RemoteModelView[];
 }
 
@@ -738,6 +742,14 @@ export interface McpServerView {
   name: string;
   transport: McpTransportView;
   status: McpServerStatus | null;
+  /** Set for a service whose content needs consent to go to a cloud chat model (#478). */
+  cloud_consent?: CloudConsent | null;
+}
+
+export interface CloudConsent {
+  allowed: boolean;
+  /** The person answered (either way): Connect doesn't ask again. */
+  asked: boolean;
 }
 
 /** Settings › Tools › Connect (ADR-0018): one reviewed service. */
@@ -910,6 +922,8 @@ export interface IpcError {
   code: string;
   message: string;
   recovery?: RecoveryAction[];
+  /** A cloud model was refused for this service's content (#478). */
+  consent?: { server_id: string | null; name: string };
 }
 
 export function isIpcError(e: unknown): e is IpcError {
@@ -1083,6 +1097,40 @@ export type AddonPermission =
   | "network"
   | "jobs"
   | "models";
+
+/** Who allowed an add-on on a Node, and when (ADR-0014 §6a). */
+export interface NodeAllowedFrom {
+  /** The paired desktop that signed the consent. */
+  device: string;
+  /** That device was removed since: its consent no longer counts. */
+  removed: boolean;
+  /** Unix seconds the consent was signed. */
+  at: number;
+}
+
+/** One add-on a paired Node reports, as a row of the "On ‹Node›" card. */
+export interface NodeAddonRow {
+  id: string;
+  name: string;
+  version: string;
+  /** `running`, `off` or `not_running`. */
+  state: "running" | "off" | "not_running";
+  /** Why it isn't running, in words, when `state` is `not_running`. */
+  reason: string | null;
+  needs_consent: boolean;
+  has_jobs: boolean;
+  allowed_from: NodeAllowedFrom | null;
+  /** What the consent dialog lists, from the Node's own list. */
+  consent: AddonConsentRequest;
+}
+
+/** What a paired Node reports about its add-ons. */
+export interface NodeAddons {
+  /** The Node's name. */
+  node: string;
+  addons: NodeAddonRow[];
+  jobs_paused: boolean;
+}
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */
 export interface AddonBudget {

@@ -25,6 +25,7 @@ const COMMANDS: &[&str] = &[
     "sign_in_mcp_server",
     "list_mcp_tools",
     "set_mcp_tool_choice",
+    "set_cloud_consent",
     "set_mcp_tool_always_ask",
     "mark_mcp_tools_reviewed",
     "sign_out_mcp_server",
@@ -173,6 +174,10 @@ const COMMANDS: &[&str] = &[
     "addons_paused",
     "addons_set_paused",
     "addon_set_job_enabled",
+    // A paired Node's add-ons, allowed from this computer (ADR-0014 §6a).
+    "node_addons",
+    "node_addon_consent",
+    "node_addons_set_paused",
     "addons_budget",
     "addons_set_budget",
     "addon_set_missed_rule",
