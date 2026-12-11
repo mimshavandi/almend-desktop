@@ -609,6 +609,8 @@ function fakeApi() {
     setModelContextSize: async (_ref: string, tokens: number | null) =>
       ({ tokens, source: tokens === null ? null : "user" }) as const,
     setRemoteModelTools: async () => catalog(),
+    serverAddress: async () => ({ place: "this_computer", named: false }),
+    setRemoteServerForwards: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
     watchLocalModels: async (onEvent) => {

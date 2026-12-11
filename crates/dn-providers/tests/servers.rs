@@ -52,6 +52,27 @@ async fn ollama_reports_tools_and_embeddings_per_model() {
 }
 
 #[tokio::test]
+async fn ollama_reports_models_it_runs_on_its_cloud() {
+    let srv = serve(vec![
+        models("library", &["mine:latest", "qwen3:8b", "gone"]),
+        // `ollama create mine` FROM a cloud model: no `-cloud` in its name.
+        json(serde_json::json!({
+            "capabilities": ["completion", "tools"],
+            "remote_host": "https://ollama.com:443",
+            "remote_model": "gpt-oss:120b"
+        })),
+        json(serde_json::json!({"capabilities": ["completion"]})),
+        not_found(),
+    ])
+    .await;
+    let a = build(compat(&srv.base)).unwrap();
+    let list = a.list_models().await.unwrap();
+    assert_eq!(list[0].runs_remotely, Some(true));
+    assert_eq!(list[1].runs_remotely, Some(false));
+    assert_eq!(list[2].runs_remotely, None, "couldn't be read");
+}
+
+#[tokio::test]
 async fn lm_studio_reports_tool_use_from_api_v0() {
     let srv = serve(vec![
         models("organization_owner", &["qwen2.5-7b-instruct", "gemma-3-4b", "text-embedding-nomic"]),
