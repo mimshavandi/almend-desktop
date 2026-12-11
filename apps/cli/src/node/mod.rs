@@ -19,7 +19,11 @@
 mod addon_messages;
 pub mod addons;
 pub mod config;
+mod connect_messages;
+mod connect_signin;
+mod connect_tools;
 pub mod consent;
+mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
 #[cfg(unix)]
 pub mod control;
@@ -404,6 +408,10 @@ async fn delete_all_command(data_dir: &Path, confirm: Option<String>) -> Result<
     if typed != plan.name {
         return Err("That isn't the Node's name. Nothing was deleted.".into());
     }
+    let ended = delete::end_connect_sign_ins(data_dir, &|k| std::env::var_os(k)).await?;
+    if ended > 0 {
+        eprintln!("Ended {ended} Connect sign-in(s) at their services.");
+    }
     let report = delete::delete_all(data_dir, &|k| std::env::var_os(k))?;
     eprintln!(
         "Deleted {} key(s) and {} file(s).",
@@ -580,6 +588,8 @@ pub struct Node {
     /// Asks the licence loop to check again now (after `dn node licence add`).
     recheck: Arc<Notify>,
     addon_grants: AddonGrants,
+    signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
 }
 
 /// Each add-on of this build, with its live grants (ADR-0014 §6a).
@@ -695,6 +705,8 @@ impl Node {
                 MigrationSet::new("sync", dn_sync::migrations()),
                 MigrationSet::new("jobs", dn_jobs::migrations()),
                 MigrationSet::new("app_addons", dn_addons::store::migrations()),
+                MigrationSet::new("connect", dn_connect::store::migrations()),
+                MigrationSet::new("tool_ledger", dn_tools::migrations()),
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
@@ -796,6 +808,19 @@ impl Node {
                 }) as Arc<dyn addons::ModelSource>
             }),
         );
+        // The Connect servers' tools: their own connection for the side-effect ledger.
+        let ledger = dn_store::open_connection(&data_dir.join(config::DATABASE_FILE))
+            .map_err(|e| format!("couldn't open the tool ledger: {e}"))?;
+        if let Err(e) = dn_tools::ledger::mark_interrupted(&ledger) {
+            eprintln!("dn node: couldn't check the tool ledger: {e}");
+        }
+        let tools = connect_tools::ConnectTools::new(
+            db.clone(),
+            ledger,
+            store.clone() as Arc<dyn SecretStore>,
+            keys.id(),
+        );
+        backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
         let keys = Arc::new(keys);
@@ -850,6 +875,8 @@ impl Node {
             licence: Arc::new(licence::Gate::new(licence_status)),
             recheck: Arc::new(Notify::new()),
             addon_grants,
+            signins: Default::default(),
+            tools,
         })
     }
 
@@ -893,6 +920,8 @@ impl Node {
                 records: self.records.clone(),
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
+                signins: self.signins.clone(),
+                tools: self.tools.clone(),
                 scheduler: self.scheduler.clone(),
             });
             tokio::spawn(control::serve(
@@ -949,6 +978,8 @@ impl Node {
                 #[cfg(unix)]
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
+                signins: self.signins.clone(),
+                tools: self.tools.clone(),
                 scheduler: self.scheduler.clone(),
             };
             tokio::spawn(async move {
@@ -1045,6 +1076,8 @@ struct Shared {
     #[cfg(unix)]
     recheck: Arc<Notify>,
     addon_grants: AddonGrants,
+    signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
     /// Woken when pause-all is lifted, so due jobs run at once.
     scheduler: Arc<Scheduler>,
 }
@@ -1167,6 +1200,16 @@ fn status(base: &StatusBase, db: &Mutex<Connection>) -> Result<NodeStatus, SyncE
     })
 }
 
+/// The origin ids of a held call, as a device hashes them into its answer.
+fn held_origins(origins: &dn_core::origin::Origins) -> Vec<String> {
+    let mut ids: Vec<String> = origins
+        .iter()
+        .map(|(id, _)| id.as_str().to_owned())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// The held calls waiting for a person, for a paired device's list (ADR-0019, read-only).
 fn held_items(db: &Mutex<Connection>) -> Result<Vec<transport::HeldItem>, dn_jobs::JobsError> {
     Ok(dn_jobs::held::waiting(&lock(db), now_secs())?
@@ -1179,6 +1222,7 @@ fn held_items(db: &Mutex<Connection>) -> Result<Vec<transport::HeldItem>, dn_job
             summary: h.summary,
             arguments: h.arguments,
             arguments_sha256: h.arguments_sha256,
+            origins: held_origins(&h.origins),
             created_at: h.created_at,
             expires_at: h.expires_at,
         })
@@ -1548,6 +1592,28 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             Message::AddonsRequest => addon_messages::list(shared),
             Message::AddonConsent { message, signature } => {
                 addon_messages::apply(shared, &device, &message, &signature)
+            }
+            Message::ConnectServersRequest => connect_messages::list(shared),
+            Message::ConnectServer { message, signature } => {
+                connect_messages::add(shared, &device, &message, &signature)
+            }
+            Message::ConnectRemove { message, signature } => {
+                connect_messages::remove(shared, &device, &message, &signature).await
+            }
+            Message::ConnectSigninStart { message, signature } => {
+                connect_signin::start(shared, &device, &message, &signature).await
+            }
+            Message::ConnectCallback {
+                message,
+                signature,
+                enc,
+                ciphertext,
+            } => {
+                connect_signin::callback(shared, &device, &message, &signature, &enc, &ciphertext)
+                    .await
+            }
+            Message::HeldAnswer { message, signature } => {
+                held_messages::apply(shared, &device, &message, &signature)
             }
             Message::SetPaused { message, signature } => {
                 addon_messages::set_paused(shared, &device, &message, &signature)
@@ -2028,6 +2094,438 @@ mod tests {
             request(addr, &stranger, &node_key, &[Message::HeldRequest])
                 .await
                 .is_err()
+        );
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// Connect servers (protocol minor 6, design note "Connect on the Node"): a paired
+    /// desktop adds one from the signed catalogue, the Node lists it, and a change must name
+    /// the revision it replaces.
+    #[tokio::test]
+    async fn a_desktop_adds_and_removes_a_connect_server() {
+        use dn_connect::remove::RemoveBody;
+        use dn_connect::server::ServerBody;
+        let dir = TempDir::new("connect");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let (node_id, node_key, node_pub) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            (m.id, m.keys.ed25519, m.keys)
+        };
+        let laptop = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let secrets = Arc::clone(&node.secrets);
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        // The catalogue as the desktop app ships it, with the owner's signature.
+        let catalogue = include_str!("../../../desktop/connect/catalogue.json");
+        let sig = include_str!("../../../desktop/connect/catalogue.json.sig").trim();
+        let server = |nonce: u8, replaces: Option<[u8; 16]>, sig: &str| {
+            let (m, s) = ServerBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                catalogue: catalogue.into(),
+                catalogue_sig: sig.into(),
+                entry: "linear".into(),
+                client_id: None,
+                tools_off: vec!["delete_issue".into()],
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectServer {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        let remove = |nonce: u8, replaces: Option<[u8; 16]>| {
+            let (m, s) = RemoveBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                server: "linear".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectRemove {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        let outcome = |m: &Message| match m {
+            Message::ConnectApplied {
+                server, revision, ..
+            } => {
+                format!("applied:{server}:{}", revision.clone().unwrap_or_default())
+            }
+            Message::ConnectRefused { reason, .. } => format!("refused:{reason}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        let revision = |n: u8| dn_connect::hex(&[n; 16]);
+        let ask = |m: Message| send_one(addr, &laptop, &node_key, m);
+
+        // A signature that isn't the owner's is refused; the real one adds the server.
+        let forged = "ab".repeat(64);
+        assert_eq!(
+            outcome(&ask(server(1, None, &forged)).await),
+            "refused:catalogue_signature"
+        );
+        assert_eq!(
+            outcome(&ask(server(2, None, sig)).await),
+            format!("applied:linear:{}", revision(2))
+        );
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].server, "linear");
+        assert_eq!(servers[0].revision, revision(2));
+        assert_eq!(servers[0].tools_off, vec!["delete_issue"]);
+        assert_eq!(servers[0].signer, laptop.id().to_hex());
+        // A change that doesn't name the revision is refused; naming it replaces the server.
+        assert_eq!(
+            outcome(&ask(server(3, None, sig)).await),
+            "refused:superseded"
+        );
+        assert_eq!(
+            outcome(&ask(server(4, Some([2; 16]), sig)).await),
+            format!("applied:linear:{}", revision(4))
+        );
+        // The Node's own sign-in: a start for a server it doesn't have, and a callback for a
+        // sign-in it never started, are refused; neither reaches the service.
+        let start = |nonce: u8, server: &str| {
+            let (m, s) = dn_connect::signin::SigninBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                server: server.into(),
+                redirect_uri: "http://127.0.0.1:54321/callback".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectSigninStart {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        assert_eq!(
+            outcome(&ask(start(10, "github")).await),
+            "refused:unknown_server"
+        );
+        let callback = |nonce: u8| {
+            let id = [8u8; 16];
+            let sealed = dn_connect::signin::seal_callback(
+                &node_pub,
+                &id,
+                "http://127.0.0.1:54321/callback?code=c&state=s",
+            )
+            .unwrap();
+            let (m, s) = dn_connect::signin::CallbackBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                server: "linear".into(),
+                signin_id: id,
+                sealed_sha256: dn_connect::signin::sealed_sha256(&sealed),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectCallback {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+                enc: dn_sync::b64::encode(&sealed.enc),
+                ciphertext: dn_sync::b64::encode(&sealed.ciphertext),
+            }
+        };
+        assert_eq!(outcome(&ask(callback(11)).await), "refused:wrong_signin");
+        // That refusal spent nothing it shouldn't: the same message is judged the same way
+        // (the nonce went back with the transaction).
+        assert_eq!(outcome(&ask(callback(11)).await), "refused:wrong_signin");
+        // A removal names the revision too, and a second removal finds nothing.
+        assert_eq!(
+            outcome(&ask(remove(5, Some([2; 16]))).await),
+            "refused:superseded"
+        );
+        // A stored sign-in the Node can't cancel at the service (here: unreadable, so no
+        // request is even made) doesn't keep the server: it is removed, the tokens are
+        // deleted, and the person is told to remove Almend's access themselves.
+        secrets
+            .set(
+                &dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id("linear")),
+                &dn_secrets::Secret::new("not json"),
+            )
+            .unwrap();
+        let Message::ConnectApplied {
+            server, warning, ..
+        } = ask(remove(6, Some([4; 16]))).await
+        else {
+            panic!("expected the removal to apply");
+        };
+        assert_eq!(server, "linear");
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("couldn't cancel this sign-in at")
+                    && w.contains("account settings")),
+            "{warning:?}"
+        );
+        assert_eq!(
+            secrets
+                .get(&dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id(
+                    "linear"
+                )))
+                .unwrap(),
+            None
+        );
+        assert_eq!(
+            outcome(&ask(remove(7, None)).await),
+            "refused:unknown_server"
+        );
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert!(servers.is_empty());
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// One message to the Node as `keys`, and its one answer.
+    async fn send_one(addr: SocketAddr, keys: &DeviceKeys, node: &[u8; 32], m: Message) -> Message {
+        request(addr, keys, node, &[m]).await.unwrap().remove(0)
+    }
+
+    /// `dn-held-answer v1` (design note "Connect on the Node" §3a): a desktop's signed answer
+    /// settles a held call once, and only for exactly what it showed.
+    #[tokio::test]
+    async fn a_desktop_answers_a_held_call_once() {
+        use dn_sync::held_answer::{AnswerBody, call_sha256};
+        let dir = TempDir::new("held-answer");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let hold = |conn: &Connection, tool: &str, to: &str, expires_at: Option<i64>| {
+            dn_jobs::held::hold(
+                conn,
+                &dn_jobs::held::HoldRequest {
+                    job: dn_jobs::JobKey::new(
+                        dn_plugin_api::PluginId::new("brief").unwrap(),
+                        "morning",
+                    ),
+                    run: dn_core::Id::new(),
+                    tool: tool.into(),
+                    arguments: serde_json::json!({ "to": [to] }),
+                    summary: "Send an email".into(),
+                },
+                expires_at,
+                now_secs(),
+            )
+            .unwrap()
+        };
+        let (node_id, node_key, calls) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            let calls: Vec<_> = [
+                ("a", None),
+                ("b", None),
+                ("c", None),
+                ("old", Some(now_secs() - 5)),
+                ("race", None),
+            ]
+            .into_iter()
+            .map(|(to, exp)| hold(&conn, "plugin.brief.send_mail", to, exp))
+            .collect();
+            (m.id, m.keys.ed25519, calls)
+        };
+        let (laptop, other, gone) = (
+            DeviceKeys::generate().unwrap(),
+            DeviceKeys::generate().unwrap(),
+            DeviceKeys::generate().unwrap(),
+        );
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        add_device(&dir.0, &other.public(), "Other");
+        add_device(&dir.0, &gone.public(), "Gone");
+        {
+            let conn = dn_store::open(
+                &dir.0.join(config::DATABASE_FILE),
+                &[
+                    MigrationSet::new("sync", dn_sync::migrations()),
+                    MigrationSet::new("jobs", dn_jobs::migrations()),
+                ],
+            )
+            .unwrap();
+            DeviceList::remove(&conn, gone.id(), dn_store::now_ms()).unwrap();
+        }
+        let node = started(&dir.0).await;
+        let db = node.db.clone();
+        let addr = node.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        let answer = |keys: &DeviceKeys,
+                      call: &dn_jobs::held::HeldApproval,
+                      nonce: u8,
+                      allow: bool,
+                      hash: Option<[u8; 32]>| {
+            let id = call.id.to_string();
+            let (message, signature) = AnswerBody {
+                node: node_id,
+                signer: keys.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                call_sha256: hash
+                    .unwrap_or_else(|| call_sha256(&id, &call.tool, &call.arguments, &[])),
+                approval: id,
+                allow,
+            }
+            .sign(keys)
+            .unwrap();
+            Message::HeldAnswer {
+                message: dn_sync::b64::encode(&message),
+                signature: dn_sync::b64::encode(&signature),
+            }
+        };
+        let outcome = |m: &Message| match m {
+            Message::HeldAnswered { state } => state.clone(),
+            Message::HeldAnswerRefused { reason, .. } => format!("refused:{reason}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        let state_of = |call: &dn_jobs::held::HeldApproval| {
+            dn_jobs::held::get(&lock(&db), call.id).unwrap().state
+        };
+
+        // An allow settles it; the same message again, or another one for it, doesn't.
+        let first = answer(&laptop, &calls[0], 1, true, None);
+        assert_eq!(
+            outcome(&send_one(addr, &laptop, &node_key, first.clone()).await),
+            "approved"
+        );
+        assert_eq!(state_of(&calls[0]), dn_jobs::held::HeldState::Approved);
+        assert_eq!(
+            outcome(&send_one(addr, &laptop, &node_key, first).await),
+            "refused:replayed"
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &other,
+                    &node_key,
+                    answer(&other, &calls[0], 2, true, None)
+                )
+                .await
+            ),
+            "refused:not_held"
+        );
+        // An answer for other arguments settles nothing; the right one denies.
+        let other_args = call_sha256(
+            &calls[1].id.to_string(),
+            &calls[1].tool,
+            "{\"to\":[\"x\"]}",
+            &[],
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[1], 3, true, Some(other_args))
+                )
+                .await
+            ),
+            "refused:call_changed"
+        );
+        assert_eq!(state_of(&calls[1]), dn_jobs::held::HeldState::Held);
+        // An answer that names other origins than the call has is for something else.
+        let with_origin = call_sha256(
+            &calls[1].id.to_string(),
+            &calls[1].tool,
+            &calls[1].arguments,
+            &["mcp:gmail".into()],
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[1], 4, true, Some(with_origin))
+                )
+                .await
+            ),
+            "refused:call_changed"
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[1], 5, false, None)
+                )
+                .await
+            ),
+            "denied"
+        );
+        assert_eq!(state_of(&calls[1]), dn_jobs::held::HeldState::Denied);
+        // A device that was removed signs nothing, even over a member's connection.
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&gone, &calls[2], 6, true, None)
+                )
+                .await
+            ),
+            "refused:not_a_member"
+        );
+        assert_eq!(state_of(&calls[2]), dn_jobs::held::HeldState::Held);
+        // A call that ran out of time isn't answered.
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[3], 7, true, None)
+                )
+                .await
+            ),
+            "refused:expired"
+        );
+        // Two answers at once settle the call once.
+        let (a, b) = tokio::join!(
+            send_one(
+                addr,
+                &laptop,
+                &node_key,
+                answer(&laptop, &calls[4], 8, true, None)
+            ),
+            send_one(
+                addr,
+                &other,
+                &node_key,
+                answer(&other, &calls[4], 9, false, None)
+            ),
+        );
+        let mut both = [outcome(&a), outcome(&b)];
+        both.sort();
+        assert!(
+            both[0] == "approved" && both[1] == "refused:not_held"
+                || both[0] == "denied" && both[1] == "refused:not_held",
+            "{both:?}"
         );
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
@@ -2782,7 +3280,10 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.4"), "{reason}");
+        assert!(
+            reason.contains(&format!("protocol 1.{}", transport::PROTOCOL_MINOR)),
+            "{reason}"
+        );
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();
@@ -2970,6 +3471,8 @@ mod tests {
             group: node.group.clone(),
             records: node.records.clone(),
             addon_grants: node.addon_grants.clone(),
+            signins: node.signins.clone(),
+            tools: node.tools.clone(),
             scheduler: node.scheduler.clone(),
         };
         let failing = shared(Arc::new(NoWrites(node.secrets.clone())));
@@ -3007,6 +3510,8 @@ mod tests {
             #[cfg(unix)]
             recheck: node.recheck.clone(),
             addon_grants: node.addon_grants.clone(),
+            signins: node.signins.clone(),
+            tools: node.tools.clone(),
             scheduler: node.scheduler.clone(),
         }
     }

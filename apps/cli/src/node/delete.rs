@@ -71,6 +71,7 @@ fn open_db(data_dir: &Path) -> Result<dn_store::Connection, String> {
         &[
             MigrationSet::new("sync", dn_sync::migrations()),
             MigrationSet::new("jobs", dn_jobs::migrations()),
+            MigrationSet::new("connect", dn_connect::store::migrations()),
         ],
     )
     .map_err(|e| format!("couldn't open the Node's database: {e}"))
@@ -186,6 +187,101 @@ fn delete_keys(
         );
     }
     Ok(deleted)
+}
+
+/// Ends the Node's sign-in to every Connect server at its service and deletes the tokens,
+/// before anything else is deleted (design note "Connect on the Node", section 5). It never
+/// stops halfway: a server it can't read, a service that can't be reached or has no way to
+/// cancel a sign-in, and a locked secret store each print what the person must do
+/// themselves ("remove Almend's access in your ‹service› account settings") and the next
+/// server goes on. The Node's own tokens are deleted either way. Returns how many sign-ins
+/// the services ended.
+pub async fn end_connect_sign_ins(data_dir: &Path, env: server::Env<'_>) -> Result<usize, String> {
+    let config = NodeConfig::load(data_dir)?;
+    if !data_dir.join(DATABASE_FILE).exists() {
+        return Ok(0);
+    }
+    let rows = match open_db(data_dir)
+        .and_then(|c| dn_connect::store::list(&c).map_err(|e| e.to_string()))
+    {
+        Ok(rows) => rows,
+        Err(e) => {
+            eprintln!(
+                "dn node: couldn't read the Node's Connect servers ({e}); their sign-ins can't \
+                 be cancelled here. Remove Almend's access in the account settings of each \
+                 service you connected"
+            );
+            return Ok(0);
+        }
+    };
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    let key = dn_connect::pinned_catalogue_key().ok().flatten();
+    // What names a server to the person: its service when its entry can be read.
+    let entry_of = |row: &dn_connect::store::StoredServer| {
+        key.as_ref()
+            .and_then(|k| dn_connect::server::stored_entry(&row.message, k).ok())
+    };
+    let by_hand = |row: &dn_connect::store::StoredServer, why: &str| {
+        let service = entry_of(row).map_or_else(|| row.server.clone(), |e| e.service);
+        eprintln!(
+            "dn node: {why} for {}; remove Almend's access in your {service} account settings",
+            row.server
+        );
+    };
+    let store = match server::open(&config.secrets.choice(), data_dir, env) {
+        Ok(s) if !s.report().locked => s,
+        Ok(_) => {
+            for row in &rows {
+                by_hand(
+                    row,
+                    "the secret store is locked, so the sign-in can't be cancelled",
+                );
+            }
+            return Ok(0);
+        }
+        Err(e) => {
+            for row in &rows {
+                by_hand(row, &format!("the secret store couldn't be opened ({e})"));
+            }
+            return Ok(0);
+        }
+    };
+    let store: std::sync::Arc<dyn server::ServerStore> = std::sync::Arc::from(store);
+    let secrets = store as std::sync::Arc<dyn SecretStore>;
+    let oauth = dn_tools::OAuthManager::new(std::sync::Arc::new(dn_tools::DnSecrets(secrets)))
+        .named("Almend Node");
+    let mut ended = 0;
+    for row in rows {
+        let Some(entry) = entry_of(&row) else {
+            by_hand(
+                &row,
+                "its entry couldn't be read, so the sign-in can't be cancelled",
+            );
+            continue;
+        };
+        let cfg = dn_connect::mcp_config(&entry);
+        match tokio::time::timeout(std::time::Duration::from_secs(30), oauth.revoke(&cfg)).await {
+            Ok(Ok(dn_tools::oauth::Revoked::Done)) => ended += 1,
+            Ok(Ok(dn_tools::oauth::Revoked::NothingStored)) => {}
+            Ok(Ok(dn_tools::oauth::Revoked::NoEndpoint)) => {
+                eprintln!(
+                    "dn node: {}",
+                    super::connect_messages::no_revocation_warning(&entry.service)
+                );
+            }
+            Ok(Err(e)) => by_hand(&row, &format!("the service couldn't end the sign-in ({e})")),
+            Err(_) => by_hand(&row, "the service didn't answer in time"),
+        }
+        if let Err(e) = oauth.sign_out(&cfg).await {
+            eprintln!(
+                "dn node: couldn't delete the tokens for {}: {e}",
+                row.server
+            );
+        }
+    }
+    Ok(ended)
 }
 
 /// Deletes everything. The caller has checked that the Node is stopped and that the person
