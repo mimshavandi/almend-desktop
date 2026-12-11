@@ -77,8 +77,9 @@ pub struct Addons {
     /// One-time consents to let an add-on use a cloud model: (token, add-on, issued).
     cloud_consents: Mutex<Vec<(String, PluginId, std::time::Instant)>>,
     /// Add-ons whose last model run was refused by "Local models only": shown on their page
-    /// and row until a run gets a model or the switch goes off.
-    cloud_refused: Mutex<std::collections::HashSet<PluginId>>,
+    /// and row until a run gets a model or the switch goes off, with the name of the slot
+    /// whose model was refused ("Chat" or "Background").
+    cloud_refused: Mutex<std::collections::HashMap<PluginId, &'static str>>,
     /// Each add-on's own database, once opened (#600).
     pub(crate) dbs: db::Dbs,
     /// Add-on views: who listens for redraws, and what each view last drew (#534).
@@ -87,10 +88,10 @@ pub struct Addons {
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
 /// System, AddonsSettings).
-pub fn cloud_refused_text(name: &str) -> String {
+pub fn cloud_refused_text(name: &str, slot: &str) -> String {
     format!(
-        "{name} didn\u{2019}t run: your Chat model is in the cloud and \u{201c}Local models \
-         only\u{201d} is on. Choose a local Chat model, or turn off \u{201c}Local models \
+        "{name} didn\u{2019}t run: your {slot} model is in the cloud and \u{201c}Local models \
+         only\u{201d} is on. Choose a local {slot} model, or turn off \u{201c}Local models \
          only\u{201d} for {name}."
     )
 }
@@ -477,12 +478,11 @@ impl Addons {
     }
 
     /// Records whether `plugin`'s last model run was refused by "Local models only".
-    pub(crate) fn note_cloud_refused(&self, plugin: &PluginId, refused: bool) {
+    pub(crate) fn note_cloud_refused(&self, plugin: &PluginId, refused: Option<&'static str>) {
         let mut s = lock(&self.cloud_refused);
-        let changed = if refused {
-            s.insert(plugin.clone())
-        } else {
-            s.remove(plugin)
+        let changed = match refused {
+            Some(slot) => s.insert(plugin.clone(), slot) != Some(slot),
+            None => s.remove(plugin).is_some(),
         };
         drop(s);
         if changed {
@@ -490,8 +490,8 @@ impl Addons {
         }
     }
 
-    fn refused(&self, plugin: &PluginId) -> bool {
-        lock(&self.cloud_refused).contains(plugin)
+    fn refused(&self, plugin: &PluginId) -> Option<&'static str> {
+        lock(&self.cloud_refused).get(plugin).copied()
     }
 
     fn installed(&self, id: &str) -> Result<PluginId, String> {
@@ -534,7 +534,7 @@ impl Addons {
             ));
         }
         store::allow_cloud_models(&db, &plugin).map_err(|e| e.to_string())?;
-        self.note_cloud_refused(&plugin, false);
+        self.note_cloud_refused(&plugin, None);
         Ok(())
     }
 
@@ -917,7 +917,12 @@ pub struct AddonSummary {
     pub cloud_refused: Option<String>,
 }
 
-fn summary(e: &Entry, st: &store::AddonState, waiting: usize, refused: bool) -> AddonSummary {
+fn summary(
+    e: &Entry,
+    st: &store::AddonState,
+    waiting: usize,
+    refused: Option<&str>,
+) -> AddonSummary {
     let state = if e.not_running.is_some() {
         "not_running"
     } else if !st.enabled {
@@ -935,7 +940,7 @@ fn summary(e: &Entry, st: &store::AddonState, waiting: usize, refused: bool) -> 
             && (st.asked_version.is_none() || !store::not_asked(st, &e.manifest).is_empty()),
         waiting,
         has_jobs: e.registrations.as_ref().is_some_and(|r| !r.jobs.is_empty()),
-        cloud_refused: refused.then(|| cloud_refused_text(&e.manifest.name)),
+        cloud_refused: refused.map(|slot| cloud_refused_text(&e.manifest.name, slot)),
     }
 }
 
