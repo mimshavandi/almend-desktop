@@ -483,6 +483,7 @@ pub fn put_back(state: &AppState, search_id: Id, chosen: &[usize]) -> IpcResult<
             finish_reason: None,
             error: None,
             web_citations: vec![],
+            search_suggestions: None,
         },
         &found.origins,
     )?;
