@@ -274,13 +274,19 @@ fn local_models_only_goes_off_only_with_a_one_time_consent() {
         assert!(e.contains("needs your consent"), "{e}");
         assert!(local(&st));
         // Another add-on's consent doesn't work for this one.
-        let theirs = st.addons.begin_cloud_consent("other").unwrap();
+        let theirs = st
+            .addons
+            .begin_cloud_consent("other", Default::default())
+            .unwrap();
         assert!(
             st.addons
                 .set_models_local_only(&st, "notes", false, Some(&theirs))
                 .is_err()
         );
-        let token = st.addons.begin_cloud_consent("notes").unwrap();
+        let token = st
+            .addons
+            .begin_cloud_consent("notes", Default::default())
+            .unwrap();
         assert_eq!(token.len(), 32);
         st.addons
             .set_models_local_only(&st, "notes", false, Some(&token))
@@ -296,7 +302,28 @@ fn local_models_only_goes_off_only_with_a_one_time_consent() {
                 .is_err()
         );
         assert!(local(&st), "on again needs no consent");
-        assert!(st.addons.begin_cloud_consent("missing").is_err());
+        assert!(
+            st.addons
+                .begin_cloud_consent("missing", Default::default())
+                .is_err()
+        );
+        // Scenario C: allowing records the providers the dialog showed (bound when it began),
+        // whatever the settings are by the time the person answers.
+        let shown = store::CloudProviders {
+            chat: Some("byok:openai".into()),
+            background: None,
+        };
+        let token = st
+            .addons
+            .begin_cloud_consent("notes", shown.clone())
+            .unwrap();
+        st.addons
+            .set_models_local_only(&st, "notes", false, Some(&token))
+            .unwrap();
+        assert_eq!(
+            store::cloud_consent(&st.db().unwrap(), &id).unwrap(),
+            (store::CLOUD_CONSENT_BOTH, shown)
+        );
     });
 }
 
