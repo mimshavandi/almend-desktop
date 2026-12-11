@@ -15,8 +15,11 @@
 //!   so the host reserves it under one lock before the call: concurrent embeds can't go over.
 //!   A model run's cost is only known after it, so one already under way can go over, and
 //!   what it used counts, so the next run waits.
-//! - **No budget set means no limit.** A host that requires a budget before a job can be
-//!   turned on checks [`daily_budget`] itself.
+//! - **No budget set means no job runs.** [`check`] answers [`Check::NoBudget`], so a
+//!   scheduled run, "Run now", a catch-up and a run that was already on all wait until the
+//!   person sets a budget. It is enforced here, in the scheduler's one start check, so every
+//!   host (the desktop app and `dn node run`) has it, and removing the budget or turning an
+//!   add-on off and on can't get around it.
 //!
 //! The day is the local calendar day of the scheduler's clock, so it follows the time zone
 //! and daylight saving like the schedules do.
@@ -142,8 +145,10 @@ pub fn expected(conn: &Connection, key: &JobKey) -> Result<u64> {
 /// Whether a run of `key` may start on `day`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Check {
-    /// No budget, or the run fits.
+    /// The run fits.
     Fits,
+    /// No budget is set, so no job starts ([`no_budget_message`]).
+    NoBudget,
     /// The run doesn't fit: `used` of `budget` tokens are gone today, and the job is expected
     /// to need `expected`.
     Over {
@@ -156,7 +161,7 @@ pub enum Check {
 /// The check before a run starts.
 pub fn check(conn: &Connection, key: &JobKey, day: i64) -> Result<Check> {
     let Some(budget) = daily_budget(conn)? else {
-        return Ok(Check::Fits);
+        return Ok(Check::NoBudget);
     };
     let used = used(conn, day)?;
     let expected = expected(conn, key)?;
@@ -168,6 +173,12 @@ pub fn check(conn: &Connection, key: &JobKey, day: i64) -> Result<Check> {
         });
     }
     Ok(Check::Fits)
+}
+
+/// The reason a run skipped for want of a budget shows, in the user's words.
+pub fn no_budget_message() -> String {
+    "Not started: no daily token budget is set. Set one in Settings › Add-ons, and jobs run again at their next time."
+        .to_owned()
 }
 
 /// The reason a skipped run shows, in the user's words.
@@ -191,6 +202,29 @@ pub(crate) fn delete_plugin(conn: &Connection, plugin: &dn_plugin_api::PluginId)
         [plugin.as_str()],
     )?;
     Ok(())
+}
+
+/// When today's usage reached `budget`, as the time (Unix seconds) the run that took it over
+/// finished (or started, if it hasn't finished). `None` while usage is under the budget.
+/// `day_start` is the start of local day `day` (Unix seconds): a run that began yesterday and
+/// used tokens after midnight isn't shown at yesterday's time.
+pub fn reached_at(conn: &Connection, day: i64, day_start: i64, budget: u64) -> Result<Option<i64>> {
+    let mut st = conn.prepare(
+        "SELECT u.tokens, MAX(COALESCE(r.finished_at, r.started_at), ?2)
+         FROM jobs_usage u JOIN jobs_runs r ON r.id = u.run_id
+         WHERE u.day = ?1 ORDER BY COALESCE(r.finished_at, r.started_at), u.run_id",
+    )?;
+    let mut total: u64 = 0;
+    for row in st.query_map(params![day, day_start], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+    })? {
+        let (tokens, at) = row?;
+        total = total.saturating_add(u64::try_from(tokens).unwrap_or(0));
+        if total >= budget {
+            return Ok(Some(at));
+        }
+    }
+    Ok(None)
 }
 
 /// Deletes the usage of runs older than `before_day`, which the budget no longer needs
@@ -280,13 +314,13 @@ mod tests {
     }
 
     #[test]
-    fn no_budget_means_no_limit() {
+    fn no_budget_means_nothing_starts() {
         let conn = db();
         let k = key("daily");
         store::set_enabled(&conn, &k, true, 1).unwrap();
         let run = store::start_run(&conn, &k, 5, false, 1, 6).unwrap();
         record_usage(&conn, run, 7, 1_000_000).unwrap();
-        assert_eq!(check(&conn, &k, 7).unwrap(), Check::Fits);
+        assert_eq!(check(&conn, &k, 7).unwrap(), Check::NoBudget);
         set_daily_budget(&conn, Some(10)).unwrap();
         assert_eq!(daily_budget(&conn).unwrap(), Some(10));
         set_daily_budget(&conn, None).unwrap();
@@ -319,6 +353,27 @@ mod tests {
         assert_eq!(used(&conn, 7).unwrap(), 600);
         assert_eq!(forget_before(&conn, 8).unwrap(), 2);
         assert_eq!(used(&conn, 7).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_budget_is_reached_when_the_run_that_took_it_over_ended() {
+        let conn = db();
+        let (a, b) = (key("brief"), key("triage"));
+        for k in [&a, &b] {
+            store::set_enabled(&conn, k, true, 1).unwrap();
+        }
+        let ra = store::start_run(&conn, &a, 5, false, 1, 100).unwrap();
+        record_usage(&conn, ra, 7, 300).unwrap();
+        let rb = store::start_run(&conn, &b, 5, false, 1, 200).unwrap();
+        record_usage(&conn, rb, 7, 300).unwrap();
+        assert_eq!(reached_at(&conn, 7, 0, 700).unwrap(), None);
+        // The second run took the day to 600, and 500 was already passed there.
+        assert_eq!(reached_at(&conn, 7, 0, 500).unwrap(), Some(200));
+        assert_eq!(reached_at(&conn, 7, 0, 300).unwrap(), Some(100));
+        // A run that began before the day started shows the day's start, not yesterday's time.
+        assert_eq!(reached_at(&conn, 7, 150, 300).unwrap(), Some(150));
+        // Another day's usage doesn't count.
+        assert_eq!(reached_at(&conn, 8, 0, 1).unwrap(), None);
     }
 
     #[test]

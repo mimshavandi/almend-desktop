@@ -1293,6 +1293,39 @@ fn a_read_tier_jobs_call_above_its_tier_is_refused_not_held() {
 }
 
 #[test]
+fn a_job_needs_a_daily_token_budget_before_it_can_be_turned_on() {
+    with_state(async |st| {
+        let a = TestAddon::new(
+            "notes",
+            vec![PermissionRequest::Jobs],
+            Does::CallMailFromJob,
+        );
+        let manifest = a.m.clone();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let key = dn_jobs::JobKey::new(manifest.id.clone(), "daily");
+        assert_eq!(st.addons.jobs.budget(&st).unwrap().tokens, None);
+        let e = st.addons.jobs.set_enabled(&st, &key, true).unwrap_err();
+        assert_eq!(e, super::jobs::BUDGET_REQUIRED);
+        assert!(
+            st.addons.jobs.set_budget(&st, Some(0)).is_err(),
+            "a budget of nothing would stop every job without saying so"
+        );
+        assert!(
+            st.addons.jobs.set_budget(&st, Some(999)).is_err(),
+            "the window's minimum is the backend's too"
+        );
+        st.addons.jobs.set_budget(&st, Some(1_000)).unwrap();
+        st.addons.jobs.set_budget(&st, Some(50_000)).unwrap();
+        assert_eq!(st.addons.jobs.budget(&st).unwrap().tokens, Some(50_000));
+        st.addons.jobs.set_enabled(&st, &key, true).unwrap();
+        // Taking the budget away leaves the job as it was, and turning it off needs none.
+        st.addons.jobs.set_budget(&st, None).unwrap();
+        st.addons.jobs.set_enabled(&st, &key, false).unwrap();
+        assert!(st.addons.jobs.set_enabled(&st, &key, true).is_err());
+    });
+}
+
+#[test]
 fn an_add_on_replaces_its_held_call_and_an_answer_to_the_old_one_is_refused() {
     with_state(async |st| {
         let a = TestAddon::new(
@@ -1304,6 +1337,7 @@ fn an_add_on_replaces_its_held_call_and_an_answer_to_the_old_one_is_refused() {
         let manifest = a.m.clone();
         Addons::install(&st, vec![Arc::new(a)]);
         let key = dn_jobs::JobKey::new(manifest.id.clone(), "daily");
+        st.addons.jobs.set_budget(&st, Some(1_000_000)).unwrap();
         st.addons.jobs.set_enabled(&st, &key, true).unwrap();
         let (host, _) = Addons::job_host(
             &st,
@@ -1383,6 +1417,7 @@ fn a_jobs_tool_call_is_held_and_runs_once_after_the_person_allows_it() {
         // Turned off meanwhile: allowing it doesn't run it.
         st.addons.set_enabled(&st, "notes", false).unwrap();
         let key = dn_jobs::JobKey::new(manifest.id.clone(), "daily");
+        st.addons.jobs.set_budget(&st, Some(1_000_000)).unwrap();
         st.addons.jobs.set_enabled(&st, &key, true).unwrap();
         let e = st
             .addons
