@@ -6,6 +6,10 @@
 //!   entry's signature and link.
 //! - Two entries naming the same previous entry (a **fork**) can only come from a misused
 //!   Node key. The device stops and says so ([`SyncError::ForkedChain`]).
+//! - Every entry carries the Node's **term** (ADR-0025 §3). The Node's role can move: a
+//!   `Handover` (signed by the old Node) or a `Takeover` (signed by the new one) raises the
+//!   term by one and names the new Node. [`role`] holds those entries, `SetRecovery` and
+//!   their checks.
 //!
 //! **Group keys:**
 //! - `Create` starts epoch 0.
@@ -29,7 +33,13 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
-const CHAIN_VERSION: u32 = 1;
+mod role;
+pub use role::{Handover, SetRecovery, Takeover};
+
+/// The chain format: version 2 adds `term` to every entry, `holder` and `recovery_key` to
+/// `Create` and the events of ADR-0025 §3. Entries of version 1 are still read, as term 0
+/// (see [`read_wire`]); a device on version 1 refuses version 2.
+const CHAIN_VERSION: u32 = 2;
 const WRAP_INFO: &[u8] = b"dn-sync v1 group key";
 /// Most entries a chain may hold, to bound what a device keeps and checks.
 const MAX_ENTRIES: usize = 100_000;
@@ -43,6 +53,49 @@ pub struct Wrapped {
     pub ciphertext: String,
 }
 
+/// A device added to the group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AddBody {
+    pub keys: String,
+    pub name: String,
+    pub kind: String,
+    pub approved_by: Option<String>,
+    /// The current epoch and its key, wrapped to the new device.
+    pub epoch: u32,
+    pub key: Wrapped,
+    /// Every earlier epoch's key, wrapped to the new device (index = epoch), so it can
+    /// read the group's history.
+    pub earlier: Vec<Wrapped>,
+}
+
+/// A device removed from the group.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RemoveBody {
+    pub device: String,
+    pub requested_by: String,
+    /// The last change from it that is accepted.
+    pub last_seq: u64,
+}
+
+/// A new group key, wrapped to each device that should have it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RotateBody {
+    pub epoch: u32,
+    pub keys: Vec<Wrapped>,
+}
+
+/// The group's keys up to the current epoch, wrapped to one device, as `Add` carries them.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HistoryKeys {
+    pub epoch: u32,
+    pub key: Wrapped,
+    pub earlier: Vec<Wrapped>,
+}
+
 /// One membership event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
@@ -52,33 +105,22 @@ pub enum Event {
         /// The Node's two public keys, Ed25519 then X25519.
         node: String,
         name: String,
+        /// The device id of the computer that holds the role, or `null` for a standalone
+        /// Node that has no device key (ADR-0025 §3).
+        holder: Option<String>,
+        /// The public half of the recovery code's key (ADR-0025 §4.7), or `null`.
+        recovery_key: Option<String>,
     },
-    Add {
-        keys: String,
-        name: String,
-        kind: String,
-        approved_by: Option<String>,
-        /// The current epoch and its key, wrapped to the new device.
-        epoch: u32,
-        key: Wrapped,
-        /// Every earlier epoch's key, wrapped to the new device (index = epoch), so it can
-        /// read the group's history.
-        earlier: Vec<Wrapped>,
-    },
-    Remove {
-        device: String,
-        requested_by: String,
-        /// The last change from it that is accepted.
-        last_seq: u64,
-    },
-    Rotate {
-        epoch: u32,
-        keys: Vec<Wrapped>,
-    },
+    Add(AddBody),
+    Remove(RemoveBody),
+    Rotate(RotateBody),
     Rename {
         device: String,
         name: String,
     },
+    Handover(role::Handover),
+    Takeover(Box<role::Takeover>),
+    SetRecovery(role::SetRecovery),
 }
 
 #[derive(Serialize, Deserialize)]
@@ -87,7 +129,36 @@ struct EntryWire {
     v: u32,
     n: u64,
     prev: String,
+    /// The Node's term when the entry was written (0 for the first Node).
+    term: u64,
     event: Event,
+}
+
+/// Reads an entry's bytes. Version 1 entries have no `term`, and `Create` has no `holder` or
+/// `recovery_key`: they are read as term 0 with both `null`. The second value says the entry
+/// was version 1, which [`Chain::append`] only takes before any version 2 entry.
+fn read_wire(bytes: &[u8]) -> Result<(EntryWire, bool)> {
+    let bad = || SyncError::Protocol("unreadable chain entry");
+    let mut value: serde_json::Value = serde_json::from_slice(bytes).map_err(|_| bad())?;
+    let object = value.as_object_mut().ok_or_else(bad)?;
+    let legacy = object.get("v").and_then(serde_json::Value::as_u64) == Some(1);
+    if legacy {
+        if object.contains_key("term") {
+            return Err(bad());
+        }
+        object.insert("term".into(), 0.into());
+        if let Some(event) = object.get_mut("event").and_then(|e| e.as_object_mut())
+            && event.get("event").and_then(serde_json::Value::as_str) == Some("create")
+        {
+            if event.contains_key("holder") || event.contains_key("recovery_key") {
+                return Err(bad());
+            }
+            event.insert("holder".into(), serde_json::Value::Null);
+            event.insert("recovery_key".into(), serde_json::Value::Null);
+        }
+    }
+    let wire = serde_json::from_value(value).map_err(|_| bad())?;
+    Ok((wire, legacy))
 }
 
 /// One signed entry, as it travels and is stored.
@@ -118,15 +189,34 @@ pub struct Member {
     pub removed: Option<u64>,
 }
 
+/// What a chain says now: the members, the Node of each term and the recovery key.
+#[derive(Clone, Debug)]
+struct State {
+    /// The Node of the current term.
+    node: PublicIdentity,
+    /// Every term's Node, by term. A Node identity is used for one term only.
+    nodes: Vec<PublicIdentity>,
+    members: BTreeMap<DeviceId, Member>,
+    epoch: u32,
+    term: u64,
+    /// The computer that holds the role; `None` for a standalone Node.
+    holder: Option<DeviceId>,
+    /// The public key of the recovery code, if there is one.
+    recovery_key: Option<[u8; 32]>,
+    /// A `Handover` was written and the group key isn't rotated yet: the next entry is the
+    /// `Rotate` that leaves the old Node out.
+    must_rotate: bool,
+    /// Version 1 entries are still allowed: no version 2 entry has been applied.
+    legacy_ok: bool,
+}
+
 /// A checked membership chain.
 #[derive(Clone, Debug)]
 pub struct Chain {
     entries: Vec<Entry>,
     hashes: Vec<[u8; 32]>,
     group: GroupId,
-    node: PublicIdentity,
-    members: BTreeMap<DeviceId, Member>,
-    epoch: u32,
+    st: State,
 }
 
 fn parse_identity(text: &str) -> Result<PublicIdentity> {
@@ -183,22 +273,28 @@ fn unwrap(group: &GroupId, epoch: u32, w: &Wrapped, me: &DeviceKeys) -> Result<G
 }
 
 impl Chain {
-    /// Checks a whole chain from its first entry. `node` is the Node this device pinned when
-    /// it paired (from the pairing link): a chain started by any other key is refused, so a
-    /// whole chain made up elsewhere can't take over.
+    /// Checks a whole chain from its first entry. `node` is the Node that started the chain,
+    /// the one this device pinned when it paired (from the pairing link): a chain started by
+    /// any other key is refused, so a whole chain made up elsewhere can't take over. Later
+    /// terms' Nodes come from the chain itself ([`Chain::node`]).
     pub fn from_entries(entries: &[Entry], expected: &PublicIdentity) -> Result<Self> {
         let first = entries.first().ok_or(SyncError::Protocol("empty chain"))?;
-        let wire: EntryWire = serde_json::from_slice(&first.bytes)
-            .map_err(|_| SyncError::Protocol("unreadable chain entry"))?;
+        let (wire, _) = read_wire(&first.bytes)?;
         let Event::Create {
             group,
             node,
+            holder,
+            recovery_key,
             name: _,
         } = &wire.event
         else {
             return Err(SyncError::Protocol("a chain starts with Create"));
         };
-        if wire.v != CHAIN_VERSION || wire.n != 0 || !wire.prev.is_empty() {
+        if !matches!(wire.v, 1 | CHAIN_VERSION)
+            || wire.n != 0
+            || !wire.prev.is_empty()
+            || wire.term != 0
+        {
             return Err(SyncError::Protocol("bad first chain entry"));
         }
         let created_by = parse_identity(node)?;
@@ -209,13 +305,26 @@ impl Chain {
         node.verify(&first.bytes, &first.signature)?;
         let group =
             GroupId(b64::decode_array::<16>(group).ok_or(SyncError::Protocol("bad group id"))?);
+        let holder = holder.as_deref().map(device).transpose()?;
+        let recovery_key = recovery_key
+            .as_deref()
+            .map(role::parse_recovery_key)
+            .transpose()?;
         let mut chain = Self {
             entries: Vec::new(),
             hashes: Vec::new(),
             group,
-            node,
-            members: BTreeMap::new(),
-            epoch: 0,
+            st: State {
+                node,
+                nodes: vec![node],
+                members: BTreeMap::new(),
+                epoch: 0,
+                term: 0,
+                holder,
+                recovery_key,
+                must_rotate: false,
+                legacy_ok: true,
+            },
         };
         for entry in entries {
             chain.append(entry.clone())?;
@@ -223,16 +332,21 @@ impl Chain {
         Ok(chain)
     }
 
-    /// Adds the next entry from the Node. An entry already held is a no-op; a different
-    /// entry at a position already held is a fork.
+    /// Adds the next entry. An entry already held is a no-op; a different entry at a
+    /// position already held is a fork. The entry is checked against the Node of its term:
+    /// the current Node for every entry but a `Takeover`, which the new Node signs, and the
+    /// chain is left as it was if any check fails.
     pub fn append(&mut self, entry: Entry) -> Result<()> {
-        let wire: EntryWire = serde_json::from_slice(&entry.bytes)
-            .map_err(|_| SyncError::Protocol("unreadable chain entry"))?;
-        if wire.v != CHAIN_VERSION {
+        let (wire, legacy) = read_wire(&entry.bytes)?;
+        if !matches!(wire.v, 1 | CHAIN_VERSION) {
             return Err(SyncError::Protocol("unknown chain version"));
         }
         let n = usize::try_from(wire.n).map_err(|_| SyncError::Protocol("bad chain index"))?;
-        self.node.verify(&entry.bytes, &entry.signature)?;
+        let signer = match &wire.event {
+            Event::Takeover(t) => parse_identity(&t.new_node)?,
+            _ => self.st.node,
+        };
+        signer.verify(&entry.bytes, &entry.signature)?;
         if n < self.entries.len() {
             return if self.entries[n] == entry {
                 Ok(())
@@ -243,28 +357,66 @@ impl Chain {
         if n != self.entries.len() || n >= MAX_ENTRIES {
             return Err(SyncError::Protocol("chain entry out of order"));
         }
-        let prev = if n == 0 {
-            String::new()
-        } else {
-            b64::encode(&self.hashes[n - 1])
-        };
+        let prev = self.head_hash_text();
         if wire.prev != prev {
             return Err(SyncError::ForkedChain);
         }
-        self.apply(&wire.event, n == 0)?;
-        self.hashes.push(entry.hash());
-        self.entries.push(entry);
-        Ok(())
+        if legacy
+            && (!self.st.legacy_ok
+                || matches!(
+                    wire.event,
+                    Event::Handover(_) | Event::Takeover(_) | Event::SetRecovery(_)
+                ))
+        {
+            return Err(SyncError::Protocol(
+                "a version 1 entry has no handover, takeover or recovery change and can't follow a version 2 entry",
+            ));
+        }
+        let hash = entry.hash();
+        let before = self.st.clone();
+        match self.apply(&wire, &prev, &hash) {
+            Ok(()) => {
+                self.st.legacy_ok &= legacy;
+                self.hashes.push(hash);
+                self.entries.push(entry);
+                Ok(())
+            }
+            Err(e) => {
+                self.st = before;
+                Err(e)
+            }
+        }
     }
 
-    fn apply(&mut self, event: &Event, first: bool) -> Result<()> {
-        match event {
+    /// The hash of the last entry as written in `prev` and `based_on`; empty for none.
+    fn head_hash_text(&self) -> String {
+        self.hashes
+            .last()
+            .map(|h| b64::encode(h))
+            .unwrap_or_default()
+    }
+
+    fn apply(&mut self, wire: &EntryWire, prev: &str, _hash: &[u8; 32]) -> Result<()> {
+        let first = wire.n == 0;
+        let in_term = |st: &State| {
+            if wire.term == st.term {
+                Ok(())
+            } else {
+                Err(SyncError::Protocol("an entry names another Node term"))
+            }
+        };
+        if self.st.must_rotate && !matches!(wire.event, Event::Rotate(_)) {
+            return Err(SyncError::Protocol(
+                "a handover is followed by a rotation that leaves the old Node out",
+            ));
+        }
+        match &wire.event {
             Event::Create { node, name, .. } => {
                 if !first {
                     return Err(SyncError::Protocol("Create only starts a chain"));
                 }
                 let keys = parse_identity(node)?;
-                self.members.insert(
+                self.st.members.insert(
                     keys.id(),
                     Member {
                         keys,
@@ -275,89 +427,130 @@ impl Chain {
                 );
             }
             _ if first => return Err(SyncError::Protocol("a chain starts with Create")),
-            Event::Add {
-                keys,
-                name,
-                kind,
-                epoch,
-                key,
-                earlier,
-                ..
-            } => {
-                let keys = parse_identity(keys)?;
-                if self.members.contains_key(&keys.id())
-                    || self
-                        .members
-                        .values()
-                        .any(|m| m.keys.ed25519 == keys.ed25519)
-                {
-                    return Err(SyncError::AlreadyPaired);
-                }
-                if *epoch != self.epoch || device(&key.device)? != keys.id() {
-                    return Err(SyncError::Protocol(
-                        "Add must carry the current key for that device",
-                    ));
-                }
-                if earlier.len() != self.epoch as usize
-                    || earlier.iter().any(|w| w.device != key.device)
-                {
-                    return Err(SyncError::Protocol(
-                        "Add must carry every earlier epoch's key for that device",
-                    ));
-                }
-                self.members.insert(
-                    keys.id(),
-                    Member {
-                        keys,
-                        name: name.clone(),
-                        kind: parse_kind(kind)?,
-                        removed: None,
-                    },
-                );
+            Event::Add(add) => {
+                in_term(&self.st)?;
+                self.add_member(add)?;
             }
-            Event::Remove {
-                device: d,
-                last_seq,
-                ..
-            } => {
-                let id = device(d)?;
-                if id == self.node.id() {
+            Event::Remove(r) => {
+                in_term(&self.st)?;
+                let id = device(&r.device)?;
+                if id == self.st.node.id() {
                     return Err(SyncError::Protocol("the Node can't be removed"));
                 }
-                let m = self.members.get_mut(&id).ok_or(SyncError::UnknownDevice)?;
-                if m.removed.is_some() {
-                    return Err(SyncError::Removed);
-                }
-                m.removed = Some(*last_seq);
+                self.remove_member(id, r.last_seq)?;
             }
-            Event::Rotate { epoch, keys } => {
-                if *epoch != self.epoch + 1 {
-                    return Err(SyncError::Protocol("epochs go up by one"));
-                }
-                // Exactly the current members get the new key, and nobody else.
-                let mut want: Vec<String> = self
-                    .members
-                    .iter()
-                    .filter(|(_, m)| m.removed.is_none())
-                    .map(|(id, _)| id.to_hex())
-                    .collect();
-                let mut got: Vec<String> = keys.iter().map(|w| w.device.clone()).collect();
-                want.sort();
-                got.sort();
-                if want != got {
-                    return Err(SyncError::Protocol(
-                        "a rotation must cover exactly the members",
-                    ));
-                }
-                self.epoch = *epoch;
+            Event::Rotate(r) => {
+                in_term(&self.st)?;
+                self.check_rotate(r)?;
+                self.st.epoch = r.epoch;
+                self.st.must_rotate = false;
             }
             Event::Rename { device: d, name } => {
+                in_term(&self.st)?;
                 let m = self
+                    .st
                     .members
                     .get_mut(&device(d)?)
                     .ok_or(SyncError::UnknownDevice)?;
                 name.clone_into(&mut m.name);
             }
+            Event::Handover(h) => self.apply_handover(wire.term, prev, h)?,
+            Event::Takeover(t) => self.apply_takeover(wire.term, prev, t)?,
+            Event::SetRecovery(s) => {
+                in_term(&self.st)?;
+                self.apply_set_recovery(prev, s)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Adds a device with the current key and every earlier epoch's.
+    fn add_member(&mut self, add: &AddBody) -> Result<()> {
+        let keys = parse_identity(&add.keys)?;
+        self.check_new_keys(&keys)?;
+        self.check_history(add.epoch, &add.key, &add.earlier, &keys)?;
+        self.st.members.insert(
+            keys.id(),
+            Member {
+                keys,
+                name: add.name.clone(),
+                kind: parse_kind(&add.kind)?,
+                removed: None,
+            },
+        );
+        Ok(())
+    }
+
+    /// `keys` aren't a member's (nor a Node's of any term, nor share an Ed25519 key with one).
+    fn check_new_keys(&self, keys: &PublicIdentity) -> Result<()> {
+        if self.st.members.contains_key(&keys.id())
+            || self
+                .st
+                .members
+                .values()
+                .any(|m| m.keys.ed25519 == keys.ed25519)
+            || self.st.nodes.iter().any(|n| n.ed25519 == keys.ed25519)
+        {
+            return Err(SyncError::AlreadyPaired);
+        }
+        Ok(())
+    }
+
+    /// The current key and every earlier epoch's, all wrapped to `to`.
+    fn check_history(
+        &self,
+        epoch: u32,
+        key: &Wrapped,
+        earlier: &[Wrapped],
+        to: &PublicIdentity,
+    ) -> Result<()> {
+        if epoch != self.st.epoch || device(&key.device)? != to.id() {
+            return Err(SyncError::Protocol(
+                "Add must carry the current key for that device",
+            ));
+        }
+        if earlier.len() != self.st.epoch as usize || earlier.iter().any(|w| w.device != key.device)
+        {
+            return Err(SyncError::Protocol(
+                "Add must carry every earlier epoch's key for that device",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Marks a member removed after its change `last_seq`.
+    fn remove_member(&mut self, id: DeviceId, last_seq: u64) -> Result<()> {
+        let m = self
+            .st
+            .members
+            .get_mut(&id)
+            .ok_or(SyncError::UnknownDevice)?;
+        if m.removed.is_some() {
+            return Err(SyncError::Removed);
+        }
+        m.removed = Some(last_seq);
+        Ok(())
+    }
+
+    /// A rotation covers exactly the current members, and nobody else.
+    fn check_rotate(&self, r: &RotateBody) -> Result<()> {
+        if r.epoch != self.st.epoch + 1 {
+            return Err(SyncError::Protocol("epochs go up by one"));
+        }
+        let mut want: Vec<String> = self
+            .st
+            .members
+            .iter()
+            .filter(|(_, m)| m.removed.is_none())
+            .map(|(id, _)| id.to_hex())
+            .collect();
+        let mut got: Vec<String> = r.keys.iter().map(|w| w.device.clone()).collect();
+        want.sort();
+        got.sort();
+        if want != got {
+            return Err(SyncError::Protocol(
+                "a rotation must cover exactly the members",
+            ));
         }
         Ok(())
     }
@@ -367,11 +560,38 @@ impl Chain {
     }
 
     pub fn epoch(&self) -> u32 {
-        self.epoch
+        self.st.epoch
     }
 
+    /// The Node of the current term.
     pub fn node(&self) -> PublicIdentity {
-        self.node
+        self.st.node
+    }
+
+    /// How many times the role has moved; 0 for the first Node.
+    pub fn term(&self) -> u64 {
+        self.st.term
+    }
+
+    /// The Node of `term`, if the chain has reached it.
+    pub fn node_at(&self, term: u64) -> Option<PublicIdentity> {
+        self.st.nodes.get(usize::try_from(term).ok()?).copied()
+    }
+
+    /// The device id of the computer that holds the Node role, or `None` for a standalone
+    /// Node without a device key.
+    pub fn holder(&self) -> Option<DeviceId> {
+        self.st.holder
+    }
+
+    /// The public key of the recovery code now in force.
+    pub fn recovery_key(&self) -> Option<[u8; 32]> {
+        self.st.recovery_key
+    }
+
+    /// The hash of the last entry (what `based_on` names).
+    pub fn head(&self) -> Option<[u8; 32]> {
+        self.hashes.last().copied()
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -379,12 +599,13 @@ impl Chain {
     }
 
     pub fn member(&self, id: DeviceId) -> Option<&Member> {
-        self.members.get(&id)
+        self.st.members.get(&id)
     }
 
     /// The devices that are members now (not removed), the Node included.
     pub fn current_members(&self) -> impl Iterator<Item = (DeviceId, &Member)> {
-        self.members
+        self.st
+            .members
             .iter()
             .filter(|(_, m)| m.removed.is_none())
             .map(|(d, m)| (*d, m))
@@ -393,7 +614,8 @@ impl Chain {
     /// The key of an author for checking a signature: any device ever added (a removed
     /// one's earlier changes still verify; [`Chain::accepts`] decides the rest).
     pub fn author_key(&self, author: DeviceId) -> Result<PublicIdentity> {
-        self.members
+        self.st
+            .members
             .get(&author)
             .map(|m| m.keys)
             .ok_or(SyncError::UnknownDevice)
@@ -406,6 +628,7 @@ impl Chain {
             return Err(SyncError::Protocol("a change from another group"));
         }
         let m = self
+            .st
             .members
             .get(&change.author)
             .ok_or(SyncError::UnknownDevice)?;
@@ -419,28 +642,43 @@ impl Chain {
     pub fn key_for(&self, me: &DeviceKeys, epoch: u32) -> Result<GroupKey> {
         let my = me.id().to_hex();
         for entry in &self.entries {
-            let wire: EntryWire = serde_json::from_slice(&entry.bytes)
-                .map_err(|_| SyncError::Protocol("unreadable chain entry"))?;
+            let (wire, _) = read_wire(&entry.bytes)?;
+            // An `Add` and the history a new Node gets carry the current key and every
+            // earlier epoch's; a `Rotate` carries the next one.
+            let mut histories = Vec::new();
             match &wire.event {
-                Event::Add {
-                    epoch: e,
-                    key,
-                    earlier,
-                    ..
-                } if key.device == my && *e >= epoch => {
-                    let w = if *e == epoch {
+                Event::Add(a) => histories.push((a.epoch, &a.key, &a.earlier)),
+                Event::Handover(h) => {
+                    let k = &h.history_keys;
+                    histories.push((k.epoch, &k.key, &k.earlier));
+                }
+                Event::Takeover(t) => {
+                    let k = &t.history_keys;
+                    histories.push((k.epoch, &k.key, &k.earlier));
+                    histories.extend(t.adds.iter().map(|a| (a.epoch, &a.key, &a.earlier)));
+                }
+                _ => {}
+            }
+            for (e, key, earlier) in histories {
+                if key.device == my && e >= epoch {
+                    let w = if e == epoch {
                         key
                     } else {
                         &earlier[epoch as usize]
                     };
                     return unwrap(&self.group, epoch, w, me);
                 }
-                Event::Rotate { epoch: e, keys } if *e == epoch => {
-                    if let Some(w) = keys.iter().find(|w| w.device == my) {
-                        return unwrap(&self.group, epoch, w, me);
-                    }
-                }
-                _ => {}
+            }
+            let rotation = match &wire.event {
+                Event::Rotate(r) => Some(r),
+                Event::Takeover(t) => Some(&t.rotate),
+                _ => None,
+            };
+            if let Some(r) = rotation
+                && r.epoch == epoch
+                && let Some(w) = r.keys.iter().find(|w| w.device == my)
+            {
+                return unwrap(&self.group, epoch, w, me);
             }
         }
         Err(SyncError::Protocol("this device has no key for that epoch"))
@@ -455,39 +693,53 @@ pub struct NodeChain {
 }
 
 impl NodeChain {
-    fn sign(&self, node: &DeviceKeys, event: Event) -> Result<Entry> {
-        let n = self.chain.entries.len() as u64;
-        let prev = self
-            .chain
-            .hashes
-            .last()
-            .map(|h| b64::encode(h))
-            .unwrap_or_default();
+    /// Writes and signs the next entry, as `signer`: the current Node, or for a `Takeover`
+    /// the new one.
+    fn sign(&self, signer: &DeviceKeys, event: Event) -> Result<Entry> {
         let bytes = serde_json::to_vec(&EntryWire {
             v: CHAIN_VERSION,
-            n,
-            prev,
+            n: self.chain.entries.len() as u64,
+            prev: self.chain.head_hash_text(),
+            term: match &event {
+                Event::Handover(_) | Event::Takeover(_) => self.chain.st.term + 1,
+                _ => self.chain.st.term,
+            },
             event,
         })
         .map_err(|_| SyncError::Protocol("encode chain entry"))?;
         Ok(Entry {
-            signature: node.sign(&bytes),
+            signature: signer.sign(&bytes),
             bytes,
         })
     }
 
-    /// A new group with the Node as its first member, and epoch 0's key.
+    /// A new group with the Node as its first member, and epoch 0's key. It has no holder
+    /// and no recovery code; see [`NodeChain::create_with`].
     pub fn create(node: &DeviceKeys, name: &str) -> Result<Self> {
+        Self::create_with(node, name, None, None)
+    }
+
+    /// A new group whose Node is held by the computer `holder` (ADR-0025 §3) and whose
+    /// recovery code has the public key `recovery_key` (§4.7).
+    pub fn create_with(
+        node: &DeviceKeys,
+        name: &str,
+        holder: Option<DeviceId>,
+        recovery_key: Option<[u8; 32]>,
+    ) -> Result<Self> {
         let group = GroupId::random()?;
         let event = Event::Create {
             group: b64::encode(&group.0),
             node: b64::encode(&node.public().to_bytes()),
             name: name.to_owned(),
+            holder: holder.map(|d| d.to_hex()),
+            recovery_key: recovery_key.map(|k| b64::encode(&k)),
         };
         let bytes = serde_json::to_vec(&EntryWire {
             v: CHAIN_VERSION,
             n: 0,
             prev: String::new(),
+            term: 0,
             event,
         })
         .map_err(|_| SyncError::Protocol("encode chain entry"))?;
@@ -539,24 +791,10 @@ impl NodeChain {
         approved_by: Option<DeviceId>,
         earlier_keys: &[GroupKey],
     ) -> Result<Entry> {
-        let key = wrap(&self.chain.group, &self.key, keys)?;
-        if earlier_keys.len() != self.key.epoch as usize
-            || earlier_keys
-                .iter()
-                .enumerate()
-                .any(|(i, k)| k.epoch != i as u32)
-        {
-            return Err(SyncError::Protocol(
-                "every earlier epoch's key is needed to add a device",
-            ));
-        }
-        let earlier = earlier_keys
-            .iter()
-            .map(|k| wrap(&self.chain.group, k, keys))
-            .collect::<Result<Vec<_>>>()?;
+        let (key, earlier) = self.history_for(keys, earlier_keys)?;
         self.push(
             node,
-            Event::Add {
+            Event::Add(AddBody {
                 keys: b64::encode(&keys.to_bytes()),
                 name: name.to_owned(),
                 kind: crate::transport::kind_name(kind).to_owned(),
@@ -564,7 +802,7 @@ impl NodeChain {
                 epoch: self.key.epoch,
                 key,
                 earlier,
-            },
+            }),
         )
     }
 
@@ -579,26 +817,38 @@ impl NodeChain {
     ) -> Result<[Entry; 2]> {
         let removed = self.push(
             node,
-            Event::Remove {
+            Event::Remove(RemoveBody {
                 device: device.to_hex(),
                 requested_by: requested_by.to_hex(),
                 last_seq,
-            },
+            }),
         )?;
+        let rotated = self.rotate(node)?;
+        Ok([removed, rotated])
+    }
+
+    /// A new group key for the members now, as the Node of this term (`node`).
+    pub fn rotate(&mut self, node: &DeviceKeys) -> Result<Entry> {
         let next = GroupKey::generate(self.key.epoch + 1)?;
         let mut keys = Vec::new();
-        for m in self.chain.members.values().filter(|m| m.removed.is_none()) {
+        for m in self
+            .chain
+            .st
+            .members
+            .values()
+            .filter(|m| m.removed.is_none())
+        {
             keys.push(wrap(&self.chain.group, &next, &m.keys)?);
         }
         let rotated = self.push(
             node,
-            Event::Rotate {
+            Event::Rotate(RotateBody {
                 epoch: next.epoch,
                 keys,
-            },
+            }),
         )?;
         self.key = next;
-        Ok([removed, rotated])
+        Ok(rotated)
     }
 }
 
@@ -940,7 +1190,7 @@ mod tests {
         let entry = forged
             .sign(
                 &g.laptop,
-                Event::Add {
+                Event::Add(AddBody {
                     keys: b64::encode(&attacker.public().to_bytes()),
                     name: "Not mine".into(),
                     kind: "desktop".into(),
@@ -948,7 +1198,7 @@ mod tests {
                     epoch: 0,
                     key: wrap(&chain.group(), g.nc.key(), &attacker.public()).unwrap(),
                     earlier: vec![],
-                },
+                }),
             )
             .unwrap();
         assert!(matches!(chain.append(entry), Err(SyncError::BadSignature)));
@@ -986,10 +1236,10 @@ mod tests {
         let only_laptop = vec![wrap(&copy.group(), &next, &g.laptop.public()).unwrap()];
         let entry = partial.sign(
             &g.node,
-            Event::Rotate {
+            Event::Rotate(RotateBody {
                 epoch: 1,
                 keys: only_laptop,
-            },
+            }),
         );
         assert!(copy.append(entry.unwrap()).is_err());
     }
