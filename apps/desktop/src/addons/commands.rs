@@ -182,25 +182,34 @@ pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons
     let _ = ch.close().await;
     let (name, _, addons) = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
     // The Node's connected services, for the rows that let an add-on read what they return.
-    // A Node that can't say (an older one) shows none.
-    let servers = match crate::node::member_channel(state.inner()).await {
+    let listed = match crate::node::member_channel(state.inner()).await {
         Ok((_, _, mut ch)) => {
             let list = dn_sync::transport::request_connect_servers(&mut ch).await;
             let _ = ch.close().await;
-            let names = crate::connect::load().ok();
-            list.unwrap_or_default()
-                .into_iter()
-                .map(|s| {
-                    let service = names
-                        .as_ref()
-                        .and_then(|c| c.entries.iter().find(|e| e.id == s.server))
-                        .map_or_else(|| s.server.clone(), |e| e.service.clone());
-                    (s.server, service)
-                })
-                .collect()
+            list.ok()
         }
-        Err(_) => Vec::new(),
+        Err(_) => None,
     };
+    let names = crate::connect::load().ok();
+    let servers: Vec<(String, String)> = match listed {
+        Some(list) => list.into_iter().map(|s| s.server).collect::<Vec<_>>(),
+        // The list couldn't be read (an older Node, or a channel error): what add-ons read
+        // already is still listed, so saving the dialog doesn't drop it unseen.
+        None => addons
+            .iter()
+            .flat_map(|a| a.origins.iter())
+            .filter_map(|o| o.strip_prefix("mcp:").map(str::to_owned))
+            .collect(),
+    }
+    .into_iter()
+    .map(|id| {
+        let service = names
+            .as_ref()
+            .and_then(|c| c.entries.iter().find(|e| e.id == id))
+            .map_or_else(|| id.clone(), |e| e.service.clone());
+        (id, service)
+    })
+    .collect();
     Ok(super::node_addons::view(&name, &addons, &servers))
 }
 
