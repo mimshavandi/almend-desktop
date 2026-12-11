@@ -1151,6 +1151,8 @@ export interface NodeAddonRow {
 export interface NodeAddons {
   /** The Node's name. */
   node: string;
+  /** Whether the Node has background jobs paused, as it reports. */
+  jobs_paused: boolean;
   addons: NodeAddonRow[];
 }
 
