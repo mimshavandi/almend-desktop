@@ -1,0 +1,468 @@
+//! The parts of `window.almend.files` that don't need a window (ADR-0024 §4.3): the name a
+//! saved file may have, the quarantine mark, the size caps and the one-dialog-at-a-time rule.
+//! The dialogs themselves and the bridge wiring come on top of this.
+
+use dn_core::Id;
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// The most bytes `files.open` hands the artifact.
+pub const MAX_OPEN_BYTES: u64 = 20 * 1024 * 1024;
+/// The most bytes `files.save` writes.
+pub const MAX_SAVE_BYTES: usize = 20 * 1024 * 1024;
+/// How long an artifact waits after the person cancels a dialog before it may ask again.
+pub const PAUSE_AFTER_CANCEL: Duration = Duration::from_secs(5);
+/// The longest file name the host accepts, in characters.
+const MAX_NAME: usize = 100;
+
+/// Why a suggested name was refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NameError {
+    Empty,
+    TooLong,
+    /// A character outside letters, digits, space, `-`, `_`, `.`, `(` and `)`: path
+    /// separators, control and invisible characters among them.
+    Character(char),
+    LeadingDot,
+    TrailingDotOrSpace,
+    /// A name Windows treats as a device (`CON`, `NUL`, `COM1` …), with or without an extension.
+    Reserved,
+}
+
+/// The name a save will use, and whether the host had to change it.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SaveName {
+    pub name: String,
+    /// `.txt` was added because the name ends like a program or script. The confirm shows the
+    /// final name, so this is never a surprise.
+    pub made_safe: bool,
+}
+
+/// Endings that make a file something a double-click may run (or open in a script host).
+const PROGRAM_ENDINGS: &[&str] = &[
+    "app",
+    "command",
+    "sh",
+    "bash",
+    "zsh",
+    "fish",
+    "csh",
+    "ksh",
+    "desktop",
+    "exe",
+    "com",
+    "scr",
+    "bat",
+    "cmd",
+    "ps1",
+    "psm1",
+    "lnk",
+    "jar",
+    "msi",
+    "msp",
+    "vbs",
+    "vbe",
+    "js",
+    "jse",
+    "wsf",
+    "wsh",
+    "reg",
+    "pif",
+    "dll",
+    "cpl",
+    "hta",
+    "msc",
+    "gadget",
+    "appref-ms",
+    "py",
+    "pyw",
+    "rb",
+    "pl",
+    "scpt",
+    "scptd",
+    "workflow",
+    "action",
+    "tool",
+    "terminal",
+    "run",
+    "bin",
+    "appimage",
+    "url",
+    "webloc",
+    "inetloc",
+    "pkg",
+    "dmg",
+    "chm",
+    "iso",
+    "ps1xml",
+    "psc1",
+    "cab",
+];
+
+/// Whether the host may save a file under `suggested`, and under what final name.
+///
+/// An allow-list, not a block-list: only letters, digits, space and `-_.()` pass, at most 100
+/// characters, no leading dot, no trailing dot or space, no Windows device name.
+pub fn save_name(suggested: &str) -> Result<SaveName, NameError> {
+    if suggested.is_empty() {
+        return Err(NameError::Empty);
+    }
+    if suggested.chars().count() > MAX_NAME {
+        return Err(NameError::TooLong);
+    }
+    if let Some(c) = suggested
+        .chars()
+        .find(|c| !(c.is_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.' | '(' | ')')))
+    {
+        return Err(NameError::Character(c));
+    }
+    if suggested.starts_with('.') {
+        return Err(NameError::LeadingDot);
+    }
+    if suggested.ends_with('.') || suggested.ends_with(' ') {
+        return Err(NameError::TrailingDotOrSpace);
+    }
+    // The device check looks at the part before the first dot, ignoring trailing spaces.
+    let stem = suggested
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let numbered = |p: &str| {
+        stem.strip_prefix(p)
+            .is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || numbered("COM")
+        || numbered("LPT")
+    {
+        return Err(NameError::Reserved);
+    }
+    let ending = suggested
+        .rsplit_once('.')
+        .map(|(_, e)| e.to_ascii_lowercase())
+        .unwrap_or_default();
+    if PROGRAM_ENDINGS.contains(&ending.as_str()) {
+        return Ok(SaveName {
+            name: format!("{suggested}.txt"),
+            made_safe: true,
+        });
+    }
+    Ok(SaveName {
+        name: suggested.to_string(),
+        made_safe: false,
+    })
+}
+
+/// Marks a file the host just saved as downloaded, so Gatekeeper (macOS) or SmartScreen
+/// (Windows) check it before it runs. Linux has no such mark. `path` must be absolute (it
+/// comes from the person's save dialog).
+pub fn mark_downloaded(path: &Path) -> std::io::Result<()> {
+    if !path.is_absolute() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "the saved file's path isn't absolute",
+        ));
+    }
+    mark(path)
+}
+
+#[cfg(target_os = "macos")]
+fn mark(path: &Path) -> std::io::Result<()> {
+    use std::process::{Command, Stdio};
+    // Flags 0081: downloaded, user hasn't approved it. Called by absolute path with the file
+    // as its own argument, never through a shell.
+    let seconds = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let value = format!("0081;{seconds:x};Almend;");
+    let out = Command::new("/usr/bin/xattr")
+        .arg("-w")
+        .arg("com.apple.quarantine")
+        .arg(value)
+        .arg(path)
+        .stdin(Stdio::null())
+        .output()?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(std::io::Error::other(format!(
+            "xattr failed: {}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        )))
+    }
+}
+
+#[cfg(windows)]
+fn mark(path: &Path) -> std::io::Result<()> {
+    // The Zone.Identifier stream, ZoneId 3 (Internet).
+    let mut stream = path.as_os_str().to_os_string();
+    stream.push(":Zone.Identifier");
+    std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+fn mark(_path: &Path) -> std::io::Result<()> {
+    // Linux has no download mark the desktop checks; the executable-name refusal and the
+    // person's own dialog are the controls there (ADR-0024 §4.3).
+    Ok(())
+}
+
+/// A size as a person reads it: "812 bytes", "1.2 MB".
+pub fn size_text(bytes: u64) -> String {
+    const KB: f64 = 1024.0;
+    let b = bytes as f64;
+    if bytes < 1024 {
+        format!("{bytes} bytes")
+    } else if b < KB * KB {
+        format!("{:.1} KB", b / KB)
+    } else {
+        format!("{:.1} MB", b / (KB * KB))
+    }
+}
+
+/// The native confirm before the save dialog. `title` must already be sanitised (one short
+/// plain line), as the title in the model's system line is.
+pub fn save_confirm_text(name: &SaveName, bytes: u64, title: &str) -> String {
+    let mut text = format!("Save {} ({}) from {}?", name.name, size_text(bytes), title);
+    if name.made_safe {
+        text.push_str("\n\nThe name ends like a program, so \u{201c}.txt\u{201d} was added.");
+    }
+    text
+}
+
+/// Why a dialog can't open now.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DialogRefused {
+    /// A dialog of this artifact is already open.
+    InFlight,
+    /// The person cancelled one a moment ago.
+    Paused,
+}
+
+/// One dialog at a time per artifact, and a pause after a cancel, so an artifact can't stack
+/// dialogs or nag.
+#[derive(Default)]
+pub struct Dialogs(Arc<Mutex<HashMap<Id, Slot>>>);
+
+#[derive(Default)]
+struct Slot {
+    open: bool,
+    paused_until: Option<Instant>,
+}
+
+impl Dialogs {
+    /// Takes the artifact's one dialog, until the guard is dropped.
+    pub fn begin(&self, artifact: Id, now: Instant) -> Result<DialogGuard, DialogRefused> {
+        let mut map = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let slot = map.entry(artifact).or_default();
+        if slot.open {
+            return Err(DialogRefused::InFlight);
+        }
+        if slot.paused_until.is_some_and(|until| now < until) {
+            return Err(DialogRefused::Paused);
+        }
+        slot.open = true;
+        Ok(DialogGuard {
+            map: Arc::clone(&self.0),
+            artifact,
+        })
+    }
+}
+
+/// The artifact's open dialog. Dropping it frees the slot; [`Self::cancelled`] also starts the
+/// pause.
+pub struct DialogGuard {
+    map: Arc<Mutex<HashMap<Id, Slot>>>,
+    artifact: Id,
+}
+
+impl DialogGuard {
+    /// The person cancelled: the artifact may not ask again for [`PAUSE_AFTER_CANCEL`].
+    pub fn cancelled(self, now: Instant) {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        map.entry(self.artifact).or_default().paused_until = Some(now + PAUSE_AFTER_CANCEL);
+    }
+}
+
+impl Drop for DialogGuard {
+    fn drop(&mut self) {
+        let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(slot) = map.get_mut(&self.artifact) {
+            slot.open = false;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ok(name: &str) -> SaveName {
+        save_name(name).unwrap_or_else(|e| panic!("{name:?}: {e:?}"))
+    }
+
+    #[test]
+    fn plain_names_pass_unchanged() {
+        for n in [
+            "report.pdf",
+            "Quarterly plan (v2).md",
+            "data_2026-12.csv",
+            "Übersicht.txt",
+            "notes",
+        ] {
+            assert_eq!(
+                ok(n),
+                SaveName {
+                    name: n.into(),
+                    made_safe: false
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn programs_and_scripts_get_txt_added_and_say_so() {
+        for n in [
+            "setup.exe",
+            "RUN.BAT",
+            "x.sh",
+            "Install.COMMAND",
+            "a.b.ps1",
+            "tool.jar",
+            "t.desktop",
+            "s.JS",
+        ] {
+            let s = ok(n);
+            assert_eq!(s.name, format!("{n}.txt"));
+            assert!(s.made_safe);
+        }
+        // Only the last ending counts, and a .txt on the end is already safe.
+        assert!(!ok("setup.exe.txt").made_safe);
+    }
+
+    #[test]
+    fn names_that_could_escape_or_hide_are_refused() {
+        assert_eq!(save_name(""), Err(NameError::Empty));
+        assert_eq!(save_name("../x.txt"), Err(NameError::Character('/')));
+        assert_eq!(save_name("a\\b.txt"), Err(NameError::Character('\\')));
+        assert_eq!(save_name("a/b"), Err(NameError::Character('/')));
+        assert_eq!(save_name(".bashrc"), Err(NameError::LeadingDot));
+        assert_eq!(save_name("..x"), Err(NameError::LeadingDot));
+        assert_eq!(save_name("x."), Err(NameError::TrailingDotOrSpace));
+        assert_eq!(save_name("x "), Err(NameError::TrailingDotOrSpace));
+        assert_eq!(save_name("a\nb"), Err(NameError::Character('\n')));
+        assert_eq!(save_name("a:b"), Err(NameError::Character(':')));
+        assert_eq!(
+            save_name("a\u{202e}txt.exe"),
+            Err(NameError::Character('\u{202e}'))
+        );
+        assert_eq!(
+            save_name("a\u{200b}b"),
+            Err(NameError::Character('\u{200b}'))
+        );
+        assert_eq!(
+            save_name("\u{ff0f}x"),
+            Err(NameError::Character('\u{ff0f}'))
+        );
+        assert_eq!(save_name(&"a".repeat(101)), Err(NameError::TooLong));
+        assert!(save_name(&"a".repeat(100)).is_ok());
+    }
+
+    #[test]
+    fn windows_device_names_are_refused_with_or_without_an_extension() {
+        for n in [
+            "CON",
+            "con.txt",
+            "NUL.tar.gz",
+            "Aux",
+            "PRN.md",
+            "COM1",
+            "lpt9.txt",
+            "com0",
+            "CON .txt",
+        ] {
+            assert_eq!(save_name(n), Err(NameError::Reserved), "{n}");
+        }
+        // Similar names that aren't devices.
+        for n in [
+            "CONSOLE.txt",
+            "COM10.txt",
+            "com.txt",
+            "LPT.txt",
+            "nullable.md",
+        ] {
+            assert!(save_name(n).is_ok(), "{n}");
+        }
+    }
+
+    #[test]
+    fn the_confirm_names_the_file_its_size_and_the_artifact() {
+        let plain = ok("plan.md");
+        assert_eq!(
+            save_confirm_text(&plain, 1_258_291, "Q4 plan"),
+            "Save plan.md (1.2 MB) from Q4 plan?"
+        );
+        assert!(
+            save_confirm_text(&ok("a.sh"), 812, "x")
+                .starts_with("Save a.sh.txt (812 bytes) from x?")
+        );
+        assert!(save_confirm_text(&ok("a.sh"), 812, "x").contains("was added"));
+        assert_eq!(size_text(2048), "2.0 KB");
+    }
+
+    #[test]
+    fn one_dialog_at_a_time_and_a_pause_after_a_cancel() {
+        let dialogs = Dialogs::default();
+        let (a, b) = (Id::new(), Id::new());
+        let t0 = Instant::now();
+        let first = dialogs.begin(a, t0).unwrap();
+        assert_eq!(dialogs.begin(a, t0).err(), Some(DialogRefused::InFlight));
+        // Another artifact isn't held up.
+        let other = dialogs.begin(b, t0).unwrap();
+        drop(other);
+        // Answered (not cancelled): free again at once.
+        drop(first);
+        let second = dialogs.begin(a, t0).unwrap();
+        // Cancelled: paused for a while, then free.
+        second.cancelled(t0);
+        assert_eq!(dialogs.begin(a, t0).err(), Some(DialogRefused::Paused));
+        assert_eq!(
+            dialogs
+                .begin(a, t0 + PAUSE_AFTER_CANCEL - Duration::from_millis(1))
+                .err(),
+            Some(DialogRefused::Paused)
+        );
+        assert!(dialogs.begin(a, t0 + PAUSE_AFTER_CANCEL).is_ok());
+    }
+
+    #[test]
+    fn a_relative_path_is_refused_before_anything_runs() {
+        assert!(mark_downloaded(Path::new("x.txt")).is_err());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_saved_file_gets_the_quarantine_mark_on_macos() {
+        let dir = std::env::temp_dir().join(format!("almend-quarantine-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A name that would break a shell, to show it is passed as one argument.
+        let file = dir.join("a b; touch pwned.txt");
+        std::fs::write(&file, b"x").unwrap();
+        mark_downloaded(&file).unwrap();
+        let out = std::process::Command::new("/usr/bin/xattr")
+            .arg("-p")
+            .arg("com.apple.quarantine")
+            .arg(&file)
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("0081;"));
+        assert!(!dir.join("pwned.txt").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
