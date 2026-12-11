@@ -29,4 +29,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0023](0023-skill-scanner.md) | A skill and tool-server scanner in Rust, ported from SkillSpector | Accepted |
 | [0024](0024-artifacts-target-architecture.md) | Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps | Accepted |
 | [0025](0025-node-is-a-role.md) | The Node is a role: every desktop can be the Node, and the role can move | Accepted |
-| [0026](0026-voice.md) | Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget | Proposed |
+| [0026](0026-voice.md) | Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget | Accepted |

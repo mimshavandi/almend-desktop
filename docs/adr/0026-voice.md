@@ -1,6 +1,6 @@
 # ADR-0026: Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget
 
-**Status:** Proposed. Nothing here is built; the owner approves this ADR, and the screens in §11, before any code. · **Date:** 2026-12-11 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-demios-node.md), [ADR-0016](0016-demios-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
+**Status:** Accepted (owner, 2026-12-11). Nothing here is built yet; the screens in §11 go to the owner before any code. · **Date:** 2026-12-11 (accepted 2026-12-11) · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0011](0011-model-sources.md), [ADR-0014](0014-demios-node.md), [ADR-0016](0016-demios-relay.md), [ADR-0019](0019-iphone-app.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0025](0025-node-is-a-role.md) · **Issue:** #689 (the wearable gadget)
 
 ## Context
 
@@ -52,7 +52,7 @@ Sizes are from the published ggml files; memory figures are whisper.cpp's own es
 - **The operating system's own voices** for stage 2: AVSpeechSynthesizer on macOS and iOS, Windows' speech synthesis (WinRT), and speech-dispatcher on Linux where it is installed. They cost nothing to download, cover many languages, run locally, and are what screen-reader users already know. The UI names which voice speaks. On Linux without speech-dispatcher, read aloud says so ("No system voice is installed") and offers the Kokoro download; it does not fail silently.
 - **Kokoro-82M** (weights Apache-2.0) as the optional, more natural local voice, downloaded from the catalogue. It first turns text into sounds (phonemes) with misaki (Apache-2.0). For unknown words misaki falls back to **espeak-ng, which is GPL-3.0**. Almend is PolyForm Shield (ADR-0017) and cannot link GPL code. So we use Kokoro only without espeak-ng: misaki's dictionary path, and only for the languages where it covers words without espeak-ng. Other languages use the system voice.
 - **How it runs:** Kokoro needs an ONNX runtime (ort, MIT/Apache-2.0) or a ggml port. We prefer a ggml port if one exists and is maintained when we build; otherwise ort, as one new dependency for the lead and owner to approve (§12).
-- **Not reused: Piper.** The maintained Piper (piper1-gpl) is GPL-3.0 and needs espeak-ng (GPL-3.0); the MIT original is archived. Several Piper voices also carry non-commercial dataset terms. Running it as a separate GPL program is possible but is a licensing question for the owner (§13, Q6), not a default.
+- **Not reused: Piper.** The maintained Piper (piper1-gpl) is GPL-3.0 and needs espeak-ng (GPL-3.0); the MIT original is archived. Several Piper voices also carry non-commercial dataset terms. Running it as a separate GPL program is possible but is not done (§13, Q6).
 
 **Latency target:** the first audio of an answer starts within 400 ms of its first sentence being generated (sentences are spoken as they finish; Almend does not wait for the whole answer).
 
@@ -187,9 +187,9 @@ A thin client: push-to-talk audio up, text and audio down, through its Node. Whe
 
 The benchmark harness gets a voice suite: word error rate on a fixed set of recordings per language we list, and these latencies per hardware tier, cold and warm. A stage turns on by default only when it meets its target.
 
-### 9. Free or Pro (for the owner)
+### 9. Free or Pro
 
-Recommendation: **local voice on the desktop (stages 1 to 3) is free**; **voice through the Node (stage 4, phone and gadget) is Pro**, because the Node is Pro (ADR-0025 §9). Cloud voice with the person's own key is free on the desktop, like cloud chat models. See §13, Q1.
+Decided by the owner: **local voice on the desktop (stages 1 to 3) is free**; **voice through the Node (stage 4, phone and gadget) is Pro**, because the Node is Pro (ADR-0025 §9). Cloud voice with the person's own key is free on the desktop, like cloud chat models. See §13, Q1.
 
 ### 10. Threat model
 
@@ -237,16 +237,18 @@ Wording follows the Design System: verb plus noun, sentence case, no full stops 
 - A Relay amendment: the `dn-voice-clip v1` purpose, fixed chunk size and count, rate caps, and messages that expire within one hour.
 - Each goes into `docs/dependencies.md` with its licence, and `cargo deny` keeps GPL out.
 
-### 13. Questions for the owner
+### 13. Owner's answers (2026-12-11)
 
-- **Q1. Free or Pro?** Recommended: local voice on the desktop is free; voice through the Node (phone, gadget) is Pro.
-- **Q2. Order of stages?** Recommended: dictation, then read aloud, then voice on the Node (push-to-talk, which the gadget needs), then the hands-free conversation last.
-- **Q3. Keep recordings?** Recommended: off by default, with the 24-hour and keep-with-chat options.
-- **Q4. Cloud voice at all in the first release?** Recommended: not in the first release; add it after local voice is measured, with the consent rules in §3.
-- **Q5. Can the gadget approve anything?** Recommended: only items you mark as low-risk in Settings › Node (for example, "mark as done"); never sends, deletes or payments.
-- **Q6. Piper as a separate GPL program?** Recommended: no; use the system voices and Kokoro without espeak-ng. Revisit only if a language people need has no good voice.
-- **Q7. A wake word, ever?** Recommended: no wake word in this ADR; a later ADR would need its own threat model.
-- **Q8. Dictation on the phone through the Node, not Apple's dictation?** Recommended: yes, so speech doesn't leave the person's devices; the system keyboard's own dictation stays available as the person's choice.
+The owner answered every question as recommended.
+
+- **Q1. Free or Pro?** **Decided:** local voice on the desktop is free; voice through the Node (phone, gadget) is Pro.
+- **Q2. Order of stages?** **Decided:** dictation, then read aloud, then voice on the Node (push-to-talk, which the gadget needs), then the hands-free conversation last.
+- **Q3. Keep recordings?** **Decided:** off by default, with the 24-hour and keep-with-chat options.
+- **Q4. Cloud voice at all in the first release?** **Decided:** not in the first release; add it after local voice is measured, with the consent rules in §3.
+- **Q5. Can the gadget approve anything?** **Decided:** only items the person marks as low-risk in Settings › Node (for example, "mark as done"); never sends, deletes or payments.
+- **Q6. Piper as a separate GPL program?** **Decided:** no; use the system voices and Kokoro without espeak-ng. Revisit only if a language people need has no good voice.
+- **Q7. A wake word, ever?** **Decided:** no wake word in this ADR; a later ADR would need its own threat model.
+- **Q8. Dictation on the phone through the Node, not Apple's dictation?** **Decided:** yes, so speech doesn't leave the person's devices; the system keyboard's own dictation stays available as the person's choice.
 
 ## Words used here
 
@@ -303,9 +305,9 @@ Wording follows the Design System: verb plus noun, sentence case, no full stops 
 2. Stage 2, read aloud with system voices; then Kokoro as a download.
 3. Stage 4, push-to-talk through the Node for the phone (direct path first, then the Relay amendment), then the gadget prototype (#689).
 4. Stage 3, the hands-free conversation with barge-in, on the desktop, then on the phone on a direct path.
-5. Cloud voice, if the owner wants it (Q4).
+5. Cloud voice, after local voice is measured (Q4).
 
-## Action items (to be filed as issues after the owner's review)
+## Action items (to be filed as issues)
 
 - Spike: one ggml for whisper.cpp and llama.cpp (Check 1, 2).
 - Voice benchmark suite: word error rate and latency per tier.
