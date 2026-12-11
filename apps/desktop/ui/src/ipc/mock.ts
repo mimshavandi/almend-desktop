@@ -1784,9 +1784,14 @@ export function createMockApi(): Api {
       model_max_tokens: 50_000,
     }),
     artifactSetGrant: async (_cid, aid, capability, allowed) => {
-      const g = { id: aid, capability, allowed, decided_at: iso() };
+      const g = { id: aid, capability, allowed, paused: false, decided_at: iso() };
       artifactGrants = [...artifactGrants.filter((x) => !(x.id === aid && x.capability === capability)), g];
-      return { capability, allowed, decided_at: g.decided_at };
+      return { capability, allowed, paused: false, decided_at: g.decided_at };
+    },
+    artifactResolvePaused: async (_cid, aid, _seen, keep) => {
+      const paused = artifactGrants.filter((g) => g.id === aid && g.paused);
+      artifactGrants = artifactGrants.map((g) => (g.id === aid && g.paused ? { ...g, paused: false, allowed: keep } : g));
+      return paused.map((g) => g.capability);
     },
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
