@@ -88,26 +88,12 @@ fn slot_label(slot: ModelSlot) -> &'static str {
     }
 }
 
-/// What a run on a cloud model says when the person's answer doesn't cover its provider.
-/// For the Background slot this is the approved line. The Chat slot's is not approved
-/// wording yet: a placeholder in the same shape.
+/// What a run on a cloud model says when the person's answer doesn't cover its provider
+/// (approved wording, for either slot and whatever the reason).
 pub fn needs_new_consent(name: &str, slot: &str, provider: &str) -> String {
-    if slot == "Background" {
-        background_cloud_needs_new_consent(name, provider)
-    } else {
-        format!(
-            "{name} didn\u{2019}t run: your {slot} model is a cloud model ({provider}), and you \
-             didn\u{2019}t allow {name} that provider."
-        )
-    }
-}
-
-/// What a Background run on a cloud model says under a consent that covered the Chat
-/// model's provider only (approved wording, with the Background model's provider).
-pub fn background_cloud_needs_new_consent(name: &str, provider: &str) -> String {
     format!(
-        "{name} didn\u{2019}t run: your Background model is a cloud model ({provider}), and you \
-         allowed {name} only your Chat model\u{2019}s provider."
+        "{name} didn\u{2019}t run: your {slot} model is now at {provider}, which you \
+         haven\u{2019}t allowed for {name}."
     )
 }
 
@@ -1093,10 +1079,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(e.kind, ErrorKind::NotAllowed, "{e:?}");
-        assert_eq!(
-            e.message,
-            background_cloud_needs_new_consent("Mailer", "box")
-        );
+        assert_eq!(e.message, needs_new_consent("Mailer", "Background", "box"));
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
         // The add-on's page and row say so, and offer "Review…".
         assert_eq!(
@@ -1122,7 +1105,7 @@ mod tests {
         .await;
         assert!(
             r.as_ref().map_or_else(
-                |e| e.message != background_cloud_needs_new_consent("Mailer", "box"),
+                |e| e.message != needs_new_consent("Mailer", "Background", "box"),
                 |_| true
             ),
             "{r:?}"
@@ -1151,7 +1134,7 @@ mod tests {
         .await;
         assert!(
             r.as_ref().map_or_else(
-                |e| e.message != background_cloud_needs_new_consent("Mailer", "box"),
+                |e| e.message != needs_new_consent("Mailer", "Background", "box"),
                 |_| true
             ),
             "{r:?}"
@@ -1195,7 +1178,7 @@ mod tests {
         set_slot(&st, "fast", "remote:box:big-model");
         assert_eq!(
             background_refusal(&st).await,
-            Some(background_cloud_needs_new_consent("Mailer", "box"))
+            Some(needs_new_consent("Mailer", "Background", "box"))
         );
         assert!(rec.0.lock().unwrap().is_empty(), "nothing was sent");
         assert!(matches!(
@@ -1225,7 +1208,7 @@ mod tests {
         set_slot(&st, "fast", "remote:other:m");
         assert_eq!(
             background_refusal(&st).await,
-            Some(background_cloud_needs_new_consent("Mailer", "other"))
+            Some(needs_new_consent("Mailer", "Background", "other"))
         );
         // The Chat model moves to another provider: the Chat slot asks too.
         set_slot(&st, "fast", "remote:box:big-model");

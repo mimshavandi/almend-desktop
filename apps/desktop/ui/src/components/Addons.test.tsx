@@ -256,7 +256,7 @@ describe("Settings › Add-ons", () => {
 
   it("a Background run refused for the old answer offers Review…, which opens the question", async () => {
     const text =
-      "Daily brief didn\u2019t run: your Background model is a cloud model (Google Gemini), and you allowed Daily brief only your Chat model\u2019s provider.";
+      "Daily brief didn\u2019t run: your Background model is now at Google Gemini, which you haven\u2019t allowed for Daily brief.";
     const m = mockAddons();
     const addonCloudConsentBegin = vi.fn(async () => ({
       token: "token-2",
