@@ -35,12 +35,43 @@ process.env.DEMIOS_FAKE_DELAY_MS ??= "80";
 let driver;
 
 /** The size the specs are written for (the app's default window size). */
+const WIDE = 1280;
+
+/**
+ * Sizes the window and waits until it stays that size. The app places and shows its window
+ * itself at startup (#172: it fits it to the screen's work area, 1024x768 on windows-latest),
+ * and that can land after the first resize, putting the window back at the narrow size. The
+ * specs then run in the narrow layout, where the artifact pane overlays the sidebar and
+ * intercepts clicks (#768). So the size is set again until it has held, and a window that
+ * never holds fails the run with the sizes it saw.
+ */
 async function sizeWindow() {
   const { browser } = await import("@wdio/globals");
   await browser.waitUntil(async () => browser.execute(() => document.readyState === "complete"), {
     timeout: 60_000,
   });
-  await browser.setWindowSize(1280, 820);
+  await browser.setWindowSize(WIDE, 820);
+  const inner = () => browser.execute(() => [window.innerWidth, window.innerHeight]);
+  const seen = [];
+  const deadline = Date.now() + 30_000;
+  let held = 0;
+  while (held < 5) {
+    if (Date.now() > deadline) {
+      throw new Error(
+        `the window never held ${WIDE}px wide; inner sizes seen: ${JSON.stringify(seen.slice(-10))}`,
+      );
+    }
+    const [w, h] = await inner();
+    seen.push([w, h]);
+    if (w >= WIDE - 100) {
+      held += 1;
+    } else {
+      held = 0;
+      await browser.setWindowSize(WIDE, 820);
+    }
+    await browser.pause(300);
+  }
+  console.log(`window held at ${JSON.stringify(seen[seen.length - 1])} inner`);
 }
 
 export const config = {
