@@ -1551,6 +1551,9 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             Message::AddonConsent { message, signature } => {
                 addon_messages::apply(shared, &device, &message, &signature)
             }
+            Message::SetPaused { message, signature } => {
+                addon_messages::set_paused(shared, &device, &message, &signature)
+            }
             Message::HeldRequest => match held_items(db) {
                 Ok(items) => Message::Held { items },
                 Err(e) => {
@@ -2485,7 +2488,10 @@ mod tests {
                 .await
                 .unwrap();
             let (node, minor, addons) = transport::request_addons(&mut ch).await.unwrap();
-            assert_eq!((node.as_str(), minor), ("Home server", 2));
+            assert_eq!(
+                (node.as_str(), minor),
+                ("Home server", transport::PROTOCOL_MINOR)
+            );
             ch.send(&Message::Done).await.unwrap();
             addons
         }
@@ -2778,7 +2784,7 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.2"), "{reason}");
+        assert!(reason.contains("protocol 1.4"), "{reason}");
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();
@@ -3155,6 +3161,62 @@ mod tests {
             applied > 0 && refused > 0,
             "both orders ran: applied first {applied} times, removed first {refused} times"
         );
+    }
+
+    /// Pause-all: a signed message sets the scheduler's flag, the list says so, and an older
+    /// resume or a removed device changes nothing.
+    #[tokio::test]
+    async fn a_signed_pause_sets_the_jobs_flag_and_the_list_says_so() {
+        let dir = TempDir::new("pause");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let node = started(&dir.0).await;
+        let shared = shared_of(&node);
+        let desk = DeviceKeys::generate().unwrap();
+        let device = {
+            let conn = lock(&node.db);
+            DeviceList::add(&conn, &desk.public(), "Desk", DeviceKind::Desktop, None, 1).unwrap();
+            DeviceList::get(&conn, desk.id()).unwrap().unwrap()
+        };
+        let send = |paused: bool, at: i64, n: u8| {
+            let (m, s) =
+                dn_sync::pause::sign_pause(&desk, node.device_id(), paused, at, [n; 16]).unwrap();
+            addon_messages::set_paused(
+                &shared,
+                &device,
+                &dn_sync::b64::encode(&m),
+                &dn_sync::b64::encode(&s),
+            )
+        };
+        let flag = || dn_jobs::store::paused(&lock(&node.db)).unwrap();
+        let now = dn_store::now_ms();
+        assert!(matches!(
+            send(true, now, 1),
+            Message::SetPausedApplied { paused: true }
+        ));
+        assert!(flag());
+        match addon_messages::list(&shared) {
+            Message::Addons {
+                jobs_paused,
+                paused_by,
+                paused_at,
+                ..
+            } => {
+                assert!(jobs_paused);
+                assert_eq!(paused_by, Some(desk.id().to_hex()));
+                assert_eq!(paused_at, Some(now));
+            }
+            other => panic!("{other:?}"),
+        }
+        match send(false, now - 1000, 2) {
+            Message::SetPausedRefused { reason, .. } => assert_eq!(reason, "superseded"),
+            other => panic!("{other:?}"),
+        }
+        assert!(flag(), "an older resume changed nothing");
+        assert!(matches!(
+            send(false, now + 1, 3),
+            Message::SetPausedApplied { paused: false }
+        ));
+        assert!(!flag());
     }
 
     #[tokio::test]

@@ -24,11 +24,29 @@ pub(super) fn list(shared: &Shared) -> Message {
         .map(|a| listed(&conn, shared.keys.id(), a))
         .collect();
     match addons {
-        Ok(addons) => Message::Addons {
-            node: shared.base.name.clone(),
-            protocol_minor: PROTOCOL_MINOR,
-            addons,
-        },
+        Ok(addons) => {
+            let state = match dn_sync::pause::state(&conn) {
+                Ok(s) => s,
+                Err(e) => {
+                    eprintln!("dn node: reading the pause state failed: {e}");
+                    return Message::Refused {
+                        reason: "The Node couldn't read its add-ons. Try again.".into(),
+                    };
+                }
+            };
+            // The scheduler's own flag is the truth (the Node's own `dn` may set it too);
+            // who and when only say how the last message set it.
+            let paused = dn_jobs::store::paused(&conn).unwrap_or(false);
+            let by = state.filter(|s| s.paused && paused);
+            Message::Addons {
+                node: shared.base.name.clone(),
+                protocol_minor: PROTOCOL_MINOR,
+                addons,
+                jobs_paused: paused,
+                paused_by: by.as_ref().map(|s| s.signer.clone()),
+                paused_at: by.map(|s| s.signed_at),
+            }
+        }
         Err(e) => {
             eprintln!("dn node: listing the add-ons failed: {e}");
             Message::Refused {
@@ -337,5 +355,72 @@ fn checked_and_applied(
         (Ok(()), _) => Ok(answer),
         (Err(_), Some(cause)) => Err(Refused::unavailable(cause)),
         (Err(r), None) => Err(r.into()),
+    }
+}
+
+/// `SetPaused` from `from`: checked, ordered and stored in one transaction with the
+/// membership check, and the scheduler's flag set while the database is still held. A running
+/// job isn't stopped; nothing new starts, and approved calls wait (as on a desktop).
+pub(super) fn set_paused(
+    shared: &Shared,
+    from: &dn_sync::Device,
+    message: &str,
+    signature: &str,
+) -> Message {
+    let refuse = |code: &str, detail: Option<String>, log: &str| {
+        eprintln!(
+            "dn node: a pause from {} ({}) was refused ({code}): {log}",
+            from.name, from.id
+        );
+        Message::SetPausedRefused {
+            reason: code.to_owned(),
+            detail,
+        }
+    };
+    let (Some(message), Some(signature)) = (
+        dn_sync::b64::decode(message),
+        dn_sync::b64::decode(signature),
+    ) else {
+        return refuse(
+            "malformed",
+            Some("it isn't base64url".into()),
+            "not base64url",
+        );
+    };
+    if message.len() > dn_sync::pause::MAX_MESSAGE {
+        return refuse("malformed", Some("it's too big".into()), "too big");
+    }
+    let now_ms = dn_store::now_ms();
+    let conn = lock(&shared.db);
+    let ctx = dn_sync::signed::Ctx {
+        node: shared.keys.id(),
+        devices: &conn,
+        now_ms,
+    };
+    let result = dn_sync::pause::verify(&message, &signature, &ctx).and_then(|(env, paused)| {
+        let mut flag = Ok(());
+        let r = dn_sync::pause::apply(&conn, &env, paused, now_ms, |v| {
+            flag = dn_jobs::store::set_paused(&conn, v).map_err(|e| e.to_string());
+        });
+        if let Err(e) = flag {
+            // The record says what the message set; the scheduler's flag is what runs.
+            eprintln!("dn node: setting the jobs pause flag failed: {e}");
+        }
+        r
+    });
+    match result {
+        Ok(paused) => {
+            eprintln!(
+                "dn node: {} ({}) set background jobs {}",
+                from.name,
+                from.id,
+                if paused { "paused" } else { "running" }
+            );
+            Message::SetPausedApplied { paused }
+        }
+        Err(r) => match r.code() {
+            Some(code) => refuse(code, Some(r.to_string()), &r.to_string()),
+            None => refuse(transport::UNAVAILABLE, None, &r.to_string()),
+        },
     }
 }
