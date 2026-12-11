@@ -396,6 +396,29 @@ struct MessageOut {
 #[derive(Serialize)]
 struct Messages {
     messages: Vec<MessageOut>,
+    /// More are waiting: acknowledge these and fetch again.
+    more: bool,
+}
+
+/// The most message bytes one fetch answer holds, so a mailbox of any size can be read in
+/// pages (the first message always comes, whatever its size).
+pub const FETCH_BUDGET: usize = 4 * 1024 * 1024;
+
+/// The messages that fit one answer, and whether any are left.
+fn page(found: Vec<crate::store::Message>) -> (Vec<crate::store::Message>, bool) {
+    let mut used = 0usize;
+    let mut out = Vec::new();
+    let mut rest = found.into_iter();
+    let mut more = false;
+    for m in rest.by_ref() {
+        if !out.is_empty() && used + m.body.len() > FETCH_BUDGET {
+            more = true;
+            break;
+        }
+        used += m.body.len();
+        out.push(m);
+    }
+    (out, more)
 }
 
 #[derive(Deserialize)]
@@ -428,7 +451,9 @@ async fn fetch(
             Store::new(&g.conn, &st.limits).fetch_ticket(&ticket, now)?
         };
         if !found.is_empty() || started.elapsed() >= wait {
+            let (found, more) = page(found);
             return Ok(axum::Json(Messages {
+                more,
                 messages: found
                     .into_iter()
                     .map(|m| MessageOut {

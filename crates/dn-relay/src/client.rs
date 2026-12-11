@@ -16,7 +16,7 @@ use reqwest::{Client, Method, StatusCode, redirect};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 mod restricted;
-pub use restricted::{CallRelayError, Fetched};
+pub use restricted::{CallRelayError, Fetched, Page};
 
 type Result<T> = std::result::Result<T, SyncError>;
 
