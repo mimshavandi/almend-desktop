@@ -418,6 +418,7 @@ pub fn forget_removed(settings: &mut Settings) {
     };
     settings.data_rules.retain(|o, _| kept(o));
     settings.cloud_consent.retain(|o| kept(o));
+    settings.cloud_consent_asked.retain(|o| kept(o));
     // By each known server's own prefix, not by splitting the id: ids are `[a-z0-9_-]+`
     // (`McpServerConfig::validate`), but this doesn't depend on it.
     let prefixes: Vec<String> = ids.iter().map(|id| format!("mcp.{id}.")).collect();

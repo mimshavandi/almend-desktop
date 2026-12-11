@@ -12,6 +12,7 @@ import {
   type McpServersView,
   type McpValueView,
 } from "../ipc/types";
+import { CloudConsentRow } from "./CloudConsentRow";
 import { DropdownMenu } from "./DropdownMenu";
 import { McpToolsPanel } from "./McpTools";
 import { SandboxPermissionDialog, needsSandboxPermission } from "./SandboxPermission";
@@ -445,6 +446,16 @@ export function McpServersCard({
                   />
                 </div>
               </div>
+              {s.cloud_consent != null && (
+                <CloudConsentRow
+                  api={api}
+                  serverId={s.id}
+                  service={s.name}
+                  allowed={s.cloud_consent.allowed}
+                  asked={s.cloud_consent.asked}
+                  onChanged={() => void load()}
+                />
+              )}
               {detailsOpen && how !== null && (
                 <div id={detailsId}>
                   <SandboxDetails id={s.id} how={how} stateRoot={view.sandbox.state_root} blocked={act?.blocked ?? []} />
