@@ -1582,6 +1582,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-connect"
+version = "0.1.0"
+dependencies = [
+ "dn-store",
+ "dn-sync",
+ "dn-tools",
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "dn-core"
 version = "0.1.0"
 dependencies = [
