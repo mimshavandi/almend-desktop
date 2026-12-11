@@ -154,6 +154,30 @@ impl<'c> ArtifactData<'c> {
             .unwrap_or(0))
     }
 
+    /// Every origin this artifact's storage holds or has held (the store's sticky origins and
+    /// those of values present), so what code reads from it can be treated as carrying them.
+    pub fn storage_origins(&self, id: Id) -> Result<Origins> {
+        let corrupt = |e: String| ArtifactError::Corrupt(format!("storage origins: {e}"));
+        let sticky: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT origins FROM artifact_storage_state WHERE artifact_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut all = Origins::from_json(sticky.as_deref()).map_err(|e| corrupt(e.to_string()))?;
+        let mut st = self.conn.prepare(
+            "SELECT origins FROM artifact_storage WHERE artifact_id = ?1 AND origins IS NOT NULL",
+        )?;
+        for stored in st.query_map([id.to_string()], |r| r.get::<_, String>(0))? {
+            let present = Origins::from_json(Some(&stored?)).map_err(|e| corrupt(e.to_string()))?;
+            all = all.union(&present);
+        }
+        Ok(all)
+    }
+
     pub fn get(&self, id: Id, key: &str) -> Result<Option<String>> {
         Ok(self
             .conn
