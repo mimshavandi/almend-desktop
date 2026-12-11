@@ -111,6 +111,10 @@ pub fn migrations() -> &'static [&'static str] {
         // message kind. The table the first version of the entry above made is dropped; a
         // migration is never edited once it may have run.
         "DROP TABLE IF EXISTS app_addon_consent_nonces;",
+        // What a "Local models only: off" consent covered. 1 is the first wording, which named
+        // the Chat model's provider only; every row made before this column is 1. No path
+        // writes a later version until the wording for both slots is approved.
+        "ALTER TABLE app_addon_state ADD COLUMN cloud_consent_version INTEGER NOT NULL DEFAULT 1;",
     ]
 }
 
@@ -189,6 +193,19 @@ pub fn models_local_only(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
         )
         .optional()?
         .unwrap_or(true))
+}
+
+/// The version of the wording the add-on's cloud consent was given under (1: the Chat
+/// model's provider only). Meaningful only while "Local models only" is off.
+pub fn cloud_consent_version(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT cloud_consent_version FROM app_addon_state WHERE plugin_id = ?1",
+            [plugin.as_str()],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(1))
 }
 
 /// Keeps "Local models only" on for `plugin`. Nothing outside tests can turn it off: that
