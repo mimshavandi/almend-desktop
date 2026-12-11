@@ -73,30 +73,29 @@ impl ModelSource for GgufBackground {
                     "no record of its check: run `dn node model background` again".into(),
                 ));
             };
-            if is_split_name(&path) {
-                return Err(fail(
-                    "it is split into parts, which a Node can't check (see the Node's log)",
-                    format!(
-                        "{} is a split model; choose a single-file GGUF",
-                        path.display()
-                    ),
-                ));
-            }
-            let hashed = path.clone();
-            let sha =
-                tokio::task::spawn_blocking(move || dn_models::check::sha256_file(&hashed, |_| {}))
-                    .await
-                    .map_err(|e| fail("it couldn't be read (see the Node's log)", e.to_string()))?
-                    .map_err(|e| fail("it couldn't be read (see the Node's log)", e.to_string()))?;
-            if sha != rec.sha256 {
-                return Err(fail(
+            let changed = |p: &std::path::Path| {
+                fail(
                     "the file changed since it was chosen (see the Node's log)",
                     format!(
                         "{} isn't the file that was checked. Run `dn node model background` \
                          again to check and choose it",
-                        path.display()
+                        p.display()
                     ),
-                ));
+                )
+            };
+            let unreadable = |e: String| fail("it couldn't be read (see the Node's log)", e);
+            if hash_file(&path).await.map_err(unreadable)? != rec.sha256 {
+                return Err(changed(&path));
+            }
+            // Every part of a split model is hashed and compared, so none loads unchecked.
+            let parts = part_files(&path).map_err(unreadable)?;
+            if parts.len() != rec.parts_sha256.len() + 1 {
+                return Err(changed(&path));
+            }
+            for (part, recorded) in parts.iter().skip(1).zip(&rec.parts_sha256) {
+                if hash_file(part).await.map_err(unreadable)? != *recorded {
+                    return Err(changed(part));
+                }
             }
             let accept = crate::Accept {
                 warnings: rec.accept_warnings,
@@ -136,23 +135,30 @@ impl ModelSource for GgufBackground {
     }
 }
 
-/// Whether the file is named like a part of a split GGUF (`-00001-of-00002.gguf`). The
-/// recorded hash covers one file, so a Node doesn't take split models.
-pub(crate) fn is_split_name(path: &std::path::Path) -> bool {
-    let Some(stem) = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.strip_suffix(".gguf"))
-    else {
-        return false;
-    };
-    let b = stem.as_bytes();
-    // "-NNNNN-of-NNNNN"
-    b.len() >= 15
-        && b[b.len() - 15] == b'-'
-        && b[b.len() - 14..b.len() - 9].iter().all(u8::is_ascii_digit)
-        && &b[b.len() - 9..b.len() - 5] == b"-of-"
-        && b[b.len() - 5..].iter().all(u8::is_ascii_digit)
+/// SHA-256 of one file, on a blocking thread (a part can be tens of GB).
+pub(crate) async fn hash_file(path: &std::path::Path) -> Result<String, String> {
+    let p = path.to_path_buf();
+    tokio::task::spawn_blocking(move || dn_models::check::sha256_file(&p, |_| {}))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("couldn't read {}: {e}", path.display()))
+}
+
+/// The files of the model at `path`: itself, or every part of a split model, found from the
+/// GGUF's own `split.count` and not from the file name.
+pub(crate) fn part_files(path: &std::path::Path) -> Result<Vec<std::path::PathBuf>, String> {
+    dn_models::check::model_files(path).map_err(|f| format!("{}: {}", f.reason, f.detail))
+}
+
+/// What to record when a model is chosen: the hash of the file and of each further part.
+pub(crate) async fn hash_model(path: &std::path::Path) -> Result<(String, Vec<String>), String> {
+    let parts = part_files(path)?;
+    let first = hash_file(path).await?;
+    let mut rest = Vec::new();
+    for part in parts.iter().skip(1) {
+        rest.push(hash_file(part).await?);
+    }
+    Ok((first, rest))
 }
 
 /// The `HostBackend` of a Node. One serves every run.
@@ -1490,16 +1496,62 @@ mod tests {
             let used = dn_jobs::budget::used(&b.db.lock().unwrap(), DAY).unwrap();
             assert!(used > 100, "{used}");
         }
+    }
 
-        #[test]
-        fn a_split_model_is_named_so() {
-            use std::path::Path;
-            assert!(is_split_name(Path::new(
-                "/m/Qwen3-8B-Q8_0-00001-of-00002.gguf"
-            )));
-            assert!(!is_split_name(Path::new("/m/Qwen3-8B-Q8_0.gguf")));
-            assert!(!is_split_name(Path::new("/m/x-0001-of-0002.gguf")));
+    /// A GGUF header with only `split.no` and `split.count`, enough for the parts to be found.
+    fn part_file(path: &std::path::Path, no: u32, count: u32, extra: &[u8]) {
+        let mut b = b"GGUF".to_vec();
+        b.extend(3u32.to_le_bytes());
+        b.extend(0u64.to_le_bytes());
+        b.extend(2u64.to_le_bytes());
+        for (key, v) in [("split.no", no), ("split.count", count)] {
+            b.extend((key.len() as u64).to_le_bytes());
+            b.extend(key.as_bytes());
+            b.extend(4u32.to_le_bytes());
+            b.extend(v.to_le_bytes());
         }
+        b.extend(extra);
+        std::fs::write(path, b).unwrap();
+    }
+
+    /// A split model's parts are found from the file's own metadata and each is hashed, so a
+    /// changed later part is caught; a file that says it is part of a split model but isn't
+    /// named like one is refused, not loaded alone.
+    #[tokio::test]
+    async fn every_part_of_a_split_model_is_hashed_and_checked() {
+        let dir = std::env::temp_dir().join(format!("dn-split-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let first = dir.join("m-00001-of-00002.gguf");
+        let second = dir.join("m-00002-of-00002.gguf");
+        part_file(&first, 0, 2, b"one");
+        part_file(&second, 1, 2, b"two");
+        assert_eq!(part_files(&first).unwrap(), [first.clone(), second.clone()]);
+        let (sha, rest) = hash_model(&first).await.unwrap();
+        assert_eq!(rest.len(), 1);
+        assert_eq!(sha, hash_file(&first).await.unwrap());
+        assert_eq!(rest[0], hash_file(&second).await.unwrap());
+        assert_ne!(sha, rest[0]);
+        let backend = |parts: Vec<String>| GgufBackground {
+            model: first.to_string_lossy().into_owned(),
+            checked: Some(crate::node::config::CheckedModel {
+                sha256: sha.clone(),
+                parts_sha256: parts,
+                accept_warnings: false,
+            }),
+        };
+        // A record of the first part alone doesn't cover the model.
+        let e = backend(Vec::new()).load().await.err().unwrap();
+        assert!(e.contains("changed since it was chosen"), "{e}");
+        // A later part that changed since: caught, not loaded unchecked.
+        part_file(&second, 1, 2, b"changed");
+        let e = backend(rest).load().await.err().unwrap();
+        assert!(e.contains("changed since it was chosen"), "{e}");
+        // The same file under a name that hides it is a split model all the same.
+        let renamed = dir.join("renamed.gguf");
+        std::fs::rename(&first, &renamed).unwrap();
+        let e = part_files(&renamed).unwrap_err();
+        assert!(e.contains("isn't named like part 1 of 2"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// The Node loads the Background model only if the file is the one that was checked when
@@ -1521,6 +1573,7 @@ mod tests {
             model,
             checked: Some(crate::node::config::CheckedModel {
                 sha256: "00".repeat(32),
+                parts_sha256: Vec::new(),
                 accept_warnings: false,
             }),
         };
