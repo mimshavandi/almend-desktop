@@ -22,10 +22,6 @@ use dn_sync::identity::DeviceId;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 
-/// The Node's listen address, as `dn node init` defaults it. Nothing listens until the Node
-/// starts.
-const LISTEN: &str = "0.0.0.0:7443";
-
 /// What Settings › Node shows about the role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
@@ -72,7 +68,9 @@ fn take(
         data_dir: dir,
         name,
         holder,
-        listen: LISTEN.parse().expect("a fixed address"),
+        listen: dn_node::config::DEFAULT_LISTEN
+            .parse()
+            .expect("a fixed address"),
         time_zone: dn_node::zone::system_name(
             &|k| std::env::var_os(k),
             Path::new("/etc/localtime"),
@@ -83,6 +81,23 @@ fn take(
     dn_node::role::activate(&a, licence, &|k| std::env::var_os(k), now())
         .map_err(|e| IpcError::new("node_licence", e))?;
     read(dir)
+}
+
+/// Whether this computer holds the role: its folder has a `node.json`.
+pub fn is_active(state: &AppState) -> bool {
+    node_dir(state)
+        .map(|d| dn_node::config::NodeConfig::path(&d).exists())
+        .unwrap_or(false)
+}
+
+/// "Delete all local data" for the role: the Node's keys, licence, database and folder. Blocking
+/// (the keychain). Nothing happens when this computer holds no role. The app doesn't run the
+/// Node yet; when it does, it must stop it before this.
+pub fn delete_all(state: &AppState) -> Result<(), String> {
+    match state.data_dir() {
+        Some(d) => dn_node::role::delete_all(&d.join("node"), &|k| std::env::var_os(k)),
+        None => Ok(()),
+    }
 }
 
 /// Where the role stands. Reads the keychain, so it runs off the async threads.

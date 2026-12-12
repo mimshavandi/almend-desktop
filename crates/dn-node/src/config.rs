@@ -128,6 +128,11 @@ pub fn is_local_network(ip: IpAddr) -> bool {
     }
 }
 
+/// The address a Node listens on unless it is told otherwise (`dn node init --listen`, and
+/// the desktop app's Node role). Who may connect is decided by [`Reach`], not by this: the
+/// default is the local network only, whatever the address is.
+pub const DEFAULT_LISTEN: &str = "0.0.0.0:7443";
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NodeConfig {

@@ -882,6 +882,9 @@ impl AppState {
             1 => out.push("1 tool-server secret or sign-in".into()),
             n => out.push(format!("{n} tool-server secrets or sign-ins")),
         }
+        if crate::node_role::is_active(self) {
+            out.push("this computer's Node keys and licence".into());
+        }
         KeychainEntries {
             entries: out,
             problem: problem.and_then(|p| p.message().map(String::from)),
@@ -952,6 +955,12 @@ impl AppState {
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
             tracing::warn!("could not delete this computer's device keys: {e}");
             keys_ok = false;
+        }
+        // The Node role (ADR-0025): its keys, licence, database and folder, if this computer
+        // holds it.
+        if let Err(e) = crate::node_role::delete_all(self) {
+            tracing::warn!("could not delete the Node role: {e}");
+            failed.push("this computer's Node role (its keys and data)");
         }
         lock(&self.removed_keys).clear();
         lock(&self.removed_servers).clear();
@@ -2101,6 +2110,63 @@ mod tests {
         }
         drop(st);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// "Delete all local data" removes the Node role too: its folder, keys and licence. Before
+    /// that the keychain list names it, so the confirmation says what will go.
+    #[cfg(unix)]
+    #[test]
+    fn wipe_local_data_removes_the_node_role_and_the_list_names_it() {
+        use dn_node::config::SecretsConfig;
+        let dir = std::env::temp_dir().join(format!("dn-app-wipe-node-{}", Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let conn = dn_store::open_in_memory(&migration_sets()).unwrap();
+        let mut st = AppState::new(conn, ModelRegistry::default(), Keys::memory());
+        st.data_dir = Some(dir.clone());
+        assert!(
+            !st.keychain_entries()
+                .entries
+                .iter()
+                .any(|e| e.contains("Node"))
+        );
+        let node = dir.join("node");
+        // What activation and a first start leave (a licence can't be made here: the test key
+        // is dn-node's own): node.json, and keys in the Node's own store.
+        dn_node::config::NodeConfig::new(
+            "Desk".into(),
+            dn_node::config::DEFAULT_LISTEN.parse().unwrap(),
+            SecretsConfig::InsecurePlaintext,
+            "UTC".into(),
+        )
+        .unwrap()
+        .create(&node)
+        .unwrap();
+        dn_secrets::server::open(
+            &SecretsConfig::InsecurePlaintext.choice(),
+            &node,
+            &|_: &str| None,
+        )
+        .unwrap()
+        .set(
+            &dn_sync::identity::secret_id(),
+            &dn_secrets::Secret::new("the Node's keys".to_owned()),
+        )
+        .unwrap();
+        assert!(node.join("node.json").exists());
+        assert!(
+            st.keychain_entries()
+                .entries
+                .contains(&"this computer's Node keys and licence".to_owned())
+        );
+        assert!(st.wipe_local_data().is_empty());
+        assert!(!node.exists(), "the Node's folder is gone");
+        assert!(
+            !st.keychain_entries()
+                .entries
+                .iter()
+                .any(|e| e.contains("Node"))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

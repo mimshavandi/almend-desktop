@@ -16,7 +16,7 @@
 use crate::config::{self, NodeConfig, SecretsConfig};
 use crate::licence;
 pub use dn_licence::Status;
-use dn_secrets::server;
+use dn_secrets::{SecretStore, server};
 use dn_sync::identity::DeviceId;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -99,13 +99,73 @@ pub fn activate(
     config.create(a.data_dir)?;
     let kept = server::open(&config.secrets.choice(), a.data_dir, env)
         .map_err(|e| format!("couldn't open the secret store: {e}"))
-        .and_then(|store| licence::add(&*store, licence::trusted(), licence_text, now, None));
+        .and_then(|store| keep(&*store, licence_text, now));
     if kept.is_err() {
         // A Node folder with no licence kept is no role: take back what was made.
         let _ = std::fs::remove_file(NodeConfig::path(a.data_dir));
         let _ = std::fs::remove_dir(a.data_dir);
     }
     kept
+}
+
+/// Keeps the licence in `store`, unless the store already belongs to a Node.
+///
+/// The system keychain holds one Node under one service name, so a Node that `dn node` set up
+/// there (or that an earlier activation left) shares it with this one. Keeping a licence over
+/// its licence, and taking its identity and keys, would be two Nodes in one place (ADR-0025
+/// §5: one Node runtime per computer). So nothing is written, and the person is told what to do.
+fn keep(store: &dyn SecretStore, licence_text: &str, now: i64) -> Result<String, String> {
+    for (id, what) in [
+        (dn_sync::identity::secret_id(), "its keys"),
+        (licence::licence_id(), "its licence"),
+        (licence::seen_id(), "its licence check"),
+        (server::legacy_keys_on(), "its settings"),
+    ] {
+        match store.get(&id) {
+            Ok(None) => {}
+            Ok(Some(_)) => {
+                return Err(format!(
+                    "This computer's keychain already holds a Node ({what} are in the keychain \
+                     under {}). Only one Node can run on a computer, so nothing was changed. If \
+                     that is a Node you run with `dn node`, keep using it, or delete it with \
+                     `dn node delete-all --data-dir <dir>` first. If it is left over from a \
+                     Node you deleted, remove the items under that name in the keychain.",
+                    server::NODE_SERVICE
+                ));
+            }
+            Err(e) => return Err(format!("couldn't read the secret store: {e}")),
+        }
+    }
+    licence::add(store, licence::trusted(), licence_text, now, None)
+}
+
+/// "Delete all local data" for the role: the Node's keys, licence, database and folder.
+/// The Node must not be running (the app doesn't start it yet; when it does, it stops it
+/// first). Nothing happens when this computer holds no role.
+#[cfg(unix)]
+pub fn delete_all(data_dir: &Path, env: server::Env<'_>) -> Result<(), String> {
+    if !NodeConfig::path(data_dir).exists() {
+        return Ok(());
+    }
+    let report = crate::delete::delete_all(data_dir, env)?;
+    if report.folder_removed {
+        Ok(())
+    } else {
+        Err(format!(
+            "files in the Node's folder were left: {}",
+            report.left.join(", ")
+        ))
+    }
+}
+
+/// The Node engine builds only on Unix for now (#261), so there is no role to delete.
+#[cfg(not(unix))]
+pub fn delete_all(data_dir: &Path, _env: server::Env<'_>) -> Result<(), String> {
+    if NodeConfig::path(data_dir).exists() {
+        Err("the Node can't be deleted on this system yet (#261)".into())
+    } else {
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -351,5 +411,78 @@ mod tests {
         assert_eq!(node.keys.id(), node_id);
         drop(node);
         assert_eq!(members(&dir.node()), before, "no new pairing was needed");
+    }
+
+    /// One Node per computer: a keychain that already holds a Node (set up by `dn node`, or left
+    /// by an earlier activation) is refused, and its licence, keys and settings are not touched.
+    #[test]
+    fn a_keychain_that_already_holds_a_node_is_refused_and_left_alone() {
+        use dn_secrets::{MemoryStore, Secret};
+        let items = [
+            ("its keys", dn_sync::identity::secret_id()),
+            ("its licence", licence::licence_id()),
+            ("its licence check", licence::seen_id()),
+            ("its settings", server::legacy_keys_on()),
+        ];
+        for (what, id) in items {
+            let store = MemoryStore::new();
+            store.set(&id, &Secret::new("theirs".to_owned())).unwrap();
+            let err = keep(&store, &licence::test_key::pro(), now()).unwrap_err();
+            assert!(err.contains(what), "{what}: {err}");
+            assert!(err.contains("Only one Node can run on a computer"), "{err}");
+            assert!(err.contains("dn node delete-all"), "{err}");
+            assert_eq!(
+                store.get(&id).unwrap().unwrap().expose(),
+                "theirs",
+                "{what}: it was overwritten"
+            );
+            // Nothing else was written either.
+            let others = [
+                dn_sync::identity::secret_id(),
+                licence::licence_id(),
+                licence::seen_id(),
+                server::legacy_keys_on(),
+            ];
+            let written = others
+                .iter()
+                .filter(|o| **o != id && store.get(o).unwrap().is_some())
+                .count();
+            assert_eq!(written, 0, "{what}: something was written");
+        }
+        // An empty keychain takes the licence.
+        let store = MemoryStore::new();
+        keep(&store, &licence::test_key::pro(), now()).unwrap();
+        assert!(store.get(&licence::licence_id()).unwrap().is_some());
+    }
+
+    /// Delete all: the role's keys, files and folder go; with no role it does nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn delete_all_removes_the_role_its_keys_and_its_folder() {
+        let dir = Dir::new("delete");
+        delete_all(&dir.node(), &no_env).unwrap();
+        let device = DeviceKeys::generate().unwrap();
+        let path = dir.node();
+        activate(
+            &activation(&path, device.id()),
+            &licence::test_key::pro(),
+            &no_env,
+            now(),
+        )
+        .unwrap();
+        // The first start makes the Node's own keys, group and database.
+        drop(Node::start(&path, Vec::new(), &no_env).await.unwrap());
+        assert!(path.join(config::DATABASE_FILE).exists());
+        delete_all(&path, &no_env).unwrap();
+        assert!(!path.exists(), "the folder is gone");
+        assert_eq!(state(&path, &no_env, now()), Ok(RoleState::NotActive));
+        // And the computer can take the role again.
+        activate(
+            &activation(&path, device.id()),
+            &licence::test_key::pro(),
+            &no_env,
+            now(),
+        )
+        .unwrap();
     }
 }
