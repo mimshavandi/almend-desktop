@@ -66,6 +66,7 @@ dn-whisper = { path = "../../crates/dn-whisper", version = "0.1.0" }
 # The context assembler every chat turn goes through (ADR-0020).
 dn-runtime.workspace = true
 dn-sync.workspace = true
+dn-node.workspace = true
 dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client"] }
 # This computer's name on the Node's device list.
 sysinfo.workspace = true

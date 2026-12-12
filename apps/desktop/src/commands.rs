@@ -1672,6 +1672,22 @@ pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::Nod
     crate::node::sync_now(state.inner()).await
 }
 
+/// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).
+#[tauri::command]
+pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::status(state.inner()).await
+}
+
+/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// force. Nothing is created otherwise.
+#[tauri::command]
+pub async fn node_role_activate(
+    state: AppStateRef<'_>,
+    licence: String,
+) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::activate(state.inner(), licence).await
+}
+
 /// Forgets the Node on this computer only (a Node that is gone or removed this computer).
 #[tauri::command]
 pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
