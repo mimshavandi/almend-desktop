@@ -495,7 +495,7 @@ impl Voice {
         let reply = sent.and_then(|()| dn_whisper::read_reply(&mut r.stdout));
         *lock(&self.last_used) = Instant::now();
         match reply {
-            Ok(dn_whisper::Reply::Text { text }) => Ok(Transcript { text }),
+            Ok(dn_whisper::Reply::Text { text }) => self.answered(&mut io, text),
             Ok(dn_whisper::Reply::Error { message }) => {
                 drop(io);
                 self.stop();
@@ -520,6 +520,17 @@ impl Voice {
                 ))
             }
         }
+    }
+
+    /// The helper answered. If Cancel came between its answer and now, the helper is gone
+    /// but its pipes are still here: drop them, so the next dictation starts a new helper
+    /// instead of failing once as cancelled.
+    fn answered(&self, io: &mut Option<Running>, text: String) -> IpcResult<Transcript> {
+        if lock(&self.child).is_none() {
+            *io = None;
+            return Err(IpcError::new("cancelled", "Dictation cancelled"));
+        }
+        Ok(Transcript { text })
     }
 
     /// Stops the helper if no dictation has used it for [`IDLE`].
@@ -698,8 +709,7 @@ mod tests {
         assert_eq!(e.code, "no_speech_model");
     }
 
-    /// Cancel doesn't wait for the helper's answer: with a dictation blocked reading a
-    /// helper that never answers, it returns at once and the dictation ends as cancelled.
+    /// A model file that doesn't match the catalogue's SHA-256 never reaches the helper.
     #[test]
     fn a_model_that_fails_its_checksum_is_never_loaded() {
         let dir = std::env::temp_dir().join(format!("dn-voice-sum-{}", std::process::id()));
@@ -721,6 +731,36 @@ mod tests {
         assert!(lock(&v.child).is_none());
     }
 
+    /// Cancel right after the helper answered: the stale pipes go, and the answer is dropped.
+    #[cfg(unix)]
+    #[test]
+    fn a_cancel_after_the_answer_resets_the_pipes() {
+        let dir = std::env::temp_dir().join(format!("dn-voice-late-{}", std::process::id()));
+        let v = Voice::new(dir, None);
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        *lock(&v.child) = Some(child);
+        let mut io = Some(Running {
+            model_id: "x".into(),
+            stdin,
+            stdout: BufReader::new(stdout),
+        });
+        // While the helper runs, its answer is kept.
+        assert_eq!(v.answered(&mut io, "hi".into()).unwrap().text, "hi");
+        assert!(io.is_some());
+        v.cancel();
+        let e = v.answered(&mut io, "hi".into()).unwrap_err();
+        assert_eq!(e.code, "cancelled");
+        assert!(io.is_none(), "the next dictation starts a new helper");
+    }
+
+    /// Cancel doesn't wait for the helper's answer: with a dictation blocked reading a
+    /// helper that never answers, it returns at once and the dictation ends as cancelled.
     #[cfg(unix)]
     #[test]
     fn cancel_ends_a_dictation_waiting_on_the_helper() {
@@ -764,18 +804,25 @@ mod tests {
 
     /// The real helper with a stand-in model: it starts (under the sandbox profile on macOS),
     /// answers through the framing, and says why the model can't load. Needs the helper
-    /// built next to the test binary's folder (`cargo build -p almend-whisper`); skipped
-    /// without it.
+    /// built in the workspace's `target/debug` (`cargo build -p almend-whisper`). Without
+    /// it the test is skipped, and fails instead when `DN_REQUIRE_SPEECH_HELPER` is set.
+    /// (Not found from the test binary's own path: newer Cargo puts test binaries under
+    /// `target/debug/build/…/out/`, where an earlier lookup never found the helper.)
     #[test]
     fn the_helper_runs_and_reports_a_bad_model() {
-        let Some(helper) = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent()?.parent().map(|d| d.join(HELPER)))
-            .filter(|p| p.is_file())
-        else {
-            eprintln!("skipped: no almend-whisper next to the tests");
+        let target = std::env::var_os("CARGO_TARGET_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
+        let helper = target.join("debug").join(HELPER);
+        if !helper.is_file() {
+            assert!(
+                std::env::var_os("DN_REQUIRE_SPEECH_HELPER").is_none(),
+                "no speech helper at {}: run `cargo build -p almend-whisper`",
+                helper.display()
+            );
+            eprintln!("skipped: no speech helper at {}", helper.display());
             return;
-        };
+        }
         let dir = std::env::temp_dir().join(format!("dn-voice-helper-{}", std::process::id()));
         // Not a model, but with a matching checksum: the helper must say it can't load
         // it, not crash or hang.
