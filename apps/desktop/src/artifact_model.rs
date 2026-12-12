@@ -40,7 +40,7 @@ const MAX_TITLE: usize = 80;
 
 /// The title as one short plain line: no line breaks or quotes, so it can't end the sentence it
 /// sits in and start another.
-fn clean_title(title: &str) -> String {
+pub(crate) fn clean_title(title: &str) -> String {
     let one: String = title
         .chars()
         .map(|c| {
@@ -369,7 +369,7 @@ async fn settle_now(app: &Arc<AppState>, artifact: Id, day: i64, reserved: u64, 
 /// Every origin the artifact's text can carry: its version, its title (in the system line) and
 /// what its storage holds or has held (a version can read it back, so a restored old version
 /// carries it too). Blocking.
-fn origins_of(
+pub(crate) fn origins_of(
     db: &rusqlite::Connection,
     artifact: Id,
     version: u32,
@@ -383,7 +383,7 @@ fn origins_of(
 
 /// Whether a model of this `locality` may still be sent the artifact's text: the service of
 /// each origin it carries now allows it (ADR-0022). Blocking.
-fn consent_ok(
+pub(crate) fn consent_ok(
     app: &AppState,
     artifact: Id,
     version: u32,

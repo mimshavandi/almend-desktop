@@ -90,6 +90,29 @@ test("model.complete sends turns and gets text back as data, refused until allow
   expect(r["frozen"]).toBe('ok:"function"');
 });
 
+test("files.open gives name and bytes, files.save sends bytes and a name", async ({ page }) => {
+  await page.evaluate(() => {
+    window.dnDemo.bridge.state.allow = true;
+  });
+  await show(
+    page,
+    { kind: "html" },
+    run({
+      open: `const f = await window.almend.files.open(); return f.name + ":" + (f.bytes instanceof Uint8Array) + ":" + new TextDecoder().decode(f.bytes);`,
+      saved: `return JSON.stringify(await window.almend.files.save("ok.txt", "hello"));`,
+      saveBytes: `return JSON.stringify(await window.almend.files.save("ok.txt", new Uint8Array([1, 2, 3])));`,
+      notBytes: `return window.almend.files.save("ok.txt", 5);`,
+      noName: `return window.almend.files.save(1, "x");`,
+    }),
+  );
+  const r = await probes(page, 5);
+  expect(r["open"]).toBe('ok:"a.txt:true:hi"');
+  expect(r["saved"]).toBe('ok:"{\\"saved\\":true}"');
+  expect(r["saveBytes"]).toBe('ok:"{\\"saved\\":true}"');
+  expect(r["notBytes"]).toMatch(/^err:TypeError/);
+  expect(r["noName"]).toMatch(/^err:TypeError/);
+});
+
 test("each render has its own session, and a new render ends the one before", async ({ page }) => {
   await show(page, { kind: "html" }, "<p>one</p>");
   await show(page, { kind: "html" }, "<p>two</p>");

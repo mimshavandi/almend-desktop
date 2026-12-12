@@ -53,17 +53,25 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     where `messages` is a list of `{ role: \"user\" | \"assistant\", content }` ending with a user \
     turn, and the answer is `{ text }` (plain text: show it as text; it can be wrong or incomplete). \
     There is a daily limit of 50 calls or 50,000 tokens, and no tools or other models. \
+    An artifact that should open or save a file asks for `capabilities: [\"files.open\"]` and \
+    uses `await window.almend.files.open()` (the person picks the file; the answer is \
+    `{ name, bytes }` with `bytes` a Uint8Array, up to 20 MB) or `capabilities: [\"files.save\"]` \
+    and `await window.almend.files.save(name, bytes)` (`name` is a plain file name such as \
+    `report.csv`; `bytes` a Uint8Array or a string; the person sees the name and size, then picks \
+    where; the answer is `{ saved: true }` or `{ saved: false }` when they cancel). \
     The person decides whether to allow each capability, and each call can fail (`error.code` \
-    `not_allowed`, `budget`, `unavailable`), so the artifact must still work without it. \
+    `not_allowed`, `budget`, `unavailable`, `cancelled`), so the artifact must still work without it. \
     Returns the artifact id.";
 
 /// The `capabilities` the tools accept (ADR-0024 §4); later rollout steps add more.
-pub const CAPABILITY_NAMES: [&str; 2] = ["storage", "model"];
+pub const CAPABILITY_NAMES: [&str; 4] = ["storage", "model", "files.open", "files.save"];
 
 fn parse_capability(name: &str) -> Option<ArtifactCapability> {
     match name {
         "storage" => Some(ArtifactCapability::Storage),
         "model" => Some(ArtifactCapability::Model),
+        "files.open" => Some(ArtifactCapability::FilesOpen),
+        "files.save" => Some(ArtifactCapability::FilesSave),
         _ => None,
     }
 }
@@ -104,7 +112,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     },
                     "capabilities": {
                         "type": "array",
-                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit.",
+                        "description": "What the artifact asks to do beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.",
                         "items": { "type": "string", "enum": CAPABILITY_NAMES }
                     }
                 },
@@ -146,7 +154,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "path": { "type": "string", "description": "The file to replace or add, for an artifact of several files." },
                     "capabilities": {
                         "type": "array",
-                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit.",
+                        "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.",
                         "items": { "type": "string", "enum": CAPABILITY_NAMES }
                     },
                     "content": { "type": "string", "description": "New full content." }

@@ -455,10 +455,13 @@ fn bridge_response<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &[u8]) ->
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
     // The model's answer takes minutes; this route answers at once, so it doesn't carry it.
-    if r.method == "model.complete" {
+    if matches!(
+        r.method.as_str(),
+        "model.complete" | "files.open" | "files.save"
+    ) {
         let error = crate::artifact_bridge::BridgeError::new(
             "unavailable",
-            "Your model isn't available to artifacts in this window yet",
+            "That isn't available to artifacts in this window yet",
         );
         return json_reply(&serde_json::json!({ "ok": false, "error": error }));
     }

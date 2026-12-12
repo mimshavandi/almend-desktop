@@ -3,6 +3,6 @@
 /**
  * Something an artifact may do beyond rendering, if the person allows it (ADR-0024 §4). The
  * model declares it in the tool call; the app never reads it from the artifact's code. Later
- * rollout steps add `model`, `files.open`, `files.save` and `network:<host>`.
+ * rollout steps add `network:<host>`.
  */
-export type ArtifactCapability = "storage" | "model";
+export type ArtifactCapability = "storage" | "model" | "files.open" | "files.save";

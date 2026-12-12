@@ -46,6 +46,8 @@ fn capability_key(c: ArtifactCapability) -> &'static str {
     match c {
         ArtifactCapability::Storage => "storage",
         ArtifactCapability::Model => "model",
+        ArtifactCapability::FilesOpen => "files.open",
+        ArtifactCapability::FilesSave => "files.save",
     }
 }
 
@@ -53,6 +55,8 @@ fn parse_capability(s: &str) -> Result<ArtifactCapability> {
     match s {
         "storage" => Ok(ArtifactCapability::Storage),
         "model" => Ok(ArtifactCapability::Model),
+        "files.open" => Ok(ArtifactCapability::FilesOpen),
+        "files.save" => Ok(ArtifactCapability::FilesSave),
         other => Err(ArtifactError::Corrupt(format!("capability `{other}`"))),
     }
 }

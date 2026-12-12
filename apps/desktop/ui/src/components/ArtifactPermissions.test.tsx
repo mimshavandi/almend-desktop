@@ -79,6 +79,16 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
 }
 
 describe("ArtifactPermissions", () => {
+  it("asks for the file items in plain words, each on its own line", async () => {
+    const { api } = fake();
+    const { noticeSlot } = setup(api, { asks: ["files.open", "files.save"] });
+    const region = await within(noticeSlot).findByRole("region", { name: "What this artifact asks for" });
+    expect(within(region).getByText(/Open a file you pick\./)).toBeTruthy();
+    expect(within(region).getByText(/Save a file where you choose\./)).toBeTruthy();
+    expect(within(region).getByRole("button", { name: "Allow: Open files" })).toBeTruthy();
+    expect(within(region).getByRole("button", { name: "Don't allow: Save files" })).toBeTruthy();
+  });
+
   it("asks to keep what a model's version paused, and Keep restores exactly that", async () => {
     const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "2026-12-02T10:00:00Z" };
     const kept: ArtifactGrant = { capability: "storage", allowed: true, paused: false, decided_at: "2026-12-02T10:00:00Z" };
