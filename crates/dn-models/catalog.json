@@ -188,6 +188,24 @@
       "tokenizer_sha256": "9d33785838718a9729af09ab3ee95b723e03e9fc9d08c8cc1d845de823e74e17"
     },
     {
+      "id": "gemma-4-12b-it-qat-q4_0",
+      "name": "Gemma 4 12B it",
+      "repo": "google/gemma-4-12B-it-qat-q4_0-gguf",
+      "upstream": "google/gemma-4-12B-it",
+      "revision": "29d097773436b69ff9feafd636ab4cf873786537",
+      "file": "gemma-4-12b-it-qat-q4_0.gguf",
+      "size": 6975879296,
+      "sha256": "93567e57a8fe10b23569b9d9ec38cd005deedf71e29477c421a4b83f418a538b",
+      "quant": "Q4_0",
+      "params_b": 12.0,
+      "capabilities": ["chat"],
+      "license": "apache-2.0",
+      "notes": "Google's own quantisation-aware-trained Q4_0.",
+      "tool_support": "supported",
+      "template_sha256": "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4",
+      "tokenizer_sha256": "f60aabc1142d50908281fe96375d427e6a3f32fe85b5f4380aee69d5b9409109"
+    },
+    {
       "id": "qwen3-30b-a3b-q4_k_m",
       "name": "Qwen3 30B A3B",
       "repo": "Qwen/Qwen3-30B-A3B-GGUF",
