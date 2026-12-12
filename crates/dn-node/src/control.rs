@@ -184,7 +184,7 @@ pub use unix::{bind, client_pair, client_pair_relay, client_request, client_rota
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::node::now_secs;
+    use crate::now_secs;
     use dn_sync::identity::PublicIdentity;
     use dn_sync::relay_pair::PairingRelay;
     use std::path::Path;
@@ -298,7 +298,7 @@ mod unix {
             message: format!(
                 "This Node can't pair devices: {why}. Add a licence with \
                  `dn node licence add --data-dir <dir> <file>`. {}.",
-                crate::node::licence::GET_ONE
+                crate::licence::GET_ONE
             ),
         }
     }

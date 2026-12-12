@@ -57,6 +57,12 @@ export function permissionHelp(v: AddonPermissionView): string {
   }
 }
 
+/** The help under "Local models only" when it's off, before the question naming both providers is answered. */
+export const CLOUD_HELP_CHAT =
+  "Uses your Chat model wherever it runs. Background jobs use only models on this computer until you allow more.";
+/** The same, after it is answered. */
+export const CLOUD_HELP_BOTH = "Uses your Chat and Background models wherever they run.";
+
 /** Word for word the app's `addons::model::CONSENT_TEXT` (a Rust test checks it). */
 export const MODELS_HELP =
   "Can use your Chat and Background models. It may send what it reads to them. With “Local models only” on, it uses only models on this computer.";
@@ -147,4 +153,10 @@ export function runText(r: JobRun): string {
     case "interrupted":
       return `Last run at ${timeText(r.started_at)} was interrupted when Almend closed`;
   }
+}
+
+/** The help under "Read what ‹service› returns" (ADR-0022 Amendment A, design AddonConsent). */
+export function originHelp(addon: string, service: string, granted: boolean): string {
+  const base = `${addon} can read what ${service}'s tools return and what came from ${service} in your chats. What it keeps from it follows Google's rules: it's removed after 30 days, and when you disconnect ${service} or take this away. It goes to a cloud model only if you've allowed that for ${service}.`;
+  return granted ? `${base} Turning this off removes what it kept from ${service}.` : base;
 }

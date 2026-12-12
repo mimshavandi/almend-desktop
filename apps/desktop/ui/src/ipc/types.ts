@@ -1061,6 +1061,8 @@ export interface ArtifactSummary {
 export interface ArtifactGrant {
   capability: ArtifactCapability;
   allowed: boolean;
+  /** A version the model wrote paused this answer until the person keeps it or turns it off. */
+  paused: boolean;
   /** RFC 3339. */
   decided_at: string;
 }
@@ -1189,6 +1191,8 @@ export interface AddonSummary {
   has_jobs: boolean;
   /** Set when "Local models only" refused its last model run: the warning on its page and row. */
   cloud_refused: string | null;
+  /** The refusal is the one "Review…" answers: the question naming both providers. */
+  cloud_review: boolean;
   /** Unix seconds when today's use reached the daily token budget, for an add-on with a job on. */
   budget_reached: number | null;
 }
@@ -1264,6 +1268,8 @@ export interface HeldCall {
 export interface AddonDetail {
   summary: AddonSummary;
   permissions: AddonPermissionView[];
+  /** Connected services with data rules whose content it may read (ADR-0022 Amendment A). */
+  origins?: AddonOrigin[];
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
@@ -1273,6 +1279,18 @@ export interface AddonDetail {
   held: HeldCall[];
   /** "Local models only" for its use of the person's models. */
   models_local_only: boolean;
+  /** Its cloud consent names the Chat and the Background model's providers. */
+  cloud_covers_background: boolean;
+}
+
+/** What "Let ‹add-on› use cloud models?" opens with. */
+export interface CloudConsentBegun {
+  /** The one-time consent that turning "Local models only" off needs. */
+  token: string;
+  /** The cloud provider of the Chat model; null for a model on this computer. */
+  chat_provider: string | null;
+  /** The cloud provider of the Background model; null when it is local or none is chosen. */
+  background_provider: string | null;
 }
 
 /** A tool an add-on adds. `approval_required_by` "addon" is its own code's mark: locked. */
@@ -1292,6 +1310,16 @@ export interface AddonConsentRequest {
   /** First start (true) or a new version asking for more. */
   first: boolean;
   permissions: AddonPermissionView[];
+  /** Services with data rules its tools reach. */
+  origins?: AddonOrigin[];
+}
+
+export interface AddonOrigin {
+  /** `mcp:<server id>`. */
+  origin: string;
+  /** The service's name for the person: "Gmail". */
+  service: string;
+  granted: boolean;
 }
 
 export interface AddonConsentAnswer {
@@ -1528,3 +1556,43 @@ export type VerbTarget =
   | { open: "model_choice"; slot: "chat" | "background" }
   | { open: "addon_setting"; addon: string; key: string }
   | { open: "link"; url: string };
+
+/** Settings › Voice (voice.rs `VoiceSettings`, ADR-0026 stage 1). */
+export interface VoiceSettings {
+  /** The mic button; `null`: on once a speech model is ready. */
+  dictation: boolean | null;
+  model: string | null;
+  /** A Whisper language code; `null` detects the language. */
+  language: string | null;
+  close_on_blur: boolean;
+  max_seconds: number;
+}
+
+export type SpeechDownload =
+  | { state: "not_downloaded" }
+  | { state: "downloading"; done: number; total: number }
+  | { state: "verifying" }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
+
+export interface SpeechModelRow {
+  id: string;
+  name: string;
+  size: number;
+  memory_mb: number;
+  license: string;
+  model_card: string;
+  recommended: boolean;
+  fit: "ready" | "caution" | "wont_fit";
+  download: SpeechDownload;
+}
+
+export interface VoiceStatus {
+  settings: VoiceSettings;
+  models: SpeechModelRow[];
+  active_model: string | null;
+  dictation_on: boolean;
+  problem: string | null;
+  languages: string[];
+  max_seconds_choices: number[];
+}

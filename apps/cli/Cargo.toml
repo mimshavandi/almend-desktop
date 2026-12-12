@@ -33,14 +33,8 @@ dn-models.workspace = true
 dn-secrets.workspace = true
 dn-providers.workspace = true
 dn-store.workspace = true
-dn-sync.workspace = true
-dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client"] }
-# The Node's licence check (ADR-0014 §9a, #377).
-dn-licence.workspace = true
-dn-jobs.workspace = true
 dn-plugin-api.workspace = true
-dn-addons.workspace = true
-dn-connect.workspace = true
+dn-node.workspace = true
 clap.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -51,14 +45,7 @@ sha2.workspace = true
 url = "2"
 
 [dev-dependencies]
-dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client", "server"] }
 futures-core.workspace = true
-# Tests sign licence files with a key made for the run (never stored).
-aws-lc-rs.workspace = true
-# The in-memory host, to see what a loaded add-on may do.
-dn-plugin-api = { workspace = true, features = ["testing"] }
-# The add-on consents the Node's tests send.
-dn-addons = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

@@ -124,6 +124,8 @@ const COMMANDS: &[&str] = &[
     "node_unpair",
     "node_forget",
     "node_sync_now",
+    "node_role",
+    "node_role_activate",
     "set_provider_key",
     "add_remote_server",
     "refresh_remote_server",
@@ -145,6 +147,7 @@ const COMMANDS: &[&str] = &[
     // The artifact pane's permissions (ADR-0024 §4).
     "artifact_permissions",
     "artifact_set_grant",
+    "artifact_resolve_paused",
     "artifact_clear_storage",
     // The artifact bridge (ADR-0024 §4): main webview only.
     "artifact_render_open",
@@ -197,6 +200,12 @@ const COMMANDS: &[&str] = &[
     "add_chat_files",
     "remove_chat_file",
     "restore_chat_file",
+    // Dictation (voice.rs, ADR-0026 stage 1).
+    "voice_status",
+    "voice_set_settings",
+    "voice_download",
+    "voice_cancel",
+    "voice_transcribe",
     // The embedding-model offer (#171).
     "knowledge_status",
     "knowledge_offer",

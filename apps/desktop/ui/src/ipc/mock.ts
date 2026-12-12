@@ -5,6 +5,8 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  VoiceSettings,
+  VoiceStatus,
   EntityAlias,
   EntityKind,
   EntityLink,
@@ -101,6 +103,19 @@ function mockPairedNode(link = ""): NodeOverview {
     ],
     problem: null,
     sync: { state: "up_to_date", last_synced_at: now, failures: 0, error: null, applied: 0 },
+  };
+}
+
+let voiceSettings: VoiceSettings = { dictation: null, model: null, language: null, close_on_blur: true, max_seconds: 60 };
+function mockVoice(): VoiceStatus {
+  return {
+    settings: voiceSettings,
+    models: [],
+    active_model: null,
+    dictation_on: voiceSettings.dictation ?? false,
+    problem: null,
+    languages: ["de", "en", "fr"],
+    max_seconds_choices: [30, 60, 120, 300],
   };
 }
 
@@ -1296,6 +1311,14 @@ export function createMockApi(): Api {
       if (f !== undefined) f.deleted = true;
       return null;
     },
+    voiceStatus: async () => mockVoice(),
+    voiceSetSettings: async (settings) => {
+      voiceSettings = settings;
+      return mockVoice();
+    },
+    voiceDownload: async () => null,
+    voiceCancel: async () => null,
+    voiceTranscribe: async () => ({ text: "" }),
     listChatFiles: async (cid) =>
       chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
     // The mock has no file picker: each call "picks" two tables and a PDF.
@@ -1784,9 +1807,14 @@ export function createMockApi(): Api {
       model_max_tokens: 50_000,
     }),
     artifactSetGrant: async (_cid, aid, capability, allowed) => {
-      const g = { id: aid, capability, allowed, decided_at: iso() };
+      const g = { id: aid, capability, allowed, paused: false, decided_at: iso() };
       artifactGrants = [...artifactGrants.filter((x) => !(x.id === aid && x.capability === capability)), g];
-      return { capability, allowed, decided_at: g.decided_at };
+      return { capability, allowed, paused: false, decided_at: g.decided_at };
+    },
+    artifactResolvePaused: async (_cid, aid, _seen, keep) => {
+      const paused = artifactGrants.filter((g) => g.id === aid && g.paused);
+      artifactGrants = artifactGrants.map((g) => (g.id === aid && g.paused ? { ...g, paused: false, allowed: keep } : g));
+      return paused.map((g) => g.capability);
     },
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),

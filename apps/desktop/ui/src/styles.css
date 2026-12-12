@@ -370,6 +370,30 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .composer-send { background: var(--dn-color-accent); color: var(--dn-color-text-on-accent); }
 .composer-send:hover { background: var(--dn-color-accent-hover); color: var(--dn-color-text-on-accent); }
 .composer-stop { border: 1px solid var(--dn-color-border-strong); color: var(--dn-color-text); }
+/* Dictation (ADR-0026 stage 1): the mic, the listening pill, the speech model card. */
+.composer-mic { position: relative; }
+.composer-mic.needs-model::after {
+  content: ""; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px;
+  border-radius: var(--dn-radius-full); background: var(--dn-color-accent);
+}
+.dictation-pill {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--dn-space-2);
+  padding: 0 var(--dn-space-2); border-radius: var(--dn-radius-full);
+  font-size: var(--dn-text-sm); color: var(--dn-color-text);
+}
+.dictation-pill.is-listening { background: var(--dn-color-danger-soft); }
+.dictation-dot { width: 8px; height: 8px; border-radius: var(--dn-radius-full); background: var(--dn-color-danger); }
+.dictation-meter {
+  width: 32px; height: 4px; border-radius: var(--dn-radius-full); background: var(--dn-color-border);
+  background-image: linear-gradient(var(--dn-color-danger), var(--dn-color-danger));
+  background-size: calc(var(--level, 0) * 100%) 100%; background-repeat: no-repeat;
+}
+.dictation-where { color: var(--dn-color-local); }
+.dictation-time { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .dictation-meter { display: none; } }
+.speech-card { margin-bottom: var(--dn-space-2); }
+.speech-row { display: flex; gap: var(--dn-space-2); align-items: center; padding: var(--dn-space-1) 0; }
+.speech-actions { display: flex; justify-content: flex-end; gap: var(--dn-space-2); }
 
 /* ---------- tool calls, approvals, unknown outcomes (§4 chat-specific) ---------- */
 .tool-card { border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }

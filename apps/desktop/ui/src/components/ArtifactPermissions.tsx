@@ -36,6 +36,22 @@ function itemText(c: ArtifactCapability, perms: ArtifactPermissionsView, line: M
       without: "This artifact can't ask your model questions.",
     };
   }
+  if (c === "files.open") {
+    return {
+      ask: "Open a file you pick.",
+      detail: "You choose the file each time; it can be up to 20 MB.",
+      name: "Open files",
+      without: "This artifact can't open files.",
+    };
+  }
+  if (c === "files.save") {
+    return {
+      ask: "Save a file where you choose.",
+      detail: "You see its name and size first, and pick the place each time.",
+      name: "Save files",
+      without: "This artifact can't save files.",
+    };
+  }
   return {
     ask: "Remember things on this computer",
     detail: "Up to 5 MB, only for this artifact.",
@@ -74,11 +90,13 @@ function rowLine(c: ArtifactCapability, p: ArtifactPermissionsView): string {
     const calls = `${num(p.model_calls)} ${p.model_calls === 1 ? "call" : "calls"}`;
     return `Today: ${calls} · about ${num(p.model_tokens)} tokens of ${num(p.model_max_tokens)}.`;
   }
+  if (c === "files.open") return "You pick each file it opens.";
+  if (c === "files.save") return "You see the name and size, and pick where each file goes.";
   return storageLine(p);
 }
 
 export interface ArtifactPermissionsProps {
-  api: Pick<Api, "artifactPermissions" | "artifactSetGrant" | "artifactClearStorage">;
+  api: Pick<Api, "artifactPermissions" | "artifactSetGrant" | "artifactClearStorage" | "artifactResolvePaused">;
   conversationId: Id;
   artifactId: Id;
   title: string;
@@ -86,6 +104,8 @@ export interface ArtifactPermissionsProps {
   modelLine: (ref: string | null) => ModelLine | null;
   /** What the version on screen asks for (its `capabilities`, from the model's tool call). */
   asks: ArtifactCapability[];
+  /** The version on screen: "Keep its permissions?" answers for it, and the host refuses if a newer one exists. */
+  version: number;
   /** The view's host-drawn parts: in the bar, and under it. */
   barSlot: HTMLElement;
   noticeSlot: HTMLElement;
@@ -128,6 +148,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   const text = (c: ArtifactCapability) => itemText(c, perms, p.modelLine(perms.model));
   const grant = (c: ArtifactCapability) => perms.grants.find((g) => g.capability === c);
   const unanswered = p.asks.filter((c) => grant(c) === undefined);
+  const paused = perms.grants.filter((g) => g.paused).map((g) => g.capability);
 
   const answer = async (c: ArtifactCapability, allowed: boolean) => {
     setBusy(true);
@@ -176,6 +197,23 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
     }
   };
 
+  // "Keep its permissions?": exactly what the model's version paused, nothing new.
+  const resolvePaused = async (keep: boolean) => {
+    setBusy(true);
+    try {
+      await api.artifactResolvePaused(conversationId, artifactId, p.version, keep);
+      setSaveFailed(false);
+      setAnnounce(keep ? "Permissions kept." : "Permissions turned off.");
+      await refresh();
+      p.onReload();
+    } catch (e) {
+      await refresh();
+      toast({ tone: "error", title: errorMessage(e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const allowFromDialog = async (c: ArtifactCapability) => {
     try {
       await api.artifactSetGrant(conversationId, artifactId, c, true);
@@ -207,6 +245,31 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
       Permissions…
     </Button>
   );
+
+  const pausedNotice =
+    paused.length === 0 ? null : (
+      <div className="ap-notice" role="region" aria-label="This artifact changed" data-testid="artifact-permissions-changed">
+        <p className="ap-title">This artifact changed. Keep its permissions?</p>
+        <ul className="ap-lines">
+          {paused.map((c) => (
+            <li key={c} className="ap-line">
+              <span>
+                {text(c).ask}
+                {text(c).detail !== "" && <span className="ap-sub">{text(c).detail}</span>}
+              </span>
+            </li>
+          ))}
+        </ul>
+        <div className="ap-actions">
+          <Button size="sm" disabled={busy} onClick={() => void resolvePaused(false)}>
+            Turn them off
+          </Button>
+          <Button variant="primary" size="sm" disabled={busy} data-testid="artifact-permissions-keep" onClick={() => void resolvePaused(true)}>
+            Keep
+          </Button>
+        </div>
+      </div>
+    );
 
   const notice =
     unanswered.length === 0 ? null : p.notNow ? (
@@ -256,7 +319,8 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   return (
     <>
       {createPortal(openDialog, p.barSlot)}
-      {notice !== null && createPortal(notice, p.noticeSlot)}
+      {pausedNotice !== null && createPortal(pausedNotice, p.noticeSlot)}
+      {pausedNotice === null && notice !== null && createPortal(notice, p.noticeSlot)}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
@@ -270,12 +334,12 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
       >
         <div className="ap-table">
           {p.asks.map((c) => {
-            const allowed = grant(c)?.allowed === true;
+            const allowed = grant(c)?.allowed === true && grant(c)?.paused !== true;
             return (
               <div key={c} className="ap-row">
                 <div className="ap-row-main">
                   <strong>{text(c).name}</strong>
-                  <span className="dn-help">{allowed ? rowLine(c, perms) : "Not allowed."}</span>
+                  <span className="dn-help">{allowed ? rowLine(c, perms) : grant(c)?.paused === true ? "Paused until you keep its permissions." : "Not allowed."}</span>
                 </div>
                 <div className="ap-actions">
                   {allowed ? (

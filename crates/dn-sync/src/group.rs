@@ -24,12 +24,16 @@ pub struct NodeGroup {
 }
 
 impl NodeGroup {
-    /// Loads the Node's group, or creates it (with epoch 0's key) on first start.
+    /// Loads the Node's group, or creates it (with epoch 0's key) on first start. A new group
+    /// names `holder`, the computer that holds the Node role, when there is one (ADR-0025 §3:
+    /// a desktop; a standalone Node has none). An existing group keeps the holder its chain
+    /// names, whatever is passed here.
     pub fn load_or_create(
         conn: &Connection,
         store: &dyn SecretStore,
         me: &DeviceKeys,
         name: &str,
+        holder: Option<DeviceId>,
     ) -> Result<Self> {
         if let Some(chain) = membership::load(conn, &me.public())? {
             let key = membership::load_key(store, &chain.group(), chain.epoch())?
@@ -38,7 +42,7 @@ impl NodeGroup {
                 nc: NodeChain::from_parts(chain, key)?,
             });
         }
-        let nc = NodeChain::create(me, name)?;
+        let nc = NodeChain::create_with(me, name, holder, None)?;
         membership::store_key(store, &nc.chain().group(), nc.key())?;
         membership::save(conn, nc.chain())?;
         Ok(Self { nc })

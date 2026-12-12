@@ -151,7 +151,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           allowNetwork: (id) => network.current.has(id),
           onAllowNetwork: (id) => network.current.add(id),
           onShow: (a, v) =>
-            setShown({ id: a.id, n: v.n, asks: (v.capabilities ?? []).filter((c): c is ArtifactCapability => c === "storage") }),
+            setShown({ id: a.id, n: v.n, asks: (v.capabilities ?? []).filter((c): c is ArtifactCapability => c === "storage" || c === "model" || c === "files.open" || c === "files.save") }),
           madeBy: (v) => {
             if (v.author !== "model") return null;
             const model = (v as ArtifactVersionView).model;
@@ -284,6 +284,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
               artifactId={p.detail.id}
               title={p.detail.title}
               asks={shown.asks}
+              version={shown.n}
               barSlot={viewRef.current.barSlot}
               noticeSlot={viewRef.current.noticeSlot}
               modelLine={p.modelLine}

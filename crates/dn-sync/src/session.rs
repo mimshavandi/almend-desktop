@@ -636,7 +636,8 @@ mod tests {
             let conn = dn_store::open_in_memory(&[MigrationSet::new("sync", crate::migrations())])
                 .unwrap();
             let store = MemoryStore::new();
-            let group = NodeGroup::load_or_create(&conn, &store, &keys, "Home server").unwrap();
+            let group =
+                NodeGroup::load_or_create(&conn, &store, &keys, "Home server", None).unwrap();
             let records = crate::at_rest::NodeRecords::new(std::sync::Arc::new(
                 crate::at_rest::RecordsKeys::load(&conn, &store).unwrap(),
             ));

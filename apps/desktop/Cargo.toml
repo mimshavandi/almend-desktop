@@ -60,10 +60,13 @@ dn-inference = { path = "../../crates/dn-inference", version = "0.1.0" }
 dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
 dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-models = { path = "../../crates/dn-models", version = "0.1.0" }
+# The framing to the speech helper (ADR-0026 §2.1); no speech engine is linked here.
+dn-whisper = { path = "../../crates/dn-whisper", version = "0.1.0" }
 # Settings › Node: this computer's device keys, pairing and the paired channel (ADR-0014).
 # The context assembler every chat turn goes through (ADR-0020).
 dn-runtime.workspace = true
 dn-sync.workspace = true
+dn-node.workspace = true
 dn-relay = { path = "../../crates/dn-relay", version = "0.1.0", features = ["client"] }
 # This computer's name on the Node's device list.
 sysinfo.workspace = true
@@ -88,6 +91,7 @@ tauri-plugin-dialog = "2"
 url = "2"
 # Fingerprints of MCP tools, to flag ones that change after review (T-SHELL-11).
 sha2.workspace = true
+base64 = "0.22"
 # almend://models/add links (T-INF-12): the OS hands the URL to the running app; Rust only.
 tauri-plugin-deep-link = "2"
 tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }

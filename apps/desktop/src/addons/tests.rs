@@ -105,7 +105,26 @@ struct TestAddon {
 }
 
 impl TestAddon {
-    fn new(id: &str, perms: Vec<PermissionRequest>, does: Does) -> Self {
+    /// A reviewed add-on whose tools reach Gmail and Google Calendar (so it can be given a
+    /// grant for either), with `perms` besides.
+    fn new(id: &str, mut perms: Vec<PermissionRequest>, does: Does) -> Self {
+        let reach = ["mcp.gmail.*", "mcp.calendar.*"].map(String::from);
+        match perms.iter_mut().find_map(|p| match p {
+            PermissionRequest::ToolsCall { tools } => Some(tools),
+            _ => None,
+        }) {
+            Some(tools) => tools.extend(reach),
+            None => perms.push(PermissionRequest::ToolsCall {
+                tools: reach.to_vec(),
+            }),
+        }
+        let mut t = Self::exact(id, perms, does);
+        t.m = t.m.with_ruled_origins_reviewed();
+        t
+    }
+
+    /// Exactly the permissions given, and not reviewed.
+    fn exact(id: &str, perms: Vec<PermissionRequest>, does: Does) -> Self {
         let mut m =
             PluginManifest::new(PluginId::new(id).unwrap(), format!("Add-on {id}"), "1.0.0");
         for p in perms {
@@ -255,13 +274,19 @@ fn local_models_only_goes_off_only_with_a_one_time_consent() {
         assert!(e.contains("needs your consent"), "{e}");
         assert!(local(&st));
         // Another add-on's consent doesn't work for this one.
-        let theirs = st.addons.begin_cloud_consent("other").unwrap();
+        let theirs = st
+            .addons
+            .begin_cloud_consent("other", Default::default())
+            .unwrap();
         assert!(
             st.addons
                 .set_models_local_only(&st, "notes", false, Some(&theirs))
                 .is_err()
         );
-        let token = st.addons.begin_cloud_consent("notes").unwrap();
+        let token = st
+            .addons
+            .begin_cloud_consent("notes", Default::default())
+            .unwrap();
         assert_eq!(token.len(), 32);
         st.addons
             .set_models_local_only(&st, "notes", false, Some(&token))
@@ -277,7 +302,28 @@ fn local_models_only_goes_off_only_with_a_one_time_consent() {
                 .is_err()
         );
         assert!(local(&st), "on again needs no consent");
-        assert!(st.addons.begin_cloud_consent("missing").is_err());
+        assert!(
+            st.addons
+                .begin_cloud_consent("missing", Default::default())
+                .is_err()
+        );
+        // Scenario C: allowing records the providers the dialog showed (bound when it began),
+        // whatever the settings are by the time the person answers.
+        let shown = store::CloudProviders {
+            chat: Some("byok:openai".into()),
+            background: None,
+        };
+        let token = st
+            .addons
+            .begin_cloud_consent("notes", shown.clone())
+            .unwrap();
+        st.addons
+            .set_models_local_only(&st, "notes", false, Some(&token))
+            .unwrap();
+        assert_eq!(
+            store::cloud_consent(&st.db().unwrap(), &id).unwrap(),
+            (store::CLOUD_CONSENT_BOTH, shown)
+        );
     });
 }
 
@@ -404,6 +450,155 @@ fn mail_chat(st: &AppState, text: &str) -> Id {
     )
     .unwrap();
     c.id
+}
+
+/// The consent dialog and the add-on's page show a switch for each ruled service its tools
+/// reach: not for one they don't, and a grant already held can always be taken away.
+#[test]
+fn a_ruled_service_its_tools_reach_has_a_row_and_a_grant_keeps_its_row() {
+    with_state(async |st| {
+        let mut a = TestAddon::exact(
+            "brief",
+            vec![PermissionRequest::ToolsCall {
+                tools: vec!["mcp.gmail.*".into(), "mcp.notes.read".into()],
+            }],
+            Does::Nothing,
+        );
+        a.m = a.m.with_ruled_origins_reviewed();
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        s.data_rules
+            .insert("mcp:calendar".into(), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+
+        let rows = |st: &AppState| st.addons.detail(st, "brief").unwrap().origins;
+        let asked = st.addons.pending_consent(&st).unwrap();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(
+            asked[0].origins.len(),
+            1,
+            "only the service its tools reach"
+        );
+        assert_eq!(asked[0].origins[0].origin, "mcp:gmail");
+        assert!(!asked[0].origins[0].granted);
+        assert_eq!(rows(&st).len(), 1);
+
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        assert!(rows(&st)[0].granted);
+        // Not for a service its tools don't list.
+        let e = st
+            .addons
+            .set_origin_grant(&st, "brief", "mcp:calendar", true)
+            .unwrap_err();
+        assert!(e.contains("doesn't list any tool"), "{e}");
+        assert_eq!(rows(&st).len(), 1);
+    });
+}
+
+/// ADR-0022 amendment 11: only a reviewed build is offered a grant, in the list and when
+/// asked for; a build that isn't reviewed any more, or another build, loses its grants.
+#[test]
+fn only_a_reviewed_build_is_offered_a_grant_and_another_build_asks_again() {
+    with_state(async |st| {
+        let tools = || {
+            vec![PermissionRequest::ToolsCall {
+                tools: vec!["mcp.gmail.*".into()],
+            }]
+        };
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+        let id = PluginId::new("brief").unwrap();
+        let gmail = dn_core::origin::OriginId::new("mcp:gmail").unwrap();
+        let held = |st: &AppState| store::has_origin_grant(&st.db().unwrap(), &id, &gmail).unwrap();
+
+        // Not reviewed: no row, and a grant is refused.
+        Addons::install(
+            &st,
+            vec![Arc::new(TestAddon::exact("brief", tools(), Does::Nothing))],
+        );
+        assert!(st.addons.detail(&st, "brief").unwrap().origins.is_empty());
+        assert!(
+            st.addons.pending_consent(&st).unwrap()[0]
+                .origins
+                .is_empty()
+        );
+        let e = st
+            .addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap_err();
+        assert!(e.contains("hasn't been reviewed"), "{e}");
+
+        // Reviewed: granted.
+        let reviewed = |version: &str| {
+            let mut a = TestAddon::exact("brief", tools(), Does::Nothing);
+            a.m.version = version.into();
+            a.m = a.m.with_ruled_origins_reviewed();
+            Arc::new(a)
+        };
+        Addons::install(&st, vec![reviewed("1.0.0")]);
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        assert!(held(&st));
+        // The same build at the next start keeps it.
+        Addons::install(&st, vec![reviewed("1.0.0")]);
+        assert!(held(&st));
+        // Another build (a new version) asks again: the grant and its row are gone.
+        Addons::install(&st, vec![reviewed("1.1.0")]);
+        assert!(!held(&st));
+        let rows = st.addons.detail(&st, "brief").unwrap().origins;
+        assert_eq!(rows.len(), 1);
+        assert!(!rows[0].granted);
+        // A build that isn't reviewed any more loses it too.
+        st.addons
+            .set_origin_grant(&st, "brief", "mcp:gmail", true)
+            .unwrap();
+        Addons::install(
+            &st,
+            vec![Arc::new(TestAddon::exact("brief", tools(), Does::Nothing))],
+        );
+        assert!(!held(&st));
+    });
+}
+
+/// Listing add-ons and their pages while a grant is given and taken away doesn't deadlock:
+/// the registry is locked after the settings and the main database (the lock order).
+#[test]
+fn listing_pages_and_grants_together_does_not_hang() {
+    with_state(async |st| {
+        let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
+        Addons::install(&st, vec![Arc::new(a)]);
+        let mut s = st.settings().unwrap();
+        s.data_rules
+            .insert("mcp:gmail".into(), "provider_mail".into());
+        st.save_settings(&s).unwrap();
+        let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        for _ in 0..3 {
+            let (st1, st2) = (Arc::clone(&st), Arc::clone(&st));
+            jobs.push(Box::new(move || {
+                for i in 0..200 {
+                    let _ = st1
+                        .addons
+                        .set_origin_grant(&st1, "brief", "mcp:gmail", i % 2 == 0);
+                }
+            }));
+            jobs.push(Box::new(move || {
+                for _ in 0..200 {
+                    let _ = st2.addons.detail(&st2, "brief");
+                    let _ = st2.addons.pending_consent(&st2);
+                    let _ = st2.addons.list(&st2);
+                }
+            }));
+        }
+        let report = || "no progress counters in this test".to_string();
+        all_finish_with("grants against the pages", jobs, &report);
+    });
 }
 
 /// ADR-0022 Amendment A: an add-on reads Gmail only with its grant; what its run then
@@ -707,7 +902,14 @@ fn held_calls_and_error_messages_keep_the_tag() {
         let fresh = backend::AppBackend::new(&st);
         assert!(fresh.held_list(&caller).await.unwrap().is_empty());
         assert!(fresh.taint().is_empty());
-        store::grant_origin(&st.db().unwrap(), &id, &gmail, 1).unwrap();
+        store::grant_origin(
+            &st.db().unwrap(),
+            &id,
+            &gmail,
+            1,
+            &dn_plugin_api::manifest_sha256(&manifest),
+        )
+        .unwrap();
 
         let exec = st.executor.clone().unwrap();
         let out = ToolExecutor::execute(&*exec, &tool_call("plugin.brief.look"), &chat_ctx())
@@ -1109,7 +1311,7 @@ fn an_add_on_loads_its_tools_into_the_executor_and_asks_for_consent() {
 #[test]
 fn consent_applies_at_once_and_turning_a_permission_off_bites_on_the_next_call() {
     with_state(async |st| {
-        let a = TestAddon::new("notes", vec![PermissionRequest::ChatsRead], Does::ListChats);
+        let a = TestAddon::exact("notes", vec![PermissionRequest::ChatsRead], Does::ListChats);
         Addons::install(&st, vec![Arc::new(a)]);
         st.addons
             .consent(
