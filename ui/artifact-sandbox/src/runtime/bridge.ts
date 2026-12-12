@@ -272,7 +272,28 @@ import type { SandboxIssue } from "../types";
       return request("model.complete", params) as Promise<{ text: string }>;
     },
   });
-  Object.defineProperty(window, "almend", { value: Object.freeze({ storage, model }), configurable: false, writable: false });
+  // The host's own file dialogs (ADR-0024 §4.3): the person picks the file or the place. Bytes
+  // cross as Base64; the artifact never sees a path.
+  const toBase64 = (bytes: Uint8Array): string => {
+    let out = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) out += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    return btoa(out);
+  };
+  const files = Object.freeze({
+    open: async (): Promise<{ name: string; bytes: Uint8Array }> => {
+      const r = (await request("files.open", {})) as { name: string; bytes: string };
+      const bin = atob(r.bytes);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      return { name: r.name, bytes };
+    },
+    save: (name: string, data: Uint8Array | string): Promise<{ saved: boolean }> => {
+      const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+      if (!(bytes instanceof Uint8Array)) throw new TypeError("bytes must be a Uint8Array or a string");
+      return request("files.save", { name: text(name, "name"), bytes: toBase64(bytes) }) as Promise<{ saved: boolean }>;
+    },
+  });
+  Object.defineProperty(window, "almend", { value: Object.freeze({ storage, model, files }), configurable: false, writable: false });
 
   // Renderers (markdown, mermaid, react) report their own failures through this hook.
   (window as unknown as { __dnIssue: typeof issue }).__dnIssue = issue;
