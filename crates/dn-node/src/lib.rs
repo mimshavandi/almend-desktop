@@ -30,6 +30,7 @@ pub mod control;
 #[cfg(unix)]
 pub mod delete;
 pub mod licence;
+pub mod role;
 pub mod zone;
 
 use config::{NodeConfig, Reach, SecretsConfig, secret_env_vars};
@@ -368,7 +369,7 @@ impl Node {
             RecordsKeys::load(&conn, store_ref)
                 .map_err(|e| format!("couldn't load the key for the synced records: {e}"))?,
         )));
-        let group = node_group(&conn, store_ref, &keys, &config.name)?;
+        let group = node_group(&conn, store_ref, &keys, &config.name, config.holder_id()?)?;
         let listener = TcpListener::bind(config.listen)
             .await
             .map_err(|e| format!("couldn't listen on {}: {e}", config.listen))?;
@@ -647,9 +648,10 @@ fn node_group(
     store: &dyn SecretStore,
     keys: &DeviceKeys,
     name: &str,
+    holder: Option<dn_sync::identity::DeviceId>,
 ) -> Result<NodeGroup, String> {
     let fail = |e: SyncError| format!("couldn't load the device group: {e}");
-    let mut group = NodeGroup::load_or_create(conn, store, keys, name).map_err(fail)?;
+    let mut group = NodeGroup::load_or_create(conn, store, keys, name, holder).map_err(fail)?;
     let all = DeviceList::all(conn).map_err(fail)?;
     for d in all {
         if d.id == keys.id() {
@@ -681,7 +683,7 @@ fn node_group(
 /// [`server::legacy_keys_on`] set so the Node's other keys move too. Otherwise the Node
 /// makes its own identity and takes nothing: a copied or restored database alone never
 /// makes the Node a desktop, nor lets it touch the desktop's keys.
-pub fn legacy_identity(
+pub(crate) fn legacy_identity(
     store: &dyn SecretStore,
     legacy: &dyn SecretStore,
     conn: &Connection,
@@ -863,7 +865,8 @@ fn remove_member(
             });
         if done.is_err() {
             // The chain in memory may be ahead of the database: read it again.
-            match NodeGroup::load_or_create(&conn, &*shared.secrets, keys, &shared.base.name) {
+            match NodeGroup::load_or_create(&conn, &*shared.secrets, keys, &shared.base.name, None)
+            {
                 Ok(g) => *group = g,
                 Err(e) => eprintln!("dn node: couldn't reload the device group: {e}"),
             }
@@ -2126,8 +2129,14 @@ mod tests {
             .unwrap();
         }
         // As pairing does: the devices join the group too.
-        let regrouped =
-            node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+        let regrouped = node_group(
+            &lock(&node.db),
+            &*node.secrets,
+            &node.keys,
+            "Home server",
+            None,
+        )
+        .unwrap();
         *lock_group(&node.group) = regrouped;
         let addr = node.local_addr().unwrap();
         let stop = Arc::new(Notify::new());
@@ -2264,8 +2273,14 @@ mod tests {
                 .unwrap();
             }
         }
-        let regrouped =
-            node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+        let regrouped = node_group(
+            &lock(&node.db),
+            &*node.secrets,
+            &node.keys,
+            "Home server",
+            None,
+        )
+        .unwrap();
         *lock_group(&node.group) = regrouped;
         (node, laptop, desk, manifests)
     }
@@ -2392,8 +2407,14 @@ mod tests {
                 DeviceList::add(&conn, &phone.public(), "Phone", DeviceKind::Phone, None, 1)
                     .unwrap();
             }
-            let regrouped =
-                node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+            let regrouped = node_group(
+                &lock(&node.db),
+                &*node.secrets,
+                &node.keys,
+                "Home server",
+                None,
+            )
+            .unwrap();
             *lock_group(&node.group) = regrouped;
             let stop = Arc::new(Notify::new());
             Self {
@@ -3076,8 +3097,14 @@ mod tests {
                     .unwrap();
                 DeviceList::get(&conn, desk.id()).unwrap().unwrap()
             };
-            let regrouped =
-                node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+            let regrouped = node_group(
+                &lock(&node.db),
+                &*node.secrets,
+                &node.keys,
+                "Home server",
+                None,
+            )
+            .unwrap();
             *lock_group(&node.group) = regrouped;
             let last = dn_addons::consent::last_nonce(&lock(&node.db), &twin.id).unwrap();
             let mut body = dn_addons::signed_consent::test_util::consent_body(

@@ -260,7 +260,8 @@ mod tests {
             1,
         )
         .unwrap();
-        dn_sync::group::NodeGroup::load_or_create(&conn, &*store, &keys, "Test node").unwrap();
+        dn_sync::group::NodeGroup::load_or_create(&conn, &*store, &keys, "Test node", None)
+            .unwrap();
         dn_sync::at_rest::RecordsKeys::load(&conn, &*store).unwrap();
         store
             .set(
