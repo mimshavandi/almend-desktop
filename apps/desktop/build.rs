@@ -124,6 +124,8 @@ const COMMANDS: &[&str] = &[
     "node_unpair",
     "node_forget",
     "node_sync_now",
+    "node_role",
+    "node_role_activate",
     "set_provider_key",
     "add_remote_server",
     "refresh_remote_server",

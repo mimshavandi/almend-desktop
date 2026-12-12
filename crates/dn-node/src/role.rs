@@ -1,0 +1,355 @@
+//! The Node as a role that a desktop holds (ADR-0025 §1, §9).
+//!
+//! The Node runtime ships in every desktop app, but a computer holds the role only once Pro
+//! or a trial is activated on it. [`activate`] is that step: it checks the licence, then
+//! writes the Node's folder (`node.json` naming this computer as the holder, and the licence in
+//! the Node's own secret store). The group, the Node's keys and the database are made the
+//! first time the Node starts, by [`crate::Node::start_with_models`].
+//!
+//! **There is one licence check.** [`state`] and [`activate`] use `licence::check` and
+//! `licence::add`, the functions the running Node starts with and re-checks every day, so what
+//! the app shows and what the Node does can't disagree. Nothing here turns the Node on or off:
+//! a lapsed licence leaves it answering status requests only (no jobs, no sync, no pairing),
+//! and keeps the role, keys and data. Adding a licence, here or with `dn node licence add`,
+//! resumes it with no new pairing.
+
+use crate::config::{self, NodeConfig, SecretsConfig};
+use crate::licence;
+pub use dn_licence::Status;
+use dn_secrets::server;
+use dn_sync::identity::DeviceId;
+use std::net::SocketAddr;
+use std::path::Path;
+
+/// What a computer's Node folder says about the role.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoleState {
+    /// This computer doesn't hold the role: Pro or a trial hasn't been activated on it.
+    NotActive,
+    /// It holds the role. `licence` is the licence's state now: `Ended` means it lapsed, and the
+    /// role, keys and data are all still here.
+    Active {
+        holder: Option<DeviceId>,
+        licence: Status,
+    },
+}
+
+/// Where the role stands. Reads the licence the way the Node does and records the time it saw
+/// (a clock that went back is refused, not trusted).
+pub fn state(data_dir: &Path, env: server::Env<'_>, now: i64) -> Result<RoleState, String> {
+    if !NodeConfig::path(data_dir).exists() {
+        return Ok(RoleState::NotActive);
+    }
+    config::check_private_dir(data_dir)?;
+    let config = NodeConfig::load(data_dir)?;
+    let store = server::open(&config.secrets.choice(), data_dir, env)
+        .map_err(|e| format!("couldn't open the secret store: {e}"))?;
+    let recorded = licence::newest_recorded_in(&data_dir.join(config::DATABASE_FILE));
+    Ok(RoleState::Active {
+        holder: config.holder_id()?,
+        licence: licence::check(&*store, licence::trusted(), now, recorded),
+    })
+}
+
+/// What a computer needs to hold the role.
+pub struct Activation<'a> {
+    /// The Node's folder, inside the app's data folder.
+    pub data_dir: &'a Path,
+    /// The Node's name on the devices' lists.
+    pub name: String,
+    /// This computer's device id: it holds the role, and the group's first entry says so.
+    pub holder: DeviceId,
+    pub listen: SocketAddr,
+    pub time_zone: String,
+    pub secrets: SecretsConfig,
+}
+
+/// Makes this computer the Node, if `licence_text` is a Pro or trial licence that is in force.
+/// Otherwise nothing is created or changed, and the reason says what to do. Doesn't start the
+/// Node: it listens, owns mailboxes and runs jobs only once a device is paired or a job is on.
+pub fn activate(
+    a: &Activation<'_>,
+    licence_text: &str,
+    env: server::Env<'_>,
+    now: i64,
+) -> Result<String, String> {
+    if NodeConfig::path(a.data_dir).exists() {
+        return Err(
+            "This computer already holds the Node role. To change its licence, add the new one \
+             instead."
+                .into(),
+        );
+    }
+    // The same check the Node makes, against a store nothing is kept in, so a licence that
+    // won't do leaves no folder and no file behind.
+    licence::add(
+        &dn_secrets::MemoryStore::new(),
+        licence::trusted(),
+        licence_text,
+        now,
+        None,
+    )?;
+    let config = NodeConfig::new(
+        a.name.clone(),
+        a.listen,
+        a.secrets.clone(),
+        a.time_zone.clone(),
+    )?
+    .with_holder(a.holder);
+    config.create(a.data_dir)?;
+    let kept = server::open(&config.secrets.choice(), a.data_dir, env)
+        .map_err(|e| format!("couldn't open the secret store: {e}"))
+        .and_then(|store| licence::add(&*store, licence::trusted(), licence_text, now, None));
+    if kept.is_err() {
+        // A Node folder with no licence kept is no role: take back what was made.
+        let _ = std::fs::remove_file(NodeConfig::path(a.data_dir));
+        let _ = std::fs::remove_dir(a.data_dir);
+    }
+    kept
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Node, lock, lock_group};
+    use dn_licence::Kind;
+    use dn_sync::devices::{DeviceKind, DeviceList};
+    use dn_sync::identity::DeviceKeys;
+    use std::ffi::OsString;
+    use std::path::PathBuf;
+
+    /// A folder for one test; `node` inside it doesn't exist until the role is activated.
+    struct Dir(PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "dn-role-{tag}-{}-{}",
+                std::process::id(),
+                dn_store::now_ms()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn node(&self) -> PathBuf {
+            self.0.join("node")
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn no_env(_: &str) -> Option<OsString> {
+        None
+    }
+
+    fn now() -> i64 {
+        crate::now_secs()
+    }
+
+    fn activation(dir: &Path, holder: DeviceId) -> Activation<'_> {
+        Activation {
+            data_dir: dir,
+            name: "My desktop".into(),
+            holder,
+            listen: "127.0.0.1:0".parse().unwrap(),
+            time_zone: "Europe/Berlin".into(),
+            secrets: SecretsConfig::InsecurePlaintext,
+        }
+    }
+
+    fn ended() -> String {
+        licence::test_key::file(
+            Kind::Pro,
+            &[dn_licence::NODE],
+            now() - 10 * 86_400,
+            Some(now() - 86_400),
+        )
+    }
+
+    fn lapse(dir: &Path) {
+        let store = server::open(&SecretsConfig::InsecurePlaintext.choice(), dir, &no_env).unwrap();
+        store
+            .set(&licence::licence_id(), &dn_secrets::Secret::new(ended()))
+            .unwrap();
+    }
+
+    fn members(dir: &Path) -> Vec<String> {
+        let conn = dn_store::open(
+            &dir.join(config::DATABASE_FILE),
+            &[dn_store::MigrationSet::new("sync", dn_sync::migrations())],
+        )
+        .unwrap();
+        let mut names: Vec<_> = DeviceList::members(&conn)
+            .unwrap()
+            .into_iter()
+            .map(|d| d.name)
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// No Node without Pro: a file that is no licence, one that ended and one for something
+    /// else all leave no Node folder, and nothing starts without one.
+    #[tokio::test]
+    async fn there_is_no_node_without_pro() {
+        let holder = DeviceKeys::generate().unwrap().id();
+        let other = licence::test_key::file(Kind::Pro, &["something-else"], 1_000_000_000, None);
+        for (what, text) in [
+            ("junk", "not a licence".to_owned()),
+            ("an ended licence", ended()),
+            ("another product's licence", other),
+        ] {
+            let dir = Dir::new("nopro");
+            let err =
+                activate(&activation(&dir.node(), holder), &text, &no_env, now()).expect_err(what);
+            assert!(err.contains("Nothing was changed"), "{what}: {err}");
+            assert!(!dir.node().exists(), "{what}: a folder was made");
+            assert_eq!(state(&dir.node(), &no_env, now()), Ok(RoleState::NotActive));
+            let started = Node::start(&dir.node(), Vec::new(), &no_env).await;
+            assert!(started.is_err(), "{what}: a Node started with no role");
+        }
+    }
+
+    /// Activation makes this computer the holder, once: the group's first entry says so, and
+    /// the Node's identity isn't the computer's own device identity.
+    #[tokio::test]
+    async fn activation_makes_this_computer_the_holder() {
+        let dir = Dir::new("holder");
+        let device = DeviceKeys::generate().unwrap();
+        let path = dir.node();
+        let a = activation(&path, device.id());
+        activate(&a, &licence::test_key::pro(), &no_env, now()).unwrap();
+        let RoleState::Active { holder, licence } = state(&dir.node(), &no_env, now()).unwrap()
+        else {
+            panic!("not active");
+        };
+        assert_eq!(holder, Some(device.id()));
+        assert!(matches!(licence, Status::Valid { .. }), "{licence:?}");
+        // A second activation changes nothing.
+        let err = activate(&a, &licence::test_key::pro(), &no_env, now()).unwrap_err();
+        assert!(err.contains("already holds the Node role"), "{err}");
+
+        let node = Node::start(&dir.node(), Vec::new(), &no_env).await.unwrap();
+        let group = lock_group(&node.group);
+        assert_eq!(group.chain().holder(), Some(device.id()));
+        assert_ne!(node.keys.id(), device.id());
+    }
+
+    /// If the licence can't be kept, the role isn't made.
+    #[test]
+    fn a_licence_that_cant_be_kept_leaves_no_role() {
+        let dir = Dir::new("unkept");
+        let holder = DeviceKeys::generate().unwrap().id();
+        let path = dir.node();
+        let mut a = activation(&path, holder);
+        // The Node's key file is a folder, so nothing can be written to the secret store.
+        a.secrets = SecretsConfig::KeyFile {
+            path: dir.0.clone(),
+        };
+        assert!(activate(&a, &licence::test_key::pro(), &no_env, now()).is_err());
+        assert!(!NodeConfig::path(&dir.node()).exists());
+        assert_eq!(state(&dir.node(), &no_env, now()), Ok(RoleState::NotActive));
+    }
+
+    /// A lapse keeps the role, the keys, the paired devices and the data, and a new licence
+    /// resumes it: no new pairing, nothing re-created.
+    #[tokio::test]
+    async fn a_lapse_keeps_the_role_and_renewing_resumes_it() {
+        let dir = Dir::new("lapse");
+        let device = DeviceKeys::generate().unwrap();
+        activate(
+            &activation(&dir.node(), device.id()),
+            &licence::test_key::pro(),
+            &no_env,
+            now(),
+        )
+        .unwrap();
+        // The first start makes the group; a laptop is paired with it.
+        let (group_id, node_id) = {
+            let node = Node::start(&dir.node(), Vec::new(), &no_env).await.unwrap();
+            let laptop = DeviceKeys::generate().unwrap();
+            let conn = lock(&node.db);
+            DeviceList::add(
+                &conn,
+                &laptop.public(),
+                "Laptop",
+                DeviceKind::Desktop,
+                None,
+                1,
+            )
+            .unwrap();
+            lock_group(&node.group)
+                .add(
+                    &conn,
+                    &*node.secrets,
+                    &node.keys,
+                    &laptop.public(),
+                    "Laptop",
+                    DeviceKind::Desktop,
+                    None,
+                )
+                .unwrap();
+            (lock_group(&node.group).chain().group(), node.keys.id())
+        };
+        let before = members(&dir.node());
+        assert_eq!(before, ["Laptop", "My desktop"]);
+
+        lapse(&dir.node());
+        let RoleState::Active { licence, holder } = state(&dir.node(), &no_env, now()).unwrap()
+        else {
+            panic!("the role went away with the licence");
+        };
+        assert!(matches!(licence, Status::Ended { .. }), "{licence:?}");
+        assert_eq!(holder, Some(device.id()));
+        // It still starts, in the state that answers and does nothing else, with everything
+        // it had.
+        {
+            let node = Node::start(&dir.node(), Vec::new(), &no_env).await.unwrap();
+            assert!(
+                node.licence.refusal().is_some(),
+                "a lapsed Node must refuse work"
+            );
+            assert_eq!(lock_group(&node.group).chain().group(), group_id);
+            assert_eq!(node.keys.id(), node_id);
+        }
+        assert_eq!(members(&dir.node()), before, "nothing was deleted");
+
+        // Renewing: the same licence check the Node makes at start.
+        let store = server::open(
+            &SecretsConfig::InsecurePlaintext.choice(),
+            &dir.node(),
+            &no_env,
+        )
+        .unwrap();
+        let recorded = licence::newest_recorded_in(&dir.node().join(config::DATABASE_FILE));
+        licence::add(
+            &*store,
+            licence::trusted(),
+            &licence::test_key::pro(),
+            now(),
+            recorded,
+        )
+        .unwrap();
+        assert!(matches!(
+            state(&dir.node(), &no_env, now()).unwrap(),
+            RoleState::Active {
+                licence: Status::Valid { .. },
+                ..
+            }
+        ));
+        let node = Node::start(&dir.node(), Vec::new(), &no_env).await.unwrap();
+        assert!(
+            node.licence.refusal().is_none(),
+            "a renewed Node works again"
+        );
+        assert_eq!(lock_group(&node.group).chain().group(), group_id);
+        assert_eq!(node.keys.id(), node_id);
+        drop(node);
+        assert_eq!(members(&dir.node()), before, "no new pairing was needed");
+    }
+}

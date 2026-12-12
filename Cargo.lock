@@ -1343,6 +1343,7 @@ dependencies = [
  "dn-knowledge",
  "dn-memory",
  "dn-models",
+ "dn-node",
  "dn-plugin-api",
  "dn-providers",
  "dn-relay",

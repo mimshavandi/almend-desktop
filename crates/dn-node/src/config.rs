@@ -146,6 +146,12 @@ pub struct NodeConfig {
     /// The models add-ons may use on this Node, per slot (#641). Left out while none is set.
     #[serde(default, skip_serializing_if = "AddonModels::is_empty")]
     pub addon_models: AddonModels,
+    /// The device id (hex) of the computer that holds the Node role, for a Node that runs
+    /// inside a desktop app (ADR-0025 §1). Written into the group's first chain entry when
+    /// the group is created; after that the chain says who holds the role, and this is not
+    /// read again. A standalone Node has none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub holder: Option<String>,
 }
 
 /// The models a Node's add-ons use (temporary, #641: replaced by choosing the Node's models
@@ -204,9 +210,27 @@ impl NodeConfig {
             time_zone,
             reach: Reach::LocalNetwork,
             addon_models: AddonModels::default(),
+            holder: None,
         };
         config.check()?;
         Ok(config)
+    }
+
+    /// This Node runs inside the desktop app of the computer with device id `holder`.
+    pub fn with_holder(mut self, holder: dn_sync::identity::DeviceId) -> Self {
+        self.holder = Some(holder.to_hex());
+        self
+    }
+
+    /// The holder `node.json` names, if it names one.
+    pub fn holder_id(&self) -> Result<Option<dn_sync::identity::DeviceId>, String> {
+        self.holder
+            .as_deref()
+            .map(|h| {
+                dn_sync::identity::DeviceId::from_hex(h)
+                    .ok_or_else(|| format!("{CONFIG_FILE}: `holder` isn't a device id"))
+            })
+            .transpose()
     }
 
     fn check(&self) -> Result<(), String> {

@@ -35,6 +35,7 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_role;
 pub mod node_sync;
 pub mod origins;
 pub mod projects;
@@ -430,6 +431,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::node_unpair,
             commands::node_forget,
             commands::node_sync_now,
+            commands::node_role,
+            commands::node_role_activate,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::refresh_remote_server,
