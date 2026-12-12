@@ -1,4 +1,4 @@
-import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Mic, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
@@ -39,6 +39,7 @@ import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
 import { MemoryPage } from "./Memory";
+import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
@@ -47,7 +48,7 @@ import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
 
-export type SettingsSection = "general" | "models" | "tools" | "skills" | "memory" | "node" | "addons";
+export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
@@ -64,6 +65,7 @@ export interface SettingsRoute {
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "models", label: "Models", icon: Boxes },
+  { id: "voice", label: "Voice", icon: Mic },
   { id: "tools", label: "Tools", icon: Wrench },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
@@ -353,6 +355,7 @@ export function SettingsView({
 
           {section === "skills" && <SkillsCard api={api} />}
 
+          {section === "voice" && <VoicePage api={api} />}
           {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings api={api} />}

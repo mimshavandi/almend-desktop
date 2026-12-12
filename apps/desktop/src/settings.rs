@@ -193,6 +193,8 @@ pub struct Settings {
     /// query goes to the provider; set only by `set_native_web_search`.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     pub native_web_search: BTreeSet<String>,
+    /// Settings › Voice: dictation (ADR-0026 stage 1).
+    pub voice: crate::voice::VoiceSettings,
 }
 
 /// An OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, a hosted gateway). Its
@@ -262,6 +264,7 @@ pub fn valid_server_id(id: &str) -> bool {
 
 impl Settings {
     pub fn validate(&self) -> std::result::Result<(), String> {
+        self.voice.validate()?;
         for (slot, model) in &self.slots {
             if !SLOTS.iter().any(|s| s.slot_id == slot) {
                 return Err(format!("unknown slot `{slot}`"));

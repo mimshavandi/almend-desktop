@@ -60,6 +60,8 @@ dn-inference = { path = "../../crates/dn-inference", version = "0.1.0" }
 dn-knowledge = { path = "../../crates/dn-knowledge", version = "0.1.0" }
 dn-memory = { path = "../../crates/dn-memory", version = "0.1.0" }
 dn-models = { path = "../../crates/dn-models", version = "0.1.0" }
+# The framing to the speech helper (ADR-0026 §2.1); no speech engine is linked here.
+dn-whisper = { path = "../../crates/dn-whisper", version = "0.1.0" }
 # Settings › Node: this computer's device keys, pairing and the paired channel (ADR-0014).
 # The context assembler every chat turn goes through (ADR-0020).
 dn-runtime.workspace = true

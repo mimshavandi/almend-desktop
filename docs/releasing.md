@@ -105,3 +105,11 @@ Local tool servers and skill scripts run through `dn-sandbox-launch` (ADR-0021, 
 - **Windows:** no launcher yet. A local tool server there says the sandbox isn't available; it never runs without one unless the person chose "Run without sandbox".
 
 Development builds don't list the launcher in `tauri.conf.json`, so they, `cargo test` and clippy never need the staged file. Run `cargo build -p dn-sandbox` to put a launcher next to a debug app. Every workflow that builds a release must run the same stage step before it builds.
+
+### The speech helper
+
+Dictation turns speech into text in `almend-whisper`, a separate program shipped next to the app (ADR-0026 §2.1, amended): whisper.cpp can't share llama.cpp's ggml in one binary. Every release build stages it with `node scripts/package/stage-whisper.mjs` (macOS and Linux next to the launcher, Windows before its `tauri build`). It is listed in `bundle.externalBin` of `tauri.sandbox.conf.json` (macOS, Linux) and `tauri.vulkan-windows.conf.json` (Windows), so Tauri puts it next to the app's executable and, on macOS, signs it with the app's identity and hardened runtime and notarises it with the app. Check it with `codesign --verify --strict Almend.app/Contents/MacOS/almend-whisper` after a build.
+
+The microphone permission comes from `Info.plist` (`NSMicrophoneUsageDescription`, merged by Tauri) and `Entitlements.plist` (`com.apple.security.device.audio-input`, which the hardened runtime needs). Flatpak and MSIX don't carry the helper yet (#829).
+
+Development builds find the one `cargo build -p almend-whisper` puts in the same `target` folder.
