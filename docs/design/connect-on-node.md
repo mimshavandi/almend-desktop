@@ -7,7 +7,7 @@ The goal: a Connect server the person adds for their Node works from a Node job 
 ## Where things stand
 
 The Node runs no tools today.
-- It has no add-on host. `NoAddOns` refuses every job (`apps/cli/src/node/mod.rs`); #349 and #680 are moving the host into `dn-addons`.
+- It has no add-on host. `NoAddOns` refuses every job (`crates/dn-node/src/lib.rs`); #349 and #680 are moving the host into `dn-addons`.
 - It has no executor and no MCP client.
 - Held calls can be listed from a device, but not answered: `Message::HeldRequest` is read-only, and the Node has no `AnswerVerifier`.
 - No settings sync: `mcp_servers`, `connect_tools`, `data_rules` and `cloud_consent` live only in each desktop's settings.
