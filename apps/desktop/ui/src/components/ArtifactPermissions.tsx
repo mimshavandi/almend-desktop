@@ -36,6 +36,22 @@ function itemText(c: ArtifactCapability, perms: ArtifactPermissionsView, line: M
       without: "This artifact can't ask your model questions.",
     };
   }
+  if (c === "files.open") {
+    return {
+      ask: "Open a file you pick.",
+      detail: "You choose the file each time; it can be up to 20 MB.",
+      name: "Open files",
+      without: "This artifact can't open files.",
+    };
+  }
+  if (c === "files.save") {
+    return {
+      ask: "Save a file where you choose.",
+      detail: "You see its name and size first, and pick the place each time.",
+      name: "Save files",
+      without: "This artifact can't save files.",
+    };
+  }
   return {
     ask: "Remember things on this computer",
     detail: "Up to 5 MB, only for this artifact.",
@@ -74,6 +90,8 @@ function rowLine(c: ArtifactCapability, p: ArtifactPermissionsView): string {
     const calls = `${num(p.model_calls)} ${p.model_calls === 1 ? "call" : "calls"}`;
     return `Today: ${calls} · about ${num(p.model_tokens)} tokens of ${num(p.model_max_tokens)}.`;
   }
+  if (c === "files.open") return "You pick each file it opens.";
+  if (c === "files.save") return "You see the name and size, and pick where each file goes.";
   return storageLine(p);
 }
 

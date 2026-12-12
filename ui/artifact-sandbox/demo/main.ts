@@ -51,6 +51,11 @@ function openBridge(a: Artifact): Promise<BridgeSession> {
           const turns = (params as { messages?: { content?: string }[] }).messages ?? [];
           return { ok: true, value: { text: `echo: ${turns[turns.length - 1]?.content ?? ""}` } };
         }
+        case "files.open":
+          // Stands in for the host's open dialog: a file named a.txt holding "hi".
+          return { ok: true, value: { name: "a.txt", bytes: "aGk=" } };
+        case "files.save":
+          return { ok: true, value: { saved: (params as { name?: string }).name === "ok.txt" } };
         default:
           return refuse("unknown_method", `\`${method}\` isn't part of window.almend`);
       }

@@ -45,6 +45,18 @@
       "text_files": ["licenses/llama.cpp-ggml.txt"]
     },
     {
+      "name": "whisper.cpp and ggml",
+      "version": "vendored by whisper-rs-sys 0.15.0, in the almend-whisper helper",
+      "licence": "MIT",
+      "text_files": ["licenses/whisper.cpp.txt"]
+    },
+    {
+      "name": "whisper-rs",
+      "version": "0.16.0 (+ whisper-rs-sys 0.15.0), in the almend-whisper helper",
+      "licence": "Unlicense",
+      "text_files": ["licenses/whisper-rs.txt"]
+    },
+    {
       "name": "nlohmann/json",
       "version": "vendored by llama.cpp (common)",
       "licence": "MIT",
