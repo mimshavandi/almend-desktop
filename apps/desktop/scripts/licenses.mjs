@@ -155,7 +155,8 @@ function rustLicences() {
 /** Packages that must be listed: the big C/C++ code we compile in (regressions in extras). */
 // SQLCipher and OpenSSL are compiled in for add-on databases (#600) as build-only crates,
 // which cargo-about doesn't list, so a change here can't drop them silently.
-export const REQUIRED = ["llama.cpp and ggml", "SQLite", "SQLCipher", "OpenSSL"];
+// The speech helper (almend-whisper, ADR-0026 §2.1) ships next to the app as its own program.
+export const REQUIRED = ["llama.cpp and ggml", "SQLite", "SQLCipher", "OpenSSL", "whisper.cpp and ggml", "whisper-rs"];
 
 export function missingRequired(data, required = REQUIRED) {
   return required.filter((n) => !data.packages.some((p) => p.name === n));

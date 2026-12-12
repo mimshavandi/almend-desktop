@@ -24,6 +24,16 @@ allow = ["CDLA-Permissive-2.0"]
 crate = "sqlcipher-src"
 allow = ["blessing", "WTFPL"]
 
+# whisper-rs and whisper-rs-sys (the speech helper only, ADR-0026 §2.1) are released under the
+# Unlicense, a public-domain dedication; the whisper.cpp they build is MIT. Scoped to these two.
+[[licenses.exceptions]]
+crate = "whisper-rs"
+allow = ["Unlicense"]
+
+[[licenses.exceptions]]
+crate = "whisper-rs-sys"
+allow = ["Unlicense"]
+
 # Our own crates (publish = false) are under the project's licence (ADR-0017), not checked here.
 [licenses.private]
 ignore = true
