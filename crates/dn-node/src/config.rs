@@ -220,7 +220,7 @@ impl NodeConfig {
         if len == 0 || len > 64 || self.name.chars().any(char::is_control) {
             return Err("the Node's name must be 1 to 64 characters".into());
         }
-        crate::node::zone::Zone::named(&self.time_zone)?;
+        crate::zone::Zone::named(&self.time_zone)?;
         Ok(())
     }
 
@@ -241,11 +241,9 @@ impl NodeConfig {
             && o.contains_key("utc_offset_minutes")
             && !o.contains_key("time_zone")
         {
-            let zone = crate::node::zone::system_name(
-                &|k| std::env::var_os(k),
-                Path::new("/etc/localtime"),
-            )
-            .unwrap_or_else(|_| "Europe/Berlin".into());
+            let zone =
+                crate::zone::system_name(&|k| std::env::var_os(k), Path::new("/etc/localtime"))
+                    .unwrap_or_else(|_| "Europe/Berlin".into());
             return Err(format!(
                 "{} sets `utc_offset_minutes`, which this dn replaced with a time zone (daylight \
                  saving included). Replace that line with\n  \"time_zone\": \"{zone}\"\nusing \

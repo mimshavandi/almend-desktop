@@ -49,6 +49,7 @@ dn-store = { path = "crates/dn-store", version = "0.1.0" }
 dn-plugin-api = { path = "crates/dn-plugin-api", version = "0.1.0" }
 dn-sync = { path = "crates/dn-sync", version = "0.1.0" }
 dn-jobs = { path = "crates/dn-jobs", version = "0.1.0" }
+dn-node = { path = "crates/dn-node", version = "0.1.0" }
 dn-addons = { path = "crates/dn-addons", version = "0.1.0" }
 dn-connect = { path = "crates/dn-connect", version = "0.1.0" }
 dn-runtime = { path = "crates/dn-runtime", version = "0.1.0" }
