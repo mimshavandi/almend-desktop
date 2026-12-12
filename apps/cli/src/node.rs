@@ -28,7 +28,7 @@ pub enum NodeCmd {
         /// Address to accept devices on. Unless --reachable-from-outside is given, only
         /// devices on the local network (private, link-local and loopback addresses) may
         /// connect, whatever this address is.
-        #[arg(long, default_value = "0.0.0.0:7443")]
+        #[arg(long, default_value = dn_node::config::DEFAULT_LISTEN)]
         listen: SocketAddr,
         /// Accept connections from any address, not only the local network: for a VPN or
         /// overlay, a forwarded port or a proxy that passes TLS through. Anyone who can

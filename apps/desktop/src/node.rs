@@ -109,7 +109,7 @@ pub struct JoinStarted {
     pub address: String,
 }
 
-fn keys(state: &AppState) -> IpcResult<DeviceKeys> {
+pub(crate) fn keys(state: &AppState) -> IpcResult<DeviceKeys> {
     DeviceKeys::load_or_create(&*state.keys.store).map_err(|e| match e {
         SyncError::Secrets(e) => {
             let status = crate::secrets::KeychainStatus::from_error(&e);
@@ -129,7 +129,7 @@ fn keys(state: &AppState) -> IpcResult<DeviceKeys> {
 }
 
 /// This computer's name on the Node's device list.
-fn device_name() -> String {
+pub(crate) fn device_name() -> String {
     sysinfo::System::host_name()
         .map(|n| n.trim().trim_end_matches(".local").to_owned())
         .filter(|n| !n.is_empty() && n.chars().count() <= 64)
