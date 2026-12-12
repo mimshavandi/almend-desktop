@@ -39,6 +39,7 @@ export function SetDefault({ modelRef, name }: { modelRef: string; name: string 
             size="sm"
             aria-label={`Set ${name} as default for ${slot.label}`}
             onClick={() => d.setDefault(slot, modelRef)}
+            {...(slot.slot_id === "chat" ? { "data-tour": "choose-model" } : {})}
           >
             Set as default
           </Button>

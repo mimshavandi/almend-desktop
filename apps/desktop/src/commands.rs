@@ -1672,6 +1672,24 @@ pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::Nod
     crate::node::sync_now(state.inner()).await
 }
 
+/// Where the first-run tour stands (design: FirstRunGuide).
+#[tauri::command]
+pub fn get_tour(state: AppStateRef<'_>) -> IpcResult<crate::settings::TourState> {
+    let db = state.db()?;
+    crate::settings::load_tour(&db).map_err(IpcError::from)
+}
+
+/// Saves where the tour stands. A step it doesn't have is refused.
+#[tauri::command]
+pub fn set_tour(
+    state: AppStateRef<'_>,
+    tour: crate::settings::TourState,
+) -> IpcResult<crate::settings::TourState> {
+    let db = state.db()?;
+    crate::settings::save_tour(&db, &tour).map_err(IpcError::from)?;
+    Ok(tour)
+}
+
 /// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).
 #[tauri::command]
 pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::RoleView> {

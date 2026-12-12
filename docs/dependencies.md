@@ -84,6 +84,7 @@ Code ported into our crates under its own licence: `crates/dn-skillscan` derives
 | @radix-ui/react-dialog 1 | design-system Dialog for work in a layer above the page (the add-model dialog): role=dialog, focus trap, Esc, focus return, full screen on narrow windows; confirms stay on alert-dialog (lead approved 2026-11-25; already in the tree through alert-dialog) | MIT | T-SHELL-19 |
 | @radix-ui/react-dropdown-menu 2 | design-system DropdownMenu (keyboard, typeahead, submenus, focus return); the sidebar chat menu: move to project, rename, delete (lead approved 2026-11-25) | MIT | T-SHELL-16 |
 | lucide-react | icons, 16 px / 1.5 stroke (design standard §4) | ISC | T-SHELL-01 |
+| driver.js 1.14.0 (exact) | the first-run tour's coachmarks: draws the dimmed page, the highlight and the popover on a real control; no dependencies of its own; about 17 KB gzipped with its CSS; the popover is `role="dialog"`, labelled by its title and text, Esc closes it. Almend's own code decides what is done, from app state; driver.js never reads or clicks the app. Shepherd was rejected (AGPL or commercial). Lead approved 2026-12-12. | MIT | first-run tour |
 | dev: typescript 7, vite 8, @vitejs/plugin-react, vitest, @testing-library/react, jsdom, @types/react(-dom), @types/node 22, @tauri-apps/cli ~2.11 | strict typecheck, build, unit tests, `tauri dev/build` | MIT / Apache-2.0 | T-SHELL-01 |
 
 ### Licence tooling (T-STORE-07; lead approved 2026-11-24)

@@ -880,3 +880,55 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .addon-view-draft-body { border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); padding: var(--dn-space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
 .addon-view-draft-body .diff-add { background: var(--dn-color-success-soft); }
 .addon-view-draft-body .diff-del { text-decoration: line-through; }
+
+/* ---------- first-run tour (design: FirstRunGuide) ---------- */
+.tour-start {
+  display: grid; gap: var(--dn-space-3); padding: var(--dn-space-4);
+  background: var(--dn-color-surface); border: 1px solid var(--dn-color-border);
+  border-radius: var(--dn-radius-lg); box-shadow: var(--dn-shadow-1);
+}
+.tour-start h2 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
+.tour-start p { color: var(--dn-color-text-muted); }
+.tour-start-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+
+.tour-card { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2); border-top: 1px solid var(--dn-color-border); }
+.tour-card-head { display: flex; align-items: center; }
+.tour-card-head .group { flex: 1; }
+.tour-sub { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); font-weight: var(--dn-weight-semibold); color: var(--dn-color-text-subtle); padding: var(--dn-space-1) var(--dn-space-2) 0; }
+.tour-items { list-style: none; margin: 0; padding: 0; display: grid; }
+.tour-item-button {
+  display: flex; align-items: flex-start; gap: var(--dn-space-2); width: 100%;
+  min-height: var(--dn-space-8); padding: var(--dn-space-1) var(--dn-space-2); text-align: left;
+  background: transparent; border: 0; border-radius: var(--dn-radius-md); color: var(--dn-color-text); cursor: pointer;
+}
+.tour-item-button:hover:not(:disabled) { background: var(--dn-color-surface-sunken); }
+.tour-item-button:disabled { cursor: default; color: var(--dn-color-text-subtle); }
+.tour-item-button svg { flex: none; margin-top: calc(var(--dn-space-1) / 2); }
+.tour-item-text { display: grid; min-width: 0; }
+.tour-item-label { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
+.tour-done .tour-item-label { color: var(--dn-color-text-muted); }
+.tour-item.is-active .tour-item-label { font-weight: var(--dn-weight-semibold); }
+.tour-pro { font-size: var(--dn-text-xs); color: var(--dn-color-accent-text); }
+
+/* driver.js draws the coachmark; it wears the app's tokens and keeps its own placement. */
+.driver-popover.tour-coachmark {
+  max-width: calc(var(--dn-space-16) * 5); padding: var(--dn-space-4);
+  background: var(--dn-color-surface); color: var(--dn-color-text);
+  border: 1px solid var(--dn-color-border-strong); border-radius: var(--dn-radius-lg); box-shadow: var(--dn-shadow-1);
+  font-family: inherit;
+  --driver-instruction-background: var(--dn-color-surface-sunken);
+  --driver-instruction-color: var(--dn-color-text);
+  --driver-instruction-indicator-color: var(--dn-color-accent);
+}
+.tour-coachmark .driver-popover-title { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); color: var(--dn-color-text); }
+.tour-coachmark .driver-popover-description { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); color: var(--dn-color-text-muted); }
+.tour-coachmark .tour-count { margin-bottom: var(--dn-space-1); }
+.tour-coachmark button {
+  min-height: var(--dn-hit-target); padding: 0 var(--dn-space-3); border-radius: var(--dn-radius-md);
+  border: 1px solid var(--dn-color-border-strong); background: var(--dn-color-surface); color: var(--dn-color-text);
+  font: inherit; text-shadow: none;
+}
+.tour-coachmark .driver-popover-next-btn { background: var(--dn-color-accent); border-color: var(--dn-color-accent); color: var(--dn-color-text-on-accent); }
+.tour-coachmark button:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
+.tour-coachmark .driver-popover-close-btn { color: var(--dn-color-text-muted); border: 0; }
+@media (prefers-reduced-motion: reduce) { .driver-popover.tour-coachmark, .driver-overlay { transition: none; } }

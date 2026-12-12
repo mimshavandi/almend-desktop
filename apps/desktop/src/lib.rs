@@ -445,6 +445,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::node_unpair,
             commands::node_forget,
             commands::node_sync_now,
+            commands::get_tour,
+            commands::set_tour,
             commands::node_role,
             commands::node_role_activate,
             commands::set_provider_key,

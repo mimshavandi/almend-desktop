@@ -37,9 +37,24 @@ npm run tauri dev
 
 The first build takes a while because it compiles llama.cpp. For a faster, optimised app, run `npm run tauri build`; the result is in `target/release/bundle` at the root of the repository.
 
+## Take the tour
+
+The first time Almend opens, a card says what Almend is and offers a short tour of the real app. Select **Take the tour**, or **Not now**: both count as having read that answers come from the AI model you choose and can be wrong.
+
+The tour points at a real control and waits for you to use it. Almend never picks a model, sends a message or starts a download for you, and nothing is sent anywhere. **Getting started** in the sidebar lists the steps:
+
+- **Essentials:** get a model, choose it for chat, send your first message, open the artifact it makes.
+- **Explore:** chats and projects, tools and approvals, memory, skills, dictation, and your Node (a Pro feature; Almend works fully without it). A tool's approval shows up in the list the first time one asks.
+
+A step that needs a model waits until you have one. A download keeps running in the background, and the list shows its progress. Press Esc or select the × on a step to stop the tour; the checklist stays. Use the arrow in **Getting started** to collapse it and the × to hide it. Almend remembers how far you got, on this computer only.
+
+To play it again, or to bring the checklist back, go to **Settings → General → Help and legal → Replay the tour**.
+
 ## Send your first message
 
-1. When the app opens, you'll see a short notice: answers come from the AI model you choose, and they can be wrong. Select **Got it**.
+You can do these steps yourself or follow the tour.
+
+1. When the app opens, you'll see a card that includes a short notice: answers come from the AI model you choose, and they can be wrong. Select **Take the tour** or **Not now**.
 2. Until a model is set up, the message box says "Connect a model to start chatting". Select **Connect a model**. This opens **Settings → Models → On this device**. You can also get there any time with **Settings** at the bottom of the sidebar.
 3. Add a model in one of two ways (details in [Adding a model](models.md)):
    - **On this device:** pick a model that shows **Ready** and select **Download model**.

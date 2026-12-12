@@ -6,7 +6,7 @@ Almend collects no usage data. There is no Almend account and no Almend server.
 
 ## Where your data goes
 
-- **On this computer.** Chats, projects, artifacts and settings are stored in a database in the app's data folder. Files you add to a project or attach to a chat are copied into the same folder. Provider keys are kept in your system keychain. Models on this device answer without sending anything off your computer.
+- **On this computer.** Chats, projects, artifacts and settings are stored in a database in the app's data folder. Files you add to a project or attach to a chat are copied into the same folder. Almend remembers how far you got in the first-run tour, on this computer only: nothing about it is sent or counted. Provider keys are kept in your system keychain. Models on this device answer without sending anything off your computer.
 - **Model providers you add a key for.** Messages in chats that use a provider's model are sent to that provider under your account with them, and their terms apply. In a project's chats, the project's instructions are sent with each message too. When a chat has data files (a project's, or attached to the chat), what Almend computes from them for an answer is sent too: column names and summaries such as counts, totals, averages, smallest and largest values and the most common values, also per group (for example per customer). A narrow question can reveal single entries.
 - **Hugging Face.** Searching for and downloading a model contacts Hugging Face. If you save a Hugging Face token for gated models, it's kept in your keychain and sent only to Hugging Face. Your chats are never sent there.
 - **Your Almend Node, if you pair one.** Your chats and projects sync to a Node you run on your own machine, and through it to your other paired devices, encrypted end to end. Nothing goes to Almend. Files attached to a chat stay on this computer and don't sync. See [Your Almend Node](node.md).
@@ -40,4 +40,4 @@ Before anything is deleted, a confirmation lists what will go, with the number o
 
 Your own skills folder is left alone, because you wrote those files. See [Skills](skills.md).
 
-After deleting, the app starts over as if it were new, including the first-run notice.
+After deleting, the app starts over as if it were new, including the first-run card and the tour.

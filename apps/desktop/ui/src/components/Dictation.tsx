@@ -339,6 +339,7 @@ export function useDictation({
         shortcut={SHORTCUT}
         className={`composer-mic${status.active_model === null ? " needs-model" : ""}`}
         data-testid="dictate-button"
+        data-tour="dictate"
         disabled={!enabled}
         aria-pressed={phase.kind === "opening" || undefined}
         onClick={toggle}
