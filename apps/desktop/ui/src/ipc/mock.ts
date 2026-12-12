@@ -5,6 +5,8 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  VoiceSettings,
+  VoiceStatus,
   EntityAlias,
   EntityKind,
   EntityLink,
@@ -101,6 +103,19 @@ function mockPairedNode(link = ""): NodeOverview {
     ],
     problem: null,
     sync: { state: "up_to_date", last_synced_at: now, failures: 0, error: null, applied: 0 },
+  };
+}
+
+let voiceSettings: VoiceSettings = { dictation: null, model: null, language: null, close_on_blur: true, max_seconds: 60 };
+function mockVoice(): VoiceStatus {
+  return {
+    settings: voiceSettings,
+    models: [],
+    active_model: null,
+    dictation_on: voiceSettings.dictation ?? false,
+    problem: null,
+    languages: ["de", "en", "fr"],
+    max_seconds_choices: [30, 60, 120, 300],
   };
 }
 
@@ -1296,6 +1311,14 @@ export function createMockApi(): Api {
       if (f !== undefined) f.deleted = true;
       return null;
     },
+    voiceStatus: async () => mockVoice(),
+    voiceSetSettings: async (settings) => {
+      voiceSettings = settings;
+      return mockVoice();
+    },
+    voiceDownload: async () => null,
+    voiceCancel: async () => null,
+    voiceTranscribe: async () => ({ text: "" }),
     listChatFiles: async (cid) =>
       chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
     // The mock has no file picker: each call "picks" two tables and a PDF.
