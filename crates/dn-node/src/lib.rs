@@ -47,7 +47,9 @@ use dn_sync::session::NodeSync;
 use dn_sync::transport::{self, Message, NodeStatus};
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -1274,6 +1276,7 @@ mod tests {
     use super::*;
     use dn_plugin_api::{BoxFuture, PluginError};
     use dn_sync::identity::PublicIdentity;
+    use std::path::PathBuf;
 
     #[test]
     fn an_identity_under_the_desktops_service_is_taken_only_when_its_this_nodes() {
