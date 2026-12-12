@@ -391,6 +391,17 @@ export interface Settings {
   remote_servers?: unknown[];
 }
 
+/** Where the first-run tour stands (design: FirstRunGuide). Saved on this computer only. */
+export interface TourState {
+  status: "new" | "started" | "finished" | "stopped";
+  /** Checklist items done (`TOUR_ITEMS` in `tour/model.ts`). */
+  done: string[];
+  /** "Getting started" is hidden from the sidebar. */
+  hidden: boolean;
+  /** "Getting started" is collapsed to its title. */
+  collapsed: boolean;
+}
+
 export interface SlotInfo {
   slot_id: string;
   label: string;

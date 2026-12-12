@@ -14,6 +14,7 @@ import type {
   ChatFile,
   ProjectFile,
   Settings,
+  TourState,
   StoredMessage,
   ChatSummary,
   LocalModelEvent,
@@ -227,6 +228,7 @@ function fakeApi() {
     chat_model_tools: true,
     compute: null,
   });
+  let tourState: TourState = { status: "new", done: [], hidden: false, collapsed: false };
   const api: Api = {
     voiceStatus: async () => ({
       settings: { dictation: null, model: null, language: null, close_on_blur: true, max_seconds: 60 },
@@ -602,6 +604,11 @@ function fakeApi() {
     },
     stopGeneration: async () => true,
     getSettings: async () => settings,
+    getTour: async () => tourState,
+    setTour: async (t) => {
+      tourState = t;
+      return t;
+    },
     updateSettings: async (s) => {
       settings = s;
       return s;
@@ -895,7 +902,7 @@ describe("App", () => {
     expect(box.getAttribute("aria-describedby")).toContain("composer-disclosure");
     expect(document.getElementById("composer-disclosure")?.textContent).toContain("can be wrong");
 
-    fireEvent.click(screen.getByRole("button", { name: "Got it" }));
+    fireEvent.click(screen.getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(screen.queryByText(/Almend lets you chat with AI models you choose/)).toBeNull());
     expect(document.activeElement).toBe(box);
     expect(saved).toMatchObject({ ai_notice_seen: true });
@@ -2218,9 +2225,52 @@ describe("No silent fallbacks (#141)", () => {
     const { api } = fakeApi();
     api.updateSettings = async () => fail();
     render(<App api={api} />);
-    fireEvent.click(await screen.findByRole("button", { name: "Got it" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
     expect(await screen.findByText(/Couldn't save that you've read the notice/)).toBeTruthy();
     expect(screen.getByText(/Almend lets you chat with AI models you choose/)).toBeTruthy();
+  });
+
+  it("the first-run card starts the tour, saves that the notice was read and shows the checklist", async () => {
+    const { api } = fakeApi();
+    let saved: Settings | null = null;
+    const update = api.updateSettings;
+    api.updateSettings = async (s) => {
+      saved = s;
+      return update(s);
+    };
+    render(<App api={api} />);
+    expect(await screen.findByTestId("tour-start")).toBeTruthy();
+    // The sidebar has no checklist until the tour starts.
+    expect(screen.queryByTestId("tour-card")).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Take the tour" }));
+    expect(await screen.findByTestId("tour-card")).toBeTruthy();
+    expect(screen.queryByTestId("tour-start")).toBeNull();
+    expect(saved).toMatchObject({ ai_notice_seen: true });
+    expect((await api.getTour()).status).toBe("started");
+    // Nothing was chosen, sent or downloaded for the person.
+    expect(screen.getByTestId("tour-progress").textContent).toBe("1 of 4 essentials done");
+  });
+
+  it("Not now keeps the checklist out of the way and the tour can be replayed from Settings", async () => {
+    const { api } = fakeApi();
+    render(<App api={api} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Not now" }));
+    await waitFor(() => expect(screen.queryByTestId("tour-start")).toBeNull());
+    expect(screen.queryByTestId("tour-card")).toBeNull();
+    expect((await api.getTour()).status).toBe("new");
+    fireEvent.click(screen.getByRole("button", { name: /Settings/ }));
+    fireEvent.click(await screen.findByTestId("tour-replay"));
+    expect(await screen.findByTestId("tour-card")).toBeTruthy();
+    expect((await api.getTour()).status).toBe("started");
+  });
+
+  it("shows the first-run notice on its own when the tour's saved state can't be read", async () => {
+    const { api } = fakeApi();
+    api.getTour = async () => fail();
+    render(<App api={api} />);
+    expect(await screen.findByRole("button", { name: "Got it" })).toBeTruthy();
+    expect(screen.queryByTestId("tour-start")).toBeNull();
+    expect(screen.queryByTestId("tour-card")).toBeNull();
   });
 
   it("shows a model-list error with Retry instead of a stale catalog", async () => {

@@ -14,6 +14,8 @@ import {
   type UnknownOutcome,
 } from "../ipc/types";
 import { AI_DISCLOSURE, AI_FIRST_RUN_NOTICE } from "../ai";
+import { StartCard } from "../tour/StartCard";
+import { useTour } from "../tour/TourProvider";
 import { chatModelsAvailable, describeModel } from "../models";
 import { mod } from "../platform";
 import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat";
@@ -139,6 +141,11 @@ const EXAMPLES = [
 
 export function ChatView(p: Props) {
   const connectRef = useRef<HTMLButtonElement>(null);
+  // First run: the start card carries the AI notice. Where the tour isn't there (it can't be read,
+  // or it was already started), the notice shows on its own; while it loads, neither does.
+  const tour = useTour();
+  const startCard = p.aiNotice === true && tour?.tour?.status === "new";
+  const showNotice = p.aiNotice === true && (tour === null || tour.unavailable || (tour.tour !== null && tour.tour.status !== "new"));
   // Chat models are there but none is chosen (#219): ask for a choice, never pick one.
   const choose = !p.ready && chatModelsAvailable(p.catalog) && (p.catalog?.settings.slots["chat"] ?? "") === "";
   // The draft lives in App when it passes one, so switching to Settings (e.g. an almend://
@@ -167,8 +174,14 @@ export function ChatView(p: Props) {
   useEffect(() => {
     const el = listRef.current;
     if (el === null) return;
+    if (p.state.messages.length === 0) return;
     if (el.scrollHeight - el.scrollTop - el.clientHeight < 160) el.scrollTop = el.scrollHeight;
   }, [p.state.messages]);
+
+  // The first-run card is the first thing to read: show it from its top.
+  useEffect(() => {
+    if (startCard && listRef.current !== null) listRef.current.scrollTop = 0;
+  }, [startCard]);
 
   const submit = async (text = draft.trim()) => {
     if (text === "" || streaming || sending || !p.ready) return;
@@ -201,7 +214,20 @@ export function ChatView(p: Props) {
       <div className="messages" ref={listRef}>
         <div className="column">
           {!empty && <h1 className="dn-visually-hidden">{p.title}</h1>}
-          {p.aiNotice === true && (
+          {startCard && (
+            <StartCard
+              onTour={() => {
+                tour?.start();
+                p.onDismissAiNotice?.();
+              }}
+              onSkip={() => {
+                p.onDismissAiNotice?.();
+                const box = p.composerRef.current;
+                if (box !== null && !box.disabled) box.focus();
+              }}
+            />
+          )}
+          {showNotice ? (
             <InlineMessage
               tone="info"
               action={
@@ -221,7 +247,7 @@ export function ChatView(p: Props) {
             >
               {AI_FIRST_RUN_NOTICE}
             </InlineMessage>
-          )}
+          ) : null}
           {!p.ready && p.catalog !== null && p.catalog.keychain.state !== "ok" ? (
             // Keys can't be read yet or at all (#200): say that, not "add a provider key".
             <InlineMessage
@@ -382,6 +408,7 @@ export function ChatView(p: Props) {
         <textarea
           id="composer-input"
           data-testid="composer-input"
+          data-tour="first-message"
           ref={p.composerRef}
           value={draft}
           rows={Math.min(8, Math.max(1, draft.split("\n").length))}

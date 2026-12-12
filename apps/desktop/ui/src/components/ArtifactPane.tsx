@@ -325,7 +325,7 @@ export function ArtifactCard({
           {typeLabel(type)} · v{version}
         </span>
       </span>
-      <Button size="sm" onClick={onOpen} data-testid="artifact-card-open" aria-label={`Open ${title}`}>
+      <Button size="sm" onClick={onOpen} data-testid="artifact-card-open" data-tour="open-artifact" aria-label={`Open ${title}`}>
         Open
       </Button>
     </div>

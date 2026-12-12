@@ -360,6 +360,87 @@ pub fn save(conn: &Connection, s: &Settings) -> Result<()> {
     Ok(())
 }
 
+const TOUR_KEY: &str = "tour";
+
+/// Every checklist item of the first-run tour (design: FirstRunGuide). Saving anything else
+/// is refused, so the row can't grow with junk.
+pub const TOUR_ITEMS: &[&str] = &[
+    "get-model",
+    "choose-model",
+    "first-message",
+    "open-artifact",
+    "projects",
+    "tools",
+    "approval",
+    "memory",
+    "skills",
+    "dictate",
+    "node",
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TourStatus {
+    /// Never started (a new install shows the start card; an older one doesn't).
+    #[default]
+    New,
+    Started,
+    Finished,
+    /// Skipped or stopped; it can be replayed.
+    Stopped,
+}
+
+/// Where the first-run tour stands. Kept on this computer only, next to the other settings,
+/// and removed by "Delete all local data". Nothing about it is sent or counted.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TourState {
+    pub status: TourStatus,
+    /// The checklist items done (ids from [`TOUR_ITEMS`]).
+    pub done: BTreeSet<String>,
+    /// "Getting started" is hidden from the sidebar.
+    pub hidden: bool,
+    /// "Getting started" is collapsed to its title.
+    pub collapsed: bool,
+}
+
+impl TourState {
+    fn validate(&self) -> std::result::Result<(), String> {
+        match self
+            .done
+            .iter()
+            .find(|id| !TOUR_ITEMS.contains(&id.as_str()))
+        {
+            Some(id) => Err(format!("`{id}` isn't a step of the tour")),
+            None => Ok(()),
+        }
+    }
+}
+
+pub fn load_tour(conn: &Connection) -> Result<TourState> {
+    let raw: Option<String> = conn
+        .query_row(
+            "SELECT value FROM app_settings WHERE key = ?1",
+            [TOUR_KEY],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        None => Ok(TourState::default()),
+        Some(s) => Ok(serde_json::from_str(&s)?),
+    }
+}
+
+pub fn save_tour(conn: &Connection, t: &TourState) -> Result<()> {
+    t.validate().map_err(StoreError::Invalid)?;
+    conn.execute(
+        "INSERT INTO app_settings (key, value, updated_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT (key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+        params![TOUR_KEY, serde_json::to_string(t)?, now_ms()],
+    )?;
+    Ok(())
+}
+
 const WINDOW_KEY: &str = "window";
 
 /// Where the main window was when the app last closed (#172), if saved and readable.
@@ -491,6 +572,43 @@ mod tests {
         assert_eq!(from_ui.tool_overrides, stored.tool_overrides);
         assert_eq!(from_ui.reviewed_tools, stored.reviewed_tools);
         assert_eq!(from_ui.context_sizes, stored.context_sizes);
+    }
+
+    #[test]
+    fn the_tour_starts_new_keeps_its_state_and_is_deleted_with_everything() {
+        let c = db();
+        assert_eq!(load_tour(&c).unwrap(), TourState::default());
+        assert_eq!(TourState::default().status, TourStatus::New);
+        let t = TourState {
+            status: TourStatus::Started,
+            done: ["get-model".to_owned()].into(),
+            hidden: false,
+            collapsed: true,
+        };
+        save_tour(&c, &t).unwrap();
+        assert_eq!(load_tour(&c).unwrap(), t);
+        // The settings row is separate: saving settings doesn't touch the tour.
+        save(&c, &Settings::default()).unwrap();
+        assert_eq!(load_tour(&c).unwrap(), t);
+        delete_all(&c).unwrap();
+        assert_eq!(load_tour(&c).unwrap(), TourState::default());
+    }
+
+    #[test]
+    fn the_tour_refuses_a_step_it_does_not_have() {
+        let c = db();
+        let t = TourState {
+            done: ["made-up".to_owned()].into(),
+            ..Default::default()
+        };
+        assert!(save_tour(&c, &t).is_err());
+        assert_eq!(load_tour(&c).unwrap(), TourState::default());
+        // Every id the checklist can hold is accepted.
+        let all = TourState {
+            done: TOUR_ITEMS.iter().map(|s| (*s).to_owned()).collect(),
+            ..Default::default()
+        };
+        save_tour(&c, &all).unwrap();
     }
 
     #[test]

@@ -45,6 +45,9 @@ import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute 
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
+import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
+import type { Facts, ItemId } from "../tour/model";
+import { TourProvider } from "../tour/TourProvider";
 
 type View =
   | { kind: "chat" }
@@ -158,6 +161,39 @@ function Shell({ api }: { api: Api }) {
   // First-run AI notice (T-STORE-09): shown until dismissed; the dismissal is a setting, so
   // "Delete all local data" brings it back.
   const showAiNotice = catalog !== null && catalog.settings.ai_notice_seen !== true;
+  // First-run tour (design: FirstRunGuide): what the app has seen, for its checklist.
+  const [artifactOpened, setArtifactOpened] = useState(false);
+  const [approvalSeen, setApprovalSeen] = useState(false);
+  const approvalWas = useRef(false);
+  useEffect(() => {
+    if (approvals.length > 0) approvalWas.current = true;
+    else if (approvalWas.current) setApprovalSeen(true);
+  }, [approvals.length]);
+  const tourFacts: Facts = {
+    ...downloadFacts(catalog),
+    hasModel: hasChatModel(catalog),
+    chatModelSet: ready,
+    hasAnswer: hasAnswer(chat.messages),
+    hasArtifact: artifacts.length > 0,
+    artifactOpened,
+    approvalSeen,
+    hasDictation: true,
+  };
+  const showForTour = (id: ItemId) => {
+    switch (id) {
+      case "get-model":
+      case "choose-model":
+        return setView({ kind: "settings", route: { section: "models", tab: "device" } });
+      case "tools":
+      case "memory":
+      case "skills":
+      case "node":
+        return setView({ kind: "settings", route: { section: id } });
+      default:
+        setSidebarOpen(true);
+        return setView({ kind: "chat" });
+    }
+  };
   const report = useCallback(
     async (kind: ReportKind, messageId: Id | null) => {
       try {
@@ -846,6 +882,7 @@ function Shell({ api }: { api: Api }) {
   const frameUrl = useMemo(() => artifactFrameUrl(), []);
 
   const openArtifactById = useCallback((aid: Id) => {
+    setArtifactOpened(true);
     setOpenArtifact(aid);
     setArtifactsOpen(true);
     writePref("dn.artifacts", true);
@@ -958,7 +995,17 @@ function Shell({ api }: { api: Api }) {
           ? `${chatProject.name} / ${chatTitle}`
           : chatTitle;
 
+  const tourScreen = `${view.kind === "settings" ? `settings:${view.route.section}:${view.route.tab ?? ""}` : view.kind}:${sidebarOpen}:${tourFacts.hasArtifact}`;
+
   return (
+    <TourProvider
+      api={api}
+      facts={tourFacts}
+      suppressed={approvals.length > 0}
+      screen={tourScreen}
+      refresh={() => void refreshCatalog()}
+      show={showForTour}
+    >
     <div
       className={`app${sidebarOpen ? "" : " sidebar-collapsed"}${showArtifacts ? " artifacts-open" : ""}${isMac ? " os-mac" : ""}`}
     >
@@ -1275,5 +1322,6 @@ function Shell({ api }: { api: Api }) {
         {announce}
       </div>
     </div>
+    </TourProvider>
   );
 }

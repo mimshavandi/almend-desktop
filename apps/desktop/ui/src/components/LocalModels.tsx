@@ -423,6 +423,7 @@ function LocalModelRowView({
             loading={busy}
             onClick={() => void download()}
             aria-describedby={nameId}
+            {...(row.recommended === true ? { "data-tour": "get-model" } : {})}
           >
             Download model
           </Button>

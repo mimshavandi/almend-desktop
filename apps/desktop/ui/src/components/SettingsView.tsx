@@ -47,6 +47,7 @@ import { NativeSearch } from "./NativeSearch";
 import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
+import { useTour } from "../tour/TourProvider";
 
 export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons";
 export type ModelsTab = "device" | "servers" | "providers";
@@ -61,6 +62,9 @@ export interface SettingsRoute {
   addon?: string;
   setting?: string;
 }
+
+/** Settings pages the first-run tour points at (its step ids are the section ids). */
+const TOUR_SECTIONS: ReadonlySet<SettingsSection> = new Set<SettingsSection>(["tools", "skills", "memory", "node"]);
 
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
@@ -289,6 +293,7 @@ export function SettingsView({
                   aria-current={id === section ? "page" : undefined}
                   data-section={id}
                   data-testid={`settings-nav-${id}`}
+                  {...(TOUR_SECTIONS.has(id) ? { "data-tour": id } : {})}
                   tabIndex={id === section ? 0 : -1}
                   onClick={() => go(id)}
                 >
@@ -821,6 +826,7 @@ function GeneralPage({
   revealUpdates: boolean;
 }) {
   const toast = useToast();
+  const tour = useTour();
   const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState<LocalDataSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -955,6 +961,17 @@ function GeneralPage({
       <section className="card" aria-labelledby="help-h">
         <h2 id="help-h">Help and legal</h2>
         <ul className="link-list">
+          {tour !== null && tour.tour !== null && (
+            <li>
+              <Button onClick={tour.replay} data-testid="tour-replay">
+                {tour.tour.status === "new" ? "Take the tour" : "Replay the tour"}
+              </Button>
+              <span className="dn-help">
+                A short walk through the real app: get a model, send a message, open an artifact. It doesn't change
+                anything for you. Almend remembers how far you got, on this computer only.
+              </span>
+            </li>
+          )}
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void reportProblem()}>
               Report a problem
