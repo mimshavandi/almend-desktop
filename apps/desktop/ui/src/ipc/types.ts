@@ -1061,6 +1061,8 @@ export interface ArtifactSummary {
 export interface ArtifactGrant {
   capability: ArtifactCapability;
   allowed: boolean;
+  /** A version the model wrote paused this answer until the person keeps it or turns it off. */
+  paused: boolean;
   /** RFC 3339. */
   decided_at: string;
 }

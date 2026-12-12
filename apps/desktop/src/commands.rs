@@ -741,6 +741,21 @@ pub async fn artifact_set_grant(
     .await
 }
 
+/// "Keep its permissions?": restore (`keep`) or turn off what a model's version paused.
+#[tauri::command]
+pub async fn artifact_resolve_paused(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    seen_version: u32,
+    keep: bool,
+) -> IpcResult<Vec<dn_core::artifact::ArtifactCapability>> {
+    blocking(&state, move |s| {
+        crate::artifacts::resolve_paused(s, conversation_id, artifact_id, seen_version, keep)
+    })
+    .await
+}
+
 /// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
 #[tauri::command]
 pub async fn artifact_clear_storage(

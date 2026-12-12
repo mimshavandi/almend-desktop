@@ -498,6 +498,11 @@ pub async fn open(
 fn read_picked(path: &Path) -> Result<Value, BridgeError> {
     use std::io::Read;
     let unreadable = || err("failed", "Couldn't read that file");
+    // Look at the path first: Windows refuses to open a directory as a file, which would read as
+    // "failed" rather than "That isn't a file".
+    if std::fs::metadata(path).map_err(|_| unreadable())?.is_dir() {
+        return Err(err("invalid", "That isn't a file"));
+    }
     let file = std::fs::File::open(path).map_err(|_| unreadable())?;
     let meta = file.metadata().map_err(|_| unreadable())?;
     if !meta.is_file() {
