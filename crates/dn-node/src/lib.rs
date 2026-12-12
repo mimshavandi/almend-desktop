@@ -1,5 +1,7 @@
-//! `dn node`: the Almend Node, the same engine run headless as a service on the user's
-//! own machine (ADR-0014).
+//! The Almend Node: the engine that holds the device group, syncs and runs background jobs
+//! (ADR-0014). The `dn` binary runs it headless as a service on the user's own machine
+//! (`dn node`, the command line is in `dn`); the desktop app runs the same engine as a role
+//! (ADR-0025).
 //!
 //! - `dn node init` writes `node.json` in the data folder: the secret store, the address to
 //!   listen on, the Node's name and its UTC offset.
@@ -30,7 +32,6 @@ pub mod delete;
 pub mod licence;
 pub mod zone;
 
-use clap::Subcommand;
 use config::{NodeConfig, Reach, SecretsConfig, secret_env_vars};
 use dn_jobs::scheduler::{Clock, Scheduler};
 use dn_plugin_api::Plugin;
@@ -46,7 +47,9 @@ use dn_sync::session::NodeSync;
 use dn_sync::transport::{self, Message, NodeStatus};
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -64,375 +67,9 @@ const JOIN_SECS: u64 = 30;
 /// Connections handled at once; more wait for a slot.
 const MAX_CONNECTIONS: usize = 64;
 
-#[derive(Subcommand)]
-pub enum NodeCmd {
-    /// Set up a Node in a data folder: its name, address, secret store and time offset.
-    Init {
-        /// The Node's data folder (created owner-only).
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The Node's name on your devices.
-        #[arg(long)]
-        name: String,
-        /// Address to accept devices on. Unless --reachable-from-outside is given, only
-        /// devices on the local network (private, link-local and loopback addresses) may
-        /// connect, whatever this address is.
-        #[arg(long, default_value = "0.0.0.0:7443")]
-        listen: SocketAddr,
-        /// Accept connections from any address, not only the local network: for a VPN or
-        /// overlay, a forwarded port or a proxy that passes TLS through. Anyone who can
-        /// reach the port can try to connect; only paired devices get in.
-        #[arg(long)]
-        reachable_from_outside: bool,
-        /// Where secrets live: keychain, systemd-credential:<name>, container-secret:<name>,
-        /// key-file:<path>, passphrase or insecure-plaintext (test setups only).
-        #[arg(long)]
-        secrets: String,
-        /// The time zone for jobs at a time of day, an IANA name such as Europe/Berlin.
-        /// Defaults to this system's time zone.
-        #[arg(long)]
-        time_zone: Option<String>,
-    },
-    /// Run the Node in the foreground, as its service manager starts it.
-    Run {
-        #[arg(long)]
-        data_dir: PathBuf,
-    },
-    /// Pair a device with the running Node: shows a one-time link, then asks you to
-    /// compare the check numbers with the device.
-    Pair {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The address devices use to reach this Node (`host:port`). Defaults to the
-        /// listen address when that is a specific address.
-        #[arg(long)]
-        address: Option<String>,
-        /// Pair through this Relay (an https address) instead of the Node's own address,
-        /// for a device that can't reach the Node directly, such as a Node on a rented
-        /// server. The link works once, for ten minutes.
-        #[arg(long)]
-        relay: Option<String>,
-    },
-    /// List the devices paired with the running Node, with their ids.
-    Devices {
-        #[arg(long)]
-        data_dir: PathBuf,
-    },
-    /// Remove a paired device from the running Node. It can't connect or sync again, and
-    /// the other devices get new keys. Its own copy of your data stays on it.
-    RemoveDevice {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The device's id, from `dn node devices`.
-        id: String,
-    },
-    /// Delete this Node and everything on it: its keys, database and settings. Stop the
-    /// Node first. Paired devices keep their own copies.
-    DeleteAll {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The Node's name, to confirm without being asked.
-        #[arg(long)]
-        confirm: Option<String>,
-    },
-    /// Make a new key for the Node's synced records, re-seal them with it, then delete the
-    /// old key. The Node keeps running and syncing meanwhile.
-    RotateRecordsKey {
-        #[arg(long)]
-        data_dir: PathBuf,
-    },
-    /// The Node's Pro or trial licence (checked offline; nothing is sent anywhere).
-    Licence {
-        #[command(subcommand)]
-        cmd: LicenceCmd,
-    },
-    /// Choose the model add-ons use on this Node (a catalogue id or a GGUF path, as for
-    /// `dn run --model`). Takes effect when the Node starts.
-    Model {
-        #[arg(long)]
-        data_dir: PathBuf,
-        #[command(subcommand)]
-        slot: ModelSlotCmd,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum LicenceCmd {
-    /// Check a licence file and keep it in the Node's secret store. A running Node uses it
-    /// at once.
-    Add {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The licence file you got.
-        file: PathBuf,
-    },
-}
-
-/// The add-on model slots a Node has (#641).
-#[derive(Subcommand)]
-pub enum ModelSlotCmd {
-    /// The Background model: background jobs such as a morning brief.
-    Background {
-        /// A downloaded catalogue id or a GGUF path. Left out, shows the one set.
-        model: Option<String>,
-        /// Remove it: add-ons asking for it then fail with that reason.
-        #[arg(long, conflicts_with = "model")]
-        clear: bool,
-        #[command(flatten)]
-        accept: crate::Accept,
-    },
-}
-
-pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), String> {
-    match cmd {
-        NodeCmd::Init {
-            data_dir,
-            name,
-            listen,
-            reachable_from_outside,
-            secrets,
-            time_zone,
-        } => {
-            let time_zone = match time_zone {
-                Some(z) => z,
-                None => zone::system_name(&|k| std::env::var_os(k), Path::new("/etc/localtime"))?,
-            };
-            let mut config =
-                NodeConfig::new(name, listen, SecretsConfig::parse(&secrets)?, time_zone)?;
-            if reachable_from_outside {
-                config.reach = Reach::Outside;
-                eprintln!(
-                    "dn node: this Node accepts connections from any address. Anyone who can \
-                     reach port {} can try to connect; only paired devices get in.",
-                    listen.port()
-                );
-            }
-            config.create(&data_dir)?;
-            eprintln!(
-                "Node set up in {}. Start it with `dn node run --data-dir {}`.",
-                data_dir.display(),
-                data_dir.display()
-            );
-            Ok(())
-        }
-        NodeCmd::Run { data_dir } => {
-            let node = Node::start_with_addons(
-                &data_dir,
-                std::env::vars_os(),
-                &|k| std::env::var_os(k),
-                addons,
-            )
-            .await?;
-            let stop = Arc::new(Notify::new());
-            let on_signal = {
-                let stop = stop.clone();
-                async move {
-                    shutdown_signal().await;
-                    eprintln!("dn node: stopping");
-                    stop.notify_waiters();
-                }
-            };
-            tokio::spawn(on_signal);
-            node.serve(stop).await
-        }
-        NodeCmd::Pair {
-            data_dir,
-            address,
-            relay,
-        } => pair_command(&data_dir, address, relay).await,
-        NodeCmd::Devices { data_dir } => devices_command(&data_dir).await,
-        NodeCmd::RemoveDevice { data_dir, id } => remove_command(&data_dir, &id).await,
-        NodeCmd::DeleteAll { data_dir, confirm } => delete_all_command(&data_dir, confirm).await,
-        NodeCmd::Licence {
-            cmd: LicenceCmd::Add { data_dir, file },
-        } => licence_add_command(&data_dir, &file).await,
-        NodeCmd::Model {
-            data_dir,
-            slot:
-                ModelSlotCmd::Background {
-                    model,
-                    clear,
-                    accept,
-                },
-        } => {
-            let mut config = NodeConfig::load(&data_dir)?;
-            if clear {
-                config::check_private_dir(&data_dir)?;
-                config.addon_models.background = None;
-                config.addon_models.background_checked = None;
-                config.replace(&data_dir)?;
-                eprintln!(
-                    "No Background model now: add-ons asking for it fail with that reason \
-                     when the Node starts again."
-                );
-            } else if let Some(m) = model {
-                config::check_private_dir(&data_dir)?;
-                // Checked like `dn run`: it's there, and the model check passes. Kept as the
-                // catalogue id it matched, or as the file's absolute path, so it doesn't
-                // depend on the folder the command ran in.
-                let path = crate::resolve_model(&m)?;
-                crate::check_model(&path, &accept).await?;
-                // The files as checked, every part of a split model: the Node loads them
-                // only if each still has its hash.
-                let (sha256, parts_sha256) = addons::hash_model(&path).await?;
-                let stored = if !std::path::Path::new(&m).is_file()
-                    && dn_models::Catalog::builtin().get(&m).is_some()
-                {
-                    m.clone()
-                } else {
-                    std::fs::canonicalize(&path)
-                        .map_err(|e| format!("couldn't read {}: {e}", path.display()))?
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                let m = stored;
-                config.addon_models.background = Some(m.clone());
-                config.addon_models.background_checked = Some(config::CheckedModel {
-                    sha256,
-                    parts_sha256,
-                    accept_warnings: accept.warnings,
-                });
-                config.replace(&data_dir)?;
-                eprintln!(
-                    "Add-ons on this Node use {m} as their Background model once it starts again."
-                );
-            } else {
-                match &config.addon_models.background {
-                    Some(m) => println!("{m}"),
-                    None => eprintln!("This Node has no Background model."),
-                }
-            }
-            Ok(())
-        }
-        #[cfg(unix)]
-        NodeCmd::RotateRecordsKey { data_dir } => {
-            let key = control::client_rotate(&data_dir, |text| eprintln!("{text}")).await?;
-            eprintln!(
-                "Done: the synced records are sealed with key {key}, and the old key is deleted. \
-                 A backup of the database from before still opens with the old key, if a copy of \
-                 the secret store from then was kept."
-            );
-            Ok(())
-        }
-        #[cfg(not(unix))]
-        NodeCmd::RotateRecordsKey { .. } => Err(
-            "rotating the records key needs the Node's control channel, which Windows \
-                 doesn't have yet (#261)"
-                .into(),
-        ),
-    }
-}
-
-#[cfg(unix)]
-async fn devices_command(data_dir: &Path) -> Result<(), String> {
-    match control::client_request(data_dir, &control::Request::Devices).await? {
-        control::Reply::Devices { devices } => {
-            for d in devices {
-                let synced = match d.last_synced_at {
-                    Some(ms) => format!("last synced {}", ago(dn_store::now_ms() - ms)),
-                    None if d.kind == "node" => "this Node".to_owned(),
-                    None => "never synced".to_owned(),
-                };
-                println!("{}  {} ({}), {synced}", d.id, d.name, d.kind);
-            }
-            Ok(())
-        }
-        _ => Err("the Node answered something else".into()),
-    }
-}
-
-/// "3 min ago", "2 h ago", "5 days ago".
-#[cfg(unix)]
-fn ago(ms: i64) -> String {
-    let min = ms.max(0) / 60_000;
-    match min {
-        0 => "just now".into(),
-        1..=59 => format!("{min} min ago"),
-        60..=2879 => format!("{} h ago", min / 60),
-        _ => format!("{} days ago", min / 1440),
-    }
-}
-
-#[cfg(unix)]
-async fn remove_command(data_dir: &Path, id: &str) -> Result<(), String> {
-    let request = control::Request::RemoveDevice { id: id.to_owned() };
-    match control::client_request(data_dir, &request).await? {
-        control::Reply::Removed { name } => {
-            eprintln!(
-                "Removed {name}. It can't connect or sync again, and your other devices get new \
-                 keys when they next sync. Its own copy of your data stays on it."
-            );
-            Ok(())
-        }
-        _ => Err("the Node answered something else".into()),
-    }
-}
-
-#[cfg(not(unix))]
-async fn devices_command(_data_dir: &Path) -> Result<(), String> {
-    Err("dn node devices isn't available on Windows yet (#261)".into())
-}
-
-#[cfg(not(unix))]
-async fn remove_command(_data_dir: &Path, _id: &str) -> Result<(), String> {
-    Err("dn node remove-device isn't available on Windows yet (#261)".into())
-}
-
-#[cfg(unix)]
-async fn delete_all_command(data_dir: &Path, confirm: Option<String>) -> Result<(), String> {
-    delete::ensure_stopped(data_dir).await?;
-    let plan = delete::plan(data_dir)?;
-    eprintln!(
-        "This deletes the Node {:?} and everything on it: its keys in {}, its database \
-         (chats, memory, jobs) and its settings in {}.\n\
-         {} paired device(s) keep their own copies but can't reach this Node again.\n\
-         This can't be undone.",
-        plan.name,
-        plan.store,
-        data_dir.display(),
-        plan.devices
-    );
-    let typed = match confirm {
-        Some(name) => name,
-        None => {
-            eprintln!("Type the Node's name to delete it: ");
-            let mut line = String::new();
-            std::io::stdin()
-                .read_line(&mut line)
-                .map_err(|e| e.to_string())?;
-            line.trim().to_owned()
-        }
-    };
-    if typed != plan.name {
-        return Err("That isn't the Node's name. Nothing was deleted.".into());
-    }
-    let report = delete::delete_all(data_dir, &|k| std::env::var_os(k))?;
-    eprintln!(
-        "Deleted {} key(s) and {} file(s).",
-        report.keys_deleted,
-        report.files_deleted.len()
-    );
-    if report.folder_removed {
-        eprintln!("Removed {}.", data_dir.display());
-    } else if !report.left.is_empty() {
-        eprintln!(
-            "{} still holds files dn node didn't make, so it was kept: {}",
-            data_dir.display(),
-            report.left.join(", ")
-        );
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-async fn delete_all_command(_data_dir: &Path, _confirm: Option<String>) -> Result<(), String> {
-    // Without a control channel (#261) there's no way to tell that the Node is stopped.
-    Err("dn node delete-all isn't available on Windows yet (#261)".into())
-}
-
 /// The address devices should use, from `--address` or a specific listen address.
 #[cfg(unix)]
-fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, String> {
+pub fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, String> {
     match address {
         Some(a) => Ok(a),
         None if !config.listen.ip().is_unspecified() => Ok(config.listen.to_string()),
@@ -446,69 +83,9 @@ fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, 
     }
 }
 
-#[cfg(unix)]
-async fn pair_command(
-    data_dir: &Path,
-    address: Option<String>,
-    relay: Option<String>,
-) -> Result<(), String> {
-    let config = NodeConfig::load(data_dir)?;
-    let ask = |name: &str, kind: &str, numbers: &str| -> bool {
-        eprintln!(
-            "\n{name} ({kind}) wants to join.\nCheck numbers: {numbers}\n\
-             Do they match the numbers on the device? Type yes to add it: "
-        );
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
-    };
-    let show = |text: &str| eprintln!("{text}");
-    let name = match relay {
-        // Through a Relay the direct address is optional: a Node on a rented server has
-        // no address that devices can reach.
-        Some(relay) => control::client_pair_relay(data_dir, relay, address, ask, show).await?,
-        None => {
-            let address = pair_address(&config, address)?;
-            control::client_pair(data_dir, address, ask, show).await?
-        }
-    };
-    eprintln!("Paired with {name}.");
-    Ok(())
-}
-
-#[cfg(not(unix))]
-async fn pair_command(
-    _data_dir: &Path,
-    _address: Option<String>,
-    _relay: Option<String>,
-) -> Result<(), String> {
-    Err("dn node pair isn't available on Windows yet (#261)".into())
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
-
 /// `dn node licence add`: through the running Node when there is one, so it uses the
 /// licence at once; otherwise straight into the secret store.
-async fn licence_add_command(data_dir: &Path, file: &Path) -> Result<(), String> {
+pub async fn licence_add_command(data_dir: &Path, file: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(file)
         .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
     #[cfg(unix)]
@@ -653,6 +230,17 @@ impl Node {
         env: server::Env<'_>,
         addons: Vec<Arc<dyn Plugin>>,
     ) -> Result<Self, String> {
+        Self::start_with_models(data_dir, vars, env, addons, &addons::NoModels).await
+    }
+
+    /// [`Node::start_with_addons`] with the build's way of loading the Background model.
+    pub async fn start_with_models(
+        data_dir: &Path,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+        env: server::Env<'_>,
+        addons: Vec<Arc<dyn Plugin>>,
+        models: &dyn addons::BackgroundModels,
+    ) -> Result<Self, String> {
         let found = secret_env_vars(vars);
         if !found.is_empty() {
             return Err(format!(
@@ -792,12 +380,11 @@ impl Node {
             db.clone(),
             store.clone() as Arc<dyn SecretStore>,
             clock.clone(),
-            config.addon_models.background.clone().map(|m| {
-                Arc::new(addons::GgufBackground {
-                    model: m,
-                    checked: config.addon_models.background_checked.clone(),
-                }) as Arc<dyn addons::ModelSource>
-            }),
+            config
+                .addon_models
+                .background
+                .clone()
+                .map(|m| models.source(m, config.addon_models.background_checked.clone())),
         );
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
@@ -1094,7 +681,7 @@ fn node_group(
 /// [`server::legacy_keys_on`] set so the Node's other keys move too. Otherwise the Node
 /// makes its own identity and takes nothing: a copied or restored database alone never
 /// makes the Node a desktop, nor lets it touch the desktop's keys.
-pub(super) fn legacy_identity(
+pub fn legacy_identity(
     store: &dyn SecretStore,
     legacy: &dyn SecretStore,
     conn: &Connection,
@@ -1689,6 +1276,7 @@ mod tests {
     use super::*;
     use dn_plugin_api::{BoxFuture, PluginError};
     use dn_sync::identity::PublicIdentity;
+    use std::path::PathBuf;
 
     #[test]
     fn an_identity_under_the_desktops_service_is_taken_only_when_its_this_nodes() {
@@ -2080,8 +1668,8 @@ mod tests {
         let serving = tokio::spawn(node.serve(stop.clone()));
 
         // The catalogue as the desktop app ships it, with the owner's signature.
-        let catalogue = include_str!("../../../desktop/connect/catalogue.json");
-        let sig = include_str!("../../../desktop/connect/catalogue.json.sig").trim();
+        let catalogue = include_str!("../../../apps/desktop/connect/catalogue.json");
+        let sig = include_str!("../../../apps/desktop/connect/catalogue.json.sig").trim();
         let server = |nonce: u8, replaces: Option<[u8; 16]>, sig: &str| {
             let (m, s) = ServerBody {
                 node: node_id,
