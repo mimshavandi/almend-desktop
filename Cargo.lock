@@ -1340,6 +1340,7 @@ name = "demios-desktop"
 version = "0.1.0"
 dependencies = [
  "aws-lc-rs",
+ "base64 0.22.1",
  "dn-addons",
  "dn-agent",
  "dn-artifacts",
@@ -1513,26 +1514,20 @@ dependencies = [
 name = "dn"
 version = "0.1.0"
 dependencies = [
- "aws-lc-rs",
  "clap",
- "dn-addons",
  "dn-agent",
- "dn-connect",
  "dn-core",
  "dn-data",
  "dn-inference",
- "dn-jobs",
  "dn-knowledge",
- "dn-licence",
  "dn-memory",
  "dn-models",
+ "dn-node",
  "dn-plugin-api",
  "dn-providers",
- "dn-relay",
  "dn-runtime",
  "dn-secrets",
  "dn-store",
- "dn-sync",
  "dn-tools",
  "futures-core",
  "serde",
@@ -1732,6 +1727,29 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dn-node"
+version = "0.1.0"
+dependencies = [
+ "aws-lc-rs",
+ "dn-addons",
+ "dn-agent",
+ "dn-connect",
+ "dn-core",
+ "dn-jobs",
+ "dn-licence",
+ "dn-plugin-api",
+ "dn-relay",
+ "dn-runtime",
+ "dn-secrets",
+ "dn-store",
+ "dn-sync",
+ "futures-core",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

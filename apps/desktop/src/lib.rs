@@ -9,6 +9,7 @@ pub mod addons;
 pub mod agent;
 pub mod artifact_bridge;
 pub mod artifact_child;
+pub mod artifact_files;
 pub mod artifact_model;
 pub mod artifacts;
 pub mod chat;
@@ -463,6 +464,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::rollback_artifact,
             commands::artifact_permissions,
             commands::artifact_set_grant,
+            commands::artifact_resolve_paused,
             commands::artifact_clear_storage,
             commands::watch_local_models,
             commands::download_model,

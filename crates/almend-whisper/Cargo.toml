@@ -13,7 +13,7 @@ name = "almend-whisper"
 path = "src/main.rs"
 
 [dependencies]
-dn-whisper = { path = "../dn-whisper" }
+dn-whisper = { path = "../dn-whisper", version = "0.1.0" }
 whisper-rs = "0.16.0"
 
 [target.'cfg(target_os = "macos")'.dependencies]
