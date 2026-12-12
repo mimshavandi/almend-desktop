@@ -2,7 +2,7 @@
 
 > **Name (2026-11-28):** the product is now called **Almend**. ADRs keep the name Demios as it was when they were written. Internal ids are unchanged for now: `dn`, the `dn-*` crates, the `demios-desktop` repository, bundle ids, data folders and `demios://` links.
 
-**Status:** Proposed · **Date:** 2026-11-24 (amended 2026-11-26: `dn-jobs`; 2026-11-27: `dn-web`, `dn-licence` (ADR-0014 §9a); 2026-11-28: `dn-runtime`, ADR-0020; `dn-data`; `dn-memory`, ADR-0020 §4; `dn-sandbox`, ADR-0021; 2026-11-29: `dn-outlook`) · **Deciders:** project owner
+**Status:** Proposed · **Date:** 2026-11-24 (amended 2026-11-26: `dn-jobs`; 2026-11-27: `dn-web`, `dn-licence` (ADR-0014 §9a); 2026-11-28: `dn-runtime`, ADR-0020; `dn-data`; `dn-memory`, ADR-0020 §4; `dn-sandbox`, ADR-0021; 2026-11-29: `dn-outlook`; 2026-12-12: `dn-node`) · **Deciders:** project owner
 
 ## Context
 The open-source app and any proprietary add-ons share one base. The app and every shared crate are public; proprietary add-ons live in a separate private repository. Demios suffered from copied helpers across 11 services with no shared package; we want one source of truth per concern from day one.
@@ -27,6 +27,7 @@ Two repos, one Cargo workspace each:
      dn-sync        sync client (feature-gated)
      dn-plugin-api  stable trait surface that add-ons plug into
      dn-jobs        background-job scheduler, missed-run evaluation (dn-plugin-api's rules), held-approvals queue, run history; used by the app and the Node
+     dn-node        the Almend Node engine: the device group, sync, background jobs and the licence check, run by `dn node` and by the desktop app (ADR-0014, ADR-0025; moved out of `dn` with the owner's delegation, 2026-12-12)
      dn-data        tabular files (CSV, XLSX, XLS, ODS) to a computed fact sheet; the model quotes it and never calculates (#366)
      dn-web         web search providers (the user's own keys or SearXNG) and the local page fetcher: private-network guard, robots.txt, extraction to markdown; no Demios proxy (#369)
      dn-outlook     Outlook mail and calendar through Microsoft Graph for personal accounts with the person's own Entra app: a GET-only client and in-process read tools (#475; added with the owner's approval, 2026-11-29)
