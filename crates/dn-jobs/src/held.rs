@@ -371,7 +371,7 @@ pub fn answer(
     answer: &Answer,
     now: i64,
 ) -> Result<HeldState> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::store::write_tx(conn)?;
     let current = get(&tx, answer.approval)?;
     if let Err(e) = check_open(&tx, &current, now) {
         if matches!(e, JobsError::Expired) {
@@ -538,7 +538,7 @@ pub fn withdraw(
     id: Id,
     now: i64,
 ) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::store::write_tx(conn)?;
     held_of(&tx, plugin, id, now)?;
     let changed = tx.execute(
         "UPDATE held_approvals SET state = 'withdrawn' WHERE id = ?1 AND state = 'held'",

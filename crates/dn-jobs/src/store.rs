@@ -291,7 +291,7 @@ pub fn hold_for_quiet_hours(conn: &Connection, key: &JobKey, scheduled_for: i64)
 /// budget), and its scheduled time runs again, late, at `until`. False when the run is gone
 /// ("Delete all", or its add-on was removed while it ran).
 pub fn defer(conn: &Connection, run: Id, until: i64) -> Result<bool> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::store::write_tx(conn)?;
     let row: Option<(String, String, i64)> = tx
         .query_row(
             "SELECT plugin_id, job_id, scheduled_for FROM jobs_runs
@@ -338,6 +338,18 @@ fn settle(conn: &Connection, key: &JobKey, scheduled_for: i64) -> Result<()> {
     Ok(())
 }
 
+/// A transaction that takes the database's write lock when it begins.
+///
+/// Every transaction here reads (is the job still on?) and then writes. A deferred one takes
+/// no lock at its first read; if another connection to the same file (the app's own, or the
+/// tool ledger's) commits before its first write, SQLite fails the write with `SQLITE_BUSY`
+/// at once and does not wait the busy timeout, because the transaction's snapshot is stale.
+/// Beginning `IMMEDIATE` waits for the lock up front, where the timeout applies, and the
+/// reads then see the latest data.
+pub(crate) fn write_tx(conn: &Connection) -> rusqlite::Result<rusqlite::Transaction<'_>> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+}
+
 /// Records that a run started. The scheduled time counts as attempted from now on.
 pub fn start_run(
     conn: &Connection,
@@ -349,7 +361,7 @@ pub fn start_run(
 ) -> Result<Id> {
     let id = Id::new();
     let (p, j) = key_params(key);
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::store::write_tx(conn)?;
     // Checked in the same transaction as the insert: a job turned off or removed since
     // the scheduler planned this run doesn't start.
     if !job_state(&tx, key)?.enabled {
@@ -382,7 +394,7 @@ pub fn finish_run(
     error: Option<&str>,
     now: i64,
 ) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::store::write_tx(conn)?;
     let changed = tx.execute(
         "UPDATE jobs_runs SET outcome = ?2, error = ?3, finished_at = ?4
          WHERE id = ?1 AND outcome = 'running'",
@@ -455,7 +467,7 @@ fn insert_skip(
     now: i64,
 ) -> Result<()> {
     let (p, j) = key_params(key);
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::store::write_tx(conn)?;
     settle(&tx, key, scheduled_for)?;
     tx.execute(
         "INSERT INTO jobs_runs (id, plugin_id, job_id, scheduled_for, started_at, finished_at,
@@ -485,7 +497,7 @@ pub fn ask(
     now: i64,
 ) -> Result<()> {
     let (p, j) = key_params(key);
-    let tx = conn.unchecked_transaction()?;
+    let tx = crate::store::write_tx(conn)?;
     settle(&tx, key, scheduled_for)?;
     tx.execute(
         "INSERT INTO jobs_questions (plugin_id, job_id, scheduled_for, missed, asked_at)
@@ -703,6 +715,55 @@ pub(crate) mod tests {
 
     pub(crate) fn key(job: &str) -> JobKey {
         JobKey::new(PluginId::new("brief").unwrap(), job)
+    }
+
+    /// #839: two connections to one file. A deferred transaction that read, then finds the file
+    /// written by the other connection, can't write at all (`SQLITE_BUSY`, with no wait). One
+    /// begun with `write_tx` makes the other connection wait instead, and then writes.
+    #[test]
+    fn a_write_transaction_holds_the_lock_from_its_start() {
+        use std::time::Duration;
+        let dir = std::env::temp_dir().join(format!("dn-jobs-tx-{}", dn_core::Id::new()));
+        let path = dir.join("db.sqlite3");
+        let a = dn_store::open(&path, &[MigrationSet::new("jobs", crate::migrations())]).unwrap();
+        a.execute_batch("CREATE TABLE probe (x INTEGER)").unwrap();
+        let b = dn_store::open_connection(&path).unwrap();
+        // No waiting: the outcome must not depend on timing.
+        a.busy_timeout(Duration::ZERO).unwrap();
+        b.busy_timeout(Duration::ZERO).unwrap();
+        let busy = |e: &rusqlite::Error| {
+            matches!(e, rusqlite::Error::SqliteFailure(f, _)
+                if f.code == rusqlite::ErrorCode::DatabaseBusy)
+        };
+
+        // What `unchecked_transaction` did: read, the other connection writes, then ours can't.
+        let tx = a.unchecked_transaction().unwrap();
+        let _: i64 = tx
+            .query_row("SELECT count(*) FROM probe", [], |r| r.get(0))
+            .unwrap();
+        b.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        let err = tx.execute("INSERT INTO probe VALUES (2)", []).unwrap_err();
+        assert!(busy(&err), "{err}");
+        drop(tx);
+
+        // `write_tx`: the other connection can't write while ours is open; ours then does.
+        let tx = write_tx(&a).unwrap();
+        let _: i64 = tx
+            .query_row("SELECT count(*) FROM probe", [], |r| r.get(0))
+            .unwrap();
+        let err = b.execute("INSERT INTO probe VALUES (3)", []).unwrap_err();
+        assert!(busy(&err), "{err}");
+        tx.execute("INSERT INTO probe VALUES (4)", []).unwrap();
+        tx.commit().unwrap();
+        let rows: i64 = a
+            .query_row("SELECT count(*) FROM probe", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            rows, 2,
+            "the first other write and ours; not the refused one"
+        );
+        drop((a, b));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
