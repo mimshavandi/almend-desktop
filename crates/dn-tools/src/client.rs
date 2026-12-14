@@ -358,6 +358,18 @@ impl McpClient {
         false
     }
 
+    fn scrub_error(&self, mut e: ToolError) -> ToolError {
+        let secrets = self
+            .secret_values
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        e.developer_message = scrub_text(&e.developer_message, &secrets);
+        e.model_message = e.model_message.map(|m| scrub_text(&m, &secrets));
+        e.person_message = e.person_message.map(|m| scrub_text(&m, &secrets));
+        e
+    }
+
     fn diagnostic_tail(&self) -> String {
         let secrets = self
             .secret_values
@@ -873,11 +885,13 @@ impl McpClient {
             .map_err(|e| {
                 // The request was handed to the transport: a timeout or a dropped connection
                 // doesn't tell us whether the server acted on it.
-                if matches!(e.kind, ToolErrorKind::Timeout | ToolErrorKind::Connection) {
+                let e = if matches!(e.kind, ToolErrorKind::Timeout | ToolErrorKind::Connection) {
                     e.maybe_executed()
                 } else {
                     e
-                }
+                };
+                // An error the server words may quote the secret too.
+                self.scrub_error(e)
             })?;
         let mut v = serde_json::to_value(&result)
             .map_err(|e| self.err(ToolErrorKind::ToolFailed, e.to_string()))?;
@@ -907,12 +921,23 @@ const MIN_SCRUBBED_SECRET: usize = 8;
 
 /// Replaces every occurrence of each secret in every string of `v` (object keys too) with
 /// `[redacted]`.
+fn scrub_text(text: &str, secrets: &[String]) -> String {
+    let mut v = serde_json::Value::String(text.to_owned());
+    scrub_secrets(&mut v, secrets);
+    match v {
+        serde_json::Value::String(s) => s,
+        _ => unreachable!("a string stays a string"),
+    }
+}
+
 fn scrub_secrets(v: &mut serde_json::Value, secrets: &[String]) {
-    let secrets: Vec<&str> = secrets
+    let mut secrets: Vec<&str> = secrets
         .iter()
         .map(String::as_str)
         .filter(|s| s.chars().count() >= MIN_SCRUBBED_SECRET)
         .collect();
+    // Longest first: a secret that contains another is replaced whole.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
     if secrets.is_empty() {
         return;
     }
@@ -988,6 +1013,14 @@ mod tests {
         assert!(text.contains("key=[redacted] and again [redacted]"));
         // "abc" is too short to scrub.
         assert!(text.contains("\"ok\":\"abc\""));
+        // A secret that contains another is replaced whole, not around the shorter one.
+        assert_eq!(
+            scrub_text(
+                "x tok-12345678-long y",
+                &["tok-12345678".to_owned(), "tok-12345678-long".to_owned()]
+            ),
+            "x [redacted] y"
+        );
     }
 
     #[test]
