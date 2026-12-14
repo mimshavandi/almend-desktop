@@ -554,8 +554,15 @@ impl Executor {
         let Some(plugins) = self.rd(&self.plugins).map(|p| p.clone()) else {
             return;
         };
+        let mut changed = Vec::new();
         if let Some(mut caps) = self.wr(&self.capabilities) {
             for cap in caps.values_mut() {
+                let before = (
+                    cap.spec.risk,
+                    cap.approval,
+                    cap.spec.approval_required,
+                    cap.disabled,
+                );
                 if is_plugin_server(&cap.server_id) {
                     if let Some(c) = Self::rebuilt_plugin_capability(cap, &plugins, &ov) {
                         *cap = c;
@@ -576,7 +583,21 @@ impl Executor {
                         *trusted,
                     );
                 }
+                let after = (
+                    cap.spec.risk,
+                    cap.approval,
+                    cap.spec.approval_required,
+                    cap.disabled,
+                );
+                if before != after {
+                    changed.push(cap.spec.id.clone());
+                }
             }
+        }
+        // A chat grant was given for the permission the person saw. When that changes (even
+        // to change back later), it is gone and the tool asks again.
+        for id in &changed {
+            self.gate.forget_capability(id);
         }
         self.reindex_names();
     }
@@ -1357,14 +1378,17 @@ impl Executor {
                 // The one-time approval isn't left behind for another call to find.
                 let _ = self.tokens.consume(token, &binding);
             }
+            // "Allow in this chat" was saved with the answer, for the permission shown; it
+            // doesn't outlive the refusal.
+            self.gate.forget_grant(&scope, &id);
             return Err(ToolError::new(
                 &id,
-                ToolErrorKind::Changing,
+                ToolErrorKind::PermissionChanged,
                 "the tool's permission changed while it waited for an answer",
             )
             .with_model_message(
-                "This tool's permission changed while the user was answering. It wasn't run; \
-                 ask again if it is still needed.",
+                "This tool's permission changed while it was waiting for the user. It wasn't \
+                 run; ask again if it is still needed.",
             ));
         }
         Self::check_origin(ctx, &now, self.limit_tier(&now))?;
