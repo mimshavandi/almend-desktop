@@ -1,0 +1,17 @@
+[package]
+name = "dn-whisper"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "The framing between the app and the almend-whisper speech helper (ADR-0026 §2.1). No speech engine here: the app links this, the helper links whisper.cpp."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

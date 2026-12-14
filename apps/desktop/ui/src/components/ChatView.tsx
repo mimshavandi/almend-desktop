@@ -20,7 +20,10 @@ import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat"
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
 import { AttachButton, FileChips, NotAttached } from "./ChatAttachments";
+import { Dictation } from "./Dictation";
+import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
+import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
 import { ModelBadge } from "./ModelBadge";
@@ -44,6 +47,8 @@ interface Props {
   onAllowConsent?: () => void;
   onChooseLocal?: () => void;
   composerRef: RefObject<HTMLTextAreaElement | null>;
+  /** Dictation (ADR-0026 stage 1): the mic in the composer. */
+  voiceApi?: Api;
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
@@ -141,6 +146,7 @@ export function ChatView(p: Props) {
   const [localDraft, setLocalDraft] = useState("");
   const draft = p.draft ?? localDraft;
   const setDraft = p.onDraft ?? setLocalDraft;
+  const [voicePanel, setVoicePanel] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
   const attachRef = useRef<HTMLButtonElement>(null);
@@ -347,6 +353,7 @@ export function ChatView(p: Props) {
         </div>
       </div>
 
+      <div ref={setVoicePanel} className="dictation-panel" />
       <form
         className={`composer${p.ready ? "" : " is-disabled"}`}
         onSubmit={(e) => {
@@ -402,6 +409,16 @@ export function ChatView(p: Props) {
           <span id="composer-hint" className="composer-hint">
             Enter to send · Shift+Enter for a new line
           </span>
+          {p.voiceApi !== undefined && (
+            <Dictation
+              api={p.voiceApi}
+              composerRef={p.composerRef}
+              draft={draft}
+              setDraft={setDraft}
+              enabled={p.ready}
+              panel={voicePanel}
+            />
+          )}
           {streaming || sending ? (
             <IconButton
               label="Stop answer"
@@ -616,6 +633,11 @@ function Message({
       )}
       <Sources messageId={m.id} />
       <WebSources citations={m.web_citations ?? []} onOpenLink={onOpenLink} />
+      {m.has_search_suggestions === true ? (
+        <SearchSuggestions messageId={m.id} onOpenLink={onOpenLink} />
+      ) : (
+        (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
+      )}
       {artifacts.map((a) => (
         <ArtifactCard key={a.id} title={a.title} type={a.type} version={a.version} onOpen={() => onOpenArtifact(a.id)} />
       ))}

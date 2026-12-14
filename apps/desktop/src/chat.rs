@@ -1015,6 +1015,7 @@ fn persist(
                     finish_reason: Some(FinishReason::Error),
                     error: Some(err.message.clone()),
                     web_citations: vec![],
+                    search_suggestions: None,
                 },
                 &all,
             )?;
@@ -1056,6 +1057,7 @@ fn persist(
                     }),
                     error: if last_row { note.clone() } else { None },
                     web_citations: first.web_citations,
+                    search_suggestions: first.search_suggestions,
                 },
                 &w.read,
             )?;
@@ -1072,6 +1074,7 @@ fn persist(
                     finish_reason: Some(finish_reason),
                     error: note.clone(),
                     web_citations: vec![],
+                    search_suggestions: None,
                 },
                 &w.read,
             )?;
@@ -1268,6 +1271,7 @@ fn add_run_message(
                 }),
                 error: if last { error } else { None },
                 web_citations: m.web_citations,
+                search_suggestions: m.search_suggestions,
             },
             &origins,
         )?;
@@ -3051,6 +3055,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: Some(id.into()),
             web_citations: Vec::new(),
+            search_suggestions: None,
         };
         let answer = ChatMessage {
             role: Role::Assistant,
@@ -3060,6 +3065,7 @@ mod tests {
             tool_calls: vec![],
             tool_call_id: None,
             web_citations: Vec::new(),
+            search_suggestions: None,
         };
         let mut w = Writing {
             calls: &calls,

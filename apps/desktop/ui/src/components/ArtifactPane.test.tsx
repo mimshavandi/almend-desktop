@@ -14,6 +14,7 @@ const props = {
   onRestore: () => {},
   onFix: () => {},
   modelName: (r: string) => r,
+  modelLine: () => null,
   onClose: () => {},
   onStale: () => {},
 };
