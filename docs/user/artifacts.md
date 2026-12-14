@@ -21,7 +21,7 @@ What the model can't put in a document:
 
 - Scripts, styles or raw HTML. Text that looks like markup is shown as text.
 - Pictures. The model can't add them yet; where a picture belongs, the page shows a box labelled "Picture".
-- Links to anything but web addresses (`https`, `http`) and a single `mailto:` address. A link in a document is shown but not followed: select nothing and nothing opens.
+- Links to anything but web addresses (`https`, `http`) and a single `mailto:` address. A link in a document is shown with its address but doesn't open yet.
 
 The model's documents also have to be accessible: heading levels don't skip, pictures have a description, tables have a header row. A document that breaks a rule is refused with the rule's name, not the text, and the model fixes it.
 
