@@ -98,7 +98,7 @@ pub struct BridgeTicket {
 
 /// One bridge request from the host page.
 #[derive(serde::Deserialize)]
-struct BridgeRequest {
+pub struct BridgeRequest {
     render: String,
     token: String,
     method: String,
@@ -454,7 +454,8 @@ fn bridge_response<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &[u8]) ->
     ) else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
-    // The model's answer takes minutes; this route answers at once, so it doesn't carry it.
+    // The model's answer takes minutes: `model_request` carries it, never this route, which
+    // answers at once. Files wait for a dialog and aren't carried in this window yet.
     if matches!(
         r.method.as_str(),
         "model.complete" | "files.open" | "files.save"
@@ -468,6 +469,69 @@ fn bridge_response<R: tauri::Runtime>(app: &tauri::AppHandle<R>, body: &[u8]) ->
     let reply = match crate::artifact_bridge::call(
         &state, &renders, LABEL, &r.render, &r.token, &r.method, &r.params,
     ) {
+        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
+        Err(error) => serde_json::json!({ "ok": false, "error": error }),
+    };
+    json_reply(&reply)
+}
+
+/// A `model.complete` request from the artifact webview's host page. Its answer takes minutes, so
+/// the scheme handler answers it later (`model_reply`) instead of at once; every other request
+/// is answered by [`host_response`]. The same gates as there: only this webview, on Windows, with
+/// its token; the ticket, consent, pause and limits are checked by the shared `call_async`.
+pub fn model_request<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    webview_label: &str,
+    req: &Request<Vec<u8>>,
+) -> Option<BridgeRequest> {
+    use tauri::Manager;
+    let token_ok = token_ok(req, &app.state::<ChildState>());
+    model_call(cfg!(windows), webview_label, req, token_ok)
+}
+
+/// [`model_request`]'s decision, apart from the app: so each gate can be tested.
+fn model_call(
+    windows: bool,
+    webview_label: &str,
+    req: &Request<Vec<u8>>,
+    token_ok: bool,
+) -> Option<BridgeRequest> {
+    if req.uri().path() != "/host/bridge"
+        || req.method() != tauri::http::Method::POST
+        || !host_request_allowed(windows, webview_label, req.uri())
+        || !token_ok
+        || req.body().len() > crate::artifact_bridge::MAX_PARAMS_BYTES + 1024
+    {
+        return None;
+    }
+    serde_json::from_slice::<BridgeRequest>(req.body())
+        .ok()
+        .filter(|r| r.method == "model.complete")
+}
+
+/// The answer to a [`model_request`], once the model has given it (or the call was refused).
+pub async fn model_reply<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    r: BridgeRequest,
+) -> Response<Vec<u8>> {
+    use tauri::Manager;
+    let (Some(state), Some(renders)) = (
+        app.try_state::<std::sync::Arc<crate::state::AppState>>(),
+        app.try_state::<std::sync::Arc<crate::artifact_bridge::Renders>>(),
+    ) else {
+        return empty(StatusCode::SERVICE_UNAVAILABLE);
+    };
+    let reply = match crate::artifact_bridge::call_async(
+        std::sync::Arc::clone(state.inner()),
+        std::sync::Arc::clone(renders.inner()),
+        LABEL.into(),
+        r.render,
+        r.token,
+        r.method,
+        r.params,
+    )
+    .await
+    {
         Ok(value) => serde_json::json!({ "ok": true, "value": value }),
         Err(error) => serde_json::json!({ "ok": false, "error": error }),
     };
@@ -730,6 +794,49 @@ mod tests {
             }
             (t, p) => *t = p.clone(),
         }
+    }
+
+    #[test]
+    fn only_the_artifact_webview_on_windows_with_its_token_gets_a_model_answer() {
+        let req = |method: tauri::http::Method, uri: &str, body: &str| {
+            Request::builder()
+                .method(method)
+                .uri(uri)
+                .body(body.as_bytes().to_vec())
+                .unwrap()
+        };
+        let body = r#"{"render":"r","token":"t","method":"model.complete","params":{}}"#;
+        let url = "http://artifact.localhost/host/bridge";
+        let post = tauri::http::Method::POST;
+        let ok = |w, label, r: &Request<Vec<u8>>, tok| model_call(w, label, r, tok).is_some();
+        let good = req(post.clone(), url, body);
+        assert!(ok(true, LABEL, &good, true));
+        // Not Windows, not that webview, no token, not a POST, not that path, not that method.
+        assert!(!ok(false, LABEL, &good, true));
+        assert!(!ok(true, "main", &good, true));
+        assert!(!ok(true, LABEL, &good, false));
+        assert!(!ok(
+            true,
+            LABEL,
+            &req(tauri::http::Method::GET, url, body),
+            true
+        ));
+        assert!(!ok(
+            true,
+            LABEL,
+            &req(post.clone(), "http://artifact.localhost/host/event", body),
+            true
+        ));
+        let files = body.replace("model.complete", "files.save");
+        assert!(!ok(true, LABEL, &req(post.clone(), url, &files), true));
+        assert!(!ok(true, LABEL, &req(post.clone(), url, "not json"), true));
+        let big = " ".repeat(crate::artifact_bridge::MAX_PARAMS_BYTES + 2000);
+        assert!(!ok(
+            true,
+            LABEL,
+            &req(post, url, &format!("{body}{big}")),
+            true
+        ));
     }
 
     #[test]
