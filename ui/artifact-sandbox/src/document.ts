@@ -167,5 +167,9 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":
       return `${head}</head><body><div id="root"></div>${data()}${files()}${renderer()}</body></html>`;
+    case "doc":
+      // Typed documents are drawn by the app from validated data (ADR-0024 Amendment A), never
+      // built as a page here: failing loudly keeps a Doc from ever being shown as HTML.
+      throw new Error("a Doc is not built as a page");
   }
 }

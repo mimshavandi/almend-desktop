@@ -106,6 +106,8 @@ export interface ArtifactPermissionsProps {
   asks: ArtifactCapability[];
   /** The version on screen: "Keep its permissions?" answers for it, and the host refuses if a newer one exists. */
   version: number;
+  /** The version on screen is the newest: an older one never offers Keep (the host would refuse it). */
+  newest: boolean;
   /** The view's host-drawn parts: in the bar, and under it. */
   barSlot: HTMLElement;
   noticeSlot: HTMLElement;
@@ -247,7 +249,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   );
 
   const pausedNotice =
-    paused.length === 0 ? null : (
+    paused.length === 0 || !p.newest ? null : (
       <div className="ap-notice" role="region" aria-label="This artifact changed" data-testid="artifact-permissions-changed">
         <p className="ap-title">This artifact changed. Keep its permissions?</p>
         <ul className="ap-lines">

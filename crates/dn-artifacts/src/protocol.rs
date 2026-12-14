@@ -363,6 +363,23 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_doc_is_a_type_but_no_tool_makes_one_until_its_validator_ships() {
+        use dn_core::artifact::ArtifactType;
+        assert_eq!(
+            serde_json::to_string(&ArtifactType::Doc).unwrap(),
+            r#"{"kind":"doc"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ArtifactType>(r#"{"kind":"doc"}"#).unwrap(),
+            ArtifactType::Doc
+        );
+        for name in ["doc", "docs", "document", "application/vnd.almend.doc"] {
+            assert_eq!(parse_artifact_type(name, None), None, "{name}");
+        }
+        assert!(!TYPE_NAMES.contains(&"doc"));
+    }
+
     use super::*;
     use crate::store::tests::db;
 
