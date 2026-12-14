@@ -1,7 +1,7 @@
 import { cleanup, render, screen } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 import type { Api } from "../ipc/commands";
-import { ArtifactPane, NO_ARTIFACT_TOOLS, sha256Hex } from "./ArtifactPane";
+import { ArtifactPane, NO_ARTIFACT_TOOLS, askedCapabilities, sha256Hex } from "./ArtifactPane";
 
 afterEach(cleanup);
 
@@ -37,5 +37,13 @@ describe("ArtifactPane", () => {
   it("shows no notice for a model with tool calling", () => {
     render(<ArtifactPane {...props} notice={null} />);
     expect(screen.queryByTestId("artifacts-notice")).toBeNull();
+  });
+});
+
+describe("askedCapabilities", () => {
+  const all = ["storage", "model", "files.open", "files.save", "network", "other"];
+  it("offers the file items everywhere but the Windows artifact webview", () => {
+    expect(askedCapabilities(all, false)).toEqual(["storage", "model", "files.open", "files.save"]);
+    expect(askedCapabilities(all, true)).toEqual(["storage", "model"]);
   });
 });

@@ -432,6 +432,21 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_doc_is_a_type_and_the_tools_name_it() {
+        use dn_core::artifact::ArtifactType;
+        assert_eq!(
+            serde_json::to_string(&ArtifactType::Doc).unwrap(),
+            r#"{"kind":"doc"}"#
+        );
+        assert_eq!(
+            serde_json::from_str::<ArtifactType>(r#"{"kind":"doc"}"#).unwrap(),
+            ArtifactType::Doc
+        );
+        assert_eq!(parse_artifact_type("doc", None), Some(ArtifactType::Doc));
+        assert!(TYPE_NAMES.contains(&"doc"));
+    }
+
     use super::*;
     use crate::store::tests::db;
 
@@ -747,6 +762,22 @@ mod capability_protocol_tests {
             &store,
             conv,
             &call(TOOL_REWRITE, json!({"id":id,"doc":bad})),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        // No capabilities on a document, in a create or a rewrite.
+        let r = make(
+            json!({"type":"doc","title":"R","doc":good_doc(),"capabilities":["storage"]}),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_REWRITE,
+                json!({"id":id,"doc":good_doc(),"capabilities":["model"]}),
+            ),
             &OpContext::model(None),
         );
         assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));

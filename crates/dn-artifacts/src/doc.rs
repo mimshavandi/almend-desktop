@@ -862,10 +862,11 @@ fn href_byte(b: u8) -> bool {
 fn valid_mailto(rest: &str) -> bool {
     let (to, query) = rest.split_once('?').unwrap_or((rest, ""));
     let q = query.to_ascii_lowercase();
-    // One recipient: a comma would name several.
+    // One recipient: a comma or semicolon (Outlook's separator) would name several.
     !to.is_empty()
-        && !to.contains(',')
+        && !to.contains([',', ';'])
         && !to.to_ascii_lowercase().contains("%2c")
+        && !to.to_ascii_lowercase().contains("%3b")
         && !rest.to_ascii_lowercase().contains("%0d")
         && !rest.to_ascii_lowercase().contains("%0a")
         && q.split('&')
@@ -1111,6 +1112,8 @@ mod tests {
         for bad in [
             "mailto:a@b.example,c@d.example",
             "mailto:a@b.example%2Cc@d.example",
+            "mailto:a@b.example;c@d.example",
+            "mailto:a@b.example%3Bc@d.example",
             "mailto:a@b.example?bcc=c@d.example",
             "mailto:a@b.example?body=x%0D%0ABcc:c",
             "mailto:?subject=x",
