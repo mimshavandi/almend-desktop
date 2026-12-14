@@ -900,7 +900,7 @@ fn request_tokens(
     for seg in &segments {
         let (text, special) = match seg {
             prompt::Segment::Scaffold(t) => (t, true),
-            prompt::Segment::Content(t) => (t, false),
+            prompt::Segment::Content(t) | prompt::Segment::App(t) => (t, false),
         };
         if special {
             out.extend(vocab.tokenize(text.as_bytes(), out.is_empty(), true));
@@ -932,10 +932,16 @@ fn prompt_tokens(l: &Loaded, turns: &[Turn], thinking: bool) -> Result<(Vec<Llam
     let segments = prompt::split_rendered(&rendered, turns).ok_or_else(|| {
         InferenceError::ChatTemplate("the template changed the message placeholders".into())
     })?;
+    let segments = prompt::resolve_app(segments, |t| {
+        vocab
+            .tokenize(t.as_bytes(), false, true)
+            .iter()
+            .any(|&x| is_special_token(&vocab, x))
+    });
     for (i, seg) in segments.iter().enumerate() {
         let (text, special) = match seg {
             prompt::Segment::Scaffold(t) => (t, true),
-            prompt::Segment::Content(t) => (t, false),
+            prompt::Segment::Content(t) | prompt::Segment::App(t) => (t, false),
         };
         if special {
             out.extend(vocab.tokenize(text.as_bytes(), add_bos && i == 0, true));
@@ -1538,6 +1544,75 @@ mod tests {
                 .count()
         };
         assert_eq!(special(&plain), special(&hostile));
+    }
+
+    /// The app's tool-history turns tokenize exactly as the same text did before trusted spans
+    /// (one tokenization of the whole turn), on this model.
+    #[test]
+    #[ignore = "needs DN_TEST_GGUF"]
+    fn tool_history_tokens_equal_the_plain_text_tokens() {
+        use dn_core::chat::{ChatMessage, Role, ToolCall, ToolSpec};
+        let path = std::env::var("DN_TEST_GGUF").expect("set DN_TEST_GGUF");
+        let l = load_blocking(&ModelSpec::gguf(path), &LoadOptions::default()).unwrap();
+        let vocab = l.model.vocab();
+        let mut call = ChatMessage::text(Role::Assistant, "");
+        call.tool_calls = vec![ToolCall {
+            id: "c1".into(),
+            name: "get_weather".into(),
+            arguments: serde_json::json!({"city": "Oslo"}),
+        }];
+        let mut res = ChatMessage::text(Role::Tool, "rain");
+        res.tool_call_id = Some("c1".into());
+        let tool = ToolSpec {
+            name: "get_weather".into(),
+            description: "Weather".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+        };
+        let req = ChatRequest {
+            model: "local:x".parse().unwrap(),
+            messages: vec![ChatMessage::text(Role::User, "w?"), call, res],
+            tools: vec![tool],
+            max_tokens: None,
+            temperature: None,
+            response_schema: None,
+            reasoning: Default::default(),
+            caller: "test".into(),
+            cache_prefix: None,
+            adapter: None,
+            native_web_search: None,
+        };
+        for turn in prompt::turns(&req) {
+            let plain = prompt::plain_text(&turn.content);
+            let want = vocab.tokenize(plain.as_bytes(), false, false);
+            let mut got = vec![];
+            let segs = prompt::resolve_app(prompt::expand_trusted(&turn.content), |t| {
+                vocab
+                    .tokenize(t.as_bytes(), false, true)
+                    .iter()
+                    .any(|&x| is_special_token(&vocab, x))
+            });
+            for seg in segs {
+                let (t, sp) = match seg {
+                    prompt::Segment::Scaffold(t) => (t, true),
+                    prompt::Segment::Content(t) | prompt::Segment::App(t) => (t, false),
+                };
+                got.extend(vocab.tokenize(t.as_bytes(), false, sp));
+            }
+            let at = got.iter().zip(&want).position(|(a, b)| a != b);
+            let show = |t: &[LlamaToken]| {
+                t.iter()
+                    .map(|&x| {
+                        String::from_utf8_lossy(&vocab.token_to_piece(x, true, None)).into_owned()
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                got == want,
+                "first difference at {at:?}: got {:?} want {:?}",
+                at.map(|i| show(&got[i.saturating_sub(1)..(i + 3).min(got.len())])),
+                at.map(|i| show(&want[i.saturating_sub(1)..(i + 3).min(want.len())])),
+            );
+        }
     }
 
     /// A plain chat is never refused (the tokenizer's own BOS is not content), and a content

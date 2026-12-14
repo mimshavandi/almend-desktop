@@ -990,7 +990,7 @@ mod tests {
     fn flat(segs: &[Segment]) -> String {
         segs.iter()
             .map(|s| match s {
-                Segment::Scaffold(t) | Segment::Content(t) => t.as_str(),
+                Segment::Scaffold(t) | Segment::Content(t) | Segment::App(t) => t.as_str(),
             })
             .collect()
     }
