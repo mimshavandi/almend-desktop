@@ -61,9 +61,11 @@ fi
 
 # Catalogue ids, or hf:<owner/name>:<quant>:<file>:<GB> for a Hugging Face variant.
 MODELS_8="qwen2.5-0.5b-instruct-q4_k_m llama-3.2-3b-instruct-q4_k_m qwen3-4b-q4_k_m phi-4-mini-instruct-q4_k_m gemma-4-e2b-it-q4_k_m"
-# The 16 GB tier adds the MoE showcase at a quant that fits with experts in RAM (T-INF-20).
-MODELS_16="$MODELS_8 llama-3.1-8b-instruct-q4_k_m qwen3-8b-q4_k_m hf:unsloth/Qwen3-30B-A3B-GGUF:Q2_K:Qwen3-30B-A3B-Q2_K.gguf:11.3"
-MODELS_32="$MODELS_16 gpt-oss-20b-q4_k_m mistral-small-24b-instruct-2501-q4_k_m gemma-4-26b-a4b-it-q4_k_m qwen3-30b-a3b-q4_k_m"
+# The 16 GB tier adds a MoE that fits with experts in RAM: gpt-oss-20b, verified in the
+# catalogue. (The unsloth Qwen3-30B-A3B Q2_K file it used before is refused by the model
+# check: template not verified, and Q2_K would understate quality anyway.)
+MODELS_16="$MODELS_8 llama-3.1-8b-instruct-q4_k_m qwen3-8b-q4_k_m gpt-oss-20b-q4_k_m"
+MODELS_32="$MODELS_16 mistral-small-24b-instruct-2501-q4_k_m gemma-4-26b-a4b-it-q4_k_m qwen3-30b-a3b-q4_k_m"
 case "$TIER" in
   8) DEFAULT=$MODELS_8 ;;
   16) DEFAULT=$MODELS_16 ;;
