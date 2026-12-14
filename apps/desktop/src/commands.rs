@@ -525,6 +525,49 @@ pub async fn set_provider_key(
     .await
 }
 
+/// The free-plan presets, in the order they're listed (#854).
+#[tauri::command]
+pub fn free_plan_presets() -> &'static [dn_providers::presets::Preset] {
+    dn_providers::presets::PRESETS
+}
+
+/// Where the person said they are, for Gemini's free-tier terms (#854).
+#[tauri::command]
+pub async fn set_gemini_region(
+    state: AppStateRef<'_>,
+    region: dn_providers::presets::Region,
+) -> IpcResult<ModelCatalog> {
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        settings.gemini_region = Some(region);
+        s.save_settings(&settings)?;
+        catalog(s)
+    })
+    .await
+}
+
+/// Tests a saved provider key by listing the provider's models (no tokens spent).
+/// Returns how many it lists.
+#[tauri::command]
+pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> IpcResult<usize> {
+    let def =
+        models::provider(&provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.clone();
+    let key = blocking(&state, move |s| Ok(s.keys.get(&id)?)).await?;
+    let key = key.ok_or_else(|| IpcError::invalid("Save a key first."))?;
+    let adapter = dn_providers::build(
+        dn_providers::ProviderConfig::new(&provider_id, def.kind).with_key(key),
+    )
+    .map_err(|e| IpcError::new("provider_failed", e.to_string()))?;
+    let list = adapter.list_models().await.map_err(|e| match e {
+        dn_core::CoreError::ModelUnavailable { user_message, .. } => {
+            IpcError::new("provider_failed", user_message)
+        }
+        e => IpcError::new("provider_failed", e.to_string()),
+    })?;
+    Ok(list.len())
+}
+
 /// Removes the key from the key store at once. It is held in memory for
 /// [`crate::state::KEY_UNDO_WINDOW`] so [`restore_provider_key`] can undo it.
 #[tauri::command]
