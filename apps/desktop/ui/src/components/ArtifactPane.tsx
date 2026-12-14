@@ -120,6 +120,17 @@ function loadSandbox(): Promise<Sandbox> {
   return sandbox;
 }
 
+/**
+ * What a version asks for that the pane can offer. The Windows artifact webview's relay answers
+ * "unavailable" for the file items (ADR-0012), so they aren't offered there.
+ */
+export function askedCapabilities(caps: readonly string[], webview: boolean): ArtifactCapability[] {
+  return caps.filter(
+    (c): c is ArtifactCapability =>
+      c === "storage" || c === "model" || (!webview && (c === "files.open" || c === "files.save")),
+  );
+}
+
 export function ArtifactPane(p: ArtifactPaneProps) {
   const hostRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<SandboxView | null>(null);
@@ -151,7 +162,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           allowNetwork: (id) => network.current.has(id),
           onAllowNetwork: (id) => network.current.add(id),
           onShow: (a, v) =>
-            setShown({ id: a.id, n: v.n, asks: (v.capabilities ?? []).filter((c): c is ArtifactCapability => c === "storage" || c === "model" || c === "files.open" || c === "files.save") }),
+            setShown({ id: a.id, n: v.n, asks: askedCapabilities(v.capabilities ?? [], usesArtifactWebview) }),
           madeBy: (v) => {
             if (v.author !== "model") return null;
             const model = (v as ArtifactVersionView).model;
