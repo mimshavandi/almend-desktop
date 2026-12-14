@@ -12,7 +12,7 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, Limits};
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
-use std::sync::mpsc;
+use std::sync::{Condvar, Mutex, mpsc};
 use std::time::Duration;
 
 /// Largest input accepted, checked before anything is read.
@@ -23,7 +23,7 @@ pub const MAX_SIDE: u32 = 16_000;
 /// What a stored image is downscaled to, on its long side.
 pub const MAX_STORED_SIDE: u32 = 2_560;
 /// The decoder's own allocation limit (bytes).
-const MAX_ALLOC: u64 = 512 * 1024 * 1024;
+const MAX_ALLOC: u64 = 192 * 1024 * 1024;
 /// JPEG quality of a re-encoded photo.
 const JPEG_QUALITY: u8 = 85;
 /// How long one decode may take.
@@ -47,6 +47,8 @@ pub enum AssetError {
     TimedOut,
     #[error("an artifact holds at most 100 images and 40 MB of images")]
     TooMany,
+    #[error("the image couldn't be saved")]
+    Storage,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -93,24 +95,47 @@ pub fn process(input: &[u8]) -> Result<Processed, AssetError> {
         Ok(f @ (ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::WebP | ImageFormat::Gif)) => f,
         _ => return Err(AssetError::UnsupportedFormat),
     };
-    let reader = image::ImageReader::with_format(Cursor::new(input), format);
-    let mut decoder = reader.into_decoder().map_err(|_| AssetError::Unreadable)?;
-    // The header's own size comes first, before anything is allocated for pixels.
+    if format == ImageFormat::WebP && !webp_chunks_fit(input) {
+        return Err(AssetError::Unreadable);
+    }
+    // The limits go in before the decoder is built: a PNG's colour profile is read (and inflated)
+    // when it is opened, and a GIF's first frame can be larger than its screen.
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(MAX_SIDE);
+    limits.max_image_height = Some(MAX_SIDE);
+    limits.max_alloc = Some(MAX_ALLOC);
+    // A PNG's profile and text chunks are inflated when the file is opened, before any limit of
+    // ours can apply; they are dropped from the bytes first (none of it is kept anyway).
+    let stripped;
+    let input = if format == ImageFormat::Png {
+        stripped = strip_png_metadata(input).ok_or(AssetError::Unreadable)?;
+        &stripped[..]
+    } else {
+        input
+    };
+    let mut reader = image::ImageReader::with_format(Cursor::new(input), format);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(read_error)?;
+    // The decoder's own size, before pixels are allocated for it.
     let (w, h) = decoder.dimensions();
     if w == 0 || h == 0 || w > MAX_SIDE || h > MAX_SIDE || u64::from(w) * u64::from(h) > MAX_PIXELS
     {
         return Err(AssetError::TooBig);
     }
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(MAX_SIDE);
-    limits.max_image_height = Some(MAX_SIDE);
-    limits.max_alloc = Some(MAX_ALLOC);
-    decoder.set_limits(limits).map_err(|_| AssetError::TooBig)?;
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = DynamicImage::from_decoder(decoder).map_err(|_| AssetError::Unreadable)?;
-    img.apply_orientation(orientation);
+    let decoded = DynamicImage::from_decoder(decoder).map_err(read_error)?;
+    if decoded.as_bytes().len() as u64 > MAX_ALLOC {
+        return Err(AssetError::TooBig);
+    }
+    // Eight bits a channel before anything else is copied, so a 16-bit picture doesn't double
+    // every later buffer; then the downscale; the turn last, on the small picture.
+    let mut img = if decoded.color().has_alpha() {
+        DynamicImage::ImageRgba8(decoded.into_rgba8())
+    } else {
+        DynamicImage::ImageRgb8(decoded.into_rgb8())
+    };
     if img.width().max(img.height()) > MAX_STORED_SIDE {
         img = img.resize(
             MAX_STORED_SIDE,
@@ -118,6 +143,7 @@ pub fn process(input: &[u8]) -> Result<Processed, AssetError> {
             image::imageops::FilterType::Lanczos3,
         );
     }
+    img.apply_orientation(orientation);
     // A photo stays a JPEG; everything else, and anything with transparency, becomes a PNG.
     let (format, bytes) = if format == ImageFormat::Jpeg && !img.color().has_alpha() {
         let mut out = Vec::new();
@@ -140,8 +166,37 @@ pub fn process(input: &[u8]) -> Result<Processed, AssetError> {
     })
 }
 
-/// [`process`] on its own thread, with a deadline. A decode that overruns is abandoned (its limits
-/// bound what it can still use) and the caller gets [`AssetError::TimedOut`].
+/// Decodes in flight at once, in the whole process. The permit is held by the worker thread, so a
+/// decode that overran its deadline and was abandoned still counts until it ends.
+const MAX_CONCURRENT_DECODES: usize = 2;
+
+static DECODES: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
+
+struct Permit;
+
+impl Permit {
+    fn take() -> Permit {
+        let (lock, cv) = &DECODES;
+        let mut n = lock.lock().unwrap_or_else(|p| p.into_inner());
+        while *n >= MAX_CONCURRENT_DECODES {
+            n = cv.wait(n).unwrap_or_else(|p| p.into_inner());
+        }
+        *n += 1;
+        Permit
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        let (lock, cv) = &DECODES;
+        *lock.lock().unwrap_or_else(|p| p.into_inner()) -= 1;
+        cv.notify_one();
+    }
+}
+
+/// [`process`] on its own thread, with a deadline and at most two decodes at a time in the
+/// process (waiting for a place counts against the deadline). A decode that overruns is abandoned
+/// (its limits bound what it can still use) and the caller gets [`AssetError::TimedOut`].
 pub fn process_with_timeout(input: Vec<u8>, timeout: Duration) -> Result<Processed, AssetError> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(AssetError::TooLarge);
@@ -150,11 +205,65 @@ pub fn process_with_timeout(input: Vec<u8>, timeout: Duration) -> Result<Process
     std::thread::Builder::new()
         .name("artifact-image".into())
         .spawn(move || {
+            let _permit = Permit::take();
             let _ = tx.send(process(&input));
         })
         .map_err(|_| AssetError::Unreadable)?;
     rx.recv_timeout(timeout)
         .unwrap_or(Err(AssetError::TimedOut))
+}
+
+fn read_error(e: image::ImageError) -> AssetError {
+    match e {
+        image::ImageError::Limits(_) => AssetError::TooBig,
+        _ => AssetError::Unreadable,
+    }
+}
+
+/// The PNG without its colour profile and text chunks (`iCCP`, `tEXt`, `zTXt`, `iTXt`, `eXIf`).
+/// `None` when the chunks don't add up (a chunk running past the end of the file).
+fn strip_png_metadata(input: &[u8]) -> Option<Vec<u8>> {
+    const SIGNATURE: &[u8] = b"\x89PNG\r\n\x1a\n";
+    if !input.starts_with(SIGNATURE) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(input.len());
+    out.extend_from_slice(SIGNATURE);
+    let mut at = SIGNATURE.len();
+    while at < input.len() {
+        let head = input.get(at..at + 8)?;
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        let end = (at + 8).checked_add(len)?.checked_add(4)?;
+        let chunk = input.get(at..end)?;
+        if !matches!(&head[4..8], b"iCCP" | b"tEXt" | b"zTXt" | b"iTXt" | b"eXIf") {
+            out.extend_from_slice(chunk);
+        }
+        at = end;
+    }
+    Some(out)
+}
+
+/// A WebP is a RIFF file of chunks. One that claims to run past the end of the file would make the
+/// decoder ask for a buffer of the claimed size, so refuse it before the decoder sees it.
+fn webp_chunks_fit(input: &[u8]) -> bool {
+    if input.len() < 12 || &input[..4] != b"RIFF" || &input[8..12] != b"WEBP" {
+        return false;
+    }
+    let mut at = 12usize;
+    while at < input.len() {
+        let Some(head) = input.get(at..at + 8) else {
+            return false;
+        };
+        let len = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as usize;
+        let Some(end) = (at + 8).checked_add(len) else {
+            return false;
+        };
+        if end > input.len() {
+            return false;
+        }
+        at = end + (len & 1);
+    }
+    true
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -187,37 +296,46 @@ impl<'a> Assets<'a> {
     }
 
     /// Stores a processed image for the artifact (the same image twice is one). Refuses past the
-    /// per-artifact caps.
+    /// per-artifact caps; the check and the insert are one statement, so two writers can't both
+    /// pass it.
     pub fn put(&self, artifact_id: dn_core::Id, p: &Processed) -> Result<(), AssetError> {
         let id = artifact_id.to_string();
-        let tx_err = |_| AssetError::Unreadable;
-        let (count, total): (i64, i64) = self
+        let changed = self
             .0
-            .query_row(
-                "SELECT COUNT(*), COALESCE(SUM(LENGTH(bytes)), 0) FROM artifact_assets
-                 WHERE artifact_id = ?1 AND hash != ?2",
-                params![id, p.hash],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .map_err(tx_err)?;
-        if count as usize >= MAX_ASSETS_PER_ARTIFACT
-            || total as usize + p.bytes.len() > MAX_ASSET_BYTES_PER_ARTIFACT
-        {
-            return Err(AssetError::TooMany);
-        }
-        self.0
             .execute(
                 "INSERT OR IGNORE INTO artifact_assets (artifact_id, hash, format, width, height, bytes)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![id, p.hash, p.format.as_str(), p.width, p.height, p.bytes],
+                 SELECT ?1, ?2, ?3, ?4, ?5, ?6
+                 WHERE (SELECT COUNT(*) FROM artifact_assets WHERE artifact_id = ?1) < ?7
+                   AND (SELECT COALESCE(SUM(LENGTH(bytes)), 0) FROM artifact_assets
+                        WHERE artifact_id = ?1) + ?8 <= ?9",
+                params![
+                    id,
+                    p.hash,
+                    p.format.as_str(),
+                    p.width,
+                    p.height,
+                    p.bytes,
+                    MAX_ASSETS_PER_ARTIFACT as i64,
+                    p.bytes.len() as i64,
+                    MAX_ASSET_BYTES_PER_ARTIFACT as i64,
+                ],
             )
-            .map_err(tx_err)?;
-        Ok(())
+            .map_err(|_| AssetError::Storage)?;
+        if changed == 1 || self.get(artifact_id, &p.hash)?.is_some() {
+            Ok(())
+        } else {
+            Err(AssetError::TooMany)
+        }
     }
 
     /// The stored image with this hash for this artifact.
-    pub fn get(&self, artifact_id: dn_core::Id, hash: &str) -> Option<Processed> {
-        self.0
+    pub fn get(
+        &self,
+        artifact_id: dn_core::Id,
+        hash: &str,
+    ) -> Result<Option<Processed>, AssetError> {
+        let row = self
+            .0
             .query_row(
                 "SELECT format, width, height, bytes FROM artifact_assets
                  WHERE artifact_id = ?1 AND hash = ?2",
@@ -232,30 +350,28 @@ impl<'a> Assets<'a> {
                 },
             )
             .optional()
-            .ok()
-            .flatten()
-            .and_then(|(f, width, height, bytes)| {
-                Some(Processed {
-                    hash: hash.to_owned(),
-                    format: StoredFormat::parse(&f)?,
-                    width,
-                    height,
-                    bytes,
-                })
-            })
+            .map_err(|_| AssetError::Storage)?;
+        let Some((f, width, height, bytes)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(Processed {
+            hash: hash.to_owned(),
+            format: StoredFormat::parse(&f).ok_or(AssetError::Storage)?,
+            width,
+            height,
+            bytes,
+        }))
     }
 
     /// The hashes stored for the artifact.
-    pub fn hashes(&self, artifact_id: dn_core::Id) -> Vec<String> {
-        let Ok(mut st) = self
+    pub fn hashes(&self, artifact_id: dn_core::Id) -> Result<Vec<String>, AssetError> {
+        let mut st = self
             .0
             .prepare("SELECT hash FROM artifact_assets WHERE artifact_id = ?1 ORDER BY hash")
-        else {
-            return Vec::new();
-        };
+            .map_err(|_| AssetError::Storage)?;
         st.query_map([artifact_id.to_string()], |r| r.get(0))
-            .map(|rows| rows.flatten().collect())
-            .unwrap_or_default()
+            .and_then(|rows| rows.collect())
+            .map_err(|_| AssetError::Storage)
     }
 }
 
@@ -455,6 +571,91 @@ mod tests {
     }
 
     #[test]
+    fn a_colour_profile_that_inflates_huge_is_dropped_unread() {
+        // A 1 x 1 PNG whose ICC profile is 256 MB of zeros: a few hundred KB on disk.
+        use image::{ExtendedColorType, ImageEncoder, codecs::png::PngEncoder};
+        let mut out = Vec::new();
+        let mut enc = PngEncoder::new(&mut out);
+        enc.set_icc_profile(vec![0u8; 256 * 1024 * 1024]).unwrap();
+        enc.write_image(&[0, 0, 0], 1, 1, ExtendedColorType::Rgb8)
+            .unwrap();
+        assert!(out.windows(4).any(|w| w == b"iCCP"));
+        assert!(out.len() < 2_000_000, "{} bytes", out.len());
+        let stripped = strip_png_metadata(&out).unwrap();
+        assert!(!stripped.windows(4).any(|w| w == b"iCCP"));
+        assert!(stripped.len() < 200);
+        let started = std::time::Instant::now();
+        let p = process(&out).unwrap();
+        assert_eq!((p.width, p.height), (1, 1));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        // A chunk list that runs past the end is refused.
+        assert!(strip_png_metadata(&out[..out.len() - 3]).is_none());
+    }
+
+    #[test]
+    fn a_gif_frame_larger_than_its_screen_is_refused() {
+        // Screen 1 x 1, first frame 11,000 x 11,000 (484 MB of pixels), two-colour palette.
+        let mut g = b"GIF89a".to_vec();
+        g.extend_from_slice(&[1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255, 255, 255]);
+        g.push(0x2c);
+        g.extend_from_slice(&[0, 0, 0, 0]);
+        g.extend_from_slice(&11_000u16.to_le_bytes());
+        g.extend_from_slice(&11_000u16.to_le_bytes());
+        g.extend_from_slice(&[0, 2, 2, 0x4c, 0x01, 0, 0x3b]);
+        assert!(process(&g).is_err());
+    }
+
+    #[test]
+    fn a_webp_chunk_that_runs_past_the_file_is_refused_unread() {
+        let mut w = b"RIFF".to_vec();
+        w.extend_from_slice(&40u32.to_le_bytes());
+        w.extend_from_slice(b"WEBPEXIF");
+        w.extend_from_slice(&0xFFFF_FFF0u32.to_le_bytes());
+        w.extend_from_slice(&[0u8; 16]);
+        assert_eq!(process(&w), Err(AssetError::Unreadable));
+        assert!(webp_chunks_fit(&encode(rgb(16, 16), ImageFormat::WebP)));
+        assert!(!webp_chunks_fit(b"RIFF"));
+    }
+
+    #[test]
+    fn a_photo_stays_upright_and_a_16_bit_picture_is_8_bit() {
+        // EXIF orientation 6 (rotate 90 degrees): a 40 x 20 picture is stored 20 x 40.
+        let mut jpeg = encode(rgb(40, 20), ImageFormat::Jpeg);
+        let tiff = [
+            0x49, 0x49, 0x2a, 0, 8, 0, 0, 0, 1, 0, 0x12, 0x01, 3, 0, 1, 0, 0, 0, 6, 0, 0, 0, 0, 0,
+            0, 0,
+        ];
+        let mut exif = b"Exif\0\0".to_vec();
+        exif.extend_from_slice(&tiff);
+        let mut app1 = vec![0xFF, 0xE1];
+        app1.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        app1.extend_from_slice(&exif);
+        jpeg.splice(2..2, app1);
+        let p = process(&jpeg).unwrap();
+        assert_eq!((p.width, p.height), (20, 40));
+        // 16-bit in, 8-bit out.
+        let deep = DynamicImage::ImageRgb16(ImageBuffer::from_fn(32, 32, |x, y| {
+            Rgb([(x * 2000) as u16, (y * 2000) as u16, 40_000])
+        }));
+        let p = process(&encode(deep, ImageFormat::Png)).unwrap();
+        assert_eq!(decoded(&p).color(), image::ColorType::Rgb8);
+    }
+
+    #[test]
+    fn many_decodes_at_once_all_finish_two_at_a_time() {
+        let png = encode(rgb(300, 300), ImageFormat::Png);
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let png = png.clone();
+                std::thread::spawn(move || process_with_timeout(png, Duration::from_secs(60)))
+            })
+            .collect();
+        for h in handles {
+            assert!(h.join().unwrap().is_ok());
+        }
+    }
+
+    #[test]
     fn truncated_and_corrupt_files_are_errors_never_panics() {
         let samples = [
             encode(rgb(40, 30), ImageFormat::Png),
@@ -575,11 +776,15 @@ mod tests {
         let p = process(&encode(rgb(8, 8), ImageFormat::Png)).unwrap();
         a.put(id, &p).unwrap();
         a.put(id, &p).unwrap();
-        assert_eq!(a.hashes(id), vec![p.hash.clone()]);
-        assert_eq!(a.get(id, &p.hash), Some(p));
-        assert_eq!(a.get(id, &"0".repeat(64)), None);
+        assert_eq!(a.hashes(id).unwrap(), vec![p.hash.clone()]);
+        assert_eq!(a.get(id, &p.hash).unwrap(), Some(p.clone()));
+        assert_eq!(a.get(id, &"0".repeat(64)).unwrap(), None);
         // Another artifact doesn't see it.
-        assert_eq!(a.get(dn_core::Id::new(), &a.hashes(id)[0]), None);
+        assert_eq!(
+            a.get(dn_core::Id::new(), &a.hashes(id).unwrap()[0])
+                .unwrap(),
+            None
+        );
 
         // 100 images, then no more.
         for i in 0..MAX_ASSETS_PER_ARTIFACT as u8 - 1 {
@@ -588,7 +793,9 @@ mod tests {
             p.hash = hex(&Sha256::digest(&p.bytes));
             a.put(id, &p).unwrap();
         }
-        assert_eq!(a.hashes(id).len(), MAX_ASSETS_PER_ARTIFACT);
+        assert_eq!(a.hashes(id).unwrap().len(), MAX_ASSETS_PER_ARTIFACT);
+        // The image already there can still be put again.
+        a.put(id, &p).unwrap();
         assert_eq!(a.put(id, &sample(200)), Err(AssetError::TooMany));
     }
 
@@ -621,6 +828,6 @@ mod tests {
             [id.to_string()],
         )
         .unwrap();
-        assert!(a.hashes(id).is_empty());
+        assert!(a.hashes(id).unwrap().is_empty());
     }
 }
