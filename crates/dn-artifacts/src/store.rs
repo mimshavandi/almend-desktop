@@ -209,6 +209,8 @@ CREATE TABLE artifact_model_use (
         r#"
 ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));
 "#,
+        // ADR-0024 Amendment A: the checked, re-encoded images of typed documents.
+        crate::assets::MIGRATION,
     ]
 }
 
