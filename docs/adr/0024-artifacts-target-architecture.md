@@ -635,3 +635,69 @@ Before opening, two independent reviews were run on the first draft: one on secu
 - **High (security).** The first draft loaded a sanitised snapshot of the frame's page into a second webview. A host can't read a cross-origin frame's DOM, so the frame would have sent it, and its markup and CSS could have made requests that `script-src 'none'` doesn't stop. It now loads only our own print renderer with the host's validated data and a full policy plus a per-engine request filter (A.4). Derived tool results (layout report, errors, conflict lists) were untagged and could have carried mail into a chat; they now carry the version's origins and no document text (A.2, A.6).
 - **Medium (security).** Per-type CSP for WebAssembly and fonts (A.3); import in a sandboxed helper with work budgets instead of a wall-clock limit (A.5); the import drop list gained field codes, `altChunk`, VML references, hidden content and resolved-namespace matching (A.5); safer writers and a positive formula list (A.4, A.4a); forged edits and origins through the port (A.7); an export confirmation that isn't `cloud_consent`, covering every route (A.4); the Node can't start an export (A.9); `dn-print` writes to a temporary file and runs asynchronously (A.4); every asset is re-encoded (A.2).
 - **Blockers and majors (design).** The snapshot design was unbuildable and contradicted itself (fixed as above). The frame CSP change was missing (A.3, question 4). The rollout's dependencies were wrong (A.13). The visual check's capture path and its link to the `unsafe` question were unstated (A.4, A.6, question 2). Evals needed a new suite and enough cases (A.6). The Sheets caps contradicted each other and cut data (A.2). Assets were copied into every version (A.2). Slides lacked tables and charts, and Board lacked coordinates, a theme and an accessible outline (A.2, A.3). Small models needed schema-bearing tool definitions (A.2). Sheets lacked row and column operations (A.2). The library table was incomplete (A.10).
+
+## Amendment B (proposed): tagged PDF for Docs, written by our own layout with `krilla`
+
+**Status:** Proposed. Nothing in it is built, and no dependency is added until it is accepted. **Issue:** #826.
+
+### B.1 Why
+
+A.4 sends PDF through each engine's print path and says plainly that it promises no tagging. The macOS spike wrote `Tagged: no`, and the other two engines are unverified. A screen reader gets no headings, lists, tables or picture descriptions from such a file. Docs is the type most likely to be read by someone who needs them, and it is the type whose structure we already hold in a validated, typed form (`almend.doc/1`), so tagging it is possible without guessing.
+
+### B.2 The proposal
+
+For **Docs only**, write the PDF ourselves from the validated document with `krilla` (MIT or Apache-2.0), which writes a tagged PDF and checks the PDF/UA-1 rules as it writes (it refuses to finish a file that breaks one it can see, for example a missing outline or a picture without a description). Sheets, Slides and Board keep the engine path from A.4.
+
+The engine path stays for Docs too, as **Print…** (the system dialog), because that is what people expect from "print". The export dialog says which one it is: "PDF (tagged for screen readers)" and "Print…". The dialog names what each gives and what it doesn't.
+
+### B.3 What our layout has to do
+
+`krilla` writes pages; it does not lay text out. We would write, in a new crate (`dn-docpdf`, no `unsafe`, no window needed, so the Node can run it too):
+
+- **Fonts.** One bundled text face with Latin, Cyrillic and Greek, plus one for Arabic script and one for CJK, subset into the file (SIL OFL fonts, licences recorded). Fallback by script run, never by system font, so the file looks the same on every computer.
+- **Shaping and line breaking.** `rustybuzz` (already used by `krilla`) with `unicode-linebreak`, and `unicode-bidi` for right-to-left runs (Persian, Arabic, Hebrew) with mixed-direction lines, digits and punctuation placed by the bidi rules. This is where the most risk and most test cases are.
+- **Blocks.** Headings 1 to 4, paragraphs, nested lists (marker and body tagged `Lbl` and `LBody`), quotes, callouts, code (monospace, no wrapping inside a word, long lines wrapped at the page edge), dividers and page breaks.
+- **Tables.** Header cells tagged `TH` with their scope, column widths from content with a minimum, rows that split across pages with the header row repeated (the repeat is an artifact, not read twice).
+- **Pagination.** A4 or Letter, margins, widows and orphans, "keep with next" for headings, no heading alone at the foot of a page.
+- **Pictures.** From the asset store; a `Figure` with the description as its alt text, followed by its caption; a decorative picture is an artifact.
+- **Links.** Real link annotations, with the link's words as the tagged content, only to the addresses the validator already allowed.
+- **Metadata.** The document's title and language, `DisplayDocTitle`, the author the host sets (never the model's text), and the origin names required by ADR-0022.
+- **Outline.** A bookmark per heading.
+
+### B.4 Effort
+
+About four to six weeks for one person for a first release that is right for Latin and right-to-left text, with tables and pictures, plus about a week for CI checks. The risk is concentrated in bidi lines, table splitting and font coverage. A first release can say plainly what it doesn't cover (below) and ship Latin and Persian first.
+
+### B.5 Cost: the dependency
+
+Checked on 2026-12-14 with `krilla` 0.8.2 in a scratch project outside the repository:
+
+- **Licence:** `MIT OR Apache-2.0`. Across the whole tree (66 crates besides the project): MIT, Apache-2.0, Zlib, BSD-2/3, Unicode-3.0, 0BSD, Unlicense and BSL-1.0 options; `cargo deny check licenses` with this repository's `deny.toml` finds nothing it forbids.
+- **Advisories:** `cargo deny check advisories` reports none.
+- **Size:** 66 crates, of which the image decoders (`png`, `zune-jpeg`, `gif`, `image-webp`) are behind the default `raster-images` feature. We would turn that off and pass pictures our own asset store already decoded and re-encoded (A.2), so the decoders in the tree are the ones we already audit.
+- **`unsafe`:** `zune-jpeg` is already accepted (see `docs/dependencies.md`); any other `unsafe` in the tree is third-party and covered by `cargo deny`, not by our `xtask-unsafe`.
+
+### B.6 Two renderers, and how they don't drift
+
+Docs would have two page renderers: the screen view (HTML, in the frame, A.3) and the PDF (`dn-docpdf`). They would drift in line breaks and page breaks unless we hold them together:
+
+1. **One source of truth:** both read the same validated document; neither reads the other's output.
+2. **The PDF is the thing that is checked:** a fixed test document (all block kinds, right-to-left text, a table that splits, a picture) is rendered to PDF, and CI compares its text order and structure tree with the screen renderer's reading order (headings, lists, table cells in the same order, the same alt text), not its line breaks. Line breaks may differ; content and order may not.
+3. **The export dialog says it:** "The PDF is laid out by Almend, so line breaks can differ from the page you see."
+4. **A new block kind** doesn't pass CI until both renderers handle it (a test over the schema's block list, as for capabilities).
+
+### B.7 Spike
+
+The spike is a throw-away project, not in the repository: one document with a heading, a paragraph, a Persian paragraph, a list, a table with header cells and a figure with alt text, written with `krilla` as PDF/UA-1. `krilla` finished it without complaint (its own validator is on), and the file has a structure tree, `MarkInfo` marked, the language, the title in the document information and XMP, `pdfuaid:part` 1 and an outline. **veraPDF has not been run against it yet** (see B.8). The spike used the system font and one line per block, so it says nothing about layout quality.
+
+### B.8 Checking it
+
+CI runs veraPDF with the PDF/UA-1 profile (MPL-2.0 option, run as a separate program, never shipped) on the fixed test document, and `qpdf --check` and `pdftotext` for text order. veraPDF needs a Java runtime, which CI has. A.4's engine PDF is checked the same way, and the check is expected to report it as untagged; the dialog says so.
+
+### B.9 What it still won't cover
+
+PDF/UA-1 includes rules that a program can't check (reading order that makes sense, meaningful alt text, a table whose header cells are really headers). We check structure, not meaning. Sheets, Slides and Board PDFs from the engine path stay untagged. Math has no tagging in v1. The model-written alt text is only as good as the model's (the validator requires it to exist). Complex scripts beyond Latin, Cyrillic, Greek, Arabic script and CJK are out until a font for them is bundled.
+
+### B.10 Decision needed
+
+Accept B for Docs, or keep A.4 only and say "not tagged" in the dialog. Adding `krilla` needs the lead's approval and a row in `docs/dependencies.md`.
