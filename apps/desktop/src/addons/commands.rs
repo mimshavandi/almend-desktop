@@ -211,44 +211,48 @@ pub async fn addons_set_budget(state: AppStateRef<'_>, tokens: Option<u64>) -> I
 pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons::NodeAddons> {
     let (_, link, mut ch) = crate::node::member_channel(state.inner()).await?;
     let answer = dn_sync::transport::request_addon_list(&mut ch).await;
-    let _ = ch.close().await;
-    let l = answer.map_err(|e| crate::node::channel_problem(&link, &e))?;
-    // The Node's connected services, for the rows that let an add-on read what they return.
-    let listed = match crate::node::member_channel(state.inner()).await {
-        Ok((_, _, mut ch)) => {
-            let list = dn_sync::transport::request_connect_servers(&mut ch).await;
+    let l = match answer {
+        Ok(l) => l,
+        Err(e) => {
             let _ = ch.close().await;
-            list.ok()
+            return Err(crate::node::channel_problem(&link, &e));
         }
-        Err(_) => None,
     };
+    // The Node's connected services, for the rows that let an add-on read what they return,
+    // asked on the same channel. If they can't be read, what add-ons read already is still
+    // listed (saving the dialog doesn't drop it unseen), the error is logged and the card says so.
+    let listed = dn_sync::transport::request_connect_servers(&mut ch).await;
+    let _ = ch.close().await;
     let names = crate::connect::load().ok();
-    let servers: Vec<(String, String)> = match listed {
-        Some(list) => list.into_iter().map(|s| s.server).collect::<Vec<_>>(),
-        // The list couldn't be read (an older Node, or a channel error): what add-ons read
-        // already is still listed, so saving the dialog doesn't drop it unseen.
-        None => l
-            .addons
-            .iter()
-            .flat_map(|a| a.origins.iter())
-            .filter_map(|o| o.strip_prefix("mcp:").map(str::to_owned))
-            .collect(),
-    }
-    .into_iter()
-    .map(|id| {
-        let service = names
-            .as_ref()
-            .and_then(|c| c.entries.iter().find(|e| e.id == id))
-            .map_or_else(|| id.clone(), |e| e.service.clone());
-        (id, service)
-    })
-    .collect();
-    Ok(super::node_addons::view(
-        &l.node,
-        l.jobs_paused,
-        &l.addons,
-        &servers,
-    ))
+    let mut unavailable = None;
+    let ids: Vec<String> = match listed {
+        Ok(list) => list.into_iter().map(|s| s.server).collect(),
+        Err(e) => {
+            eprintln!("almend: couldn't read {}'s Connect services: {e}", l.node);
+            unavailable = Some(format!(
+                "Couldn't read {}'s services; only the ones in use are listed.",
+                l.node
+            ));
+            l.addons
+                .iter()
+                .flat_map(|a| a.origins.iter())
+                .filter_map(|o| o.strip_prefix("mcp:").map(str::to_owned))
+                .collect()
+        }
+    };
+    let servers: Vec<(String, String)> = ids
+        .into_iter()
+        .map(|id| {
+            let service = names
+                .as_ref()
+                .and_then(|c| c.entries.iter().find(|e| e.id == id))
+                .map_or_else(|| id.clone(), |e| e.service.clone());
+            (id, service)
+        })
+        .collect();
+    let mut view = super::node_addons::view(&l.node, l.jobs_paused, &l.addons, &servers);
+    view.services_unavailable = unavailable;
+    Ok(view)
 }
 
 /// Pauses or resumes every background job on the Node: signed here, sent once, never queued

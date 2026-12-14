@@ -1164,6 +1164,8 @@ export interface NodeAddons {
   /** Whether the Node has background jobs paused, as it reports. */
   jobs_paused: boolean;
   addons: NodeAddonRow[];
+  /** Set when the Node's services couldn't be read; only the ones in use are listed. */
+  services_unavailable?: string | null;
 }
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */

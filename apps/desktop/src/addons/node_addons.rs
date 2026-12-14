@@ -79,6 +79,9 @@ pub struct NodeAddons {
     /// Whether the Node has background jobs paused, as it reports (never what was clicked).
     pub jobs_paused: bool,
     pub addons: Vec<NodeAddonRow>,
+    /// Set when the Node's connected services couldn't be read: only the ones add-ons already
+    /// read are listed.
+    pub services_unavailable: Option<String>,
 }
 
 fn dotted(p: Permission) -> &'static str {
@@ -109,6 +112,7 @@ pub fn view(
         node: node.to_owned(),
         jobs_paused,
         addons: addons.iter().map(|a| row(node, a, servers)).collect(),
+        services_unavailable: None,
     }
 }
 

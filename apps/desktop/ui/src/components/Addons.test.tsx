@@ -632,6 +632,21 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     expect(sw.getAttribute("aria-checked")).toBe("false");
   });
 
+  it("says when the Node's services couldn't be read", async () => {
+    const m = mockAddons();
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddons: async () => ({
+            ...(await m.nodeAddons()),
+            services_unavailable: "Couldn't read Home server's services; only the ones in use are listed.",
+          }),
+        })}
+      />,
+    );
+    expect(await screen.findByText(/Couldn't read Home server's services/)).toBeTruthy();
+  });
+
   it("still offers Resume on a paused Node when no add-on has jobs", async () => {
     const m = mockAddons();
     wrap(
