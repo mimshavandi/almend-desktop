@@ -434,7 +434,7 @@ fn token_ok(req: &Request<Vec<u8>>, state: &ChildState) -> bool {
         .get(TOKEN_HEADER)
         .and_then(|v| v.to_str().ok());
     match (sent, state.lock().token.as_deref()) {
-        (Some(a), Some(b)) => a.len() == b.len() && a.bytes().zip(b.bytes()).all(|(x, y)| x == y),
+        (Some(a), Some(b)) => crate::artifact_bridge::same(a, b),
         _ => false,
     }
 }
@@ -521,6 +521,8 @@ pub async fn model_reply<R: tauri::Runtime>(
     ) else {
         return empty(StatusCode::SERVICE_UNAVAILABLE);
     };
+    let note = |what: &str| app.state::<ChildState>().note(what);
+    note("model.complete asked");
     let reply = match crate::artifact_bridge::call_async(
         std::sync::Arc::clone(state.inner()),
         std::sync::Arc::clone(renders.inner()),
@@ -532,8 +534,14 @@ pub async fn model_reply<R: tauri::Runtime>(
     )
     .await
     {
-        Ok(value) => serde_json::json!({ "ok": true, "value": value }),
-        Err(error) => serde_json::json!({ "ok": false, "error": error }),
+        Ok(value) => {
+            note("model.complete answered");
+            serde_json::json!({ "ok": true, "value": value })
+        }
+        Err(error) => {
+            note(&format!("model.complete refused: {}", error.code));
+            serde_json::json!({ "ok": false, "error": error })
+        }
     };
     json_reply(&reply)
 }
