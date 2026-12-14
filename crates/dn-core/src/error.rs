@@ -28,10 +28,43 @@ pub enum RecoveryAction {
     SetContextSize {
         model_ref: String,
     },
+    /// The provider is limiting requests (HTTP 429; ADR-0003 Amendment A). Unlike
+    /// [`Self::Retry`], nothing retries on its own: the person waits, or picks another
+    /// model. Every field is parsed from the provider's headers into closed values; no
+    /// header text reaches the UI or the logs. `None` where the provider doesn't say.
+    RateLimited {
+        kind: LimitKind,
+        window: Option<LimitWindow>,
+        /// How many of `of` are used, when the provider says.
+        used: Option<u64>,
+        of: Option<u64>,
+        /// At most 7 days.
+        resets_in_seconds: Option<u32>,
+    },
     /// The chat is too long for the model even after summarising its earlier messages, or
     /// summarising failed (ADR-0020 §3, design SummaryMarker): the person can start a new
     /// chat. Their message is kept.
     NewChat,
+}
+
+/// What a provider's limit counts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LimitKind {
+    Requests,
+    Tokens,
+    /// The provider didn't say which limit.
+    Unknown,
+}
+
+/// The period a provider's limit covers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "ts", derive(ts_rs::TS))]
+#[serde(rename_all = "snake_case")]
+pub enum LimitWindow {
+    Minute,
+    Day,
 }
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq, Serialize, Deserialize)]
