@@ -119,10 +119,16 @@ Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add 
 
 ### Proposed wording (not yet approved; the owner reviews it before the screen is built)
 
-Settings › Node, when activating the Node role on a computer that is already paired with a Node (shown as the error under the activation button; ADR-0025 §10 buttons "Move the Node here" and the existing "Forget this Node" are named as written):
+Settings › Node. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
 
-- Paired: "This computer is paired with your Node, ‹name›, so it can't become a second one. Nothing was changed. To make this computer your Node, choose Move the Node here. To leave that group first, choose Forget this Node."
-- Its pairing record can't be read (stale or damaged): "This computer's record of the Node it is paired with can't be read (‹reason›), so it can't tell whether it already belongs to a group. Nothing was changed. Choose Forget this Node in Settings › Node to clear it, then try again."
+Activating the Node role on a computer that is already paired with a Node (the error under the activation button):
+
+- Paired: "This computer is paired with your Node, ‹name›, so it can't become a second one. Nothing was changed. To make this computer your Node, choose Move the Node here. To start a new Node instead, choose Unpair this device first, or Forget this Node if ‹name› is gone."
+- Its pairing record can't be read (stale or damaged; the reason goes to the log, not the screen): "This computer's record of the Node it is paired with can't be read, so it can't tell whether it already belongs to a group. Nothing was changed. Choose Forget this Node to clear the record, then try again. If that Node still runs, remove this computer from its devices first."
+
+The Node screen with such a record shows the Node as "Your Node" with this note: "This computer's record of its Node can't be read. Choose Forget this Node to clear it."
+
+Pairing with a Node on a computer that holds the Node role: "This computer is your Node, so it can't also pair with another Node. Nothing was changed. To make another computer your Node, choose Move the Node."
 
 ## 7. Accessibility and keyboard
 

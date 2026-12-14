@@ -115,27 +115,31 @@ pub async fn status(state: &AppState) -> IpcResult<RoleView> {
 ///
 /// A record that can't be read (its Node's device entry is gone, or its id is damaged) counts
 /// as paired: this can't tell a stale record from a live one, and a wrong guess would make a
-/// second Node. Forgetting the Node clears it.
-fn refuse_if_paired(db: &rusqlite::Connection) -> IpcResult<()> {
+/// second Node. Forgetting the Node clears it here only: the old Node still lists this
+/// computer, so the messages point to Unpair first for a Node that still runs.
+pub(crate) fn refuse_if_paired(db: &rusqlite::Connection) -> IpcResult<()> {
     match dn_sync::link::get(db) {
         Ok(None) => Ok(()),
         Ok(Some(link)) => Err(IpcError::new(
             "node_role_paired",
             format!(
-                "This computer is paired with your Node, {}, so it can't become a second one. \
-                 Nothing was changed. To make this computer your Node, choose Move the Node \
-                 here. To leave that group first, choose Forget this Node.",
-                link.node.name
+                "This computer is paired with your Node, {name}, so it can't become a second \
+                 one. Nothing was changed. To make this computer your Node, choose Move the \
+                 Node here. To start a new Node instead, choose Unpair this device first, or \
+                 Forget this Node if {name} is gone.",
+                name = link.node.name
             ),
         )),
-        Err(e) => Err(IpcError::new(
-            "node_role_paired",
-            format!(
-                "This computer's record of the Node it is paired with can't be read ({e}), so \
-                 it can't tell whether it already belongs to a group. Nothing was changed. \
-                 Choose Forget this Node in Settings › Node to clear it, then try again."
-            ),
-        )),
+        Err(e) => {
+            tracing::warn!("this computer's pairing record can't be read: {e}");
+            Err(IpcError::new(
+                "node_role_paired",
+                "This computer's record of the Node it is paired with can't be read, so it \
+                 can't tell whether it already belongs to a group. Nothing was changed. Choose \
+                 Forget this Node to clear the record, then try again. If that Node still runs, \
+                 remove this computer from its devices first.",
+            ))
+        }
     }
 }
 
@@ -219,6 +223,7 @@ mod tests {
             "Home desktop",
             "Nothing was changed",
             "Move the Node here",
+            "Unpair this device",
             "Forget this Node",
         ] {
             assert!(e.message.contains(part), "{part}: {}", e.message);

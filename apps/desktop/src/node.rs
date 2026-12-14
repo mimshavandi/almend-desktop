@@ -234,21 +234,59 @@ fn paired_view(link: &NodeLink) -> PairedNode {
     }
 }
 
+/// What `overview` found in the pairing record.
+enum Unreadable {
+    Nothing,
+    Link(Box<(DeviceKeys, NodeLink)>),
+    /// A record exists but can't be read; its `paired_at`.
+    Damaged(i64),
+}
+
 /// The Node's status and devices, asked now.
 pub async fn overview(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview> {
     let st = state.clone();
     let loaded = tauri::async_runtime::spawn_blocking(move || -> IpcResult<_> {
-        let link = link::get(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
-        match link {
-            None => Ok(None),
-            Some(link) => Ok(Some((keys(&st)?, link))),
+        let db = st.db()?;
+        match link::get(&db) {
+            Ok(None) => Ok(Unreadable::Nothing),
+            Ok(Some(link)) => {
+                drop(db);
+                Ok(Unreadable::Link(Box::new((keys(&st)?, link))))
+            }
+            // A record is there but can't be read: shown as paired, with the way to clear it.
+            Err(SyncError::UnknownDevice) => {
+                tracing::warn!("this computer's pairing record can't be read");
+                Ok(Unreadable::Damaged(
+                    link::recorded_at(&db).ok().flatten().unwrap_or_default(),
+                ))
+            }
+            Err(e) => Err(IpcError::new("node", e.to_string())),
         }
     })
     .await
     .map_err(|e| IpcError::new("node", e.to_string()))?;
     let (keys, link) = match loaded {
-        Ok(Some(found)) => found,
-        Ok(None) => {
+        Ok(Unreadable::Link(found)) => *found,
+        Ok(Unreadable::Damaged(paired_at)) => {
+            return Ok(NodeOverview {
+                paired: Some(PairedNode {
+                    name: "Your Node".into(),
+                    address: String::new(),
+                    paired_at,
+                    last_reached_at: None,
+                }),
+                online: false,
+                status: None,
+                devices: Vec::new(),
+                problem: Some(
+                    "This computer's record of its Node can't be read. Choose Forget this Node \
+                     to clear it."
+                        .into(),
+                ),
+                sync: state.node.sync.status(),
+            });
+        }
+        Ok(Unreadable::Nothing) => {
             return Ok(NodeOverview {
                 paired: None,
                 online: false,
@@ -328,6 +366,20 @@ pub async fn overview(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOvervie
     Ok(view)
 }
 
+/// A computer that holds the Node role can't also pair with a Node: two Nodes would each think
+/// they hold the role for the group. Checked when a pairing starts and again just before it
+/// is recorded.
+fn refuse_while_node(state: &AppState) -> IpcResult<()> {
+    if crate::node_role::is_active(state) {
+        return Err(IpcError::new(
+            "node_role_active",
+            "This computer is your Node, so it can't also pair with another Node. Nothing was \
+             changed. To make another computer your Node, choose Move the Node.",
+        ));
+    }
+    Ok(())
+}
+
 /// Starts joining the Node in `link`: returns the check numbers to compare.
 pub async fn join_begin(
     state: &std::sync::Arc<AppState>,
@@ -335,6 +387,7 @@ pub async fn join_begin(
     link_text: &str,
 ) -> IpcResult<JoinStarted> {
     use std::sync::atomic::Ordering;
+    refuse_while_node(state)?;
     let cancels_at_start = node.cancels.load(Ordering::SeqCst);
     // A new join replaces any older one: an older join still waiting stops now.
     *node.active.lock().await = None;
@@ -342,7 +395,8 @@ pub async fn join_begin(
     let link = PairingLink::parse(link_text, now).map_err(|e| link_problem(&e))?;
     let st = state.clone();
     let keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<DeviceKeys> {
-        if link::get(&*st.db()?)
+        // Any record counts, readable or not: a damaged one is cleared by Forget this Node.
+        if link::recorded_at(&*st.db()?)
             .map_err(|e| IpcError::new("node", e.to_string()))?
             .is_some()
         {
@@ -551,6 +605,7 @@ pub async fn join_wait(
     }
     let st = state.clone();
     let saved = tauri::async_runtime::spawn_blocking(move || -> IpcResult<()> {
+        refuse_while_node(&st)?;
         link::save(
             &*st.db()?,
             &node_keys,
@@ -814,6 +869,91 @@ mod tests {
 
     fn state() -> Arc<AppState> {
         Arc::new(AppState::in_memory().unwrap())
+    }
+
+    fn pair_with(st: &AppState, name: &str) {
+        let node = DeviceKeys::generate().unwrap().public();
+        link::save(
+            &st.db().unwrap(),
+            &node,
+            name,
+            link::Reach {
+                address: Some("127.0.0.1:9"),
+                relay_url: None,
+            },
+            5,
+        )
+        .unwrap();
+    }
+
+    /// A stale record (its Node's device entry is gone) or a forged one (a made-up id) is
+    /// shown as paired with the way to clear it, refuses a new pairing, and "Forget this
+    /// Node" clears it, so activation and pairing are open again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forget_this_node_clears_a_stale_or_forged_record() {
+        let (new_link, _node) = fake_node(true).await;
+        for damage in [
+            "DELETE FROM sync_devices",
+            "UPDATE sync_node_link SET node_id = 'not a device id'",
+        ] {
+            let st = state();
+            pair_with(&st, "Home desktop");
+            st.db().unwrap().execute(damage, []).unwrap();
+            let view = overview(&st).await.unwrap();
+            assert!(view.paired.is_some(), "{damage}");
+            assert!(
+                view.problem
+                    .as_deref()
+                    .unwrap()
+                    .contains("Forget this Node"),
+                "{damage}"
+            );
+            let e = join_begin(&st, &st.node, &new_link).await.unwrap_err();
+            assert_eq!(e.code, "node_already_paired", "{damage}: {}", e.message);
+            // The refusal on activation is the same state.
+            assert!(crate::node_role::refuse_if_paired(&st.db().unwrap()).is_err());
+            let view = forget(&st).await.unwrap();
+            assert!(view.paired.is_none(), "{damage}");
+            assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+            crate::node_role::refuse_if_paired(&st.db().unwrap()).unwrap();
+        }
+    }
+
+    /// Forgetting a readable record still clears what sync kept, as before.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forgetting_a_readable_record_works_as_before() {
+        let st = state();
+        pair_with(&st, "Home desktop");
+        let view = forget(&st).await.unwrap();
+        assert!(view.paired.is_none());
+        assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+    }
+
+    /// A computer that holds the Node role doesn't pair with a Node: not at the start, and not
+    /// when the pairing would be recorded either.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_computer_that_is_the_node_does_not_pair_with_another() {
+        let dir = std::env::temp_dir().join(format!(
+            "almend-node-role-pair-{}-{}",
+            std::process::id(),
+            dn_store::now_ms()
+        ));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        refuse_while_node(&st).unwrap();
+        let node_dir = dir.join("node");
+        std::fs::create_dir_all(&node_dir).unwrap();
+        std::fs::write(dn_node::config::NodeConfig::path(&node_dir), "{}").unwrap();
+        let e = refuse_while_node(&st).unwrap_err();
+        assert_eq!(e.code, "node_role_active");
+        for part in ["Nothing was changed", "Move the Node"] {
+            assert!(e.message.contains(part), "{part}: {}", e.message);
+        }
+        let e = join_begin(&st, &st.node, "almend://pair?v=2")
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, "node_role_active");
+        assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
