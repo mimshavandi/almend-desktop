@@ -382,10 +382,16 @@ async fn probe(
     }
     // OpenRouter names each model's hosts; a failed lookup leaves `None` ("Unclear").
     if let Some(base) = base.filter(|_| preset.is_some_and(|p| p.id == "openrouter-free")) {
+        // At most 8 lookups at a time, however many free models the list has.
+        let slots = Arc::new(tokio::sync::Semaphore::new(8));
         let mut lookups = tokio::task::JoinSet::new();
         for (i, m) in models.iter().enumerate() {
             let id = m.id.clone();
-            lookups.spawn(async move { (i, presets::openrouter_hosts(base, &id).await.ok()) });
+            let slots = Arc::clone(&slots);
+            lookups.spawn(async move {
+                let _slot = slots.acquire_owned().await;
+                (i, presets::openrouter_hosts(base, &id).await.ok())
+            });
         }
         while let Some(Ok((i, hosts))) = lookups.join_next().await {
             models[i].hosts = hosts;
