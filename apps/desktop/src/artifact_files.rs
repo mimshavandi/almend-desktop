@@ -335,15 +335,16 @@ pub struct Dialogs(Arc<Mutex<HashMap<Id, Slot>>>);
 struct Slot {
     open: bool,
     paused_until: Option<Instant>,
-    /// Dialogs answered in the current run, and when the last one ended.
+    /// Dialogs answered in the current run.
     run: u32,
-    last_end: Option<Instant>,
 }
 
 impl Slot {
     fn answered(&mut self, now: Instant, base: Duration) {
+        // Quiet means a minute with no dialog after the previous pause ran out (measured from its
+        // end, not its start, or a 60 s pause would end every run).
         if self
-            .last_end
+            .paused_until
             .is_none_or(|t| now.saturating_duration_since(t) > PAUSE_RESET)
         {
             self.run = 0;
@@ -352,7 +353,6 @@ impl Slot {
         let pause = base
             .saturating_mul(1u32 << (self.run - 1).min(16))
             .min(PAUSE_MAX);
-        self.last_end = Some(now);
         self.paused_until = Some(now + pause);
     }
 }
@@ -866,11 +866,18 @@ mod tests {
             assert!(slot.paused_until.unwrap() <= now + PAUSE_MAX);
             now = slot.paused_until.unwrap();
         }
-        assert_eq!(
-            slot.paused_until.unwrap(),
-            slot.last_end.unwrap() + PAUSE_MAX
-        );
-        now += PAUSE_RESET + Duration::from_secs(1);
+        // Each dialog ends a little after the last pause ran out: dialogs 7 to 10 stay at 60 s.
+        let mut slot = Slot::default();
+        let mut now = Instant::now();
+        let mut pauses = Vec::new();
+        for _ in 0..12 {
+            slot.answered(now, PAUSE_AFTER_CANCEL);
+            pauses.push(slot.paused_until.unwrap() - now);
+            now = slot.paused_until.unwrap() + Duration::from_millis(5);
+        }
+        assert_eq!(&pauses[..5], &[5, 10, 20, 40, 60].map(Duration::from_secs));
+        assert!(pauses[4..].iter().all(|p| *p == PAUSE_MAX), "{pauses:?}");
+        now = slot.paused_until.unwrap() + PAUSE_RESET + Duration::from_secs(1);
         slot.answered(now, PAUSE_AFTER_PICK);
         assert_eq!(slot.paused_until.unwrap(), now + PAUSE_AFTER_PICK);
     }
