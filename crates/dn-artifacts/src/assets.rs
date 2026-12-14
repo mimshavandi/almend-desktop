@@ -13,7 +13,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::io::Cursor;
 use std::sync::{Condvar, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Largest input accepted, checked before anything is read.
 pub const MAX_INPUT_BYTES: usize = 20 * 1024 * 1024;
@@ -49,6 +49,10 @@ pub enum AssetError {
     TooMany,
     #[error("the image couldn't be saved")]
     Storage,
+    #[error("that image doesn't match its hash")]
+    Mismatch,
+    #[error("reading that image failed")]
+    Failed,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,15 +78,34 @@ impl StoredFormat {
     }
 }
 
-/// A checked, re-encoded image.
+/// A checked, re-encoded image. Only [`process`] and the store's `get` make one, so its bytes are
+/// always our own re-encoding; the fields are read through methods.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Processed {
-    /// SHA-256 of `bytes`, 64 lower-case hex characters.
-    pub hash: String,
-    pub format: StoredFormat,
-    pub width: u32,
-    pub height: u32,
-    pub bytes: Vec<u8>,
+    hash: String,
+    format: StoredFormat,
+    width: u32,
+    height: u32,
+    bytes: Vec<u8>,
+}
+
+impl Processed {
+    /// SHA-256 of [`Self::bytes`], 64 lower-case hex characters.
+    pub fn hash(&self) -> &str {
+        &self.hash
+    }
+    pub fn format(&self) -> StoredFormat {
+        self.format
+    }
+    pub fn width(&self) -> u32 {
+        self.width
+    }
+    pub fn height(&self) -> u32 {
+        self.height
+    }
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
 }
 
 /// Check, decode, downscale and re-encode an image. Blocking: run it with [`process_with_timeout`]
@@ -125,10 +148,11 @@ pub fn process(input: &[u8]) -> Result<Processed, AssetError> {
     let orientation = decoder
         .orientation()
         .unwrap_or(image::metadata::Orientation::NoTransforms);
-    let decoded = DynamicImage::from_decoder(decoder).map_err(read_error)?;
-    if decoded.as_bytes().len() as u64 > MAX_ALLOC {
+    // `from_decoder` doesn't check the buffer it is about to allocate against the limit.
+    if decoder.total_bytes() > MAX_ALLOC {
         return Err(AssetError::TooBig);
     }
+    let decoded = DynamicImage::from_decoder(decoder).map_err(read_error)?;
     // Eight bits a channel before anything else is copied, so a 16-bit picture doesn't double
     // every later buffer; then the downscale; the turn last, on the small picture.
     let mut img = if decoded.color().has_alpha() {
@@ -137,11 +161,8 @@ pub fn process(input: &[u8]) -> Result<Processed, AssetError> {
         DynamicImage::ImageRgb8(decoded.into_rgb8())
     };
     if img.width().max(img.height()) > MAX_STORED_SIDE {
-        img = img.resize(
-            MAX_STORED_SIDE,
-            MAX_STORED_SIDE,
-            image::imageops::FilterType::Lanczos3,
-        );
+        // `thumbnail` works in 8 bits (a Lanczos resize would build a 32-bit float copy).
+        img = img.thumbnail(MAX_STORED_SIDE, MAX_STORED_SIDE);
     }
     img.apply_orientation(orientation);
     // A photo stays a JPEG; everything else, and anything with transparency, becomes a PNG.
@@ -175,14 +196,21 @@ static DECODES: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 struct Permit;
 
 impl Permit {
-    fn take() -> Permit {
+    /// A place among the process's decodes, or `None` if none is free by the deadline.
+    fn take_until(deadline: Instant) -> Option<Permit> {
         let (lock, cv) = &DECODES;
         let mut n = lock.lock().unwrap_or_else(|p| p.into_inner());
-        while *n >= MAX_CONCURRENT_DECODES {
-            n = cv.wait(n).unwrap_or_else(|p| p.into_inner());
+        loop {
+            if *n < MAX_CONCURRENT_DECODES {
+                *n += 1;
+                return Some(Permit);
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
+            n = cv
+                .wait_timeout(n, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
         }
-        *n += 1;
-        Permit
     }
 }
 
@@ -195,22 +223,30 @@ impl Drop for Permit {
 }
 
 /// [`process`] on its own thread, with a deadline and at most two decodes at a time in the
-/// process (waiting for a place counts against the deadline). A decode that overruns is abandoned
-/// (its limits bound what it can still use) and the caller gets [`AssetError::TimedOut`].
+/// process. The caller takes the place first (waiting for one counts against the deadline) and
+/// only then is a thread started, which owns the place until it ends: so there are never more
+/// than two threads, and one that overran and was abandoned still holds its place. Blocking:
+/// async callers run it inside `spawn_blocking`.
 pub fn process_with_timeout(input: Vec<u8>, timeout: Duration) -> Result<Processed, AssetError> {
     if input.len() > MAX_INPUT_BYTES {
         return Err(AssetError::TooLarge);
     }
+    let deadline = Instant::now() + timeout;
+    let permit = Permit::take_until(deadline).ok_or(AssetError::TimedOut)?;
     let (tx, rx) = mpsc::channel();
     std::thread::Builder::new()
         .name("artifact-image".into())
         .spawn(move || {
-            let _permit = Permit::take();
+            let _permit = permit;
             let _ = tx.send(process(&input));
         })
-        .map_err(|_| AssetError::Unreadable)?;
-    rx.recv_timeout(timeout)
-        .unwrap_or(Err(AssetError::TimedOut))
+        .map_err(|_| AssetError::Failed)?;
+    match rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(r) => r,
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(AssetError::TimedOut),
+        // The worker ended without answering: the decoder panicked.
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(AssetError::Failed),
+    }
 }
 
 fn read_error(e: image::ImageError) -> AssetError {
@@ -300,6 +336,9 @@ impl<'a> Assets<'a> {
     /// pass it.
     pub fn put(&self, artifact_id: dn_core::Id, p: &Processed) -> Result<(), AssetError> {
         let id = artifact_id.to_string();
+        if hex(&Sha256::digest(&p.bytes)) != p.hash {
+            return Err(AssetError::Mismatch);
+        }
         let changed = self
             .0
             .execute(
@@ -797,6 +836,34 @@ mod tests {
         // The image already there can still be put again.
         a.put(id, &p).unwrap();
         assert_eq!(a.put(id, &sample(200)), Err(AssetError::TooMany));
+    }
+
+    #[test]
+    fn a_stored_image_must_match_its_hash() {
+        let (c, id) = open();
+        let a = Assets::new(&c);
+        let mut p = sample(9);
+        p.bytes.push(1);
+        assert_eq!(a.put(id, &p), Err(AssetError::Mismatch));
+        assert!(a.hashes(id).unwrap().is_empty());
+    }
+
+    #[test]
+    fn with_no_free_place_a_decode_times_out_without_starting_a_thread() {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        let (one, two) = (
+            Permit::take_until(deadline).unwrap(),
+            Permit::take_until(deadline).unwrap(),
+        );
+        let png = encode(rgb(8, 8), ImageFormat::Png);
+        let started = Instant::now();
+        assert_eq!(
+            process_with_timeout(png.clone(), Duration::from_millis(150)),
+            Err(AssetError::TimedOut)
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop((one, two));
+        assert!(process_with_timeout(png, Duration::from_secs(30)).is_ok());
     }
 
     #[test]
