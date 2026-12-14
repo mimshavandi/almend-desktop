@@ -26,6 +26,10 @@ pub use service::{NetHandoff, ServiceCommand, ServiceSpec};
 pub mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
+/// The deny-by-default Seatbelt profile and `sandbox-exec`, for the app's own helpers
+/// that run outside a skill sandbox (the speech helper, ADR-0026 §2.1).
+#[cfg(target_os = "macos")]
+pub use macos::{SANDBOX_EXEC, profile as macos_profile};
 
 use serde::Serialize;
 use spec::{LaunchSpec, REFUSED_EXIT, REFUSED_PREFIX};

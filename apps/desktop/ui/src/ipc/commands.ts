@@ -3,6 +3,8 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  VoiceSettings,
+  VoiceStatus,
   AddonViewSummary,
   HostVerb,
   RenderedView,
@@ -86,6 +88,7 @@ import type {
   NodeAddons,
   NodeShown,
   AddonDetail,
+  CloudConsentBegun,
   AddonConsentRequest,
   AddonConsentAnswer,
   AddonPermission,
@@ -94,6 +97,7 @@ import type {
 
 interface Commands {
   node_addons: { args: Record<string, never>; ret: NodeAddons };
+  node_addons_set_paused: { args: { paused: boolean }; ret: boolean };
   node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
@@ -106,8 +110,9 @@ interface Commands {
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
   addon_set_origin_grant: { args: { id: string; origin: string; allowed: boolean }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
+  addon_set_tool_always_ask: { args: { id: string; tool: string; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
-  addon_cloud_consent_begin: { args: { id: string }; ret: string };
+  addon_cloud_consent_begin: { args: { id: string }; ret: CloudConsentBegun };
   addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
@@ -217,6 +222,10 @@ interface Commands {
   };
   remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
   restore_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
+  voice_status: { args: Record<string, never>; ret: VoiceStatus };
+  voice_set_settings: { args: { settings: VoiceSettings }; ret: VoiceStatus };
+  voice_download: { args: { id: string }; ret: null };
+  voice_cancel: { args: Record<string, never>; ret: null };
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
@@ -279,6 +288,10 @@ interface Commands {
   artifact_set_grant: {
     args: { conversationId: Id; artifactId: Id; capability: ArtifactCapability; allowed: boolean };
     ret: ArtifactGrant;
+  };
+  artifact_resolve_paused: {
+    args: { conversationId: Id; artifactId: Id; seenVersion: number; keep: boolean };
+    ret: ArtifactCapability[];
   };
   artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
   // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
@@ -509,6 +522,15 @@ export const api = {
   /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
   removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
   restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),
+  /** Dictation (ADR-0026 stage 1): speech models and Settings › Voice. */
+  voiceStatus: () => call("voice_status", {}),
+  voiceSetSettings: (settings: VoiceSettings) => call("voice_set_settings", { settings }),
+  /** Downloads a speech model (and the voice detector); only from the person's click. */
+  voiceDownload: (id: string) => call("voice_download", { id }),
+  voiceCancel: () => call("voice_cancel", {}),
+  /** One clip, 16 kHz mono samples, sent as the raw body (no JSON). Returns the text heard. */
+  voiceTranscribe: (pcm: Float32Array): Promise<{ text: string }> =>
+    invoke<{ text: string }>("voice_transcribe", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
   renameConversation: (conversationId: Id, title: string) =>
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
@@ -587,6 +609,9 @@ export const api = {
     call("artifact_permissions", { conversationId, artifactId }),
   artifactSetGrant: (conversationId: Id, artifactId: Id, capability: ArtifactCapability, allowed: boolean) =>
     call("artifact_set_grant", { conversationId, artifactId, capability, allowed }),
+  /** "Keep its permissions?": restore (`keep`) or turn off what a model's version paused. */
+  artifactResolvePaused: (conversationId: Id, artifactId: Id, seenVersion: number, keep: boolean) =>
+    call("artifact_resolve_paused", { conversationId, artifactId, seenVersion, keep }),
   artifactClearStorage: (conversationId: Id, artifactId: Id) =>
     call("artifact_clear_storage", { conversationId, artifactId }),
   /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
@@ -618,6 +643,8 @@ export const api = {
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
   /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
   nodeAddons: () => call("node_addons", {}),
+  /** Resolves with the state the Node now holds. */
+  nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
   /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
   nodeAddonConsent: (id: string, shown: NodeShown, answer: AddonConsentAnswer) =>
     call("node_addon_consent", { id, shown, answer }),
@@ -642,6 +669,9 @@ export const api = {
     call("addon_set_origin_grant", { id, origin, allowed }),
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
+  /** Marks an add-on's tool "always ask first", or takes the person's own mark off. */
+  addonSetToolAlwaysAsk: (id: string, tool: string, on: boolean) =>
+    call("addon_set_tool_always_ask", { id, tool, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
   /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
   addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),

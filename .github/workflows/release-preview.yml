@@ -109,7 +109,7 @@ jobs:
       # The sandbox launcher goes into the app next to its executable, signed with it
       # (ADR-0021 Amendment A, #515). Only release builds pass this config.
       - name: Stage the sandbox launcher
-        run: node scripts/package/stage-sandbox-launcher.mjs
+        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs
       - name: tauri build (release)
         working-directory: apps/desktop
         run: npx tauri build --ci --bundles app,dmg --config tauri.sandbox.conf.json
@@ -279,6 +279,8 @@ jobs:
         name: Vulkan loader (pinned Khronos release, shipped next to the app)
         shell: bash
         run: packaging/vulkan-loader/build.sh target/vulkan-loader | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Stage the speech helper (ADR-0026 §2.1)
+        run: node scripts/package/stage-whisper.mjs
       - name: tauri build (release)
         working-directory: apps/desktop
         run: npx tauri build --ci --features vulkan --config tauri.vulkan-windows.conf.json --bundles nsis
@@ -422,7 +424,7 @@ jobs:
           echo "$sdk/bin" >> "$GITHUB_PATH"
       - *vulkan-loader
       - name: Stage the sandbox launcher
-        run: node scripts/package/stage-sandbox-launcher.mjs
+        run: node scripts/package/stage-sandbox-launcher.mjs && node scripts/package/stage-whisper.mjs
       - name: tauri build (release)
         working-directory: apps/desktop
         run: npx tauri build --ci --features vulkan --config tauri.vulkan-linux.conf.json --config tauri.sandbox.conf.json --bundles appimage,deb,rpm

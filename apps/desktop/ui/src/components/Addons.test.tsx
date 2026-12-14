@@ -4,9 +4,9 @@ import type { Api } from "../ipc/commands";
 import { mockAddons } from "../ipc/mockAddons";
 import type { AddonConsentRequest, NodeShown } from "../ipc/types";
 import { AddonConsent } from "./AddonConsent";
-import { AddonsPage } from "./Addons";
+import { AddonsPage, cloudQuestionBody } from "./Addons";
 import { allowedFromText } from "./NodeAddons";
-import { scheduleText, runText } from "./addonText";
+import { scheduleText, runText, tokensText } from "./addonText";
 import { TooltipProvider } from "./primitives";
 import { ToastProvider } from "./toast";
 
@@ -92,29 +92,6 @@ describe("AddonConsent", () => {
     expect(sent.origins).toEqual(["mcp:gmail"]);
     // The grant travels in the Node's signed consent, not as this computer's own.
     expect(addonSetOriginGrant).not.toHaveBeenCalled();
-  });
-
-  it("a grant in force that nothing asks for any more is shown, labelled, and can't be kept", () => {
-    const gone: AddonConsentRequest = {
-      ...request,
-      permissions: [{ permission: "tools.call", asked: false, allowed: false, tools: ["mcp.gmail.*"], hosts: [] }],
-      origins: [
-        { origin: "mcp:old", service: "old", granted: true, keepable: false, note: "No longer used by this add-on. It is removed when you save." },
-      ],
-    };
-    wrap(
-      <AddonConsent
-        api={api({})}
-        request={gone}
-        node="Home server"
-        shown={{ manifest_sha256: "00", version: "1", requests: [] }}
-        onDone={() => {}}
-      />,
-    );
-    const box = screen.getByLabelText("Read what old returns on Home server") as HTMLInputElement;
-    expect(box.checked).toBe(false);
-    expect(box.disabled).toBe(true);
-    expect(screen.getByText(/No longer used by this add-on/)).toBeTruthy();
   });
 
   it("keeps the choices and says so when saving fails", async () => {
@@ -317,21 +294,95 @@ describe("Settings › Add-ons", () => {
 
   it("turning Local models only off asks once, defaults to Keep local only, and sends the consent", async () => {
     const addonSetModelsLocalOnly = vi.fn(async () => null);
-    const addonCloudConsentBegin = vi.fn(async () => "token-1");
+    const addonCloudConsentBegin = vi.fn(async () => ({
+      token: "token-1",
+      chat_provider: "OpenAI",
+      background_provider: "Google Gemini",
+    }));
     wrap(<AddonsPage api={withModels({ addonSetModelsLocalOnly, addonCloudConsentBegin })} />);
     fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
     const local = await screen.findByRole("switch", { name: "Local models only for Daily brief" });
     fireEvent.click(local);
     const dialog = await screen.findByRole("alertdialog");
-    expect(within(dialog).getByText("Let Daily brief use a cloud model?")).toBeTruthy();
+    expect(within(dialog).getByText("Let Daily brief use cloud models?")).toBeTruthy();
+    expect(
+      within(dialog).getByText(
+        "Daily brief reads your mail and other content. If you allow this, what it reads may be sent to your Chat model’s provider (OpenAI) and your Background model’s provider (Google Gemini). Each provider’s terms apply.",
+      ),
+    ).toBeTruthy();
     const keep = within(dialog).getByRole("button", { name: "Keep local only" });
     await waitFor(() => expect(document.activeElement).toBe(keep));
     expect(addonSetModelsLocalOnly).not.toHaveBeenCalled();
-    const allow = within(dialog).getByRole("button", { name: "Allow cloud" }) as HTMLButtonElement;
+    const allow = within(dialog).getByRole("button", { name: "Allow cloud models" }) as HTMLButtonElement;
     await waitFor(() => expect(allow.disabled).toBe(false));
     fireEvent.click(allow);
     await waitFor(() => expect(addonSetModelsLocalOnly).toHaveBeenCalledWith("brief", false, "token-1"));
     expect(addonCloudConsentBegin).toHaveBeenCalledWith("brief");
+  });
+
+  it("the question names only the cloud providers there are", () => {
+    const body = (chat: string | null, background: string | null) =>
+      cloudQuestionBody("Daily brief", { token: "t", chat_provider: chat, background_provider: background });
+    expect(body(null, "Google Gemini")).toBe(
+      "Daily brief reads your mail and other content. If you allow this, what it reads may be sent to your Background model’s provider (Google Gemini). Each provider’s terms apply.",
+    );
+    // A local or unset Background model keeps the dialog that shipped before.
+    expect(body("OpenAI", null)).toBe(
+      "What Daily brief reads (your chats, files or tool results) may then be sent to your Chat model’s provider.",
+    );
+    expect(body("OpenAI", "Google Gemini")).toContain(
+      "your Chat model’s provider (OpenAI) and your Background model’s provider (Google Gemini)",
+    );
+  });
+
+  it("a Background run refused for the old answer offers Review…, which opens the question", async () => {
+    const text =
+      "Daily brief didn\u2019t run: your Background model is now at Google Gemini, which you haven\u2019t allowed for Daily brief.";
+    const m = mockAddons();
+    const addonCloudConsentBegin = vi.fn(async () => ({
+      token: "token-2",
+      chat_provider: "OpenAI",
+      background_provider: "Google Gemini",
+    }));
+    const refused = withModels({
+      addonCloudConsentBegin,
+      addonDetail: async (id: string) => {
+        const d = await m.addonDetail(id);
+        return { ...d, summary: { ...d.summary, cloud_refused: text, cloud_review: true } };
+      },
+    });
+    wrap(<AddonsPage api={refused} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText(text)).toBeTruthy();
+    fireEvent.click(within(page).getByRole("button", { name: "Review…" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(within(dialog).getByText("Let Daily brief use cloud models?")).toBeTruthy();
+    expect(addonCloudConsentBegin).toHaveBeenCalledWith("brief");
+  });
+
+  it("the help under Local models only says what the old answer covers, and what the new one does", async () => {
+    for (const [covers, help] of [
+      [
+        false,
+        "Uses your Chat model wherever it runs. Background jobs use only models on this computer until you allow more.",
+      ],
+      [true, "Uses your Chat and Background models wherever they run."],
+    ] as const) {
+      const base = withModels();
+      const off = api({
+        ...base,
+        addonDetail: async (id: string) => ({
+          ...(await base.addonDetail(id)),
+          models_local_only: false,
+          cloud_covers_background: covers,
+        }),
+      } as Partial<Api>);
+      const { unmount } = wrap(<AddonsPage api={off} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Open Daily brief" }));
+      expect(await screen.findByText(help)).toBeTruthy();
+      unmount();
+    }
   });
 
   it("a run refused by Local models only says so on the page and on the row", async () => {
@@ -355,6 +406,56 @@ describe("Settings › Add-ons", () => {
     fireEvent.click(within(row).getByRole("button", { name: "Open Daily brief" }));
     const page = await screen.findByTestId("addon-page-brief");
     expect(within(page).getByText(text)).toBeTruthy();
+  });
+
+  it("shows token use per job, a day table, and the budget reached on the row and the page", async () => {
+    const m = mockAddons();
+    const at = 1_800_000_000;
+    const over = {
+      id: "00000000-0000-7000-8000-000000000009",
+      job: { plugin: "brief", job: "morning" },
+      scheduled_for: at,
+      started_at: at,
+      finished_at: null,
+      late: false,
+      covers_runs: 1,
+      outcome: "skipped" as const,
+      not_fresh: false,
+      error: "The daily token budget is used up (9000 of 9000 tokens).",
+    };
+    const reached = api({
+      addonsList: async () => (await m.addonsList()).map((a) => ({ ...a, waiting: 0, needs_consent: false, budget_reached: at })),
+      addonDetail: async (id: string) => {
+        const d = await m.addonDetail(id);
+        return {
+          ...d,
+          summary: { ...d.summary, budget_reached: at },
+          jobs: d.jobs.map((j) => ({ ...j, history: [over, ...j.history] })),
+        };
+      },
+    });
+    wrap(<AddonsPage api={reached} />);
+    const row = await screen.findByTestId("addon-row-brief");
+    fireEvent.click(within(row).getByRole("button", { name: "Open Daily brief" }));
+    const page = await screen.findByTestId("addon-page-brief");
+    expect(within(page).getByText(/Daily budget reached at .* Its jobs run again tomorrow/)).toBeTruthy();
+    expect(within(page).getByRole("button", { name: "Change budget" })).toBeTruthy();
+    const job = within(page).getByTestId("addon-job-morning");
+    expect(within(job).getByText("Tokens: 3,100 today · 18,400 in the last 7 days")).toBeTruthy();
+    expect(within(job).getAllByText("Over budget").length).toBe(1);
+    fireEvent.click(within(job).getByRole("button", { name: "History of Morning summary" }));
+    const table = within(job).getByRole("table", { name: "Token use by day for Morning summary" });
+    expect(within(table).getByText("Today")).toBeTruthy();
+    expect(within(table).getByText("Yesterday")).toBeTruthy();
+    expect(within(table).getAllByText("No runs").length).toBe(4);
+    expect(within(job).getAllByText("Over budget").length).toBe(2);
+    fireEvent.click(within(page).getByRole("button", { name: "Add-ons" }));
+    expect(await screen.findByText(/Budget reached/)).toBeTruthy();
+  });
+
+  it("says plainly when a job used no tokens all week", () => {
+    expect(tokensText([{ day: 5, runs: 0, tokens: 0 }])).toBe("No tokens used in the last 7 days");
+    expect(tokensText([])).toBeNull();
   });
 
   it("a list that can't be read says so with Retry, and shows no stale list", async () => {
@@ -478,6 +579,52 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     expect(await screen.findByTestId("node-addon-row-triage")).toBeTruthy();
   });
 
+  it("moves the pause switch only once the Node has answered, and keeps it put when it hasn't", async () => {
+    const answers: ((v: boolean) => void)[] = [];
+    const set = vi.fn(() => new Promise<boolean>((r) => answers.push(r)));
+    wrap(<AddonsPage api={api({ nodeAddonsSetPaused: set })} />);
+    const sw = await screen.findByRole("switch", { name: "Pause all background jobs on Home server" });
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    fireEvent.click(sw);
+    expect(set).toHaveBeenCalledWith(true);
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+    expect((sw as HTMLButtonElement).disabled).toBe(true);
+    answers[0]?.(true);
+    await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("true"));
+  });
+
+  it("says why when the Node didn't take the pause, and shows what it holds", async () => {
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddonsSetPaused: async () => {
+            throw { code: "node_unconfirmed", message: "Home server hasn't confirmed." };
+          },
+        })}
+      />,
+    );
+    const sw = await screen.findByRole("switch", { name: "Pause all background jobs on Home server" });
+    fireEvent.click(sw);
+    expect(await screen.findByText(/hasn't confirmed/)).toBeTruthy();
+    expect(sw.getAttribute("aria-checked")).toBe("false");
+  });
+
+  it("still offers Resume on a paused Node when no add-on has jobs", async () => {
+    const m = mockAddons();
+    wrap(
+      <AddonsPage
+        api={api({
+          nodeAddons: async () => {
+            const v = await m.nodeAddons();
+            return { ...v, jobs_paused: true, addons: v.addons.map((a) => ({ ...a, has_jobs: false })) };
+          },
+        })}
+      />,
+    );
+    const sw = await screen.findByRole("switch", { name: "Pause all background jobs on Home server" });
+    expect(sw.getAttribute("aria-checked")).toBe("true");
+  });
+
   it("is not shown when this version can't ask a Node yet, or the Node reports no add-ons", async () => {
     wrap(
       <AddonsPage
@@ -491,7 +638,7 @@ describe("Settings › Add-ons › On ‹Node›", () => {
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
     cleanup();
-    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", addons: [] }) })} />);
+    wrap(<AddonsPage api={api({ nodeAddons: async () => ({ node: "Home server", jobs_paused: false, addons: [] }) })} />);
     await screen.findByTestId("addon-row-brief");
     expect(screen.queryByTestId("node-addons")).toBeNull();
   });

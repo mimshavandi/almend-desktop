@@ -49,6 +49,7 @@ impl Relay {
     async fn create(&self, owner: &DeviceKeys, kind: Kind, expires_at: Option<u64>) -> StatusCode {
         let id = id_of(owner);
         let new = NewMailbox {
+            caps: dn_relay::store::Caps::default(),
             owner: owner.public(),
             kind,
             ttl: None,

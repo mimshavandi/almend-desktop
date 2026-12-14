@@ -274,13 +274,19 @@ fn local_models_only_goes_off_only_with_a_one_time_consent() {
         assert!(e.contains("needs your consent"), "{e}");
         assert!(local(&st));
         // Another add-on's consent doesn't work for this one.
-        let theirs = st.addons.begin_cloud_consent("other").unwrap();
+        let theirs = st
+            .addons
+            .begin_cloud_consent("other", Default::default())
+            .unwrap();
         assert!(
             st.addons
                 .set_models_local_only(&st, "notes", false, Some(&theirs))
                 .is_err()
         );
-        let token = st.addons.begin_cloud_consent("notes").unwrap();
+        let token = st
+            .addons
+            .begin_cloud_consent("notes", Default::default())
+            .unwrap();
         assert_eq!(token.len(), 32);
         st.addons
             .set_models_local_only(&st, "notes", false, Some(&token))
@@ -296,7 +302,28 @@ fn local_models_only_goes_off_only_with_a_one_time_consent() {
                 .is_err()
         );
         assert!(local(&st), "on again needs no consent");
-        assert!(st.addons.begin_cloud_consent("missing").is_err());
+        assert!(
+            st.addons
+                .begin_cloud_consent("missing", Default::default())
+                .is_err()
+        );
+        // Scenario C: allowing records the providers the dialog showed (bound when it began),
+        // whatever the settings are by the time the person answers.
+        let shown = store::CloudProviders {
+            chat: Some("byok:openai".into()),
+            background: None,
+        };
+        let token = st
+            .addons
+            .begin_cloud_consent("notes", shown.clone())
+            .unwrap();
+        st.addons
+            .set_models_local_only(&st, "notes", false, Some(&token))
+            .unwrap();
+        assert_eq!(
+            store::cloud_consent(&st.db().unwrap(), &id).unwrap(),
+            (store::CLOUD_CONSENT_BOTH, shown)
+        );
     });
 }
 
@@ -569,7 +596,8 @@ fn listing_pages_and_grants_together_does_not_hang() {
                 }
             }));
         }
-        all_finish("grants against the pages", jobs);
+        let report = || "no progress counters in this test".to_string();
+        all_finish_with("grants against the pages", jobs, &report);
     });
 }
 
@@ -1867,6 +1895,80 @@ mod time_zone {
         });
     }
 
+    /// The add-on's page shows each job's tokens for the last 7 days, and the row and page say
+    /// "budget reached" only for an add-on with a job turned on.
+    #[test]
+    fn the_page_shows_token_use_and_the_budget_reached() {
+        with_state(async |st| {
+            let a = TestAddon::new(
+                "notes",
+                vec![PermissionRequest::Jobs],
+                Does::CallMailFromJob,
+            );
+            let manifest = a.m.clone();
+            Addons::install(&st, vec![Arc::new(a)]);
+            let key = dn_jobs::JobKey::new(manifest.id.clone(), "daily");
+            let (source, _) = switchable("Europe/Berlin");
+            st.addons.jobs.start_with(&st, source).unwrap();
+            let today = st.addons.jobs.local_day_now().unwrap();
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs() as i64;
+            st.addons.jobs.set_budget(&st, Some(1_000)).unwrap();
+            st.addons.jobs.set_enabled(&st, &key, true).unwrap();
+            {
+                let db = st.jobs_db.clone().unwrap();
+                let db = db.lock().unwrap();
+                let run = dn_jobs::store::start_run(&db, &key, now, false, 1, now).unwrap();
+                dn_jobs::budget::record_usage(&db, run, today, 400).unwrap();
+                dn_jobs::budget::record_usage(&db, run, today - 2, 250).unwrap();
+            }
+            let d = st.addons.detail(&st, "notes").unwrap();
+            let usage = &d.jobs[0].usage;
+            assert_eq!(usage.len(), 7);
+            assert_eq!(
+                (usage[0].day, usage[0].tokens, usage[0].runs),
+                (today, 400, 1)
+            );
+            assert_eq!(
+                (usage[1].tokens, usage[1].runs),
+                (0, 0),
+                "a quiet day is there, in zeros"
+            );
+            assert_eq!(usage[2].tokens, 250);
+            assert_eq!(
+                d.summary.budget_reached, None,
+                "400 of 1000 isn't the budget"
+            );
+            {
+                let db = st.jobs_db.clone().unwrap();
+                let db = db.lock().unwrap();
+                let run = dn_jobs::store::history(&db, &key, 1).unwrap()[0].id;
+                dn_jobs::budget::record_usage(&db, run, today, 700).unwrap();
+            }
+            let reached = st
+                .addons
+                .detail(&st, "notes")
+                .unwrap()
+                .summary
+                .budget_reached;
+            assert!(reached.is_some(), "1100 of 1000 is");
+            assert_eq!(st.addons.list(&st).unwrap()[0].budget_reached, reached);
+            // With its job off the add-on isn't held back, so neither the row nor the page says so.
+            st.addons.jobs.set_enabled(&st, &key, false).unwrap();
+            assert_eq!(st.addons.list(&st).unwrap()[0].budget_reached, None);
+            assert_eq!(
+                st.addons
+                    .detail(&st, "notes")
+                    .unwrap()
+                    .summary
+                    .budget_reached,
+                None
+            );
+        });
+    }
+
     /// A run's `JobContext` names the zone the job clock follows, and follows a change.
     #[test]
     fn the_job_clock_names_its_time_zone() {
@@ -2187,13 +2289,8 @@ fn after_delete_all_no_add_on_db_is_made_again() {
 
 /// Runs `jobs` each on its own thread, released together by a barrier, and panics if they
 /// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
-/// are left behind; nothing waits for them).
-fn all_finish(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>) {
-    all_finish_with(what, jobs, &String::new);
-}
-
-/// [`all_finish`], and when a thread doesn't finish in time, the panic says what `report`
-/// found (which locks are held, how far each thread got) instead of only that it hung.
+/// are left behind; nothing waits for them). The panic says what `report` found (which
+/// locks are held, how far each thread got) instead of only that it hung.
 fn all_finish_with(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>, report: &dyn Fn() -> String) {
     let start = Arc::new(std::sync::Barrier::new(jobs.len()));
     let (tx, rx) = std::sync::mpsc::channel();
@@ -2249,7 +2346,11 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
                 }
             })
         };
-        all_finish("writes against the sweep", vec![writes(60), sweeps]);
+        all_finish_with(
+            "writes against the sweep",
+            vec![writes(60), sweeps],
+            &|| lock_report(&st),
+        );
         // The host's part of "Delete all" (`wipe`), with writes in flight.
         let wipe_job: Box<dyn FnOnce() + Send> = {
             let st = Arc::clone(&st);
@@ -2257,7 +2358,11 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
                 wipe(&st);
             })
         };
-        all_finish("writes against Delete all", vec![writes(200), wipe_job]);
+        all_finish_with(
+            "writes against Delete all",
+            vec![writes(200), wipe_job],
+            &|| lock_report(&st),
+        );
     });
 }
 
@@ -2277,28 +2382,71 @@ fn opening_an_add_ons_page_while_it_is_switched_does_not_hang() {
         let key = dn_jobs::JobKey::new(PluginId::new("notes").unwrap(), "daily");
         st.addons.jobs.set_enabled(&st, &key, true).unwrap();
         let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
+        let mut progress: Vec<(&'static str, Arc<AtomicUsize>)> = Vec::new();
         for _ in 0..3 {
             let (st1, st2, st3) = (Arc::clone(&st), Arc::clone(&st), Arc::clone(&st));
             let key = key.clone();
+            let counts: Vec<Arc<AtomicUsize>> =
+                (0..3).map(|_| Arc::new(AtomicUsize::new(0))).collect();
+            for (what, n) in ["switching", "the page", "listing"]
+                .into_iter()
+                .zip(&counts)
+            {
+                progress.push((what, Arc::clone(n)));
+            }
+            let (n1, n2, n3) = (
+                Arc::clone(&counts[0]),
+                Arc::clone(&counts[1]),
+                Arc::clone(&counts[2]),
+            );
             jobs.push(Box::new(move || {
                 for i in 0..300 {
                     let _ = st1.addons.set_enabled(&st1, "notes", i % 2 == 0);
                     let _ = st1.addons.jobs.set_enabled(&st1, &key, i % 3 == 0);
+                    n1.fetch_add(1, Ordering::Relaxed);
                 }
             }));
             jobs.push(Box::new(move || {
                 for _ in 0..300 {
                     st2.addons.detail(&st2, "notes").unwrap();
+                    n2.fetch_add(1, Ordering::Relaxed);
                 }
             }));
             jobs.push(Box::new(move || {
                 for _ in 0..300 {
                     let _ = st3.addons.list(&st3);
+                    n3.fetch_add(1, Ordering::Relaxed);
                 }
             }));
         }
-        all_finish("the page against switching and the list", jobs);
+        let report = || hang_report(&st, &progress, 300);
+        all_finish_with("the page against switching and the list", jobs, &report);
     });
+}
+
+/// What a timeout says: whether the threads were still moving (a slow machine) or had
+/// stopped (a deadlock), and which locks are held right now. Each of `progress`'s counters
+/// is one thread's finished rounds out of `of`.
+fn hang_report(st: &AppState, progress: &[(&'static str, Arc<AtomicUsize>)], of: usize) -> String {
+    let rounds = || {
+        progress
+            .iter()
+            .map(|(w, n)| format!("{w} {}/{of}", n.load(Ordering::Relaxed)))
+            .collect::<Vec<_>>()
+    };
+    let before = rounds();
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    let after = rounds();
+    let verdict = if before == after {
+        "no thread moved in 2 s: stuck (a deadlock)"
+    } else {
+        "threads were still moving: slow, not stuck"
+    };
+    format!(
+        "{verdict}\nrounds now: {}\nlocks held right now: {}",
+        after.join(", "),
+        lock_report(st)
+    )
 }
 
 /// Which of the locks a hung test could be waiting on are held at this moment, tried and
@@ -2341,6 +2489,29 @@ fn the_lock_report_names_the_locks_held() {
     });
 }
 
+/// A hang says how far each thread got, whether they were still moving, and the held locks.
+#[test]
+fn a_hang_report_says_stuck_or_slow_and_how_far_each_thread_got() {
+    with_state(async |st| {
+        let n = Arc::new(AtomicUsize::new(7));
+        let progress = vec![("the page", Arc::clone(&n))];
+        let r = hang_report(&st, &progress, 300);
+        assert!(r.contains("stuck"), "{r}");
+        assert!(r.contains("the page 7/300"), "{r}");
+        assert!(r.contains("locks held right now"), "{r}");
+        let mover = Arc::clone(&n);
+        let t = std::thread::spawn(move || {
+            for _ in 0..40 {
+                mover.fetch_add(1, Ordering::Relaxed);
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        });
+        let r = hang_report(&st, &progress, 300);
+        assert!(r.contains("slow, not stuck"), "{r}");
+        t.join().unwrap();
+    });
+}
+
 /// Turning an add-on on and off (which puts its tools in the executor) while Settings lists
 /// add-ons doesn't deadlock: the registry is locked only after the main database is read
 /// (the lock order on `Addons`; a bug W-artifacts found).
@@ -2372,26 +2543,7 @@ fn listing_add_ons_while_one_is_switched_does_not_hang() {
                 }
             }));
         }
-        let report = || {
-            let rounds = |p: &[(&str, Arc<AtomicUsize>)]| {
-                p.iter()
-                    .map(|(w, n)| format!("{w} {}/500", n.load(Ordering::Relaxed)))
-                    .collect::<Vec<_>>()
-            };
-            let before = rounds(&progress);
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            let after = rounds(&progress);
-            let verdict = if before == after {
-                "no thread moved in 2 s: stuck (a deadlock)"
-            } else {
-                "threads were still moving: slow, not stuck"
-            };
-            format!(
-                "{verdict}\nrounds now: {}\nlocks held right now: {}",
-                after.join(", "),
-                lock_report(&st)
-            )
-        };
+        let report = || hang_report(&st, &progress, 500);
         all_finish_with("switching against the list", jobs, &report);
         // Whatever the order the switches ran in, the executor has what the last one left.
         let on = store::state(&st.db().unwrap(), &PluginId::new("brief").unwrap())

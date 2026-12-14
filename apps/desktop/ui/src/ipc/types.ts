@@ -1061,6 +1061,8 @@ export interface ArtifactSummary {
 export interface ArtifactGrant {
   capability: ArtifactCapability;
   allowed: boolean;
+  /** A version the model wrote paused this answer until the person keeps it or turns it off. */
+  paused: boolean;
   /** RFC 3339. */
   decided_at: string;
 }
@@ -1073,6 +1075,13 @@ export interface ArtifactPermissionsView {
   storage_max: number;
   /** Nothing is asked in an incognito chat: storage is refused there anyway. */
   incognito: boolean;
+  /** The model an artifact's questions would go to (the Chat slot's), if one resolves. */
+  model: string | null;
+  /** What its model calls used today, and the day's limits. */
+  model_calls: number;
+  model_tokens: number;
+  model_max_calls: number;
+  model_max_tokens: number;
 }
 
 /** A version plus the model that made it (`null` for the user's own restores). */
@@ -1116,7 +1125,6 @@ export interface NodeShown {
   manifest_sha256: string;
   version: string;
   requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
-  origins?: { origin: string; request_sha256: string | null }[];
 }
 
 /** A permission already in force on the Node, allowed from another computer: the dialog
@@ -1152,6 +1160,8 @@ export interface NodeAddonRow {
 export interface NodeAddons {
   /** The Node's name. */
   node: string;
+  /** Whether the Node has background jobs paused, as it reports. */
+  jobs_paused: boolean;
   addons: NodeAddonRow[];
 }
 
@@ -1181,6 +1191,10 @@ export interface AddonSummary {
   has_jobs: boolean;
   /** Set when "Local models only" refused its last model run: the warning on its page and row. */
   cloud_refused: string | null;
+  /** The refusal is the one "Review…" answers: the question naming both providers. */
+  cloud_review: boolean;
+  /** Unix seconds when today's use reached the daily token budget, for an add-on with a job on. */
+  budget_reached: number | null;
 }
 
 export interface AddonPermissionView {
@@ -1227,6 +1241,16 @@ export interface AddonJob {
   /** "Run it now?", when one is waiting. */
   question: { scheduled_for: number; missed: number } | null;
   running: boolean;
+  /** The last 7 local days, newest first, today included (zeros for a quiet day); empty before the job clock runs. */
+  usage: JobDayUsage[];
+}
+
+/** What a job's runs used on one local day. */
+export interface JobDayUsage {
+  /** Days since 1970-01-01, in the person's time zone. */
+  day: number;
+  runs: number;
+  tokens: number;
 }
 
 /** A job's call held for the person. */
@@ -1249,10 +1273,33 @@ export interface AddonDetail {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** The tools it gives models to call. */
+  tools: AddonToolView[];
   jobs: AddonJob[];
   held: HeldCall[];
   /** "Local models only" for its use of the person's models. */
   models_local_only: boolean;
+  /** Its cloud consent names the Chat and the Background model's providers. */
+  cloud_covers_background: boolean;
+}
+
+/** What "Let ‹add-on› use cloud models?" opens with. */
+export interface CloudConsentBegun {
+  /** The one-time consent that turning "Local models only" off needs. */
+  token: string;
+  /** The cloud provider of the Chat model; null for a model on this computer. */
+  chat_provider: string | null;
+  /** The cloud provider of the Background model; null when it is local or none is chosen. */
+  background_provider: string | null;
+}
+
+/** A tool an add-on adds. `approval_required_by` "addon" is its own code's mark: locked. */
+export interface AddonToolView {
+  name: string;
+  description: string;
+  tier: RiskTier;
+  approval_required: boolean;
+  approval_required_by: "you" | "addon" | null;
 }
 
 /** One consent dialog: only the permissions not asked about yet. */
@@ -1273,10 +1320,6 @@ export interface AddonOrigin {
   /** The service's name for the person: "Gmail". */
   service: string;
   granted: boolean;
-  /** "Removed from ‹Node›." and the like. */
-  note?: string | null;
-  /** False for a grant nothing asks for any more: shown, and can't be kept. */
-  keepable?: boolean;
 }
 
 export interface AddonConsentAnswer {
@@ -1515,3 +1558,43 @@ export type VerbTarget =
   | { open: "model_choice"; slot: "chat" | "background" }
   | { open: "addon_setting"; addon: string; key: string }
   | { open: "link"; url: string };
+
+/** Settings › Voice (voice.rs `VoiceSettings`, ADR-0026 stage 1). */
+export interface VoiceSettings {
+  /** The mic button; `null`: on once a speech model is ready. */
+  dictation: boolean | null;
+  model: string | null;
+  /** A Whisper language code; `null` detects the language. */
+  language: string | null;
+  close_on_blur: boolean;
+  max_seconds: number;
+}
+
+export type SpeechDownload =
+  | { state: "not_downloaded" }
+  | { state: "downloading"; done: number; total: number }
+  | { state: "verifying" }
+  | { state: "ready" }
+  | { state: "failed"; message: string };
+
+export interface SpeechModelRow {
+  id: string;
+  name: string;
+  size: number;
+  memory_mb: number;
+  license: string;
+  model_card: string;
+  recommended: boolean;
+  fit: "ready" | "caution" | "wont_fit";
+  download: SpeechDownload;
+}
+
+export interface VoiceStatus {
+  settings: VoiceSettings;
+  models: SpeechModelRow[];
+  active_model: string | null;
+  dictation_on: boolean;
+  problem: string | null;
+  languages: string[];
+  max_seconds_choices: number[];
+}

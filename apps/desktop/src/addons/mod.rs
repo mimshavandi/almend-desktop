@@ -75,16 +75,33 @@ pub struct Addons {
     entries: Mutex<Vec<Entry>>,
     pub(crate) jobs: jobs::Jobs,
     state: Mutex<Weak<AppState>>,
-    /// One-time consents to let an add-on use a cloud model: (token, add-on, issued).
-    cloud_consents: Mutex<Vec<(String, PluginId, std::time::Instant)>>,
-    /// Add-ons whose last model run was refused by "Local models only": shown on their page
-    /// and row until a run gets a model or the switch goes off, with the name of the slot
-    /// whose model was refused ("Chat" or "Background").
-    cloud_refused: Mutex<std::collections::HashMap<PluginId, &'static str>>,
+    /// One-time consents to let an add-on use a cloud model: (token, add-on, the providers
+    /// the dialog showed, issued).
+    cloud_consents: Mutex<Vec<(String, PluginId, store::CloudProviders, std::time::Instant)>>,
+    /// Add-ons whose last model run was refused, by "Local models only" or by a cloud
+    /// consent that doesn't cover the model: shown on their page and row until a run gets a
+    /// model or the person answers the question.
+    cloud_refused: Mutex<std::collections::HashMap<PluginId, Refused>>,
     /// Each add-on's own database, once opened (#600).
     pub(crate) dbs: db::Dbs,
     /// Add-on views: who listens for redraws, and what each view last drew (#534).
     views: Mutex<views::ViewState>,
+}
+
+/// Why an add-on's last model run was refused (the warning on its page and row).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum Refused {
+    /// "Local models only" is on and the model of the slot ("Chat" or "Background") is in the
+    /// cloud.
+    LocalOnly(&'static str),
+    /// The cloud model of the slot is of a provider the person's answer didn't cover (none
+    /// was allowed for that slot, or another one).
+    Provider {
+        /// "Chat" or "Background".
+        slot: &'static str,
+        /// The provider's name.
+        provider: String,
+    },
 }
 
 /// What the add-on's page and row say after "Local models only" refused a run (Design
@@ -513,16 +530,21 @@ impl Addons {
     pub fn list(&self, state: &AppState) -> Result<Vec<AddonSummary>, String> {
         let db = state.db().map_err(|e| e.message)?;
         let waiting = jobs::waiting_counts(state);
+        let reached = self.budget_reached(state);
         let entries = lock(&self.entries);
         let mut v = Vec::new();
         for e in entries.iter() {
             let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
-            v.push(summary(
+            let mut s = summary(
                 e,
                 &st,
                 waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-                self.refused(&e.manifest.id),
-            ));
+                self.refused(&e.manifest.id).as_ref(),
+            );
+            s.budget_reached = reached
+                .at
+                .filter(|_| reached.job_on.contains(&e.manifest.id));
+            v.push(s);
         }
         v.sort_by_key(|a| a.name.to_lowercase());
         Ok(v)
@@ -531,24 +553,29 @@ impl Addons {
     /// Settings › Add-ons: one add-on's page.
     /// Starts the "Let ‹add-on› use a cloud model?" dialog: a one-time consent for `id`,
     /// valid for [`CLOUD_CONSENT_TTL`], that [`Addons::set_models_local_only`] takes to turn
-    /// "Local models only" off. 16 random bytes, hex.
-    pub fn begin_cloud_consent(&self, id: &str) -> Result<String, String> {
+    /// "Local models only" off. 16 random bytes, hex. `providers` are the ones the dialog
+    /// shows: allowing records exactly these, whatever the settings say by then.
+    pub fn begin_cloud_consent(
+        &self,
+        id: &str,
+        providers: store::CloudProviders,
+    ) -> Result<String, String> {
         let plugin = self.installed(id)?;
         let bytes = dn_sync::change::GroupId::random()
             .map_err(|e| format!("couldn't make the consent: {e}"))?
             .0;
         let token: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
         let mut c = lock(&self.cloud_consents);
-        c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
-        c.push((token.clone(), plugin, std::time::Instant::now()));
+        c.retain(|(_, _, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+        c.push((token.clone(), plugin, providers, std::time::Instant::now()));
         Ok(token)
     }
 
     /// Records whether `plugin`'s last model run was refused by "Local models only".
-    pub(crate) fn note_cloud_refused(&self, plugin: &PluginId, refused: Option<&'static str>) {
+    pub(crate) fn note_cloud_refused(&self, plugin: &PluginId, refused: Option<Refused>) {
         let mut s = lock(&self.cloud_refused);
         let changed = match refused {
-            Some(slot) => s.insert(plugin.clone(), slot) != Some(slot),
+            Some(r) => s.insert(plugin.clone(), r.clone()) != Some(r),
             None => s.remove(plugin).is_some(),
         };
         drop(s);
@@ -557,8 +584,8 @@ impl Addons {
         }
     }
 
-    fn refused(&self, plugin: &PluginId) -> Option<&'static str> {
-        lock(&self.cloud_refused).get(plugin).copied()
+    fn refused(&self, plugin: &PluginId) -> Option<Refused> {
+        lock(&self.cloud_refused).get(plugin).cloned()
     }
 
     fn installed(&self, id: &str) -> Result<PluginId, String> {
@@ -584,25 +611,39 @@ impl Addons {
         if on {
             return store::keep_models_local(&db, &plugin).map_err(|e| e.to_string());
         }
-        let confirmed = consent.is_some_and(|token| {
+        let confirmed = consent.and_then(|token| {
             let mut c = lock(&self.cloud_consents);
-            c.retain(|(_, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
-            match c.iter().position(|(t, p, _)| t == token && *p == plugin) {
-                Some(i) => {
-                    c.remove(i);
-                    true
-                }
-                None => false,
-            }
+            c.retain(|(_, _, _, at)| at.elapsed() < CLOUD_CONSENT_TTL);
+            let i = c
+                .iter()
+                .position(|(t, p, _, _)| t == token && *p == plugin)?;
+            Some(c.remove(i).2)
         });
-        if !confirmed {
+        let Some(providers) = confirmed else {
             return Err(format!(
                 "Letting {id} use a cloud model needs your consent: confirm it in the dialog."
             ));
-        }
-        store::allow_cloud_models(&db, &plugin).map_err(|e| e.to_string())?;
+        };
+        store::allow_cloud_models(&db, &plugin, &providers).map_err(|e| e.to_string())?;
         self.note_cloud_refused(&plugin, None);
         Ok(())
+    }
+
+    /// When today's use reached the daily token budget, and which add-ons have a job turned
+    /// on. Read before the registry is locked (the lock order on `Addons`).
+    fn budget_reached(&self, state: &AppState) -> BudgetReached {
+        let at = self.jobs.budget(state).ok().and_then(|b| b.reached_at);
+        let job_on = if at.is_some() {
+            self.loaded()
+                .into_iter()
+                .filter(|(_, _, regs)| !regs.jobs.is_empty())
+                .filter(|(m, _, regs)| jobs::any_on(state, &m.id, regs))
+                .map(|(m, _, _)| m.id)
+                .collect()
+        } else {
+            BTreeSet::new()
+        };
+        BudgetReached { at, job_on }
     }
 
     pub fn detail(&self, state: &AppState, id: &str) -> Result<AddonDetail, String> {
@@ -620,6 +661,7 @@ impl Addons {
     ) -> Result<(AddonDetail, dn_plugin_api::PluginManifest), String> {
         let db = state.db().map_err(|e| e.message)?;
         let waiting = jobs::waiting_counts(state);
+        let reached = self.budget_reached(state);
         let entries = lock(&self.entries);
         let e = entries
             .iter()
@@ -628,6 +670,11 @@ impl Addons {
         let st = store::state(&db, &e.manifest.id).map_err(|e| e.to_string())?;
         let models_local_only =
             store::models_local_only(&db, &e.manifest.id).map_err(|e| e.to_string())?;
+        let cloud_covers_background = store::cloud_consent(&db, &e.manifest.id)
+            .map_err(|e| e.to_string())?
+            .1
+            .background
+            .is_some();
         drop(db);
         let permissions = e
             .manifest
@@ -650,12 +697,15 @@ impl Addons {
                 }
             })
             .collect();
-        let summary = summary(
+        let mut summary = summary(
             e,
             &st,
             waiting.get(e.manifest.id.as_str()).copied().unwrap_or(0),
-            self.refused(&e.manifest.id),
+            self.refused(&e.manifest.id).as_ref(),
         );
+        summary.budget_reached = reached
+            .at
+            .filter(|_| reached.job_on.contains(&e.manifest.id));
         let plugin = e.manifest.id.clone();
         let registrations = e.registrations.clone();
         let manifest = e.manifest.clone();
@@ -675,13 +725,59 @@ impl Addons {
                 },
                 knowledge_projects: st.knowledge.clone(),
                 permissions,
+                tools: tool_views(state, &plugin, registrations.as_ref())?,
                 origins: Vec::new(),
                 jobs,
                 held: jobs::held_for(state, &plugin)?,
                 models_local_only,
+                cloud_covers_background,
             },
             manifest,
         ))
+    }
+
+    /// Marks one of an add-on's tools "always ask first", or takes the person's own mark off
+    /// (#740). A mark in the add-on's own code can't be taken off here. Taking it off also
+    /// clears the stored choice, so the tool asks again.
+    pub fn set_tool_always_ask(
+        &self,
+        state: &Arc<AppState>,
+        id: &str,
+        tool: &str,
+        on: bool,
+    ) -> Result<(), String> {
+        let (manifest, _, _) = self.find(id)?;
+        let regs = lock(&self.entries)
+            .iter()
+            .find(|e| e.manifest.id == manifest.id)
+            .and_then(|e| e.registrations.clone())
+            .ok_or_else(|| {
+                format!(
+                    "{} isn't loaded, so it has no tools to mark.",
+                    manifest.name
+                )
+            })?;
+        let t = regs
+            .tools
+            .iter()
+            .find(|t| t.decl.name == tool)
+            .ok_or_else(|| "That tool isn't offered any more.".to_owned())?;
+        if !on && t.decl.approval_required {
+            return Err(format!(
+                "{} requires approval for this tool itself, so it can't be turned off here.",
+                manifest.name
+            ));
+        }
+        let mut settings = state.settings().map_err(|e| e.message)?;
+        crate::tool_review::mark_always_ask(&mut settings, &t.capability_id, on);
+        state.save_settings(&settings).map_err(|e| e.message)?;
+        // In force at once: the executor reads the same overrides as every other tool.
+        if let Some(exec) = state.executor.clone() {
+            state
+                .apply_tool_policy(&exec, None)
+                .map_err(|e| e.message)?;
+        }
+        Ok(())
     }
 
     /// The add-ons whose consent dialog should open: never answered, or a new version asks
@@ -999,6 +1095,12 @@ pub struct ConsentAnswer {
     pub origins: Vec<String>,
 }
 
+/// What the list and an add-on's page need to show "Budget reached".
+struct BudgetReached {
+    at: Option<i64>,
+    job_on: BTreeSet<PluginId>,
+}
+
 /// A row of the list.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AddonSummary {
@@ -1017,13 +1119,19 @@ pub struct AddonSummary {
     /// Set when "Local models only" refused its last model run: the warning on its page
     /// and row.
     pub cloud_refused: Option<String>,
+    /// `cloud_refused` is the one the "Review…" button answers: the question about the cloud
+    /// models of both providers.
+    pub cloud_review: bool,
+    /// Unix seconds when today's use reached the daily token budget, for an add-on with a job
+    /// turned on: its row's "Budget reached" badge and the message on its page.
+    pub budget_reached: Option<i64>,
 }
 
 fn summary(
     e: &Entry,
     st: &store::AddonState,
     waiting: usize,
-    refused: Option<&str>,
+    refused: Option<&Refused>,
 ) -> AddonSummary {
     let state = if e.not_running.is_some() {
         "not_running"
@@ -1042,7 +1150,14 @@ fn summary(
             && (st.asked_version.is_none() || !store::not_asked(st, &e.manifest).is_empty()),
         waiting,
         has_jobs: e.registrations.as_ref().is_some_and(|r| !r.jobs.is_empty()),
-        cloud_refused: refused.map(|slot| cloud_refused_text(&e.manifest.name, slot)),
+        cloud_refused: refused.map(|r| match r {
+            Refused::LocalOnly(slot) => cloud_refused_text(&e.manifest.name, slot),
+            Refused::Provider { slot, provider } => {
+                model::needs_new_consent(&e.manifest.name, slot, provider)
+            }
+        }),
+        cloud_review: matches!(refused, Some(Refused::Provider { .. })),
+        budget_reached: None,
     }
 }
 
@@ -1058,6 +1173,41 @@ pub struct PermissionView {
     pub hosts: Vec<String>,
 }
 
+/// The tools of an add-on, in its order, with who marked each "always ask first". An
+/// add-on's own mark shows as such and wins; the person's is theirs to undo.
+fn tool_views(
+    state: &AppState,
+    plugin: &PluginId,
+    regs: Option<&dn_plugin_api::Registrations>,
+) -> Result<Vec<AddonToolView>, String> {
+    let Some(regs) = regs else {
+        return Ok(Vec::new());
+    };
+    let settings = state.settings().map_err(|e| e.message)?;
+    Ok(regs
+        .tools
+        .iter()
+        .map(|t| {
+            let by_you = settings
+                .tool_overrides
+                .get(&plugin.tool_capability_id(&t.decl.name))
+                .is_some_and(|o| o.approval_required);
+            let by = if t.decl.approval_required {
+                Some(ToolMark::Addon)
+            } else {
+                by_you.then_some(ToolMark::You)
+            };
+            AddonToolView {
+                name: t.decl.name.clone(),
+                description: t.decl.description.clone(),
+                tier: t.decl.risk,
+                approval_required: by.is_some(),
+                approval_required_by: by,
+            }
+        })
+        .collect())
+}
+
 /// An add-on's page.
 #[derive(Clone, Debug, Serialize)]
 pub struct AddonDetail {
@@ -1068,10 +1218,35 @@ pub struct AddonDetail {
     pub chats_all: bool,
     pub chats_projects: Vec<dn_core::Id>,
     pub knowledge_projects: Vec<dn_core::Id>,
+    /// The tools it gives models to call, with who marked each "always ask first" (#740).
+    pub tools: Vec<AddonToolView>,
     pub jobs: Vec<jobs::JobView>,
     pub held: Vec<jobs::HeldView>,
     /// "Local models only" for its use of the person's models (#272).
     pub models_local_only: bool,
+    /// The cloud consent names both the Chat and the Background model's providers (the
+    /// help under "Local models only" says which).
+    pub cloud_covers_background: bool,
+}
+
+/// A tool an add-on adds, as its page shows it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct AddonToolView {
+    pub name: String,
+    pub description: String,
+    /// The tier the add-on declared: its claim.
+    pub tier: dn_core::capability::RiskTier,
+    /// It always needs a fresh approval (ADR-0013 §9.4).
+    pub approval_required: bool,
+    /// Who marked it: the person (can undo), or the add-on's own code (can't be undone here).
+    pub approval_required_by: Option<ToolMark>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ToolMark {
+    You,
+    Addon,
 }
 
 /// One consent dialog.
@@ -1093,26 +1268,15 @@ pub struct OriginView {
     pub origin: String,
     pub service: String,
     pub granted: bool,
-    /// Why a row stands as it does ("Removed from ‹Node›"), when it isn't an ordinary offer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub note: Option<String>,
-    /// False for a grant in force that nothing the add-on asks for reaches any more: it is
-    /// shown so it isn't dropped unseen, and it can't be kept.
-    pub keepable: bool,
 }
 
 /// Whether the tool pattern `pattern` (an exact id or a prefix ending in `*`) can match a
 /// tool of tool server `server`.
 pub(crate) fn pattern_reaches(pattern: &str, server: &str) -> bool {
-    // A tool of `server` is `mcp.<server>.<tool>`, and a tool's own name has no dot, so what
-    // follows the probe must have none: `mcp.a.b.x` is a tool of `a.b`, not of `a`.
     let probe = format!("mcp.{server}.");
-    let own = |rest: &str| !rest.contains('.');
     match pattern.strip_suffix('*') {
-        Some(prefix) => prefix
-            .strip_prefix(&probe)
-            .map_or_else(|| probe.starts_with(prefix), own),
-        None => pattern.strip_prefix(&probe).is_some_and(own),
+        Some(prefix) => prefix.starts_with(&probe) || probe.starts_with(prefix),
+        None => pattern.starts_with(&probe),
     }
 }
 
@@ -1165,8 +1329,6 @@ fn origin_rows(
             origin: origin.clone(),
             service: crate::origins::service_name(&settings, &id),
             granted: store::has_origin_grant(&db, &manifest.id, &id).map_err(|e| e.to_string())?,
-            note: None,
-            keepable: true,
         });
     }
     Ok(out)

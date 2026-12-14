@@ -10,7 +10,7 @@ import { ArtifactWebviewFrame } from "../artifactWebview";
 import type { Api } from "../ipc/commands";
 import { isMac, usesArtifactWebview } from "../platform";
 import type { ArtifactCapability, ArtifactDetail, ArtifactSummary, ArtifactType, ArtifactVersionView, Id } from "../ipc/types";
-import { ArtifactPermissions } from "./ArtifactPermissions";
+import { ArtifactPermissions, type ModelLine } from "./ArtifactPermissions";
 import { Button, ICON, InlineMessage } from "./primitives";
 
 /** Lower-case hex SHA-256 of `text` (UTF-8), as the bridge's `content_hash` makes it. */
@@ -33,6 +33,8 @@ export interface ArtifactPaneProps {
   onFix: (prompt: string) => void;
   /** Display name of a model ref, for "Made by <model>". */
   modelName: (ref: string) => string;
+  /** Names the Chat model for the permissions' model line. */
+  modelLine: (ref: string | null) => ModelLine | null;
   /** Content as rendered, with the AI-generated marker; stored versions stay unchanged. */
   mark?: (type: ArtifactType, version: ArtifactVersionView) => string;
   onClose: () => void;
@@ -149,7 +151,7 @@ export function ArtifactPane(p: ArtifactPaneProps) {
           allowNetwork: (id) => network.current.has(id),
           onAllowNetwork: (id) => network.current.add(id),
           onShow: (a, v) =>
-            setShown({ id: a.id, n: v.n, asks: (v.capabilities ?? []).filter((c): c is ArtifactCapability => c === "storage") }),
+            setShown({ id: a.id, n: v.n, asks: (v.capabilities ?? []).filter((c): c is ArtifactCapability => c === "storage" || c === "model" || c === "files.open" || c === "files.save") }),
           madeBy: (v) => {
             if (v.author !== "model") return null;
             const model = (v as ArtifactVersionView).model;
@@ -282,8 +284,10 @@ export function ArtifactPane(p: ArtifactPaneProps) {
               artifactId={p.detail.id}
               title={p.detail.title}
               asks={shown.asks}
+              version={shown.n}
               barSlot={viewRef.current.barSlot}
               noticeSlot={viewRef.current.noticeSlot}
+              modelLine={p.modelLine}
               notNow={notNow.has(p.detail.id)}
               onNotNow={() => {
                 const id = p.detail?.id;
