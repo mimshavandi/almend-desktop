@@ -61,6 +61,7 @@ export function typeLabel(t: ArtifactType): string {
     case "mermaid":
       return "Diagram";
     case "markdown":
+    case "doc":
       return "Document";
     case "code":
       return t.language;

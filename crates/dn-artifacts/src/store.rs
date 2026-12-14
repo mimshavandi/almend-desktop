@@ -221,6 +221,7 @@ pub fn type_name(t: &ArtifactType) -> &'static str {
         ArtifactType::Mermaid => "Diagram",
         ArtifactType::Markdown => "Document",
         ArtifactType::Code { .. } => "Code",
+        ArtifactType::Doc => "Document",
     }
 }
 
