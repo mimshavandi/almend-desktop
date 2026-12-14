@@ -1129,9 +1129,11 @@ mod permission_tests {
     fn keeping_restores_what_a_model_version_paused_and_only_for_the_version_seen() {
         with_state(|st| {
             let (storage, model) = (ArtifactCapability::Storage, ArtifactCapability::Model);
-            let (conv, id) = artifact(st, false, &[storage, model]);
+            let save = ArtifactCapability::FilesSave;
+            let (conv, id) = artifact(st, false, &[storage, model, save]);
             set_grant(st, conv, id, storage, true).unwrap();
             set_grant(st, conv, id, model, true).unwrap();
+            set_grant(st, conv, id, save, true).unwrap();
             let db = st.db().unwrap();
             ArtifactStore::new(&db)
                 .update(conv, id, None, "x", "y", &OpContext::model(None))
@@ -1141,7 +1143,9 @@ mod permission_tests {
             assert!(g.iter().any(|g| g.capability == model && g.paused));
             // A stale notice decides nothing.
             assert!(resolve_paused(st, conv, id, 1, true).is_err());
-            assert_eq!(resolve_paused(st, conv, id, 2, true).unwrap(), vec![model]);
+            let kept = resolve_paused(st, conv, id, 2, true).unwrap();
+            assert_eq!(kept.len(), 2);
+            assert!(kept.contains(&model) && kept.contains(&save));
             let g = permissions(st, conv, id).unwrap().grants;
             assert!(g.iter().all(|g| g.allowed && !g.paused));
             // Nothing is paused now, so a second answer restores nothing new.
@@ -1152,11 +1156,16 @@ mod permission_tests {
                 .update(conv, id, None, "y", "z", &OpContext::model(None))
                 .unwrap();
             drop(db);
-            assert_eq!(resolve_paused(st, conv, id, 3, false).unwrap(), vec![model]);
+            let off = resolve_paused(st, conv, id, 3, false).unwrap();
+            assert!(off.len() == 2 && off.contains(&model) && off.contains(&save));
             let g = permissions(st, conv, id).unwrap().grants;
             assert!(
                 g.iter()
                     .any(|g| g.capability == model && !g.allowed && !g.paused)
+            );
+            assert!(
+                g.iter()
+                    .any(|g| g.capability == save && !g.allowed && !g.paused)
             );
             assert!(g.iter().any(|g| g.capability == storage && g.allowed));
         });
