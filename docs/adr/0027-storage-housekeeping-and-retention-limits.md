@@ -115,7 +115,7 @@ Who trims: **Sweep** is an automatic job at start and then every hour or day; **
 | Keychain entries | a key is removed only when no store, sync member or paired Node still needs it (an orphan clean-up, #909, proposed) | Person, after a check | any key a store or member still uses |
 | Sync snapshot | one, the newest | Sweep | the newest |
 | Partial downloads | a `.part` file with no download in progress, older than D days | Sweep, announced | the file of a download in progress or paused by the person |
-| Models | kept until removed | Person (**Remove**, **Delete all**) | rule 9 |
+| Models | kept until removed | Person (**Remove**, **Delete all**) | rule 10 |
 | Sandbox run folders | removed at the end of each run; leftovers swept at start | Sweep | a running folder |
 | The log file | see §5 | Sweep | nothing sensitive is in it |
 | Node backups | see §7 | Sweep | the newest good one |
