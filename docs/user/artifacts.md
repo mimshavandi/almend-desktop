@@ -13,6 +13,22 @@ When you ask for something you'd keep or use, like a web page, a small app, a di
 | Document | Formatted text (Markdown) |
 | Code | Source code |
 
+## Documents
+
+A **document** is formatted text the model builds from a fixed set of parts, so what you see is always plain paper and never runs anything: headings, paragraphs, lists, tables, quotes, code, notes (callouts), dividers and page breaks, with bold, italic, code and links inside the text, and numbered citations with a list of sources. It always shows as a light page, whatever your theme, and prints without the grey background.
+
+What the model can't put in a document:
+
+- Scripts, styles or raw HTML. Text that looks like markup is shown as text.
+- Pictures. The model can't add them yet; where a picture belongs, the page shows a box labelled "Picture".
+- Links to anything but web addresses (`https`, `http`) and a single `mailto:` address. A link in a document is shown but not followed: select nothing and nothing opens.
+
+The model's documents also have to be accessible: heading levels don't skip, pictures have a description, tables have a header row. A document that breaks a rule is refused with the rule's name, not the text, and the model fixes it.
+
+Limits: a document can have up to 5,000 blocks, tables up to 200 rows and 30 columns, and up to 100 pictures and 200 sources. A document made with a newer version of Almend says so instead of opening.
+
+**Pictures in a document are re-saved.** When a picture is added to a document (PNG, JPEG, WebP or GIF), Almend decodes it and saves a new copy, smaller if it was very large: a photo stays a JPEG, anything else becomes a PNG. The new copy has none of the original's metadata (such as where and when it was taken, or the camera), and an animated picture keeps only its first frame. The original isn't kept. Files that are corrupt, too large (over 20 MB) or not one of those four formats are refused.
+
 ## The artifact pane
 
 When the model makes or changes an artifact, a card appears in its answer with the artifact's title, kind and version, for example "HTML · v2". The pane opens on its own. To open an artifact later, select **Open** on its card. If the chat has several artifacts, the pane lists them.
