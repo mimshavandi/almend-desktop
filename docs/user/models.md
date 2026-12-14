@@ -106,7 +106,7 @@ Using a provider's model costs whatever that provider charges your account.
 
 Once a provider's key is saved, each of its models has a **Search the web** switch in **Settings → Models**. It's off until you turn it on, for that model only.
 
-When it's on, the provider (Anthropic, OpenAI or Google) searches the web for your chat. Your question goes to that provider's search, under your account and their terms. What it finds goes straight to the model; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.
+When it's on, the provider (Anthropic, OpenAI or Google) searches the web for your chat. The model chooses what to search for, from what's in the chat, and the provider runs the search under your account and their terms. What it finds goes straight to the model; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.
 
 Under the answer, **Web pages this answer cited** lists the pages the provider's search used. Open one and Almend asks before it opens your browser. With a Gemini model, Google's search suggestions show under the answer too; if Google sent none, the answer says so.
 
