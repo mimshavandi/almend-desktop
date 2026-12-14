@@ -99,6 +99,41 @@ export function GeminiRegionRow({
   );
 }
 
+/** Where the person is, for Gemini's free-tier terms, and what that means; never guessed. */
+export function RegionFieldset({
+  region,
+  use,
+  onChange,
+}: {
+  region: Region | undefined;
+  use: DataUse | null;
+  onChange: (r: Region) => void;
+}) {
+  const name = useId();
+  return (
+    <fieldset className="dn-field free-plan-region">
+      <legend>Where are you?</legend>
+      {(
+        [
+          ["eea_ch_uk", "In the EEA, Switzerland or the UK"],
+          ["elsewhere", "Elsewhere"],
+        ] as const
+      ).map(([value, label]) => (
+        <label key={value}>
+          <input type="radio" name={name} checked={region === value} onChange={() => onChange(value)} /> {label}
+        </label>
+      ))}
+      <span className="dn-help">Google's terms for free use differ by region. You can change this later.</span>
+      {use !== null && (
+        <span className="free-plan-data">
+          <DataUseBadge use={use} />
+          <span className="dn-help">{use.detail}</span>
+        </span>
+      )}
+    </fieldset>
+  );
+}
+
 export function FreePlansCard({
   api,
   catalog,
@@ -231,7 +266,6 @@ function PresetSetup({
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
-  const regionName = useId();
   const use = dataUseFor(p, region);
 
   const save = async () => {
@@ -281,36 +315,15 @@ function PresetSetup({
       }}
     >
       {byRegion && (
-        <fieldset className="dn-field free-plan-region">
-          <legend>Where are you?</legend>
-          {(
-            [
-              ["eea_ch_uk", "In the EEA, Switzerland or the UK"],
-              ["elsewhere", "Elsewhere"],
-            ] as const
-          ).map(([value, label]) => (
-            <label key={value}>
-              <input
-                type="radio"
-                name={regionName}
-                checked={region === value}
-                onChange={() => {
-                  setRegion(value);
-                  setConfirming(false);
-                  if (error !== null) setError(null);
-                }}
-              />{" "}
-              {label}
-            </label>
-          ))}
-          <span className="dn-help">Google's terms for free use differ by region. You can change this later.</span>
-          {use !== null && (
-            <span className="free-plan-data">
-              <DataUseBadge use={use} />
-              <span className="dn-help">{use.detail}</span>
-            </span>
-          )}
-        </fieldset>
+        <RegionFieldset
+          region={region}
+          use={use}
+          onChange={(value) => {
+            setRegion(value);
+            setConfirming(false);
+            if (error !== null) setError(null);
+          }}
+        />
       )}
       <div className="row row-form">
         <TextField
