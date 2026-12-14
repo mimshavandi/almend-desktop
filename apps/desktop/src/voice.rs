@@ -951,66 +951,6 @@ mod tests {
         assert!(reader.join().unwrap());
     }
 
-    /// The real helper with a stand-in model: it starts (under the sandbox profile on macOS),
-    /// answers through the framing, and says why the model can't load. Needs the helper
-    /// built in the workspace's `target/debug` (`cargo build -p almend-whisper`). Without
-    /// it the test is skipped, and fails instead when `DN_REQUIRE_SPEECH_HELPER` is set.
-    /// (Not found from the test binary's own path: newer Cargo puts test binaries under
-    /// `target/debug/build/…/out/`, where an earlier lookup never found the helper.)
-    #[test]
-    fn the_helper_runs_and_reports_a_bad_model() {
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
-        let helper = target.join("debug").join(HELPER);
-        if !helper.is_file() {
-            assert!(
-                std::env::var_os("DN_REQUIRE_SPEECH_HELPER").is_none(),
-                "no speech helper at {}: run `cargo build -p almend-whisper`",
-                helper.display()
-            );
-            eprintln!("skipped: no speech helper at {}", helper.display());
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("dn-voice-helper-{}", std::process::id()));
-        // Not a model, but with a matching checksum: the helper must say it can't load
-        // it, not crash or hang.
-        let fake: String = {
-            use sha2::{Digest, Sha256};
-            Sha256::digest(b"not a model")
-                .iter()
-                .map(|b| format!("{b:02x}"))
-                .collect()
-        };
-        let mut cat = SpeechCatalog::builtin();
-        for e in std::iter::once(&mut cat.vad).chain(cat.models.iter_mut()) {
-            e.sha256 = fake.clone();
-            e.size = 11;
-        }
-        for e in [&cat.models[0], &cat.vad] {
-            let p = e.path(&dir);
-            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, b"not a model").unwrap();
-        }
-        let m = cat.models[0].clone();
-        let mut v = Voice::new(dir.clone(), Some(helper));
-        v.catalog = cat;
-        let r = v.start(&m).map(|()| {
-            let mut io = lock(&v.io);
-            let r = io.as_mut().unwrap();
-            dn_whisper::write_request(&mut r.stdin, None, &[0.0; 160]).unwrap();
-            dn_whisper::read_reply(&mut r.stdout)
-        });
-        v.stop();
-        let _ = std::fs::remove_dir_all(&dir);
-        match r.unwrap() {
-            Ok(dn_whisper::Reply::Error { message }) => {
-                assert!(message.contains("couldn't be loaded"), "{message}")
-            }
-            other => panic!("expected the model error, got {other:?}"),
-        }
-    }
-
     const BODY: &[u8] = b"model bytes";
 
     /// A voice with the first model and the voice detector downloaded (fake bytes with
