@@ -7,6 +7,7 @@
 //! [`dn_core::artifact`].
 
 pub mod assets;
+pub mod doc;
 pub mod error;
 pub mod files;
 pub mod model_use;

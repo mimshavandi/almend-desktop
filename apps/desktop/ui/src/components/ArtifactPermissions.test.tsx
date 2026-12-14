@@ -60,6 +60,7 @@ function setup(api: ArtifactPermissionsProps["api"], over: Partial<ArtifactPermi
     title: "Habit tracker",
     asks: ["storage"],
     version: 2,
+    newest: true,
     barSlot,
     noticeSlot,
     notNow: false,
@@ -102,6 +103,14 @@ describe("ArtifactPermissions", () => {
     await waitFor(() => expect(calls).toContain("resolve v2 keep=true"));
     await waitFor(() => expect(events).toContain("reload"));
     await waitFor(() => expect(within(noticeSlot).queryByRole("region")).toBeNull());
+  });
+
+  it("offers no Keep on a version that isn't the newest", async () => {
+    const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "2026-12-02T10:00:00Z" };
+    const { api } = fake({ grants: [paused] });
+    const { noticeSlot } = setup(api, { asks: ["model"], newest: false });
+    await waitFor(() => expect(within(noticeSlot).queryByRole("region", { name: "This artifact changed" })).toBeNull());
+    expect(within(noticeSlot).queryByRole("button", { name: "Keep" })).toBeNull();
   });
 
   it("Turn them off turns the paused ones off", async () => {
