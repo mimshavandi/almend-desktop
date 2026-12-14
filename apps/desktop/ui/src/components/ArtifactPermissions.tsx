@@ -137,11 +137,14 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   }, [api, conversationId, artifactId, toast]);
 
   const asksAnything = p.asks.length > 0;
+  // Read again when the shown version changes: a model's new version pauses grants, and the
+  // notice that asks to keep them has to appear without reopening the artifact.
+  const { version } = p;
   useEffect(() => {
     setPerms(null);
     setSaveFailed(false);
     if (asksAnything) void refresh();
-  }, [refresh, asksAnything]);
+  }, [refresh, asksAnything, version]);
 
   if (perms === null || perms.incognito || p.asks.length === 0) return null;
 
