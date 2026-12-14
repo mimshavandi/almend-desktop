@@ -627,13 +627,14 @@ mod store {
         assert_eq!(check(7, Some([9; 16])), Err("superseded".to_owned()));
         assert_eq!(check(7, Some([1; 16])), Ok(()));
         drop_server(&w, "linear", 5, Some([1; 16])).unwrap();
-        assert_eq!(check(5, Some([1; 16])), Err("replayed".to_owned()));
         assert!(store::list(&w.conn).unwrap().is_empty());
         // Adding it again starts a new history.
         let mut b = w.body(SHIPPED, "linear");
         b.nonce = [6; 16];
         add(&w, &b).unwrap();
         assert_eq!(store::revision(&w.conn, "linear").unwrap(), Some([6; 16]));
+        // A removal whose nonce was spent is replayed, even naming the current revision.
+        assert_eq!(check(5, Some([6; 16])), Err("replayed".to_owned()));
     }
 }
 
