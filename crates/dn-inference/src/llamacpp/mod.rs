@@ -127,8 +127,13 @@ struct Loaded {
     /// The model's template mentions `<think>` (Qwen3, DeepSeek-R1, QwQ, ...).
     thinks: bool,
     /// The model writes harmony (gpt-oss): its template has `<|channel|>` and `<|message|>`.
-    /// Its output is read by [`crate::harmony::HarmonyParser`] from control tokens (#595).
+    /// Its output is read by [`crate::harmony::HarmonyParser`] from the marker tokens (#595).
     harmony: bool,
+    /// For a harmony model: the token id of each marker. gpt-oss's markers are not control
+    /// tokens in its vocabulary (`is_control` is false for all but `<|call|>`), so a marker is
+    /// recognised by its id, which only the model sampling that very token can produce; text it
+    /// writes as ordinary tokens never has these ids.
+    harmony_markers: Vec<(LlamaToken, &'static str)>,
     /// The device can't use a quantised KV cache (quantised V needs flash attention): set
     /// after the first failed context, so later calls go straight to f16.
     kv_f16_only: std::sync::atomic::AtomicBool,
@@ -548,6 +553,11 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         .as_deref()
         .is_some_and(|t| t.contains("<|channel|>") && t.contains("<|message|>"));
     let vocab = model.vocab();
+    let harmony_markers = if harmony {
+        harmony_marker_ids(&vocab)?
+    } else {
+        vec![]
+    };
     let piece = |t| String::from_utf8(vocab.token_to_piece(t, true, None)).unwrap_or_default();
     let chat = match &source {
         None => Err(InferenceError::NoChatTemplate),
@@ -586,6 +596,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         chat,
         thinks,
         harmony,
+        harmony_markers,
         prefix_reuse,
         swa_window,
         draft,
@@ -596,6 +607,22 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         opts: opts.clone(),
         path: path.clone(),
     })
+}
+
+/// The token id of each harmony marker. Each must be a single token: a vocabulary that spells
+/// one in several is not the harmony vocabulary, and the load is refused.
+fn harmony_marker_ids(
+    vocab: &llama_cpp_2::vocab::LlamaVocab<'_>,
+) -> Result<Vec<(LlamaToken, &'static str)>> {
+    crate::harmony::MARKERS
+        .iter()
+        .map(|&m| match vocab.tokenize(m.as_bytes(), false, true)[..] {
+            [t] => Ok((t, m)),
+            _ => Err(InferenceError::ChatTemplate(format!(
+                "the model writes harmony, but its vocabulary has no single token {m}"
+            ))),
+        })
+        .collect()
 }
 
 /// The request's adapter must be one loaded with this model, at a strength in range.
@@ -853,6 +880,29 @@ fn apply_thinking(rendered: &mut String, thinks: bool, thinking: bool) -> bool {
 }
 
 /// Tokenize the prompt so that only template text can produce control tokens.
+/// The prompt for `req`, tokenized: harmony's own form for a harmony model, else the GGUF's
+/// chat template over the request's turns.
+fn request_tokens(
+    l: &Loaded,
+    req: &ChatRequest,
+    thinking: bool,
+) -> Result<(Vec<LlamaToken>, bool)> {
+    if !l.harmony {
+        return prompt_tokens(l, &prompt::turns(req), thinking);
+    }
+    let segments = crate::harmony::render(req, thinking).map_err(InferenceError::ChatTemplate)?;
+    let vocab = l.model.vocab();
+    let mut out = vec![];
+    for seg in &segments {
+        let (text, special) = match seg {
+            prompt::Segment::Scaffold(t) => (t, true),
+            prompt::Segment::Content(t) => (t, false),
+        };
+        out.extend(vocab.tokenize(text.as_bytes(), out.is_empty(), special));
+    }
+    Ok((out, false))
+}
+
 fn prompt_tokens(l: &Loaded, turns: &[Turn], thinking: bool) -> Result<(Vec<LlamaToken>, bool)> {
     let vocab = l.model.vocab();
     let bos_text =
@@ -884,7 +934,11 @@ fn grammar_err(what: &str, e: impl std::fmt::Display) -> InferenceError {
 
 fn sampler(l: &Loaded, req: &ChatRequest) -> Result<LlamaSampler> {
     let mut chain = vec![];
-    if !req.tools.is_empty() {
+    if l.harmony && !req.tools.is_empty() {
+        // A harmony call isn't grammar-constrained: a lazy grammar can't match the control
+        // tokens its header is made of (checked on gpt-oss-20b, #775), and the reader already
+        // shows a call with invalid arguments as text, never as a call.
+    } else if !req.tools.is_empty() {
         let schema = prompt::tool_call_schema(&req.tools).to_string();
         let g = llama_cpp_2::json_schema_to_grammar(&schema).map_err(|e| grammar_err("tool", e))?;
         let g = prompt::wrap_tool_grammar(&g);
@@ -1039,7 +1093,7 @@ impl InferenceBackend for LlamaCppBackend {
         };
         let thinking = self.reasoning.thinking(req);
         Some(
-            prompt_tokens(&l, &prompt::turns(req), thinking)
+            request_tokens(&l, req, thinking)
                 .map(|(tokens, _)| u32::try_from(tokens.len()).unwrap_or(u32::MAX)),
         )
     }
