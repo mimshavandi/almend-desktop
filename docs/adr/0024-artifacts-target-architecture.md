@@ -688,7 +688,7 @@ Docs would have two page renderers: the screen view (HTML, in the frame, A.3) an
 
 ### B.7 Spike
 
-The spike is a throw-away project, not in the repository: one document with a heading, a paragraph, a Persian paragraph, a list, a table with header cells and a figure with alt text, written with `krilla` as PDF/UA-1. `krilla` finished it without complaint (its own validator is on), and the file has a structure tree, `MarkInfo` marked, the language, the title in the document information and XMP, `pdfuaid:part` 1 and an outline. **veraPDF has not been run against it yet** (see B.8). The spike used the system font and one line per block, so it says nothing about layout quality.
+The spike is a throw-away project, not in the repository: one document with a heading, a paragraph, a Persian paragraph, a list, a table with header cells and a figure with alt text, written with `krilla` as PDF/UA-1. `krilla` finished it with its own PDF/UA-1 validator on. The first attempt was refused (`MissingDocumentOutline`: PDF/UA needs a bookmark outline); after adding an outline the validator accepted the file, so the check does catch real omissions, and the file has a structure tree, `MarkInfo` marked, the language, the title in the document information and XMP, `pdfuaid:part` 1 and an outline. **veraPDF has not been run against it yet** (see B.8). The spike used the system font and one line per block, so it says nothing about layout quality.
 
 ### B.8 Checking it
 
