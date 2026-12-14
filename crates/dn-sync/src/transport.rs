@@ -391,10 +391,6 @@ pub enum Message {
         server: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<String>,
-        /// Something the person should do themselves, in one sentence (a removal whose
-        /// service has no way to cancel the sign-in).
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        warning: Option<String>,
     },
     /// The message was refused and nothing changed. `reason` is a code, or `unavailable`;
     /// `detail` is one plain sentence, absent for `unavailable`.
@@ -631,11 +627,32 @@ fn addons_supported<S>(channel: &Channel<S>) -> Result<()> {
     Ok(())
 }
 
+/// The Node's answer to an add-ons request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NodeAddonList {
+    pub node: String,
+    pub protocol_minor: u16,
+    pub addons: Vec<NodeAddon>,
+    /// Whether background jobs are paused (a Node below minor 4 reports `false`), and the
+    /// device (hex id) and time (Unix ms) of the pause message that set it, if any.
+    pub jobs_paused: bool,
+    pub paused_by: Option<String>,
+    pub paused_at: Option<i64>,
+}
+
 /// A device asks the Node on `channel` for its add-ons: its name, its protocol minor and
 /// the list. A Node below [`ADDONS_MINOR`] is never asked: [`SyncError::NodeTooOld`].
 pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
 ) -> Result<(String, u16, Vec<NodeAddon>)> {
+    let l = request_addon_list(channel).await?;
+    Ok((l.node, l.protocol_minor, l.addons))
+}
+
+/// [`request_addons`], with the pause state too.
+pub async fn request_addon_list<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+) -> Result<NodeAddonList> {
     addons_supported(channel)?;
     channel.send(&Message::AddonsRequest).await?;
     match channel.recv().await? {
@@ -643,8 +660,17 @@ pub async fn request_addons<S: AsyncRead + AsyncWrite + Unpin>(
             node,
             protocol_minor,
             addons,
-            ..
-        } => Ok((node, protocol_minor, addons)),
+            jobs_paused,
+            paused_by,
+            paused_at,
+        } => Ok(NodeAddonList {
+            node,
+            protocol_minor,
+            addons,
+            jobs_paused,
+            paused_by,
+            paused_at,
+        }),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol("expected the Node's add-ons")),
     }
@@ -801,7 +827,6 @@ pub enum ConnectOutcome {
     Applied {
         server: String,
         revision: Option<String>,
-        warning: Option<String>,
     },
     /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
     Refused {
@@ -898,15 +923,9 @@ pub async fn send_connect_callback<S: AsyncRead + AsyncWrite + Unpin>(
         })
         .await?;
     match channel.recv().await? {
-        Message::ConnectApplied {
-            server,
-            revision,
-            warning,
-        } => Ok(ConnectOutcome::Applied {
-            server,
-            revision,
-            warning,
-        }),
+        Message::ConnectApplied { server, revision } => {
+            Ok(ConnectOutcome::Applied { server, revision })
+        }
         Message::ConnectRefused { reason, detail } => {
             Ok(ConnectOutcome::Refused { reason, detail })
         }
@@ -938,15 +957,9 @@ async fn send_connect<S: AsyncRead + AsyncWrite + Unpin>(
     connect_supported(channel)?;
     channel.send(&request).await?;
     match channel.recv().await? {
-        Message::ConnectApplied {
-            server,
-            revision,
-            warning,
-        } => Ok(ConnectOutcome::Applied {
-            server,
-            revision,
-            warning,
-        }),
+        Message::ConnectApplied { server, revision } => {
+            Ok(ConnectOutcome::Applied { server, revision })
+        }
         Message::ConnectRefused { reason, detail } => {
             Ok(ConnectOutcome::Refused { reason, detail })
         }

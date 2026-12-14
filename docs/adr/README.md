@@ -17,7 +17,7 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0011](0011-model-sources.md) | Model sources: Hugging Face Hub first, no in-house registry | Accepted |
 | [0012](0012-windows-artifact-webview.md) | Artifacts on Windows render in a separate, capability-less webview | Accepted |
 | [0013](0013-plugin-api.md) | Plugin API: in-process add-ons behind host services, same approvals, offline licences | Accepted (amended §9, §10) |
-| [0014](0014-demios-node.md) | Demios Node: the engine run headless on the user's own machine or server, with paired clients | Accepted (amended §4a, §9a) |
+| [0014](0014-demios-node.md) | Demios Node: the engine run headless on the user's own machine or server, with paired clients | Accepted (amended §4a, §9a; ADR-0025 amends §1, §2, §4a, §6a, §9, §9a) |
 | [0015](0015-encrypted-sharing-and-forms.md) | Sharing artifacts through encrypted links, and forms that collect encrypted responses | Accepted |
 | [0016](0016-demios-relay.md) | Demios Relay: encrypted store-and-forward mailboxes, addressed by public key | Accepted |
 | [0017](0017-licence-polyform-shield.md) | Licence: PolyForm Shield 1.0.0 for the app, `dn`, the Node and the shared crates | Accepted |
@@ -27,4 +27,6 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0021](0021-skill-scripts.md) | Running skill scripts: an OS sandbox per run, managed runtimes, no silent fallback | Accepted (amended A, B) |
 | [0022](0022-data-origin-and-retention.md) | Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes | Accepted |
 | [0023](0023-skill-scanner.md) | A skill and tool-server scanner in Rust, ported from SkillSpector | Accepted |
-| [0024](0024-artifacts-target-architecture.md) | Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps | Accepted |
+| [0024](0024-artifacts-target-architecture.md) | Artifacts target architecture: React by default, a fixed offline library set, a permission bridge, and installed apps | Accepted (Amendment A, typed documents with PDF and Office exports, accepted 2026-12-11) |
+| [0025](0025-node-is-a-role.md) | The Node is a role: every desktop can be the Node, and the role can move | Accepted |
+| [0026](0026-voice.md) | Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget | Accepted |

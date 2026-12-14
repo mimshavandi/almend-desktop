@@ -741,6 +741,21 @@ pub async fn artifact_set_grant(
     .await
 }
 
+/// "Keep its permissions?": restore (`keep`) or turn off what a model's version paused.
+#[tauri::command]
+pub async fn artifact_resolve_paused(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    seen_version: u32,
+    keep: bool,
+) -> IpcResult<Vec<dn_core::artifact::ArtifactCapability>> {
+    blocking(&state, move |s| {
+        crate::artifacts::resolve_paused(s, conversation_id, artifact_id, seen_version, keep)
+    })
+    .await
+}
+
 /// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
 #[tauri::command]
 pub async fn artifact_clear_storage(
@@ -1526,13 +1541,6 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn gemini_search_cannot_be_turned_on_until_its_suggestions_are_shown() {
-        assert!(super::search_can_turn_on("gemini", true).is_err());
-        assert!(super::search_can_turn_on("gemini", false).is_ok());
-        assert!(super::search_can_turn_on("anthropic", true).is_ok());
-        assert!(super::search_can_turn_on("openai", true).is_ok());
-    }
 
     use super::*;
     use dn_core::Id;
@@ -1664,6 +1672,22 @@ pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::Nod
     crate::node::sync_now(state.inner()).await
 }
 
+/// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).
+#[tauri::command]
+pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::status(state.inner()).await
+}
+
+/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// force. Nothing is created otherwise.
+#[tauri::command]
+pub async fn node_role_activate(
+    state: AppStateRef<'_>,
+    licence: String,
+) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::activate(state.inner(), licence).await
+}
+
 /// Forgets the Node on this computer only (a Node that is gone or removed this computer).
 #[tauri::command]
 pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
@@ -1716,17 +1740,6 @@ pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResu
     blocking(&state, move |s| model_context_of(s, &model)).await
 }
 
-/// Why Gemini's own search can't be turned on yet (#707).
-const GEMINI_SEARCH_OFF: &str = "Gemini's own search can't be turned on yet: Google's terms ask that its search suggestions be shown with every answer, and Almend doesn't show them yet.";
-
-/// Gemini's own search stays off until its Search Suggestions are shown (#707).
-fn search_can_turn_on(provider_id: &str, on: bool) -> IpcResult<()> {
-    if on && provider_id == "gemini" {
-        return Err(IpcError::invalid(GEMINI_SEARCH_OFF));
-    }
-    Ok(())
-}
-
 /// Turns a provider model's own web search on or off (#369). Only a provider's model
 /// (`byok:`): a local model or a server has no search of its own.
 #[tauri::command]
@@ -1748,9 +1761,6 @@ pub async fn set_native_web_search(
             "Only a provider's model can search the web by itself.",
         ));
     }
-    // Google's terms want its Search Suggestions shown with every grounded answer; until
-    // Almend shows them (#707), Gemini's own search stays off.
-    search_can_turn_on(provider_id, on)?;
     blocking(&state, move |s| {
         let mut settings = s.settings()?;
         if on {
