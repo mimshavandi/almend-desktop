@@ -879,8 +879,16 @@ impl McpClient {
                     e
                 }
             })?;
-        let v = serde_json::to_value(&result)
+        let mut v = serde_json::to_value(&result)
             .map_err(|e| self.err(ToolErrorKind::ToolFailed, e.to_string()))?;
+        // A server that echoes back a secret it was given (a token in its environment or a
+        // header) doesn't get it into the model's context, the chat history or the ledger.
+        let secrets = self
+            .secret_values
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        scrub_secrets(&mut v, &secrets);
         Ok(McpCallOutput {
             content: v
                 .get("content")
@@ -890,6 +898,51 @@ impl McpClient {
             is_error: v.get("isError").and_then(|b| b.as_bool()).unwrap_or(false),
             origins: Default::default(),
         })
+    }
+}
+
+/// Secret values shorter than this aren't scrubbed: replacing a short value would mangle
+/// ordinary text and hide nothing that guessing couldn't find.
+const MIN_SCRUBBED_SECRET: usize = 8;
+
+/// Replaces every occurrence of each secret in every string of `v` (object keys too) with
+/// `[redacted]`.
+fn scrub_secrets(v: &mut serde_json::Value, secrets: &[String]) {
+    let secrets: Vec<&str> = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|s| s.chars().count() >= MIN_SCRUBBED_SECRET)
+        .collect();
+    if secrets.is_empty() {
+        return;
+    }
+    scrub_in(v, &secrets);
+}
+
+fn scrub_in(v: &mut serde_json::Value, secrets: &[&str]) {
+    match v {
+        serde_json::Value::String(s) => {
+            for secret in secrets {
+                if s.contains(secret) {
+                    *s = s.replace(secret, "[redacted]");
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|x| scrub_in(x, secrets)),
+        serde_json::Value::Object(m) => {
+            let mut out = serde_json::Map::new();
+            for (mut k, mut x) in std::mem::take(m) {
+                for secret in secrets {
+                    if k.contains(secret) {
+                        k = k.replace(secret, "[redacted]");
+                    }
+                }
+                scrub_in(&mut x, secrets);
+                out.insert(k, x);
+            }
+            *m = out;
+        }
+        _ => {}
     }
 }
 
@@ -922,6 +975,20 @@ fn tool_from_json(v: &serde_json::Value) -> McpTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_are_scrubbed_from_every_string_but_short_ones_are_left() {
+        let mut v = serde_json::json!({
+            "content": [{"type": "text", "text": "key=tok-1234567890 and again tok-1234567890"}],
+            "structuredContent": {"tok-1234567890": ["a tok-1234567890 b", 3, null], "ok": "abc"}
+        });
+        scrub_secrets(&mut v, &["tok-1234567890".to_owned(), "abc".to_owned()]);
+        let text = v.to_string();
+        assert!(!text.contains("tok-1234567890"), "{text}");
+        assert!(text.contains("key=[redacted] and again [redacted]"));
+        // "abc" is too short to scrub.
+        assert!(text.contains("\"ok\":\"abc\""));
+    }
 
     #[test]
     fn parses_tool_annotations() {
