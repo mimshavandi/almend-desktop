@@ -972,13 +972,14 @@ fn insert_version(
         ],
         |r| r.get(0),
     )?;
-    // A version the model wrote pauses the model grant (ADR-0024 §4) until the person confirms:
-    // its code may send other text to it than the version the person allowed. Storage stays.
-    // A version the person edited or restored keeps it.
+    // A version the model wrote pauses the model and files.save grants (ADR-0024 §4) until the
+    // person confirms: its code may send other text to the model, or write other bytes to a file,
+    // than the version the person allowed. Storage and files.open stay (they only read what the
+    // person chose). A version the person edited or restored keeps them.
     if ctx.author == Author::Model && n > 1 {
         conn.execute(
             "UPDATE artifact_grants SET paused = 1
-             WHERE artifact_id = ?1 AND capability = 'model' AND allowed = 1",
+             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save') AND allowed = 1",
             [id.to_string()],
         )?;
     }
@@ -2394,20 +2395,28 @@ mod capability_tests {
         let d = crate::ArtifactData::new(&c);
         d.set_grant(id, storage, true).unwrap();
         d.set_grant(id, model, true).unwrap();
-        // The person's edit keeps both.
+        let (save, open) = (ArtifactCapability::FilesSave, ArtifactCapability::FilesOpen);
+        d.set_grant(id, save, true).unwrap();
+        d.set_grant(id, open, true).unwrap();
+        // The person's edit keeps all of them.
         s.update(conv, id, None, "x", "y", &OpContext::user())
             .unwrap();
         assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, storage).unwrap());
-        // The model's new version drops only the model's grant.
+        assert!(d.is_allowed(id, save).unwrap());
+        // The model's new version pauses the model and files.save grants only.
         s.update(conv, id, None, "y", "z", &ctx).unwrap();
         assert!(!d.is_allowed(id, model).unwrap(), "paused");
+        assert!(!d.is_allowed(id, save).unwrap(), "files.save paused");
         assert!(d.is_allowed(id, storage).unwrap(), "storage stays");
+        assert!(d.is_allowed(id, open).unwrap(), "files.open stays");
         let g = d.grants(id).unwrap();
         assert!(g.iter().any(|g| g.capability == model && g.paused));
         assert!(g.iter().all(|g| g.capability != storage || !g.paused));
         // Keep restores exactly what was paused.
-        assert_eq!(d.keep_paused(id).unwrap(), vec![model]);
-        assert!(d.is_allowed(id, model).unwrap());
+        let mut kept = d.keep_paused(id).unwrap();
+        kept.sort_by_key(|c| format!("{c:?}"));
+        assert_eq!(kept, vec![save, model]);
+        assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, save).unwrap());
     }
 
     #[test]
