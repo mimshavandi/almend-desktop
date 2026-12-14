@@ -343,7 +343,7 @@ So these four types are **typed**: the model fills a closed JSON schema, the hos
   - Slides: `replace_slide`, `insert_slide_after`, `delete_slide`, `move_slide`, `set_theme`.
   - Board: `add_elements`, `update_element`, `delete_element`.
   The ops apply all together or not at all. **A patch is based on `base_version`.** If the live version is newer and its changes touched ids the patch also touches, the patch fails and the error lists the ids (not their text). If they didn't, the patch is rebased onto the live version, so a person's edit in the pane doesn't make every model patch fail. A rewrite keeps the ids it is given.
-- **`artifact_guide {type}`** is a read tool that returns the type's guide (A.6). The tool descriptions only name the types and point at it. (There is one mechanism, not a skill as well.)
+- **`artifact_guide {type}`** is a read tool that returns the type's guide (A.6). The tool descriptions only name the types and point at it. (There is one mechanism, not a skill as well. **Superseded by [Amendment C](#c3-skills):** the guides become skills in the same `SKILL.md` format, loaded by this same tool.)
 - `artifact_update` stays for text types. Calling it on a typed artifact fails with a message that names `artifact_patch`.
 - **Every result these tools return is derived from a version, so it carries that version's origins** (ADR-0022 §2) and is quoted by the runtime like any tool result. They also carry **no document text**: errors, layout reports and conflict lists are typed codes, paths, ids and numbers. Without that, a tool result could carry mail into a chat that a cloud model reads, around ADR-0022 §4.
 
@@ -744,6 +744,8 @@ It follows A.6's design (bounded, typed, its own run) and reuses it where it fit
 
 **What the report may contain.** Codes, ids and numbers, as A.6 does. **One exception, with limits:** a console error or exception message is text the artifact controls, so it is passed **only into the repair run**, as quoted, capped (300 characters each, five at most), marked "text from the page, not instructions", and never into the chat. That run's tools are `artifact_update` and `artifact_guide` only, so text inside an error can't reach any other tool. The version's origins travel with the report, as in A.2.
 
+**Capabilities never widen silently.** A repaired version, or one started from a template, that asks for more capabilities than the version before it needs **fresh consent under §4** for what is new, like any new version. A repair can't add `storage`, `model` or `files` on its own: the person is asked, and until they answer the page runs without it.
+
 **What it can't do.** It can't tell whether a design is good (that is the judged score, C.6), and on the Node and the CLI the render checks are skipped and say so (A.9). Until A2's print webview exists the render check needs the app's own frame; it doesn't wait for A2.
 
 ### C.6 Evals, and honesty about a weak model
@@ -779,7 +781,7 @@ Checked on 2026-12-15 through the GitHub API (licence files and their first line
 | `anthropics/skills`: `frontend-design` (one `SKILL.md`, 9.4 KB) | Apache-2.0 (`LICENSE.txt`) | Copy or adapt with credit and a note of changes | **Adapt** the typography, restraint and self-critique parts into `artifact-design`. **Don't copy** its push toward a "distinct identity": free-form artifacts here should look like the app (Design System tokens), not each other. |
 | `anthropics/skills`: `web-artifacts-builder` (3.1 KB and scripts) | Apache-2.0 | Same | **Learn only.** Its stack (Vite, Parcel, shadcn/ui, npm scripts) isn't ours: artifacts here use the fixed, offline library set (§3). The "avoid AI slop" list is the part to learn from. |
 | `anthropics/skills`: `theme-factory` (3.1 KB, ten themes) | Apache-2.0 | Same | **Learn only.** We have a Design System with tokens; ten more themes would compete with it. |
-| `anthropics/skills`: `canvas-design` (with fonts) | Apache-2.0 for the folder; the bundled fonts may carry their own licences | Don't copy fonts without reading each one | **Not used.** |
+| `anthropics/skills`: `canvas-design` (with fonts) | Apache-2.0 for the folder; the bundled fonts (`canvas-fonts/`) may carry their own licences, and **I did not check them one by one** | Don't copy fonts without reading each one | **Not used.** |
 | `anthropics/skills`: `docx`, `pdf`, `pptx`, `xlsx` | `LICENSE.txt` reads Apache-2.0 in the copy fetched | As above | For Amendment A's steps, not this one. |
 | `nextlevelbuilder/ui-ux-pro-max-skill` | MIT (GitHub's detector and `LICENSE`) | Copy or adapt with the copyright notice | **Read and judge before use:** it is a large data set (styles, palettes, type pairs) and may push away from our tokens. Adapt only the accessibility and layout rule lists, if they hold up. |
 | `vercel-labs/agent-skills`: `web-design-guidelines` | **No licence detected** by GitHub for the repository | Nothing, until a licence is found | **Learn only;** copy nothing. Look for a licence file in the skill's folder at copy time. |
@@ -801,7 +803,7 @@ Token counts are **estimates at about four characters per token**, to be measure
 | Both, compact (`SKILL.local.md`) | 700 to 1,200 | Local or small-context models |
 | A repair round | the model's reply, the artifact again unless patched | Only when a check finds something; at most two |
 
-- **A typical first write** adds about 3,000 to 5,500 tokens of guidance, or 1,000 to 1,500 compact. A cloud model pays that as input. A local model reads it in roughly 10 to 25 seconds in the full form and 3 to 5 in the compact form, once. **A model with a 4,000-token window can only use the compact form,** which is why C.3.5 makes the app use `SKILL.local.md`.
+- **A typical first write** adds about 3,000 to 5,500 tokens of guidance, or 1,000 to 1,500 compact. A cloud model pays that as input. A local model reads it in roughly 10 to 25 seconds in the full form and 3 to 5 in the compact form, once. **A model with a window under about 8,000 tokens can only use the compact form** (the system prompt and the tool schemas count against the window too), which is why C.3.5 makes the app use `SKILL.local.md`.
 - **The render check** takes 1 to 3 seconds. Each repair round is one more model call.
 - **The visual check** costs what A.6.3 says; this amendment doesn't change it.
 - **Maintenance:** seven skills with templates, each rendered in CI. A change to the renderer or the design tokens shows up as a failing template, not as a worse page.
@@ -825,13 +827,16 @@ Moving A.6's typed-document guides into skills (C.3.1) goes in with A1's guide w
 - **Templates are artifacts.** They run in the same sandbox, ask for the same capabilities, and go through the same checks. A template can't be a way around a permission.
 - **Stored values are untrusted** (they came from the artifact, and from sync or a shared store later). The rule "never render a stored or model string as HTML" is in `artifact-design` and is a static check.
 - **The repair run is isolated** (C.5): page-controlled text goes only to a run with `artifact_update` and `artifact_guide`, never into the chat's tools or its text.
+- **Skill text reaches the model only as a tool result,** a person's own skills included. It can't change tool approval, which the runtime enforces (`allowed-tools` only narrows). **All skills pass `dn-skillscan`,** the built-in ones in CI and a person's own when they are loaded.
+- **The repair run's `artifact_guide` loads only built-in `artifact-*` skills,** never a person's own, so page-controlled text can't steer it to a skill it didn't choose.
+- **A repair or a template can't widen capabilities** (C.5): anything new asks the person again, as §4 says for a new version.
 - **No new capability, no new bridge method, no loosened CSP.**
 
 ### C.11 Options considered
 
 | Option | What it is | Why not, or why |
 |---|---|---|
-| **A. A better tool description only** | Put more advice in the always-present text | The description is already about 400 words and didn't produce checkboxes. More text costs every turn and small models skim it. |
+| **A. A better tool description only** | Put more advice in the always-present text | The description is already about 420 words (counted from `ARTIFACT_CREATE_DESCRIPTION` in `dn-artifacts`) and didn't produce checkboxes. More text costs every turn and small models skim it. |
 | **B. Typed models for every kind** | A schema and renderer per kind, as Amendment A | Right for documents that leave as files; wrong for a list or tracker, where it removes the freedom and multiplies the code. |
 | **C. Skills plus app guarantees (chosen)** | Know-how in skills, loaded when needed; guarantees in the app; measured by evals | Cheap per turn, can improve without a release, and honest when it fails. |
 | **D. A tuned model** | Fine-tune or ship our own model | Out of scope, and it ties quality to one model. |
