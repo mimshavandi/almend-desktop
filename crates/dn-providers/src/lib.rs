@@ -19,6 +19,7 @@ pub mod limits;
 mod openai;
 pub mod policy;
 pub mod presets;
+mod rate_limit;
 pub mod resolver;
 mod responses;
 mod servers;
