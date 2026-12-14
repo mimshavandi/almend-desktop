@@ -36,8 +36,8 @@ pub enum RecoveryAction {
         kind: LimitKind,
         window: Option<LimitWindow>,
         /// How many of `of` are used, when the provider says.
-        used: Option<u64>,
-        of: Option<u64>,
+        used: Option<u32>,
+        of: Option<u32>,
         /// At most 7 days.
         resets_in_seconds: Option<u32>,
     },

@@ -535,9 +535,10 @@ function Shell({ api }: { api: Api }) {
           setNewChatFor((ids) => [...ids, event.message_id]);
         }
         const limit = event.recovery.find((r): r is RateLimit => r.action === "rate_limited");
-        if (limit !== undefined) {
-          setRateLimited((m) => ({ ...m, [event.message_id]: { limit, at: Date.now() } }));
-        }
+        setRateLimited((m) => {
+          const { [event.message_id]: _, ...rest } = m;
+          return limit === undefined ? rest : { ...rest, [event.message_id]: { limit, at: Date.now() } };
+        });
         const need = event.recovery.find((r) => r.action === "set_context_size");
         if (need !== undefined && need.action === "set_context_size") {
           setContextNeeded((m) => ({ ...m, [event.message_id]: need.model_ref }));

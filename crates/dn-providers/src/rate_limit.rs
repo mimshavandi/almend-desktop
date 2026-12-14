@@ -33,6 +33,9 @@ pub(crate) fn rate_limited(headers: &HeaderMap, now: SystemTime) -> RecoveryActi
         ),
         None => (num("x-ratelimit-limit"), num("x-ratelimit-remaining")),
     };
+    // Counts above u32 aren't real limits; they're left out rather than shown wrong.
+    let small = |v: Option<u64>| v.and_then(|n| u32::try_from(n).ok());
+    let (of, remaining) = (small(of), small(remaining));
     let used = match (of, remaining) {
         (Some(of), Some(rem)) if rem <= of => Some(of - rem),
         _ => None,
@@ -90,7 +93,12 @@ fn http_date(v: &str) -> Option<u64> {
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
     ];
     let b = v.as_bytes();
-    if b.len() != 29 || &v[3..5] != ", " || &v[25..] != " GMT" || !DAYS.contains(&&v[..3]) {
+    if !v.is_ascii()
+        || b.len() != 29
+        || &v[3..5] != ", "
+        || &v[25..] != " GMT"
+        || !DAYS.contains(&&v[..3])
+    {
         return None;
     }
     let n = |r: std::ops::Range<usize>| strict_u64(&v[r]);
@@ -252,6 +260,7 @@ mod tests {
 
     #[test]
     fn a_wait_is_capped_at_seven_days() {
+        assert_eq!(http_date("Sun, 06 Nov 1994 08:49:37 GMé"), None);
         let h = headers(&[("retry-after", "99999999")]);
         assert_eq!(retry_after_seconds(&h, at(NOW)), Some(MAX_RESET_SECONDS));
         assert_eq!(duration_seconds("1h2m3.5s"), Some(3724));

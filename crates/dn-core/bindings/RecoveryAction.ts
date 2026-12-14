@@ -10,7 +10,7 @@ export type RecoveryAction = { "action": "download_model", capability: Capabilit
 /**
  * How many of `of` are used, when the provider says.
  */
-used: bigint | null, of: bigint | null, 
+used: number | null, of: number | null, 
 /**
  * At most 7 days.
  */

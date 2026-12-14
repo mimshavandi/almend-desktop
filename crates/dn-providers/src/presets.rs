@@ -202,10 +202,21 @@ pub async fn openrouter_hosts(base_url: &str, model_id: &str) -> Result<Vec<Stri
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
-    let body = resp.bytes().await.map_err(|e| e.to_string())?;
+    let mut resp = resp;
+    let mut body = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if body.len() + chunk.len() > MAX_ENDPOINTS_BODY {
+            return Err("the endpoints list is too large".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
     let v: serde_json::Value = serde_json::from_slice(&body).map_err(|e| e.to_string())?;
     Ok(hosts_from(&v))
 }
+
+/// The most read from one endpoints answer, and the most hosts kept per model.
+const MAX_ENDPOINTS_BODY: usize = 256 * 1024;
+const MAX_HOSTS: usize = 10;
 
 fn hosts_from(v: &serde_json::Value) -> Vec<String> {
     let mut hosts: Vec<String> = v["data"]["endpoints"]
@@ -217,6 +228,7 @@ fn hosts_from(v: &serde_json::Value) -> Vec<String> {
         .collect();
     hosts.sort();
     hosts.dedup();
+    hosts.truncate(MAX_HOSTS);
     hosts
 }
 
@@ -245,6 +257,13 @@ mod tests {
         ]}});
         assert_eq!(hosts_from(&v), ["Chutes", "DeepInfra"]);
         assert!(hosts_from(&serde_json::json!({"data": {"endpoints": []}})).is_empty());
+        let many: Vec<_> = (0..30)
+            .map(|i| serde_json::json!({"provider_name": format!("H{i:02}")}))
+            .collect();
+        assert_eq!(
+            hosts_from(&serde_json::json!({"data": {"endpoints": many}})).len(),
+            MAX_HOSTS
+        );
     }
 
     #[tokio::test]
