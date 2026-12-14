@@ -574,7 +574,7 @@ pub fn removal_of(
     let fine = tagged
         && row.redacted_at.is_some()
         && row.error.is_none()
-        && row.web_citations.as_deref().is_none_or(|c| c == "[]")
+        && row.web_citations.is_none()
         && new.len() == old.len()
         && new
             .iter()

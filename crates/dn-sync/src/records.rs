@@ -365,7 +365,9 @@ impl Collection for Messages {
         let Ok(row) = merged::<MessageRow>(None, id, fields) else {
             return Ok(false);
         };
-        Ok(sync_rows::removal_of(&have.tool_calls, have.origins.as_deref(), &row).is_some())
+        Ok(row.conversation_id == have.conversation_id
+            && sync_rows::check_message(&row).is_ok()
+            && sync_rows::removal_of(&have.tool_calls, have.origins.as_deref(), &row).is_some())
     }
     fn write(
         &self,
@@ -913,17 +915,28 @@ pub fn apply(
                         && field_write(&tx, col.name(), id, REDACTED)?.is_none()
                         && col.accepts_removal(&tx, id, fields)?
                     {
-                        col.write(&tx, id, fields, &[by(change, REDACTED)])?;
-                        record_field(
-                            &tx,
-                            col,
-                            id,
-                            REDACTED,
-                            &Value::Null,
-                            change.author,
-                            change.seq,
-                            change.hlc,
-                        )?;
+                        // Any failure of a removal of a held record is a skip, never an
+                        // error that stops the inbox: undo what it wrote and go on.
+                        tx.execute_batch("SAVEPOINT removal")?;
+                        let done = col
+                            .write(&tx, id, fields, &[by(change, REDACTED)])
+                            .and_then(|()| {
+                                record_field(
+                                    &tx,
+                                    col,
+                                    id,
+                                    REDACTED,
+                                    &Value::Null,
+                                    change.author,
+                                    change.seq,
+                                    change.hlc,
+                                )
+                            });
+                        if done.is_ok() {
+                            tx.execute_batch("RELEASE removal")?;
+                        } else {
+                            tx.execute_batch("ROLLBACK TO removal; RELEASE removal")?;
+                        }
                     }
                     continue;
                 }
@@ -1404,6 +1417,61 @@ mod tests {
         let next = a.send(&key, NOW + 3);
         b.take(&next, &key, &members, NOW + 4);
         assert_eq!(b.chats()[0].1, "Later");
+    }
+
+    /// A removal that looks right but is refused inside the write (citations on a redacted
+    /// row; a chat that isn't here) is skipped too, and the next change still applies.
+    #[test]
+    fn a_removal_with_citations_or_another_chat_is_skipped_too() {
+        for variant in 0..2 {
+            let (mut a, mut b, key, members) = pair();
+            let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+            let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("kept")).unwrap();
+            let marker = tag_and_marker(&a.conn, &m.id.to_string());
+            b.take(&a.send(&key, NOW), &key, &members, NOW);
+            // A compromised A: the removal is right, but it names a chat B hasn't, or
+            // carries citations. Written straight into the sender's rows, then sent.
+            a.conn
+                .execute_batch("DROP TRIGGER IF EXISTS store_incognito_conversation_fixed")
+                .ok();
+            if variant == 0 {
+                // A sender's own rows never show citations on a removal, so craft the
+                // fields: the receiver must refuse it before and inside the write.
+                let mut f = to_map(
+                    &sync_rows::message(&b.conn, &m.id.to_string())
+                        .unwrap()
+                        .unwrap(),
+                )
+                .unwrap();
+                f.insert("content".into(), Value::String(marker.clone()));
+                f.insert("redacted_at".into(), Value::from(5));
+                f.insert("web_citations".into(), Value::String("[]".into()));
+                assert!(
+                    !Messages
+                        .accepts_removal(&b.conn, &m.id.to_string(), &f)
+                        .unwrap()
+                );
+                continue;
+            } else {
+                a.conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
+                a.conn
+                    .execute(
+                        "UPDATE store_messages SET content = ?2, redacted_at = 5, updated_at = 5, conversation_id = ?3 WHERE id = ?1",
+                        rusqlite::params![m.id.to_string(), marker, dn_core::Id::new().to_string()],
+                    )
+                    .unwrap();
+            }
+            let bad = a.send(&key, NOW + 1);
+            b.take(&bad, &key, &members, NOW + 2);
+            assert!(
+                !chat::list_messages(&b.conn, c.id).unwrap()[0].redacted,
+                "variant {variant}"
+            );
+            chat::rename_conversation(&a.conn, c.id, "Later").unwrap();
+            let next = a.send(&key, NOW + 3);
+            b.take(&next, &key, &members, NOW + 4);
+            assert_eq!(b.chats()[0].1, "Later");
+        }
     }
 
     /// Removals sent before the Node understood them go out again, once, when it does.

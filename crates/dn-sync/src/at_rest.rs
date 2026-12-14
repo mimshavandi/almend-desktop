@@ -739,7 +739,7 @@ impl Collection for Sealed {
         let Ok((row, m)) = checked::<MessageRow>(None, id, fields) else {
             return Ok(false);
         };
-        Ok(Self::removal_of(&have, &m, &row).is_some())
+        Ok(sync_rows::check_message(&row).is_ok() && Self::removal_of(&have, &m, &row).is_some())
     }
     fn write(
         &self,
