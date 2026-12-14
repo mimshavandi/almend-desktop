@@ -40,11 +40,12 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_LANG_CHARS: usize = 35;
 pub const MAX_HREF_CHARS: usize = 2_048;
 pub const MAX_ALT_CHARS: usize = 1_000;
+/// Most nodes in all: blocks, list items, table cells and runs of text together.
+pub const MAX_NODES: usize = 50_000;
 /// Findings listed in one refusal.
 pub const MAX_FINDINGS: usize = 8;
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Doc {
     pub schema: String,
     pub lang: String,
@@ -54,13 +55,72 @@ pub struct Doc {
     pub sources: Vec<Source>,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Source {
     pub id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+}
+
+// `Doc` and `Source` are read from a JSON object only: serde would also accept a plain struct as
+// an array of its fields, a second spelling of the same data that nothing should have to handle.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DocWire {
+    schema: String,
+    lang: String,
+    title: String,
+    blocks: Vec<Block>,
+    #[serde(default)]
+    sources: Vec<Source>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SourceWire {
+    id: String,
+    title: String,
+    #[serde(default)]
+    url: Option<String>,
+}
+
+struct MapOnly<T>(std::marker::PhantomData<T>);
+
+impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for MapOnly<T> {
+    type Value = T;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a JSON object")
+    }
+
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+        T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+    }
+}
+
+impl<'de> Deserialize<'de> for Doc {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = d.deserialize_map(MapOnly::<DocWire>(std::marker::PhantomData))?;
+        Ok(Doc {
+            schema: w.schema,
+            lang: w.lang,
+            title: w.title,
+            blocks: w.blocks,
+            sources: w.sources,
+        })
+    }
+}
+
+impl<'de> Deserialize<'de> for Source {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let w = d.deserialize_map(MapOnly::<SourceWire>(std::marker::PhantomData))?;
+        Ok(Source {
+            id: w.id,
+            title: w.title,
+            url: w.url,
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -229,6 +289,10 @@ pub enum Rule {
     NeedsAltOrDecorative,
     AltTooLong,
     LinkTextIsAnAddress,
+    BadText,
+    BadCodeLanguage,
+    TooManyNodes,
+    EmptyList,
 }
 
 impl Rule {
@@ -262,6 +326,10 @@ impl Rule {
             Rule::NeedsAltOrDecorative => "needs_alt_or_decorative",
             Rule::AltTooLong => "alt_too_long",
             Rule::LinkTextIsAnAddress => "link_text_is_an_address",
+            Rule::BadText => "bad_text",
+            Rule::BadCodeLanguage => "bad_code_language",
+            Rule::TooManyNodes => "too_many_nodes",
+            Rule::EmptyList => "empty_list",
         }
     }
 
@@ -304,6 +372,14 @@ impl Rule {
             Rule::LinkTextIsAnAddress => {
                 "link text should say where the link goes, not be the address"
             }
+            Rule::BadText => "text can't hold control characters or invisible direction overrides",
+            Rule::BadCodeLanguage => {
+                "a code language is 1 to 32 characters from a-z, 0-9 and + # . _ -"
+            }
+            Rule::TooManyNodes => {
+                "a document holds at most 50,000 items, cells and runs of text in all"
+            }
+            Rule::EmptyList => "a list needs items, and each item needs at least one block",
         }
     }
 }
@@ -397,6 +473,7 @@ struct Cx {
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
     blocks: usize,
+    nodes: usize,
     images: usize,
     ids: HashSet<String>,
     sources: HashSet<String>,
@@ -411,6 +488,7 @@ impl Cx {
             errors: Vec::new(),
             warnings: Vec::new(),
             blocks: 0,
+            nodes: 0,
             images: 0,
             ids: HashSet::new(),
             sources: HashSet::new(),
@@ -463,10 +541,7 @@ impl Cx {
         if !valid_lang(&doc.lang) {
             self.err("lang", Rule::BadLang);
         }
-        let n = doc.title.chars().count();
-        if n == 0 || n > MAX_TITLE_CHARS {
-            self.err("title", Rule::BadTitle);
-        }
+        self.plain(&doc.title, "title", MAX_TITLE_CHARS, Rule::BadTitle);
         if doc.sources.len() > MAX_SOURCES {
             self.err("sources", Rule::TooManySources);
             return;
@@ -475,10 +550,16 @@ impl Cx {
             let p = format!("sources[{i}]");
             if !valid_id(&s.id) {
                 self.err(&format!("{p}.id"), Rule::BadId);
-            } else if !self.sources.insert(s.id.clone()) {
+            } else if !self.sources.insert(s.id.clone()) || !self.ids.insert(s.id.clone()) {
+                // Source ids and block ids share one namespace, so no two anchors collide.
                 self.err(&format!("{p}.id"), Rule::DuplicateId);
             }
-            self.text_len(&s.title, &format!("{p}.title"));
+            self.plain(
+                &s.title,
+                &format!("{p}.title"),
+                MAX_TITLE_CHARS,
+                Rule::BadTitle,
+            );
             if let Some(u) = &s.url
                 && !valid_href(u, false)
             {
@@ -487,9 +568,35 @@ impl Cx {
         }
     }
 
+    /// Body text and code: capped, no control characters (a tab and a line break are fine) and no
+    /// invisible direction overrides ("Trojan Source").
     fn text_len(&mut self, s: &str, path: &str) {
         if s.len() > MAX_TEXT_CHARS * 4 || s.chars().count() > MAX_TEXT_CHARS {
             self.err(path, Rule::TextTooLong);
+        } else if s
+            .chars()
+            .any(|c| (c.is_control() && c != '\n' && c != '\t') || is_override_char(c))
+        {
+            self.err(path, Rule::BadText);
+        }
+    }
+
+    /// A one-line label (title, alt text, a source's title): not empty, within `max` characters,
+    /// no control or invisible characters at all.
+    fn plain(&mut self, s: &str, path: &str, max: usize, too_long: Rule) {
+        if s.trim().is_empty() || s.chars().count() > max {
+            self.err(path, too_long);
+        } else if s.chars().any(|c| c.is_control() || is_format_char(c)) {
+            self.err(path, Rule::BadText);
+        }
+    }
+
+    /// One more list item, table cell or run of text.
+    fn node(&mut self, path: &str) {
+        self.nodes += 1;
+        if self.nodes == MAX_NODES + 1 {
+            self.err(path, Rule::TooManyNodes);
+            self.stop = true;
         }
     }
 
@@ -504,6 +611,7 @@ impl Cx {
             }
             let p = format!("{path}[{i}]");
             self.blocks += 1;
+            self.node(&p);
             if self.blocks > MAX_BLOCKS {
                 self.err(&p, Rule::TooManyBlocks);
                 self.stop = true;
@@ -539,9 +647,17 @@ impl Cx {
                     self.err(p, Rule::ListsTooDeep);
                     return;
                 }
+                if items.is_empty() {
+                    self.err(p, Rule::EmptyList);
+                }
                 for (i, item) in items.iter().enumerate() {
                     if self.stop {
                         return;
+                    }
+                    self.node(&format!("{p}.items[{i}]"));
+                    if item.is_empty() {
+                        self.err(&format!("{p}.items[{i}]"), Rule::EmptyList);
+                        continue;
                     }
                     self.blocks(item, &format!("{p}.items[{i}]"), depth + 1, lists + 1);
                 }
@@ -570,7 +686,9 @@ impl Cx {
                     Some(a) if a.chars().count() > MAX_ALT_CHARS => {
                         self.err(&format!("{p}.alt"), Rule::AltTooLong)
                     }
-                    Some(a) if !a.trim().is_empty() => {}
+                    Some(a) if !a.trim().is_empty() => {
+                        self.plain(a, &format!("{p}.alt"), MAX_ALT_CHARS, Rule::AltTooLong)
+                    }
                     _ if *decorative => {}
                     _ => self.a11y(p, Rule::NeedsAltOrDecorative),
                 }
@@ -583,11 +701,8 @@ impl Cx {
             }
             Block::Code { language, text, .. } => {
                 self.text_len(text, &format!("{p}.text"));
-                if language
-                    .as_deref()
-                    .is_some_and(|l| l.chars().count() > 32 || l.chars().any(char::is_control))
-                {
-                    self.err(&format!("{p}.language"), Rule::WrongShape);
+                if language.as_deref().is_some_and(|l| !valid_code_language(l)) {
+                    self.err(&format!("{p}.language"), Rule::BadCodeLanguage);
                 }
             }
             Block::Divider { .. } | Block::PageBreak { .. } => {}
@@ -615,6 +730,7 @@ impl Cx {
                 if self.stop {
                     return;
                 }
+                self.node(&format!("{p}.rows[{r}][{c}]"));
                 self.inlines(cell, &format!("{p}.rows[{r}][{c}]"));
             }
         }
@@ -626,6 +742,7 @@ impl Cx {
                 return;
             }
             let p = format!("{path}[{i}]");
+            self.node(&p);
             match run {
                 Inline::Text { text, marks } => {
                     self.text_len(text, &format!("{p}.text"));
@@ -687,34 +804,71 @@ fn valid_lang(s: &str) -> bool {
             .all(|p| (2..=8).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric()))
 }
 
-/// `https`, `http` or (when `mail`) `mailto` only; no spaces, control or format characters.
+/// `https`, `http` or (when `mail`) `mailto` only, in plain ASCII: the characters RFC 3986 allows
+/// in an address, minus the quote `'`, so no exporter has to escape anything to be safe. A
+/// non-ASCII host must be written in punycode, so a look-alike letter can't pass for a Latin one.
 fn valid_href(s: &str, mail: bool) -> bool {
-    if s.is_empty() || s.chars().count() > MAX_HREF_CHARS {
+    if s.is_empty() || s.len() > MAX_HREF_CHARS || !s.bytes().all(href_byte) {
         return false;
     }
-    if s.chars()
-        .any(|c| c.is_whitespace() || c.is_control() || is_format_char(c) || c == '\\')
-    {
+    // A `%` is followed by two hex digits.
+    let b = s.as_bytes();
+    if b.iter().enumerate().any(|(i, &c)| {
+        c == b'%'
+            && !(i + 2 < b.len() && b[i + 1].is_ascii_hexdigit() && b[i + 2].is_ascii_hexdigit())
+    }) {
         return false;
     }
     let lower = s.to_ascii_lowercase();
     for scheme in ["https://", "http://"] {
         if let Some(rest) = lower.strip_prefix(scheme) {
-            // A host must follow, and it can't start the authority with a dot or a slash.
-            return rest
+            let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+            // A host starts the authority; user information (`trusted.com@evil.com`) is refused.
+            return authority
                 .chars()
                 .next()
-                .is_some_and(|c| c.is_ascii_alphanumeric() || c == '[');
+                .is_some_and(|c| c.is_ascii_alphanumeric())
+                && !authority.contains('@');
         }
     }
-    mail && lower.strip_prefix("mailto:").is_some_and(|r| !r.is_empty())
+    mail && lower.strip_prefix("mailto:").is_some_and(valid_mailto)
 }
 
-/// Direction and zero-width characters, which make an address read as something else.
+fn href_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b"-._~:/?#[]@!$&()*+,;=%".contains(&b)
+}
+
+/// `mailto:` takes addresses, and `subject` and `body` only: no extra recipients by header and no
+/// encoded line breaks.
+fn valid_mailto(rest: &str) -> bool {
+    let (to, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let q = query.to_ascii_lowercase();
+    !to.is_empty()
+        && !rest.to_ascii_lowercase().contains("%0d")
+        && !rest.to_ascii_lowercase().contains("%0a")
+        && q.split('&')
+            .filter(|kv| !kv.is_empty())
+            .all(|kv| matches!(kv.split('=').next(), Some("subject" | "body")))
+}
+
+fn valid_code_language(s: &str) -> bool {
+    (1..=32).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"+#._-".contains(&b))
+}
+
+/// Direction overrides and isolates: they reorder how text reads.
+fn is_override_char(c: char) -> bool {
+    matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
+/// Invisible characters (the Unicode "format" characters that matter here): zero-width and
+/// direction marks, word joiners, tag characters.
 fn is_format_char(c: char) -> bool {
     matches!(c,
-        '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{2069}' | '\u{feff}' | '\u{00ad}')
+        '\u{00ad}' | '\u{061c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        | '\u{fff9}'..='\u{fffb}' | '\u{e0000}'..='\u{e007f}')
 }
 
 fn looks_like_address(text: &str) -> bool {
@@ -884,6 +1038,143 @@ mod tests {
             let e = run(&v, Author::Model).unwrap_err();
             assert!(!e.to_string().contains(CANARY), "{e}");
         }
+    }
+
+    #[test]
+    fn the_review_findings_are_closed() {
+        let link = |href: &str| {
+            doc(
+                json!([{"type": "paragraph", "content": [{"type": "text", "text": "site",
+                "marks": [{"type": "link", "href": href}]}]}]),
+            )
+        };
+        // Addresses: ASCII only, no characters that break out of an attribute, no user info.
+        for bad in [
+            "https://a.com/\"><x>",
+            "https://a/<script>",
+            "https://a.com/'x",
+            "https://a.com/{x}",
+            "https://a.com/\u{e9}",
+            "https://\u{0430}pple.com",
+            "https://trusted.com@evil.com",
+            "https://[::1]/",
+            "https://a.com/\u{61c}x",
+            "https://a.com/\u{e0041}",
+            "https://a.com/%zz",
+            "https://a.com/%2",
+            "https://a.com/|x",
+            "https://a.com/^x",
+            "https://a.com/`x",
+        ] {
+            assert_eq!(
+                codes(run(&link(bad), Author::User)),
+                ["bad_link"],
+                "{bad:?}"
+            );
+        }
+        for ok in [
+            "https://a.com/p%20q?x=1&y=2#f",
+            "https://xn--e1afmkfd.example/",
+            "https://a.com/@user",
+        ] {
+            assert!(run(&link(ok), Author::User).is_ok(), "{ok}");
+        }
+        // mailto: addresses, subject and body only; no encoded line breaks.
+        for ok in [
+            "mailto:a@b.example",
+            "mailto:a@b.example?subject=Hi&body=Yes",
+        ] {
+            assert!(run(&link(ok), Author::User).is_ok(), "{ok}");
+        }
+        for bad in [
+            "mailto:a@b.example?bcc=c@d.example",
+            "mailto:a@b.example?body=x%0D%0ABcc:c",
+            "mailto:?subject=x",
+            "mailto:a@b?subject=x%0a",
+        ] {
+            assert_eq!(
+                codes(run(&link(bad), Author::User)),
+                ["bad_link"],
+                "{bad:?}"
+            );
+        }
+        // Text: controls and direction overrides refused; tabs, line breaks and marks kept.
+        let t = |text: &str| doc(json!([p(text)]));
+        assert!(run(&t("a\tb\nc \u{200f}\u{200d}"), Author::User).is_ok());
+        for bad in [
+            "a\u{0}b",
+            "a\u{7f}",
+            "a\u{1b}[31m",
+            "a\u{202e}b",
+            "a\u{2066}b",
+        ] {
+            assert_eq!(codes(run(&t(bad), Author::User)), ["bad_text"], "{bad:?}");
+        }
+        let code =
+            |l: &str, text: &str| doc(json!([{"type": "code", "language": l, "text": text}]));
+        assert_eq!(
+            codes(run(&code("rust", "a\u{202e}b"), Author::User)),
+            ["bad_text"]
+        );
+        assert!(run(&code("c++", "x"), Author::User).is_ok());
+        for bad in ["\"><img src=x onerror=1>", "Rust", "", &"a".repeat(33)] {
+            assert_eq!(
+                codes(run(&code(bad, "x"), Author::User)),
+                ["bad_code_language"],
+                "{bad:?}"
+            );
+        }
+        // Titles and alt text: one visible line.
+        for bad in ["a\u{0}b", "a\u{202e}b", "a\nb", " ", "a\u{200b}b"] {
+            let mut v = doc(json!([]));
+            v["title"] = json!(bad);
+            assert!(run(&v, Author::User).is_err(), "title {bad:?}");
+        }
+        let img = |alt: &str| doc(json!([{"type": "image", "asset": "a".repeat(64), "alt": alt}]));
+        assert_eq!(codes(run(&img("x\u{202e}y"), Author::User)), ["bad_text"]);
+        // Source titles are 1 to 200 characters of plain text.
+        let mut v = doc(json!([]));
+        v["sources"] = json!([{"id": "s", "title": ""}]);
+        assert_eq!(codes(run(&v, Author::User)), ["bad_title"]);
+        v["sources"] = json!([{"id": "s", "title": "x".repeat(201)}]);
+        assert_eq!(codes(run(&v, Author::User)), ["bad_title"]);
+        // Source ids and block ids share one namespace.
+        v["sources"] = json!([{"id": "a", "title": "t"}]);
+        v["blocks"] = json!([{"type": "divider", "id": "a"}]);
+        assert_eq!(codes(run(&v, Author::User)), ["duplicate_id"]);
+        // A struct written as an array is not the schema.
+        let arr = br#"["almend.doc/1","en","t",[],[]]"#;
+        assert_eq!(
+            check(arr, Author::User).unwrap_err().errors[0].rule,
+            Rule::WrongShape
+        );
+        let mut v = doc(json!([]));
+        v["sources"] = json!([["s", "t"]]);
+        assert_eq!(codes(run(&v, Author::User)), ["wrong_shape"]);
+        // Empty lists and items, and the node cap.
+        assert_eq!(
+            codes(run(
+                &doc(json!([{"type": "list", "items": []}])),
+                Author::User
+            )),
+            ["empty_list"]
+        );
+        assert_eq!(
+            codes(run(
+                &doc(json!([{"type": "list", "items": [[]]}])),
+                Author::User
+            )),
+            ["empty_list"]
+        );
+        let runs = |n: usize| {
+            doc(json!([{"type": "paragraph", "content":
+                Value::Array((0..n).map(|_| json!({"type": "text", "text": ""})).collect())}]))
+        };
+        assert!(run(&runs(MAX_NODES - 1), Author::User).is_ok());
+        assert_eq!(
+            codes(run(&runs(MAX_NODES), Author::User)),
+            ["too_many_nodes"]
+        );
     }
 
     #[test]
