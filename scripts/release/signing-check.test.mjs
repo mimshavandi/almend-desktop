@@ -42,7 +42,7 @@ test("identity and endpoint are checked", () => {
 
 test("the updater key is required for a release", () => {
   assert.equal(signingMode("updater", all("updater")).mode, "signed");
-  assert.throws(() => signingMode("updater", {}), /updater needs TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD, DEMIOS_UPDATER_PUBKEY/);
+  assert.throws(() => signingMode("updater", {}), /updater needs TAURI_SIGNING_PRIVATE_KEY, TAURI_SIGNING_PRIVATE_KEY_PASSWORD, ALMEND_UPDATER_PUBKEY/);
   assert.throws(() => signingMode("linux", {}), /unknown platform/);
 });
 

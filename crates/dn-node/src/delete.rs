@@ -57,7 +57,7 @@ pub async fn ensure_stopped(data_dir: &Path) -> Result<(), String> {
     let path = data_dir.join(SOCKET_FILE);
     if tokio::net::UnixStream::connect(&path).await.is_ok() {
         return Err(
-            "the Node is running. Stop it first (for example `systemctl stop demios-node`, or \
+            "the Node is running. Stop it first (for example `systemctl stop almend-node`, or \
              Ctrl-C on `dn node run`), then run dn node delete-all again"
                 .into(),
         );

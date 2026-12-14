@@ -63,7 +63,7 @@ test("release builds require the list; dev and debug builds may skip it", () => 
   assert.equal(listRequired({}, skip), false);
   assert.equal(listRequired({ TAURI_ENV_DEBUG: "true" }, skip), false);
   assert.equal(listRequired({ TAURI_ENV_DEBUG: "false" }, skip), true);
-  assert.equal(listRequired({ DEMIOS_REQUIRE_LICENSES: "1" }, skip), true);
+  assert.equal(listRequired({ ALMEND_REQUIRE_LICENSES: "1" }, skip), true);
   assert.equal(listRequired({}, new Set()), true);
 });
 
