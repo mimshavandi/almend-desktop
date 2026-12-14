@@ -23,7 +23,7 @@ On the maintainer's Mac, the only large store is the models folder (about 58 GB:
 | Chats, messages, tombstones | each message | Person deletes a chat (soft delete, purged at next start); the origin sweep redacts ruled rows to a marker | per message, unbounded |
 | Chat change log (`store_sync_log`) | triggers on every insert, update and delete, plus once more when streaming ends | none found beyond wipe and snapshot install (*to check*) | per message write, unbounded |
 | Summaries | chat summarising | with the chat (*to check*) | per summarised chat |
-| Tool ledger (`tool_ledger_*`) | each tool call | with the chat; the origin sweep | per tool call, unbounded |
+| Tool ledger (`tool_ledger_runs`) | each tool call | with the chat; the origin sweep | per tool call, unbounded |
 | Full tool results (`tool_result_full`) | each large tool result, up to 2 MB a row | with the chat; the origin sweep | unbounded in total |
 | Run records (`app_runs`) | each model run | with the chat | per run, unbounded |
 | Projects and project files | person adds files | person deletes; limits of 100 files and 50 MiB a file | per project, capped per project |
@@ -74,22 +74,23 @@ One small database (`demios-phone.db`, complete file protection) with pairing an
 
 ### 1.6 The database file never shrinks
 
-The store turns on `secure_delete` (deleted text is overwritten) and the write-ahead log, and runs `VACUUM` only after **Delete all** and after a records-key rotation. `secure_delete` zeroes freed pages but does not return them to the system, so after deleting a large chat the file stays the same size. No `auto_vacuum` or journal size limit is set.
+The store turns on `secure_delete` (deleted text is overwritten; set in `dn-store`) and the write-ahead log, and runs `VACUUM` only after **Delete all** and after a records-key rotation. `secure_delete` zeroes freed pages but does not return them to the system, so after deleting a large chat the file stays the same size. No `auto_vacuum` or `journal_size_limit` is set today; both are proposed in §6.
 
 ## 2. Rules that no trimming may break
 
 These come first; every keep rule below gives way to them.
 
 1. **ADR-0022 holds.** Content from Gmail, Calendar and Outlook (and anything derived from it) is kept at most 30 days, goes at once when access ends, and is removed on every device and the Node. Expiry removes content, not history: a chat message becomes a marker that keeps its place, its time and the checked origin id that lets the person search again; chats are never deleted whole for expiry. Trimming must never keep a copy that expiry would remove, and must never remove those markers.
-2. **Sync history is trimmed only when no one still needs it.** A change is dropped only when every current device and the Node has it (or the member has been gone past the stale limit and is told so). The Node never trims a record a paired device hasn't received.
-3. **Deletions and redactions survive trimming.** Purge markers, tombstones and the origin-revocation records stay until every member has them and then a safety margin more. Trimming `sync_purged`, `sync_seen` or the Node's records must never let removed data return or be accepted again.
-4. **Relay mailbox ids are never reused** (ADR-0016), so the Relay's "never recreate" markers stay.
-5. **Artifact versions are history.** Versions are only removed with their artifact, or by a rule the person can see and undo (§4). A version a person restored from or pinned is never removed by age.
-6. **A lapsed licence deletes nothing** (ADR-0014 §9a). No trimming rule may depend on licence state.
-7. **Delete all means all.** Anything this ADR adds (the log file, cleared-space bookkeeping, a trim journal) is covered by **Delete all local data** and by the Node's delete-all.
-8. **No content in logs, diagnostics or crash files** (ADR-0022 §5), and no secret anywhere but the keychain.
-9. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend.
-10. **Nothing is trimmed silently.** Anything an automatic rule removes that the person might want is announced once (what and how much), and where it makes sense can be undone for a short time; the exception is data that only exists to be thrown away (stale partial files, leftover temporary folders).
+2. **Sync history is trimmed only when no one still needs it.** A change is dropped only when every current device and the Node has it. The one exception is a member that has been gone past the stale limit: its hold on the history is released, the device is told the next time it connects, and it must re-sync from the snapshot (and loses unsent changes older than the horizon). Apart from that, the Node never trims a record a paired device hasn't received.
+3. **A member holds the snapshot before the Node trims its markers.** The Node trims `sync_seen` and `sync_purged` markers only past the horizon in §7, and only for markers a snapshot that every current member has installed already carries (the snapshot holds the purge state). After the horizon, a returning device's older changes and tombstones are rejected, not re-applied.
+4. **Deletions and redactions survive trimming.** Purge markers, tombstones and the origin-revocation records stay until every member has them and then a safety margin more. Trimming `sync_purged`, `sync_seen` or the Node's records must never let removed data return or be accepted again.
+5. **Relay mailbox ids are never reused** (ADR-0016), so the Relay's "never recreate" markers stay.
+6. **Artifact versions are history.** Versions are only removed with their artifact, or by a rule the person can see and undo (§4). A version a person restored from or pinned is never removed by age.
+7. **A lapsed licence deletes nothing** (ADR-0014 §9a). No trimming rule may depend on licence state.
+8. **Delete all means all.** Anything this ADR adds (the log file, cleared-space bookkeeping, a trim journal) is covered by **Delete all local data** and by the Node's delete-all.
+9. **No content in logs, diagnostics or crash files** (ADR-0022 §5), and no secret anywhere but the keychain.
+10. **The person's own files are theirs.** A models folder they chose, and the Hugging Face cache, are never trimmed by Almend.
+11. **Nothing is trimmed silently.** Anything an automatic rule removes that the person might want is announced once (what and how much), and where it makes sense can be undone for a short time; the exception is data that only exists to be thrown away (stale partial files, leftover temporary folders).
 
 ## 3. Keep rules, by store
 
@@ -108,7 +109,10 @@ Who trims: **Sweep** is an automatic job at start and then every hour or day; **
 | Artifact versions | keep every version until the artifact has more than the cap; beyond the cap the person is asked, never trimmed silently | Person | the first and last version, restored or pinned versions |
 | Background job runs | keep the newest N runs per job and the last D days | Sweep | a run with an unanswered question or held approval |
 | Held approvals | answered ones older than D days | Sweep | pending ones |
-| Seen hashes, purge markers, notices | see §7 (Node and sync) | Sweep, with care | rule 3 |
+| Seen hashes, purge markers, notices | see §7 (Node and sync) | Sweep, with care | rules 3 and 4 |
+| Tombstones and purge markers | kept until every member has them, plus a margin of 30 days | Sweep | a marker some member has not yet received |
+| Activity list | the owner-approved 90 days (not built yet); sweeps never keep an entry longer or remove one sooner than that rule says | Sweep, once built | entries inside the 90 days |
+| Keychain entries | a key is removed only when no store, sync member or paired Node still needs it (an orphan clean-up, #909, proposed) | Person, after a check | any key a store or member still uses |
 | Sync snapshot | one, the newest | Sweep | the newest |
 | Partial downloads | a `.part` file with no download in progress, older than D days | Sweep, announced | the file of a download in progress or paused by the person |
 | Models | kept until removed | Person (**Remove**, **Delete all**) | rule 9 |
@@ -130,7 +134,7 @@ The layout, wording and controls go through the design system before anything is
 
 ## 5. A rotating local log file
 
-- **What goes in it:** the lines the app already writes (start-up, model run summaries with counts and timings, errors, sync and sandbox events). Never message text, file names or paths from the person's folders, tool arguments or results, keys, tokens, hosts a person typed, or anything from an origin with a rule. A test writes known canary text into every kind of content and fails if it appears in a log line.
+- **What goes in it:** the lines the app already writes (start-up, model run summaries with counts and timings, errors, sync and sandbox events). Never message text, file names or paths from the person's folders, tool arguments or results, keys, tokens, `Authorization` headers, URLs with a query string, hosts a person typed, or anything from an origin with a rule. Panic messages and backtraces are scrubbed (paths and values removed) before they are written. Audio buffers stay as ADR-0026 §4.2 says: in memory until turned into text, never written to disk, and the log holds durations and counts only. A test writes known canary text into every kind of content and fails if it appears in a log line.
 - **Where:** the system's usual log folder (`~/Library/Logs/Almend` on macOS, the state folder on Linux, `%LOCALAPPDATA%` on Windows); on a Node, a `logs` folder in its data directory. It is outside the database, so **Delete all** removes it explicitly.
 - **How much:** files of 5 MB, the newest 5 kept (about 25 MB), and nothing older than 14 days (the Relay's existing log promise).
 - **Level:** warnings and errors plus the one-line run summaries; more only when the person turns on a *Verbose log* switch, which turns itself off after one launch.
@@ -149,8 +153,8 @@ The layout, wording and controls go through the design system before anything is
 A Node runs for a long time and unattended, so it gets limits the desktop does not need:
 
 - **A disk budget** in `node.json` (default 80% of the disk, never less than 5 GB free). When free space falls under the floor the Node stops accepting new sync changes and large uploads, keeps serving reads, and tells paired devices "this Node is almost full" in their sync status. It never deletes the person's data to make room.
-- **Stale devices.** A device that has not synced for 90 days (today's rule) stops holding sync history back, and the person is shown which one and offered **Remove** (`dn node remove-device`); a removed device must pair again.
-- **Sync bookkeeping.** `sync_seen` hashes, purge markers and notices are trimmed only past a horizon: older than the stale-device limit plus 30 days, and only after a snapshot every current member has installed. Past it, a change that old from a device that old is refused and the device must resync from the snapshot, so nothing removed can come back (rule 3).
+- **Stale devices.** A device that has not synced for 90 days (today's rule) stops holding sync history back, and the person is shown which one and offered **Remove** (`dn node remove-device`); a device that was removed (not just stale) must pair again.
+- **Sync bookkeeping.** `sync_seen` hashes, purge markers and notices are trimmed only past a horizon: older than the stale-device limit plus 30 days, and only after a snapshot every current member has installed. Past it, a change that old from a device that old is rejected and the device re-syncs from the snapshot, which carries the purge state, so nothing removed can come back (rules 3 and 4).
 - **Snapshots:** keep one; build the next before dropping the old; refuse to grow past the 512 MiB limit without telling the person.
 - **Backups.** The Node makes none today. Proposed: `dn node backup` writes a consistent copy (SQLite online backup, encrypted with the records key, never the keys) to a folder the person names; a schedule is optional and off by default; keep the newest 3. A backup is the person's file once written; delete-all removes only the ones the Node made in its own folder.
 - **Logs:** the rotating file in §5, under the Node's data directory, with the 14-day, 25 MB limits; **delete-all** removes it.
