@@ -59,11 +59,11 @@ pub mod window_state;
 
 use std::path::PathBuf;
 
-/// Where the app keeps its database. `DEMIOS_DATA_DIR` overrides the per-OS default
+/// Where the app keeps its database. `ALMEND_DATA_DIR` overrides the per-OS default
 /// (useful for a throwaway profile while developing). In tests there is no default: the
 /// person's real data folder is never used (#448).
 pub fn data_dir() -> Option<PathBuf> {
-    let set = std::env::var_os("DEMIOS_DATA_DIR")
+    let set = std::env::var_os("ALMEND_DATA_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     if cfg!(test) {

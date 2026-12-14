@@ -96,7 +96,7 @@ npm run tauri build  # optimised build; the output is in target/release/bundle
 
 The test model in `dev:app` gives canned answers. It exists only in debug builds and is never part of an optimised build.
 
-To try the app without touching your normal data, use a throwaway data folder: `DEMIOS_DATA_DIR=/tmp/demios-profile npm run dev:app`.
+To try the app without touching your normal data, use a throwaway data folder: `ALMEND_DATA_DIR=/tmp/demios-profile npm run dev:app`.
 
 ## Getting started
 
