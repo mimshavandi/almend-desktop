@@ -171,12 +171,86 @@ pub struct Voice {
     child: Mutex<Option<Child>>,
     io: Mutex<Option<Running>>,
     last_used: Mutex<Instant>,
-    /// Files whose full SHA-256 matched, by path, size and modification time: hashed once,
-    /// and again whenever the file changes.
-    verified: Mutex<std::collections::HashSet<(PathBuf, u64, std::time::SystemTime)>>,
+    /// Files whose full SHA-256 matched this run, held open with their identity. Before each
+    /// helper start the identity is compared again, by the held handle and by the path; a
+    /// change means hashing again (ADR-0026 §10).
+    verified: Mutex<HashMap<PathBuf, Held>>,
     /// Held while a file is hashed: a dictation that needs a file being hashed in the
     /// background waits for that hash instead of starting a second one.
     hashing: Mutex<()>,
+}
+
+/// A speech file that was hashed, held open for the run so its identity can be compared.
+struct Held {
+    /// Kept open: on Windows it denies writes and deletes while held.
+    file: std::fs::File,
+    id: FileId,
+}
+
+impl Held {
+    /// The held file is unchanged, and the path still names that same file.
+    fn unchanged(&self, path: &Path) -> bool {
+        let by_handle = self.file.metadata().map(|m| FileId::of(&m));
+        let by_path = std::fs::metadata(path).map(|m| FileId::of(&m));
+        matches!((by_handle, by_path), (Ok(a), Ok(b)) if a == self.id && b == self.id)
+    }
+}
+
+/// What identifies a file's content without reading it: length, modification and change
+/// times, and the file itself (device and inode). Windows has no stable file id in std;
+/// there the held handle denies writes and deletes instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileId {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    unix: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: Option<std::time::SystemTime>,
+}
+
+impl FileId {
+    fn of(m: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: m.len(),
+            modified: m.modified().ok(),
+            #[cfg(unix)]
+            unix: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+            #[cfg(windows)]
+            created: m.created().ok(),
+        }
+    }
+}
+
+/// Opens a speech file for hashing and holding. On Windows others may read it but not
+/// write, rename or delete it while it's held.
+fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        o.share_mode(FILE_SHARE_READ);
+    }
+    o.open(path)
+}
+
+fn sha256_hex(f: &mut std::fs::File) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
 }
 
 /// How long after launch the background hash starts, so it doesn't compete with startup.
@@ -206,7 +280,7 @@ impl Voice {
             child: Mutex::new(None),
             io: Mutex::new(None),
             last_used: Mutex::new(Instant::now()),
-            verified: Mutex::new(std::collections::HashSet::new()),
+            verified: Mutex::new(HashMap::new()),
             hashing: Mutex::new(()),
         }
     }
@@ -441,39 +515,57 @@ impl Voice {
         cmd
     }
 
-    /// The helper loads only files whose full SHA-256 matches the catalogue.
+    /// The helper loads only files whose full SHA-256 matches the catalogue. A file hashed
+    /// earlier this run is checked again by its identity, and hashed again if it changed.
     fn check_file(&self, e: &SpeechEntry) -> IpcResult<()> {
         let path = e.path(&self.dir);
-        let key = std::fs::metadata(&path)
-            .and_then(|m| Ok((path.clone(), m.len(), m.modified()?)))
-            .map_err(|err| {
-                tracing::warn!("speech model `{}` unreadable: {err}", e.id);
-                IpcError::new("no_speech_model", "Download a speech model to dictate")
-            })?;
+        let unreadable = |err: std::io::Error| {
+            tracing::warn!("speech model `{}` unreadable: {err}", e.id);
+            IpcError::new("no_speech_model", "Download a speech model to dictate")
+        };
         let _hashing = lock(&self.hashing);
-        if lock(&self.verified).contains(&key) {
+        if let Some(held) = lock(&self.verified).get(&path)
+            && held.unchanged(&path)
+        {
             return Ok(());
         }
-        match speech::verify_file(e, &self.dir) {
-            Ok(true) => {
-                lock(&self.verified).insert(key);
-                Ok(())
+        lock(&self.verified).remove(&path);
+        // A file written to while it's hashed is hashed again, a few times at most.
+        let mut attempts = 0;
+        let (held, sum) = loop {
+            let mut file = open_held(&path).map_err(unreadable)?;
+            let before = FileId::of(&file.metadata().map_err(unreadable)?);
+            let sum = sha256_hex(&mut file).map_err(unreadable)?;
+            let held = Held { file, id: before };
+            attempts += 1;
+            if held.unchanged(&path) || attempts == 3 {
+                break (held, sum);
             }
-            Ok(false) => Err(IpcError::new(
+        };
+        if !sum.eq_ignore_ascii_case(&e.sha256) {
+            let mut marker = path.into_os_string();
+            marker.push(".sha256");
+            let _ = std::fs::remove_file(marker);
+            return Err(IpcError::new(
                 "voice_failed",
                 format!(
                     "Couldn't turn speech into text. {} didn't match its checksum, so it won't be used. Download it again in Settings › Voice.",
                     e.name
                 ),
-            )),
-            Err(err) => {
-                tracing::warn!("speech model `{}` unreadable: {err}", e.id);
-                Err(IpcError::new(
-                    "no_speech_model",
-                    "Download a speech model to dictate",
-                ))
-            }
+            ));
         }
+        if !held.unchanged(&path) {
+            // Still changing after three tries.
+            return Err(IpcError::new(
+                "voice_failed",
+                format!(
+                    "Couldn't turn speech into text. {} changed while it was checked. Try again.",
+                    e.name
+                ),
+            ));
+        }
+        lock(&self.verified).insert(path, held);
+        Ok(())
     }
 
     fn start(&self, e: &SpeechEntry) -> IpcResult<()> {
@@ -948,6 +1040,23 @@ mod tests {
         let m = v.catalog.models[0].clone();
         assert!(v.check_file(&m).is_ok());
         assert_eq!(lock(&v.verified).len(), 2);
+
+        // Swapped for other bytes of the same length after it was hashed: hashed again,
+        // and refused.
+        let p = m.path(&dir);
+        let tmp = dir.join("swap");
+        std::fs::write(&tmp, b"evil bytes!").unwrap();
+        std::fs::rename(&tmp, &p).unwrap();
+        let e = v.check_file(&m).unwrap_err();
+        assert!(
+            e.message.contains("didn't match its checksum"),
+            "{}",
+            e.message
+        );
+        // Put back: hashed again, and accepted.
+        std::fs::write(&tmp, body).unwrap();
+        std::fs::rename(&tmp, &p).unwrap();
+        assert!(v.check_file(&m).is_ok());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
