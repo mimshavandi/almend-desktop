@@ -785,3 +785,32 @@ mod relay {
         assert!(!on("https://linear.app@evil.example/a", "linear.app"));
     }
 }
+
+/// Sign-in, tokens and revocation may only go to the host of the signed server address.
+#[test]
+fn a_servers_sign_in_is_pinned_to_the_host_of_its_signed_address() {
+    let cat = dn_tools::catalogue::parse(SHIPPED.as_bytes()).unwrap();
+    for e in cat
+        .entries
+        .iter()
+        .filter(|e| e.sign_in == dn_tools::catalogue::SignIn::Oauth)
+    {
+        let cfg = crate::mcp_config(e);
+        let dn_tools::McpTransport::StreamableHttp { oauth: Some(o), .. } = &cfg.transport else {
+            panic!("an http server with oauth");
+        };
+        assert_eq!(o.auth_hosts.len(), 1, "{}", e.id);
+        assert_eq!(
+            Some(o.auth_hosts[0].as_str()),
+            crate::server_host(&e.server.url).as_deref()
+        );
+        assert!(!o.auth_hosts[0].is_empty());
+    }
+    assert_eq!(
+        crate::server_host("https://MCP.Example.com/mcp?x#y").as_deref(),
+        Some("mcp.example.com")
+    );
+    assert_eq!(crate::server_host("http://mcp.example.com/"), None);
+    assert_eq!(crate::server_host("https://u@mcp.example.com/"), None);
+    assert_eq!(crate::server_host("https://mcp.example.com:8443/"), None);
+}

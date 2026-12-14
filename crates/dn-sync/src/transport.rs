@@ -391,6 +391,10 @@ pub enum Message {
         server: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<String>,
+        /// Something the person should do themselves, in one sentence (a removal whose
+        /// service has no way to cancel the sign-in).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// The message was refused and nothing changed. `reason` is a code, or `unavailable`;
     /// `detail` is one plain sentence, absent for `unavailable`.
@@ -827,6 +831,7 @@ pub enum ConnectOutcome {
     Applied {
         server: String,
         revision: Option<String>,
+        warning: Option<String>,
     },
     /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
     Refused {
@@ -923,9 +928,15 @@ pub async fn send_connect_callback<S: AsyncRead + AsyncWrite + Unpin>(
         })
         .await?;
     match channel.recv().await? {
-        Message::ConnectApplied { server, revision } => {
-            Ok(ConnectOutcome::Applied { server, revision })
-        }
+        Message::ConnectApplied {
+            server,
+            revision,
+            warning,
+        } => Ok(ConnectOutcome::Applied {
+            server,
+            revision,
+            warning,
+        }),
         Message::ConnectRefused { reason, detail } => {
             Ok(ConnectOutcome::Refused { reason, detail })
         }
@@ -957,9 +968,15 @@ async fn send_connect<S: AsyncRead + AsyncWrite + Unpin>(
     connect_supported(channel)?;
     channel.send(&request).await?;
     match channel.recv().await? {
-        Message::ConnectApplied { server, revision } => {
-            Ok(ConnectOutcome::Applied { server, revision })
-        }
+        Message::ConnectApplied {
+            server,
+            revision,
+            warning,
+        } => Ok(ConnectOutcome::Applied {
+            server,
+            revision,
+            warning,
+        }),
         Message::ConnectRefused { reason, detail } => {
             Ok(ConnectOutcome::Refused { reason, detail })
         }
