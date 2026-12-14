@@ -21,19 +21,19 @@ pub const DOC_GUIDE: &str = r#"A `doc` artifact is a typed document (a report, l
 `lang` is a language tag (en, de, fa). `sources` is optional: {"id":"s1","title":"…","url":"https://…" (optional)}.
 
 Blocks (each has a `type`; an `id` is optional, the host assigns ids):
-- heading: {"type":"heading","level":1-3,"content":[inline…]}. Levels never skip (1 then 3 is refused).
+- heading: {"type":"heading","level":1 to 4,"content":[inline…]}. The first heading is level 1 and a level never skips (1 then 3 is refused).
 - paragraph: {"type":"paragraph","content":[inline…]}
 - list: {"type":"list","ordered":false,"items":[[block…],…]} (items hold blocks; nest at most 3 deep)
-- table: {"type":"table","header_rows":1,"columns":N,"rows":[[[inline…] per cell] per row]}. A table needs a header row.
+- table: {"type":"table","header_rows":1,"columns":N,"rows":[[[inline…] per cell] per row]}. Every row has exactly `columns` cells and `header_rows` is at least 1; at most 200 rows and 30 columns.
 - quote: {"type":"quote","content":[block…]}
-- code: {"type":"code","language":"rust","text":"…"}
+- code: {"type":"code","language":"rust","text":"…"} (`language` is optional: 1 to 32 characters from a-z, 0-9 and + # . _ -)
 - callout: {"type":"callout","kind":"info"|"warning","content":[block…]}
 - divider and page_break: {"type":"divider"}
 - image: not available to write yet (no picture can be attached from here).
 
-Inline runs: {"type":"text","text":"…","marks":[…]} with marks {"type":"bold"}, {"type":"italic"}, {"type":"code"} or {"type":"link","href":"https://…"} (https, http or mailto with one address only); and {"type":"citation","source":"s1"} naming a source id.
+Inline runs: {"type":"text","text":"…","marks":[…]} with marks {"type":"bold"}, {"type":"italic"}, {"type":"code"} or {"type":"link","href":"https://…"} (https, http or mailto with one address only; link text says where it goes, not the address itself; at most 8 marks per run); and {"type":"citation","source":"s1"} naming a source id.
 
-Text is plain text, never HTML or Markdown. The host refuses a document that breaks a rule and names the field and the rule, never your text; fix that field and send the whole document again."#;
+Text is plain text, never HTML or Markdown, without control characters; a text field holds at most 100,000 characters and blocks nest at most 6 deep. The host refuses a document that breaks a rule and names the field and the rule, never your text; fix that field and send the whole document again."#;
 
 /// Type names the tools accept (`type` field).
 pub const TYPE_NAMES: [&str; 7] = ["html", "react", "svg", "mermaid", "markdown", "code", "doc"];
@@ -792,5 +792,57 @@ mod capability_protocol_tests {
         assert!(TYPE_NAMES.contains(&"doc"));
         assert_eq!(parse_artifact_type("doc", None), Some(ArtifactType::Doc));
         assert!(DOC_GUIDE.contains("almend.doc/1"));
+    }
+
+    #[test]
+    fn what_the_guide_shows_is_accepted_and_the_author_is_the_write_path() {
+        use crate::doc::check;
+        use dn_core::artifact::Author;
+        // One of everything the guide describes.
+        let doc = json!({"schema":"almend.doc/1","lang":"de","title":"T","blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"A"}]},
+            {"type":"heading","level":4,"content":[{"type":"text","text":"B"}]}]});
+        // 1 then 4 skips levels: the guide says so.
+        assert!(check(doc.to_string().as_bytes(), Author::Model).is_err());
+        let doc = json!({"schema":"almend.doc/1","lang":"fa","title":"T","sources":[{"id":"s1","title":"S","url":"https://a.example"}],"blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"A"}]},
+            {"type":"heading","level":2,"content":[{"type":"text","text":"B"}]},
+            {"type":"paragraph","content":[
+                {"type":"text","text":"x","marks":[{"type":"bold"},{"type":"italic"},{"type":"code"}]},
+                {"type":"text","text":"mail us","marks":[{"type":"link","href":"mailto:a@b.example"}]},
+                {"type":"citation","source":"s1"}]},
+            {"type":"list","ordered":false,"items":[[{"type":"paragraph","content":[{"type":"text","text":"i"}]}]]},
+            {"type":"table","header_rows":1,"columns":1,"rows":[[[{"type":"text","text":"h"}]],[[{"type":"text","text":"c"}]]]},
+            {"type":"quote","content":[{"type":"paragraph","content":[{"type":"text","text":"q"}]}]},
+            {"type":"code","language":"c++","text":"int x;"},
+            {"type":"callout","kind":"warning","content":[{"type":"paragraph","content":[{"type":"text","text":"w"}]}]},
+            {"type":"divider"},{"type":"page_break"}]});
+        assert!(check(doc.to_string().as_bytes(), Author::Model).is_ok());
+        // The author is the write path's, whatever the arguments say.
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let mut skip = good_doc();
+        skip["blocks"][0]["level"] = json!(3);
+        let r = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(
+                TOOL_CREATE,
+                json!({"type":"doc","title":"R","doc":skip,"author":"user"}),
+            ),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let ok = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(
+                TOOL_CREATE,
+                json!({"type":"doc","title":"R","doc":good_doc(),"author":"user"}),
+            ),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        assert_eq!(ok.version.author, Author::Model);
     }
 }
