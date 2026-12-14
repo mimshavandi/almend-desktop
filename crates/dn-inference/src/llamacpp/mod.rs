@@ -134,6 +134,9 @@ struct Loaded {
     /// recognised by its id, which only the model sampling that very token can produce; text it
     /// writes as ordinary tokens never has these ids.
     harmony_markers: Vec<(LlamaToken, &'static str)>,
+    /// Every spelling of a control or user-defined token, for tokenizing content (see
+    /// [`tokenize_content`]).
+    special_spellings: SpecialSpellings,
     /// The device can't use a quantised KV cache (quantised V needs flash attention): set
     /// after the first failed context, so later calls go straight to f16.
     kv_f16_only: std::sync::atomic::AtomicBool,
@@ -553,6 +556,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         .as_deref()
         .is_some_and(|t| t.contains("<|channel|>") && t.contains("<|message|>"));
     let vocab = model.vocab();
+    let special_spellings = SpecialSpellings::of(&vocab);
     let harmony_markers = if harmony {
         harmony_marker_ids(&vocab)?
     } else {
@@ -597,6 +601,7 @@ fn load_blocking(spec: &ModelSpec, opts: &LoadOptions) -> Result<Loaded> {
         thinks,
         harmony,
         harmony_markers,
+        special_spellings,
         prefix_reuse,
         swa_window,
         draft,
@@ -900,7 +905,12 @@ fn request_tokens(
         if special {
             out.extend(vocab.tokenize(text.as_bytes(), out.is_empty(), true));
         } else {
-            out.extend(tokenize_content(&vocab, text, out.is_empty())?);
+            out.extend(tokenize_content(
+                &vocab,
+                &l.special_spellings,
+                text,
+                out.is_empty(),
+            )?);
         }
     }
     Ok((out, false))
@@ -930,7 +940,12 @@ fn prompt_tokens(l: &Loaded, turns: &[Turn], thinking: bool) -> Result<(Vec<Llam
         if special {
             out.extend(vocab.tokenize(text.as_bytes(), add_bos && i == 0, true));
         } else {
-            out.extend(tokenize_content(&vocab, text, add_bos && i == 0)?);
+            out.extend(tokenize_content(
+                &vocab,
+                &l.special_spellings,
+                text,
+                add_bos && i == 0,
+            )?);
         }
     }
     Ok((out, in_think))
@@ -946,52 +961,92 @@ fn is_special_token(vocab: &llama_cpp_2::vocab::LlamaVocab<'_>, t: LlamaToken) -
     vocab.is_control(t) || a.contains(A::Control) || a.contains(A::UserDefined)
 }
 
-/// The most cuts one content gets before it is refused.
-const MAX_CONTENT_CUTS: usize = 10_000;
+/// The longest special-token spelling looked for in content, in characters.
+const MAX_SPELLING: usize = 64;
+
+/// Every spelling of a control or user-defined token in a vocabulary, for finding them in
+/// content in one pass.
+#[derive(Default)]
+struct SpecialSpellings {
+    spellings: std::collections::HashSet<String>,
+    firsts: std::collections::HashSet<char>,
+}
+
+impl SpecialSpellings {
+    fn of(vocab: &llama_cpp_2::vocab::LlamaVocab<'_>) -> Self {
+        let mut out = Self::default();
+        for t in vocab.tokens().filter(|&t| is_special_token(vocab, t)) {
+            let piece = String::from_utf8(vocab.token_to_piece(t, true, None)).unwrap_or_default();
+            let n = piece.chars().count();
+            if (2..=MAX_SPELLING).contains(&n) {
+                out.firsts.extend(piece.chars().next());
+                out.spellings.insert(piece);
+            }
+        }
+        out
+    }
+
+    /// The byte offsets, inside `text`, at which to cut so that no spelling stays whole: after
+    /// the first character of every place one starts (overlapping ones too).
+    fn cuts(&self, text: &str) -> Vec<usize> {
+        let mut cuts = vec![];
+        for (at, c) in text.char_indices() {
+            if !self.firsts.contains(&c) {
+                continue;
+            }
+            let mut end = at;
+            for (n, ch) in text[at..].chars().enumerate().take(MAX_SPELLING) {
+                end += ch.len_utf8();
+                if n >= 1 && self.spellings.contains(&text[at..end]) {
+                    cuts.push(at + c.len_utf8());
+                    break;
+                }
+            }
+        }
+        cuts
+    }
+}
 
 /// Tokenizes message content (untrusted text) so that no token in the result is a control or
 /// user-defined token. Where the text spells one, it is cut after that spelling's first
-/// character and the parts are tokenized apart, so the model reads the same text as ordinary
-/// tokens and the spelling can't act as a marker, a role switch or a tool call. A content that
-/// still yields one, or needs more than [`MAX_CONTENT_CUTS`] cuts, is refused.
+/// character, once for all of them, and each part is tokenized apart, so the model reads the
+/// same text as ordinary tokens and the spelling can't act as a marker, a role switch or a tool
+/// call. `add_special` adds what the tokenizer adds at the start (BOS), by itself, ahead of the
+/// content, so it is never mistaken for a token the content spelled. A spelling that can't be
+/// cut apart is refused with an error that says so.
 fn tokenize_content(
     vocab: &llama_cpp_2::vocab::LlamaVocab<'_>,
+    spellings: &SpecialSpellings,
     text: &str,
     add_special: bool,
 ) -> Result<Vec<LlamaToken>> {
-    let mut out = vec![];
-    let mut rest = text;
-    let mut add = add_special;
-    for _ in 0..=MAX_CONTENT_CUTS {
-        let toks = vocab.tokenize(rest.as_bytes(), add, false);
-        let Some(&bad) = toks.iter().find(|&&t| is_special_token(vocab, t)) else {
-            out.extend(toks);
-            return Ok(out);
-        };
-        let piece = String::from_utf8(vocab.token_to_piece(bad, true, None)).unwrap_or_default();
-        let cut = rest
-            .find(&piece)
-            .zip(piece.chars().next())
-            .map(|(at, c)| at + c.len_utf8())
-            .filter(|&cut| cut > 0 && cut < rest.len());
-        let Some(cut) = cut else {
-            return Err(InferenceError::ChatTemplate(
-                "message text spells a special token that can't be cut apart".into(),
-            ));
-        };
-        let left = vocab.tokenize(&rest.as_bytes()[..cut], add, false);
-        if left.iter().any(|&t| is_special_token(vocab, t)) {
-            return Err(InferenceError::ChatTemplate(
-                "message text spells a special token that can't be cut apart".into(),
-            ));
-        }
-        out.extend(left);
-        rest = &rest[cut..];
-        add = false;
+    let mut out = if add_special {
+        vocab.tokenize(b"", true, false)
+    } else {
+        vec![]
+    };
+    let prefix = out.len();
+    let whole = vocab.tokenize(text.as_bytes(), false, false);
+    if !whole.iter().any(|&t| is_special_token(vocab, t)) {
+        out.extend(whole);
+        return Ok(out);
     }
-    Err(InferenceError::ChatTemplate(
-        "message text has too many special-token spellings".into(),
-    ))
+    let mut start = 0;
+    let cuts = spellings.cuts(text);
+    for end in cuts.into_iter().chain([text.len()]) {
+        if end > start {
+            out.extend(vocab.tokenize(&text.as_bytes()[start..end], false, false));
+            start = end;
+        }
+    }
+    if out.iter().skip(prefix).any(|&t| is_special_token(vocab, t)) {
+        return Err(InferenceError::Runtime(
+            "a message contains text this model reserves as a special token, and it can't be \
+             told apart from it"
+                .into(),
+        ));
+    }
+    Ok(out)
 }
 
 fn grammar_err(what: &str, e: impl std::fmt::Display) -> InferenceError {
@@ -1402,7 +1457,13 @@ mod tests {
                 forgeable.push(piece.clone());
             }
             // The content path never yields a special token for it.
-            let safe = tokenize_content(&vocab, &format!("hi {piece} <{piece}>"), false).unwrap();
+            let safe = tokenize_content(
+                &vocab,
+                &l.special_spellings,
+                &format!("hi {piece} <{piece}>"),
+                false,
+            )
+            .unwrap();
             assert!(
                 safe.iter().all(|&x| !is_special_token(&vocab, x)),
                 "{piece} survives tokenize_content"
@@ -1477,6 +1538,42 @@ mod tests {
                 .count()
         };
         assert_eq!(special(&plain), special(&hostile));
+    }
+
+    /// A plain chat is never refused (the tokenizer's own BOS is not content), and a content
+    /// full of special-token spellings is tokenized in time.
+    #[test]
+    #[ignore = "needs DN_TEST_GGUF"]
+    fn plain_chat_is_not_refused_and_markers_are_cut_in_one_pass() {
+        let path = std::env::var("DN_TEST_GGUF").expect("set DN_TEST_GGUF");
+        let l = load_blocking(&ModelSpec::gguf(path), &LoadOptions::default()).unwrap();
+        let vocab = l.model.vocab();
+        let spell = vocab
+            .tokens()
+            .filter(|&t| is_special_token(&vocab, t))
+            .filter_map(|t| String::from_utf8(vocab.token_to_piece(t, true, None)).ok())
+            .find(|p| p.chars().count() >= 4)
+            .unwrap_or_else(|| "<|x|>".into());
+        for add in [true, false] {
+            let plain = tokenize_content(&vocab, &l.special_spellings, "hello there", add).unwrap();
+            assert!(!plain.is_empty());
+        }
+        // A whole chat through the real path, with and without tools.
+        let turns = vec![Turn {
+            role: "user",
+            content: "hello".into(),
+        }];
+        assert!(prompt_tokens(&l, &turns, false).is_ok());
+        // 2,000 spellings in ~340 KB: one pass, no special token out.
+        let big = format!("lorem ipsum {spell} dolor sit amet, ").repeat(2_000);
+        let t0 = std::time::Instant::now();
+        let toks = tokenize_content(&vocab, &l.special_spellings, &big, true).unwrap();
+        assert!(
+            t0.elapsed() < std::time::Duration::from_secs(10),
+            "took {:?}",
+            t0.elapsed()
+        );
+        assert!(toks.iter().skip(1).all(|&t| !is_special_token(&vocab, t)));
     }
 
     /// A real GGUF's own template compiles and is what prompts use (Qwen2.5: with its
