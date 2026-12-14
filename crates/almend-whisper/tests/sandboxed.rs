@@ -53,13 +53,13 @@ fn the_helper_runs_and_reports_a_bad_model() {
     dn_whisper::write_request(&mut stdin, None, &[0.0; 160]).unwrap();
     let reply = dn_whisper::read_reply(&mut stdout);
     let _ = child.kill();
-    let _ = child.wait();
+    let status = child.wait();
     let _ = std::fs::remove_dir_all(&dir);
 
     match reply {
         Ok(dn_whisper::Reply::Error { message }) => {
             assert!(message.contains("couldn't be loaded"), "{message}")
         }
-        other => panic!("expected the model error, got {other:?}"),
+        other => panic!("expected the model error, got {other:?} (helper exit: {status:?})"),
     }
 }

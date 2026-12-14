@@ -13,7 +13,8 @@ How to use Almend Desktop. This guide covers only what the app does today. Almen
 9. [Your Almend Node](node.md): sync your chats and projects through a machine you own
 10. [Privacy and your data](privacy.md): where your data goes, and how to delete it
 11. [Reporting a problem](reporting-a-problem.md): report a bug or a bad answer
-12. [Keyboard shortcuts](keyboard-shortcuts.md)
-13. [Troubleshooting](troubleshooting.md)
+12. [Dictation](dictation.md): speak instead of typing
+13. [Keyboard shortcuts](keyboard-shortcuts.md)
+14. [Troubleshooting](troubleshooting.md)
 
 Using the `dn` command-line tool instead? See [The dn command-line tool](dn-cli.md).
