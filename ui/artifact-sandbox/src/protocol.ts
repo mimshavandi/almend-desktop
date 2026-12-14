@@ -92,6 +92,8 @@ function clamp(px: number): number {
 
 /** The largest request the host relays (bytes of JSON). */
 export const MAX_BRIDGE_REQUEST = 5 * 1024 * 1024 + 8192;
+/** `files.save` carries up to 20 MB of bytes in Base64. */
+export const MAX_FILE_BRIDGE_REQUEST = 28 * 1024 * 1024 + 8192;
 
 /** A request from the frame's port, or null if it isn't one. Untrusted: shape and size only. */
 export function parseBridgeRequest(data: unknown): { id: number; method: string; params: unknown } | null {
@@ -105,6 +107,6 @@ export function parseBridgeRequest(data: unknown): { id: number; method: string;
   } catch {
     return null;
   }
-  if (size > MAX_BRIDGE_REQUEST) return null;
+  if (size > (d.method === "files.save" ? MAX_FILE_BRIDGE_REQUEST : MAX_BRIDGE_REQUEST)) return null;
   return { id: d.id, method: d.method, params: d.params };
 }

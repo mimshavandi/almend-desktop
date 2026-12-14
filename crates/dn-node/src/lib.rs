@@ -1,5 +1,7 @@
-//! `dn node`: the Almend Node, the same engine run headless as a service on the user's
-//! own machine (ADR-0014).
+//! The Almend Node: the engine that holds the device group, syncs and runs background jobs
+//! (ADR-0014). The `dn` binary runs it headless as a service on the user's own machine
+//! (`dn node`, the command line is in `dn`); the desktop app runs the same engine as a role
+//! (ADR-0025).
 //!
 //! - `dn node init` writes `node.json` in the data folder: the secret store, the address to
 //!   listen on, the Node's name and its UTC offset.
@@ -19,16 +21,18 @@
 mod addon_messages;
 pub mod addons;
 pub mod config;
+mod connect_messages;
 pub mod consent;
+mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
 #[cfg(unix)]
 pub mod control;
 #[cfg(unix)]
 pub mod delete;
 pub mod licence;
+pub mod role;
 pub mod zone;
 
-use clap::Subcommand;
 use config::{NodeConfig, Reach, SecretsConfig, secret_env_vars};
 use dn_jobs::scheduler::{Clock, Scheduler};
 use dn_plugin_api::Plugin;
@@ -44,7 +48,9 @@ use dn_sync::session::NodeSync;
 use dn_sync::transport::{self, Message, NodeStatus};
 use std::ffi::OsString;
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
+use std::path::Path;
+#[cfg(unix)]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::net::{TcpListener, TcpStream};
@@ -62,375 +68,9 @@ const JOIN_SECS: u64 = 30;
 /// Connections handled at once; more wait for a slot.
 const MAX_CONNECTIONS: usize = 64;
 
-#[derive(Subcommand)]
-pub enum NodeCmd {
-    /// Set up a Node in a data folder: its name, address, secret store and time offset.
-    Init {
-        /// The Node's data folder (created owner-only).
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The Node's name on your devices.
-        #[arg(long)]
-        name: String,
-        /// Address to accept devices on. Unless --reachable-from-outside is given, only
-        /// devices on the local network (private, link-local and loopback addresses) may
-        /// connect, whatever this address is.
-        #[arg(long, default_value = "0.0.0.0:7443")]
-        listen: SocketAddr,
-        /// Accept connections from any address, not only the local network: for a VPN or
-        /// overlay, a forwarded port or a proxy that passes TLS through. Anyone who can
-        /// reach the port can try to connect; only paired devices get in.
-        #[arg(long)]
-        reachable_from_outside: bool,
-        /// Where secrets live: keychain, systemd-credential:<name>, container-secret:<name>,
-        /// key-file:<path>, passphrase or insecure-plaintext (test setups only).
-        #[arg(long)]
-        secrets: String,
-        /// The time zone for jobs at a time of day, an IANA name such as Europe/Berlin.
-        /// Defaults to this system's time zone.
-        #[arg(long)]
-        time_zone: Option<String>,
-    },
-    /// Run the Node in the foreground, as its service manager starts it.
-    Run {
-        #[arg(long)]
-        data_dir: PathBuf,
-    },
-    /// Pair a device with the running Node: shows a one-time link, then asks you to
-    /// compare the check numbers with the device.
-    Pair {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The address devices use to reach this Node (`host:port`). Defaults to the
-        /// listen address when that is a specific address.
-        #[arg(long)]
-        address: Option<String>,
-        /// Pair through this Relay (an https address) instead of the Node's own address,
-        /// for a device that can't reach the Node directly, such as a Node on a rented
-        /// server. The link works once, for ten minutes.
-        #[arg(long)]
-        relay: Option<String>,
-    },
-    /// List the devices paired with the running Node, with their ids.
-    Devices {
-        #[arg(long)]
-        data_dir: PathBuf,
-    },
-    /// Remove a paired device from the running Node. It can't connect or sync again, and
-    /// the other devices get new keys. Its own copy of your data stays on it.
-    RemoveDevice {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The device's id, from `dn node devices`.
-        id: String,
-    },
-    /// Delete this Node and everything on it: its keys, database and settings. Stop the
-    /// Node first. Paired devices keep their own copies.
-    DeleteAll {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The Node's name, to confirm without being asked.
-        #[arg(long)]
-        confirm: Option<String>,
-    },
-    /// Make a new key for the Node's synced records, re-seal them with it, then delete the
-    /// old key. The Node keeps running and syncing meanwhile.
-    RotateRecordsKey {
-        #[arg(long)]
-        data_dir: PathBuf,
-    },
-    /// The Node's Pro or trial licence (checked offline; nothing is sent anywhere).
-    Licence {
-        #[command(subcommand)]
-        cmd: LicenceCmd,
-    },
-    /// Choose the model add-ons use on this Node (a catalogue id or a GGUF path, as for
-    /// `dn run --model`). Takes effect when the Node starts.
-    Model {
-        #[arg(long)]
-        data_dir: PathBuf,
-        #[command(subcommand)]
-        slot: ModelSlotCmd,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum LicenceCmd {
-    /// Check a licence file and keep it in the Node's secret store. A running Node uses it
-    /// at once.
-    Add {
-        #[arg(long)]
-        data_dir: PathBuf,
-        /// The licence file you got.
-        file: PathBuf,
-    },
-}
-
-/// The add-on model slots a Node has (#641).
-#[derive(Subcommand)]
-pub enum ModelSlotCmd {
-    /// The Background model: background jobs such as a morning brief.
-    Background {
-        /// A downloaded catalogue id or a GGUF path. Left out, shows the one set.
-        model: Option<String>,
-        /// Remove it: add-ons asking for it then fail with that reason.
-        #[arg(long, conflicts_with = "model")]
-        clear: bool,
-        #[command(flatten)]
-        accept: crate::Accept,
-    },
-}
-
-pub async fn command(cmd: NodeCmd, addons: Vec<Arc<dyn Plugin>>) -> Result<(), String> {
-    match cmd {
-        NodeCmd::Init {
-            data_dir,
-            name,
-            listen,
-            reachable_from_outside,
-            secrets,
-            time_zone,
-        } => {
-            let time_zone = match time_zone {
-                Some(z) => z,
-                None => zone::system_name(&|k| std::env::var_os(k), Path::new("/etc/localtime"))?,
-            };
-            let mut config =
-                NodeConfig::new(name, listen, SecretsConfig::parse(&secrets)?, time_zone)?;
-            if reachable_from_outside {
-                config.reach = Reach::Outside;
-                eprintln!(
-                    "dn node: this Node accepts connections from any address. Anyone who can \
-                     reach port {} can try to connect; only paired devices get in.",
-                    listen.port()
-                );
-            }
-            config.create(&data_dir)?;
-            eprintln!(
-                "Node set up in {}. Start it with `dn node run --data-dir {}`.",
-                data_dir.display(),
-                data_dir.display()
-            );
-            Ok(())
-        }
-        NodeCmd::Run { data_dir } => {
-            let node = Node::start_with_addons(
-                &data_dir,
-                std::env::vars_os(),
-                &|k| std::env::var_os(k),
-                addons,
-            )
-            .await?;
-            let stop = Arc::new(Notify::new());
-            let on_signal = {
-                let stop = stop.clone();
-                async move {
-                    shutdown_signal().await;
-                    eprintln!("dn node: stopping");
-                    stop.notify_waiters();
-                }
-            };
-            tokio::spawn(on_signal);
-            node.serve(stop).await
-        }
-        NodeCmd::Pair {
-            data_dir,
-            address,
-            relay,
-        } => pair_command(&data_dir, address, relay).await,
-        NodeCmd::Devices { data_dir } => devices_command(&data_dir).await,
-        NodeCmd::RemoveDevice { data_dir, id } => remove_command(&data_dir, &id).await,
-        NodeCmd::DeleteAll { data_dir, confirm } => delete_all_command(&data_dir, confirm).await,
-        NodeCmd::Licence {
-            cmd: LicenceCmd::Add { data_dir, file },
-        } => licence_add_command(&data_dir, &file).await,
-        NodeCmd::Model {
-            data_dir,
-            slot:
-                ModelSlotCmd::Background {
-                    model,
-                    clear,
-                    accept,
-                },
-        } => {
-            let mut config = NodeConfig::load(&data_dir)?;
-            if clear {
-                config::check_private_dir(&data_dir)?;
-                config.addon_models.background = None;
-                config.addon_models.background_checked = None;
-                config.replace(&data_dir)?;
-                eprintln!(
-                    "No Background model now: add-ons asking for it fail with that reason \
-                     when the Node starts again."
-                );
-            } else if let Some(m) = model {
-                config::check_private_dir(&data_dir)?;
-                // Checked like `dn run`: it's there, and the model check passes. Kept as the
-                // catalogue id it matched, or as the file's absolute path, so it doesn't
-                // depend on the folder the command ran in.
-                let path = crate::resolve_model(&m)?;
-                crate::check_model(&path, &accept).await?;
-                // The files as checked, every part of a split model: the Node loads them
-                // only if each still has its hash.
-                let (sha256, parts_sha256) = addons::hash_model(&path).await?;
-                let stored = if !std::path::Path::new(&m).is_file()
-                    && dn_models::Catalog::builtin().get(&m).is_some()
-                {
-                    m.clone()
-                } else {
-                    std::fs::canonicalize(&path)
-                        .map_err(|e| format!("couldn't read {}: {e}", path.display()))?
-                        .to_string_lossy()
-                        .into_owned()
-                };
-                let m = stored;
-                config.addon_models.background = Some(m.clone());
-                config.addon_models.background_checked = Some(config::CheckedModel {
-                    sha256,
-                    parts_sha256,
-                    accept_warnings: accept.warnings,
-                });
-                config.replace(&data_dir)?;
-                eprintln!(
-                    "Add-ons on this Node use {m} as their Background model once it starts again."
-                );
-            } else {
-                match &config.addon_models.background {
-                    Some(m) => println!("{m}"),
-                    None => eprintln!("This Node has no Background model."),
-                }
-            }
-            Ok(())
-        }
-        #[cfg(unix)]
-        NodeCmd::RotateRecordsKey { data_dir } => {
-            let key = control::client_rotate(&data_dir, |text| eprintln!("{text}")).await?;
-            eprintln!(
-                "Done: the synced records are sealed with key {key}, and the old key is deleted. \
-                 A backup of the database from before still opens with the old key, if a copy of \
-                 the secret store from then was kept."
-            );
-            Ok(())
-        }
-        #[cfg(not(unix))]
-        NodeCmd::RotateRecordsKey { .. } => Err(
-            "rotating the records key needs the Node's control channel, which Windows \
-                 doesn't have yet (#261)"
-                .into(),
-        ),
-    }
-}
-
-#[cfg(unix)]
-async fn devices_command(data_dir: &Path) -> Result<(), String> {
-    match control::client_request(data_dir, &control::Request::Devices).await? {
-        control::Reply::Devices { devices } => {
-            for d in devices {
-                let synced = match d.last_synced_at {
-                    Some(ms) => format!("last synced {}", ago(dn_store::now_ms() - ms)),
-                    None if d.kind == "node" => "this Node".to_owned(),
-                    None => "never synced".to_owned(),
-                };
-                println!("{}  {} ({}), {synced}", d.id, d.name, d.kind);
-            }
-            Ok(())
-        }
-        _ => Err("the Node answered something else".into()),
-    }
-}
-
-/// "3 min ago", "2 h ago", "5 days ago".
-#[cfg(unix)]
-fn ago(ms: i64) -> String {
-    let min = ms.max(0) / 60_000;
-    match min {
-        0 => "just now".into(),
-        1..=59 => format!("{min} min ago"),
-        60..=2879 => format!("{} h ago", min / 60),
-        _ => format!("{} days ago", min / 1440),
-    }
-}
-
-#[cfg(unix)]
-async fn remove_command(data_dir: &Path, id: &str) -> Result<(), String> {
-    let request = control::Request::RemoveDevice { id: id.to_owned() };
-    match control::client_request(data_dir, &request).await? {
-        control::Reply::Removed { name } => {
-            eprintln!(
-                "Removed {name}. It can't connect or sync again, and your other devices get new \
-                 keys when they next sync. Its own copy of your data stays on it."
-            );
-            Ok(())
-        }
-        _ => Err("the Node answered something else".into()),
-    }
-}
-
-#[cfg(not(unix))]
-async fn devices_command(_data_dir: &Path) -> Result<(), String> {
-    Err("dn node devices isn't available on Windows yet (#261)".into())
-}
-
-#[cfg(not(unix))]
-async fn remove_command(_data_dir: &Path, _id: &str) -> Result<(), String> {
-    Err("dn node remove-device isn't available on Windows yet (#261)".into())
-}
-
-#[cfg(unix)]
-async fn delete_all_command(data_dir: &Path, confirm: Option<String>) -> Result<(), String> {
-    delete::ensure_stopped(data_dir).await?;
-    let plan = delete::plan(data_dir)?;
-    eprintln!(
-        "This deletes the Node {:?} and everything on it: its keys in {}, its database \
-         (chats, memory, jobs) and its settings in {}.\n\
-         {} paired device(s) keep their own copies but can't reach this Node again.\n\
-         This can't be undone.",
-        plan.name,
-        plan.store,
-        data_dir.display(),
-        plan.devices
-    );
-    let typed = match confirm {
-        Some(name) => name,
-        None => {
-            eprintln!("Type the Node's name to delete it: ");
-            let mut line = String::new();
-            std::io::stdin()
-                .read_line(&mut line)
-                .map_err(|e| e.to_string())?;
-            line.trim().to_owned()
-        }
-    };
-    if typed != plan.name {
-        return Err("That isn't the Node's name. Nothing was deleted.".into());
-    }
-    let report = delete::delete_all(data_dir, &|k| std::env::var_os(k))?;
-    eprintln!(
-        "Deleted {} key(s) and {} file(s).",
-        report.keys_deleted,
-        report.files_deleted.len()
-    );
-    if report.folder_removed {
-        eprintln!("Removed {}.", data_dir.display());
-    } else if !report.left.is_empty() {
-        eprintln!(
-            "{} still holds files dn node didn't make, so it was kept: {}",
-            data_dir.display(),
-            report.left.join(", ")
-        );
-    }
-    Ok(())
-}
-
-#[cfg(not(unix))]
-async fn delete_all_command(_data_dir: &Path, _confirm: Option<String>) -> Result<(), String> {
-    // Without a control channel (#261) there's no way to tell that the Node is stopped.
-    Err("dn node delete-all isn't available on Windows yet (#261)".into())
-}
-
 /// The address devices should use, from `--address` or a specific listen address.
 #[cfg(unix)]
-fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, String> {
+pub fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, String> {
     match address {
         Some(a) => Ok(a),
         None if !config.listen.ip().is_unspecified() => Ok(config.listen.to_string()),
@@ -444,69 +84,9 @@ fn pair_address(config: &NodeConfig, address: Option<String>) -> Result<String, 
     }
 }
 
-#[cfg(unix)]
-async fn pair_command(
-    data_dir: &Path,
-    address: Option<String>,
-    relay: Option<String>,
-) -> Result<(), String> {
-    let config = NodeConfig::load(data_dir)?;
-    let ask = |name: &str, kind: &str, numbers: &str| -> bool {
-        eprintln!(
-            "\n{name} ({kind}) wants to join.\nCheck numbers: {numbers}\n\
-             Do they match the numbers on the device? Type yes to add it: "
-        );
-        let mut line = String::new();
-        std::io::stdin().read_line(&mut line).is_ok() && line.trim().eq_ignore_ascii_case("yes")
-    };
-    let show = |text: &str| eprintln!("{text}");
-    let name = match relay {
-        // Through a Relay the direct address is optional: a Node on a rented server has
-        // no address that devices can reach.
-        Some(relay) => control::client_pair_relay(data_dir, relay, address, ask, show).await?,
-        None => {
-            let address = pair_address(&config, address)?;
-            control::client_pair(data_dir, address, ask, show).await?
-        }
-    };
-    eprintln!("Paired with {name}.");
-    Ok(())
-}
-
-#[cfg(not(unix))]
-async fn pair_command(
-    _data_dir: &Path,
-    _address: Option<String>,
-    _relay: Option<String>,
-) -> Result<(), String> {
-    Err("dn node pair isn't available on Windows yet (#261)".into())
-}
-
-async fn shutdown_signal() {
-    #[cfg(unix)]
-    {
-        use tokio::signal::unix::{SignalKind, signal};
-        match signal(SignalKind::terminate()) {
-            Ok(mut term) => {
-                tokio::select! {
-                    _ = tokio::signal::ctrl_c() => {}
-                    _ = term.recv() => {}
-                }
-            }
-            Err(_) => {
-                let _ = tokio::signal::ctrl_c().await;
-            }
-        }
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = tokio::signal::ctrl_c().await;
-    }
-}
-
 /// `dn node licence add`: through the running Node when there is one, so it uses the
 /// licence at once; otherwise straight into the secret store.
-async fn licence_add_command(data_dir: &Path, file: &Path) -> Result<(), String> {
+pub async fn licence_add_command(data_dir: &Path, file: &Path) -> Result<(), String> {
     let text = std::fs::read_to_string(file)
         .map_err(|e| format!("couldn't read {}: {e}", file.display()))?;
     #[cfg(unix)]
@@ -651,6 +231,17 @@ impl Node {
         env: server::Env<'_>,
         addons: Vec<Arc<dyn Plugin>>,
     ) -> Result<Self, String> {
+        Self::start_with_models(data_dir, vars, env, addons, &addons::NoModels).await
+    }
+
+    /// [`Node::start_with_addons`] with the build's way of loading the Background model.
+    pub async fn start_with_models(
+        data_dir: &Path,
+        vars: impl IntoIterator<Item = (OsString, OsString)>,
+        env: server::Env<'_>,
+        addons: Vec<Arc<dyn Plugin>>,
+        models: &dyn addons::BackgroundModels,
+    ) -> Result<Self, String> {
         let found = secret_env_vars(vars);
         if !found.is_empty() {
             return Err(format!(
@@ -695,6 +286,7 @@ impl Node {
                 MigrationSet::new("sync", dn_sync::migrations()),
                 MigrationSet::new("jobs", dn_jobs::migrations()),
                 MigrationSet::new("app_addons", dn_addons::store::migrations()),
+                MigrationSet::new("connect", dn_connect::store::migrations()),
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
@@ -777,7 +369,7 @@ impl Node {
             RecordsKeys::load(&conn, store_ref)
                 .map_err(|e| format!("couldn't load the key for the synced records: {e}"))?,
         )));
-        let group = node_group(&conn, store_ref, &keys, &config.name)?;
+        let group = node_group(&conn, store_ref, &keys, &config.name, config.holder_id()?)?;
         let listener = TcpListener::bind(config.listen)
             .await
             .map_err(|e| format!("couldn't listen on {}: {e}", config.listen))?;
@@ -789,12 +381,11 @@ impl Node {
             db.clone(),
             store.clone() as Arc<dyn SecretStore>,
             clock.clone(),
-            config.addon_models.background.clone().map(|m| {
-                Arc::new(addons::GgufBackground {
-                    model: m,
-                    checked: config.addon_models.background_checked.clone(),
-                }) as Arc<dyn addons::ModelSource>
-            }),
+            config
+                .addon_models
+                .background
+                .clone()
+                .map(|m| models.source(m, config.addon_models.background_checked.clone())),
         );
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
@@ -1057,9 +648,10 @@ fn node_group(
     store: &dyn SecretStore,
     keys: &DeviceKeys,
     name: &str,
+    holder: Option<dn_sync::identity::DeviceId>,
 ) -> Result<NodeGroup, String> {
     let fail = |e: SyncError| format!("couldn't load the device group: {e}");
-    let mut group = NodeGroup::load_or_create(conn, store, keys, name).map_err(fail)?;
+    let mut group = NodeGroup::load_or_create(conn, store, keys, name, holder).map_err(fail)?;
     let all = DeviceList::all(conn).map_err(fail)?;
     for d in all {
         if d.id == keys.id() {
@@ -1091,7 +683,7 @@ fn node_group(
 /// [`server::legacy_keys_on`] set so the Node's other keys move too. Otherwise the Node
 /// makes its own identity and takes nothing: a copied or restored database alone never
 /// makes the Node a desktop, nor lets it touch the desktop's keys.
-pub(super) fn legacy_identity(
+pub(crate) fn legacy_identity(
     store: &dyn SecretStore,
     legacy: &dyn SecretStore,
     conn: &Connection,
@@ -1167,6 +759,16 @@ fn status(base: &StatusBase, db: &Mutex<Connection>) -> Result<NodeStatus, SyncE
     })
 }
 
+/// The origin ids of a held call, as a device hashes them into its answer.
+fn held_origins(origins: &dn_core::origin::Origins) -> Vec<String> {
+    let mut ids: Vec<String> = origins
+        .iter()
+        .map(|(id, _)| id.as_str().to_owned())
+        .collect();
+    ids.sort_unstable();
+    ids
+}
+
 /// The held calls waiting for a person, for a paired device's list (ADR-0019, read-only).
 fn held_items(db: &Mutex<Connection>) -> Result<Vec<transport::HeldItem>, dn_jobs::JobsError> {
     Ok(dn_jobs::held::waiting(&lock(db), now_secs())?
@@ -1179,6 +781,7 @@ fn held_items(db: &Mutex<Connection>) -> Result<Vec<transport::HeldItem>, dn_job
             summary: h.summary,
             arguments: h.arguments,
             arguments_sha256: h.arguments_sha256,
+            origins: held_origins(&h.origins),
             created_at: h.created_at,
             expires_at: h.expires_at,
         })
@@ -1262,7 +865,8 @@ fn remove_member(
             });
         if done.is_err() {
             // The chain in memory may be ahead of the database: read it again.
-            match NodeGroup::load_or_create(&conn, &*shared.secrets, keys, &shared.base.name) {
+            match NodeGroup::load_or_create(&conn, &*shared.secrets, keys, &shared.base.name, None)
+            {
                 Ok(g) => *group = g,
                 Err(e) => eprintln!("dn node: couldn't reload the device group: {e}"),
             }
@@ -1549,6 +1153,16 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             Message::AddonConsent { message, signature } => {
                 addon_messages::apply(shared, &device, &message, &signature)
             }
+            Message::ConnectServersRequest => connect_messages::list(shared),
+            Message::ConnectServer { message, signature } => {
+                connect_messages::add(shared, &device, &message, &signature)
+            }
+            Message::ConnectRemove { message, signature } => {
+                connect_messages::remove(shared, &device, &message, &signature)
+            }
+            Message::HeldAnswer { message, signature } => {
+                held_messages::apply(shared, &device, &message, &signature)
+            }
             Message::SetPaused { message, signature } => {
                 addon_messages::set_paused(shared, &device, &message, &signature)
             }
@@ -1665,6 +1279,7 @@ mod tests {
     use super::*;
     use dn_plugin_api::{BoxFuture, PluginError};
     use dn_sync::identity::PublicIdentity;
+    use std::path::PathBuf;
 
     #[test]
     fn an_identity_under_the_desktops_service_is_taken_only_when_its_this_nodes() {
@@ -2033,6 +1648,356 @@ mod tests {
         serving.await.unwrap().unwrap();
     }
 
+    /// Connect servers (protocol minor 6, design note "Connect on the Node"): a paired
+    /// desktop adds one from the signed catalogue, the Node lists it, and a change must name
+    /// the revision it replaces.
+    #[tokio::test]
+    async fn a_desktop_adds_and_removes_a_connect_server() {
+        use dn_connect::remove::RemoveBody;
+        use dn_connect::server::ServerBody;
+        let dir = TempDir::new("connect");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let (node_id, node_key) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            (m.id, m.keys.ed25519)
+        };
+        let laptop = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        // The catalogue as the desktop app ships it, with the owner's signature.
+        let catalogue = include_str!("../../../apps/desktop/connect/catalogue.json");
+        let sig = include_str!("../../../apps/desktop/connect/catalogue.json.sig").trim();
+        let server = |nonce: u8, replaces: Option<[u8; 16]>, sig: &str| {
+            let (m, s) = ServerBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                catalogue: catalogue.into(),
+                catalogue_sig: sig.into(),
+                entry: "linear".into(),
+                client_id: None,
+                tools_off: vec!["delete_issue".into()],
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectServer {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        let remove = |nonce: u8, replaces: Option<[u8; 16]>| {
+            let (m, s) = RemoveBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                server: "linear".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectRemove {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        let outcome = |m: &Message| match m {
+            Message::ConnectApplied { server, revision } => {
+                format!("applied:{server}:{}", revision.clone().unwrap_or_default())
+            }
+            Message::ConnectRefused { reason, .. } => format!("refused:{reason}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        let revision = |n: u8| dn_connect::hex(&[n; 16]);
+        let ask = |m: Message| send_one(addr, &laptop, &node_key, m);
+
+        // A signature that isn't the owner's is refused; the real one adds the server.
+        let forged = "ab".repeat(64);
+        assert_eq!(
+            outcome(&ask(server(1, None, &forged)).await),
+            "refused:catalogue_signature"
+        );
+        assert_eq!(
+            outcome(&ask(server(2, None, sig)).await),
+            format!("applied:linear:{}", revision(2))
+        );
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert_eq!(servers.len(), 1);
+        assert_eq!(servers[0].server, "linear");
+        assert_eq!(servers[0].revision, revision(2));
+        assert_eq!(servers[0].tools_off, vec!["delete_issue"]);
+        assert_eq!(servers[0].signer, laptop.id().to_hex());
+        // A change that doesn't name the revision is refused; naming it replaces the server.
+        assert_eq!(
+            outcome(&ask(server(3, None, sig)).await),
+            "refused:superseded"
+        );
+        assert_eq!(
+            outcome(&ask(server(4, Some([2; 16]), sig)).await),
+            format!("applied:linear:{}", revision(4))
+        );
+        // A removal names the revision too, and a second removal finds nothing.
+        assert_eq!(
+            outcome(&ask(remove(5, Some([2; 16]))).await),
+            "refused:superseded"
+        );
+        assert_eq!(
+            outcome(&ask(remove(6, Some([4; 16]))).await),
+            "applied:linear:"
+        );
+        assert_eq!(
+            outcome(&ask(remove(7, None)).await),
+            "refused:unknown_server"
+        );
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert!(servers.is_empty());
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// One message to the Node as `keys`, and its one answer.
+    async fn send_one(addr: SocketAddr, keys: &DeviceKeys, node: &[u8; 32], m: Message) -> Message {
+        request(addr, keys, node, &[m]).await.unwrap().remove(0)
+    }
+
+    /// `dn-held-answer v1` (design note "Connect on the Node" §3a): a desktop's signed answer
+    /// settles a held call once, and only for exactly what it showed.
+    #[tokio::test]
+    async fn a_desktop_answers_a_held_call_once() {
+        use dn_sync::held_answer::{AnswerBody, call_sha256};
+        let dir = TempDir::new("held-answer");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let hold = |conn: &Connection, tool: &str, to: &str, expires_at: Option<i64>| {
+            dn_jobs::held::hold(
+                conn,
+                &dn_jobs::held::HoldRequest {
+                    job: dn_jobs::JobKey::new(
+                        dn_plugin_api::PluginId::new("brief").unwrap(),
+                        "morning",
+                    ),
+                    run: dn_core::Id::new(),
+                    tool: tool.into(),
+                    arguments: serde_json::json!({ "to": [to] }),
+                    summary: "Send an email".into(),
+                },
+                expires_at,
+                now_secs(),
+            )
+            .unwrap()
+        };
+        let (node_id, node_key, calls) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            let calls: Vec<_> = [
+                ("a", None),
+                ("b", None),
+                ("c", None),
+                ("old", Some(now_secs() - 5)),
+                ("race", None),
+            ]
+            .into_iter()
+            .map(|(to, exp)| hold(&conn, "plugin.brief.send_mail", to, exp))
+            .collect();
+            (m.id, m.keys.ed25519, calls)
+        };
+        let (laptop, other, gone) = (
+            DeviceKeys::generate().unwrap(),
+            DeviceKeys::generate().unwrap(),
+            DeviceKeys::generate().unwrap(),
+        );
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        add_device(&dir.0, &other.public(), "Other");
+        add_device(&dir.0, &gone.public(), "Gone");
+        {
+            let conn = dn_store::open(
+                &dir.0.join(config::DATABASE_FILE),
+                &[
+                    MigrationSet::new("sync", dn_sync::migrations()),
+                    MigrationSet::new("jobs", dn_jobs::migrations()),
+                ],
+            )
+            .unwrap();
+            DeviceList::remove(&conn, gone.id(), dn_store::now_ms()).unwrap();
+        }
+        let node = started(&dir.0).await;
+        let db = node.db.clone();
+        let addr = node.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        let answer = |keys: &DeviceKeys,
+                      call: &dn_jobs::held::HeldApproval,
+                      nonce: u8,
+                      allow: bool,
+                      hash: Option<[u8; 32]>| {
+            let id = call.id.to_string();
+            let (message, signature) = AnswerBody {
+                node: node_id,
+                signer: keys.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                call_sha256: hash
+                    .unwrap_or_else(|| call_sha256(&id, &call.tool, &call.arguments, &[])),
+                approval: id,
+                allow,
+            }
+            .sign(keys)
+            .unwrap();
+            Message::HeldAnswer {
+                message: dn_sync::b64::encode(&message),
+                signature: dn_sync::b64::encode(&signature),
+            }
+        };
+        let outcome = |m: &Message| match m {
+            Message::HeldAnswered { state } => state.clone(),
+            Message::HeldAnswerRefused { reason, .. } => format!("refused:{reason}"),
+            other => panic!("unexpected {other:?}"),
+        };
+        let state_of = |call: &dn_jobs::held::HeldApproval| {
+            dn_jobs::held::get(&lock(&db), call.id).unwrap().state
+        };
+
+        // An allow settles it; the same message again, or another one for it, doesn't.
+        let first = answer(&laptop, &calls[0], 1, true, None);
+        assert_eq!(
+            outcome(&send_one(addr, &laptop, &node_key, first.clone()).await),
+            "approved"
+        );
+        assert_eq!(state_of(&calls[0]), dn_jobs::held::HeldState::Approved);
+        assert_eq!(
+            outcome(&send_one(addr, &laptop, &node_key, first).await),
+            "refused:replayed"
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &other,
+                    &node_key,
+                    answer(&other, &calls[0], 2, true, None)
+                )
+                .await
+            ),
+            "refused:not_held"
+        );
+        // An answer for other arguments settles nothing; the right one denies.
+        let other_args = call_sha256(
+            &calls[1].id.to_string(),
+            &calls[1].tool,
+            "{\"to\":[\"x\"]}",
+            &[],
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[1], 3, true, Some(other_args))
+                )
+                .await
+            ),
+            "refused:call_changed"
+        );
+        assert_eq!(state_of(&calls[1]), dn_jobs::held::HeldState::Held);
+        // An answer that names other origins than the call has is for something else.
+        let with_origin = call_sha256(
+            &calls[1].id.to_string(),
+            &calls[1].tool,
+            &calls[1].arguments,
+            &["mcp:gmail".into()],
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[1], 4, true, Some(with_origin))
+                )
+                .await
+            ),
+            "refused:call_changed"
+        );
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[1], 5, false, None)
+                )
+                .await
+            ),
+            "denied"
+        );
+        assert_eq!(state_of(&calls[1]), dn_jobs::held::HeldState::Denied);
+        // A device that was removed signs nothing, even over a member's connection.
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&gone, &calls[2], 6, true, None)
+                )
+                .await
+            ),
+            "refused:not_a_member"
+        );
+        assert_eq!(state_of(&calls[2]), dn_jobs::held::HeldState::Held);
+        // A call that ran out of time isn't answered.
+        assert_eq!(
+            outcome(
+                &send_one(
+                    addr,
+                    &laptop,
+                    &node_key,
+                    answer(&laptop, &calls[3], 7, true, None)
+                )
+                .await
+            ),
+            "refused:expired"
+        );
+        // Two answers at once settle the call once.
+        let (a, b) = tokio::join!(
+            send_one(
+                addr,
+                &laptop,
+                &node_key,
+                answer(&laptop, &calls[4], 8, true, None)
+            ),
+            send_one(
+                addr,
+                &other,
+                &node_key,
+                answer(&other, &calls[4], 9, false, None)
+            ),
+        );
+        let mut both = [outcome(&a), outcome(&b)];
+        both.sort();
+        assert!(
+            both[0] == "approved" && both[1] == "refused:not_held"
+                || both[0] == "denied" && both[1] == "refused:not_held",
+            "{both:?}"
+        );
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
     async fn request(
         addr: SocketAddr,
         keys: &DeviceKeys,
@@ -2164,8 +2129,14 @@ mod tests {
             .unwrap();
         }
         // As pairing does: the devices join the group too.
-        let regrouped =
-            node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+        let regrouped = node_group(
+            &lock(&node.db),
+            &*node.secrets,
+            &node.keys,
+            "Home server",
+            None,
+        )
+        .unwrap();
         *lock_group(&node.group) = regrouped;
         let addr = node.local_addr().unwrap();
         let stop = Arc::new(Notify::new());
@@ -2302,8 +2273,14 @@ mod tests {
                 .unwrap();
             }
         }
-        let regrouped =
-            node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+        let regrouped = node_group(
+            &lock(&node.db),
+            &*node.secrets,
+            &node.keys,
+            "Home server",
+            None,
+        )
+        .unwrap();
         *lock_group(&node.group) = regrouped;
         (node, laptop, desk, manifests)
     }
@@ -2430,8 +2407,14 @@ mod tests {
                 DeviceList::add(&conn, &phone.public(), "Phone", DeviceKind::Phone, None, 1)
                     .unwrap();
             }
-            let regrouped =
-                node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+            let regrouped = node_group(
+                &lock(&node.db),
+                &*node.secrets,
+                &node.keys,
+                "Home server",
+                None,
+            )
+            .unwrap();
             *lock_group(&node.group) = regrouped;
             let stop = Arc::new(Notify::new());
             Self {
@@ -2782,7 +2765,7 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.4"), "{reason}");
+        assert!(reason.contains("protocol 1.6"), "{reason}");
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();
@@ -3114,8 +3097,14 @@ mod tests {
                     .unwrap();
                 DeviceList::get(&conn, desk.id()).unwrap().unwrap()
             };
-            let regrouped =
-                node_group(&lock(&node.db), &*node.secrets, &node.keys, "Home server").unwrap();
+            let regrouped = node_group(
+                &lock(&node.db),
+                &*node.secrets,
+                &node.keys,
+                "Home server",
+                None,
+            )
+            .unwrap();
             *lock_group(&node.group) = regrouped;
             let last = dn_addons::consent::last_nonce(&lock(&node.db), &twin.id).unwrap();
             let mut body = dn_addons::signed_consent::test_util::consent_body(

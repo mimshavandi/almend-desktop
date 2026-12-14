@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-artifact-resolve-paused"
+description = "Enables the artifact_resolve_paused command without any pre-configured scope."
+commands.allow = ["artifact_resolve_paused"]
+
+[[permission]]
+identifier = "deny-artifact-resolve-paused"
+description = "Denies the artifact_resolve_paused command without any pre-configured scope."
+commands.deny = ["artifact_resolve_paused"]

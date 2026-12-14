@@ -26,11 +26,14 @@ pub mod change;
 pub mod devices;
 pub mod envelope;
 pub mod group;
+pub mod held_answer;
 pub mod hlc;
 pub mod identity;
 pub mod inbox;
 pub mod link;
 pub mod membership;
+pub mod node_call;
+pub mod node_kinds;
 pub mod pairing;
 pub mod pause;
 pub mod records;
@@ -59,6 +62,7 @@ pub fn migrations() -> &'static [&'static str] {
         devices::MIGRATION_NODE_LINK_RELAY,
         signed::MIGRATION,
         pause::MIGRATION,
+        node_call::MIGRATION,
     ]
 }
 

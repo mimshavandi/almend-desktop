@@ -741,6 +741,21 @@ pub async fn artifact_set_grant(
     .await
 }
 
+/// "Keep its permissions?": restore (`keep`) or turn off what a model's version paused.
+#[tauri::command]
+pub async fn artifact_resolve_paused(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    seen_version: u32,
+    keep: bool,
+) -> IpcResult<Vec<dn_core::artifact::ArtifactCapability>> {
+    blocking(&state, move |s| {
+        crate::artifacts::resolve_paused(s, conversation_id, artifact_id, seen_version, keep)
+    })
+    .await
+}
+
 /// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
 #[tauri::command]
 pub async fn artifact_clear_storage(
@@ -1655,6 +1670,22 @@ pub async fn node_unpair(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeO
 #[tauri::command]
 pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
     crate::node::sync_now(state.inner()).await
+}
+
+/// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).
+#[tauri::command]
+pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::status(state.inner()).await
+}
+
+/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// force. Nothing is created otherwise.
+#[tauri::command]
+pub async fn node_role_activate(
+    state: AppStateRef<'_>,
+    licence: String,
+) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::activate(state.inner(), licence).await
 }
 
 /// Forgets the Node on this computer only (a Node that is gone or removed this computer).

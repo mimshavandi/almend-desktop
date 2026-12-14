@@ -35,6 +35,9 @@ pub(crate) fn end_renders(conn: &Connection, artifact_id: &str) -> rusqlite::Res
 pub struct Grant {
     pub capability: ArtifactCapability,
     pub allowed: bool,
+    /// A version the model wrote paused this answer: it counts as no until the person keeps it
+    /// ("Keep its permissions?") or turns it off.
+    pub paused: bool,
     /// RFC 3339.
     pub decided_at: String,
 }
@@ -42,12 +45,18 @@ pub struct Grant {
 fn capability_key(c: ArtifactCapability) -> &'static str {
     match c {
         ArtifactCapability::Storage => "storage",
+        ArtifactCapability::Model => "model",
+        ArtifactCapability::FilesOpen => "files.open",
+        ArtifactCapability::FilesSave => "files.save",
     }
 }
 
 fn parse_capability(s: &str) -> Result<ArtifactCapability> {
     match s {
         "storage" => Ok(ArtifactCapability::Storage),
+        "model" => Ok(ArtifactCapability::Model),
+        "files.open" => Ok(ArtifactCapability::FilesOpen),
+        "files.save" => Ok(ArtifactCapability::FilesSave),
         other => Err(ArtifactError::Corrupt(format!("capability `{other}`"))),
     }
 }
@@ -76,7 +85,7 @@ impl<'c> ArtifactData<'c> {
     /// The person's answers for an artifact, by item.
     pub fn grants(&self, id: Id) -> Result<Vec<Grant>> {
         let mut st = self.conn.prepare(
-            "SELECT capability, allowed, decided_at FROM artifact_grants WHERE artifact_id = ?1 ORDER BY capability",
+            "SELECT capability, allowed, decided_at, paused FROM artifact_grants WHERE artifact_id = ?1 ORDER BY capability",
         )?;
         let rows = st
             .query_map([id.to_string()], |r| {
@@ -84,14 +93,16 @@ impl<'c> ArtifactData<'c> {
                     r.get::<_, String>(0)?,
                     r.get::<_, bool>(1)?,
                     r.get::<_, String>(2)?,
+                    r.get::<_, bool>(3)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         rows.into_iter()
-            .map(|(c, allowed, decided_at)| {
+            .map(|(c, allowed, decided_at, paused)| {
                 Ok(Grant {
                     capability: parse_capability(&c)?,
                     allowed,
+                    paused,
                     decided_at,
                 })
             })
@@ -103,7 +114,7 @@ impl<'c> ArtifactData<'c> {
         Ok(self
             .conn
             .query_row(
-                "SELECT allowed FROM artifact_grants WHERE artifact_id = ?1 AND capability = ?2",
+                "SELECT allowed AND NOT paused FROM artifact_grants WHERE artifact_id = ?1 AND capability = ?2",
                 params![id.to_string(), capability_key(capability)],
                 |r| r.get::<_, bool>(0),
             )
@@ -124,7 +135,7 @@ impl<'c> ArtifactData<'c> {
                 "INSERT INTO artifact_grants (artifact_id, capability, allowed, decided_at)
                  VALUES (?1, ?2, ?3, {NOW})
                  ON CONFLICT (artifact_id, capability) DO UPDATE
-                    SET allowed = excluded.allowed, decided_at = excluded.decided_at
+                    SET allowed = excluded.allowed, paused = 0, decided_at = excluded.decided_at
                  RETURNING decided_at"
             ),
             params![id.to_string(), capability_key(capability), allowed],
@@ -133,8 +144,32 @@ impl<'c> ArtifactData<'c> {
         Ok(Grant {
             capability,
             allowed,
+            paused: false,
             decided_at,
         })
+    }
+
+    /// "Keep its permissions": restore exactly the answers a model's version paused, and
+    /// nothing else. Returns what was restored.
+    pub fn keep_paused(&self, id: Id) -> Result<Vec<ArtifactCapability>> {
+        self.resolve_paused(id, true)
+    }
+
+    /// "Turn them off": the paused answers become no. Returns what was turned off.
+    pub fn turn_off_paused(&self, id: Id) -> Result<Vec<ArtifactCapability>> {
+        self.resolve_paused(id, false)
+    }
+
+    fn resolve_paused(&self, id: Id, keep: bool) -> Result<Vec<ArtifactCapability>> {
+        self.ensure_exists(id)?;
+        let mut st = self.conn.prepare(&format!(
+            "UPDATE artifact_grants SET paused = 0, allowed = ?2, decided_at = {NOW}
+             WHERE artifact_id = ?1 AND paused = 1 RETURNING capability"
+        ))?;
+        let rows = st
+            .query_map(params![id.to_string(), keep], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.iter().map(|c| parse_capability(c)).collect()
     }
 
     /// The storage's epoch: a render records it when it opens, and may use storage only while
@@ -150,6 +185,30 @@ impl<'c> ArtifactData<'c> {
             )
             .optional()?
             .unwrap_or(0))
+    }
+
+    /// Every origin this artifact's storage holds or has held (the store's sticky origins and
+    /// those of values present), so what code reads from it can be treated as carrying them.
+    pub fn storage_origins(&self, id: Id) -> Result<Origins> {
+        let corrupt = |e: String| ArtifactError::Corrupt(format!("storage origins: {e}"));
+        let sticky: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT origins FROM artifact_storage_state WHERE artifact_id = ?1",
+                [id.to_string()],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten();
+        let mut all = Origins::from_json(sticky.as_deref()).map_err(|e| corrupt(e.to_string()))?;
+        let mut st = self.conn.prepare(
+            "SELECT origins FROM artifact_storage WHERE artifact_id = ?1 AND origins IS NOT NULL",
+        )?;
+        for stored in st.query_map([id.to_string()], |r| r.get::<_, String>(0))? {
+            let present = Origins::from_json(Some(&stored?)).map_err(|e| corrupt(e.to_string()))?;
+            all = all.union(&present);
+        }
+        Ok(all)
     }
 
     pub fn get(&self, id: Id, key: &str) -> Result<Option<String>> {
@@ -603,7 +662,8 @@ mod tests {
     fn the_migration_backfills_the_stores_origins() {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
-        let all = crate::store::migrations();
+        // The backfill is the migration before the model-use table and the paused flag.
+        let all = &crate::store::migrations()[..crate::store::migrations().len() - 2];
         for m in &all[..all.len() - 1] {
             c.execute_batch(m).unwrap();
         }
