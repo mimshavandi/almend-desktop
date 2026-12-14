@@ -85,6 +85,8 @@ fn placement(r: &Value) -> String {
     if o.is_null() {
         return "server".into();
     }
+    // Where layers ran is what the engine detected (`gpu_offload`), not what was asked for.
+    let cpu_only = r["gpu_offload"].as_bool() == Some(false);
     let mut parts = vec![];
     match o["moe_offload"]["mode"].as_str() {
         Some("all") => parts.push("experts in RAM".to_string()),
@@ -94,11 +96,18 @@ fn placement(r: &Value) -> String {
         )),
         _ => {}
     }
+    if cpu_only {
+        return "CPU only (no GPU backend)".into();
+    }
     if let Some(g) = o["gpu_layers"].as_u64() {
         parts.push(format!("{g} layers on GPU"));
     }
     if parts.is_empty() {
-        "all on GPU".into()
+        match r["gpu_offload"].as_bool() {
+            Some(true) => "all on GPU".into(),
+            // An older report: only the request was written down.
+            _ => "GPU use not recorded".into(),
+        }
     } else {
         parts.join(", ")
     }
@@ -242,6 +251,27 @@ mod tests {
         );
         // llamacpp sorts before mistralrs within the same model.
         assert!(t.find("llamacpp").unwrap() < t.find("mistralrs").unwrap());
+    }
+
+    #[test]
+    fn placement_is_what_ran_not_what_was_asked_for() {
+        // Asked for all layers on the GPU, but the build found no GPU: CPU only.
+        let mut cpu = local();
+        cpu["options"] = json!({"n_ctx": 720, "gpu_layers": null, "moe_offload": {"mode": "none"}});
+        cpu["gpu_offload"] = false.into();
+        assert!(table(&[cpu.clone()]).contains("| CPU only (no GPU backend) |"));
+        // With a GPU it is all on the GPU.
+        let mut gpu = cpu.clone();
+        gpu["gpu_offload"] = true.into();
+        assert!(table(&[gpu]).contains("| all on GPU |"));
+        // An older report never said: it doesn't claim the GPU.
+        let mut old = cpu;
+        old.as_object_mut().unwrap().remove("gpu_offload");
+        let t = table(&[old]);
+        assert!(
+            t.contains("| GPU use not recorded |") && !t.contains("all on GPU"),
+            "{t}"
+        );
     }
 
     #[test]
