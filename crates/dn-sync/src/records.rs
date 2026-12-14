@@ -915,8 +915,10 @@ pub fn apply(
                         && field_write(&tx, col.name(), id, REDACTED)?.is_none()
                         && col.accepts_removal(&tx, id, fields)?
                     {
-                        // Any failure of a removal of a held record is a skip, never an
-                        // error that stops the inbox: undo what it wrote and go on.
+                        // A removal the store or the protocol refuses is a skip, never an
+                        // error that stops the inbox: undo what it wrote and go on. Any
+                        // other failure (disk, crypto, keys) is kept as an error, so the
+                        // change is tried again and the removal isn't lost.
                         tx.execute_batch("SAVEPOINT removal")?;
                         let done = col
                             .write(&tx, id, fields, &[by(change, REDACTED)])
@@ -932,10 +934,15 @@ pub fn apply(
                                     change.hlc,
                                 )
                             });
-                        if done.is_ok() {
-                            tx.execute_batch("RELEASE removal")?;
-                        } else {
-                            tx.execute_batch("ROLLBACK TO removal; RELEASE removal")?;
+                        match done {
+                            Ok(()) => tx.execute_batch("RELEASE removal")?,
+                            Err(SyncError::Store(_) | SyncError::Protocol(_)) => {
+                                tx.execute_batch("ROLLBACK TO removal; RELEASE removal")?;
+                            }
+                            Err(e) => {
+                                tx.execute_batch("ROLLBACK TO removal; RELEASE removal")?;
+                                return Err(e);
+                            }
                         }
                     }
                     continue;
@@ -1226,15 +1233,16 @@ mod tests {
 
         /// Scans local edits and returns the envelopes not sent yet.
         fn send(&mut self, key: &GroupKey, now: u64) -> Vec<Vec<u8>> {
-            scan(
-                &self.conn,
-                &store_collections(),
-                &self.keys,
-                GROUP,
-                key,
-                now,
-            )
-            .unwrap();
+            self.send_with(&store_collections(), key, now)
+        }
+
+        fn send_with(
+            &mut self,
+            cols: &[&dyn Collection],
+            key: &GroupKey,
+            now: u64,
+        ) -> Vec<Vec<u8>> {
+            scan(&self.conn, cols, &self.keys, GROUP, key, now).unwrap();
             let out = outbox(&self.conn, self.sent).unwrap();
             if let Some((s, _)) = out.last() {
                 self.sent = *s;
@@ -1244,6 +1252,16 @@ mod tests {
 
         /// Receives envelopes, then pumps (scan first, then apply).
         fn take(&mut self, envs: &[Vec<u8>], key: &GroupKey, members: &[PublicIdentity], now: u64) {
+            self.try_take(envs, key, members, now).unwrap();
+        }
+
+        fn try_take(
+            &mut self,
+            envs: &[Vec<u8>],
+            key: &GroupKey,
+            members: &[PublicIdentity],
+            now: u64,
+        ) -> Result<()> {
             let lookup = |a: DeviceId, _: u32| {
                 members
                     .iter()
@@ -1264,7 +1282,7 @@ mod tests {
                 |e| open_envelope(e, key, lookup),
                 now,
             )
-            .unwrap();
+            .map(|_| ())
         }
 
         fn chats(&self) -> Vec<(String, String, Option<String>)> {
@@ -1419,6 +1437,76 @@ mod tests {
         assert_eq!(b.chats()[0].1, "Later");
     }
 
+    /// `Messages`, except that a removed message is read with `web_citations: "[]"`.
+    struct Loud;
+    impl Collection for Loud {
+        fn name(&self) -> &'static str {
+            Messages.name()
+        }
+        fn log_kind(&self) -> Kind {
+            Messages.log_kind()
+        }
+        fn kind(&self) -> CollectionKind {
+            Messages.kind()
+        }
+        fn read(&self, conn: &Connection, id: &str) -> Result<Option<Map<String, Value>>> {
+            let mut m = Messages.read(conn, id)?;
+            if let Some(f) = m.as_mut()
+                && f.get("redacted_at").is_some_and(|v| !v.is_null())
+            {
+                f.insert("web_citations".into(), Value::String("[]".into()));
+            }
+            Ok(m)
+        }
+        fn write(
+            &self,
+            conn: &Connection,
+            id: &str,
+            fields: &Map<String, Value>,
+            written: &[Written<'_>],
+        ) -> Result<()> {
+            Messages.write(conn, id, fields, written)
+        }
+        fn purge(&self, conn: &Connection, id: &str, at_ms: i64) -> Result<()> {
+            Messages.purge(conn, id, at_ms)
+        }
+        fn parent(&self, f: &Map<String, Value>) -> Option<(&'static str, String)> {
+            Messages.parent(f)
+        }
+    }
+
+    /// A failure that isn't a refusal (the disk, say) isn't a skip: the removal stays
+    /// pending and applies on the next run.
+    #[test]
+    fn a_removal_that_hits_a_db_error_is_tried_again_not_lost() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("a secret")).unwrap();
+        let marker = tag_and_marker(&a.conn, &m.id.to_string());
+        b.take(&a.send(&key, NOW), &key, &members, NOW);
+        a.conn
+            .execute(
+                "UPDATE store_messages SET content = ?2, redacted_at = 5, updated_at = 5 WHERE id = ?1",
+                rusqlite::params![m.id.to_string(), marker],
+            )
+            .unwrap();
+        let removal = a.send(&key, NOW + 1);
+        // The disk fails while B writes it.
+        b.conn
+            .execute_batch(
+                "CREATE TRIGGER disk_full BEFORE UPDATE ON store_messages
+                 BEGIN SELECT RAISE(ABORT, 'database or disk is full'); END;",
+            )
+            .unwrap();
+        let err = b.try_take(&removal, &key, &members, NOW + 2).unwrap_err();
+        assert!(matches!(err, SyncError::Db(_)), "{err:?}");
+        assert!(!chat::list_messages(&b.conn, c.id).unwrap()[0].redacted);
+        // The disk recovers: the same change applies on the next run.
+        b.conn.execute_batch("DROP TRIGGER disk_full").unwrap();
+        b.try_take(&[], &key, &members, NOW + 3).unwrap();
+        assert!(chat::list_messages(&b.conn, c.id).unwrap()[0].redacted);
+    }
+
     /// A removal that looks right but is refused inside the write (citations on a redacted
     /// row; a chat that isn't here) is skipped too, and the next change still applies.
     #[test]
@@ -1435,22 +1523,20 @@ mod tests {
                 .execute_batch("DROP TRIGGER IF EXISTS store_incognito_conversation_fixed")
                 .ok();
             if variant == 0 {
-                // A sender's own rows never show citations on a removal, so craft the
-                // fields: the receiver must refuse it before and inside the write.
-                let mut f = to_map(
-                    &sync_rows::message(&b.conn, &m.id.to_string())
-                        .unwrap()
-                        .unwrap(),
-                )
-                .unwrap();
-                f.insert("content".into(), Value::String(marker.clone()));
-                f.insert("redacted_at".into(), Value::from(5));
-                f.insert("web_citations".into(), Value::String("[]".into()));
-                assert!(
-                    !Messages
-                        .accepts_removal(&b.conn, &m.id.to_string(), &f)
-                        .unwrap()
-                );
+                a.conn
+                    .execute(
+                        "UPDATE store_messages SET content = ?2, redacted_at = 5, updated_at = 5 WHERE id = ?1",
+                        rusqlite::params![m.id.to_string(), marker],
+                    )
+                    .unwrap();
+                // A compromised sender whose removal also carries (empty) citations.
+                let bad = a.send_with(&[&Projects, &Chats, &Loud], &key, NOW + 1);
+                b.take(&bad, &key, &members, NOW + 2);
+                assert!(!chat::list_messages(&b.conn, c.id).unwrap()[0].redacted);
+                chat::rename_conversation(&a.conn, c.id, "Later").unwrap();
+                let next = a.send(&key, NOW + 3);
+                b.take(&next, &key, &members, NOW + 4);
+                assert_eq!(b.chats()[0].1, "Later");
                 continue;
             } else {
                 a.conn.execute_batch("PRAGMA foreign_keys = OFF").unwrap();
