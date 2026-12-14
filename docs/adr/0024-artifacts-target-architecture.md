@@ -533,7 +533,7 @@ Licences below were read from each project's own licence file or registry field,
 | python-docx, python-pptx, openpyxl | MIT | Depend; independent readers that check our files' text, sheets and formulas |
 | XlsxWriter and `rust_xlsxwriter` tests | BSD-2-Clause; MIT or Apache-2.0 | Adapt the pattern of comparing output with files made by Excel |
 | LibreOffice headless | MPL-2.0 and LGPL-3.0+ for the code (a GPL-3.0 notice file is also in the repository) | A separate CI program for round trips and page images; never linked or bundled |
-| veraPDF | GPL-3.0 and MPL-2.0 (dual) | A CI program, under its MPL-2.0 option, for PDF/UA and PDF/A checks; never bundled |
+| veraPDF | GPL-3.0 and MPL-2.0 (dual) | A CI program, under its MPL-2.0 option, for PDF/UA and PDF/A checks; never bundled; a documented check for now, and in CI only after the owner approves the workflow change (Amendment B.8) |
 | qpdf, `pdf.js` | Apache-2.0 | CI structure checks and render checks |
 | axe-core | MPL-2.0 | A dev dependency for the renderers' accessibility tests; unmodified use is fine |
 | poppler (`pdftoppm`, `pdftotext`) | Not read (understood to be GPL) | A CI program only |
@@ -550,7 +550,7 @@ No real-world corpus (Apache POI's test files, GovDocs, SafeDocs) is redistribut
 - **Slides** has no open model to adopt. PptxGenJS's objects (MIT) and Google's Slides API page-element shapes (read for ideas only; not copied) are the references.
 - **Read for ideas only:** Lexical and Slate (MIT, nothing gained over Tiptap), JSON Canvas (MIT, too small for Board, possible later as an import), Marp, Slidev and reveal.js (MIT, Markdown-based, possible later as an import), Pandoc's AST (GPL-2.0).
 
-**What this changes in the amendment.** The quality loop's scripts in those skills are Python meant for a skill sandbox, and ours run in Rust on the device, so we reuse their checklists, report formats and grader structure, not the scripts. A.4b's converter becomes a validator. The CI list in A.10 gains OOXML-Validator, python-docx, python-pptx, openpyxl, veraPDF, qpdf and axe-core. Each is listed with its licence in `docs/dependencies.md` as a CI-only tool when its step adds it, and anything adapted from the skills is credited ("adapted from anthropics/skills, Apache-2.0, commit …") in the file that uses it and in `docs/dependencies.md`.
+**What this changes in the amendment.** The quality loop's scripts in those skills are Python meant for a skill sandbox, and ours run in Rust on the device, so we reuse their checklists, report formats and grader structure, not the scripts. A.4b's converter becomes a validator. The CI list in A.10 gains OOXML-Validator, python-docx, python-pptx, openpyxl, veraPDF, qpdf and axe-core. Each is listed with its licence in `docs/dependencies.md` as a CI-only tool when its step adds it, and anything adapted from the skills is credited ("adapted from anthropics/skills, Apache-2.0, commit …") in the file that uses it and in `docs/dependencies.md`. veraPDF is a documented check until the owner approves adding it to CI (Amendment B.8).
 
 ### A.11 Threat model changes
 
@@ -650,6 +650,8 @@ For **Docs only**, write the PDF ourselves from the validated document with `kri
 
 The engine path stays for Docs too, as **Print…** (the system dialog), because that is what people expect from "print". The export dialog says which one it is: "PDF (tagged for screen readers)" and "Print…". The dialog names what each gives and what it doesn't.
 
+This builds its own layout although option E (Typst) was rejected as a second layout engine, because the cost differs: Typst brings a few hundred packages and two advisories (RUSTSEC-2026-0194 and RUSTSEC-2026-0195), while `krilla` brings a small permissive tree (66 crates, no advisories) and the layout stays ours to test, with B.6's structure comparison holding it to the screen renderer.
+
 ### B.3 What our layout has to do
 
 `krilla` writes pages; it does not lay text out. We would write, in a new crate (`dn-docpdf`, no `unsafe`, no window needed, so the Node can run it too):
@@ -692,7 +694,7 @@ The spike is a throw-away project, not in the repository: one document with a he
 
 ### B.8 Checking it
 
-CI runs veraPDF with the PDF/UA-1 profile (MPL-2.0 option, run as a separate program, never shipped) on the fixed test document, and `qpdf --check` and `pdftotext` for text order. veraPDF needs a Java runtime, which CI has. A.4's engine PDF is checked the same way, and the check is expected to report it as untagged; the dialog says so.
+For now veraPDF with the PDF/UA-1 profile is a **documented check**, run by hand (step and result in the PR that builds `dn-docpdf`); running it in CI is a later step that needs the owner's approval of a workflow change. The check is (MPL-2.0 option, a separate program, never shipped) on the fixed test document, and `qpdf --check` and `pdftotext` for text order. veraPDF needs a Java runtime, which CI has. A.4's engine PDF is checked the same way, and the check is expected to report it as untagged; the dialog says so.
 
 ### B.9 What it still won't cover
 
