@@ -106,9 +106,7 @@ describe("ArtifactPermissions", () => {
 
   it("reads the grants again when the shown version changes, so a pause shows without reopening", async () => {
     const { api, calls } = fake();
-    const props = {} as { rerender: ReturnType<typeof setup>["rerender"] };
     const s = setup(api, { version: 1 });
-    props.rerender = s.rerender;
     await waitFor(() => expect(calls.filter((c) => c === "read")).toHaveLength(1));
     s.rerender(
       <TooltipProvider>
