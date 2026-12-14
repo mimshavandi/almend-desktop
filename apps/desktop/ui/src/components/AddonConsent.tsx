@@ -51,7 +51,7 @@ export function AddonConsent({
   // Services with data rules whose content it may read, chosen here (ADR-0022 Amendment A).
   // On a Node, the ones it reads already are listed ticked, and signed again only if left so.
   const [origins, setOrigins] = useState<Set<string>>(
-    new Set(node === undefined ? [] : (request.origins ?? []).filter((o) => o.granted).map((o) => o.origin)),
+    new Set(node === undefined ? [] : (request.origins ?? []).filter((o) => o.granted && o.keepable !== false).map((o) => o.origin)),
   );
   const [chatsAll, setChatsAll] = useState(false);
   const [chatProjects, setChatProjects] = useState<Set<Id>>(new Set());
@@ -238,6 +238,7 @@ export function AddonConsent({
                 type="checkbox"
                 id={id}
                 checked={origins.has(o.origin)}
+                disabled={o.keepable === false}
                 aria-describedby={`${id}-d`}
                 onChange={(e) =>
                   setOrigins((s) => {
@@ -252,6 +253,7 @@ export function AddonConsent({
               <div className="addon-check-more">
                 <span id={`${id}-d`} className="dn-help">
                   {node === undefined ? originHelp(request.name, o.service, false) : nodeOriginHelp(request.name, o.service, node)}
+                  {o.note !== undefined && o.note !== null ? ` ${o.note}` : ""}
                 </span>
               </div>
             </li>

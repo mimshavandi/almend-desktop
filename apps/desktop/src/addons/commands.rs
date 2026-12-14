@@ -243,7 +243,12 @@ pub async fn node_addons(state: AppStateRef<'_>) -> IpcResult<super::node_addons
         (id, service)
     })
     .collect();
-    Ok(super::node_addons::view(&l.node, l.jobs_paused, &l.addons, &servers))
+    Ok(super::node_addons::view(
+        &l.node,
+        l.jobs_paused,
+        &l.addons,
+        &servers,
+    ))
 }
 
 /// Pauses or resumes every background job on the Node: signed here, sent once, never queued
