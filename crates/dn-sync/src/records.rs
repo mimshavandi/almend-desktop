@@ -439,6 +439,14 @@ pub(crate) fn record_field(
     Ok(())
 }
 
+/// The write that marks an appended record as removed (a redaction), beside its own `""`.
+pub(crate) const REDACTED: &str = "redacted";
+
+/// Whether an appended record is a removed one.
+pub(crate) fn is_redacted(fields: &Map<String, Value>) -> bool {
+    fields.get("redacted_at").is_some_and(|v| !v.is_null())
+}
+
 pub(crate) fn is_purged(conn: &Connection, col: &str, id: &str) -> Result<bool> {
     Ok(conn
         .query_row(
@@ -598,7 +606,12 @@ fn emit(
     }
     match col.kind() {
         CollectionKind::Append => {
-            if field_write(tx, name, id, "")?.is_some() {
+            let sent = field_write(tx, name, id, "")?.is_some();
+            // A record that never changes still can be removed (a redaction, ADR-0022): that
+            // is sent once more, marked by its own write, so every copy loses the content.
+            let removed = is_redacted(&now);
+            let removal_sent = field_write(tx, name, id, REDACTED)?.is_some();
+            if sent && !(removed && !removal_sent) {
                 return Ok(()); // Already sent, or received from another device.
             }
             b.push(Op::Append {
@@ -606,8 +619,14 @@ fn emit(
                 id: id.to_owned(),
                 value: Value::Object(now),
             });
-            b.fields
-                .push((name, id.to_owned(), String::new(), Value::Null));
+            if !sent {
+                b.fields
+                    .push((name, id.to_owned(), String::new(), Value::Null));
+            }
+            if removed {
+                b.fields
+                    .push((name, id.to_owned(), REDACTED.to_owned(), Value::Null));
+            }
         }
         CollectionKind::Fields(spec) => {
             let mut changed = BTreeMap::new();
@@ -809,9 +828,26 @@ pub fn apply(
                 let Value::Object(fields) = value else {
                     return Err(SyncError::Protocol("an appended record isn't an object"));
                 };
-                if is_purged(&tx, col.name(), id)?
-                    || field_write(&tx, col.name(), id, "")?.is_some()
-                {
+                if is_purged(&tx, col.name(), id)? {
+                    continue;
+                }
+                let removed = is_redacted(fields);
+                if field_write(&tx, col.name(), id, "")?.is_some() {
+                    // Here already. Only a removal changes it, once; an older device or
+                    // Node never sends one, and one that gets this skips it as before.
+                    if removed && field_write(&tx, col.name(), id, REDACTED)?.is_none() {
+                        col.write(&tx, id, fields, &[by(change, REDACTED)])?;
+                        record_field(
+                            &tx,
+                            col,
+                            id,
+                            REDACTED,
+                            &Value::Null,
+                            change.author,
+                            change.seq,
+                            change.hlc,
+                        )?;
+                    }
                     continue;
                 }
                 if let Some((pc, pid)) = col.parent(fields)
@@ -819,17 +855,23 @@ pub fn apply(
                 {
                     continue; // Its parent was deleted for good: a delete wins.
                 }
-                col.write(&tx, id, fields, &[by(change, "")])?;
-                record_field(
-                    &tx,
-                    col,
-                    id,
-                    "",
-                    &Value::Null,
-                    change.author,
-                    change.seq,
-                    change.hlc,
-                )?;
+                if removed {
+                    col.write(&tx, id, fields, &[by(change, ""), by(change, REDACTED)])?;
+                } else {
+                    col.write(&tx, id, fields, &[by(change, "")])?;
+                }
+                for field in [""].into_iter().chain(removed.then_some(REDACTED)) {
+                    record_field(
+                        &tx,
+                        col,
+                        id,
+                        field,
+                        &Value::Null,
+                        change.author,
+                        change.seq,
+                        change.hlc,
+                    )?;
+                }
             }
             Op::Put {
                 collection: c,
@@ -1176,6 +1218,30 @@ mod tests {
         // B's own scan finds nothing new: applied writes aren't sent back.
         assert!(b.send(&key, NOW).is_empty());
         assert!(a.send(&key, NOW).is_empty());
+    }
+
+    /// A redaction after a message was synced reaches the other device once, and doesn't
+    /// come back.
+    #[test]
+    fn a_later_redaction_reaches_the_other_device_once() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("a secret")).unwrap();
+        let e = a.send(&key, NOW);
+        b.take(&e, &key, &members, NOW);
+        a.conn
+            .execute(
+                "UPDATE store_messages SET content = ?2, redacted_at = 5, updated_at = 5 WHERE id = ?1",
+                rusqlite::params![m.id.to_string(), r#"[{"type":"text","text":"[removed]"}]"#],
+            )
+            .unwrap();
+        let e = a.send(&key, NOW + 1);
+        assert_eq!(e.len(), 1);
+        b.take(&e, &key, &members, NOW + 2);
+        let got = chat::list_messages(&b.conn, c.id).unwrap();
+        assert!(got[0].redacted && !got[0].text().contains("secret"));
+        assert!(a.send(&key, NOW + 3).is_empty(), "sent once");
+        assert!(b.send(&key, NOW + 3).is_empty(), "not sent back");
     }
 
     #[test]

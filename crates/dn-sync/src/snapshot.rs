@@ -461,6 +461,8 @@ pub fn install(
         if records::is_purged(&tx, col.name(), &r.id)? {
             continue;
         }
+        let mut applied_removal = false;
+        let held_before = records::field_write(&tx, col.name(), &r.id, "")?.is_some();
         let written = r
             .writes
             .iter()
@@ -477,6 +479,17 @@ pub fn install(
             CollectionKind::Append => {
                 if records::field_write(&tx, col.name(), &r.id, "")?.is_none() {
                     col.write(&tx, &r.id, &r.fields, &written)?;
+                } else if records::is_redacted(&r.fields)
+                    && records::field_write(&tx, col.name(), &r.id, records::REDACTED)?.is_none()
+                {
+                    // Held here unremoved: apply the removal, and record it as applied.
+                    let removal: Vec<Written> = written
+                        .iter()
+                        .filter(|w| w.field == records::REDACTED)
+                        .copied()
+                        .collect();
+                    col.write(&tx, &r.id, &r.fields, &removal)?;
+                    applied_removal = true;
                 }
             }
             CollectionKind::Fields(spec) => {
@@ -491,6 +504,10 @@ pub fn install(
             }
         }
         for w in &r.writes {
+            // A removal not applied here (the copy was held and isn't removed) isn't recorded.
+            if w.field == records::REDACTED && held_before && !applied_removal {
+                continue;
+            }
             let value = if w.field.is_empty() {
                 Value::Null
             } else {

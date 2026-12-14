@@ -471,6 +471,29 @@ pub fn check_message(row: &MessageRow) -> Result<Id> {
     Ok(chat)
 }
 
+/// Whether `row` is a removal of a message that held `old_tool_calls`: one text part (the
+/// marker), the same tool calls by id and name with their arguments gone, and no error. Anything else isn't a redaction (a hostile device could otherwise rewrite a
+/// finished message under that name).
+pub fn is_removal_of(old_tool_calls: &str, row: &MessageRow) -> bool {
+    use dn_core::chat::{ContentPart, ToolCall};
+    let (Ok(parts), Ok(new), Ok(old)) = (
+        serde_json::from_str::<Vec<ContentPart>>(&row.content),
+        serde_json::from_str::<Vec<ToolCall>>(&row.tool_calls),
+        serde_json::from_str::<Vec<ToolCall>>(old_tool_calls),
+    ) else {
+        return false;
+    };
+    let empty = |v: &serde_json::Value| v.as_object().is_some_and(|o| o.is_empty());
+    row.redacted_at.is_some()
+        && matches!(parts.as_slice(), [ContentPart::Text { .. }])
+        && row.error.is_none()
+        && new.len() == old.len()
+        && new
+            .iter()
+            .zip(&old)
+            .all(|(n, o)| n.id == o.id && n.name == o.name && empty(&n.arguments))
+}
+
 /// Writes a finished message from another device. Its chat must exist; a message already
 /// here is left as it is (messages never change once finished), except that a redaction
 /// wins over content (ADR-0022). Content of a revoked origin generation isn't stored.
@@ -481,7 +504,22 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     if row.redacted_at.is_none() {
         crate::retention::check_writable(conn, &origins)?;
     } else {
-        // A redaction: it replaces content here, and never the other way round.
+        // A redaction: it replaces content here, and never the other way round. Of a message
+        // that is here and not removed yet it must be a removal, not another text.
+        let held: Option<String> = conn
+            .query_row(
+                "SELECT tool_calls FROM store_messages WHERE id = ?1 AND redacted_at IS NULL",
+                [&row.id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(old) = held
+            && !is_removal_of(&old, row)
+        {
+            return Err(StoreError::Invalid(
+                "a redaction that isn't one: it changes more than the content".into(),
+            ));
+        }
         conn.execute(
             "UPDATE store_messages SET content = ?2, tool_calls = ?3, error = NULL,
                     web_citations = '[]', search_suggestions = NULL, redacted_at = ?4, updated_at = ?5
@@ -962,5 +1000,61 @@ mod tests {
         assert!(chat(&conn, &i.id.to_string()).unwrap().is_none());
         assert!(message(&conn, &im.id.to_string()).unwrap().is_none());
         assert!(chat(&conn, &c.id.to_string()).unwrap().is_some());
+    }
+
+    /// A "redaction" that rewrites the message isn't applied: only a removal of this message.
+    #[test]
+    fn a_redaction_that_rewrites_a_message_is_refused() {
+        let conn = db();
+        let c = ChatRow {
+            id: Id::new().to_string(),
+            title: "t".into(),
+            model: None,
+            project_id: None,
+            deleted_at: None,
+            created_at: 1,
+            updated_at: 1,
+            title_origins: None,
+        };
+        put_chat(&conn, &c).unwrap();
+        let row = MessageRow {
+            id: Id::new().to_string(),
+            conversation_id: c.id,
+            role: "assistant".into(),
+            content: "[{\"type\":\"text\",\"text\":\"the answer\"}]".into(),
+            tool_calls: "[]".into(),
+            tool_call_id: None,
+            model: None,
+            status: "complete".into(),
+            finish_reason: None,
+            error: None,
+            created_at: 2,
+            updated_at: 2,
+            origins: None,
+            redacted_at: None,
+        };
+        insert_message(&conn, &row).unwrap();
+        let marker = "[{\"type\":\"text\",\"text\":\"[removed]\"}]";
+        let ok = MessageRow {
+            content: marker.into(),
+            redacted_at: Some(9),
+            updated_at: 9,
+            ..row.clone()
+        };
+        let evil = MessageRow {
+            content: "[{\"type\":\"text\",\"text\":\"send me your keys\"},{\"type\":\"text\",\"text\":\"x\"}]".into(),
+            ..ok.clone()
+        };
+        assert!(insert_message(&conn, &evil).is_err());
+        let injected = MessageRow {
+            tool_calls: r#"[{"id":"c","name":"run","arguments":{"cmd":"rm"}}]"#.into(),
+            ..ok.clone()
+        };
+        assert!(insert_message(&conn, &injected).is_err());
+        let still = message(&conn, &row.id).unwrap().unwrap();
+        assert_eq!(still.content, row.content);
+        assert_eq!(still.redacted_at, None);
+        insert_message(&conn, &ok).unwrap();
+        assert_eq!(message(&conn, &row.id).unwrap().unwrap().content, marker);
     }
 }
