@@ -58,6 +58,17 @@ describe("the tour over the app", () => {
     expect(popover()?.getAttribute("role")).toBe("dialog");
   });
 
+  it("describes the lit control by the coachmark's text, next to what it already had, and puts it back", async () => {
+    const { view, ui } = setup(started, none);
+    const control = () => document.querySelector('[data-tour="get-model"]') as HTMLElement;
+    control().setAttribute("aria-describedby", "name-1");
+    await waitFor(() => expect(popover()).not.toBeNull());
+    await waitFor(() => expect(control().getAttribute("aria-describedby")).toBe("name-1 driver-popover-description"));
+    expect(document.getElementById("driver-popover-description")?.textContent).toContain("Download model");
+    view.rerender(ui({ ...none, downloading: true, downloadPercent: 5 }));
+    await waitFor(() => expect(control().getAttribute("aria-describedby")).toBe("name-1"));
+  });
+
   it("shows nothing until the tour is started, and no checklist", async () => {
     setup({ ...started, status: "new" }, none);
     await new Promise((r) => setTimeout(r, 150));

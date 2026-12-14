@@ -218,6 +218,7 @@ function useCoachmark(c: Coachmark) {
   const latest = useRef(c);
   latest.current = c;
   const drv = useRef<Driver | null>(null);
+  const stopDescribing = useRef<() => void>(() => {});
 
   useEffect(() => {
     const id = c.active;
@@ -232,8 +233,25 @@ function useCoachmark(c: Coachmark) {
       const el = document.querySelector(target(id));
       const copy = COPY[id];
       const action = ACTION.has(id);
+      // driver.js leaves the lit control without the coachmark's text as its description: add it
+      // (next to any description the control already has) and put the control back as it was.
+      let lit: { el: Element; before: string | null } | null = null;
+      const restore = () => {
+        if (lit === null) return;
+        if (lit.before === null) lit.el.removeAttribute("aria-describedby");
+        else lit.el.setAttribute("aria-describedby", lit.before);
+        lit = null;
+      };
+      stopDescribing.current = restore;
       const d = driver({
         animate: false,
+        onHighlighted: (e) => {
+          if (e === undefined) return;
+          const before = e.getAttribute("aria-describedby");
+          lit = { el: e, before };
+          e.setAttribute("aria-describedby", [before, "driver-popover-description"].filter(Boolean).join(" "));
+        },
+        onDestroyed: restore,
         smoothScroll: false,
         overlayOpacity: 0.5,
         // The background stays inert while a step waits for a real action; Skip tour is always there.
@@ -291,6 +309,7 @@ function useCoachmark(c: Coachmark) {
       const d = drv.current;
       drv.current = null;
       if (d?.isActive()) d.destroy();
+      stopDescribing.current();
     };
   }, [c.active, c.waiting, c.screen]);
 }
