@@ -327,6 +327,32 @@ pub fn apply_remove(
     unreadable_or(result, unreadable)
 }
 
+/// What [`apply_remove`] would say about the revision and the nonce, read-only and without
+/// spending anything: a removal that names an older revision is `Superseded`, one whose nonce
+/// was already used is `Replayed`. The Node asks before it ends a sign-in, so a stale or
+/// replayed removal can't wipe the current tokens and then be refused.
+pub fn check_remove(
+    conn: &Connection,
+    envelope: &signed::Envelope,
+    server: &str,
+    now_ms: i64,
+) -> Result<(), ApplyError> {
+    if revision(conn, server)? != envelope.replaces {
+        return Err(ApplyRefusal::Superseded.into());
+    }
+    // Nonces past their expiry are pruned by an apply, so they don't count here either.
+    let recorded: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sync_signed_nonces
+         WHERE signer = ?1 AND nonce = ?2 AND expires_at >= ?3)",
+        rusqlite::params![envelope.signer.to_hex(), envelope.nonce.as_slice(), now_ms],
+        |r| r.get(0),
+    )?;
+    if recorded {
+        return Err(ApplyRefusal::Replayed.into());
+    }
+    Ok(())
+}
+
 /// Applies a verified `dn-connect-signin v1`: only its nonce is recorded, so a start is used
 /// once. Nothing else is written; the pending sign-in lives in the Node's memory.
 pub fn apply_signin(
