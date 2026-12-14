@@ -812,7 +812,7 @@ Token counts are **estimates at about four characters per token**, to be measure
 
 Each step is its own PR with tests, and screens go to the Design System before they are built. The first slice is small on purpose: it proves the idea on the one case the owner saw.
 
-1. **C1: the Lisbon slice.** The always-on rule and the shorter tool description; `artifact_guide` with progressive loading; the app using `SKILL.local.md`; `artifact-design` and `artifact-checklist` with their templates (built in CI); the static check "asked for `storage` but never used it"; **`dn eval artifacts` with case 1** run on the local and cloud models the owner names. *No pane change.*
+1. **C1: the Lisbon slice.** The always-on rule and the shorter tool description; `artifact_guide` with progressive loading; the app using `SKILL.local.md`; `artifact-design` and `artifact-checklist` with their templates (built in CI); the static check "asked for `storage` but never used it"; **wiring `dn-skillscan` into skill loading** (a CI check over the built-in skills, and a scan of a person's own skills when they load); **`dn eval artifacts` with case 1** run on the local and cloud models the owner names. *No pane change.*
 2. **C2: the render report and one repair round,** then the second round. *Design System: the "Checked" line and its wording.*
 3. **C3: the other kinds** (tracker, table, dashboard, form, plan), each with its template and its first 8 eval cases.
 4. **C4: the pane's "Remembers its data" line** (C.4), if the owner wants it. *Design System first.*
@@ -827,7 +827,7 @@ Moving A.6's typed-document guides into skills (C.3.1) goes in with A1's guide w
 - **Templates are artifacts.** They run in the same sandbox, ask for the same capabilities, and go through the same checks. A template can't be a way around a permission.
 - **Stored values are untrusted** (they came from the artifact, and from sync or a shared store later). The rule "never render a stored or model string as HTML" is in `artifact-design` and is a static check.
 - **The repair run is isolated** (C.5): page-controlled text goes only to a run with `artifact_update` and `artifact_guide`, never into the chat's tools or its text.
-- **Skill text reaches the model only as a tool result,** a person's own skills included. It can't change tool approval, which the runtime enforces (`allowed-tools` only narrows). **All skills pass `dn-skillscan`,** the built-in ones in CI and a person's own when they are loaded.
+- **Skill text reaches the model only as a tool result,** a person's own skills included. It can't change tool approval, which the runtime enforces (`allowed-tools` only narrows). **All skills will pass `dn-skillscan`,** the built-in ones in CI and a person's own when they are loaded. **Today nothing outside `crates/dn-skillscan` calls it,** so this wiring is part of C1 (C.9).
 - **The repair run's `artifact_guide` loads only built-in `artifact-*` skills,** never a person's own, so page-controlled text can't steer it to a skill it didn't choose.
 - **A repair or a template can't widen capabilities** (C.5): anything new asks the person again, as §4 says for a new version.
 - **No new capability, no new bridge method, no loosened CSP.**
