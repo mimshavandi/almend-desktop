@@ -50,6 +50,7 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
     compute: null,
   });
   const api = {
+    freePlanPresets: async () => [],
     serverAddress: async (url: string) => {
       const host = new URL(url).hostname;
       if (host === "localhost") return { place: "this_computer", named: false };

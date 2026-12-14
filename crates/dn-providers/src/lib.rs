@@ -18,6 +18,7 @@ mod http;
 pub mod limits;
 mod openai;
 pub mod policy;
+pub mod presets;
 pub mod resolver;
 mod responses;
 mod servers;

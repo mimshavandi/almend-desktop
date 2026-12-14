@@ -3,6 +3,8 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  FreePlanPreset,
+  Region,
   VoiceSettings,
   VoiceStatus,
   AddonViewSummary,
@@ -265,6 +267,10 @@ interface Commands {
     args: { name: string; baseUrl: string; apiKey: string | null; forwards: boolean | null };
     ret: ModelCatalog;
   };
+  free_plan_presets: { args: Record<string, never>; ret: FreePlanPreset[] };
+  add_free_plan_server: { args: { presetId: string; apiKey: string }; ret: ModelCatalog };
+  set_gemini_region: { args: { region: Region }; ret: ModelCatalog };
+  check_provider_key: { args: { providerId: string }; ret: number };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -583,6 +589,10 @@ export const api = {
   restoreProviderKey: (providerId: string) => call("restore_provider_key", { providerId }),
   addRemoteServer: (name: string, baseUrl: string, apiKey: string | null, forwards: boolean | null) =>
     call("add_remote_server", { name, baseUrl, apiKey, forwards }),
+  freePlanPresets: () => call("free_plan_presets", {}),
+  addFreePlanServer: (presetId: string, apiKey: string) => call("add_free_plan_server", { presetId, apiKey }),
+  setGeminiRegion: (region: Region) => call("set_gemini_region", { region }),
+  checkProviderKey: (providerId: string) => call("check_provider_key", { providerId }),
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),

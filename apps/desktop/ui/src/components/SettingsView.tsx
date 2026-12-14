@@ -2,6 +2,7 @@ import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Mic, Server, Sl
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
+import { FreePlansCard, GeminiRegionRow } from "./FreePlans";
 import {
   errorMessage,
   type AddonViewSummary,
@@ -476,6 +477,7 @@ function ModelsPage({
         )}
         {shown !== "device" && <KeychainNotice api={api} status={catalog.keychain} onCatalog={onCatalog} />}
         {shown === "servers" && <RemoteServersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
+        {shown === "providers" && <FreePlansCard api={api} catalog={catalog} onCatalog={onCatalog} />}
         {shown === "providers" && (
           <section className="card" aria-labelledby="keys-h">
             <h2 id="keys-h">Provider keys</h2>
@@ -487,6 +489,9 @@ function ModelsPage({
             {catalog.providers.map((p) => (
               <Fragment key={p.id}>
                 <ProviderRow api={api} provider={p} onCatalog={onCatalog} />
+                {p.key === "saved" && p.id === "gemini" && (
+                  <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />
+                )}
                 {p.key === "saved" && <ProviderModels api={api} catalog={catalog} provider={p} />}
               </Fragment>
             ))}

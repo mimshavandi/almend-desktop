@@ -553,6 +553,16 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .row-note-offer > .dn-help { flex: 1 1 calc(var(--dn-space-16) * 4); }
 /* A provider's models under its key, each with "Set as default" (#219). */
 .provider-models { list-style: none; margin: 0; padding: 0 0 0 var(--dn-space-4); }
+/* Free-plan presets (#854, Design System FreePlanProviders). */
+.free-plans { display: grid; gap: var(--dn-space-2); margin-top: var(--dn-space-3); }
+.free-plan { padding: var(--dn-space-3); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); }
+.free-plan:has(input:checked) { border-color: var(--dn-color-accent); }
+.free-plan-main { display: flex; gap: var(--dn-space-3); align-items: flex-start; cursor: pointer; }
+.free-plan-main > span { display: flex; flex-direction: column; gap: var(--dn-space-1); }
+.free-plan-data { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); margin-top: var(--dn-space-2); }
+.free-plan-checked { display: block; margin-top: var(--dn-space-1); color: var(--dn-color-text-subtle); }
+.free-plan-setup { margin-top: var(--dn-space-4); display: grid; gap: var(--dn-space-3); }
+.free-plan-region { border: 0; padding: 0; margin: 0; display: grid; gap: var(--dn-space-1); }
 /* A model's context size (design ContextSize). */
 .context-size { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 .context-size-form { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--dn-space-2); }
