@@ -10,7 +10,8 @@ When you ask for something you'd keep or use, like a web page, a small app, a di
 | React | A small interactive app |
 | SVG | An image |
 | Diagram | A diagram drawn from a text description (Mermaid) |
-| Document | Formatted text (Markdown) |
+| Markdown | Formatted text written in Markdown |
+| Document | A formatted page built from fixed parts, such as headings, lists and tables (see [Documents](#documents)) |
 | Code | Source code |
 
 ## Documents
