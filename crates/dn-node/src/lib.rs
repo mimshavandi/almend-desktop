@@ -2765,7 +2765,7 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.6"), "{reason}");
+        assert!(reason.contains("protocol 1.7"), "{reason}");
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();

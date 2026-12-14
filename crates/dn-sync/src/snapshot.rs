@@ -481,6 +481,7 @@ pub fn install(
                     col.write(&tx, &r.id, &r.fields, &written)?;
                 } else if records::is_redacted(&r.fields)
                     && records::field_write(&tx, col.name(), &r.id, records::REDACTED)?.is_none()
+                    && col.accepts_removal(&tx, &r.id, &r.fields)?
                 {
                     // Held here unremoved: apply the removal, and record it as applied.
                     let removal: Vec<Written> = written

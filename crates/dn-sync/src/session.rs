@@ -436,7 +436,11 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(SyncError::Removed);
     }
 
-    // 3. Local edits.
+    // 3. Local edits. A Node that applies removals gets this device's earlier ones again.
+    if ch.peer_minor() >= crate::transport::REMOVAL_MINOR {
+        let conn = lock(dev.db)?;
+        crate::records::resend_removals(&conn, ch.peer_minor())?;
+    }
     dev.pump(&group, &mut report).await?;
 
     // 4. What the Node lacks.
