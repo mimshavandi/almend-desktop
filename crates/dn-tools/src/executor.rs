@@ -1339,6 +1339,35 @@ impl Executor {
         // the card was open (even if the change was already reviewed again), that may no
         // longer be what runs: refuse, and a retry shows a new card.
         self.check_fresh(&cap.server_id, &id, seen)?;
+        // The card may have been open for minutes. If the tool was turned off, or its risk or
+        // approval changed meanwhile, the answer was for another permission: refuse, and a
+        // retry asks again under the current one (#846). The job's own grant is read from the
+        // call's context, which is fixed when the call starts; the Node and the add-on jobs
+        // check theirs again when a held call runs.
+        self.check_available(&call.name)?;
+        let now = self
+            .resolve(&call.name)
+            .ok_or_else(|| Self::not_found(&call.name))?;
+        if now.disabled
+            || now.spec.risk != cap.spec.risk
+            || now.spec.approval_required != cap.spec.approval_required
+            || now.approval != cap.approval
+        {
+            if let Some(token) = &token {
+                // The one-time approval isn't left behind for another call to find.
+                let _ = self.tokens.consume(token, &binding);
+            }
+            return Err(ToolError::new(
+                &id,
+                ToolErrorKind::Changing,
+                "the tool's permission changed while it waited for an answer",
+            )
+            .with_model_message(
+                "This tool's permission changed while the user was answering. It wasn't run; \
+                 ask again if it is still needed.",
+            ));
+        }
+        Self::check_origin(ctx, &now, self.limit_tier(&now))?;
         if let Some(token) = &token {
             self.tokens.consume(token, &binding).map_err(|why| {
                 let detail = match why {
