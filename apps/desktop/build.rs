@@ -128,6 +128,11 @@ const COMMANDS: &[&str] = &[
     "node_role_activate",
     "set_provider_key",
     "add_remote_server",
+    // Free-plan presets (#854).
+    "free_plan_presets",
+    "add_free_plan_server",
+    "set_gemini_region",
+    "check_provider_key",
     "refresh_remote_server",
     "remove_remote_server",
     "restore_remote_server",
