@@ -608,7 +608,26 @@ mod store {
             code(drop_server(&w, "linear", 5, Some([9; 16]))),
             "superseded"
         );
+        // The read-only check says the same, before anything is applied.
+        let check = |nonce: u8, replaces: Option<[u8; 16]>| {
+            let (m, sig) = RemoveBody {
+                node: w.node.id(),
+                signer: w.laptop.id(),
+                signed_at: NOW - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                server: "linear".into(),
+            }
+            .sign(&w.laptop)
+            .unwrap();
+            let (env, name) = remove::verify(&m, &sig, &w.ctx()).unwrap();
+            store::check_remove(&w.conn, &env, &name, NOW).map_err(|e| e.code().unwrap().to_owned())
+        };
+        assert_eq!(check(7, None), Err("superseded".to_owned()));
+        assert_eq!(check(7, Some([9; 16])), Err("superseded".to_owned()));
+        assert_eq!(check(7, Some([1; 16])), Ok(()));
         drop_server(&w, "linear", 5, Some([1; 16])).unwrap();
+        assert_eq!(check(5, Some([1; 16])), Err("replayed".to_owned()));
         assert!(store::list(&w.conn).unwrap().is_empty());
         // Adding it again starts a new history.
         let mut b = w.body(SHIPPED, "linear");
