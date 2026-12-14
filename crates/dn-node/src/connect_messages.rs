@@ -253,6 +253,8 @@ async fn removed(shared: &Shared, message: &str, signature: &str) -> Result<Appl
     };
     // One at a time with a sign-in finishing for this server.
     let _one_at_a_time = super::connect_signin::server_lock(&name).await;
+    // A stale or replayed removal is refused before anything is ended at the service.
+    store::check_remove(&lock(&shared.db), &envelope, &name, dn_store::now_ms())?;
     let warning = match &target {
         Some(entry) => end_sign_in(shared, entry).await?,
         None => None,
