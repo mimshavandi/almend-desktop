@@ -292,4 +292,25 @@ mod tests {
             Tone::Success
         );
     }
+
+    #[tokio::test]
+    async fn an_endpoints_answer_over_256_kb_is_refused() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut c, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 2048];
+            let _ = c.read(&mut buf).await;
+            let body = vec![b' '; MAX_ENDPOINTS_BODY + 1];
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\n\r\n",
+                body.len()
+            );
+            let _ = c.write_all(head.as_bytes()).await;
+            let _ = c.write_all(&body).await;
+        });
+        let e = openrouter_hosts(&base, "a/b:free").await.unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+    }
 }
