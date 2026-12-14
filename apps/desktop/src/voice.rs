@@ -174,7 +174,13 @@ pub struct Voice {
     /// Files whose full SHA-256 matched, by path, size and modification time: hashed once,
     /// and again whenever the file changes.
     verified: Mutex<std::collections::HashSet<(PathBuf, u64, std::time::SystemTime)>>,
+    /// Held while a file is hashed: a dictation that needs a file being hashed in the
+    /// background waits for that hash instead of starting a second one.
+    hashing: Mutex<()>,
 }
+
+/// How long after launch the background hash starts, so it doesn't compete with startup.
+const PREWARM_DELAY: Duration = Duration::from_secs(10);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -201,7 +207,40 @@ impl Voice {
             io: Mutex::new(None),
             last_used: Mutex::new(Instant::now()),
             verified: Mutex::new(std::collections::HashSet::new()),
+            hashing: Mutex::new(()),
         }
+    }
+
+    /// Hashes the speech model dictation would use, and the voice detector, on a background
+    /// thread shortly after launch, so the first dictation doesn't wait for it (ADR-0026
+    /// §10). Only when dictation is on and the model is downloaded. A failure is logged
+    /// here and reported again by the dictation that needs the file.
+    pub fn prewarm(self: Arc<Self>, s: &VoiceSettings) {
+        self.prewarm_after(s, PREWARM_DELAY);
+    }
+
+    fn prewarm_after(
+        self: Arc<Self>,
+        s: &VoiceSettings,
+        delay: Duration,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        if !self.status(s).dictation_on {
+            return None;
+        }
+        let e = self.active(s).cloned()?;
+        let spawned = std::thread::Builder::new()
+            .name("speech-prewarm".into())
+            .spawn(move || {
+                std::thread::sleep(delay);
+                for f in [&self.catalog.vad, &e] {
+                    if let Err(err) = self.check_file(f) {
+                        tracing::warn!("speech prewarm of `{}`: {}", f.id, err.message);
+                    }
+                }
+            });
+        spawned
+            .inspect_err(|err| tracing::warn!("speech prewarm didn't start: {err}"))
+            .ok()
     }
 
     fn ready(&self, e: &SpeechEntry) -> bool {
@@ -411,6 +450,7 @@ impl Voice {
                 tracing::warn!("speech model `{}` unreadable: {err}", e.id);
                 IpcError::new("no_speech_model", "Download a speech model to dictate")
             })?;
+        let _hashing = lock(&self.hashing);
         if lock(&self.verified).contains(&key) {
             return Ok(());
         }
@@ -860,5 +900,54 @@ mod tests {
             }
             other => panic!("expected the model error, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn prewarm_hashes_the_model_once_and_only_when_dictation_is_on() {
+        let dir = std::env::temp_dir().join(format!("dn-voice-prewarm-{}", std::process::id()));
+        let body = b"model bytes";
+        let sum: String = {
+            use sha2::{Digest, Sha256};
+            Sha256::digest(body)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect()
+        };
+        let mut cat = SpeechCatalog::builtin();
+        for e in std::iter::once(&mut cat.vad).chain(cat.models.iter_mut()) {
+            e.sha256 = sum.clone();
+            e.size = body.len() as u64;
+        }
+        for e in [&cat.models[0], &cat.vad] {
+            let p = e.path(&dir);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(&p, body).unwrap();
+            let mut m = p.into_os_string();
+            m.push(".sha256");
+            std::fs::write(m, &sum).unwrap();
+        }
+        let mut v = Voice::new(dir.clone(), None);
+        v.catalog = cat;
+        let v = Arc::new(v);
+        let mut s = VoiceSettings {
+            model: Some(v.catalog.models[0].id.clone()),
+            dictation: Some(false),
+            ..VoiceSettings::default()
+        };
+        assert!(Arc::clone(&v).prewarm_after(&s, Duration::ZERO).is_none());
+        assert!(lock(&v.verified).is_empty());
+
+        s.dictation = Some(true);
+        Arc::clone(&v)
+            .prewarm_after(&s, Duration::ZERO)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(lock(&v.verified).len(), 2);
+        // The first dictation finds both hashed for this run.
+        let m = v.catalog.models[0].clone();
+        assert!(v.check_file(&m).is_ok());
+        assert_eq!(lock(&v.verified).len(), 2);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
