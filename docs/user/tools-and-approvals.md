@@ -21,7 +21,7 @@ Mark a variable or header as secret, such as an API token, and its value goes in
 
 **How it runs.** Under **How it runs**, **Sandboxed** is selected for a new server. A sandboxed server can read only the folders you list (and its own program's folder), write only in its own folder, and reach only the hosts you list; with none, it has no internet. The other choice, **Run without sandbox**, is labelled "Runs with your full access": the program can read and change your files and reach the internet, like any program you start yourself. Choose it only for a program you trust, and it's never chosen for you. A server added in an earlier version, before the sandbox existed, asks you to choose before it can start.
 
-- **macOS and Linux:** the sandbox works on macOS, and on Linux with kernel 6.2 or later (Landlock ABI 3). On an older Linux kernel it says so and doesn't start the server.
+- **macOS and Linux:** the sandbox works on macOS, and on Linux with kernel 6.2 or later (Landlock ABI 3) with Landlock switched on. On an older kernel, or one with Landlock off or not built in, it says so and doesn't start the server.
 - **Windows:** there is no sandbox yet, so a sandboxed server doesn't start there. Remote servers work as before.
 
 Select **Add tool server** to save. The server connects, and its row shows **Connected** with the number of tools, or why it failed.
