@@ -5,7 +5,7 @@
 
 use crate::{Result, StoreError, now_ms};
 use dn_core::Id;
-use dn_core::chat::{ChatMessage, ContentPart, FinishReason, Role, ToolCall};
+use dn_core::chat::{ChatMessage, ContentPart, FinishReason, Role, ToolCall, WebCitation};
 use dn_core::origin::Origins;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
@@ -61,6 +61,11 @@ DELETE FROM store_conversations WHERE purged_at IS NOT NULL;
     crate::sync_rows::INCOGNITO_MIGRATION,
     crate::retention::MIGRATION,
     crate::summary::MIGRATION,
+    // #369: the web pages a cloud model's own search cited, shown with the answer.
+    "ALTER TABLE store_messages ADD COLUMN web_citations TEXT NOT NULL DEFAULT '[]';",
+    crate::retention::HINT_MIGRATION,
+    // #707: Google's Search Suggestions for a grounded Gemini answer, kept unchanged.
+    "ALTER TABLE store_messages ADD COLUMN search_suggestions TEXT;",
 ];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -125,6 +130,36 @@ pub struct StoredMessage {
     /// Its content was removed (expired or its service disconnected) and replaced by a
     /// marker.
     pub redacted: bool,
+    /// The web pages the model's own search cited (#369): untrusted, shown as text.
+    #[serde(default)]
+    pub web_citations: Vec<WebCitation>,
+    /// Google's Search Suggestions for a grounded Gemini answer (#707): third-party HTML,
+    /// shown only in the sandboxed frame, which loads it by message id. The UI gets only
+    /// `has_search_suggestions`, never the HTML. Gone when the message is redacted.
+    #[serde(
+        rename = "has_search_suggestions",
+        serialize_with = "is_some",
+        skip_deserializing
+    )]
+    pub search_suggestions: Option<String>,
+}
+
+fn is_some<S: serde::Serializer>(v: &Option<String>, s: S) -> std::result::Result<S::Ok, S::Error> {
+    s.serialize_bool(v.is_some())
+}
+
+/// Google's Search Suggestions kept for `message_id` (#707), if it has any and isn't
+/// redacted.
+pub fn search_suggestions(conn: &Connection, message_id: Id) -> Result<Option<String>> {
+    Ok(conn
+        .query_row(
+            "SELECT search_suggestions FROM store_messages
+             WHERE id = ?1 AND redacted_at IS NULL",
+            [message_id.to_string()],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()?
+        .flatten())
 }
 
 impl StoredMessage {
@@ -146,8 +181,9 @@ impl StoredMessage {
             content: self.content.clone(),
             tool_calls: self.tool_calls.clone(),
             tool_call_id: self.tool_call_id.clone(),
-            // Citations are for showing the answer's sources, not model input.
+            // Citations and suggestions are for showing the answer, not model input.
             web_citations: vec![],
+            search_suggestions: None,
         }
     }
 }
@@ -216,6 +252,11 @@ pub struct MessageOutcome {
     pub status: MessageStatus,
     pub finish_reason: Option<FinishReason>,
     pub error: Option<String>,
+    /// The pages the model's own search cited (#369); not kept if the message is redacted.
+    pub web_citations: Vec<WebCitation>,
+    /// Google's Search Suggestions (#707), at most `MAX_SEARCH_SUGGESTIONS` bytes; not kept
+    /// if the message is redacted.
+    pub search_suggestions: Option<String>,
 }
 
 fn enum_str<T: Serialize>(v: &T) -> Result<String> {
@@ -542,11 +583,35 @@ pub fn delete_all(conn: &Connection) -> Result<()> {
 }
 
 pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Result<StoredMessage> {
+    insert_message(conn, conversation_id, m, None)
+}
+
+/// Adds `m` right after the message `after` in its chat (#484: content put back after
+/// the marker it replaces), rather than at the end.
+pub fn add_message_after(conn: &Connection, after: Id, m: NewMessage) -> Result<StoredMessage> {
+    let (conversation_id, at): (String, i64) = conn
+        .query_row(
+            "SELECT conversation_id, created_at FROM store_messages WHERE id = ?1",
+            [after.to_string()],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?
+        .ok_or_else(|| StoreError::NotFound(format!("message {after}")))?;
+    insert_message(conn, parse_id(&conversation_id)?, m, Some(at + 1))
+}
+
+fn insert_message(
+    conn: &Connection,
+    conversation_id: Id,
+    m: NewMessage,
+    created_at: Option<i64>,
+) -> Result<StoredMessage> {
     let tx = conn.unchecked_transaction()?;
     // Fail with NotFound rather than a foreign-key error.
     get_conversation(&tx, conversation_id)?;
     crate::retention::check_writable(&tx, &m.origins)?;
     let now = now_ms();
+    let created = created_at.unwrap_or(now);
     let msg = StoredMessage {
         id: Id::new(),
         conversation_id,
@@ -558,17 +623,19 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
         status: m.status,
         finish_reason: None,
         error: None,
-        created_at: now,
+        created_at: created,
         updated_at: now,
         origins: m.origins,
         redacted: false,
+        web_citations: vec![],
+        search_suggestions: None,
     };
     let inserted = tx.execute(
         // `incognito` is copied from the chat (a trigger checks it matches).
         "INSERT INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
             finish_reason, error, created_at, updated_at, incognito, origins)
-         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, NULL, ?8, ?8, incognito, ?9
+         SELECT ?1, ?2, ?3, ?4, '[]', ?5, ?6, ?7, NULL, NULL, ?10, ?8, incognito, ?9
          FROM store_conversations WHERE id = ?2",
         params![
             msg.id.to_string(),
@@ -580,6 +647,7 @@ pub fn add_message(conn: &Connection, conversation_id: Id, m: NewMessage) -> Res
             msg.status.as_str(),
             now,
             msg.origins.to_json(),
+            created,
         ],
     )?;
     // The INSERT … SELECT writes nothing for a missing chat: never report that as done.
@@ -607,6 +675,14 @@ pub fn finish_message_with_origins(
     mut o: MessageOutcome,
     origins: &Origins,
 ) -> Result<()> {
+    if o.search_suggestions
+        .as_ref()
+        .is_some_and(|h| h.len() > dn_core::chat::MAX_SEARCH_SUGGESTIONS)
+    {
+        return Err(StoreError::Invalid(
+            "search suggestions larger than 64 KiB".into(),
+        ));
+    }
     let now = now_ms();
     let finish = o.finish_reason.as_ref().map(enum_str).transpose()?;
     let tx = conn.unchecked_transaction()?;
@@ -622,7 +698,7 @@ pub fn finish_message_with_origins(
                 }
                 o.error = None;
                 tx.execute(
-                    "UPDATE store_messages SET content = ?3, redacted_at = coalesce(redacted_at, ?2)
+                    "UPDATE store_messages SET content = ?3, web_citations = '[]', search_suggestions = NULL, redacted_at = coalesce(redacted_at, ?2)
                      WHERE id = ?1",
                     params![id.to_string(), now, serde_json::to_string(&o.content)?],
                 )?;
@@ -653,6 +729,8 @@ pub fn finish_message_with_origins(
              tool_calls = CASE WHEN redacted_at IS NULL THEN ?3 ELSE tool_calls END,
              status = ?4, finish_reason = ?5,
              error = CASE WHEN redacted_at IS NULL THEN ?6 ELSE NULL END,
+             web_citations = CASE WHEN redacted_at IS NULL THEN ?8 ELSE '[]' END,
+             search_suggestions = CASE WHEN redacted_at IS NULL THEN ?9 ELSE NULL END,
              updated_at = ?7
          WHERE id = ?1",
         params![
@@ -663,6 +741,8 @@ pub fn finish_message_with_origins(
             finish,
             o.error,
             now,
+            serde_json::to_string(&o.web_citations)?,
+            o.search_suggestions,
         ],
     )?;
     if n == 0 {
@@ -707,7 +787,8 @@ pub fn get_message(conn: &Connection, message_id: Id) -> Result<StoredMessage> {
 pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<StoredMessage>> {
     let mut stmt = conn.prepare(
         "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-                finish_reason, error, created_at, updated_at, origins, redacted_at
+                finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations,
+                search_suggestions
          FROM store_messages WHERE conversation_id = ?1 ORDER BY created_at, id",
     )?;
     let mut rows = stmt.query([conversation_id.to_string()])?;
@@ -734,6 +815,8 @@ pub fn list_messages(conn: &Connection, conversation_id: Id) -> Result<Vec<Store
             origins: Origins::from_json(r.get::<_, Option<String>>(12)?.as_deref())
                 .map_err(|e| StoreError::Invalid(e.to_string()))?,
             redacted: r.get::<_, Option<i64>>(13)?.is_some(),
+            web_citations: serde_json::from_str(&r.get::<_, String>(14)?)?,
+            search_suggestions: r.get(15)?,
         });
     }
     Ok(out)
@@ -764,6 +847,8 @@ pub fn add_message_origins(conn: &Connection, message_id: Id, origins: &Origins)
                  tool_calls = (SELECT coalesce(json_group_array(json_set(value, '$.arguments', json('{}'))), '[]')
                                FROM json_each(store_messages.tool_calls)),
                  error = NULL,
+                 web_citations = '[]',
+                 search_suggestions = NULL,
                  redacted_at = coalesce(redacted_at, ?3),
                  updated_at = ?3
              WHERE id = ?1",
@@ -843,6 +928,28 @@ mod tests {
         vec![ContentPart::Text { text: t.into() }]
     }
 
+    /// #484: content put back goes right after the message it replaces, not at the end.
+    #[test]
+    fn a_message_added_after_another_sits_right_after_it() {
+        let c = crate::open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap().id;
+        let first = add_message(&c, conv, NewMessage::user_text("one")).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        add_message(&c, conv, NewMessage::user_text("three")).unwrap();
+        let put = add_message_after(&c, first.id, NewMessage::user_text("two")).unwrap();
+        assert_eq!(put.created_at, first.created_at + 1);
+        let texts: Vec<String> = list_messages(&c, conv)
+            .unwrap()
+            .iter()
+            .map(|m| m.text())
+            .collect();
+        assert_eq!(texts, ["one", "two", "three"]);
+        assert!(matches!(
+            add_message_after(&c, dn_core::Id::new(), NewMessage::user_text("x")),
+            Err(StoreError::NotFound(_))
+        ));
+    }
+
     #[test]
     fn conversation_round_trip() {
         let c = open_in_memory(&[]).unwrap();
@@ -870,6 +977,55 @@ mod tests {
         assert_eq!(list_conversations(&c).unwrap().len(), 1);
     }
 
+    /// #707: Google's Search Suggestions are kept with the answer, given to the UI only as a
+    /// flag, never sent to a model, refused over 64 KiB, and gone when the message is
+    /// redacted.
+    #[test]
+    fn search_suggestions_are_kept_capped_and_redacted() {
+        let c = open_in_memory(&[]).unwrap();
+        let conv = create_conversation(&c, "t").unwrap();
+        let a = add_message(
+            &c,
+            conv.id,
+            NewMessage::assistant_placeholder(Some("byok:gemini:g".into())),
+        )
+        .unwrap();
+        let outcome = |html: String| MessageOutcome {
+            content: text("Rust 1.99 is out."),
+            tool_calls: vec![],
+            status: MessageStatus::Complete,
+            finish_reason: Some(FinishReason::Stop),
+            error: None,
+            web_citations: vec![],
+            search_suggestions: Some(html),
+        };
+        assert!(matches!(
+            finish_message(
+                &c,
+                a.id,
+                outcome("x".repeat(dn_core::chat::MAX_SEARCH_SUGGESTIONS + 1))
+            ),
+            Err(StoreError::Invalid(_))
+        ));
+        finish_message(&c, a.id, outcome("<div>chips</div>".into())).unwrap();
+        assert_eq!(
+            search_suggestions(&c, a.id).unwrap().as_deref(),
+            Some("<div>chips</div>")
+        );
+        let m = list_messages(&c, conv.id).unwrap().pop().unwrap();
+        let v = serde_json::to_value(&m).unwrap();
+        assert_eq!(v["has_search_suggestions"], true);
+        assert!(!v.to_string().contains("chips"));
+        assert!(m.to_chat_message().search_suggestions.is_none());
+
+        c.execute(
+            "UPDATE store_messages SET redacted_at = 1 WHERE id = ?1",
+            [a.id.to_string()],
+        )
+        .unwrap();
+        assert_eq!(search_suggestions(&c, a.id).unwrap(), None);
+    }
+
     #[test]
     fn streamed_message_lifecycle() {
         let c = open_in_memory(&[]).unwrap();
@@ -891,6 +1047,8 @@ mod tests {
                 status: MessageStatus::Complete,
                 finish_reason: Some(FinishReason::Stop),
                 error: None,
+                web_citations: vec![],
+                search_suggestions: None,
             },
         )
         .unwrap();
@@ -902,7 +1060,33 @@ mod tests {
         assert_eq!(msgs[1].finish_reason, Some(FinishReason::Stop));
         assert_eq!(msgs[1].to_chat_message().role, Role::Assistant);
 
-        assert_eq!(truncate_from(&c, conv.id, a.id).unwrap(), 1);
+        // #369: the pages its search cited are kept with it, and never sent back to a model.
+        let cited = dn_core::chat::WebCitation {
+            url: "https://example.org/".into(),
+            title: Some("Example".into()),
+            cited_text: None,
+        };
+        let b = add_message(&c, conv.id, NewMessage::assistant_placeholder(None)).unwrap();
+        finish_message(
+            &c,
+            b.id,
+            MessageOutcome {
+                content: text("cited"),
+                tool_calls: vec![],
+                status: MessageStatus::Complete,
+                finish_reason: Some(FinishReason::Stop),
+                error: None,
+                web_citations: vec![cited.clone()],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        let got = list_messages(&c, conv.id).unwrap();
+        assert_eq!(got[2].web_citations, vec![cited]);
+        assert!(got[2].to_chat_message().web_citations.is_empty());
+        assert!(got[1].web_citations.is_empty());
+
+        assert_eq!(truncate_from(&c, conv.id, a.id).unwrap(), 2);
         assert_eq!(list_messages(&c, conv.id).unwrap().len(), 1);
     }
 

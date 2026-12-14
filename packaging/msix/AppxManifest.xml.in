@@ -70,5 +70,8 @@
          the app runs as a normal desktop process, not in an AppContainer. It starts local AI
          inference and the local tool servers (MCP) the user configures. -->
     <rescap:Capability Name="runFullTrust" />
+    <!-- Dictation (ADR-0026 stage 1): Windows asks the person before the first use, and the
+         app opens the microphone only while they dictate. Device capabilities come last. -->
+    <DeviceCapability Name="microphone" />
   </Capabilities>
 </Package>

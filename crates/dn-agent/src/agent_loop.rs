@@ -8,6 +8,7 @@
 //! - the run took longer than [`LoopConfig::time_limit`]. It's checked between steps, while
 //!   the model streams, and between tool calls: a tool that has started is never cut off.
 
+use crate::gen_ai;
 use crate::{CancelToken, ToolContext, ToolExecutor, ToolOutput};
 use dn_core::chat::{
     ChatMessage, ChatModel, ChatRequest, ContentPart, EventStream, FinishReason, Reasoning, Role,
@@ -287,12 +288,14 @@ async fn run(
         tracing::info!(
             run_id = %result.run_id,
             caller = %result.caller,
-            model = %result.model,
+            gen_ai.provider.name = %gen_ai::provider_name(&result.model),
+            gen_ai.request.model = gen_ai::request_model(&result.model),
             stop = ?result.stop,
             steps = result.steps,
-            input_tokens = result.usage.input_tokens,
-            output_tokens = result.usage.output_tokens,
-            cached_input_tokens = result.usage.cached_input_tokens,
+            gen_ai.usage.input_tokens = result.usage.input_tokens,
+            gen_ai.usage.output_tokens = result.usage.output_tokens,
+            gen_ai.usage.cache_read.input_tokens = result.usage.cached_input_tokens,
+            gen_ai.usage.cache_write.input_tokens = result.usage.cache_write_tokens,
             wall_ms = result.wall_ms,
             first_token_ms = ?result.first_token_ms,
             "run finished"
@@ -355,18 +358,25 @@ async fn run(
         let req = built.request;
         // Names, counts and timings only: never message or tool content (traces stay local,
         // but they're still not the place for what the user wrote).
+        // Field names follow the OpenTelemetry GenAI conventions (`gen_ai`).
         let call_span = tracing::info_span!(
-            "model_call",
+            "chat",
+            gen_ai.operation.name = gen_ai::OP_CHAT,
+            gen_ai.provider.name = %gen_ai::provider_name(&cfg.model),
+            gen_ai.request.model = gen_ai::request_model(&cfg.model),
             caller = %cfg.caller,
-            model = %cfg.model,
             step,
-            finish = tracing::field::Empty,
-            input_tokens = tracing::field::Empty,
-            output_tokens = tracing::field::Empty,
+            gen_ai.response.finish_reasons = tracing::field::Empty,
+            gen_ai.usage.input_tokens = tracing::field::Empty,
+            gen_ai.usage.output_tokens = tracing::field::Empty,
+            gen_ai.usage.cache_read.input_tokens = tracing::field::Empty,
+            gen_ai.usage.cache_write.input_tokens = tracing::field::Empty,
+            "error.type" = tracing::field::Empty,
         );
         let mut stream = model.chat(req);
         let mut text = String::new();
         let mut web_citations = Vec::new();
+        let mut search_suggestions = None;
         let mut calls: Vec<ToolCall> = Vec::new();
         let mut finish = FinishReason::Stop;
         let mut got_done = false;
@@ -400,6 +410,7 @@ async fn run(
             match ev {
                 None => break,
                 Some(Err(e)) => {
+                    call_span.record(gen_ai::ERROR_TYPE, error_kind(&e));
                     tracing::warn!(parent: &call_span, error = %e, "model call failed");
                     return Err(e);
                 }
@@ -414,16 +425,25 @@ async fn run(
                 Some(Ok(StreamEvent::WebCitations { citations })) => {
                     web_citations.extend(citations);
                 }
+                Some(Ok(StreamEvent::SearchSuggestions { html })) => {
+                    search_suggestions = Some(accept_suggestions(cfg, html)?);
+                }
                 Some(Ok(StreamEvent::Done {
                     finish_reason,
                     usage: u,
                 })) => {
                     finish = finish_reason;
                     got_done = true;
-                    call_span.record("finish", tracing::field::debug(finish_reason));
-                    call_span.record("input_tokens", u.input_tokens);
+                    call_span.record(
+                        gen_ai::RESPONSE_FINISH_REASONS,
+                        gen_ai::finish_reason(finish_reason),
+                    );
+                    for (name, value) in gen_ai::usage_fields(&u) {
+                        if let gen_ai::Value::Int(n) = value {
+                            call_span.record(name, n);
+                        }
+                    }
                     builder.reported(u.input_tokens);
-                    call_span.record("output_tokens", u.output_tokens);
                     on_event(AgentEvent::StepFinished {
                         step,
                         finish_reason,
@@ -491,6 +511,7 @@ async fn run(
             tool_calls: calls.clone(),
             tool_call_id: None,
             web_citations,
+            search_suggestions,
         });
         if calls.is_empty() {
             let stop = if finish == FinishReason::Length {
@@ -546,12 +567,14 @@ async fn run(
                 call: call.clone(),
             });
             let tool_span = tracing::info_span!(
-                "tool_call",
+                "execute_tool",
+                gen_ai.operation.name = gen_ai::OP_EXECUTE_TOOL,
+                gen_ai.tool.name = %call.name,
+                gen_ai.tool.call.id = %call.id,
                 caller = %cfg.caller,
                 step,
-                tool = %call.name,
-                call_id = %call.id,
                 is_error = tracing::field::Empty,
+                "error.type" = tracing::field::Empty,
             );
             let result = async {
                 tokio::select! {
@@ -568,11 +591,14 @@ async fn run(
                 }
                 // Not the error's text: a tool's detail (a server's stderr, its error text)
                 // can quote what it read (ADR-0022 §5).
-                Err(e) => tracing::warn!(
+                Err(e) => {
+                    tool_span.record(gen_ai::ERROR_TYPE, error_kind(e));
+                    tracing::warn!(
                     parent: &tool_span,
                     error = error_kind(e),
                     "tool call ended the run"
-                ),
+                    );
+                }
             }
             let output = match result {
                 Ok(o) => o,
@@ -703,6 +729,7 @@ fn tool_message(call: &ToolCall, out: &ToolOutput) -> ChatMessage {
         tool_calls: vec![],
         tool_call_id: Some(call.id.clone()),
         web_citations: vec![],
+        search_suggestions: None,
     }
 }
 
@@ -722,4 +749,26 @@ fn error_kind(e: &CoreError) -> String {
         }
         CoreError::Cancelled => "cancelled".to_owned(),
     }
+}
+
+/// Google's Search Suggestions are kept only for a Gemini model whose own search the
+/// person turned on, and only up to [`dn_core::chat::MAX_SEARCH_SUGGESTIONS`] (#707). Any
+/// other is refused: this markup is shown in a frame, and nothing else may put it there.
+fn accept_suggestions(cfg: &LoopConfig, html: String) -> Result<String, CoreError> {
+    let gemini =
+        matches!(&cfg.model, ModelRef::Byok { provider_id, .. } if provider_id == "gemini");
+    let why = if !gemini || cfg.native_web_search.is_none() {
+        "search suggestions from a model that isn't Gemini with its own search on"
+    } else if html.len() > dn_core::chat::MAX_SEARCH_SUGGESTIONS {
+        "search suggestions larger than 64 KiB"
+    } else {
+        return Ok(html);
+    };
+    Err(CoreError::ModelUnavailable {
+        user_message:
+            "The model's answer came with search suggestions Almend can't show, so it was stopped."
+                .into(),
+        developer_message: why.into(),
+        recovery: vec![],
+    })
 }

@@ -118,13 +118,12 @@ pub const SLOTS: &[SlotInfo] = &[
         shown: true,
     },
     SlotInfo {
+        // The saved id stays `fast`, so no settings migrate (ModelSlots, #494).
         slot_id: "fast",
-        label: "Fast",
-        description: "Titles, summaries and other quick background tasks.",
+        label: "Background",
+        description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.",
         capability: Capability::Chat,
-        // Nothing uses it yet (chat titles are the first message). Show it again when
-        // something reads `slot("fast")`.
-        shown: false,
+        shown: true,
     },
     SlotInfo {
         slot_id: "embed",
@@ -178,6 +177,10 @@ pub struct Settings {
     /// Origins whose content the person allowed to go to a cloud chat model (ADR-0022 §4).
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub cloud_consent: std::collections::BTreeSet<String>,
+    /// Origins the person has been asked about (allowed or not): Connect asks once per
+    /// service, and "Not now" isn't asked again (ADR-0022 §4, #478).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub cloud_consent_asked: std::collections::BTreeSet<String>,
     /// OpenAI-compatible servers (T-PRV-05); their keys are in the keychain
     /// ([`RemoteServer::key_id`]). Managed by the server commands.
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -186,6 +189,12 @@ pub struct Settings {
     /// report one and that aren't in the published table (ADR-0020 §2.1, design ContextSize).
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub context_sizes: BTreeMap<String, u32>,
+    /// Provider models (refs) that use their provider's own web search (#369). The search
+    /// query goes to the provider; set only by `set_native_web_search`.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub native_web_search: BTreeSet<String>,
+    /// Settings › Voice: dictation (ADR-0026 stage 1).
+    pub voice: crate::voice::VoiceSettings,
 }
 
 /// An OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, a hosted gateway). Its
@@ -237,6 +246,10 @@ pub struct RemoteModel {
     pub tool_calls_user: Option<bool>,
     #[serde(default)]
     pub embedding: bool,
+    /// Ollama only: whether it runs the model on its cloud, from `/api/show` when the list
+    /// was last read; `None` when that couldn't be read (counts as cloud, ADR-0022 §4a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_remotely: Option<bool>,
 }
 
 /// Whether `id` can name a remote server.
@@ -251,6 +264,7 @@ pub fn valid_server_id(id: &str) -> bool {
 
 impl Settings {
     pub fn validate(&self) -> std::result::Result<(), String> {
+        self.voice.validate()?;
         for (slot, model) in &self.slots {
             if !SLOTS.iter().any(|s| s.slot_id == slot) {
                 return Err(format!("unknown slot `{slot}`"));
@@ -283,11 +297,13 @@ impl Settings {
         self.reviewed_tools = stored.reviewed_tools;
         self.remote_servers = stored.remote_servers;
         self.context_sizes = stored.context_sizes;
+        self.native_web_search = stored.native_web_search;
         // Connect's tool rules and the data rules and consent (ADR-0022) are set by their
         // own commands; a settings save from the screen never changes them.
         self.connect_tools = stored.connect_tools;
         self.data_rules = stored.data_rules;
         self.cloud_consent = stored.cloud_consent;
+        self.cloud_consent_asked = stored.cloud_consent_asked;
     }
 
     pub fn slot(&self, slot_id: &str) -> Option<ModelRef> {
@@ -436,7 +452,7 @@ mod tests {
             load(&c).unwrap().slot("fast").unwrap().to_string(),
             "local:dev-fake"
         );
-        assert!(!SLOTS.iter().find(|s| s.slot_id == "fast").unwrap().shown);
+        assert!(SLOTS.iter().find(|s| s.slot_id == "fast").unwrap().shown);
     }
 
     #[test]

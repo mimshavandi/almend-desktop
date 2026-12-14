@@ -173,6 +173,19 @@ fn sweep_files(state: &crate::state::AppState, settings: &Settings) -> usize {
     changed
 }
 
+/// How often a ruled server's sign-in is checked with the service while content of it is
+/// stored (#713): at least this often, so access revoked there is noticed without a call.
+pub const TOKEN_CHECK_EVERY: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Whether a server's sign-in check is due: never checked, 24 hours or more since (wall-clock
+/// time, so a sleeping or suspended computer counts), or the clock went backwards.
+fn check_due(last: Option<std::time::SystemTime>, now: std::time::SystemTime) -> bool {
+    match last.map(|t| now.duration_since(t)) {
+        None | Some(Err(_)) => true,
+        Some(Ok(elapsed)) => elapsed >= TOKEN_CHECK_EVERY,
+    }
+}
+
 /// How often the age sweep runs while the app is open (it also runs at start-up).
 pub const SWEEP_EVERY: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
@@ -248,6 +261,155 @@ impl crate::state::AppState {
         Ok(n + files)
     }
 
+    /// The servers whose sign-in is worth asking the service about: they sign in with OAuth,
+    /// their rule removes content when access ends, and content of theirs is stored now
+    /// (ADR-0022 §3). Blocking.
+    fn servers_with_content_to_guard(&self) -> IpcResult<Vec<dn_tools::McpServerConfig>> {
+        let settings = self.settings()?;
+        let mut present: Vec<OriginId> = Vec::new();
+        {
+            let db = self.db()?;
+            for p in PRESENT {
+                present.extend(
+                    p(&db)
+                        .map_err(|e| crate::error::IpcError::new("store", e.to_string()))?
+                        .into_iter()
+                        .map(|(o, _)| o),
+                );
+            }
+        }
+        // Read under the main lock, released above before the file stores take theirs.
+        for p in FILE_PRESENT {
+            match p(self) {
+                Ok(found) => present.extend(found.into_iter().map(|(o, _)| o)),
+                Err(e) => tracing::warn!("couldn't list a file store's origins: {e}"),
+            }
+        }
+        Ok(settings
+            .mcp_servers
+            .iter()
+            .filter(|s| crate::mcp::oauth_id(s).is_some())
+            .filter(|s| {
+                OriginId::mcp(&s.id).is_ok_and(|o| {
+                    present.contains(&o)
+                        && rule_for(&settings, &o).is_some_and(|r| r.purge_on_revoke)
+                })
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Asks the service whether each guarded server's sign-in still stands, at most once
+    /// per [`TOKEN_CHECK_EVERY`] per server (and once at start-up), without calling any
+    /// tool (#713). A refusal ends access like a refused sign-in at connect does.
+    pub(crate) async fn check_ruled_sign_ins(
+        self: &std::sync::Arc<Self>,
+        last: &mut std::collections::HashMap<String, std::time::SystemTime>,
+    ) {
+        let st = std::sync::Arc::clone(self);
+        let servers =
+            match tauri::async_runtime::spawn_blocking(move || st.servers_with_content_to_guard())
+                .await
+            {
+                Ok(Ok(s)) => s,
+                Ok(Err(e)) => {
+                    tracing::warn!("sign-in check: {}", e.message);
+                    return;
+                }
+                Err(e) => {
+                    tracing::warn!("sign-in check: {e}");
+                    return;
+                }
+            };
+        last.retain(|id, _| servers.iter().any(|s| &s.id == id));
+        for cfg in servers {
+            if !check_due(last.get(&cfg.id).copied(), std::time::SystemTime::now()) {
+                continue;
+            }
+            let oauth = dn_tools::OAuthManager::new(self.mcp_secret_store());
+            let answer = oauth.check_token(&cfg).await;
+            match answer {
+                Ok(check) => {
+                    if check != dn_tools::TokenCheck::Unreachable {
+                        last.insert(cfg.id.clone(), std::time::SystemTime::now());
+                    }
+                    self.apply_token_check(&cfg, check).await;
+                }
+                Err(e) => tracing::warn!("sign-in check of `{}`: {e}", cfg.id),
+            }
+        }
+    }
+
+    /// What a [`dn_tools::TokenCheck`] changes: a refusal removes what came from the server
+    /// (its revocation recorded), stops its client and says it needs signing in again.
+    pub(crate) async fn apply_token_check(
+        self: &std::sync::Arc<Self>,
+        cfg: &dn_tools::McpServerConfig,
+        check: dn_tools::TokenCheck,
+    ) {
+        if matches!(
+            check,
+            dn_tools::TokenCheck::Valid | dn_tools::TokenCheck::Unreachable
+        ) {
+            return;
+        }
+        // Only a server still saved as it was checked.
+        if self.mcp_server(&cfg.id).ok().as_ref() != Some(cfg) {
+            return;
+        }
+        let name = cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone());
+        if check == dn_tools::TokenCheck::NeedsSignIn {
+            // Nothing says the service revoked anything (another client ID, no refresh
+            // token, a changed issuer): the sign-in state shows, and nothing is removed.
+            if let Some(exec) = &self.executor {
+                exec.remove_server(&cfg.id).await;
+            }
+            self.set_mcp_status(crate::state::McpServerStatus {
+                server_id: cfg.id.clone(),
+                name,
+                state: "needs_auth",
+                message: Some("Sign in to use this server's tools.".to_owned()),
+                tools: 0,
+                review: 0,
+                revision: 0,
+            });
+            return;
+        }
+        // The client stops first, so a call still running can't write after the removal.
+        if let Some(exec) = &self.executor {
+            exec.remove_server(&cfg.id).await;
+        }
+        let st = std::sync::Arc::clone(self);
+        let id = cfg.id.clone();
+        let removed =
+            tauri::async_runtime::spawn_blocking(move || st.purge_server_content(&id)).await;
+        let message = match removed {
+            Ok(Ok(0)) => "Sign in to use this server's tools.".to_owned(),
+            Ok(Ok(_)) => format!(
+                "{}'s sign-in ended, so what came from it was removed. Sign in to use its tools again.",
+                name
+            ),
+            Ok(Err(e)) => {
+                tracing::warn!("could not remove content of `{}`: {}", cfg.id, e.message);
+                "Sign in to use this server's tools. What came from it earlier couldn't be removed; that's tried again when the app starts."
+                    .to_owned()
+            }
+            Err(e) => {
+                tracing::warn!("could not remove content of `{}`: {e}", cfg.id);
+                return;
+            }
+        };
+        self.set_mcp_status(crate::state::McpServerStatus {
+            server_id: cfg.id.clone(),
+            name,
+            state: "needs_auth",
+            message: Some(message),
+            tools: 0,
+            review: 0,
+            revision: 0,
+        });
+    }
+
     /// Runs [`Self::sweep_expired`] every [`SWEEP_EVERY`] while the app is open.
     pub(crate) fn start_retention_sweep(self: &std::sync::Arc<Self>) {
         let state = std::sync::Arc::downgrade(self);
@@ -255,6 +417,7 @@ impl crate::state::AppState {
             // The file stores weren't reachable before the app's state existed: their part
             // of the start-up removal runs now.
             let mut first = !FILE_REMOVERS.is_empty();
+            let mut checked = std::collections::HashMap::new();
             loop {
                 if !std::mem::take(&mut first) {
                     tokio::time::sleep(SWEEP_EVERY).await;
@@ -266,6 +429,8 @@ impl crate::state::AppState {
                     Ok(Err(e)) => tracing::warn!("expired content sweep: {}", e.message),
                     Err(e) => tracing::warn!("expired content sweep: {e}"),
                 }
+                let Some(st) = state.upgrade() else { return };
+                st.check_ruled_sign_ins(&mut checked).await;
             }
         });
     }
@@ -306,9 +471,6 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
             endpoint_id,
             model_id,
         } => {
-            if is_ollama_cloud(model_id) {
-                return Locality::Cloud;
-            }
             let Some(server) = settings
                 .remote_servers
                 .iter()
@@ -316,18 +478,54 @@ pub fn locality(settings: &Settings, model: &ModelRef) -> Locality {
             else {
                 return Locality::Cloud;
             };
-            let local_address = url::Url::parse(&server.base_url)
-                .ok()
-                .and_then(|u| u.host_str().map(str::to_owned))
-                .is_some_and(|h| dn_providers::is_local_host(&h));
-            if local_address && server.forwards == Some(false) {
-                Locality::LocalNetwork
-            } else {
+            if runs_on_ollama_cloud(server, model_id) != OllamaCloud::No || server_is_cloud(server)
+            {
                 Locality::Cloud
+            } else {
+                Locality::LocalNetwork
             }
         }
         ModelRef::Byok { .. } => Locality::Cloud,
     }
+}
+
+/// Whether a server's model runs on Ollama's cloud.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OllamaCloud {
+    No,
+    /// By its name, or as Ollama's `/api/show` says (a model made from a cloud model).
+    Yes,
+    /// An Ollama server whose `/api/show` for it couldn't be read: counted as cloud.
+    Unchecked,
+}
+
+/// ADR-0022 §4a: a model Ollama runs on its cloud counts as cloud whatever the server's
+/// answer, and so does an Ollama model it couldn't check. Nothing is guessed local.
+pub fn runs_on_ollama_cloud(server: &crate::settings::RemoteServer, model_id: &str) -> OllamaCloud {
+    if is_ollama_cloud(model_id) {
+        return OllamaCloud::Yes;
+    }
+    match server.model(model_id).and_then(|m| m.runs_remotely) {
+        Some(true) => OllamaCloud::Yes,
+        Some(false) => OllamaCloud::No,
+        None if server.family == dn_providers::ServerFamily::Ollama => OllamaCloud::Unchecked,
+        None => OllamaCloud::No,
+    }
+}
+
+/// Whether a chat on `server` can reach a cloud: it is not at a local address, or hasn't
+/// been answered as answering by itself, or lists a model Ollama runs on its cloud (or
+/// couldn't check).
+pub fn server_is_cloud(server: &crate::settings::RemoteServer) -> bool {
+    let local_address = url::Url::parse(&server.base_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .is_some_and(|h| dn_providers::is_local_host(&h));
+    !(local_address && server.forwards == Some(false))
+        || server
+            .models
+            .iter()
+            .any(|m| runs_on_ollama_cloud(server, &m.id) != OllamaCloud::No)
 }
 
 /// A model Ollama runs on its own cloud: `gpt-oss:120b-cloud`, `qwen3-coder:cloud`, in any
@@ -358,6 +556,57 @@ pub fn missing_consent(
         .cloned()
 }
 
+/// A tool server's consent state, when its data rule asks for consent. A server without
+/// its own saved rule has none to show: only a ruled server is asked (Connect saves it).
+pub fn consent_view(settings: &Settings, server_id: &str) -> Option<crate::mcp::CloudConsentView> {
+    let origin = format!("mcp:{server_id}");
+    let ruled = settings
+        .data_rules
+        .get(&origin)
+        .and_then(|n| dn_core::origin::rule_named(n))
+        .is_some_and(|r| r.cloud_consent);
+    ruled.then(|| crate::mcp::CloudConsentView {
+        allowed: settings.cloud_consent.contains(&origin),
+        asked: settings.cloud_consent_asked.contains(&origin),
+    })
+}
+
+impl crate::state::AppState {
+    /// Records the person's answer for one service: allow (or stop allowing) its content
+    /// going to cloud chat models. Only a server with a consent rule can be set. Marks it
+    /// asked either way. Blocking (settings).
+    pub fn set_cloud_consent(
+        &self,
+        server_id: &str,
+        allowed: bool,
+    ) -> crate::error::IpcResult<crate::mcp::CloudConsentView> {
+        let mut settings = self.settings()?;
+        if !settings.mcp_servers.iter().any(|s| s.id == server_id) {
+            return Err(crate::error::IpcError::new(
+                "not_found",
+                "That server no longer exists.",
+            ));
+        }
+        if consent_view(&settings, server_id).is_none() {
+            return Err(crate::error::IpcError::invalid(
+                "That service's content isn't held back, so there's nothing to allow.",
+            ));
+        }
+        let origin = format!("mcp:{server_id}");
+        if allowed {
+            settings.cloud_consent.insert(origin.clone());
+        } else {
+            settings.cloud_consent.remove(&origin);
+        }
+        settings.cloud_consent_asked.insert(origin);
+        self.save_settings(&settings)?;
+        Ok(crate::mcp::CloudConsentView {
+            allowed,
+            asked: true,
+        })
+    }
+}
+
 /// The service's name for the person: the tool server's name, or the connector's.
 pub fn service_name(settings: &Settings, origin: &OriginId) -> String {
     let id = origin.as_str();
@@ -376,9 +625,19 @@ pub fn service_name(settings: &Settings, origin: &OriginId) -> String {
 pub fn consent_message(settings: &Settings, origin: &OriginId) -> String {
     let name = service_name(settings, origin);
     format!(
-        "This chat has content from {name}. Allow {name}'s content to go to your cloud \
-         model in its settings under Tools, or choose a local model."
+        "This chat has content from {name}. Allow {name}'s content to go to cloud models in \
+         Settings › Tools › {name}, or choose a local model."
     )
+}
+
+/// The refusal for `origin`'s content, with what the chat needs to offer to allow it.
+pub fn consent_error(settings: &Settings, origin: &OriginId) -> crate::error::IpcError {
+    let mut e = crate::error::IpcError::new("consent_needed", consent_message(settings, origin));
+    e.consent = Some(crate::error::ConsentNeeded {
+        server_id: origin.as_str().strip_prefix("mcp:").map(str::to_owned),
+        name: service_name(settings, origin),
+    });
+    e
 }
 
 /// The origins of a chat's stored content (messages not yet removed, and a generated
@@ -397,7 +656,7 @@ pub fn chat_origins(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use dn_core::origin::Stamp;
 
@@ -791,18 +1050,101 @@ mod tests {
                 auth_hosts: vec![],
             },
         };
+        st.set_cloud_consent("gmail", true).unwrap();
         st.save_mcp_server(&edit(Some("Mail"), "gmail.example.test"), Some("gmail"))
             .unwrap();
+        assert!(
+            st.settings().unwrap().cloud_consent.contains("mcp:gmail"),
+            "a rename keeps the answer"
+        );
         assert_eq!(
             tables_holding(&st.db().unwrap(), MAIL),
             vec!["store_messages".to_owned()]
         );
         st.save_mcp_server(&edit(Some("Mail"), "elsewhere.example.test"), Some("gmail"))
             .unwrap();
+        let after = st.settings().unwrap();
+        assert!(!after.cloud_consent.contains("mcp:gmail"));
+        assert!(!after.cloud_consent_asked.contains("mcp:gmail"));
+        let view = consent_view(&after, "gmail").unwrap();
+        assert!(!view.allowed && !view.asked, "Connect asks again");
+        assert_eq!(
+            missing_consent(&after, &tagged("mcp:gmail"), Locality::Cloud).map(|o| o.to_string()),
+            Some("mcp:gmail".to_owned()),
+            "and chat refuses"
+        );
         assert_eq!(
             tables_holding(&st.db().unwrap(), MAIL),
             Vec::<String>::new()
         );
+    }
+
+    /// The sign-in check is due when never done, 24 hours or more ago by the wall clock (a
+    /// sleeping computer counts), or when the clock went backwards.
+    #[test]
+    fn the_sign_in_check_is_due_by_wall_clock() {
+        use std::time::{Duration, SystemTime};
+        let now = SystemTime::UNIX_EPOCH + Duration::from_secs(10_000_000);
+        let ago = |s: u64| Some(now - Duration::from_secs(s));
+        assert!(check_due(None, now));
+        assert!(!check_due(ago(60), now));
+        assert!(!check_due(ago(24 * 3600 - 1), now));
+        assert!(check_due(ago(24 * 3600), now));
+        assert!(check_due(ago(3 * 24 * 3600), now));
+        assert!(check_due(Some(now + Duration::from_secs(5)), now));
+    }
+
+    /// #713: only a ruled OAuth server with content stored is asked about; one refused by the
+    /// service loses its content with no tool called, and one that couldn't be asked, or was
+    /// accepted, keeps it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_check_removes_content_and_other_answers_change_nothing() {
+        let st = app();
+        server(&st, "gmail");
+        server(&st, "other");
+        ruled(&st, "gmail");
+        // Nothing stored yet: nothing to guard.
+        assert!(st.servers_with_content_to_guard().unwrap().is_empty());
+        seed_everywhere(&st.db().unwrap(), &OriginId::mcp("gmail").unwrap(), MAIL);
+        let guarded = st.servers_with_content_to_guard().unwrap();
+        assert_eq!(
+            guarded.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+            ["gmail"]
+        );
+        let cfg = guarded[0].clone();
+
+        for kept in [
+            dn_tools::TokenCheck::Valid,
+            dn_tools::TokenCheck::Unreachable,
+            // Another client ID, no refresh token, a changed issuer: no revocation.
+            dn_tools::TokenCheck::NeedsSignIn,
+        ] {
+            st.apply_token_check(&cfg, kept).await;
+            assert_ne!(
+                tables_holding(&st.db().unwrap(), MAIL),
+                Vec::<String>::new()
+            );
+        }
+
+        st.apply_token_check(&cfg, dn_tools::TokenCheck::Refused)
+            .await;
+        assert_eq!(
+            tables_holding(&st.db().unwrap(), MAIL),
+            Vec::<String>::new()
+        );
+        let status = &st.mcp_statuses()["gmail"];
+        assert_eq!(status.state, "needs_auth");
+        assert!(
+            status
+                .message
+                .as_deref()
+                .unwrap_or("")
+                .contains("sign-in ended"),
+            "{:?}",
+            status.message
+        );
+        // The revocation is recorded: nothing left to guard.
+        assert!(st.servers_with_content_to_guard().unwrap().is_empty());
     }
 
     /// A ruled server whose sign-in is gone or refused at connect (needs_auth) loses its
@@ -927,10 +1269,84 @@ mod tests {
                 status: dn_store::chat::MessageStatus::Complete,
                 finish_reason: None,
                 error: None,
+                web_citations: vec![],
+                search_suggestions: None,
             },
             &tag,
         )
         .unwrap();
+    }
+
+    /// #478: only a server with a consent rule can be asked about; the answer is kept and
+    /// marks it asked either way; the refusal names the server so the chat can offer it.
+    #[test]
+    fn the_person_can_allow_and_withdraw_a_services_content_for_cloud_models() {
+        let st = app();
+        server(&st, "gmail");
+        server(&st, "plain");
+        ruled(&st, "gmail");
+        let shown = |id: &str| {
+            st.mcp_servers_view()
+                .unwrap()
+                .servers
+                .into_iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .cloud_consent
+        };
+        assert_eq!(shown("plain"), None, "no rule, nothing to ask");
+        assert_eq!(
+            st.set_cloud_consent("plain", true).unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(
+            st.set_cloud_consent("gone", true).unwrap_err().code,
+            "not_found"
+        );
+        use crate::mcp::CloudConsentView as V;
+        assert_eq!(
+            shown("gmail"),
+            Some(V {
+                allowed: false,
+                asked: false
+            })
+        );
+
+        let settings = st.settings().unwrap();
+        let e = consent_error(&settings, &OriginId::new("mcp:gmail").unwrap());
+        assert_eq!(e.code, "consent_needed");
+        assert_eq!(
+            e.consent.as_ref().unwrap().server_id.as_deref(),
+            Some("gmail")
+        );
+
+        assert_eq!(
+            st.set_cloud_consent("gmail", false).unwrap(),
+            V {
+                allowed: false,
+                asked: true
+            }
+        );
+        assert_eq!(
+            shown("gmail"),
+            Some(V {
+                allowed: false,
+                asked: true
+            }),
+            "Not now: asked, not allowed"
+        );
+        assert_eq!(
+            st.set_cloud_consent("gmail", true).unwrap(),
+            V {
+                allowed: true,
+                asked: true
+            }
+        );
+        let settings = st.settings().unwrap();
+        assert!(missing_consent(&settings, &tagged("mcp:gmail"), Locality::Cloud).is_none());
+        st.set_cloud_consent("gmail", false).unwrap();
+        let settings = st.settings().unwrap();
+        assert!(missing_consent(&settings, &tagged("mcp:gmail"), Locality::Cloud).is_some());
     }
 
     /// ADR-0022 §4, the backstop: a request on a cloud model that holds content needing
@@ -967,6 +1383,11 @@ mod tests {
         let g = guard(Locality::Cloud, gmail.clone());
         assert!(g.refusal().unwrap().contains("gmail"));
         let _ = g.chat(req.clone());
+        assert_eq!(sent(), 0);
+        // #369: the model's own search changes nothing: the query would go out too.
+        let mut searching = req.clone();
+        searching.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 5 });
+        let _ = g.chat(searching);
         assert_eq!(sent(), 0);
         // The same on this computer: sent.
         let _ = guard(Locality::OnDevice, gmail.clone()).chat(req.clone());

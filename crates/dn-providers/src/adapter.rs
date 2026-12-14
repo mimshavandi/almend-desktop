@@ -282,6 +282,11 @@ pub struct ModelInfo {
     /// Whether the server says the model is an embedding model (`None`: it doesn't say).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embedding: Option<bool>,
+    /// Ollama only: whether it runs the model on another host (its cloud), from
+    /// `/api/show`'s `remote_host` / `remote_model`. `None` when that couldn't be read
+    /// (ADR-0022 §4a: such a model counts as cloud).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runs_remotely: Option<bool>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

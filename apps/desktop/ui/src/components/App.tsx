@@ -3,7 +3,9 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "r
 import { api as realApi, type Api } from "../ipc/commands";
 import {
   errorMessage,
+  isIpcError,
   messageText,
+  type AddonViewSummary,
   type AppInfo,
   type ApprovalDecision,
   type ApprovalPrompt,
@@ -27,12 +29,14 @@ import {
 } from "../ipc/types";
 import { markArtifact } from "../artifactMarks";
 import { onHubDownloadFinished } from "../hubDownloads";
-import { chatModel, chatModelReady, describeModel, modelName } from "../models";
+import { chatModel, chatModelReady, describeModel, modelName, providerName } from "../models";
 import { artifactFrameUrl, isMac, mod } from "../platform";
 import { chatReducer, initialChat } from "../state/chat";
 import { AddonConsent } from "./AddonConsent";
 import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
 import { configureSources } from "./Sources";
+import { CloudConsentDialog } from "./CloudConsentDialog";
+import { AddonView } from "./AddonView";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ModelBadge } from "./ModelBadge";
 import { NewProjectView, ProjectView, type ProjectDraft } from "./ProjectView";
@@ -40,11 +44,13 @@ import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from 
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
+import { useChatFiles } from "./useChatFiles";
 
 type View =
   | { kind: "chat" }
   | { kind: "settings"; route: SettingsRoute }
-  | { kind: "project"; id: Id | "new" };
+  | { kind: "project"; id: Id | "new" }
+  | { kind: "addon"; addon: string; view: string };
 
 export function App({ api = realApi }: { api?: Api }) {
   configureSources(api.messageSources, api.knowledgeStatus);
@@ -103,9 +109,21 @@ function Shell({ api }: { api: Api }) {
   // Unsaved project edits survive a look at a chat and back.
   const [projectDrafts, setProjectDrafts] = useState<Record<Id, ProjectDraft>>({});
   const [view, setView] = useState<View>({ kind: "chat" });
+  // Add-on views (ADR-0013 §9.3): the list, and a counter per view that grows when the
+  // add-on asks for it to be drawn again.
+  const [addonViews, setAddonViews] = useState<AddonViewSummary[]>([]);
+  const [viewTicks, setViewTicks] = useState<Record<string, number>>({});
   const [chat, dispatch] = useReducer(chatReducer, initialChat);
   const [loadingMessages, setLoadingMessages] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // A cloud model was refused for a service's content: the chat offers to allow it (#478).
+  const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
+  const [consentOpen, setConsentOpen] = useState(false);
+  const failed = (e: unknown) => {
+    setError(errorMessage(e));
+    const c = isIpcError(e) ? e.consent : undefined;
+    setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
+  };
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
   const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
@@ -591,6 +609,7 @@ function Shell({ api }: { api: Api }) {
   const send = useCallback(
     async (text: string): Promise<boolean> => {
       setError(null);
+      setConsent(null);
       dispatch({ kind: "sending" });
       try {
         let id = chat.conversationId;
@@ -608,7 +627,7 @@ function Shell({ api }: { api: Api }) {
         return true;
       } catch (e) {
         dispatch({ kind: "turn_failed" });
-        setError(errorMessage(e));
+        failed(e);
         return false;
       }
     },
@@ -642,7 +661,7 @@ function Shell({ api }: { api: Api }) {
       noteAnswerSkill(turn);
     } catch (e) {
       dispatch({ kind: "turn_failed" });
-      setError(errorMessage(e));
+      failed(e);
     }
   }, [api, chat.conversationId, onEvent, noteAnswerSkill]);
 
@@ -891,12 +910,48 @@ function Shell({ api }: { api: Api }) {
     (a) => a.scope.startsWith("conv:") && (view.kind !== "chat" || a.scope !== `conv:${chat.conversationId ?? ""}`),
   );
   const model = chatModel(catalog, devFake);
+  // A chat created by attaching files (#370) opens like one created by its first message.
+  const adoptAttachedChat = useCallback(
+    async (id: Id) => {
+      if (skill !== null) await api.setChatSkill(id, skill);
+      dispatch({ kind: "open", conversationId: id, messages: [] });
+      void refreshConversations();
+    },
+    [api, skill, refreshConversations],
+  );
+  const attachments = useChatFiles({
+    api,
+    conversationId: chat.conversationId,
+    projectId: newChatProject,
+    provider: providerName(model, catalog),
+    toast,
+    onCreated: adoptAttachedChat,
+    focusComposer: () => composerRef.current?.focus(),
+  });
+  useEffect(() => {
+    const load = () =>
+      api
+        .addonViews()
+        .then(setAddonViews)
+        .catch(() => setAddonViews([]));
+    load();
+    api.addonsWatch(load).catch(() => undefined);
+    api
+      .addonViewsWatch((addon, v) =>
+        setViewTicks((t) => ({ ...t, [`${addon}/${v}`]: (t[`${addon}/${v}`] ?? 0) + 1 })),
+      )
+      .catch(() => undefined);
+  }, [api]);
   const openProject =
     view.kind === "project" && view.id !== "new" ? projects.find((p) => p.id === view.id) : undefined;
   const chatTitle = activeConversation?.title ?? "New chat";
+  const openAddonView =
+    view.kind === "addon" ? addonViews.find((v) => v.addon === view.addon && v.view === view.view) : undefined;
   const title =
     view.kind === "settings"
       ? "Settings"
+      : view.kind === "addon"
+        ? (openAddonView?.title ?? "Add-on")
       : view.kind === "project"
         ? (openProject?.name ?? "New project")
         : chatProject !== undefined
@@ -943,6 +998,9 @@ function Shell({ api }: { api: Api }) {
           onNewProject={() => setView({ kind: "project", id: "new" })}
           onOpenProject={(id) => setView({ kind: "project", id })}
           onRetryProjects={() => void refreshProjects()}
+          addonViews={addonViews.filter((v) => v.placement === "sidebar")}
+          activeAddonView={view.kind === "addon" ? view : null}
+          onOpenAddonView={(addon, v) => setView({ kind: "addon", addon, view: v })}
           settingsOpen={view.kind === "settings"}
           onNew={newChat}
           onOpen={(id) => void open(id)}
@@ -1024,6 +1082,22 @@ function Shell({ api }: { api: Api }) {
             </InlineMessage>
           </div>
         )}
+        {consent !== null && (
+          <CloudConsentDialog
+            api={api}
+            serverId={consent.server_id}
+            service={consent.name}
+            open={consentOpen}
+            onOpenChange={setConsentOpen}
+            onAnswered={(allowed) => {
+              if (allowed) {
+                setConsent(null);
+                setError(null);
+                requestAnimationFrame(() => composerRef.current?.focus());
+              }
+            }}
+          />
+        )}
         {view.kind === "chat" ? (
           <ChatView
             state={chat}
@@ -1033,7 +1107,11 @@ function Shell({ api }: { api: Api }) {
             title={activeConversation?.title ?? "New chat"}
             model={model}
             error={error}
+            consent={consent}
+            onAllowConsent={() => setConsentOpen(true)}
+            onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}
+            voiceApi={api}
             onSend={send}
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
@@ -1069,6 +1147,7 @@ function Shell({ api }: { api: Api }) {
             projects={projects}
             projectId={chatProjectId}
             onProject={(pid) => void moveChat(pid)}
+            attachments={attachments}
           />
         ) : view.kind === "project" ? (
           view.id === "new" ? (
@@ -1114,6 +1193,24 @@ function Shell({ api }: { api: Api }) {
               onFilesChanged={() => void refreshProjects()}
             />
           )
+        ) : view.kind === "addon" ? (
+          <div className="settings">
+            <div className="settings-column">
+              <AddonView
+                key={`${view.addon}/${view.view}`}
+                api={api}
+                addon={view.addon}
+                addonName={openAddonView?.addon_name ?? view.addon}
+                view={view.view}
+                title={openAddonView?.title ?? ""}
+                changed={viewTicks[`${view.addon}/${view.view}`] ?? 0}
+                describe={(ref) => describeModel(ref, catalog)}
+                onSettings={goSettings}
+                onOpenView={(addon, v) => setView({ kind: "addon", addon, view: v })}
+                onOpenLink={openLink}
+              />
+            </div>
+          </div>
         ) : (
           <SettingsView
             api={api}
@@ -1127,6 +1224,22 @@ function Shell({ api }: { api: Api }) {
             launchUpdate={launchUpdate}
             revealUpdates={revealUpdates}
             onContextSizeSaved={contextSizeSaved}
+            settingsViews={addonViews.filter((v) => v.placement === "settings")}
+            renderAddonView={(v) => (
+              <AddonView
+                key={`${v.addon}/${v.view}`}
+                api={api}
+                addon={v.addon}
+                addonName={v.addon_name}
+                view={v.view}
+                title={v.title}
+                changed={viewTicks[`${v.addon}/${v.view}`] ?? 0}
+                describe={(ref) => describeModel(ref, catalog)}
+                onSettings={goSettings}
+                onOpenView={(addon, view) => setView({ kind: "addon", addon, view })}
+                onOpenLink={openLink}
+              />
+            )}
           />
         )}
       </main>
@@ -1140,6 +1253,10 @@ function Shell({ api }: { api: Api }) {
           onRestore={(aid, n) => void restoreArtifact(aid, n)}
           onFix={(prompt) => void send(prompt)}
           modelName={(ref) => modelName(ref, catalog)}
+          modelLine={(ref) => {
+            const info = describeModel(ref, catalog);
+            return info === null ? null : { name: info.text, provider: providerName(ref, catalog) };
+          }}
           mark={(type, v) => markArtifact(type, v.content, v.model, v.created_at)}
           onClose={toggleArtifacts}
           onStale={(aid) => void refreshArtifacts(openIdRef.current, aid)}

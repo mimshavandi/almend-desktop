@@ -52,6 +52,8 @@ pub enum Request {
     RemoveDevice { id: String },
     /// Rotate the key the synced records are sealed with.
     RotateRecordsKey,
+    /// Check and keep a licence file (`dn node licence add`, #377).
+    AddLicence { text: String },
 }
 
 /// One paired device, as `dn node devices` shows it.
@@ -76,6 +78,13 @@ pub trait NodeOps: Send + Sync {
     /// Adds a device that was just paired to the group (it gets every epoch's key), or
     /// takes it off the device list again and says why.
     fn add_to_group(&self, device: &dn_sync::devices::Device) -> Result<(), String>;
+    /// Checks and keeps a licence file; returns what to tell the person.
+    fn add_licence(&self, text: &str) -> Result<String, String>;
+    /// Why pairing is refused right now (the licence), if it is.
+    fn pairing_refused(&self) -> Option<String>;
+    /// Takes a device whose pairing failed after it was listed off the list again, and drops
+    /// any consent it signed, as a removal does.
+    fn undo_pairing(&self, id: dn_sync::DeviceId);
 }
 
 /// From the Node to `dn node pair`.
@@ -111,6 +120,10 @@ pub enum Reply {
     /// The rotation is done: everything is sealed with `key`, and the old keys are gone.
     Rotated {
         key: u32,
+    },
+    /// A licence was checked and kept.
+    LicenceAdded {
+        message: String,
     },
     Error {
         message: String,
@@ -171,7 +184,7 @@ pub use unix::{bind, client_pair, client_pair_relay, client_request, client_rota
 #[cfg(unix)]
 mod unix {
     use super::*;
-    use crate::node::now_secs;
+    use crate::now_secs;
     use dn_sync::identity::PublicIdentity;
     use dn_sync::relay_pair::PairingRelay;
     use std::path::Path;
@@ -280,6 +293,16 @@ mod unix {
         }
     }
 
+    fn licence_refusal(why: &str) -> Reply {
+        Reply::Error {
+            message: format!(
+                "This Node can't pair devices: {why}. Add a licence with \
+                 `dn node licence add --data-dir <dir> <file>`. {}.",
+                crate::licence::GET_ONE
+            ),
+        }
+    }
+
     async fn session(
         stream: UnixStream,
         node: PublicIdentity,
@@ -290,9 +313,24 @@ mod unix {
         let (read, mut write) = stream.into_split();
         let mut reader = BufReader::new(read);
         let address = match read_line::<Request>(&mut reader).await? {
-            Some(Request::Pair { address }) => address,
+            Some(Request::Pair { address }) => {
+                if let Some(why) = ops.pairing_refused() {
+                    return write_line(&mut write, &licence_refusal(&why)).await;
+                }
+                address
+            }
             Some(Request::PairRelay { relay, address }) => {
+                if let Some(why) = ops.pairing_refused() {
+                    return write_line(&mut write, &licence_refusal(&why)).await;
+                }
                 return relay_session(&mut reader, &mut write, pairing, ops, relay, address).await;
+            }
+            Some(Request::AddLicence { text }) => {
+                let reply = match ops.add_licence(&text) {
+                    Ok(message) => Reply::LicenceAdded { message },
+                    Err(message) => Reply::Error { message },
+                };
+                return write_line(&mut write, &reply).await;
             }
             Some(Request::Devices) => {
                 let reply = match ops.devices() {
@@ -528,7 +566,7 @@ mod unix {
                 if let Ok(Some(d)) = added
                     && d.is_member()
                 {
-                    let _ = DeviceList::remove(&lock(), d.id, dn_store::now_ms());
+                    ops.undo_pairing(d.id);
                 }
                 Reply::Error {
                     message: e.to_string(),
@@ -733,7 +771,8 @@ mod unix {
                 Reply::Devices { .. }
                 | Reply::Removed { .. }
                 | Reply::Resealing { .. }
-                | Reply::Rotated { .. } => {
+                | Reply::Rotated { .. }
+                | Reply::LicenceAdded { .. } => {
                     return Err("the Node sent an unexpected reply".into());
                 }
             }
@@ -758,6 +797,9 @@ mod unix {
             keys: Arc<DeviceKeys>,
             db: Arc<StdMutex<dn_store::Connection>>,
             added: StdMutex<Vec<String>>,
+            /// Devices the pairing flow took off the list again, through `undo_pairing` (the
+            /// Node's own drops the consents they signed too).
+            undone: StdMutex<Vec<dn_sync::DeviceId>>,
         }
 
         impl NodeOps for Fake {
@@ -776,6 +818,16 @@ mod unix {
             fn add_to_group(&self, device: &Device) -> Result<(), String> {
                 self.added.lock().unwrap().push(device.name.clone());
                 Ok(())
+            }
+            fn add_licence(&self, _: &str) -> Result<String, String> {
+                Err("not in this test".into())
+            }
+            fn pairing_refused(&self) -> Option<String> {
+                None
+            }
+            fn undo_pairing(&self, id: dn_sync::DeviceId) {
+                self.undone.lock().unwrap().push(id);
+                let _ = DeviceList::remove(&self.db.lock().unwrap(), id, dn_store::now_ms());
             }
         }
 
@@ -811,6 +863,7 @@ mod unix {
                 keys: node,
                 db: db.clone(),
                 added: StdMutex::new(vec![]),
+                undone: StdMutex::new(vec![]),
             };
             let (cli, server) = UnixStream::pair().unwrap();
             let (sr, mut sw) = server.into_split();
@@ -922,6 +975,7 @@ mod unix {
                 keys: node,
                 db: db.clone(),
                 added: StdMutex::new(vec![]),
+                undone: StdMutex::new(vec![]),
             };
             let (cli, server) = UnixStream::pair().unwrap();
             let (sr, mut sw) = server.into_split();
@@ -965,6 +1019,8 @@ mod unix {
             assert!(matches!(last, Reply::Error { .. }), "{last:?}");
             assert!(ops.added.lock().unwrap().is_empty());
             assert_eq!(DeviceList::members(&db.lock().unwrap()).unwrap().len(), 0);
+            // Through the Node's cleanup, so a consent the device signed goes with it.
+            assert_eq!(*ops.undone.lock().unwrap(), vec![phone.id()]);
         }
 
         #[tokio::test]

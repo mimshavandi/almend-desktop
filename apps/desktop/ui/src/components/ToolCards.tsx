@@ -3,7 +3,7 @@
 // a badge, "Always allow in this chat" is hidden for destructive/sensitive tools, ⌘↵ allows,
 // Esc denies, and nothing ever auto-allows (an unanswered request is denied by the backend).
 
-import { Check, ChevronRight, CircleAlert, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
+import { Check, ChevronRight, CircleAlert, Lock, LoaderCircle, ShieldAlert, Wrench } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { ApprovalDecision, ApprovalPrompt, RiskTier, UnknownOutcome } from "../ipc/types";
 import { isMac, mod } from "../platform";
@@ -131,11 +131,15 @@ export function ApprovalCard({
   // Input in the first moments after the card appears was meant for whatever the user was
   // doing (⌘↵ in the composer, a double-click on the previous card); it never decides.
   const mountedAt = useRef(Date.now());
+  // A tool that sends, answers or pays always asks: no "Always allow", whatever its policy.
+  const mustAsk = prompt.approval_required === true;
   const canRemember =
+    !mustAsk &&
     prompt.policy === "ask_once_per_conversation" &&
     prompt.risk !== "destructive" &&
     prompt.risk !== "sensitive";
   const titleId = `approval-${prompt.request_id}`;
+  const whyId = `approval-why-${prompt.request_id}`;
 
   // Take focus only when the user isn't typing: never pull focus out of the composer (or
   // any field) mid-message. The live region announces the card either way.
@@ -182,6 +186,7 @@ export function ApprovalCard({
       className="approval-card"
       role="group"
       aria-labelledby={titleId}
+      {...(mustAsk ? { "aria-describedby": whyId } : {})}
       tabIndex={-1}
       onKeyDown={onKeyDown}
       data-testid="approval-card"
@@ -195,6 +200,11 @@ export function ApprovalCard({
         {server !== null ? `${server} · ${tool}` : prompt.capability_id} will receive
       </div>
       <Args value={prompt.arguments} />
+      {mustAsk && (
+        <p id={whyId} className="dn-help approval-why" data-testid="approval-why">
+          <Lock {...SMALL} aria-hidden="true" /> This tool always asks, and each use is recorded.
+        </p>
+      )}
       <div className="approval-actions">
         <Button
           variant="primary"

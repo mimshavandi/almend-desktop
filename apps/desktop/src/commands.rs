@@ -741,6 +741,21 @@ pub async fn artifact_set_grant(
     .await
 }
 
+/// "Keep its permissions?": restore (`keep`) or turn off what a model's version paused.
+#[tauri::command]
+pub async fn artifact_resolve_paused(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    artifact_id: Id,
+    seen_version: u32,
+    keep: bool,
+) -> IpcResult<Vec<dn_core::artifact::ArtifactCapability>> {
+    blocking(&state, move |s| {
+        crate::artifacts::resolve_paused(s, conversation_id, artifact_id, seen_version, keep)
+    })
+    .await
+}
+
 /// Clear storage: everything an artifact stored. It can't be undone; the pane asks first.
 #[tauri::command]
 pub async fn artifact_clear_storage(
@@ -1295,6 +1310,30 @@ pub async fn set_mcp_tool_choice(
     .await
 }
 
+/// Allows (or stops allowing) a service's content to go to cloud chat models (#478).
+#[tauri::command]
+pub async fn set_cloud_consent(
+    state: AppStateRef<'_>,
+    server_id: String,
+    allowed: bool,
+) -> IpcResult<crate::mcp::CloudConsentView> {
+    blocking(&state, move |s| s.set_cloud_consent(&server_id, allowed)).await
+}
+
+/// Marks a tool "always ask first", or takes the person's own mark off (#330).
+#[tauri::command]
+pub async fn set_mcp_tool_always_ask(
+    state: AppStateRef<'_>,
+    server_id: String,
+    tool: String,
+    on: bool,
+) -> IpcResult<crate::tool_review::ServerToolsView> {
+    blocking(&state, move |s| {
+        s.set_mcp_tool_always_ask(&server_id, &tool, on)
+    })
+    .await
+}
+
 /// Marks new or changed tools as reviewed, so they follow their usual approval again.
 #[tauri::command]
 pub async fn mark_mcp_tools_reviewed(
@@ -1502,6 +1541,7 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+
     use super::*;
     use dn_core::Id;
 
@@ -1632,6 +1672,22 @@ pub async fn node_sync_now(state: AppStateRef<'_>) -> IpcResult<crate::node::Nod
     crate::node::sync_now(state.inner()).await
 }
 
+/// Whether this computer holds the Node role, and its licence's state (ADR-0025 §1, §9).
+#[tauri::command]
+pub async fn node_role(state: AppStateRef<'_>) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::status(state.inner()).await
+}
+
+/// Makes this computer the Node, if the licence file's text is a Pro or trial licence in
+/// force. Nothing is created otherwise.
+#[tauri::command]
+pub async fn node_role_activate(
+    state: AppStateRef<'_>,
+    licence: String,
+) -> IpcResult<crate::node_role::RoleView> {
+    crate::node_role::activate(state.inner(), licence).await
+}
+
 /// Forgets the Node on this computer only (a Node that is gone or removed this computer).
 #[tauri::command]
 pub async fn node_forget(state: AppStateRef<'_>) -> IpcResult<crate::node::NodeOverview> {
@@ -1684,6 +1740,39 @@ pub async fn model_context(state: AppStateRef<'_>, model_ref: String) -> IpcResu
     blocking(&state, move |s| model_context_of(s, &model)).await
 }
 
+/// Turns a provider model's own web search on or off (#369). Only a provider's model
+/// (`byok:`): a local model or a server has no search of its own.
+#[tauri::command]
+pub async fn set_native_web_search(
+    state: AppStateRef<'_>,
+    model_ref: String,
+    on: bool,
+) -> IpcResult<()> {
+    let model: dn_core::model::ModelRef = model_ref
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("`{model_ref}` isn't a model.")))?;
+    let dn_core::model::ModelRef::Byok { provider_id, .. } = &model else {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    };
+    if crate::models::provider(provider_id).is_none() {
+        return Err(IpcError::invalid(
+            "Only a provider's model can search the web by itself.",
+        ));
+    }
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        if on {
+            settings.native_web_search.insert(model.to_string());
+        } else {
+            settings.native_web_search.remove(&model.to_string());
+        }
+        s.save_settings(&settings)
+    })
+    .await
+}
+
 /// Sets (or with `None` clears) the context size of a model nobody else knows the size of.
 #[tauri::command]
 pub async fn set_model_context_size(
@@ -1711,6 +1800,43 @@ pub async fn set_model_context_size(
         };
         s.save_settings(&settings)?;
         model_context_of(s, &model)
+    })
+    .await
+}
+
+/// #484: searches the service a removed message came from again, from the person's own
+/// words around it and its time. Returns the matches; nothing is written.
+#[tauri::command]
+pub async fn search_removed(
+    state: AppStateRef<'_>,
+    message_id: dn_core::Id,
+) -> IpcResult<crate::removed::Candidates> {
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    crate::removed::search_one(&st, &*exec, message_id).await
+}
+
+/// #484: the same for every removed message in a chat or project, up to
+/// `removed::MAX_SEARCHES_PER_RUN` searches, grouped by message for review.
+#[tauri::command]
+pub async fn search_removed_in(
+    state: AppStateRef<'_>,
+    scope: crate::removed::Scope,
+) -> IpcResult<crate::removed::Batch> {
+    let st = Arc::clone(state.inner());
+    let exec = tools_executor(&st)?;
+    crate::removed::search_in(&st, &*exec, scope).await
+}
+
+/// #484: puts back the matches the person chose, after the removed message.
+#[tauri::command]
+pub async fn put_back_removed(
+    state: AppStateRef<'_>,
+    search_id: dn_core::Id,
+    chosen: Vec<usize>,
+) -> IpcResult<dn_store::chat::StoredMessage> {
+    blocking(&state, move |s| {
+        crate::removed::put_back(s, search_id, &chosen)
     })
     .await
 }

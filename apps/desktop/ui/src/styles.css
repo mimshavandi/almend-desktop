@@ -286,6 +286,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .sources-list { margin: 0; padding-left: 0; list-style: none; display: grid; gap: var(--dn-space-1); }
 .sources-label { font-family: var(--dn-font-mono); color: var(--dn-color-text); }
 .sources-file { color: var(--dn-color-text); font-weight: var(--dn-weight-medium); overflow-wrap: anywhere; }
+.web-sources-quote { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-2); border-left: 2px solid var(--dn-color-border); overflow-wrap: anywhere; }
 .sources-empty, .sources-mode { margin: var(--dn-space-1) 0 0; }
 .thinking { color: var(--dn-color-text-subtle); font-size: var(--dn-text-sm); }
 /* SummaryMarker (ADR-0020 §3): a full-width divider where the model reads a summary. */
@@ -349,6 +350,19 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .composer-disclosure { margin: 0 auto var(--dn-space-3); width: calc(100% - var(--dn-space-12)); max-width: var(--dn-chat-max-width); text-align: center; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
 /* Project and skill pickers in the composer: compact, so the hint keeps its line. */
 .composer-skill { min-width: 0; }
+/* Data files attached to the chat (#370; design: ChatAttachments). Quiet: context, not an action. */
+.chat-files { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-3) 0; }
+.chat-files-label { margin: 0; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
+.chat-files-help { margin: 0; font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-text-subtle); }
+.chat-files-list { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); list-style: none; margin: 0; padding: 0; }
+.chat-file { display: inline-flex; align-items: center; gap: var(--dn-space-2); max-width: calc(var(--dn-space-16) * 4); min-height: var(--dn-hit-target); padding: 0 var(--dn-space-1) 0 var(--dn-space-2); border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); background: var(--dn-color-surface-sunken); font-size: var(--dn-text-sm); color: var(--dn-color-text); }
+.chat-file-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-file-missing { color: var(--dn-color-warning); flex: none; }
+/* The chip is already on surface-sunken: the bar uses the hairline colour so it shows. */
+.chat-file .dn-skeleton { width: var(--dn-space-8); background: var(--dn-color-border-strong); }
+.chat-file-size { color: var(--dn-color-text-muted); white-space: nowrap; }
+.chat-files-notice { margin: 0 auto var(--dn-space-2); width: calc(100% - var(--dn-space-12)); max-width: var(--dn-chat-max-width); }
+.chat-files-skipped { margin: var(--dn-space-1) 0 0; padding-left: var(--dn-space-4); display: grid; gap: var(--dn-space-1); }
 .composer-skill .dn-select { width: auto; min-width: calc(var(--dn-space-16) * 2); max-width: calc(var(--dn-space-16) * 3); }
 .composer-skill .dn-select > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .composer-skill-missing { font-size: var(--dn-text-xs); line-height: var(--dn-leading-xs); color: var(--dn-color-warning); }
@@ -356,6 +370,30 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .composer-send { background: var(--dn-color-accent); color: var(--dn-color-text-on-accent); }
 .composer-send:hover { background: var(--dn-color-accent-hover); color: var(--dn-color-text-on-accent); }
 .composer-stop { border: 1px solid var(--dn-color-border-strong); color: var(--dn-color-text); }
+/* Dictation (ADR-0026 stage 1): the mic, the listening pill, the speech model card. */
+.composer-mic { position: relative; }
+.composer-mic.needs-model::after {
+  content: ""; position: absolute; top: 4px; right: 4px; width: 6px; height: 6px;
+  border-radius: var(--dn-radius-full); background: var(--dn-color-accent);
+}
+.dictation-pill {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: var(--dn-space-2);
+  padding: 0 var(--dn-space-2); border-radius: var(--dn-radius-full);
+  font-size: var(--dn-text-sm); color: var(--dn-color-text);
+}
+.dictation-pill.is-listening { background: var(--dn-color-danger-soft); }
+.dictation-dot { width: 8px; height: 8px; border-radius: var(--dn-radius-full); background: var(--dn-color-danger); }
+.dictation-meter {
+  width: 32px; height: 4px; border-radius: var(--dn-radius-full); background: var(--dn-color-border);
+  background-image: linear-gradient(var(--dn-color-danger), var(--dn-color-danger));
+  background-size: calc(var(--level, 0) * 100%) 100%; background-repeat: no-repeat;
+}
+.dictation-where { color: var(--dn-color-local); }
+.dictation-time { font-variant-numeric: tabular-nums; }
+@media (prefers-reduced-motion: reduce) { .dictation-meter { display: none; } }
+.speech-card { margin-bottom: var(--dn-space-2); }
+.speech-row { display: flex; gap: var(--dn-space-2); align-items: center; padding: var(--dn-space-1) 0; }
+.speech-actions { display: flex; justify-content: flex-end; gap: var(--dn-space-2); }
 
 /* ---------- tool calls, approvals, unknown outcomes (§4 chat-specific) ---------- */
 .tool-card { border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-lg); background: var(--dn-color-surface); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
@@ -388,7 +426,13 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .approval-head { display: flex; align-items: center; justify-content: space-between; gap: var(--dn-space-2); }
 .approval-head h3, .approval-head h4 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); }
 .approval-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); }
+.approval-why { display: flex; align-items: center; gap: var(--dn-space-1); margin: 0; }
 .approval-actions kbd { color: inherit; opacity: 0.75; }
+.cloud-consent { display: grid; gap: var(--dn-space-3); }
+.cloud-consent p { margin: 0; }
+.cloud-consent-providers { margin: 0; padding-left: var(--dn-space-5); display: grid; gap: var(--dn-space-1); }
+.cloud-consent-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--dn-space-2); }
+.consent-actions { display: flex; flex-wrap: wrap; gap: var(--dn-space-2); margin-top: var(--dn-space-2); }
 .unknown-card { border-color: var(--dn-color-border-strong); }
 
 /* ---------- local models (download rows, §4) ---------- */
@@ -759,6 +803,10 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .addon-job .row-main { gap: var(--dn-space-1); }
 .addon-job-controls { display: flex; align-items: center; gap: var(--dn-space-3); flex-wrap: wrap; }
 .addon-history { margin: 0; padding-left: var(--dn-space-4); display: grid; gap: var(--dn-space-1); }
+.addon-usage { border-collapse: collapse; font-size: var(--dn-text-sm, 0.875rem); }
+.addon-usage caption { text-align: left; padding-bottom: var(--dn-space-1); }
+.addon-usage th, .addon-usage td { text-align: left; padding: var(--dn-space-1) var(--dn-space-3) var(--dn-space-1) 0; font-weight: normal; }
+.addon-usage thead th { font-weight: 600; }
 .addon-who { margin: 0; color: var(--dn-color-text-muted); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); }
 .addon-consent-list { list-style: none; margin: var(--dn-space-3) 0; padding: 0; display: grid; gap: var(--dn-space-4); }
 .addon-check-item { display: grid; grid-template-columns: max-content 1fr; gap: var(--dn-space-1) var(--dn-space-3); align-items: start; }
@@ -808,3 +856,27 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 @media (max-width: 720px) { .memory-form-row { grid-template-columns: 1fr; } }
 .memory-open { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); text-align: left; background: none; border: 0; padding: 0; color: inherit; font: inherit; cursor: pointer; }
 .memory-open:hover .row-title { text-decoration: underline; }
+
+/* An add-on's view (AddonView): plain text in the app's own components */
+.addon-view { display: grid; gap: var(--dn-space-4); justify-items: stretch; align-content: start; }
+.addon-view-from { margin: 0; }
+.addon-view-title { font-size: var(--dn-text-lg); line-height: var(--dn-leading-lg); font-weight: var(--dn-weight-semibold); margin: 0; }
+.addon-view-heading { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); margin: 0; }
+.addon-view-text { margin: 0; overflow-wrap: anywhere; }
+.addon-view-section { display: grid; gap: var(--dn-space-3); }
+.addon-view-skeleton { margin-block: var(--dn-space-2); }
+.addon-view-kv { display: grid; gap: var(--dn-space-2); margin: 0; }
+.addon-view-kv > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: var(--dn-space-3); }
+.addon-view-kv dt { color: var(--dn-color-text-muted); }
+.addon-view-kv dd { margin: 0; overflow-wrap: anywhere; }
+.addon-view-items { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--dn-space-3); }
+.addon-view-item { display: grid; gap: var(--dn-space-1); overflow-wrap: anywhere; }
+.addon-view-item-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
+.addon-view-item-title { font-weight: var(--dn-weight-medium); }
+.addon-view-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
+.addon-view-model-lines { list-style: none; margin: 0; padding: 0; display: grid; gap: var(--dn-space-2); overflow-wrap: anywhere; }
+.addon-view-label { font-weight: var(--dn-weight-medium); }
+.addon-view-draft { display: grid; gap: var(--dn-space-3); }
+.addon-view-draft-body { border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); padding: var(--dn-space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
+.addon-view-draft-body .diff-add { background: var(--dn-color-success-soft); }
+.addon-view-draft-body .diff-del { text-decoration: line-through; }

@@ -9,6 +9,8 @@ pub mod addons;
 pub mod agent;
 pub mod artifact_bridge;
 pub mod artifact_child;
+pub mod artifact_files;
+pub mod artifact_model;
 pub mod artifacts;
 pub mod chat;
 pub mod chat_files;
@@ -33,13 +35,16 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_role;
 pub mod node_sync;
 pub mod origins;
 pub mod projects;
 pub mod remote;
+pub mod removed;
 pub mod runs;
 pub mod sandbox;
 pub mod sandbox_permission;
+pub mod search_suggestions;
 pub mod secrets;
 pub mod settings;
 pub mod skills;
@@ -48,6 +53,7 @@ pub mod support;
 pub mod tool_probe;
 pub mod tool_review;
 pub mod updates;
+pub mod voice;
 pub mod window_fit;
 pub mod window_state;
 
@@ -214,9 +220,21 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         // On Windows also the artifact webview's host page (artifact_child.rs, ADR-0012).
         .register_uri_scheme_protocol(artifacts::SCHEME, |ctx, request| {
             let label = ctx.webview_label();
-            artifact_child::host_response(ctx.app_handle(), label, &request).unwrap_or_else(|| {
-                artifacts::frame_response(&request, label == artifact_child::LABEL)
-            })
+            // Google's Search Suggestions (#707): main window only; never in the artifact
+            // webview.
+            if label != artifact_child::LABEL
+                && artifacts::is_frame_origin(request.uri())
+                && search_suggestions::is_path(request.uri().path())
+            {
+                use tauri::Manager;
+                let state = ctx.app_handle().state::<state::AppState>();
+                return no_microphone(search_suggestions::response(&state, &request));
+            }
+            no_microphone(
+                artifact_child::host_response(ctx.app_handle(), label, &request).unwrap_or_else(
+                    || artifacts::frame_response(&request, label == artifact_child::LABEL),
+                ),
+            )
         })
         // Used from Rust only (`commands::report_problem`): no link-click handler is injected
         // into the webview, and none of its JS commands are granted (see capabilities).
@@ -262,6 +280,17 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             // The page's first commands need these, so they come before the window.
             app.manage(state.clone());
             app.manage(artifact_child::ChildState::default());
+            // Dictation (ADR-0026 stage 1): speech models next to the chat models.
+            let models_dir = state
+                .models
+                .local
+                .as_ref()
+                .map(|l| l.dir().to_path_buf())
+                .unwrap_or_else(dn_models::download::default_models_dir);
+            app.manage(std::sync::Arc::new(voice::Voice::new(
+                models_dir,
+                voice::helper_path(),
+            )));
             // Create the window hidden, fit it to the screen's work area (or put it back
             // where it was), then show it (#172, #195).
             window_state::open(app.handle(), &state)?;
@@ -281,6 +310,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_pending_consent,
             addons::commands::addon_consent,
             addons::commands::addon_set_permission,
+            addons::commands::addon_set_tool_always_ask,
             addons::commands::addon_set_origin_grant,
             addons::commands::addon_set_enabled,
             addons::commands::addon_set_models_local_only,
@@ -289,6 +319,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addons_paused,
             addons::commands::addons_set_paused,
             addons::commands::addon_set_job_enabled,
+            addons::commands::node_addons,
+            addons::commands::node_addon_consent,
+            addons::commands::node_addons_set_paused,
+            addons::commands::addons_budget,
+            addons::commands::addons_set_budget,
             addons::commands::addon_set_missed_rule,
             addons::commands::addon_answer_question,
             addons::commands::addon_answer_held,
@@ -314,6 +349,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::sign_in_mcp_server,
             commands::list_mcp_tools,
             commands::set_mcp_tool_choice,
+            commands::set_cloud_consent,
+            commands::set_mcp_tool_always_ask,
             commands::mark_mcp_tools_reviewed,
             commands::sign_out_mcp_server,
             commands::hub_search,
@@ -394,6 +431,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::update_settings,
             commands::model_context,
             commands::set_model_context_size,
+            commands::set_native_web_search,
+            commands::search_removed,
+            commands::search_removed_in,
+            commands::put_back_removed,
             commands::list_models,
             commands::check_keys,
             commands::node_overview,
@@ -404,6 +445,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::node_unpair,
             commands::node_forget,
             commands::node_sync_now,
+            commands::node_role,
+            commands::node_role_activate,
             commands::set_provider_key,
             remote::add_remote_server,
             remote::refresh_remote_server,
@@ -411,6 +454,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             remote::restore_remote_server,
             remote::check_remote_server,
             remote::set_remote_model_tools,
+            remote::server_address,
+            remote::set_remote_server_forwards,
             commands::delete_provider_key,
             commands::restore_provider_key,
             commands::watch_tools,
@@ -422,6 +467,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::rollback_artifact,
             commands::artifact_permissions,
             commands::artifact_set_grant,
+            commands::artifact_resolve_paused,
             commands::artifact_clear_storage,
             commands::watch_local_models,
             commands::download_model,
@@ -430,6 +476,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             chat_files::add_chat_files,
             chat_files::remove_chat_file,
             chat_files::restore_chat_file,
+            voice::voice_status,
+            voice::voice_set_settings,
+            voice::voice_download,
+            voice::voice_cancel,
+            voice::voice_transcribe,
             knowledge::knowledge_status,
             knowledge::knowledge_offer,
             artifact_child::artifact_child_open,
@@ -483,6 +534,56 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 }
             }
         });
+}
+
+/// Every page on the artifact scheme (artifact frames, the Windows artifact webview's page,
+/// Google's Search Suggestions) is refused the microphone explicitly (ADR-0026 §2.3). The
+/// app's own pages allow it only for themselves (`Permissions-Policy` in tauri.conf.json).
+/// What enforces it differs by engine. WebView2 (Windows) honours the header. WebKit (macOS,
+/// Linux) ignores `Permissions-Policy`; there the protection is that artifacts and search
+/// suggestions run in sandboxed iframes with an empty `allow` (`frame.ts`,
+/// `SearchSuggestions.tsx`), and wry grants mic requests without checking the origin. So
+/// no artifact may get a top-level webview on macOS or Linux before #827 lands.
+pub const NO_MICROPHONE: &str = "microphone=()";
+
+fn no_microphone<T>(mut r: tauri::http::Response<T>) -> tauri::http::Response<T> {
+    r.headers_mut().insert(
+        "Permissions-Policy",
+        tauri::http::HeaderValue::from_static(NO_MICROPHONE),
+    );
+    r
+}
+
+#[cfg(test)]
+mod microphone_tests {
+    /// Dictation (ADR-0026 §2.3): the app's pages may use the microphone, artifact pages never.
+    #[test]
+    fn only_the_app_pages_may_use_the_microphone() {
+        let conf: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        assert_eq!(
+            conf["app"]["security"]["headers"]["Permissions-Policy"],
+            "microphone=(self)"
+        );
+        let r = super::no_microphone(tauri::http::Response::new(()));
+        assert_eq!(r.headers()["Permissions-Policy"], super::NO_MICROPHONE);
+        assert_eq!(super::NO_MICROPHONE, "microphone=()");
+    }
+
+    #[test]
+    fn the_mac_permission_text_is_the_approved_one() {
+        let plist = include_str!("../Info.plist");
+        assert!(plist.contains("<key>NSMicrophoneUsageDescription</key>"));
+        assert!(plist.contains(
+            "<string>Almend uses the microphone only when you press the mic button.</string>"
+        ));
+        assert!(
+            include_str!("../Entitlements.plist").contains("com.apple.security.device.audio-input")
+        );
+        let mac: serde_json::Value =
+            serde_json::from_str(include_str!("../tauri.macos.conf.json")).unwrap();
+        assert_eq!(mac["bundle"]["macOS"]["entitlements"], "Entitlements.plist");
+    }
 }
 
 #[cfg(test)]

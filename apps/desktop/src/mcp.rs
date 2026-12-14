@@ -88,6 +88,17 @@ pub struct ServerView {
     pub name: String,
     pub transport: TransportView,
     pub status: Option<McpServerStatus>,
+    /// Set for a server whose content needs the person's consent to go to a cloud chat
+    /// model (its data rule says so); `None` for any other server (#478).
+    pub cloud_consent: Option<CloudConsentView>,
+}
+
+/// Where a service stands on sending its content to a cloud chat model.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+pub struct CloudConsentView {
+    pub allowed: bool,
+    /// The person has answered (either way), so Connect doesn't ask again.
+    pub asked: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -763,6 +774,7 @@ pub fn view(
         name: cfg.display_name.clone().unwrap_or_else(|| cfg.id.clone()),
         transport,
         status,
+        cloud_consent: None,
     }
 }
 
@@ -817,7 +829,11 @@ impl AppState {
             servers: settings
                 .mcp_servers
                 .iter()
-                .map(|c| view(c, &has, statuses.get(&c.id).cloned()))
+                .map(|c| {
+                    let mut v = view(c, &has, statuses.get(&c.id).cloned());
+                    v.cloud_consent = crate::origins::consent_view(&settings, &c.id);
+                    v
+                })
                 .collect(),
             local_servers_allowed: self.local_servers,
             sandbox: {
@@ -925,6 +941,14 @@ impl AppState {
             // The sign-in and "allow in this chat" grants were for the old destination.
             self.forget_mcp_sign_in(&cfg.id)?;
             self.clear_mcp_grants(&cfg.id);
+            // So was the person's answer about cloud models: a new address asks again.
+            let mut settings = self.settings()?;
+            let origin = format!("mcp:{}", cfg.id);
+            let allowed = settings.cloud_consent.remove(&origin);
+            let asked = settings.cloud_consent_asked.remove(&origin);
+            if allowed || asked {
+                self.save_settings(&settings)?;
+            }
         }
         Ok(cfg)
     }
@@ -941,6 +965,9 @@ impl AppState {
     /// Deletes the stored OAuth token of a server id (whether or not it uses sign-in now).
     pub fn forget_mcp_sign_in(&self, id: &str) -> IpcResult<()> {
         let sid = oauth_secret_id(id);
+        // Not while a token refresh of this sign-in is running (it would write the token back).
+        let _lock = dn_tools::sign_in_lock_blocking(&sid)
+            .map_err(|e| IpcError::new("busy", e.to_string()))?;
         self.keys.store.delete(&dn_secrets::SecretId::mcp(&sid))?;
         crate::settings::forget_mcp_secret_id(&*self.db()?, &sid)?;
         Ok(())
@@ -1096,6 +1123,8 @@ impl AppState {
             return Err(invalid("This server doesn't use sign-in."));
         };
         self.purge_server_content(id)?;
+        let _lock = dn_tools::sign_in_lock_blocking(&sid)
+            .map_err(|e| IpcError::new("busy", e.to_string()))?;
         self.keys.store.delete(&dn_secrets::SecretId::mcp(&sid))?;
         crate::settings::forget_mcp_secret_id(&*self.db()?, &sid)?;
         Ok(cfg)
@@ -2302,6 +2331,8 @@ mod tests {
                     status: dn_store::chat::MessageStatus::Complete,
                     finish_reason: None,
                     error: None,
+                    web_citations: vec![],
+                    search_suggestions: None,
                 },
                 &tagged,
             )

@@ -1,4 +1,5 @@
-//! OpenAI Chat Completions, used for OpenAI itself and every OpenAI-compatible server.
+//! OpenAI Chat Completions, used for every OpenAI-compatible server. OpenAI itself goes
+//! through its Responses API (`responses.rs`, #699); listing models is shared.
 
 use crate::adapter::{Inner, ModelInfo, ProviderAdapter, ProviderKind, ServerFamily, text_of};
 use crate::http::{self, Call, OptionalParam, bad_response, stream_error};
@@ -47,7 +48,6 @@ impl OpenAi {
 }
 
 pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
-    let official = inner.cfg.kind == ProviderKind::OpenAi;
     let reasoning = is_reasoning_model(model);
     let mut b = json!({
         "model": model,
@@ -57,17 +57,9 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     });
     let o = b.as_object_mut().expect("object");
     if let Some(n) = req.max_tokens {
-        let key = if official {
-            "max_completion_tokens"
-        } else {
-            "max_tokens"
-        };
-        o.insert(key.into(), json!(n));
+        o.insert("max_tokens".into(), json!(n));
     }
-    // OpenAI reasoning models only accept the default temperature.
-    if let Some(t) = req.temperature
-        && !(official && reasoning)
-    {
+    if let Some(t) = req.temperature {
         o.insert("temperature".into(), crate::f32_json(t));
     }
     if !req.tools.is_empty() {
@@ -89,12 +81,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     }
     // Local servers: each family has its own switch, driven by the same policy. These go
     // with every request (on or off), so the server's default never decides.
-    let family = if official {
-        ServerFamily::Unknown
-    } else {
-        inner.cfg.server_family
-    };
-    match family {
+    match inner.cfg.server_family {
         ServerFamily::LlamaCpp | ServerFamily::Vllm => {
             let on = inner.cfg.reasoning.thinking(req);
             o.insert(
@@ -111,23 +98,17 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         // A custom server we don't recognise (#696) gets the same switch as a llama.cpp
         // one, so the server's name never decides whether thinking is off. A server that
         // can't take it rejects the field and the OPTIONAL list handles that.
-        ServerFamily::Unknown if !official => {
+        ServerFamily::Unknown => {
             let on = inner.cfg.reasoning.thinking(req);
             o.insert(
                 "chat_template_kwargs".into(),
                 json!({"enable_thinking": on}),
             );
         }
-        ServerFamily::Unknown => {}
     }
     if reasoning {
         let on = inner.cfg.reasoning.thinking(req);
-        let effort = match (on, official) {
-            (true, _) => "medium",
-            (false, true) if model.starts_with("gpt-5") => "minimal",
-            (false, true) => "low",
-            (false, false) => "none",
-        };
+        let effort = if on { "medium" } else { "none" };
         o.insert("reasoning_effort".into(), json!(effort));
     }
     b
@@ -170,6 +151,11 @@ struct PartialCall {
 pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
     let id = inner.id().to_string();
     let result = async {
+        // A compatible server has no search of its own (#369): refused, never answered
+        // without searching.
+        if req.native_web_search.is_some() {
+            return Err(crate::web_search::unsupported(&id));
+        }
         let model = inner.model_id(&req)?;
         let resp = http::send(Call {
             client: &inner.client,
@@ -281,6 +267,9 @@ pub(crate) async fn run(inner: Arc<Inner>, req: ChatRequest, tx: Emit) {
 impl ChatModel for OpenAi {
     fn chat(&self, req: ChatRequest) -> EventStream {
         let inner = self.0.clone();
+        if inner.cfg.kind == ProviderKind::OpenAi {
+            return event_stream(move |tx| crate::responses::run(inner, req, tx));
+        }
         event_stream(move |tx| run(inner, req, tx))
     }
 
@@ -331,6 +320,7 @@ impl ProviderAdapter for OpenAi {
                     methods: vec![],
                     tool_calls: None,
                     embedding: None,
+                    runs_remotely: None,
                 })
                 .collect();
             if self.0.cfg.kind == ProviderKind::OpenAiCompatible {

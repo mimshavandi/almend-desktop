@@ -5,12 +5,15 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  VoiceSettings,
+  VoiceStatus,
   EntityAlias,
   EntityKind,
   EntityLink,
   EntityRow,
   MergeProposalView,
   MemoryItem,
+  NodeLicence,
   NodeOverview,
   ConnectEntryView,
   ConnectView,
@@ -42,6 +45,7 @@ import type {
   HubRepoView,
   HubSearchPage,
   Project,
+  ChatFile,
   ProjectFile,
   DefinitionInput,
   DefinitionTarget,
@@ -64,6 +68,18 @@ function noNode(): NodeOverview {
  * A link with "outside" in it pairs a Node reachable from outside its network; one with
  * "offline" pairs a Node that then stops answering.
  */
+/**
+ * The licence a mock Node reports: "trial" in the link gives a trial with 9 days left,
+ * "trialend" one with 2 days left, "ended" a licence that ended (#377); otherwise Pro.
+ */
+function mockLicence(link: string): NodeLicence {
+  const secs = Math.floor(Date.now() / 1000);
+  if (link.includes("trialend")) return { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: secs + 2 * 86_400 };
+  if (link.includes("trial")) return { state: "valid", kind: "trial", licensee: "Jo Rivera", expires_at: secs + 9 * 86_400 };
+  if (link.includes("ended")) return { state: "ended", kind: "pro", licensee: "Jo Rivera", ended_at: secs - 3 * 86_400 };
+  return { state: "valid", kind: "pro", licensee: "Jo Rivera", expires_at: null };
+}
+
 function mockPairedNode(link = ""): NodeOverview {
   const now = Date.now();
   const outside = link.includes("outside");
@@ -78,6 +94,7 @@ function mockPairedNode(link = ""): NodeOverview {
       protected_at_rest: true,
       devices: 3,
       reachable_from_outside: outside,
+      licence: mockLicence(link),
     },
     devices: [
       { id: "a1", name: "Home server", kind: "node", last_synced_at: now - 120_000, this_device: false },
@@ -89,10 +106,24 @@ function mockPairedNode(link = ""): NodeOverview {
   };
 }
 
+let voiceSettings: VoiceSettings = { dictation: null, model: null, language: null, close_on_blur: true, max_seconds: 60 };
+function mockVoice(): VoiceStatus {
+  return {
+    settings: voiceSettings,
+    models: [],
+    active_model: null,
+    dictation_on: voiceSettings.dictation ?? false,
+    problem: null,
+    languages: ["de", "en", "fr"],
+    max_seconds_choices: [30, 60, 120, 300],
+  };
+}
+
 export function createMockApi(): Api {
   const convs: Conversation[] = [];
   const projects: (Project & { deleted_at: number | null })[] = [];
   const projectFiles: (ProjectFile & { deleted: boolean })[] = [];
+  const chatFiles: (ChatFile & { deleted: boolean })[] = [];
   // Data definitions per project, and the columns of a sample orders file.
   const definitions: (DefinitionView & { project_id: Id })[] = [];
   const heldDefinitions = new Map<Id, DefinitionView & { project_id: Id }>();
@@ -456,6 +487,7 @@ export function createMockApi(): Api {
     disabled: false,
     choice: "default",
     approval_required: false,
+    approval_required_by: null,
     flag,
     fingerprint: `fp-${name}`,
   });
@@ -517,8 +549,9 @@ export function createMockApi(): Api {
       server_id: mcpServers.find((s) => s.transport.type === "streamable_http" && s.transport.url === e.url)?.id ?? null,
     })),
   });
+  const consent = new Map<string, { allowed: boolean; asked: boolean }>();
   const mcpView = (): McpServersView => ({
-    servers: mcpServers.map((s) => ({ ...s, status: mcpStatus.get(s.id) ?? null })),
+    servers: mcpServers.map((s) => ({ ...s, status: mcpStatus.get(s.id) ?? null, cloud_consent: s.id === "gmail" ? (consent.get(s.id) ?? { allowed: false, asked: false }) : null })),
     local_servers_allowed: true,
     sandbox: { available: true, problem: null, state_root: "/Users/you/.local/share/almend/mcp" },
   });
@@ -579,6 +612,7 @@ export function createMockApi(): Api {
   const listed = (): ModelCatalog => ({
     slots: [
       { slot_id: "chat", label: "Chat", description: "Answers in conversations.", capability: "chat" },
+      { slot_id: "fast", label: "Background", description: "Background jobs, such as an add-on's morning brief. Choose a model on this computer to keep them private.", capability: "chat" },
       { slot_id: "embed", label: "Project search", description: "Finds passages in your project files by meaning. Without a model, it searches by keywords only.", capability: "embedding" },
     ],
     models: [
@@ -1277,6 +1311,73 @@ export function createMockApi(): Api {
       if (f !== undefined) f.deleted = true;
       return null;
     },
+    voiceStatus: async () => mockVoice(),
+    voiceSetSettings: async (settings) => {
+      voiceSettings = settings;
+      return mockVoice();
+    },
+    voiceDownload: async () => null,
+    voiceCancel: async () => null,
+    voiceTranscribe: async () => ({ text: "" }),
+    listChatFiles: async (cid) =>
+      chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
+    // The mock has no file picker: each call "picks" two tables and a PDF.
+    addChatFiles: async (cid, projectId, onProgress) => {
+      let conversationId = cid;
+      if (conversationId === null) {
+        if (projectId !== null) liveProject(projectId);
+        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+        convs.push(c);
+        msgs.set(c.id, []);
+        conversationId = c.id;
+      }
+      const here = chatFiles.filter((f) => f.conversation_id === conversationId && !f.deleted);
+      const picked = [
+        { name: "orders.csv", size: 676 },
+        { name: "budget-2026.xlsx", size: 2_458 },
+        { name: "notes.pdf", size: 81_920 },
+      ];
+      const added: ChatFile[] = [];
+      const skipped: { name: string; reason: string }[] = [];
+      for (const x of picked) {
+        onProgress({ conversation_id: conversationId, name: x.name, state: "copying" });
+        await new Promise((r) => setTimeout(r, 400));
+        const refused = x.name.endsWith(".pdf") || here.some((f) => f.name === x.name);
+        onProgress({ conversation_id: conversationId, name: x.name, state: refused ? "skipped" : "attached" });
+        if (x.name.endsWith(".pdf")) {
+          skipped.push({ name: x.name, reason: "only tables (CSV, TSV, TXT) and spreadsheets can be attached for now." });
+        } else if (here.some((f) => f.name === x.name)) {
+          skipped.push({
+            name: x.name,
+            reason: "a file with this name is already attached. Remove it first, or rename the new one.",
+          });
+        } else {
+          const f = {
+            id: id(),
+            conversation_id: conversationId,
+            name: x.name,
+            media_type: x.name.endsWith(".csv") ? "text/csv" : "application/vnd.ms-excel",
+            size: x.size,
+            sha256: "0".repeat(64),
+            created_at: now(),
+            missing: false,
+          };
+          chatFiles.push({ ...f, deleted: false });
+          added.push(f);
+        }
+      }
+      return { cancelled: false, added, skipped, conversation_id: conversationId };
+    },
+    removeChatFile: async (cid, fid) => {
+      const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
+      if (f !== undefined) f.deleted = true;
+      return null;
+    },
+    restoreChatFile: async (cid, fid) => {
+      const f = chatFiles.find((x) => x.id === fid && x.conversation_id === cid);
+      if (f !== undefined) f.deleted = false;
+      return null;
+    },
     restoreProjectFile: async (pid, fid) => {
       const f = projectFiles.find((x) => x.id === fid && x.project_id === pid);
       if (f !== undefined) f.deleted = false;
@@ -1359,6 +1460,13 @@ export function createMockApi(): Api {
       else contextSizes[ref] = tokens;
       return contextSizes[ref] !== undefined ? { tokens: contextSizes[ref], source: "user" } : { tokens: null, source: null };
     },
+    setNativeWebSearch: async (ref, on) => {
+      const set = new Set(settings.native_web_search ?? []);
+      if (on) set.add(ref);
+      else set.delete(ref);
+      settings = { ...settings, native_web_search: [...set] };
+      return null;
+    },
     updateSettings: async (s) => {
       settings = s;
       return s;
@@ -1402,7 +1510,13 @@ export function createMockApi(): Api {
       keys.add(p);
       return catalog();
     },
-    addRemoteServer: async (name, baseUrl, apiKey) => {
+    serverAddress: async (baseUrl) => mockAddress(baseUrl),
+    setRemoteServerForwards: async (serverId, forwards) => {
+      await new Promise((r) => setTimeout(r, 300));
+      remotes = remotes.map((r) => (r.id === serverId ? { ...r, forwards } : r));
+      return catalog();
+    },
+    addRemoteServer: async (name, baseUrl, apiKey, forwards) => {
       await new Promise((r) => setTimeout(r, 400));
       const url = baseUrl.trim();
       if (!/^https?:\/\//.test(url)) throw { code: "invalid", message: "The address must start with http:// or https://." };
@@ -1417,10 +1531,13 @@ export function createMockApi(): Api {
           name: name.trim() || new URL(url).host,
           base_url: url.replace(/\/$/, "") + (new URL(url).pathname === "/" ? "/v1" : ""),
           key: apiKey !== null && apiKey.trim() !== "" ? "saved" : "none",
+          address: mockAddress(url),
+          forwards: mockAddress(url).place === "cloud" ? null : forwards,
           models: [
-            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true },
-            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false },
-            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true },
+            { id: "qwen3:8b", model_ref: ref("qwen3:8b"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
+            { id: "gpt-oss:120b-cloud", model_ref: ref("gpt-oss:120b-cloud"), embedding: false, tool_support: "supported", tool_support_reported: true, ollama_cloud: true, ollama_unchecked: false },
+            { id: "mystery-7b", model_ref: ref("mystery-7b"), embedding: false, tool_support: "unknown", tool_support_reported: false, ollama_cloud: false, ollama_unchecked: false },
+            { id: "nomic-embed-text", model_ref: ref("nomic-embed-text"), embedding: true, tool_support: "unsupported", tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false },
           ],
         },
       ];
@@ -1629,8 +1746,21 @@ export function createMockApi(): Api {
       return null;
     },
     listMcpTools: async (id) => mcpToolsView(id),
+    setCloudConsent: async (id, allowed) => {
+      const c = { allowed, asked: true };
+      consent.set(id, c);
+      return c;
+    },
     setMcpToolChoice: async (id, tool, choice) => {
       mcpTools = mcpTools.map((t) => (t.name === tool ? { ...t, choice } : t));
+      return mcpToolsView(id);
+    },
+    setMcpToolAlwaysAsk: async (id, tool, on) => {
+      const t = mcpTools.find((x) => x.name === tool);
+      if (t?.approval_required_by === "catalogue") throw new Error("The Connect list marks this tool, so it can't be turned off here.");
+      mcpTools = mcpTools.map((x) =>
+        x.name === tool ? { ...x, approval_required: on, approval_required_by: on ? ("you" as const) : null } : x,
+      );
       return mcpToolsView(id);
     },
     markMcpToolsReviewed: async (id, tools) => {
@@ -1670,11 +1800,21 @@ export function createMockApi(): Api {
       storage_used: 0,
       storage_max: 5 * 1024 * 1024,
       incognito: false,
+      model: "local:qwen3-8b",
+      model_calls: 0,
+      model_tokens: 0,
+      model_max_calls: 50,
+      model_max_tokens: 50_000,
     }),
     artifactSetGrant: async (_cid, aid, capability, allowed) => {
-      const g = { id: aid, capability, allowed, decided_at: iso() };
+      const g = { id: aid, capability, allowed, paused: false, decided_at: iso() };
       artifactGrants = [...artifactGrants.filter((x) => !(x.id === aid && x.capability === capability)), g];
-      return { capability, allowed, decided_at: g.decided_at };
+      return { capability, allowed, paused: false, decided_at: g.decided_at };
+    },
+    artifactResolvePaused: async (_cid, aid, _seen, keep) => {
+      const paused = artifactGrants.filter((g) => g.id === aid && g.paused);
+      artifactGrants = artifactGrants.map((g) => (g.id === aid && g.paused ? { ...g, paused: false, allowed: keep } : g));
+      return paused.map((g) => g.capability);
     },
     artifactClearStorage: async () => 0,
     artifactRenderOpen: async () => ({ render: "mock-render", token: "mock-token" }),
@@ -1797,4 +1937,19 @@ export function createMockApi(): Api {
     },
   };
   return api;
+}
+
+/** Where an address is, roughly as the backend says (`remote::address_of`). */
+function mockAddress(baseUrl: string): import("./types").ServerAddress {
+  let host: string;
+  try {
+    host = new URL(baseUrl.trim()).hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  } catch {
+    throw { code: "invalid", message: "The address must start with http:// or https://." };
+  }
+  if (host === "localhost" || host.startsWith("127.") || host === "::1") return { place: "this_computer", named: false };
+  const ip = /^[\d.]+$/.test(host) || host.includes(":");
+  if (/^(10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) return { place: "network", named: false };
+  if (!ip && (!host.includes(".") || /\.(local|lan|home\.arpa|internal)$/.test(host))) return { place: "network", named: true };
+  return { place: "cloud", named: false };
 }

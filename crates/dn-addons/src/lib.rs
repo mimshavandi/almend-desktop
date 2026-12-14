@@ -1,8 +1,13 @@
 //! dn-addons: the add-on host's parts that don't depend on where it runs (ADR-0013), shared
 //! by the desktop app and, next, the Node.
 //!
+//! - [`consent`]: a Node's add-on consent, signed on a paired desktop (ADR-0014 §6a).
+//! - [`signed_consent`]: that consent as a signed message: the desktop builds and signs it,
+//!   the Node verifies it, with the same code.
 //! - [`db`]: each add-on's own database, encrypted with SQLCipher, with the host's tags on
 //!   rows that hold content from a service with its own rules (ADR-0022).
+//! - [`load`]: loading a build's add-ons, the same checks on every runtime.
+//! - [`model`]: an add-on's model run: the host's header, the output caps, the budget count.
 //! - [`store`]: the add-ons' tables (ownership, consent, settings namespaces). The table
 //!   names keep their `app_addon_` prefix from when they lived in the app, so existing
 //!   databases need no migration.
@@ -12,7 +17,13 @@
 //! - [`NotRunning`] and [`not_offered`]: why an add-on isn't running, and the refusal for a
 //!   host service that isn't offered, in the person's words.
 
+pub mod budget;
+pub mod consent;
 pub mod db;
+pub mod load;
+pub mod model;
+pub mod runtime;
+pub mod signed_consent;
 pub mod store;
 
 use dn_plugin_api::{
@@ -55,8 +66,13 @@ impl NotRunning {
 }
 
 /// Grants from what was stored, limited to what this version asks for (a permission the
-/// add-on no longer asks for is dropped, never carried over).
+/// add-on no longer asks for is dropped, never carried over); none for an add-on that's
+/// turned off.
 pub fn grants_for(manifest: &PluginManifest, st: &store::AddonState) -> Grants {
+    // An add-on the person turned off may do nothing.
+    if !st.enabled {
+        return Grants::none();
+    }
     let allowed: Vec<Permission> = st
         .allowed
         .iter()

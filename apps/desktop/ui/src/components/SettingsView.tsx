@@ -1,9 +1,10 @@
-import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
+import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Mic, Server, SlidersHorizontal, Sparkles, Trash2, Wrench } from "lucide-react";
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
 import {
   errorMessage,
+  type AddonViewSummary,
   type AddModelLink,
   type AppInfo,
   type KeychainStatus,
@@ -38,14 +39,16 @@ import { RemoteServersCard } from "./RemoteServers";
 import { SkillsCard } from "./Skills";
 import { NodeSettings } from "./NodeSettings";
 import { MemoryPage } from "./Memory";
+import { VoicePage } from "./VoiceSettings";
 import { Updates } from "./Updates";
 import { LocalModelsCard, formatBytes } from "./LocalModels";
 import { ContextSize, ContextSizeTarget } from "./ContextSize";
+import { NativeSearch } from "./NativeSearch";
 import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
-import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT } from "./privacyText";
+import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
 
-export type SettingsSection = "general" | "models" | "tools" | "skills" | "memory" | "node" | "addons";
+export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons";
 export type ModelsTab = "device" | "servers" | "providers";
 
 /** Where Settings opens: a section, and for Models which tab. Banners and hints link here. */
@@ -54,11 +57,15 @@ export interface SettingsRoute {
   tab?: ModelsTab;
   /** A model whose context size field to focus (a chat's "Set context size"). */
   focus?: string;
+  /** For Add-ons: the add-on whose page opens, and its setting (an add-on view's button). */
+  addon?: string;
+  setting?: string;
 }
 
 const SECTIONS: { id: SettingsSection; label: string; icon: typeof Cpu }[] = [
   { id: "general", label: "General", icon: SlidersHorizontal },
   { id: "models", label: "Models", icon: Boxes },
+  { id: "voice", label: "Voice", icon: Mic },
   { id: "tools", label: "Tools", icon: Wrench },
   { id: "skills", label: "Skills", icon: Sparkles },
   { id: "memory", label: "Memory", icon: BookMarked },
@@ -115,6 +122,9 @@ interface Props {
   launchUpdate?: UpdateCheck | null;
   /** A model's context size was saved (a chat waiting on it offers Retry). */
   onContextSizeSaved?: (modelRef: string) => void;
+  /** Add-on views placed in Settings, and how to draw one. */
+  settingsViews?: AddonViewSummary[];
+  renderAddonView?: (v: AddonViewSummary) => ReactNode;
   /** Bring About › Updates into view (opened from the launch notice). */
   revealUpdates?: boolean;
 }
@@ -138,6 +148,8 @@ export function SettingsView({
   launchUpdate = null,
   revealUpdates = false,
   onContextSizeSaved,
+  settingsViews,
+  renderAddonView,
 }: Props) {
   const contextTarget = useMemo(
     () => ({ focus: route.focus ?? null, onSaved: (m: string) => onContextSizeSaved?.(m) }),
@@ -155,7 +167,11 @@ export function SettingsView({
   useEffect(() => {
     api
       .addonsList()
-      .then((l) => setHasAddons(l.length > 0))
+      .then(async (l) => {
+        // A build with none of its own still has the page when a paired Node reports some.
+        const node = l.length > 0 ? true : await api.nodeAddons().then((n) => n.addons.length > 0).catch(() => false);
+        setHasAddons(node);
+      })
       .catch((e: unknown) => {
         setHasAddons(false);
         toast({ tone: "error", title: `Couldn't check for add-ons. ${errorMessage(e)}` });
@@ -339,10 +355,17 @@ export function SettingsView({
 
           {section === "skills" && <SkillsCard api={api} />}
 
+          {section === "voice" && <VoicePage api={api} />}
           {section === "memory" && <MemoryPage api={api} />}
 
           {section === "node" && <NodeSettings api={api} />}
-          {section === "addons" && <AddonsPage api={api} />}
+          {section === "addons" && <AddonsPage
+              key={route.addon ?? ""}
+              api={api}
+              open={route.addon}
+              settingsViews={settingsViews}
+              renderView={renderAddonView}
+            />}
         </div>
       </div>
     </section>
@@ -403,11 +426,16 @@ function ModelsPage({
             {...(slot.slot_id === "embed" && (s.slots["embed"] ?? "") === ""
               ? { note: <p className="dn-help row-note">No model chosen: project files are searched by keywords.</p> }
               : {})}
+            {...(slot.slot_id === "fast" ? { note: backgroundNote(catalog, s.slots["fast"] ?? "") } : {})}
             onChange={(model) => {
               const slots = { ...s.slots };
               if (model === "") delete slots[slot.slot_id];
               else slots[slot.slot_id] = model;
-              onSave({ ...s, slots }, `${slot.label} model`);
+              onSave(
+                { ...s, slots },
+                `${slot.label} model`,
+                slot.slot_id === "fast" && model !== "" ? `Now used for ${slot.label}` : undefined,
+              );
             }}
           />
         ))}
@@ -453,7 +481,8 @@ function ModelsPage({
             <h2 id="keys-h">Provider keys</h2>
             <p className="dn-help">
               Bring your own key. Keys are never shown again after you save them. Storage: {catalog.key_store}. Messages
-              in chats that use a provider's models are sent to that provider under your account with them.
+              in chats that use a provider's models are sent to that provider under your account with them.{" "}
+              {WEB_SEARCH_SENT}
             </p>
             {catalog.providers.map((p) => (
               <Fragment key={p.id}>
@@ -559,6 +588,21 @@ export function KeychainNotice({
   );
 }
 
+/** Under the Background row: nothing chosen (jobs wait), or the chosen model is gone. */
+function backgroundNote(catalog: ModelCatalog, current: string): ReactNode {
+  if (current === "") {
+    return <p className="dn-help row-note">No model chosen: background jobs that need one wait and say why.</p>;
+  }
+  const model = catalog.models.find((m) => m.model_ref === current);
+  if (model?.available) return null;
+  const name = model?.label ?? current.split(":").pop() ?? current;
+  return (
+    <InlineMessage tone="warning">
+      {name} isn&rsquo;t available any more. Choose another; background jobs wait until then.
+    </InlineMessage>
+  );
+}
+
 function SlotRow({
   slot,
   catalog,
@@ -645,6 +689,7 @@ function ProviderModels({
               <span className="row-title">{name}</span>
               {!m.available && <span className="dn-help">{m.note ?? "Not in this build yet"}</span>}
               {m.available && <ContextSize api={api} modelRef={m.model_ref} name={name} provider={provider.name} />}
+              {m.available && <NativeSearch api={api} modelRef={m.model_ref} name={name} provider={provider} />}
             </div>
             <span className="row-actions">
               <SetDefault modelRef={m.model_ref} name={name} />
@@ -876,7 +921,7 @@ function GeneralPage({
             <span className="row-title">Model providers you add a key for</span>
             <span className="dn-help">
               Messages in chats that use a provider's models are sent to that provider under your account with them, and
-              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT}
+              their terms apply. {PROJECT_INSTRUCTIONS_SENT} {DATA_FILES_SENT} {WEB_SEARCH_SENT}
             </span>
           </li>
           <li>

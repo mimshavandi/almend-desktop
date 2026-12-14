@@ -67,6 +67,14 @@ function fake(initial: McpServersView, activity: McpSandboxActivity[] = []) {
     reconnectMcpServer: async (id: string) => (calls.push(["reconnect", id]), null),
     signInMcpServer: async (id: string) => (calls.push(["signin", id]), null),
     signOutMcpServer: async (id: string) => (calls.push(["signout", id]), view),
+    setCloudConsent: async (id: string, allowed: boolean) => {
+      calls.push(["consent", { id, allowed }]);
+      view = {
+        ...view,
+        servers: view.servers.map((s) => (s.id === id ? { ...s, cloud_consent: { allowed, asked: true } } : s)),
+      };
+      return { allowed, asked: true };
+    },
   } as unknown as Api;
   return { api, calls };
 }
@@ -398,5 +406,25 @@ describe("McpServersCard", () => {
     expect(calls.some(([k]) => k === "save")).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: "Remove /Users/you/notes from folders it may read" }));
     expect(screen.queryByText("/Users/you/notes")).toBeNull();
+  });
+
+  it("a service with Google's rules has a switch for cloud models, and none for another", async () => {
+    const gmail: McpServersView["servers"][number] = {
+      id: "gmail",
+      name: "Gmail",
+      status: null,
+      cloud_consent: { allowed: false, asked: true },
+      transport: { type: "stdio", command: "x", args: [], env: [], sandbox: { mode: "unsandboxed" } },
+    };
+    const plain: McpServersView["servers"][number] = { ...gmail, id: "plain", name: "Plain", cloud_consent: null };
+    const { api, calls } = fake({ servers: [gmail, plain], local_servers_allowed: true, sandbox: { available: true, problem: null, state_root: "/data/mcp" } });
+    ui(api);
+    const sw = await screen.findByRole("switch", { name: /Send Gmail's content to cloud models/ });
+    expect(screen.getAllByTestId("cloud-consent-row").length).toBe(1);
+    expect(screen.getByText(/Off: Gmail's content stays out of chats with cloud models/)).toBeTruthy();
+    expect(screen.getByText(/already sent stays with the provider/)).toBeTruthy();
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls).toContainEqual(["consent", { id: "gmail", allowed: true }]));
+    await waitFor(() => expect(screen.getByText(/On: what Gmail's tools read goes to your cloud chat model/)).toBeTruthy());
   });
 });

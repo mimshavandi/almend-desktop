@@ -13,4 +13,12 @@ tool_call_id?: string | null,
  * The web pages the model's own search cited for this answer (#369), on an assistant
  * message. Untrusted: see [`WebCitation`].
  */
-web_citations?: Array<WebCitation>, };
+web_citations?: Array<WebCitation>, 
+/**
+ * Google's Search Suggestions for an answer Gemini grounded with Google Search
+ * (`searchEntryPoint.renderedContent`, HTML and CSS), kept unchanged because Google's
+ * terms require showing them with the answer (ADR-0020 §7, #707). Third-party markup:
+ * shown only in the sandboxed frame, never in the app's own page, and never sent to a
+ * model. At most [`MAX_SEARCH_SUGGESTIONS`] bytes.
+ */
+search_suggestions?: string | null, };

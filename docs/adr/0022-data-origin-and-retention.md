@@ -1,6 +1,6 @@
 # ADR-0022: Data origin and retention: data read from a connected service carries its origin, expires, and goes when access goes
 
-**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
+**Status:** Accepted (owner, 2026-11-29); amended 2026-12-02 (§4a); Amendment A (§7, add-ons): Accepted (lead, by the owner's delegation, 2026-12-10); amended 2026-12-10 (§3b, searching again, owner) · **Date:** 2026-11-29 · **Deciders:** project owner, lead · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0007](0007-local-storage-and-secrets.md), [ADR-0014](0014-demios-node.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0020](0020-agent-runtime.md) (§4) · **Issue:** #484 · **Design:** [data-origin.md](../design/data-origin.md)
 
 ## Context
 
@@ -78,6 +78,25 @@ We also want one mechanism, not one per provider: Outlook follows the same rules
   - **On disk:** the stores turn on SQLite's `secure_delete`, which also covers the full-text index tables, and checkpoint the write-ahead log after a sweep, so deleted text doesn't stay in free pages. Copies the app can't reach (Time Machine, iCloud or other OS backups) are named in the privacy text.
 - Redacting a message also redacts every copy of it: the index chunk built from it, and memories whose only sources it was. That is the same cascade ADR-0020 §4.1 already uses.
 
+### 3b. Amendment (owner, 2026-12-10): expired content can be searched for again, never rebuilt from what was kept
+
+An earlier proposal kept the Gmail message or thread id in the marker so a removed message could be opened again. The owner rejected it: no id or other data from the service is kept past its rule (#484). Instead:
+
+- **What the marker keeps.** A chat message whose content expired keeps only:
+  - the origin id it came from (`mcp:<server>`), as a checked id with no free text;
+  - its own place and time in the chat, which it already had.
+
+  No subject, sender, snippet, label, id or other text from the service is kept. A message removed because access ended (revocation) keeps no origin at all. When access to a service ends, every marker of that service loses its origin too. This applies to chat messages only; other stores keep their plain markers.
+- **Searching again.** Only when the person asks, the app builds a search of that service:
+  - from the person's own words in the chat near the removed message (letters and digits only, so nothing they wrote becomes a search operator);
+  - limited to about 7 days either side of the message's time.
+
+  The search runs like any tool call: approval, the ledger, and an origin stamp taken when it starts. Nothing runs by itself, on a schedule, or for all chats at once.
+- **Putting back.** The matches wait in memory until the person chooses, one item per thread or event. What they choose goes right after the marker as the search's tool call and its result. The model reads the matches as someone else's text, like any tool result. Both messages carry the origin stamped when the search ran, so they start a new 30-day period. The marker stays.
+- **A whole chat or project.** The person can search again for every removed message in one chat or one project in one run, up to a fixed number of searches per run (#732). Every message is planned before any search runs. A message that can't be searched (nothing the person wrote nearby, a service that can't be searched again) is skipped and reported with its reason. Messages that would send the same search share it. If a search fails partway, the run keeps none of its matches. The matches come back grouped by message for review before anything is put back.
+- **Refusals.** A search is refused when the service is no longer connected, its sign-in has ended, or its access was revoked (the marker then has no origin left).
+- Services that can be searched again: Gmail and Google Calendar.
+
 ### 4. Consent before tagged content goes to a cloud model
 
 - Connecting an entry whose rule has `cloud_consent` asks, besides sign-in: "Allow what <service>'s tools read to be sent to your cloud chat model?" The prompt says the provider keeps requests under its own terms, including caches and logs. We never ask a provider to cache longer than its default.
@@ -125,6 +144,50 @@ A server at a local address doesn't always answer by itself. Ollama's cloud mode
 - **Sync** (the revocation collection, redaction of append-only records): the sync owner, against the shape in the design note.
 - **The contract both sides build against** is fixed in the design note (§2): the types, and one pair of functions per storing crate. The two sides can then work in parallel.
 
+### 7. Amendment A (accepted by the lead, by the owner's delegation, 2026-12-10): add-ons read a ruled origin only with a grant, and what they keep from it carries its origin
+
+Until now an add-on never got content of a ruled origin: its tool calls to such a server were refused, and chat text holding it reached the add-on as a "Left out" marker. The meeting brief and mail triage add-ons need Gmail and Calendar, so this amendment says how an add-on gets them without the content escaping these rules.
+
+- **A grant per add-on and origin.** An add-on reads a ruled origin's content only after the person allows it, for that add-on and that service. Its consent screen asks when the add-on's permissions reach the origin: a listed tool of that server, or chats holding its content. The screen names the service and its rule (kept 30 days, removed when the service or the grant goes). Without the grant, nothing changes: the refusal and the marker stay. The grant doesn't include cloud consent (§4): that stays per origin, as for chats.
+- **The host tags the add-on's run.** Add-ons run in the app's process and can't be trusted to carry tags themselves. So the host keeps, for each add-on run (a tool call, a job run, a view drawn), the union of the origins of everything it handed the add-on in that run: tool results, chat text, memories, rows of the add-on's database. Each write through the host in that run carries them:
+  - its memories;
+  - its held calls;
+  - the result its own tool gives back to a chat, which then tags the chat's run as in §2;
+  - the rows its database statements write.
+
+  A write carrying an origin generation already revoked is refused (§3).
+- **The add-on's database holds tags it can't see.** The host keeps a tag per row the run writes, in a table of the same database file. The add-on can't read or change that table. A statement that reads tagged tables tags the run with their origins. Settings, secrets, files and network calls can't hold tags, so they're refused in a tagged run, with a message naming the service.
+- **A model run in a tagged run** needs the origin's cloud consent when the add-on's model is in the cloud, like a chat turn (§4).
+- **Removal reaches the add-on's copies:**
+  - expiry and revocation of the origin (§3) remove its tagged memories, held calls and database rows like any other store;
+  - taking the grant away, or removing the add-on, removes only that add-on's copies. Content elsewhere stays, and nothing is revoked.
+- **What the host can't see.** An add-on can keep content in its own process memory between runs, and the host can't reach it there. Two things limit this:
+  - only reviewed add-ons are offered a grant;
+  - an add-on is stopped and started again when a grant it used is taken away, or its service is revoked.
+- **Held approvals inherit their run's origins** (§2 already said so; this is now built with the rest). A held call of a revoked origin is removed, and an approved one of an origin without the grant is refused.
+- **Add-ons are not sandboxed.** They run in the app's process (ADR-0013 §1). A malicious add-on can reach everything the app can, including what the host keeps from it. The grant and the tags limit what a *well-behaved* add-on does with ruled content and make it removable; they don't contain a hostile one. The protection against that is review, signed builds and the CI bans (below), not the grant.
+- **Further rules (amendments 1–7, 10 and 11).** Amendments 8 and 9 are tracked as issues (#712: a removed grant deletes the tagged copies on every device and the Node; #713: a token check at least every 24 hours, with `invalid_grant` revoking).
+  1. **Tools on other servers.** In a tagged run, a call to a tool on a server other than the origin's own is held for an answer that names the origins, or refused for a job. A tool that isn't read-only never runs without that answer.
+  2. **A tag only sticks.** Once an instance has been given content from origin O, all its later runs are tagged with O until the process restarts. Revoking O disables the add-on until then, since the host can't see what the process kept. CI rejects mutable globals (`static mut`, `Mutex`/`RefCell` statics, `OnceCell` holding state) in add-on crates that hold a grant.
+  3. **Notifications, views and jobs.** `notify()` in a tagged run takes only fixed host text, never content. A view document rendered in a tagged run is never cached. Job records and outputs carry the run's origins and are removed like memories.
+  4. **Logs.** Log lines and panic text from a tagged run are replaced by a fixed code. §5 covers add-ons.
+  5. **Tags on the add-on's database.** A tag is only ever widened, and only deleting a row clears it. A full-text or virtual table is refused unless every shadow row is tagged. `secure_delete` and the WAL checkpoint apply to `plugin.sqlite3`, so a deleted row doesn't stay in the file or the log.
+  6. **`chats_read` is desktop-only.** A grant reached only through `chats_read` is honoured on a desktop only. A Node refuses it with `not_asked` until §6a of ADR-0014 is amended to say how a Node gets chats.
+  7. **Cloud consent travels with the grant.** Each `origins` entry in `dn-addon-consent` carries `cloud: bool`, and a missing entry means no consent. The consent stack in W-inference's branch must add this field before its PRs open.
+  10. **Which providers can be offered consent.** Cloud consent for a ruled origin is offered only for providers whose API terms exclude training on inputs, and the prompt names the provider.
+  11. **What "reviewed" means.** An add-on is offered a grant only if its build's signed manifest carries `ruled_origins: reviewed`, which is set after a named checklist kept in the repo. Reviewed isn't a claim that the add-on is safe against a hostile author; it says the checklist was done for that build. For static add-ons the marker's trust root is the signed app build (ADR-0013 §1). A separately signed list of reviewed add-ons is required before any add-on can be loaded from outside the build (#748).
+- **Tests:**
+  - the no-leftovers test (test 6) also covers an add-on's memories, held calls and database rows, after a disconnect and after the grant is taken away;
+  - a tagged add-on run is refused a cloud model without consent;
+  - a settings write in a tagged run is refused;
+  - an add-on without the grant still gets the marker;
+  - a tagged run's call to another server's tool is held, or refused for a job; a `notify()` with content is refused; a view from a tagged run isn't cached;
+  - after content from O, a later run of the same instance is tagged with O; revoking O disables it; a full-text table with an untagged shadow row is refused; a statement run in a tagged run leaves no deleted row in the file after a checkpoint;
+  - a Node refuses a `chats_read`-only grant with `not_asked`; a consent entry without `cloud` is no consent.
+- **Where it's built:**
+  - W-tools: the run's tag in the app's host, stamping, the removers, and the held approvals.
+  - W-inference: the host API (`ToolResult` carries origins), the grants table in dn-addons, the add-on database's tags and its removers.
+
 ## Tests that prove each rule
 
 Each rule has a test that fails if the rule breaks. The design note lists them per crate. In short:
@@ -141,6 +204,13 @@ Each rule has a test that fails if the rule breaks. The design note lists them p
 7. With a cloud model and no consent, the tool call is refused and the assembler refuses a request holding tagged content. With consent or a local model, both go ahead.
 8. A run's logs at `debug` contain no tool-result text (a sentinel string is checked).
 9. Servers without a rule are untouched by all of this.
+
+Searching again (§3b):
+- An expired message keeps only its origin, and the database holds none of its content or the service's ids.
+- A revocation clears every marker's origin.
+- No search runs unless the person asks; a run over a chat or project stops at its limit.
+- A search is refused after disconnecting, when sign-in has ended, and after revocation.
+- What is put back sits after the marker and expires 30 days after the search.
 
 ## Consequences
 

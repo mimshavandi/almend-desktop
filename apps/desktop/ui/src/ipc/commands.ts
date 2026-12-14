@@ -3,6 +3,12 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  VoiceSettings,
+  VoiceStatus,
+  AddonViewSummary,
+  HostVerb,
+  RenderedView,
+  VerbTarget,
   ChatSummary,
   JoinStarted,
   NodeOverview,
@@ -29,6 +35,9 @@ import type {
   SkillsOverview,
   Id,
   AddedFiles,
+  AddedChatFiles,
+  ChatFile,
+  ChatFilesProgress,
   Project,
   ProjectFile,
   DefinitionInput,
@@ -52,6 +61,7 @@ import type {
   ModelCatalog,
   ModelContext,
   RemoteServerStatus,
+  ServerAddress,
   Settings,
   StoredMessage,
   TurnStarted,
@@ -60,6 +70,7 @@ import type {
   McpServerInput,
   McpSandboxActivity,
   McpServersView,
+  CloudConsent,
   SandboxPermission,
   McpServerToolsView,
   ToolChoice,
@@ -72,8 +83,12 @@ import type {
   AddModelLink,
   UpdateCheck,
   UpdateProgress,
+  AddonBudget,
   AddonSummary,
+  NodeAddons,
+  NodeShown,
   AddonDetail,
+  CloudConsentBegun,
   AddonConsentRequest,
   AddonConsentAnswer,
   AddonPermission,
@@ -81,18 +96,29 @@ import type {
 } from "./types";
 
 interface Commands {
+  node_addons: { args: Record<string, never>; ret: NodeAddons };
+  node_addons_set_paused: { args: { paused: boolean }; ret: boolean };
+  node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
   addons_watch: { args: { onChange: Channel<null> }; ret: null };
   addon_detail: { args: { id: string }; ret: AddonDetail };
   addons_pending_consent: { args: Record<string, never>; ret: AddonConsentRequest[] };
+  addon_views: { args: Record<string, never>; ret: AddonViewSummary[] };
+  addon_view_render: { args: { addon: string; view: string }; ret: RenderedView };
+  addon_view_press: { args: { addon: string; view: string; verb: HostVerb }; ret: VerbTarget };
+  addon_views_watch: { args: { onChange: Channel<[string, string]> }; ret: null };
   addon_consent: { args: { id: string; asked: AddonPermission[]; answer: AddonConsentAnswer }; ret: null };
+  addon_set_origin_grant: { args: { id: string; origin: string; allowed: boolean }; ret: null };
   addon_set_permission: { args: { id: string; permission: AddonPermission; on: boolean }; ret: null };
+  addon_set_tool_always_ask: { args: { id: string; tool: string; on: boolean }; ret: null };
   addon_set_enabled: { args: { id: string; on: boolean }; ret: null };
-  addon_cloud_consent_begin: { args: { id: string }; ret: string };
+  addon_cloud_consent_begin: { args: { id: string }; ret: CloudConsentBegun };
   addon_set_models_local_only: { args: { id: string; on: boolean; consent: string | null }; ret: null };
   addons_start_jobs: { args: Record<string, never>; ret: null };
   addons_paused: { args: Record<string, never>; ret: boolean };
   addons_set_paused: { args: { paused: boolean }; ret: null };
+  addons_budget: { args: Record<string, never>; ret: AddonBudget };
+  addons_set_budget: { args: { tokens: number | null }; ret: null };
   addon_set_job_enabled: { args: { id: string; job: string; on: boolean }; ret: null };
   addon_set_missed_rule: { args: { id: string; job: string; rule: MissedRunRule | null }; ret: null };
   addon_answer_question: { args: { id: string; job: string; runNow: boolean }; ret: null };
@@ -122,6 +148,8 @@ interface Commands {
   sign_in_mcp_server: { args: { serverId: string }; ret: null };
   sign_out_mcp_server: { args: { serverId: string }; ret: McpServersView };
   list_mcp_tools: { args: { serverId: string }; ret: McpServerToolsView };
+  set_cloud_consent: { args: { serverId: string; allowed: boolean }; ret: CloudConsent };
+  set_mcp_tool_always_ask: { args: { serverId: string; tool: string; on: boolean }; ret: McpServerToolsView };
   set_mcp_tool_choice: { args: { serverId: string; tool: string; choice: ToolChoice }; ret: McpServerToolsView };
   mark_mcp_tools_reviewed: {
     args: { serverId: string; tools: { name: string; fingerprint: string }[] };
@@ -187,6 +215,17 @@ interface Commands {
   add_project_files: { args: { projectId: Id }; ret: AddedFiles };
   remove_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
+  list_chat_files: { args: { conversationId: Id }; ret: ChatFile[] };
+  add_chat_files: {
+    args: { conversationId: Id | null; projectId: Id | null; onProgress: Channel<ChatFilesProgress> };
+    ret: AddedChatFiles;
+  };
+  remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
+  restore_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
+  voice_status: { args: Record<string, never>; ret: VoiceStatus };
+  voice_set_settings: { args: { settings: VoiceSettings }; ret: VoiceStatus };
+  voice_download: { args: { id: string }; ret: null };
+  voice_cancel: { args: Record<string, never>; ret: null };
   rename_conversation: { args: { conversationId: Id; title: string }; ret: null };
   delete_conversation: { args: { conversationId: Id }; ret: null };
   restore_conversation: { args: { conversationId: Id }; ret: null };
@@ -209,6 +248,7 @@ interface Commands {
   update_settings: { args: { settings: Settings }; ret: Settings };
   model_context: { args: { modelRef: string }; ret: ModelContext };
   set_model_context_size: { args: { modelRef: string; tokens: number | null }; ret: ModelContext };
+  set_native_web_search: { args: { modelRef: string; on: boolean }; ret: null };
   list_models: { args: Record<string, never>; ret: ModelCatalog };
   check_keys: { args: Record<string, never>; ret: ModelCatalog };
   node_overview: { args: Record<string, never>; ret: NodeOverview };
@@ -221,7 +261,12 @@ interface Commands {
   node_sync_now: { args: Record<string, never>; ret: NodeOverview };
   set_provider_key: { args: { providerId: string; apiKey: string }; ret: ModelCatalog };
   delete_provider_key: { args: { providerId: string }; ret: ModelCatalog };
-  add_remote_server: { args: { name: string; baseUrl: string; apiKey: string | null }; ret: ModelCatalog };
+  add_remote_server: {
+    args: { name: string; baseUrl: string; apiKey: string | null; forwards: boolean | null };
+    ret: ModelCatalog;
+  };
+  server_address: { args: { baseUrl: string }; ret: ServerAddress };
+  set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   remove_remote_server: { args: { serverId: string }; ret: ModelCatalog };
   restore_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -243,6 +288,10 @@ interface Commands {
   artifact_set_grant: {
     args: { conversationId: Id; artifactId: Id; capability: ArtifactCapability; allowed: boolean };
     ret: ArtifactGrant;
+  };
+  artifact_resolve_paused: {
+    args: { conversationId: Id; artifactId: Id; seenVersion: number; keep: boolean };
+    ret: ArtifactCapability[];
   };
   artifact_clear_storage: { args: { conversationId: Id; artifactId: Id }; ret: number };
   // The artifact bridge (ADR-0024 §4): one render per frame, checked in Rust.
@@ -358,9 +407,14 @@ export const api = {
   signOutMcpServer: (serverId: string) => call("sign_out_mcp_server", { serverId }),
   /** A server's tools with their risk tier, approval and review flag. */
   listMcpTools: (serverId: string) => call("list_mcp_tools", { serverId }),
+  /** Allows (or stops allowing) a service's content going to cloud chat models. */
+  setCloudConsent: (serverId: string, allowed: boolean) => call("set_cloud_consent", { serverId, allowed }),
   /** Saves the user's choice for one tool and applies it now. */
   setMcpToolChoice: (serverId: string, tool: string, choice: ToolChoice) =>
     call("set_mcp_tool_choice", { serverId, tool, choice }),
+  /** Marks a tool "always ask first", or takes the person's own mark off. */
+  setMcpToolAlwaysAsk: (serverId: string, tool: string, on: boolean) =>
+    call("set_mcp_tool_always_ask", { serverId, tool, on }),
   /** Marks new or changed tools reviewed (only the versions the user was shown). */
   markMcpToolsReviewed: (serverId: string, tools: { name: string; fingerprint: string }[]) =>
     call("mark_mcp_tools_reviewed", { serverId, tools }),
@@ -452,6 +506,31 @@ export const api = {
   addProjectFiles: (projectId: Id) => call("add_project_files", { projectId }),
   removeProjectFile: (projectId: Id, fileId: Id) => call("remove_project_file", { projectId, fileId }),
   restoreProjectFile: (projectId: Id, fileId: Id) => call("restore_project_file", { projectId, fileId }),
+  /** The data files attached to a chat (#370). */
+  listChatFiles: (conversationId: Id) => call("list_chat_files", { conversationId }),
+  /**
+   * Opens the system file picker (from Rust) and copies the picked data files into the chat.
+   * With no chat open, the chat is created (in `projectId`, if given) only once something is
+   * picked, so cancelling leaves nothing behind. `onProgress` follows each picked file:
+   * copying, then attached or skipped.
+   */
+  addChatFiles: (
+    conversationId: Id | null,
+    projectId: Id | null,
+    onProgress: (p: ChatFilesProgress) => void,
+  ) => call("add_chat_files", { conversationId, projectId, onProgress: channel(onProgress) }),
+  /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
+  removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
+  restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),
+  /** Dictation (ADR-0026 stage 1): speech models and Settings › Voice. */
+  voiceStatus: () => call("voice_status", {}),
+  voiceSetSettings: (settings: VoiceSettings) => call("voice_set_settings", { settings }),
+  /** Downloads a speech model (and the voice detector); only from the person's click. */
+  voiceDownload: (id: string) => call("voice_download", { id }),
+  voiceCancel: () => call("voice_cancel", {}),
+  /** One clip, 16 kHz mono samples, sent as the raw body (no JSON). Returns the text heard. */
+  voiceTranscribe: (pcm: Float32Array): Promise<{ text: string }> =>
+    invoke<{ text: string }>("voice_transcribe", new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength)),
   renameConversation: (conversationId: Id, title: string) =>
     call("rename_conversation", { conversationId, title }),
   deleteConversation: (conversationId: Id) => call("delete_conversation", { conversationId }),
@@ -481,6 +560,7 @@ export const api = {
   modelContext: (modelRef: string) => call("model_context", { modelRef }),
   setModelContextSize: (modelRef: string, tokens: number | null) =>
     call("set_model_context_size", { modelRef, tokens }),
+  setNativeWebSearch: (modelRef: string, on: boolean) => call("set_native_web_search", { modelRef, on }),
   listModels: () => call("list_models", {}),
   /** The catalog once the keychain has answered, however long that takes (an unlock prompt). */
   checkKeys: () => call("check_keys", {}),
@@ -501,8 +581,11 @@ export const api = {
     call("set_provider_key", { providerId, apiKey }),
   deleteProviderKey: (providerId: string) => call("delete_provider_key", { providerId }),
   restoreProviderKey: (providerId: string) => call("restore_provider_key", { providerId }),
-  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null) =>
-    call("add_remote_server", { name, baseUrl, apiKey }),
+  addRemoteServer: (name: string, baseUrl: string, apiKey: string | null, forwards: boolean | null) =>
+    call("add_remote_server", { name, baseUrl, apiKey, forwards }),
+  serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
+  setRemoteServerForwards: (serverId: string, forwards: boolean) =>
+    call("set_remote_server_forwards", { serverId, forwards }),
   refreshRemoteServer: (serverId: string) => call("refresh_remote_server", { serverId }),
   removeRemoteServer: (serverId: string) => call("remove_remote_server", { serverId }),
   restoreRemoteServer: (serverId: string) => call("restore_remote_server", { serverId }),
@@ -526,6 +609,9 @@ export const api = {
     call("artifact_permissions", { conversationId, artifactId }),
   artifactSetGrant: (conversationId: Id, artifactId: Id, capability: ArtifactCapability, allowed: boolean) =>
     call("artifact_set_grant", { conversationId, artifactId, capability, allowed }),
+  /** "Keep its permissions?": restore (`keep`) or turn off what a model's version paused. */
+  artifactResolvePaused: (conversationId: Id, artifactId: Id, seenVersion: number, keep: boolean) =>
+    call("artifact_resolve_paused", { conversationId, artifactId, seenVersion, keep }),
   artifactClearStorage: (conversationId: Id, artifactId: Id) =>
     call("artifact_clear_storage", { conversationId, artifactId }),
   /** `contentSha256`: lower-case hex SHA-256 of the version's `content` the host will run. */
@@ -555,6 +641,13 @@ export const api = {
    */
   checkModelTools: (modelId: string) => call("check_model_tools", { modelId }),
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
+  /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
+  nodeAddons: () => call("node_addons", {}),
+  /** Resolves with the state the Node now holds. */
+  nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
+  /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
+  nodeAddonConsent: (id: string, shown: NodeShown, answer: AddonConsentAnswer) =>
+    call("node_addon_consent", { id, shown, answer }),
   addonsList: () => call("addons_list", {}),
   /** Calls `onChange` when a job ran or a call was held or answered. */
   addonsWatch: (onChange: () => void) => call("addons_watch", { onChange: channel<null>(() => onChange()) }),
@@ -562,11 +655,23 @@ export const api = {
   /** Add-ons whose consent dialog should open (first start, or a new version asks for more). */
   addonsPendingConsent: () => call("addons_pending_consent", {}),
   /** The consent dialog's answer, for the permissions it showed (`asked`). */
+  addonViews: () => call("addon_views", {}),
+  addonViewRender: (addon: string, view: string) => call("addon_view_render", { addon, view }),
+  addonViewPress: (addon: string, view: string, verb: HostVerb) => call("addon_view_press", { addon, view, verb }),
+  /** Tells when an add-on asked for one of its views to be drawn again. */
+  addonViewsWatch: (onChange: (addon: string, view: string) => void) =>
+    call("addon_views_watch", { onChange: channel<[string, string]>(([a, v]) => onChange(a, v)) }),
   addonConsent: (id: string, asked: AddonPermission[], answer: AddonConsentAnswer) =>
     call("addon_consent", { id, asked, answer }),
   /** Turns one permission off at once, or back on (only one already asked about). */
+  /** Lets an add-on read a connected service's content, or takes it away (and what it kept). */
+  addonSetOriginGrant: (id: string, origin: string, allowed: boolean) =>
+    call("addon_set_origin_grant", { id, origin, allowed }),
   addonSetPermission: (id: string, permission: AddonPermission, on: boolean) =>
     call("addon_set_permission", { id, permission, on }),
+  /** Marks an add-on's tool "always ask first", or takes the person's own mark off. */
+  addonSetToolAlwaysAsk: (id: string, tool: string, on: boolean) =>
+    call("addon_set_tool_always_ask", { id, tool, on }),
   addonSetEnabled: (id: string, on: boolean) => call("addon_set_enabled", { id, on }),
   /** A one-time consent for turning "Local models only" off, issued when its confirm opens. */
   addonCloudConsentBegin: (id: string) => call("addon_cloud_consent_begin", { id }),
@@ -577,6 +682,9 @@ export const api = {
   addonsStartJobs: () => call("addons_start_jobs", {}),
   addonsPaused: () => call("addons_paused", {}),
   addonsSetPaused: (paused: boolean) => call("addons_set_paused", { paused }),
+  addonsBudget: () => call("addons_budget", {}),
+  /** A whole number of tokens a day, or null to remove the limit. */
+  addonsSetBudget: (tokens: number | null) => call("addons_set_budget", { tokens }),
   addonSetJobEnabled: (id: string, job: string, on: boolean) => call("addon_set_job_enabled", { id, job, on }),
   /** The person's missed-run rule; null goes back to the add-on's proposal. */
   addonSetMissedRule: (id: string, job: string, rule: MissedRunRule | null) =>

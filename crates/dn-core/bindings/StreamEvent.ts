@@ -7,4 +7,4 @@ import type { WebCitation } from "./WebCitation";
 /**
  * One item of a streamed response.
  */
-export type StreamEvent = { "type": "text_delta", text: string, } | { "type": "reasoning_delta", text: string, } | { "type": "tool_call", call: ToolCall, } | { "type": "web_citations", citations: Array<WebCitation>, } | { "type": "done", finish_reason: FinishReason, usage: Usage, };
+export type StreamEvent = { "type": "text_delta", text: string, } | { "type": "reasoning_delta", text: string, } | { "type": "tool_call", call: ToolCall, } | { "type": "web_citations", citations: Array<WebCitation>, } | { "type": "search_suggestions", html: string, } | { "type": "done", finish_reason: FinishReason, usage: Usage, };

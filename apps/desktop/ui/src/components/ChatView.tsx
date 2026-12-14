@@ -5,6 +5,7 @@ import {
   type ApprovalDecision,
   type ApprovalPrompt,
   type ArtifactType,
+  type ChatFile,
   type Id,
   type ModelCatalog,
   type ProjectSummary,
@@ -18,7 +19,12 @@ import { mod } from "../platform";
 import { canRegenerate, type ChatState, type LiveToolCall } from "../state/chat";
 import { AlmendMark } from "./AlmendLogo";
 import { ArtifactCard } from "./ArtifactPane";
+import { AttachButton, FileChips, NotAttached } from "./ChatAttachments";
+import { Dictation } from "./Dictation";
+import type { Api } from "../ipc/commands";
 import { Sources } from "./Sources";
+import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
+import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
 import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
@@ -36,7 +42,13 @@ interface Props {
   /** Model the next answer will use. */
   model: string | null;
   error: string | null;
+  /** The error is a cloud model refused for this service's content (#478). */
+  consent?: { server_id: string; name: string } | null;
+  onAllowConsent?: () => void;
+  onChooseLocal?: () => void;
   composerRef: RefObject<HTMLTextAreaElement | null>;
+  /** Dictation (ADR-0026 stage 1): the mic in the composer. */
+  voiceApi?: Api;
   onSend: (text: string) => Promise<boolean>;
   onStop: () => void;
   onRegenerate: () => void;
@@ -84,6 +96,26 @@ interface Props {
   /** The chat's project (or, for a new chat, the one it will start in), or `null`. */
   projectId?: Id | null;
   onProject?: (id: Id | null) => void;
+  /** Data files attached to this chat (#370). Absent where chats can't have files. */
+  attachments?: Attachments;
+}
+
+/** What the composer shows for a chat's data files (design: ChatAttachments). */
+export interface Attachments {
+  files: ChatFile[];
+  /** Files the last attach turned away, with the engine's reasons. */
+  skipped: { name: string; reason: string }[];
+  /** The picker is open or the copies are being made. */
+  busy: boolean;
+  /** Names picked and still being copied, each shown as a chip until it's attached. */
+  copying: string[];
+  /** The chat model's provider, or `null` when it runs on this device. */
+  provider: string | null;
+  /** Read out politely after attaching: "orders.csv attached", "2 files attached". */
+  status: string;
+  onAttach: () => void;
+  onRemove: (f: ChatFile) => void;
+  onDismissSkipped: () => void;
 }
 
 /** One artifact a message created or changed: its latest version from that message. */
@@ -114,8 +146,20 @@ export function ChatView(p: Props) {
   const [localDraft, setLocalDraft] = useState("");
   const draft = p.draft ?? localDraft;
   const setDraft = p.onDraft ?? setLocalDraft;
+  const [voicePanel, setVoicePanel] = useState<HTMLDivElement | null>(null);
   const [sending, setSending] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
+  const attachRef = useRef<HTMLButtonElement>(null);
+  const removeRefs = useRef<(HTMLButtonElement | null)[]>([]);
+  // After a removal, focus goes to the chip that took its place, or to the paperclip.
+  const [focusAfterRemove, setFocusAfterRemove] = useState<number | null>(null);
+  const fileCount = p.attachments?.files.length ?? 0;
+  useEffect(() => {
+    if (focusAfterRemove === null) return;
+    const next = focusAfterRemove >= 0 ? removeRefs.current[focusAfterRemove] : null;
+    (next ?? attachRef.current)?.focus();
+    setFocusAfterRemove(null);
+  }, [focusAfterRemove, fileCount]);
   const streaming = p.state.streamingId !== null;
   const lastId = p.state.messages[p.state.messages.length - 1]?.id;
 
@@ -294,11 +338,22 @@ export function ChatView(p: Props) {
           {p.error !== null && (
             <InlineMessage tone="error">
               {p.error}
+              {p.consent != null && (
+                <span className="consent-actions">
+                  <Button size="sm" variant="ghost" aria-label={`Allow ${p.consent.name}'s content for cloud models`} onClick={() => p.onAllowConsent?.()}>
+                    Allow for {p.consent.name}
+                  </Button>
+                  <Button size="sm" variant="ghost" onClick={() => p.onChooseLocal?.()}>
+                    Choose a local model
+                  </Button>
+                </span>
+              )}
             </InlineMessage>
           )}
         </div>
       </div>
 
+      <div ref={setVoicePanel} className="dictation-panel" />
       <form
         className={`composer${p.ready ? "" : " is-disabled"}`}
         onSubmit={(e) => {
@@ -306,6 +361,21 @@ export function ChatView(p: Props) {
           void submit();
         }}
       >
+        {p.attachments !== undefined && (
+          <FileChips
+            files={p.attachments.files}
+            copying={p.attachments.copying}
+            provider={p.attachments.provider}
+            removeRef={(i, el) => {
+              removeRefs.current[i] = el;
+            }}
+            onRemove={(f, i) => {
+              p.attachments?.onRemove(f);
+              // The next chip moves into this index; with none left, the paperclip.
+              setFocusAfterRemove(i < fileCount - 1 ? i : -1);
+            }}
+          />
+        )}
         <label htmlFor="composer-input" className="dn-visually-hidden">
           Message
         </label>
@@ -322,6 +392,14 @@ export function ChatView(p: Props) {
           onKeyDown={onKeyDown}
         />
         <div className="composer-bar">
+          {p.attachments !== undefined && (
+            <AttachButton
+              ref={attachRef}
+              disabled={!p.ready}
+              busy={p.attachments.busy}
+              onAttach={p.attachments.onAttach}
+            />
+          )}
           {p.projects !== undefined && p.projects.length > 0 && p.onProject !== undefined && (
             <ProjectPicker projects={p.projects} value={p.projectId ?? null} onChange={p.onProject} />
           )}
@@ -331,6 +409,16 @@ export function ChatView(p: Props) {
           <span id="composer-hint" className="composer-hint">
             Enter to send · Shift+Enter for a new line
           </span>
+          {p.voiceApi !== undefined && (
+            <Dictation
+              api={p.voiceApi}
+              composerRef={p.composerRef}
+              draft={draft}
+              setDraft={setDraft}
+              enabled={p.ready}
+              panel={voicePanel}
+            />
+          )}
           {streaming || sending ? (
             <IconButton
               label="Stop answer"
@@ -358,7 +446,15 @@ export function ChatView(p: Props) {
             </Button>
           )}
         </div>
+        {p.attachments !== undefined && (
+          <span className="dn-visually-hidden" role="status" aria-live="polite" data-testid="attach-status">
+            {p.attachments.status}
+          </span>
+        )}
       </form>
+      {p.attachments !== undefined && (
+        <NotAttached skipped={p.attachments.skipped} onDismiss={p.attachments.onDismissSkipped} />
+      )}
       <p id="composer-disclosure" className="composer-disclosure">
         {AI_DISCLOSURE}
       </p>
@@ -536,6 +632,12 @@ function Message({
         )
       )}
       <Sources messageId={m.id} />
+      <WebSources citations={m.web_citations ?? []} onOpenLink={onOpenLink} />
+      {m.has_search_suggestions === true ? (
+        <SearchSuggestions messageId={m.id} onOpenLink={onOpenLink} />
+      ) : (
+        (m.model ?? "").startsWith("byok:gemini:") && (m.web_citations ?? []).length > 0 && <NoSearchSuggestions />
+      )}
       {artifacts.map((a) => (
         <ArtifactCard key={a.id} title={a.title} type={a.type} version={a.version} onOpen={() => onOpenArtifact(a.id)} />
       ))}

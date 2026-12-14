@@ -20,6 +20,8 @@ use crate::host::Host;
 use crate::id::check_name;
 use crate::{BoxFuture, Id, ModelSlot};
 use serde::{Deserialize, Serialize};
+use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
+use unicode_security::confusable_detection::skeleton;
 
 /// The most blocks one document can have, counting those inside sections.
 pub const MAX_BLOCKS: usize = 200;
@@ -430,29 +432,70 @@ pub(crate) fn hidden(c: char) -> bool {
                 | '\u{2028}'..='\u{202E}'
                 | '\u{2060}'..='\u{2069}'
                 | '\u{FEFF}'
+                // Hangul fillers: they draw as blanks.
+                | '\u{115F}'
+                | '\u{1160}'
+                | '\u{3164}'
+                | '\u{FFA0}'
+                // Other characters that draw as blanks but aren't spaces.
+                | '\u{2800}'
+                | '\u{180E}'
         )
 }
 
-/// A badge as compared with [`RESERVED_BADGE_WORDS`]: lower case, any run of any kind of space
-/// as one space (a page collapses them, so "On  this device" looks like the host's mark), and
-/// the dots that look like "·" as "·".
-fn badge_skeleton(badge: &str) -> String {
-    let dotted: String = badge
-        .to_lowercase()
-        .chars()
-        .map(|c| match c {
-            '•' | '⋅' | '∙' | '・' | '･' | '‧' | '⸱' | '.' => '·',
+/// Text as compared with [`RESERVED_BADGE_WORDS`], so look-alikes of the host's marks match
+/// them. NFKC (fullwidth and compatibility forms become plain ones), then the UTS #39
+/// confusables skeleton (Cyrillic "С" is "C"), combining marks dropped (precomposed accents
+/// too), lower case, any run of any kind of space as one space (a page collapses them, so
+/// "On  this device" looks like the host's mark), and the dots that look like "·" as "·" (a full stop only when it stands alone between spaces).
+///
+/// The skeleton reads capitals and lower case differently ("I" is "l", "i" isn't; "m" is "rn",
+/// "M" isn't), so a text gets two forms, lower-cased before the skeleton and after it, and
+/// matches if either holds a word. The words are folded the first way.
+fn badge_skeletons(badge: &str) -> [String; 2] {
+    let normal: String = badge.nfkc().collect();
+    let lower_first: String = normal.chars().flat_map(char::to_lowercase).collect();
+    let skeleton_first: String = skeleton(&normal).flat_map(char::to_lowercase).collect();
+    [fold(&lower_first), fold(&skeleton_first)]
+}
+
+fn fold(s: &str) -> String {
+    let chars: Vec<char> = skeleton(s)
+        .flat_map(char::to_lowercase)
+        .filter(|c| !is_combining_mark(*c))
+        .collect();
+    // A full stop is the host's "·" only when it stands alone between spaces ("a . b"); inside
+    // honest text ("v1.2", "Dr. Smith") it's a full stop.
+    let alone = |i: usize| {
+        let space = |j: Option<usize>| j.is_none_or(|j| chars[j].is_whitespace());
+        space(i.checked_sub(1)) && space((i + 1 < chars.len()).then_some(i + 1))
+    };
+    let folded: String = chars
+        .iter()
+        .enumerate()
+        .map(|(i, &c)| match c {
+            '•' | '⋅' | '∙' | '・' | '･' | '‧' | '⸱' => '·',
+            '.' if alone(i) => '·',
             c => c,
         })
         .collect();
-    dotted.split_whitespace().collect::<Vec<_>>().join(" ")
+    // "l" and "i" are one letter here: the skeleton reads a capital "I" as "l", so text that
+    // mixes capitals and look-alikes can come out either way.
+    folded
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .replace('l', "i")
 }
 
 /// Refuses text that says one of the host's own marks ([`RESERVED_BADGE_WORDS`]), so a badge
 /// or a label can't pass for the model's badge drawn beside it.
 fn no_host_marks(what: &str, s: &str) -> Result<(), PluginError> {
-    let lower = badge_skeleton(s);
-    match RESERVED_BADGE_WORDS.iter().find(|w| lower.contains(*w)) {
+    let forms = badge_skeletons(s);
+    match RESERVED_BADGE_WORDS.iter().find(|w| {
+        let word = badge_skeletons(w)[0].clone();
+        forms.iter().any(|f| f.contains(&word))
+    }) {
         Some(w) => Err(PluginError::invalid(format!(
             "{what} says \"{w}\", which only the app's own marks say"
         ))),
@@ -802,6 +845,12 @@ mod tests {
             "a\u{200F}b",
             "Cl\u{200B}oud",
             "a\u{2028}b",
+            "a\u{3164}b",
+            "a\u{115F}b",
+            "a\u{1160}b",
+            "a\u{FFA0}b",
+            "8B \u{2800}.\u{2800} local",
+            "8B \u{180E}.\u{180E} local",
         ] {
             let e = check(vec![text(bad)]).unwrap_err();
             assert!(
@@ -820,6 +869,17 @@ mod tests {
             "Cloud",
             "Qwen3 8B · local",
             "Qwen3 8B • x",
+            "Qwen3 8B . local",
+            ".",
+            // U+00B7 and each look-alike, between words and alone.
+            "Qwen3 8B \u{00B7} local",
+            "Qwen3 8B \u{2022} local",
+            "Qwen3 8B \u{2219} local",
+            "Qwen3 8B \u{22C5} local",
+            "Qwen3 8B \u{30FB} local",
+            "Qwen3 8B \u{FF65} local",
+            "Qwen3 8B\u{2219}local",
+            "\u{22C5}",
             "Verified",
         ] {
             let mut i = Item::new("Ruben");
@@ -889,6 +949,39 @@ mod tests {
             "On \t this\u{2003}device",
             "Cloud",
             "Verified",
+            // Look-alike letters (#670): Cyrillic С/о, fullwidth, a combining mark, and a
+            // Greek omicron in "model".
+            "\u{0421}loud",
+            "Cl\u{043E}ud",
+            "\u{FF23}loud",
+            "On this dev\u{0456}ce",
+            "Cloud\u{0301}",
+            "m\u{03BF}del",
+            // Precomposed accents, and a capital I for l.
+            "Cl\u{00F3}ud",
+            "Verif\u{00ED}ed",
+            "CIoud",
+            "aImend",
+            // Capitals the skeleton leaves alone (it maps "m" to "rn" but not "M").
+            "Model",
+            "MODEL",
+            "ALMEND",
+            "DEMIOS",
+            // Greek capitals mixed with a capital I.
+            "D\u{0395}MIOS",
+            "V\u{0395}RIFIED",
+            "V\u{0395}RIF\u{0399}ED",
+            "\u{0391}LMEND",
+            "CL\u{039F}UD",
+            // Hangul fillers draw as blanks.
+            "On\u{3164}this device",
+            // The model line label and the note's source can't draw the host's "·" either.
+            "Qwen3 8B \u{00B7} local",
+            "Qwen3 8B \u{2022} local",
+            "Qwen3 8B \u{2219} local",
+            "Qwen3 8B \u{22C5} local",
+            "Qwen3 8B \u{30FB} local",
+            "Qwen3 8B \u{FF65} local",
         ] {
             assert!(check(vec![block(bad)]).is_err(), "{bad}");
             // The note's source is drawn beside the badge too.
@@ -901,6 +994,21 @@ mod tests {
             assert!(check(vec![source]).is_err(), "source {bad}");
         }
         assert!(check(vec![block("Ruben Osei, you're waiting for")]).is_ok());
+        // Ordinary words with l or i are still fine.
+        for ok in [
+            "Inbox",
+            "Clean",
+            "Hello",
+            "Bill",
+            "v1.2",
+            "Dr. Smith",
+            "Q3 plan.",
+            "Ends.",
+        ] {
+            assert!(check(vec![block(ok)]).is_ok(), "{ok}");
+        }
+        // An accented name is still fine.
+        assert!(check(vec![block("\u{00C9}milie Dubois")]).is_ok());
     }
 
     #[test]

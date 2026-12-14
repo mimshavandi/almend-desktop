@@ -79,23 +79,103 @@ pub fn migrations() -> &'static [&'static str] {
         // What a receipt's run had read (ADR-0022 Amendment A): its answer is a copy of that
         // content, and goes with it.
         "ALTER TABLE app_addon_receipts ADD COLUMN origins TEXT;",
+        // A Node's add-on consent, signed on a paired desktop (ADR-0014 §6a; see `consent`):
+        // the consent in force per add-on, the nonces of consents applied in the last 20
+        // minutes, and each add-on's last applied nonce. "Delete all" clears only the first.
+        "CREATE TABLE app_addon_signed_consent (
+            plugin_id       TEXT    PRIMARY KEY,
+            signer          TEXT    NOT NULL,
+            signed_at       INTEGER NOT NULL,
+            version         TEXT    NOT NULL,
+            manifest_sha256 BLOB    NOT NULL,
+            nonce           BLOB    NOT NULL,
+            message         BLOB    NOT NULL,
+            signature       BLOB    NOT NULL,
+            applied_at      INTEGER NOT NULL
+        );
+        CREATE TABLE app_addon_consent_nonces (
+            signer      TEXT    NOT NULL,
+            nonce       BLOB    NOT NULL,
+            recorded_at INTEGER NOT NULL,
+            expires_at  INTEGER NOT NULL,
+            PRIMARY KEY (signer, nonce)
+        );
+        CREATE INDEX app_addon_consent_nonces_signer_expiry
+            ON app_addon_consent_nonces (signer, expires_at);
+        CREATE INDEX app_addon_consent_nonces_expiry ON app_addon_consent_nonces (expires_at);
+        CREATE TABLE app_addon_consent_tombstone (
+            plugin_id TEXT PRIMARY KEY,
+            nonce     BLOB NOT NULL
+        );",
+        // The consent nonces moved to dn-sync's `sync_signed_nonces`, shared by every signed
+        // message kind. The table the first version of the entry above made is dropped; a
+        // migration is never edited once it may have run.
+        "DROP TABLE IF EXISTS app_addon_consent_nonces;",
+        // What a "Local models only: off" consent covered. 1 is the first wording, which named
+        // the Chat model's provider only; every row made before this column is 1. 2 is the
+        // wording that names the Chat and the Background model's providers.
+        "ALTER TABLE app_addon_state ADD COLUMN cloud_consent_version INTEGER NOT NULL DEFAULT 1;",
+        // The build a grant was given for (its manifest's hash): another build asks again
+        // (ADR-0022 amendment 11). A grant from before this column has none, so it is asked
+        // again once.
+        "ALTER TABLE app_addon_origin_grants ADD COLUMN manifest_sha256 BLOB;",
+        // The providers the person was shown when they allowed cloud models, per slot (NULL:
+        // that slot was a model on this computer, or none was chosen). Version 1 rows have
+        // none: they covered the Chat model's provider, whichever it was, and no Background
+        // model in the cloud.
+        "ALTER TABLE app_addon_state ADD COLUMN cloud_chat_provider TEXT;
+         ALTER TABLE app_addon_state ADD COLUMN cloud_background_provider TEXT;",
     ]
 }
 
-/// Lets `plugin` read content from `origin`, recorded at `at_ms`. A grant already there
-/// keeps its first time.
+/// Lets `plugin` read content from `origin`, recorded at `at_ms` for the build whose
+/// manifest hash is `manifest_sha256`. A grant already there keeps its first time and build.
 pub fn grant_origin(
     conn: &Connection,
     plugin: &PluginId,
     origin: &OriginId,
     at_ms: i64,
+    manifest_sha256: &[u8; 32],
 ) -> rusqlite::Result<()> {
     conn.execute(
-        "INSERT INTO app_addon_origin_grants (plugin_id, origin, granted_at) VALUES (?1, ?2, ?3)
+        "INSERT INTO app_addon_origin_grants (plugin_id, origin, granted_at, manifest_sha256)
+         VALUES (?1, ?2, ?3, ?4)
          ON CONFLICT (plugin_id, origin) DO NOTHING",
-        params![plugin.as_str(), origin.as_str(), at_ms],
+        params![
+            plugin.as_str(),
+            origin.as_str(),
+            at_ms,
+            manifest_sha256.as_slice()
+        ],
     )?;
     Ok(())
+}
+
+/// The origins `plugin` holds a grant for that were not given for the build with this
+/// manifest hash (ADR-0022 amendment 11): they are taken away and asked again.
+pub fn stale_origin_grants(
+    conn: &Connection,
+    plugin: &PluginId,
+    manifest_sha256: &[u8; 32],
+) -> Result<Vec<OriginId>, String> {
+    let mut st = conn
+        .prepare(
+            "SELECT origin FROM app_addon_origin_grants
+             WHERE plugin_id = ?1 AND (manifest_sha256 IS NULL OR manifest_sha256 != ?2)
+             ORDER BY origin",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = st
+        .query_map(params![plugin.as_str(), manifest_sha256.as_slice()], |r| {
+            r.get::<_, String>(0)
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let o = row.map_err(|e| e.to_string())?;
+        out.push(OriginId::new(&o).map_err(|e| format!("a stored origin grant `{o}`: {e}"))?);
+    }
+    Ok(out)
 }
 
 /// Takes the grant away. Returns whether there was one (the host then removes the add-on's
@@ -159,16 +239,82 @@ pub fn models_local_only(conn: &Connection, plugin: &PluginId) -> rusqlite::Resu
         .unwrap_or(true))
 }
 
+/// The version of the wording the add-on's cloud consent was given under (1: the Chat
+/// model's provider only). Meaningful only while "Local models only" is off.
+pub fn cloud_consent_version(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT cloud_consent_version FROM app_addon_state WHERE plugin_id = ?1",
+            [plugin.as_str()],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .unwrap_or(1))
+}
+
 /// Keeps "Local models only" on for `plugin`. Nothing outside tests can turn it off: that
 /// needs the person's consent ("Let ‹add-on› use a cloud model?"), which isn't built yet.
 pub fn keep_models_local(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
     write_models_local_only(conn, plugin, true)
 }
 
-/// Turns "Local models only" off for `plugin`. Only [`super::Addons::set_models_local_only`]
-/// calls it, after the person confirmed the one-time consent dialog.
-pub fn allow_cloud_models(conn: &Connection, plugin: &PluginId) -> rusqlite::Result<()> {
-    write_models_local_only(conn, plugin, false)
+/// The version of the cloud consent that names both providers (see
+/// [`cloud_consent_version`]).
+pub const CLOUD_CONSENT_BOTH: i64 = 2;
+
+/// The providers a cloud consent covers, one per slot: a provider's id (its kind and
+/// account or server, not its display name), or `None` for a slot with a model on this
+/// computer or none chosen.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CloudProviders {
+    pub chat: Option<String>,
+    pub background: Option<String>,
+}
+
+/// The consent's version and the providers it recorded (empty for version 1).
+pub fn cloud_consent(
+    conn: &Connection,
+    plugin: &PluginId,
+) -> rusqlite::Result<(i64, CloudProviders)> {
+    Ok(conn
+        .query_row(
+            "SELECT cloud_consent_version, cloud_chat_provider, cloud_background_provider
+             FROM app_addon_state WHERE plugin_id = ?1",
+            [plugin.as_str()],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    CloudProviders {
+                        chat: r.get(1)?,
+                        background: r.get(2)?,
+                    },
+                ))
+            },
+        )
+        .optional()?
+        .unwrap_or((1, CloudProviders::default())))
+}
+
+/// Turns "Local models only" off for `plugin`, recording the providers the person was shown.
+/// Only [`super::Addons::set_models_local_only`] calls it, after the person confirmed the
+/// one-time consent dialog; `providers` are the ones bound to that consent when it began.
+pub fn allow_cloud_models(
+    conn: &Connection,
+    plugin: &PluginId,
+    providers: &CloudProviders,
+) -> rusqlite::Result<()> {
+    write_models_local_only(conn, plugin, false)?;
+    conn.execute(
+        "UPDATE app_addon_state SET cloud_consent_version = ?2,
+             cloud_chat_provider = ?3, cloud_background_provider = ?4 WHERE plugin_id = ?1",
+        params![
+            plugin.as_str(),
+            CLOUD_CONSENT_BOTH,
+            providers.chat,
+            providers.background
+        ],
+    )?;
+    Ok(())
 }
 
 /// Sets the switch either way, for tests (also the app's, through `test-util`).
@@ -575,9 +721,11 @@ pub fn receipt(
     .optional()
 }
 
-/// Removes everything stored for one add-on: ownership, state, consent and settings.
+/// Removes everything stored for one add-on: ownership, state, consent and settings. A
+/// Node's signed consent goes too; its nonces and tombstone stay (ADR-0014 §6a).
 pub fn delete_plugin(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     for table in [
+        "app_addon_signed_consent",
         "app_addon_owned",
         "app_addon_state",
         "app_addon_permissions",
@@ -662,10 +810,30 @@ pub fn forget_consent(conn: &Connection, plugin: &str) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// "Delete all local data".
+/// A device removed from a Node: deletes every consent in force that `signer` (its device
+/// id, lowercase hex) signed, and returns the add-ons it was for, whose grants the Node then
+/// sets to none (ADR-0014 §6a). The Node runs it in the transaction that removes the device.
+/// The nonces and tombstones stay, so none of its consents can be applied again.
+pub fn forget_signer(conn: &Connection, signer: &str) -> rusqlite::Result<Vec<PluginId>> {
+    let mut stmt =
+        conn.prepare("DELETE FROM app_addon_signed_consent WHERE signer = ?1 RETURNING plugin_id")?;
+    let ids = stmt
+        .query_map([signer], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    // A stored id that no longer parses was never a loaded add-on, so it has no grants to
+    // zero, and it must not keep a lost device from being removed.
+    Ok(ids
+        .into_iter()
+        .filter_map(|id| PluginId::new(&id).ok())
+        .collect())
+}
+
+/// "Delete all local data". A Node's signed consent goes too; its nonces and tombstones
+/// stay, so no earlier consent, even an add-on's first, can be replayed (ADR-0014 §6a).
 pub fn delete_all(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch(
-        "DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
+        "DELETE FROM app_addon_signed_consent;
+         DELETE FROM app_addon_owned; DELETE FROM app_addon_state;
          DELETE FROM app_addon_permissions; DELETE FROM app_addon_settings;
          DELETE FROM app_addon_origin_grants; DELETE FROM app_addon_pending_removals;
          DELETE FROM app_addon_receipts;",
@@ -686,6 +854,26 @@ mod tests {
 
     fn id(s: &str) -> PluginId {
         PluginId::new(s).unwrap()
+    }
+
+    #[test]
+    fn allowing_cloud_models_records_the_wording_that_names_both_providers() {
+        let c = db();
+        let p = id("brief");
+        assert_eq!(cloud_consent_version(&c, &p).unwrap(), 1);
+        // A consent from before the wording that names both providers stays at 1.
+        set_models_local_only(&c, &p, false).unwrap();
+        assert_eq!(cloud_consent_version(&c, &p).unwrap(), 1);
+        let shown = CloudProviders {
+            chat: Some("byok:openai".into()),
+            background: None,
+        };
+        allow_cloud_models(&c, &p, &shown).unwrap();
+        assert!(!models_local_only(&c, &p).unwrap());
+        assert_eq!(cloud_consent(&c, &p).unwrap(), (CLOUD_CONSENT_BOTH, shown));
+        // Keeping models local again doesn't unsay it; the next "off" asks again anyway.
+        keep_models_local(&c, &p).unwrap();
+        assert!(models_local_only(&c, &p).unwrap());
     }
 
     #[test]
@@ -764,10 +952,10 @@ mod tests {
         let gmail = OriginId::mcp("google-gmail").unwrap();
         let cal = OriginId::mcp("google-calendar").unwrap();
         assert!(!has_origin_grant(&c, &id("a"), &gmail).unwrap());
-        grant_origin(&c, &id("a"), &gmail, 10).unwrap();
+        grant_origin(&c, &id("a"), &gmail, 10, &[0; 32]).unwrap();
         // A second grant keeps the first time.
-        grant_origin(&c, &id("a"), &gmail, 99).unwrap();
-        grant_origin(&c, &id("a"), &cal, 20).unwrap();
+        grant_origin(&c, &id("a"), &gmail, 99, &[0; 32]).unwrap();
+        grant_origin(&c, &id("a"), &cal, 20, &[0; 32]).unwrap();
         assert!(has_origin_grant(&c, &id("a"), &gmail).unwrap());
         assert!(!has_origin_grant(&c, &id("b"), &gmail).unwrap());
         assert_eq!(
@@ -776,7 +964,7 @@ mod tests {
         );
         assert!(revoke_origin(&c, &id("a"), &cal).unwrap());
         assert!(!revoke_origin(&c, &id("a"), &cal).unwrap());
-        grant_origin(&c, &id("b"), &gmail, 30).unwrap();
+        grant_origin(&c, &id("b"), &gmail, 30, &[0; 32]).unwrap();
         delete_plugin(&c, "a").unwrap();
         assert!(origin_grants(&c, &id("a")).unwrap().is_empty());
         assert!(has_origin_grant(&c, &id("b"), &gmail).unwrap());

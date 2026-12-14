@@ -213,7 +213,9 @@ async fn chat_once(
             }
             StreamEvent::Done { usage: u, .. } => usage = Some(u),
             // The benchmark never asks for the provider's own search.
-            StreamEvent::ToolCall { .. } | StreamEvent::WebCitations { .. } => {}
+            StreamEvent::ToolCall { .. }
+            | StreamEvent::WebCitations { .. }
+            | StreamEvent::SearchSuggestions { .. } => {}
         }
     }
     let end = Instant::now();

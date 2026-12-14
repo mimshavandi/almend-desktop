@@ -146,6 +146,26 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// What a job needs before it can be turned on and the words the UI shows for it.
+pub const BUDGET_REQUIRED: &str = "Set a daily token budget before turning on a job, so background jobs can't use more than you planned.";
+
+/// The least a daily token budget can be; the window's field uses the same number.
+pub const MIN_BUDGET: u64 = 1_000;
+
+/// The daily token budget as Settings › Add-ons shows it.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct BudgetView {
+    /// The limit, or `None` when none is set.
+    pub tokens: Option<u64>,
+    /// Tokens all jobs used today (the person's local day).
+    pub used_today: u64,
+    /// The most the jobs used on one day in the last 7 days, shown as a hint; `None` when
+    /// they used nothing.
+    pub suggested: Option<u64>,
+    /// Unix seconds when today's use reached the limit, once it has.
+    pub reached_at: Option<i64>,
+}
+
 fn jobs_db(state: &AppState) -> Result<Arc<Mutex<Connection>>, String> {
     state
         .jobs_db
@@ -309,9 +329,68 @@ impl Jobs {
         store::paused(&lock(&db)).map_err(err)
     }
 
+    /// The daily token budget (ADR-0013, #314) and today's use of it.
+    pub fn budget(&self, state: &AppState) -> Result<BudgetView, String> {
+        let db = jobs_db(state)?;
+        let conn = lock(&db);
+        let tokens = dn_jobs::budget::daily_budget(&conn).map_err(err)?;
+        // Days are the person's local days; before the job clock runs there is no usage.
+        let Some(today) = self.local_day_now() else {
+            return Ok(BudgetView {
+                tokens,
+                used_today: 0,
+                suggested: None,
+                reached_at: None,
+            });
+        };
+        let used_today = dn_jobs::budget::used(&conn, today).map_err(err)?;
+        let mut most = 0;
+        for day in today - 6..=today {
+            most = most.max(dn_jobs::budget::used(&conn, day).map_err(err)?);
+        }
+        let reached_at = match tokens {
+            Some(t) if used_today >= t => {
+                let day_start = self
+                    .clock
+                    .get()
+                    .map_or(0, |c| LocalTime::to_utc(c.as_ref(), today * 86_400));
+                dn_jobs::budget::reached_at(&conn, today, day_start, t).map_err(err)?
+            }
+            _ => None,
+        };
+        Ok(BudgetView {
+            tokens,
+            used_today,
+            suggested: (most > 0).then_some(most),
+            reached_at,
+        })
+    }
+
+    /// Sets the daily token budget, or removes it with `None` (jobs already on keep running
+    /// without a limit; turning one on again needs a budget).
+    pub fn set_budget(&self, state: &AppState, tokens: Option<u64>) -> Result<(), String> {
+        if tokens.is_some_and(|t| t < MIN_BUDGET) {
+            return Err(format!(
+                "The daily token budget must be at least {MIN_BUDGET} tokens."
+            ));
+        }
+        let db = jobs_db(state)?;
+        dn_jobs::budget::set_daily_budget(&lock(&db), tokens).map_err(err)?;
+        if let Some(s) = self.scheduler() {
+            s.wake();
+        }
+        self.changed();
+        Ok(())
+    }
+
     /// Turn one job on or off.
     pub fn set_enabled(&self, state: &AppState, key: &JobKey, on: bool) -> Result<(), String> {
         owned_job(state, key)?;
+        // One rule for every add-on: no job runs without a daily token budget, so background
+        // jobs can't use more than the person planned. Turning one off needs none.
+        if on && self.budget(state)?.tokens.is_none() {
+            return Err(BUDGET_REQUIRED.to_owned());
+        }
         match self.scheduler() {
             Some(s) => s.set_enabled(key, on).map_err(err)?,
             None => {
@@ -388,7 +467,7 @@ impl Jobs {
         if !approve {
             return Ok(());
         }
-        let call = held::take_approved(&lock(&db), id).map_err(err)?;
+        let call = held::take_approved(&lock(&db), id, now).map_err(err)?;
         let result = run_approved(state, call).await;
         held::finish(&lock(&db), id, result.clone()).map_err(err)?;
         self.changed();
@@ -702,6 +781,19 @@ pub fn waiting_counts(state: &AppState) -> HashMap<String, usize> {
     out
 }
 
+/// What a job's runs used on one local day, for the add-on's page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DayUsageView {
+    /// The local calendar day, as days since 1970-01-01.
+    pub day: i64,
+    /// Runs that started that day (a skip isn't a run).
+    pub runs: u64,
+    pub tokens: u64,
+}
+
+/// How many days of use an add-on's page shows.
+pub const USAGE_DAYS: u32 = 7;
+
 /// One job on the add-on's page.
 #[derive(Clone, Debug, Serialize)]
 pub struct JobView {
@@ -719,6 +811,9 @@ pub struct JobView {
     /// "Run it now?", if one is waiting.
     pub question: Option<QuestionView>,
     pub running: bool,
+    /// The last [`USAGE_DAYS`] local days, newest first, today included; a day with no use
+    /// is there with zeros. Empty before the job clock runs.
+    pub usage: Vec<DayUsageView>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -751,9 +846,30 @@ pub fn views(
     let db = jobs_db(state)?;
     let conn = lock(&db);
     let questions = store::questions(&conn).map_err(err)?;
+    let today = state.addons.jobs.local_day_now();
+    let used = state
+        .addons
+        .jobs
+        .usage_of(&conn, plugin, USAGE_DAYS)
+        .transpose()
+        .map_err(err)?
+        .unwrap_or_default();
     regs.jobs
         .iter()
         .map(|j| {
+            let usage = today.map_or_else(Vec::new, |today| {
+                (0..i64::from(USAGE_DAYS))
+                    .map(|back| {
+                        let day = today - back;
+                        let u = used.iter().find(|u| u.job_id == j.decl.id && u.day == day);
+                        DayUsageView {
+                            day,
+                            runs: u.map_or(0, |u| u.runs),
+                            tokens: u.map_or(0, |u| u.tokens),
+                        }
+                    })
+                    .collect()
+            });
             let key = JobKey::new(plugin.clone(), j.decl.id.clone());
             let st = store::job_state(&conn, &key).map_err(err)?;
             let history = store::history(&conn, &key, 20).map_err(err)?;
@@ -777,9 +893,22 @@ pub fn views(
                         scheduled_for: q.scheduled_for,
                         missed: q.missed,
                     }),
+                usage,
             })
         })
         .collect()
+}
+
+/// Whether any of `plugin`'s jobs is turned on.
+pub fn any_on(state: &AppState, plugin: &PluginId, regs: &Registrations) -> bool {
+    let Ok(db) = jobs_db(state) else {
+        return false;
+    };
+    let conn = lock(&db);
+    regs.jobs.iter().any(|j| {
+        store::job_state(&conn, &JobKey::new(plugin.clone(), j.decl.id.clone()))
+            .is_ok_and(|s| s.enabled)
+    })
 }
 
 pub fn held_for(state: &AppState, plugin: &PluginId) -> Result<Vec<HeldView>, String> {
