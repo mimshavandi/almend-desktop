@@ -149,6 +149,7 @@ mod tests {
             origins: Default::default(),
             redacted: false,
             web_citations: vec![],
+            search_suggestions: None,
         };
         use dn_core::chat::Role;
         assert_eq!(

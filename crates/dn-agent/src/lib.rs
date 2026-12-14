@@ -16,6 +16,7 @@
 mod agent_loop;
 pub mod cancel;
 pub mod chat_skill;
+pub mod gen_ai;
 pub mod manifest;
 pub mod prompt;
 pub mod schema;

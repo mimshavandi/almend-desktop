@@ -194,6 +194,21 @@ FROM (
 )
 GROUP BY artifact_id;
 "#,
+        // ADR-0024 §4.2: what an artifact's model calls used on a local day, for its daily budget.
+        r#"
+CREATE TABLE artifact_model_use (
+    artifact_id TEXT NOT NULL REFERENCES artifact_artifacts (id) ON DELETE CASCADE,
+    day         INTEGER NOT NULL,
+    calls       INTEGER NOT NULL,
+    tokens      INTEGER NOT NULL,
+    PRIMARY KEY (artifact_id, day)
+) WITHOUT ROWID;
+"#,
+        // ADR-0024 §4: a version the model wrote pauses the model grant (it is kept, not
+        // deleted) until the person answers "Keep its permissions?".
+        r#"
+ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));
+"#,
     ]
 }
 
@@ -957,6 +972,16 @@ fn insert_version(
         ],
         |r| r.get(0),
     )?;
+    // A version the model wrote pauses the model grant (ADR-0024 §4) until the person confirms:
+    // its code may send other text to it than the version the person allowed. Storage stays.
+    // A version the person edited or restored keeps it.
+    if ctx.author == Author::Model && n > 1 {
+        conn.execute(
+            "UPDATE artifact_grants SET paused = 1
+             WHERE artifact_id = ?1 AND capability = 'model' AND allowed = 1",
+            [id.to_string()],
+        )?;
+    }
     Ok(ArtifactVersion {
         n,
         content: body.content.to_owned(),
@@ -2344,6 +2369,46 @@ mod multi_file_tests {
 mod capability_tests {
     use super::tests::db;
     use super::*;
+
+    /// A version the model writes asks again for the model; storage and the person's own
+    /// edits keep their grants.
+    #[test]
+    fn a_new_model_version_asks_again_for_the_model() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let (storage, model) = (ArtifactCapability::Storage, ArtifactCapability::Model);
+        let ctx = OpContext::model(None);
+        let id = s
+            .create(
+                conv,
+                &ArtifactType::React,
+                "A",
+                "x",
+                &[],
+                &[storage, model],
+                &ctx,
+            )
+            .unwrap()
+            .artifact_id;
+        let d = crate::ArtifactData::new(&c);
+        d.set_grant(id, storage, true).unwrap();
+        d.set_grant(id, model, true).unwrap();
+        // The person's edit keeps both.
+        s.update(conv, id, None, "x", "y", &OpContext::user())
+            .unwrap();
+        assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, storage).unwrap());
+        // The model's new version drops only the model's grant.
+        s.update(conv, id, None, "y", "z", &ctx).unwrap();
+        assert!(!d.is_allowed(id, model).unwrap(), "paused");
+        assert!(d.is_allowed(id, storage).unwrap(), "storage stays");
+        let g = d.grants(id).unwrap();
+        assert!(g.iter().any(|g| g.capability == model && g.paused));
+        assert!(g.iter().all(|g| g.capability != storage || !g.paused));
+        // Keep restores exactly what was paused.
+        assert_eq!(d.keep_paused(id).unwrap(), vec![model]);
+        assert!(d.is_allowed(id, model).unwrap());
+    }
 
     #[test]
     fn a_version_keeps_what_it_asks_for() {

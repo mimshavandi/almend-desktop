@@ -19,6 +19,7 @@ pub mod hub;
 pub mod kind;
 pub mod link;
 pub mod official;
+pub mod speech;
 pub mod template;
 #[cfg(test)]
 mod testserver;
