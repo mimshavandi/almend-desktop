@@ -39,12 +39,7 @@ pub async fn add_free_plan_server(
     preset_id: String,
     api_key: String,
 ) -> IpcResult<ModelCatalog> {
-    let p = presets::preset(&preset_id).ok_or_else(|| IpcError::invalid("No such free plan."))?;
-    let presets::PresetTarget::Server { base_url, .. } = p.target else {
-        return Err(IpcError::invalid(
-            "This free plan uses a provider key, not a server.",
-        ));
-    };
+    let (p, base_url) = server_preset(&preset_id)?;
     if api_key.trim().is_empty() {
         return Err(IpcError::invalid("Paste the key first."));
     }
@@ -300,6 +295,17 @@ fn status_for(e: &CoreError) -> ServerStatus {
             ServerStatus::NeedsKey { message }
         }
         _ => ServerStatus::Unreachable { message },
+    }
+}
+
+/// A preset that adds a server, and its address; a provider-key preset (Gemini) is refused.
+fn server_preset(id: &str) -> IpcResult<(&'static presets::Preset, &'static str)> {
+    let p = presets::preset(id).ok_or_else(|| IpcError::invalid("No such free plan."))?;
+    match p.target {
+        presets::PresetTarget::Server { base_url, .. } => Ok((p, base_url)),
+        presets::PresetTarget::Provider { .. } => Err(IpcError::invalid(
+            "This free plan uses a provider key, not a server.",
+        )),
     }
 }
 
@@ -905,6 +911,13 @@ mod tests {
             models.iter().all(|m| m.hosts.is_none()),
             "only OpenRouter is asked"
         );
+    }
+
+    #[test]
+    fn only_server_presets_add_a_server() {
+        assert!(server_preset("groq").is_ok());
+        assert!(server_preset("gemini-free").is_err());
+        assert!(server_preset("nope").is_err());
     }
 
     #[tokio::test(flavor = "multi_thread")]
