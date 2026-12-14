@@ -178,6 +178,11 @@ pub struct Voice {
     /// Held while a file is hashed: a dictation that needs a file being hashed in the
     /// background waits for that hash instead of starting a second one.
     hashing: Mutex<()>,
+    /// Tests: how many times a file was hashed, and a hook run after each hash.
+    #[cfg(test)]
+    hashes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    after_hash: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
 
 /// A speech file that was hashed, held open for the run so its identity can be compared.
@@ -282,6 +287,10 @@ impl Voice {
             last_used: Mutex::new(Instant::now()),
             verified: Mutex::new(HashMap::new()),
             hashing: Mutex::new(()),
+            #[cfg(test)]
+            hashes: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            after_hash: Mutex::new(None),
         }
     }
 
@@ -536,6 +545,14 @@ impl Voice {
             let mut file = open_held(&path).map_err(unreadable)?;
             let before = FileId::of(&file.metadata().map_err(unreadable)?);
             let sum = sha256_hex(&mut file).map_err(unreadable)?;
+            #[cfg(test)]
+            {
+                self.hashes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(hook) = lock(&self.after_hash).as_ref() {
+                    hook();
+                }
+            }
             let held = Held { file, id: before };
             attempts += 1;
             if held.unchanged(&path) || attempts == 3 {
@@ -994,13 +1011,16 @@ mod tests {
         }
     }
 
-    #[test]
-    fn prewarm_hashes_the_model_once_and_only_when_dictation_is_on() {
-        let dir = std::env::temp_dir().join(format!("dn-voice-prewarm-{}", std::process::id()));
-        let body = b"model bytes";
+    const BODY: &[u8] = b"model bytes";
+
+    /// A voice with the first model and the voice detector downloaded (fake bytes with
+    /// matching checksums), in a folder of its own.
+    fn fixture(name: &str) -> (Arc<Voice>, PathBuf, SpeechEntry) {
+        let dir = std::env::temp_dir().join(format!("dn-voice-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
         let sum: String = {
             use sha2::{Digest, Sha256};
-            Sha256::digest(body)
+            Sha256::digest(BODY)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect()
@@ -1008,41 +1028,56 @@ mod tests {
         let mut cat = SpeechCatalog::builtin();
         for e in std::iter::once(&mut cat.vad).chain(cat.models.iter_mut()) {
             e.sha256 = sum.clone();
-            e.size = body.len() as u64;
+            e.size = BODY.len() as u64;
         }
         for e in [&cat.models[0], &cat.vad] {
             let p = e.path(&dir);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, body).unwrap();
+            std::fs::write(&p, BODY).unwrap();
             let mut m = p.into_os_string();
             m.push(".sha256");
             std::fs::write(m, &sum).unwrap();
         }
+        let m = cat.models[0].clone();
         let mut v = Voice::new(dir.clone(), None);
         v.catalog = cat;
-        let v = Arc::new(v);
-        let mut s = VoiceSettings {
-            model: Some(v.catalog.models[0].id.clone()),
-            dictation: Some(false),
-            ..VoiceSettings::default()
-        };
-        assert!(Arc::clone(&v).prewarm_after(&s, Duration::ZERO).is_none());
-        assert!(lock(&v.verified).is_empty());
+        (Arc::new(v), dir, m)
+    }
 
-        s.dictation = Some(true);
+    fn hashes(v: &Voice) -> usize {
+        v.hashes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn settings_for(m: &SpeechEntry, on: bool) -> VoiceSettings {
+        VoiceSettings {
+            model: Some(m.id.clone()),
+            dictation: Some(on),
+            ..VoiceSettings::default()
+        }
+    }
+
+    #[test]
+    fn prewarm_hashes_each_file_once_and_only_when_dictation_is_on() {
+        let (v, dir, m) = fixture("prewarm");
+        assert!(
+            Arc::clone(&v)
+                .prewarm_after(&settings_for(&m, false), Duration::ZERO)
+                .is_none()
+        );
+        assert_eq!(hashes(&v), 0);
+
         Arc::clone(&v)
-            .prewarm_after(&s, Duration::ZERO)
+            .prewarm_after(&settings_for(&m, true), Duration::ZERO)
             .unwrap()
             .join()
             .unwrap();
-        assert_eq!(lock(&v.verified).len(), 2);
-        // The first dictation finds both hashed for this run.
-        let m = v.catalog.models[0].clone();
+        assert_eq!(hashes(&v), 2, "the model and the voice detector");
+        // The first dictation, and the next, use this run's hashes.
         assert!(v.check_file(&m).is_ok());
-        assert_eq!(lock(&v.verified).len(), 2);
+        assert!(v.check_file(&v.catalog.vad).is_ok());
+        assert_eq!(hashes(&v), 2);
 
-        // Swapped for other bytes of the same length after it was hashed: hashed again,
-        // and refused.
+        // Swapped for other bytes of the same length: hashed again, and refused.
         let p = m.path(&dir);
         let tmp = dir.join("swap");
         std::fs::write(&tmp, b"evil bytes!").unwrap();
@@ -1053,10 +1088,83 @@ mod tests {
             "{}",
             e.message
         );
+        assert_eq!(hashes(&v), 3);
         // Put back: hashed again, and accepted.
-        std::fs::write(&tmp, body).unwrap();
+        std::fs::write(&tmp, BODY).unwrap();
         std::fs::rename(&tmp, &p).unwrap();
         assert!(v.check_file(&m).is_ok());
+        assert_eq!(hashes(&v), 4);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dictation_during_the_prewarm_waits_for_its_hash() {
+        let (v, dir, m) = fixture("wait");
+        // Each hash takes a while, so the dictation arrives while the prewarm is hashing.
+        *lock(&v.after_hash) = Some(Box::new(|| std::thread::sleep(Duration::from_millis(200))));
+        let prewarm = Arc::clone(&v)
+            .prewarm_after(&settings_for(&m, true), Duration::ZERO)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(v.check_file(&m).is_ok());
+        prewarm.join().unwrap();
+        assert_eq!(
+            hashes(&v),
+            2,
+            "the dictation waited instead of hashing again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // On Windows the held handle denies the write itself.
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_the_held_file_in_place_means_hashing_again() {
+        let (v, dir, m) = fixture("inplace");
+        assert!(v.check_file(&m).is_ok());
+        assert_eq!(hashes(&v), 1);
+        let p = m.path(&dir);
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&p).unwrap().ino()
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        // Same file, same bytes, written in place: its times change.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, BODY))
+            .unwrap();
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().ino(), inode);
+        }
+        assert!(v.check_file(&m).is_ok());
+        assert_eq!(hashes(&v), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_keeps_changing_is_refused_after_three_hashes() {
+        let (v, dir, m) = fixture("changing");
+        let p = m.path(&dir);
+        // Something writes to it during every hash.
+        *lock(&v.after_hash) = Some(Box::new(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, BODY));
+        }));
+        let e = v.check_file(&m).unwrap_err();
+        assert!(
+            e.message.contains("changed while it was checked"),
+            "{}",
+            e.message
+        );
+        assert_eq!(hashes(&v), 3);
+        assert!(lock(&v.verified).is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

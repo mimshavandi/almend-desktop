@@ -288,7 +288,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 .map(|l| l.dir().to_path_buf())
                 .unwrap_or_else(dn_models::download::default_models_dir);
             let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
-            std::sync::Arc::clone(&voice).prewarm(&state.settings()?.voice);
+            // Only an optimisation: a settings error is logged and the app opens anyway.
+            match state.settings() {
+                Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
+                Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
+            }
             app.manage(voice);
             // Create the window hidden, fit it to the screen's work area (or put it back
             // where it was), then show it (#172, #195).
