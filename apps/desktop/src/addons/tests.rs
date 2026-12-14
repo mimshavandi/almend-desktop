@@ -222,6 +222,23 @@ fn with_state(f: impl AsyncFnOnce(Arc<AppState>)) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// No fsync per commit, on the app's connections to the test database. The lock-order tests
+/// below make thousands of committed writes and prove nothing about durability, so a slow
+/// disk (a Windows runner syncing every commit, with Defender scanning the temp folder) can't
+/// stretch them toward their 60 s limit.
+fn without_fsync(st: &AppState) {
+    st.db()
+        .unwrap()
+        .pragma_update(None, "synchronous", "OFF")
+        .unwrap();
+    if let Some(jobs) = &st.jobs_db {
+        jobs.lock()
+            .unwrap()
+            .pragma_update(None, "synchronous", "OFF")
+            .unwrap();
+    }
+}
+
 fn summary_of(st: &AppState, id: &str) -> AddonSummary {
     st.addons
         .list(st)
@@ -2372,6 +2389,7 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
 #[test]
 fn opening_an_add_ons_page_while_it_is_switched_does_not_hang() {
     with_state(async |st| {
+        without_fsync(&st);
         let a = TestAddon::new(
             "notes",
             vec![PermissionRequest::Jobs],
@@ -2518,6 +2536,7 @@ fn a_hang_report_says_stuck_or_slow_and_how_far_each_thread_got() {
 #[test]
 fn listing_add_ons_while_one_is_switched_does_not_hang() {
     with_state(async |st| {
+        without_fsync(&st);
         let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
         Addons::install(&st, vec![Arc::new(a)]);
         let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
