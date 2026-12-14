@@ -781,6 +781,19 @@ pub fn waiting_counts(state: &AppState) -> HashMap<String, usize> {
     out
 }
 
+/// What a job's runs used on one local day, for the add-on's page.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct DayUsageView {
+    /// The local calendar day, as days since 1970-01-01.
+    pub day: i64,
+    /// Runs that started that day (a skip isn't a run).
+    pub runs: u64,
+    pub tokens: u64,
+}
+
+/// How many days of use an add-on's page shows.
+pub const USAGE_DAYS: u32 = 7;
+
 /// One job on the add-on's page.
 #[derive(Clone, Debug, Serialize)]
 pub struct JobView {
@@ -798,6 +811,9 @@ pub struct JobView {
     /// "Run it now?", if one is waiting.
     pub question: Option<QuestionView>,
     pub running: bool,
+    /// The last [`USAGE_DAYS`] local days, newest first, today included; a day with no use
+    /// is there with zeros. Empty before the job clock runs.
+    pub usage: Vec<DayUsageView>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -830,9 +846,30 @@ pub fn views(
     let db = jobs_db(state)?;
     let conn = lock(&db);
     let questions = store::questions(&conn).map_err(err)?;
+    let today = state.addons.jobs.local_day_now();
+    let used = state
+        .addons
+        .jobs
+        .usage_of(&conn, plugin, USAGE_DAYS)
+        .transpose()
+        .map_err(err)?
+        .unwrap_or_default();
     regs.jobs
         .iter()
         .map(|j| {
+            let usage = today.map_or_else(Vec::new, |today| {
+                (0..i64::from(USAGE_DAYS))
+                    .map(|back| {
+                        let day = today - back;
+                        let u = used.iter().find(|u| u.job_id == j.decl.id && u.day == day);
+                        DayUsageView {
+                            day,
+                            runs: u.map_or(0, |u| u.runs),
+                            tokens: u.map_or(0, |u| u.tokens),
+                        }
+                    })
+                    .collect()
+            });
             let key = JobKey::new(plugin.clone(), j.decl.id.clone());
             let st = store::job_state(&conn, &key).map_err(err)?;
             let history = store::history(&conn, &key, 20).map_err(err)?;
@@ -856,9 +893,22 @@ pub fn views(
                         scheduled_for: q.scheduled_for,
                         missed: q.missed,
                     }),
+                usage,
             })
         })
         .collect()
+}
+
+/// Whether any of `plugin`'s jobs is turned on.
+pub fn any_on(state: &AppState, plugin: &PluginId, regs: &Registrations) -> bool {
+    let Ok(db) = jobs_db(state) else {
+        return false;
+    };
+    let conn = lock(&db);
+    regs.jobs.iter().any(|j| {
+        store::job_state(&conn, &JobKey::new(plugin.clone(), j.decl.id.clone()))
+            .is_ok_and(|s| s.enabled)
+    })
 }
 
 pub fn held_for(state: &AppState, plugin: &PluginId) -> Result<Vec<HeldView>, String> {

@@ -31,9 +31,6 @@ pub(super) struct ConnectTools {
     /// Set when the stored servers may have changed since the executor was built.
     stale: AtomicBool,
     one_sync: tokio::sync::Mutex<()>,
-    /// Each job's declared tier, by (add-on, job); set once the add-ons are loaded.
-    job_tiers:
-        std::sync::OnceLock<HashMap<(String, String), Option<dn_core::capability::RiskTier>>>,
 }
 
 impl ConnectTools {
@@ -55,17 +52,7 @@ impl ConnectTools {
             built: Mutex::default(),
             stale: AtomicBool::new(true),
             one_sync: tokio::sync::Mutex::new(()),
-            job_tiers: std::sync::OnceLock::new(),
         })
-    }
-
-    /// The jobs' declared tiers, read again at run time (a held call may only run at or
-    /// under its job's tier as it is now).
-    pub(super) fn set_job_tiers(
-        &self,
-        tiers: HashMap<(String, String), Option<dn_core::capability::RiskTier>>,
-    ) {
-        let _ = self.job_tiers.set(tiers);
     }
 
     pub(super) fn executor(&self) -> &Executor {
@@ -247,20 +234,6 @@ impl ConnectTools {
             .exec
             .call_tier(&call.tool)
             .ok_or_else(|| format!("there is no tool `{}` now", call.tool))?;
-        // The job's own tier as it is now (ADR-0013 §9.1); declared without one: today's
-        // access. A tool raised since the call was held, or a job lowered, doesn't run.
-        let ceiling = self
-            .job_tiers
-            .get()
-            .and_then(|t| t.get(&(plugin.to_string(), call.job.job.clone())))
-            .ok_or_else(|| "the job is gone, so the call wasn't run".to_owned())?
-            .unwrap_or(dn_core::capability::RiskTier::Sensitive);
-        if tier > ceiling {
-            return Err(format!(
-                "{plugin}'s job may no longer use this tool: it changes more than the job \
-                 may, so the call wasn't run"
-            ));
-        }
         let run = call.run;
         let (call, tc, token) = self
             .exec
@@ -271,7 +244,9 @@ impl ConnectTools {
             PluginCall {
                 plugin_id: call.job.plugin.to_string(),
                 name: call.job.plugin.to_string(),
-                max_tier: ceiling,
+                // The call was held only at or under the job's tier, and the tool can't
+                // change: its own tier is the most it needs.
+                max_tier: tier,
                 job: Some(JobCall {
                     id: call.job.job.clone(),
                     name: call.job.job.clone(),

@@ -35,6 +35,11 @@ CREATE TABLE relay_message (
 CREATE INDEX relay_message_mailbox ON relay_message(mailbox, arrived_at);
 ";
 
+pub(crate) const MIGRATION_CAPS: &str = "
+ALTER TABLE relay_mailbox ADD COLUMN max_message INTEGER;
+ALTER TABLE relay_mailbox ADD COLUMN max_messages INTEGER;
+";
+
 /// A closed mailbox keeps its row this long, so a late delivery still hears "closed".
 const CLOSED_KEEP_SECS: u64 = 30 * 86_400;
 
@@ -48,12 +53,29 @@ pub struct NewMailbox {
     pub ttl: Option<u64>,
     /// Unix seconds when the mailbox ends by itself (a pairing offer's).
     pub expires_at: Option<u64>,
+    /// Its own limits, for a restricted mailbox; the Relay's own when not set.
+    pub caps: Caps,
 }
+
+/// A restricted mailbox's own limits, set at create and signed in the owner's request. Never
+/// above the Relay's own, and a delivery past either is refused: nothing already there is
+/// evicted.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Caps {
+    /// The most bytes one message may be.
+    pub max_message: Option<u64>,
+    /// The most messages held at once.
+    pub max_messages: Option<u64>,
+}
+
+/// The shortest message lifetime a restricted mailbox may ask for (a call mailbox keeps
+/// its messages an hour).
+pub const MIN_RESTRICTED_TTL: u64 = 60;
 
 /// The body a `Create` request signs.
 pub fn create_body(m: &NewMailbox) -> Vec<u8> {
     let mut v = vec![m.kind.code() as u8];
-    for t in [m.ttl, m.expires_at] {
+    for t in [m.ttl, m.expires_at, m.caps.max_message, m.caps.max_messages] {
         v.push(u8::from(t.is_some()));
         v.extend_from_slice(&t.unwrap_or(0).to_be_bytes());
     }
@@ -118,6 +140,7 @@ struct Row {
     closed: bool,
     delivered: bool,
     created_at: u64,
+    caps: Caps,
 }
 
 pub struct Store<'a> {
@@ -142,7 +165,8 @@ impl<'a> Store<'a> {
         let r = self
             .conn
             .query_row(
-                "SELECT owner_ed25519, kind, ttl_secs, expires_at, closed_at, delivered, created_at
+                "SELECT owner_ed25519, kind, ttl_secs, expires_at, closed_at, delivered, created_at,
+                        max_message, max_messages
                  FROM relay_mailbox WHERE id = ?1",
                 [&id.0[..]],
                 |r| {
@@ -154,6 +178,8 @@ impl<'a> Store<'a> {
                         r.get::<_, Option<i64>>(4)?,
                         r.get::<_, i64>(5)?,
                         r.get::<_, i64>(6)?,
+                        r.get::<_, Option<i64>>(7)?,
+                        r.get::<_, Option<i64>>(8)?,
                     ))
                 },
             )
@@ -187,6 +213,10 @@ impl<'a> Store<'a> {
             closed,
             delivered: r.5 != 0,
             created_at: r.6 as u64,
+            caps: Caps {
+                max_message: r.7.map(|v| v as u64),
+                max_messages: r.8.map(|v| v as u64),
+            },
         })
     }
 
@@ -197,15 +227,34 @@ impl<'a> Store<'a> {
         kind: Kind,
         ttl: Option<u64>,
         expires_at: Option<u64>,
+        caps: Caps,
         now: u64,
     ) -> Result<u64> {
+        if kind != Kind::Restricted && caps != Caps::default() {
+            return Err(RelayError::Invalid(
+                "only a restricted mailbox has its own limits",
+            ));
+        }
+        let within = |v: Option<u64>, most: u64| v.is_none_or(|v| v >= 1 && v <= most);
+        if !within(
+            caps.max_message,
+            self.limits.restricted_message_bytes as u64,
+        ) || !within(caps.max_messages, self.limits.restricted_messages)
+        {
+            return Err(RelayError::Invalid("the mailbox's limits are out of range"));
+        }
         if kind == Kind::OneMessage && expires_at.is_none() {
             return Err(RelayError::Invalid(
                 "a one-message mailbox needs an end time",
             ));
         }
         let ttl = ttl.unwrap_or(self.limits.default_ttl);
-        if ttl < self.limits.min_ttl || ttl > self.limits.max_ttl {
+        let floor = if kind == Kind::Restricted {
+            MIN_RESTRICTED_TTL
+        } else {
+            self.limits.min_ttl
+        };
+        if ttl < floor || ttl > self.limits.max_ttl {
             return Err(RelayError::Invalid("the message lifetime is out of range"));
         }
         if expires_at.is_some_and(|t| t <= now) {
@@ -233,6 +282,7 @@ impl<'a> Store<'a> {
     /// different one. An id that has existed (closed, ended or idle) is remembered and
     /// never made again. `ttl` is seconds, within the Relay's range; `expires_at` ends the
     /// mailbox itself (a pairing offer's) and is required for a one-message mailbox.
+    #[cfg(test)]
     fn create(
         &self,
         owner: &PublicIdentity,
@@ -241,8 +291,20 @@ impl<'a> Store<'a> {
         expires_at: Option<u64>,
         now: u64,
     ) -> Result<MailboxId> {
+        self.create_with_caps(owner, kind, ttl, expires_at, Caps::default(), now)
+    }
+
+    fn create_with_caps(
+        &self,
+        owner: &PublicIdentity,
+        kind: Kind,
+        ttl: Option<u64>,
+        expires_at: Option<u64>,
+        caps: Caps,
+        now: u64,
+    ) -> Result<MailboxId> {
         let id = MailboxId::of(owner);
-        let ttl = self.validate_new(kind, ttl, expires_at, now)?;
+        let ttl = self.validate_new(kind, ttl, expires_at, caps, now)?;
         if self
             .conn
             .query_row(
@@ -257,15 +319,18 @@ impl<'a> Store<'a> {
         }
         let made = self.conn.execute(
             "INSERT OR IGNORE INTO relay_mailbox
-             (id, owner_ed25519, kind, ttl_secs, created_at, expires_at, last_fetch)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5)",
+             (id, owner_ed25519, kind, ttl_secs, created_at, expires_at, last_fetch,
+              max_message, max_messages)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?5, ?7, ?8)",
             params![
                 &id.0[..],
                 &owner.ed25519[..],
                 kind.code(),
                 ttl as i64,
                 now as i64,
-                expires_at.map(|t| t as i64)
+                expires_at.map(|t| t as i64),
+                caps.max_message.map(|v| v as i64),
+                caps.max_messages.map(|v| v as i64)
             ],
         )?;
         if made == 0 {
@@ -325,7 +390,7 @@ impl<'a> Store<'a> {
         counted(&adm, &id, true)?;
         // Everything that can be refused without the signature is refused first, so a Create
         // that was never going to work doesn't use up a slot in the replay cache.
-        self.validate_new(new.kind, new.ttl, new.expires_at, now)?;
+        self.validate_new(new.kind, new.ttl, new.expires_at, new.caps, now)?;
         if self.taken(&id)? {
             return Err(RelayError::Exists);
         }
@@ -341,7 +406,7 @@ impl<'a> Store<'a> {
             &mut guard.nonces,
             slot,
         )?;
-        self.create(owner, new.kind, new.ttl, new.expires_at, now)
+        self.create_with_caps(owner, new.kind, new.ttl, new.expires_at, new.caps, now)
     }
 
     pub fn fetch_signed(
@@ -448,7 +513,12 @@ impl<'a> Store<'a> {
         if row.kind == Kind::Restricted && !matches!(sender, Sender::Granted { .. }) {
             return Err(RelayError::NoGrant);
         }
-        if body.is_empty() || body.len() > self.limits.message_bytes(row.kind) {
+        let max_message = row
+            .caps
+            .max_message
+            .unwrap_or(u64::MAX)
+            .min(self.limits.message_bytes(row.kind) as u64);
+        if body.is_empty() || body.len() as u64 > max_message {
             return Err(RelayError::TooLarge);
         }
         let (count, bytes) = self.totals(id, now, row.ttl)?;
@@ -457,7 +527,11 @@ impl<'a> Store<'a> {
         if row.kind == Kind::OneMessage && (row.delivered || count > 0) {
             return Err(RelayError::Full);
         }
-        let cap = self.limits.messages(row.kind);
+        let cap = row
+            .caps
+            .max_messages
+            .unwrap_or(u64::MAX)
+            .min(self.limits.messages(row.kind));
         if count >= cap || bytes + body.len() as u64 > self.limits.bytes(row.kind) {
             return Err(RelayError::Full);
         }
@@ -562,7 +636,11 @@ impl<'a> Store<'a> {
     fn stats(&self, id: &MailboxId, now: u64) -> Result<Stats> {
         let row = self.row(id, now)?;
         let (messages, bytes) = self.totals(id, now, row.ttl)?;
-        let cap = self.limits.messages(row.kind);
+        let cap = row
+            .caps
+            .max_messages
+            .unwrap_or(u64::MAX)
+            .min(self.limits.messages(row.kind));
         Ok(Stats {
             messages,
             bytes,
@@ -987,6 +1065,7 @@ mod tests {
         let id = MailboxId::of(&owner.public());
         let mut n = Guard::new(&Limits::default(), 0).unwrap();
         let open = NewMailbox {
+            caps: Caps::default(),
             owner: owner.public(),
             kind: Kind::Open,
             ttl: None,
@@ -1000,6 +1079,7 @@ mod tests {
                 &create,
                 &owner.public(),
                 &NewMailbox {
+                    caps: Caps::default(),
                     owner: owner.public(),
                     kind: Kind::Restricted,
                     ..open
@@ -1048,6 +1128,7 @@ mod tests {
         let mut n = Guard::new(&Limits::default(), 0).unwrap();
         // A Create with a lifetime out of range, and one for an id that exists.
         let bad = NewMailbox {
+            caps: Caps::default(),
             owner: owner.public(),
             kind: Kind::Open,
             ttl: Some(5),
@@ -1056,6 +1137,7 @@ mod tests {
         let req = SignedRequest::sign(&owner, Op::Create, id, &create_body(&bad), 100).unwrap();
         assert!(cs(&s, &req, &owner.public(), &bad, 100, &mut n).is_err());
         let ok = NewMailbox {
+            caps: Caps::default(),
             owner: owner.public(),
             kind: Kind::Open,
             ttl: None,
@@ -1100,6 +1182,129 @@ mod tests {
         assert_eq!(n.nonces.len(), 1);
     }
 
+    /// A restricted mailbox's own limits: a message over the size or past the count is refused,
+    /// nothing is evicted, and nothing goes above the Relay's own.
+    #[test]
+    fn a_restricted_mailbox_has_its_own_limits_set_at_create() {
+        let (c, l) = (db(), Limits::default());
+        let s = Store::new(&c, &l);
+        let owner = keys();
+        let sender = keys();
+        let caps = Caps {
+            max_message: Some(10),
+            max_messages: Some(2),
+        };
+        let id = s
+            .create_with_caps(
+                &owner.public(),
+                Kind::Restricted,
+                Some(3600),
+                None,
+                caps,
+                1000,
+            )
+            .unwrap();
+        let mut n = Guard::new(&l, 0).unwrap();
+        let grant = DeliveryGrant::issue(&owner, sender.public().ed25519, 9000);
+        let mut put = |body: &[u8], now: u64| {
+            let req = SignedRequest::sign(&sender, Op::Deliver, id, body, now).unwrap();
+            dt(
+                &s,
+                &id,
+                body,
+                Sender::Granted {
+                    grant: &grant,
+                    request: &req,
+                },
+                now,
+                &mut n,
+            )
+        };
+        assert!(matches!(put(&[0; 11], 1001), Err(RelayError::TooLarge)));
+        put(&[1; 10], 1002).unwrap();
+        put(&[2; 3], 1003).unwrap();
+        assert!(matches!(put(b"x", 1004), Err(RelayError::Full)));
+        // The two that are there stay, oldest first.
+        let got = s.fetch(&id, 1005).unwrap();
+        assert_eq!(
+            got.iter().map(|m| m.body.len()).collect::<Vec<_>>(),
+            [10, 3]
+        );
+        // Stats report the mailbox's own count: two of two.
+        let st = s.stats(&id, 1005).unwrap();
+        assert_eq!((st.messages, st.refusing), (2, true));
+        // After the hour they are gone and there is room again.
+        assert!(s.fetch(&id, 1002 + 3600).unwrap().len() <= 1);
+        // Limits above the Relay's own, or on another kind, are refused; a short TTL is for
+        // restricted mailboxes only.
+        let big = Caps {
+            max_message: Some(l.restricted_message_bytes as u64 + 1),
+            max_messages: None,
+        };
+        let o2 = keys();
+        assert!(
+            s.create_with_caps(&o2.public(), Kind::Restricted, None, None, big, 1000)
+                .is_err()
+        );
+        let zero = Caps {
+            max_message: None,
+            max_messages: Some(0),
+        };
+        assert!(
+            s.create_with_caps(&o2.public(), Kind::Restricted, None, None, zero, 1000)
+                .is_err()
+        );
+        assert!(
+            s.create_with_caps(&o2.public(), Kind::Open, None, None, caps, 1000)
+                .is_err()
+        );
+        assert!(
+            s.create_with_caps(
+                &o2.public(),
+                Kind::Open,
+                Some(3600),
+                None,
+                Caps::default(),
+                1000
+            )
+            .is_err()
+        );
+        assert!(
+            s.create_with_caps(
+                &o2.public(),
+                Kind::Restricted,
+                Some(59),
+                None,
+                Caps::default(),
+                1000
+            )
+            .is_err()
+        );
+    }
+
+    /// The limits are in the signed body: a Relay between can't change them.
+    #[test]
+    fn the_limits_are_part_of_what_the_owner_signs() {
+        let a = NewMailbox {
+            owner: keys().public(),
+            kind: Kind::Restricted,
+            ttl: Some(3600),
+            expires_at: None,
+            caps: Caps {
+                max_message: Some(10),
+                max_messages: Some(2),
+            },
+        };
+        let b = NewMailbox {
+            caps: Caps {
+                max_message: Some(10),
+                max_messages: Some(3),
+            },
+            ..a
+        };
+        assert_ne!(create_body(&a), create_body(&b));
+    }
+
     #[test]
     fn one_address_makes_few_mailboxes_and_holds_a_fixed_share_of_the_replay_cache() {
         let c = db();
@@ -1111,6 +1316,7 @@ mod tests {
         let s = Store::new(&c, &l);
         let mut g = Guard::new(&l, 100).unwrap();
         let new = |k: &DeviceKeys| NewMailbox {
+            caps: Caps::default(),
             owner: k.public(),
             kind: Kind::Open,
             ttl: None,
