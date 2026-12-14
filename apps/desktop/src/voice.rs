@@ -1077,23 +1077,35 @@ mod tests {
         assert!(v.check_file(&v.catalog.vad).is_ok());
         assert_eq!(hashes(&v), 2);
 
-        // Swapped for other bytes of the same length: hashed again, and refused.
         let p = m.path(&dir);
         let tmp = dir.join("swap");
         std::fs::write(&tmp, b"evil bytes!").unwrap();
-        std::fs::rename(&tmp, &p).unwrap();
-        let e = v.check_file(&m).unwrap_err();
-        assert!(
-            e.message.contains("didn't match its checksum"),
-            "{}",
-            e.message
-        );
-        assert_eq!(hashes(&v), 3);
-        // Put back: hashed again, and accepted.
-        std::fs::write(&tmp, BODY).unwrap();
-        std::fs::rename(&tmp, &p).unwrap();
-        assert!(v.check_file(&m).is_ok());
-        assert_eq!(hashes(&v), 4);
+        // On Windows the held handle refuses the swap itself.
+        #[cfg(windows)]
+        {
+            let e = std::fs::rename(&tmp, &p).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+            assert!(v.check_file(&m).is_ok());
+            assert_eq!(hashes(&v), 2);
+        }
+        // Swapped for other bytes of the same length: hashed again, and refused.
+        #[cfg(unix)]
+        {
+            std::fs::rename(&tmp, &p).unwrap();
+            let e = v.check_file(&m).unwrap_err();
+            assert!(
+                e.message.contains("didn't match its checksum"),
+                "{}",
+                e.message
+            );
+            assert_eq!(hashes(&v), 3);
+            // Put back: hashed again, and accepted.
+            std::fs::write(&tmp, BODY).unwrap();
+            std::fs::rename(&tmp, &p).unwrap();
+            assert!(v.check_file(&m).is_ok());
+            assert_eq!(hashes(&v), 4);
+        }
+        drop(v);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
