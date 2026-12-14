@@ -2071,6 +2071,7 @@ mod tests {
             family: Default::default(),
             models: vec![],
             forwards: None,
+            preset: None,
         };
         st.remember_removed_server(
             server.clone(),

@@ -195,6 +195,10 @@ pub struct Settings {
     pub native_web_search: BTreeSet<String>,
     /// Settings › Voice: dictation (ADR-0026 stage 1).
     pub voice: crate::voice::VoiceSettings,
+    /// Where the person said they are, for Gemini's free-tier terms (#854). Asked, never
+    /// guessed; `None` until answered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gemini_region: Option<dn_providers::presets::Region>,
 }
 
 /// An OpenAI-compatible server (Ollama, LM Studio, llama.cpp, vLLM, a hosted gateway). Its
@@ -218,6 +222,10 @@ pub struct RemoteServer {
     /// as local. The answer belongs to `base_url`: changing the address resets it to `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forwards: Option<bool>,
+    /// The free-plan preset it was added from (`dn_providers::presets`), for its limits and
+    /// data-use label (#854).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset: Option<String>,
 }
 
 impl RemoteServer {
@@ -250,6 +258,10 @@ pub struct RemoteModel {
     /// was last read; `None` when that couldn't be read (counts as cloud, ADR-0022 §4a).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runs_remotely: Option<bool>,
+    /// The hosts OpenRouter names for it, when listed from an OpenRouter preset (#854);
+    /// `None` when not asked or the lookup failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hosts: Option<Vec<String>>,
 }
 
 /// Whether `id` can name a remote server.

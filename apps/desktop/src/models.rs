@@ -456,6 +456,8 @@ pub struct RemoteServerView {
     pub forwards: Option<bool>,
     /// Chats on it can send content to a cloud (ADR-0022 §4a), by the same rule as `origins::locality`.
     pub cloud: bool,
+    /// The free-plan preset it was added from (#854).
+    pub preset: Option<String>,
     pub models: Vec<RemoteModelView>,
 }
 
@@ -471,6 +473,8 @@ pub struct RemoteModelView {
     pub ollama_cloud: bool,
     /// An Ollama model whose `/api/show` couldn't be read: counted as cloud.
     pub ollama_unchecked: bool,
+    /// The hosts OpenRouter names for it (free-plan preset, #854); `None`: not known.
+    pub hosts: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -600,6 +604,7 @@ pub fn catalog(
                     == crate::origins::OllamaCloud::Yes,
                 ollama_unchecked: crate::origins::runs_on_ollama_cloud(r, &m.id)
                     == crate::origins::OllamaCloud::Unchecked,
+                hosts: m.hosts.clone(),
             });
         }
         remote_servers.push(RemoteServerView {
@@ -610,6 +615,7 @@ pub fn catalog(
             address: crate::remote::address_of(&r.base_url),
             forwards: r.forwards,
             cloud: crate::origins::server_is_cloud(r),
+            preset: r.preset.clone(),
             models: views,
         });
     }
@@ -738,6 +744,7 @@ mod tests {
             family: dn_providers::ServerFamily::Unknown,
             models,
             forwards: None,
+            preset: None,
         }
     }
 
@@ -748,6 +755,7 @@ mod tests {
             tool_calls_user: user,
             embedding: false,
             runs_remotely: None,
+            hosts: None,
         }
     }
 
