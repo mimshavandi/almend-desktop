@@ -518,11 +518,21 @@ pub async fn set_provider_key(
         ));
     }
     blocking(&state, move |s| {
+        region_given(&provider_id, &s.settings()?)?;
         s.keys.set(&provider_id, &Secret::new(key))?;
         s.models.invalidate(&provider_id);
         catalog(s)
     })
     .await
+}
+
+/// Gemini's free-tier terms depend on where the person is (#854): its key is saved only
+/// once they've said. The warning for elsewhere is confirmed in the UI.
+fn region_given(provider_id: &str, settings: &crate::settings::Settings) -> IpcResult<()> {
+    if provider_id == "gemini" && settings.gemini_region.is_none() {
+        return Err(IpcError::invalid("Say where you are first."));
+    }
+    Ok(())
 }
 
 /// The free-plan presets, in the order they're listed (#854).
@@ -1584,6 +1594,19 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gemini_key_needs_a_region_first() {
+        use crate::settings::Settings;
+        use dn_providers::presets::Region;
+        let mut s = Settings::default();
+        assert_eq!(
+            super::region_given("gemini", &s).unwrap_err().message,
+            "Say where you are first."
+        );
+        assert!(super::region_given("openai", &s).is_ok());
+        s.gemini_region = Some(Region::Elsewhere);
+        assert!(super::region_given("gemini", &s).is_ok());
+    }
 
     use super::*;
     use dn_core::Id;
