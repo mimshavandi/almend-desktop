@@ -2414,10 +2414,43 @@ mod capability_tests {
         assert!(g.iter().any(|g| g.capability == model && g.paused));
         assert!(g.iter().all(|g| g.capability != storage || !g.paused));
         // Keep restores exactly what was paused.
-        let mut kept = d.keep_paused(id).unwrap();
-        kept.sort_by_key(|c| format!("{c:?}"));
-        assert_eq!(kept, vec![save, model]);
+        let kept = d.keep_paused(id).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&save) && kept.contains(&model));
         assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, save).unwrap());
+    }
+
+    /// Whether a model-written version pauses a capability's grant. Exhaustive on purpose: a new
+    /// capability does not compile here until someone decides, and the test below holds the
+    /// store's pause statement to the same answers.
+    fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
+        match c {
+            ArtifactCapability::Model | ArtifactCapability::FilesSave => true,
+            ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
+        }
+    }
+
+    #[test]
+    fn every_capability_has_a_pause_decision_and_the_store_follows_it() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let d = crate::ArtifactData::new(&c);
+        let ctx = OpContext::model(None);
+        for name in crate::protocol::CAPABILITY_NAMES {
+            let cap: ArtifactCapability = serde_json::from_value(serde_json::json!(name)).unwrap();
+            let id = s
+                .create(Id::new(), &ArtifactType::React, "A", "x", &[], &[cap], &ctx)
+                .unwrap()
+                .artifact_id;
+            d.set_grant(id, cap, true).unwrap();
+            s.update(s.get(id).unwrap().conversation_id, id, None, "x", "y", &ctx)
+                .unwrap();
+            assert_eq!(
+                !d.is_allowed(id, cap).unwrap(),
+                paused_by_a_model_version(cap),
+                "{name}"
+            );
+        }
     }
 
     #[test]
