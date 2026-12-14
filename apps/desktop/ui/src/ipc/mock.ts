@@ -5,6 +5,7 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  FreePlanPreset,
   VoiceSettings,
   VoiceStatus,
   EntityAlias,
@@ -1511,6 +1512,45 @@ export function createMockApi(): Api {
       return catalog();
     },
     serverAddress: async (baseUrl) => mockAddress(baseUrl),
+    freePlanPresets: async () => MOCK_PRESETS,
+    addFreePlanServer: async (presetId, apiKey) => {
+      const p = MOCK_PRESETS.find((x) => x.id === presetId);
+      if (p === undefined || p.target.kind !== "server") throw { code: "invalid", message: "No such free plan." };
+      if (apiKey.trim() === "") throw { code: "invalid", message: "Paste the key first." };
+      await new Promise((r) => setTimeout(r, 400));
+      const id = p.id;
+      const ref = (m: string) => `remote:${id}:${m}`;
+      const free = p.target.model_suffix !== null;
+      const model = (m: string, hosts: string[] | null) => ({
+        id: m, model_ref: ref(m), embedding: false, tool_support: "supported" as const,
+        tool_support_reported: true, ollama_cloud: false, ollama_unchecked: false, hosts,
+      });
+      remotes = [
+        ...remotes,
+        {
+          id,
+          name: p.name,
+          base_url: p.target.base_url,
+          key: "saved",
+          address: mockAddress(p.target.base_url),
+          forwards: null,
+          cloud: true,
+          preset: p.id,
+          models: free
+            ? [model("meta-llama/llama-3.3-70b-instruct:free", ["DeepInfra"]), model("google/gemma-3-27b-it:free", null)]
+            : [model("llama-3.3-70b-versatile", null)],
+        },
+      ];
+      return catalog();
+    },
+    setGeminiRegion: async (region) => {
+      settings = { ...settings, gemini_region: region };
+      return catalog();
+    },
+    checkProviderKey: async (p) => {
+      if (!keys.has(p)) throw { code: "invalid", message: "Save a key first." };
+      return 12;
+    },
     setRemoteServerForwards: async (serverId, forwards) => {
       await new Promise((r) => setTimeout(r, 300));
       remotes = remotes.map((r) => (r.id === serverId ? { ...r, forwards } : r));
@@ -1953,3 +1993,47 @@ function mockAddress(baseUrl: string): import("./types").ServerAddress {
   if (!ip && (!host.includes(".") || /\.(local|lan|home\.arpa|internal)$/.test(host))) return { place: "network", named: true };
   return { place: "cloud", named: false };
 }
+
+/** A copy of the app's free-plan list (`dn_providers::presets`), for the browser mock. */
+const MOCK_PRESETS: FreePlanPreset[] = [
+  {
+    id: "groq",
+    name: "Groq",
+    summary: "Fast open models.",
+    target: { kind: "server", base_url: "https://api.groq.com/openai/v1", model_suffix: null },
+    key_url: "https://console.groq.com/keys",
+    limits: "Set per account. Groq shows yours on its limits page.",
+    limits_source: "https://console.groq.com/docs/rate-limits",
+    data_use: { by: "fixed", data_use: { tone: "success", label: "Not used for training", detail: "Kept up to 30 days only to look into errors or abuse." } },
+    data_use_source: "https://console.groq.com/docs/your-data",
+    checked: "2026-12-14",
+  },
+  {
+    id: "openrouter-free",
+    name: "OpenRouter, free models",
+    summary: "Many models in one place; only the free ones are added.",
+    target: { kind: "server", base_url: "https://openrouter.ai/api/v1", model_suffix: ":free" },
+    key_url: "https://openrouter.ai/keys",
+    limits: "20 requests a minute, 50 a day (1,000 a day once 10 credits were bought).",
+    limits_source: "https://openrouter.ai/docs/api-reference/limits",
+    data_use: { by: "fixed", data_use: { tone: "neutral", label: "Depends on the model's host", detail: "OpenRouter doesn't train on it; the host of a free model may. Each model shows its host." } },
+    data_use_source: "https://openrouter.ai/docs/guides/privacy/logging",
+    checked: "2026-12-14",
+  },
+  {
+    id: "gemini-free",
+    name: "Google Gemini, free tier",
+    summary: "Gemini Flash models.",
+    target: { kind: "provider", provider_id: "gemini" },
+    key_url: "https://aistudio.google.com/apikey",
+    limits: "Per model. Google shows yours in AI Studio.",
+    limits_source: "https://aistudio.google.com/docs/rate-limits",
+    data_use: {
+      by: "region",
+      eea_ch_uk: { tone: "success", label: "Not used for training", detail: "In your region, Google applies its paid-service data terms to free use." },
+      elsewhere: { tone: "warning", label: "Used for training, people may read it", detail: "Google may use your chats to improve its products, and people may read them. Don't use it for anything private." },
+    },
+    data_use_source: "https://aistudio.google.com/docs/terms",
+    checked: "2026-12-14",
+  },
+];

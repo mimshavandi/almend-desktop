@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-free-plan-presets"
+description = "Enables the free_plan_presets command without any pre-configured scope."
+commands.allow = ["free_plan_presets"]
+
+[[permission]]
+identifier = "deny-free-plan-presets"
+description = "Denies the free_plan_presets command without any pre-configured scope."
+commands.deny = ["free_plan_presets"]
