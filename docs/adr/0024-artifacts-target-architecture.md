@@ -636,9 +636,9 @@ Before opening, two independent reviews were run on the first draft: one on secu
 - **Medium (security).** Per-type CSP for WebAssembly and fonts (A.3); import in a sandboxed helper with work budgets instead of a wall-clock limit (A.5); the import drop list gained field codes, `altChunk`, VML references, hidden content and resolved-namespace matching (A.5); safer writers and a positive formula list (A.4, A.4a); forged edits and origins through the port (A.7); an export confirmation that isn't `cloud_consent`, covering every route (A.4); the Node can't start an export (A.9); `dn-print` writes to a temporary file and runs asynchronously (A.4); every asset is re-encoded (A.2).
 - **Blockers and majors (design).** The snapshot design was unbuildable and contradicted itself (fixed as above). The frame CSP change was missing (A.3, question 4). The rollout's dependencies were wrong (A.13). The visual check's capture path and its link to the `unsafe` question were unstated (A.4, A.6, question 2). Evals needed a new suite and enough cases (A.6). The Sheets caps contradicted each other and cut data (A.2). Assets were copied into every version (A.2). Slides lacked tables and charts, and Board lacked coordinates, a theme and an accessible outline (A.2, A.3). Small models needed schema-bearing tool definitions (A.2). Sheets lacked row and column operations (A.2). The library table was incomplete (A.10).
 
-## Amendment B (proposed): tagged PDF for Docs, written by our own layout with `krilla`
+## Amendment B (accepted, 2026-12-14): tagged PDF for Docs, written by our own layout with `krilla`
 
-**Status:** Proposed. Nothing in it is built, and no dependency is added until it is accepted. **Issue:** #826.
+**Status:** Accepted by the project owner on 2026-12-14. Docs get tagged, accessible PDF through a new `dn-docpdf` crate using `krilla` with its `raster-images` feature off. It is built after A2 (`dn-print`); nothing in it is built yet, and the dependency is added in the PR that builds the crate, with its rows in `docs/dependencies.md` and a `cargo deny` check. veraPDF stays a documented check until the owner allows adding it to CI (a workflow change). **Issue:** #826.
 
 ### B.1 Why
 
@@ -698,6 +698,6 @@ CI runs veraPDF with the PDF/UA-1 profile (MPL-2.0 option, run as a separate pro
 
 PDF/UA-1 includes rules that a program can't check (reading order that makes sense, meaningful alt text, a table whose header cells are really headers). We check structure, not meaning. Sheets, Slides and Board PDFs from the engine path stay untagged. Math has no tagging in v1. The model-written alt text is only as good as the model's (the validator requires it to exist). Complex scripts beyond Latin, Cyrillic, Greek, Arabic script and CJK are out until a font for them is bundled.
 
-### B.10 Decision needed
+### B.10 Decision
 
-Accept B for Docs, or keep A.4 only and say "not tagged" in the dialog. Adding `krilla` needs the lead's approval and a row in `docs/dependencies.md`.
+Accepted for Docs. Adding `krilla` happens with the crate, with the lead's approval of that PR and a row in `docs/dependencies.md`.
