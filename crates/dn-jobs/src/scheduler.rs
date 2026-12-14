@@ -566,7 +566,7 @@ impl Scheduler {
     pub fn delete_all(&self) -> Result<()> {
         self.cancel_current();
         self.with_db(|conn| {
-            let tx = conn.unchecked_transaction()?;
+            let tx = crate::store::write_tx(conn)?;
             store::delete_all(&tx)?;
             crate::held::delete_all(&tx)?;
             tx.commit()?;

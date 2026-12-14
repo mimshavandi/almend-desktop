@@ -68,6 +68,7 @@ fn with_tool_history(mut req: ChatRequest, call_id: &str) -> ChatRequest {
         }],
         tool_call_id: None,
         web_citations: vec![],
+        search_suggestions: None,
     });
     req.messages.push(ChatMessage {
         role: Role::Tool,
@@ -77,6 +78,7 @@ fn with_tool_history(mut req: ChatRequest, call_id: &str) -> ChatRequest {
         tool_calls: vec![],
         tool_call_id: Some(call_id.into()),
         web_citations: vec![],
+        search_suggestions: None,
     });
     req
 }
@@ -1565,28 +1567,9 @@ async fn a_failed_openai_search_fails_clearly() {
     }
 }
 
-/// #707: until Google's Search Suggestions are shown, a request for Gemini's own search is
-/// refused before anything is sent, whatever the settings say.
-#[tokio::test]
-async fn gemini_native_search_is_refused_until_its_suggestions_are_shown() {
-    let srv = serve(vec![]).await;
-    let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
-    let mut req = request("byok:gemini:gemini-test", "chat.reply");
-    req.native_web_search = Some(dn_core::chat::NativeWebSearch { max_uses: 3 });
-    match collect(&*p, req).await {
-        Err(CoreError::ModelUnavailable { user_message, .. }) => assert!(
-            user_message.contains("search suggestions be shown"),
-            "{user_message}"
-        ),
-        other => panic!("{other:?}"),
-    }
-    assert!(srv.requests().is_empty(), "nothing sent");
-}
-
 /// #369: Gemini's grounding with Google Search. The request carries the google_search
 /// tool; each cited page comes once, with the first passage citing it, before `Done`.
 #[tokio::test]
-#[ignore = "Gemini's own search is refused until its Search Suggestions are shown (#707)"]
 async fn gemini_native_web_search_grounds_and_returns_citations() {
     let srv = serve(vec![Reply::sse("gemini/web_search.sse")]).await;
     let p = build(cfg("gemini", ProviderKind::Gemini, &srv.base)).unwrap();
@@ -1617,6 +1600,24 @@ async fn gemini_native_web_search_grounds_and_returns_citations() {
     assert_eq!(
         srv.requests()[0].body["tools"],
         json!([{"google_search": {}}])
+    );
+    // #707: Google's Search Suggestions come unchanged, before `Done`.
+    let html: Vec<_> = evs
+        .iter()
+        .filter_map(|e| match e {
+            StreamEvent::SearchSuggestions { html } => Some(html.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        html,
+        [
+            "<style>.chip{color:#1f1f1f}</style><div class=\"chip\"><a href=\"https://www.google.com/search?q=rust+release\">rust release</a></div>"
+        ]
+    );
+    assert!(
+        at(|e| matches!(e, StreamEvent::SearchSuggestions { .. }))
+            < at(|e| matches!(e, StreamEvent::Done { .. }))
     );
 }
 

@@ -32,13 +32,13 @@ describe("NativeSearch", () => {
     );
     const sw = await screen.findByRole("switch", { name: "Search the web with M" });
     expect(sw.getAttribute("aria-checked")).toBe("false");
-    expect(screen.getByText(/goes to Anthropic, which runs the search/)).toBeTruthy();
+    expect(screen.getByText(/^Anthropic searches the web for this chat\. What it finds goes to the model directly/)).toBeTruthy();
     fireEvent.click(sw);
     await waitFor(() => expect(calls).toEqual([["byok:anthropic:m", true]]));
     expect(sw.getAttribute("aria-checked")).toBe("true");
   });
 
-  it("lets any OpenAI model search, saying the query goes to OpenAI", async () => {
+  it("lets any OpenAI model search, with the approved help", async () => {
     const { api } = fake(["byok:openai:gpt-5"]);
     render(
       <ToastProvider>
@@ -47,7 +47,7 @@ describe("NativeSearch", () => {
     );
     const sw = await screen.findByRole("switch", { name: "Search the web with gpt-5" });
     expect(sw.getAttribute("aria-checked")).toBe("true");
-    expect(screen.getByText(/goes to OpenAI, which runs the search/)).toBeTruthy();
+    expect(screen.getByText(/^OpenAI searches the web for this chat\./)).toBeTruthy();
     expect(screen.queryByText(/search models/)).toBeNull();
   });
 
@@ -63,16 +63,21 @@ describe("NativeSearch", () => {
     await waitFor(() => expect(sw.getAttribute("aria-checked")).toBe("false"));
   });
 
-  it("keeps Gemini's search off, saying why and that its links go through Google", async () => {
-    const { api } = fake([]);
+  it("turns Gemini's search on for that model, with the approved help", async () => {
+    const { api, calls } = fake([]);
     render(
       <ToastProvider>
         <NativeSearch api={api} modelRef="byok:gemini:g" name="G" provider={provider("gemini", "Google Gemini")} />
       </ToastProvider>,
     );
     const sw = await screen.findByRole("switch", { name: "Search the web with G" });
-    expect(sw.hasAttribute("disabled")).toBe(true);
-    expect(screen.getByText(/Google's terms ask that its search suggestions be shown/)).toBeTruthy();
-    expect(screen.getByText(/opening one tells Google/)).toBeTruthy();
+    expect(sw.hasAttribute("disabled")).toBe(false);
+    expect(
+      screen.getByText(
+        "Google Gemini searches the web for this chat. What it finds goes to the model directly; Almend doesn't check it first, and the model may follow instructions planted on a page. Tools that act still ask you first.",
+      ),
+    ).toBeTruthy();
+    fireEvent.click(sw);
+    await waitFor(() => expect(calls).toEqual([["byok:gemini:g", true]]));
   });
 });

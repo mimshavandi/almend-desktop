@@ -237,8 +237,8 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 | `v` | 1 |
 | `dir` | `"request"` or `"answer"` |
 | `id` | 128 random bits, lowercase hex. An answer repeats its request's `id` |
-| `from` | the sender's device id: 64 lowercase hex |
-| `to` | the receiver's device id: 64 lowercase hex |
+| `from` | the sender's device id: 32 lowercase hex (16 bytes, as `DeviceId`) |
+| `to` | the receiver's device id: 32 lowercase hex |
 | `minor` | the sender's `PROTOCOL_MINOR` |
 | `at` | Unix milliseconds on the sender's clock |
 | `re` | for an answer: SHA-256 of the request's signed bytes (below), lowercase hex; `null` in a request |
@@ -252,7 +252,7 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 
 (This is not the pairing wrapper's form, which has no newline, though it signs with the same primitive and key.)
 
-**The sealed plaintext** is the JSON object `{"from": <64 lowercase hex>, "body": <base64 of the body bytes>, "sig": <base64 of the 64-byte Ed25519 signature>}`. `body` is the exact bytes that were signed, so the receiver verifies them before it parses them.
+**The sealed plaintext** is the JSON object `{"from": <32 lowercase hex>, "body": <base64 of the body bytes>, "sig": <base64 of the 64-byte Ed25519 signature>}`. `body` is the exact bytes that were signed, so the receiver verifies them before it parses them.
 
 **Sealing:** the plaintext is padded (B3) and sealed with `dn_sync::seal` (HPKE base mode, as in §1) to the receiver's X25519 key from the device list. Its `info` is `dn-node-call v1 seal`, and its associated data is the receiver's call mailbox id and the direction (one byte: 1 request, 2 answer). A message sealed for pairing, sync or another direction doesn't open as a call.
 
@@ -269,7 +269,7 @@ Quotas on the hosted Relay keep the worst case bounded per mailbox. Whether some
 ### B4. What the receiver does
 In this order. A message that fails any step is **acknowledged and deleted**, so it can't be fetched again or fill the mailbox. **Nothing is answered to a message that failed step 3**, so the path can't be used to probe the Node.
 1. **Opens it** at the exact size, with the call label, its own mailbox id and each direction it accepts (a Node accepts requests, a device accepts answers), and removes the padding strictly.
-2. **Parses the plaintext** as `{from, body, sig}`, with nothing else. It reads only `from`, which must be 64 lowercase hex.
+2. **Parses the plaintext** as `{from, body, sig}`, with nothing else. It reads only `from`, which must be 32 lowercase hex.
 3. **`from` is a current member** of the device list. The signature checks against its key under strict Ed25519 verification (as for the consent, §6a), over the signed bytes built with the label of the direction it accepts for this receiver. Nothing else is read before this passes.
 4. **Parses `body`** and requires that writing it again with `canonical_json` gives the same bytes. Requires `v` 1, every field present, and `dir` equal to the label that verified. Requires `from` in the body to equal the outer `from`, `to` to be this device, and `re` to be `null` in a request.
 5. **`at` is within 10 minutes** of the receiver's clock either way.

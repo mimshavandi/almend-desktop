@@ -125,6 +125,12 @@ pub struct PluginManifest {
     pub name: String,
     /// The permissions it asks for, each at most once.
     pub permissions: Vec<PermissionRequest>,
+    /// Set after the checklist for add-ons that may be given a connected service's content
+    /// was done for this build (ADR-0022 amendment 11). Without it the add-on is never
+    /// offered a grant. Left out of the canonical JSON when false, so the hashes of existing
+    /// manifests hold.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ruled_origins_reviewed: bool,
 }
 
 impl PluginManifest {
@@ -136,7 +142,14 @@ impl PluginManifest {
             api_major: API_MAJOR,
             name: name.into(),
             permissions: Vec::new(),
+            ruled_origins_reviewed: false,
         }
+    }
+
+    /// Marks the build as reviewed for a connected service's content (ADR-0022 amendment 11).
+    pub fn with_ruled_origins_reviewed(mut self) -> Self {
+        self.ruled_origins_reviewed = true;
+        self
     }
 
     /// Adds a permission request.

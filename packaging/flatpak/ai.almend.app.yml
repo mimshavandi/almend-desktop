@@ -36,6 +36,9 @@ finish-args:
   - --socket=fallback-x11
   # The GPU: WebKitGTK rendering, and local models through Vulkan.
   - --device=dri
+  # Dictation (ADR-0026 stage 1): the microphone, opened only while the person dictates.
+  # PulseAudio (or PipeWire's Pulse server) is how WebKitGTK reaches it in a Flatpak.
+  - --socket=pulseaudio
   # Provider keys, the Hugging Face token and MCP secrets go in the user's keyring through the
   # Secret Service D-Bus API (keyring crate, async-secret-service). It has no Secret-portal
   # backend yet, so it talks to org.freedesktop.secrets directly.

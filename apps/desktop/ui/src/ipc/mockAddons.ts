@@ -13,6 +13,8 @@ type AddonApi = Pick<
   | "addonsPendingConsent"
   | "addonConsent"
   | "addonSetPermission"
+  | "addonSetOriginGrant"
+  | "addonSetToolAlwaysAsk"
   | "addonSetEnabled"
   | "addonCloudConsentBegin"
   | "addonSetModelsLocalOnly"
@@ -21,6 +23,7 @@ type AddonApi = Pick<
   | "addonsSetPaused"
   | "nodeAddons"
   | "nodeAddonConsent"
+  | "nodeAddonsSetPaused"
   | "addonsBudget"
   | "addonsSetBudget"
   | "addonSetJobEnabled"
@@ -38,6 +41,7 @@ export function mockAddons(): AddonApi {
   let watch: (() => void) | null = null;
   let paused = false;
   let nodeAllowed = false;
+  let nodePaused = false;
   let budget: number | null = null;
   let enabled = true;
   let localOnly = true;
@@ -72,6 +76,15 @@ export function mockAddons(): AddonApi {
     ],
     question: null,
     running: false,
+    usage: [
+      { day: 20_800, runs: 1, tokens: 3_100 },
+      { day: 20_799, runs: 1, tokens: 5_200 },
+      { day: 20_798, runs: 0, tokens: 0 },
+      { day: 20_797, runs: 2, tokens: 10_100 },
+      { day: 20_796, runs: 0, tokens: 0 },
+      { day: 20_795, runs: 0, tokens: 0 },
+      { day: 20_794, runs: 0, tokens: 0 },
+    ],
   };
   let held: HeldCall[] = [
     {
@@ -94,6 +107,8 @@ export function mockAddons(): AddonApi {
     waiting: held.length,
     has_jobs: true,
     cloud_refused: null,
+    cloud_review: false,
+    budget_reached: null,
   });
   return {
     addonsList: async () => [summary()],
@@ -107,9 +122,11 @@ export function mockAddons(): AddonApi {
       chats_all: true,
       chats_projects: [],
       knowledge_projects: [],
+      tools: [],
       jobs: [{ ...job }],
       held,
       models_local_only: localOnly,
+      cloud_covers_background: false,
     }),
     addonsPendingConsent: async () =>
       perms.some((p) => !p.asked)
@@ -132,16 +149,22 @@ export function mockAddons(): AddonApi {
       }
       return null;
     },
+    addonSetOriginGrant: async () => null,
     addonSetPermission: async (_id, permission, on) => {
       const p = perms.find((x) => x.permission === permission);
       if (p !== undefined) p.allowed = on;
       return null;
     },
+    addonSetToolAlwaysAsk: async () => null,
     addonSetEnabled: async (_id, on) => {
       enabled = on;
       return null;
     },
-    addonCloudConsentBegin: async () => "mock-consent",
+    addonCloudConsentBegin: async () => ({
+      token: "mock-consent",
+      chat_provider: "OpenAI",
+      background_provider: "Google Gemini",
+    }),
     addonSetModelsLocalOnly: async (_id, on) => {
       localOnly = on;
       return null;
@@ -154,6 +177,7 @@ export function mockAddons(): AddonApi {
     },
     nodeAddons: async () => ({
       node: "Home server",
+      jobs_paused: nodePaused,
       addons: [
         {
           id: "triage",
@@ -186,6 +210,10 @@ export function mockAddons(): AddonApi {
         },
       ],
     }),
+    nodeAddonsSetPaused: async (p) => {
+      nodePaused = p;
+      return p;
+    },
     nodeAddonConsent: async () => {
       nodeAllowed = true;
       return null;
