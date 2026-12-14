@@ -431,7 +431,10 @@ const MAX_CITATIONS: usize = 50;
 const MAX_CITATION_URL: usize = 2_048;
 const MAX_CITATION_TEXT: usize = 2_000;
 
-fn check_citations(json: &str) -> Result<()> {
+/// Checks the citations of a row from another device and returns what is stored and sent on:
+/// the parsed list written out again, so a field this app doesn't know (which a hostile
+/// device could fill with anything) isn't passed along.
+pub fn clean_citations(json: &str) -> Result<String> {
     let list: Vec<dn_core::chat::WebCitation> = serde_json::from_str(json)?;
     let bad = |m: &str| Err(StoreError::Invalid(format!("web citations: {m}")));
     if list.len() > MAX_CITATIONS {
@@ -448,6 +451,13 @@ fn check_citations(json: &str) -> Result<()> {
                 "an address that isn't a web address, is too long, or has control characters",
             );
         }
+        // Hidden or reordering characters, and a user name or password: not what the
+        // confirmation would show (as `links::check_link` in the app).
+        let rest = c.url.split_once("://").map_or("", |(_, r)| r);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if c.url.chars().any(is_hidden_format) || authority.contains('@') {
+            return bad("an address with hidden characters or a user name");
+        }
         let long = |t: &Option<String>| {
             t.as_ref()
                 .is_some_and(|t| t.chars().count() > MAX_CITATION_TEXT)
@@ -456,7 +466,12 @@ fn check_citations(json: &str) -> Result<()> {
             return bad("a text that is too long");
         }
     }
-    Ok(())
+    serde_json::to_string(&list).map_err(Into::into)
+}
+
+/// Direction marks and overrides, isolates and zero-width characters.
+fn is_hidden_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 pub fn message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
@@ -515,7 +530,7 @@ pub fn check_message(row: &MessageRow) -> Result<Id> {
                 "a redacted message carries no web citations".into(),
             ));
         }
-        check_citations(c)?;
+        clean_citations(c)?;
     }
     Ok(chat)
 }
@@ -525,6 +540,11 @@ pub fn check_message(row: &MessageRow) -> Result<Id> {
 /// wins over content (ADR-0022). Content of a revoked origin generation isn't stored.
 pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     let chat = check_message(row)?;
+    let cleaned = row
+        .web_citations
+        .as_deref()
+        .map(clean_citations)
+        .transpose()?;
     let origins = dn_core::origin::Origins::from_json(row.origins.as_deref())
         .map_err(|e| StoreError::Invalid(e.to_string()))?;
     if row.redacted_at.is_none() {
@@ -575,7 +595,7 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
             row.updated_at,
             origins.to_json(),
             row.redacted_at,
-            row.web_citations.as_deref().unwrap_or("[]")
+            cleaned.as_deref().unwrap_or("[]")
         ],
     )?;
     Ok(n == 1)
@@ -1160,5 +1180,33 @@ mod tests {
             assert!(check_message(&with(bad.clone())).is_err(), "{bad}");
         }
         assert!(check_message(&with(CITED.into())).is_ok());
+        for bad in [
+            "[{\"url\":\"https://trusted.com@evil.com/\"}]",
+            "[{\"url\":\"https://e.com/\\u202e\"}]",
+            "[{\"url\":\"https://e.com/\\u200b\"}]",
+        ] {
+            assert!(check_message(&with(bad.into())).is_err(), "{bad}");
+        }
+        // An @ after the host is fine.
+        assert!(check_message(&with(r#"[{"url":"https://e.com/@user"}]"#.into())).is_ok());
+    }
+
+    /// A field this app doesn't know isn't stored, so it can't spread to every device.
+    #[test]
+    fn an_unknown_large_field_in_a_citation_is_not_stored() {
+        let from = db();
+        let big = "x".repeat(1 << 20);
+        let hostile = format!(r#"[{{"url":"https://a.example/","x":"{big}"}}]"#);
+        let row = cited_row(&from, "a", Some(&hostile));
+        check_message(&row).unwrap();
+        assert!(insert_message(&from, &row).unwrap());
+        let stored: String = from
+            .query_row(
+                "SELECT web_citations FROM store_messages WHERE id = ?1",
+                [&row.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, r#"[{"url":"https://a.example/"}]"#);
     }
 }
