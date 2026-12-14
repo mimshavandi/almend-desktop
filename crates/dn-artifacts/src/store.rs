@@ -440,6 +440,18 @@ impl<'c> ArtifactStore<'c> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let files = normalise_files(files);
+        // A Document is checked by the host, as written by whoever the write path says wrote it.
+        let content = if *artifact_type == ArtifactType::Doc {
+            if !files.is_empty() {
+                return Err(ArtifactError::InvalidDoc(
+                    "a document is one `doc`, not `files`".into(),
+                ));
+            }
+            // No picture is stored yet for a new artifact, so none can be named.
+            std::borrow::Cow::Owned(checked_doc(self.conn, None, &content, ctx.author)?)
+        } else {
+            content
+        };
         if !files.is_empty() {
             if !content.is_empty() {
                 return Err(ArtifactError::InvalidFiles(
@@ -517,6 +529,12 @@ impl<'c> ArtifactStore<'c> {
             return Err(ArtifactError::EmptyOldStr);
         }
         check_content("new_str", new_str)?;
+        if artifact_type_of(self.conn, id)? == ArtifactType::Doc {
+            return Err(ArtifactError::InvalidDoc(
+                "a document can't be patched by text: give the whole `doc` to artifact_rewrite"
+                    .into(),
+            ));
+        }
         let old_str = normalise_newlines(old_str);
         let new_str = normalise_newlines(new_str);
         let tx = WriteTx::begin(self.conn)?;
@@ -578,6 +596,11 @@ impl<'c> ArtifactStore<'c> {
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
         ensure_in(tx.conn, id, conversation_id)?;
+        let content = if artifact_type_of(tx.conn, id)? == ArtifactType::Doc {
+            std::borrow::Cow::Owned(checked_doc(tx.conn, Some(id), &content, ctx.author)?)
+        } else {
+            content
+        };
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
         let (content, files) = Target::of(&latest, path)?.replace(&latest, content.into_owned())?;
@@ -782,6 +805,44 @@ impl<'c> ArtifactStore<'c> {
             .optional()?
             .is_some())
     }
+}
+
+/// The stored canonical JSON of a checked document.
+/// Every image it names must already be stored for this artifact (`id`; none for a new one).
+fn checked_doc(conn: &Connection, id: Option<Id>, content: &str, author: Author) -> Result<String> {
+    let checked = crate::doc::check(content.as_bytes(), author)
+        .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
+    for hash in checked.assets() {
+        let stored = match id {
+            Some(id) => conn
+                .query_row(
+                    "SELECT 1 FROM artifact_assets WHERE artifact_id = ?1 AND hash = ?2",
+                    params![id.to_string(), hash],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some(),
+            None => false,
+        };
+        if !stored {
+            return Err(ArtifactError::InvalidDoc(
+                "an image names a picture that isn't stored for this document".into(),
+            ));
+        }
+    }
+    Ok(checked.to_json())
+}
+
+fn artifact_type_of(conn: &Connection, id: Id) -> Result<ArtifactType> {
+    let ty: String = conn
+        .query_row(
+            "SELECT artifact_type FROM artifact_artifacts WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(ArtifactError::NotFound { id })?;
+    parse_type(&ty)
 }
 
 fn ensure_in(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {

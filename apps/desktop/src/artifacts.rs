@@ -765,6 +765,9 @@ impl RunTools {
                     call.name
                 )));
             };
+            if call.name == dn_artifacts::protocol::TOOL_GUIDE {
+                return Ok(ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE));
+            }
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
             let owned = call.clone();
