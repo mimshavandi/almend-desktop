@@ -57,7 +57,7 @@ A **preview build** of Almend Desktop 0.1.0 is available for macOS, Windows and 
 | Debian, Ubuntu (amd64) | `…-linux-amd64.deb` |
 | Fedora, openSUSE (x86_64) | `…-linux-x86_64.rpm` |
 
-**The preview builds aren't signed**, so your system warns you the first time you open the app:
+**The preview builds aren't signed**, so your system warns you the first time you open the app. The current preview, 0.1.0-preview, is still called Demios Desktop: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
 
 - **macOS:** open the `.dmg` and drag **Demios Desktop** to Applications. Open it once and close the warning, then go to **System Settings → Privacy & Security** and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`; it installs for you only, without an administrator. If SmartScreen says "Windows protected your PC", select **More info → Run anyway**.
@@ -86,7 +86,7 @@ To build Almend Desktop yourself instead:
 
 ```sh
 git clone https://github.com/mimshavandi/almend-desktop.git
-cd demios-desktop/apps/desktop
+cd almend-desktop/apps/desktop
 npm ci
 
 npm run dev:app      # app window with a built-in test model, no key or download needed
@@ -96,7 +96,7 @@ npm run tauri build  # optimised build; the output is in target/release/bundle
 
 The test model in `dev:app` gives canned answers. It exists only in debug builds and is never part of an optimised build.
 
-To try the app without touching your normal data, use a throwaway data folder: `DEMIOS_DATA_DIR=/tmp/demios-profile npm run dev:app`.
+To try the app without touching your normal data, use a throwaway data folder: `DEMIOS_DATA_DIR=/tmp/almend-profile npm run dev:app` (the variable keeps its old name for now).
 
 ## Getting started
 
