@@ -68,6 +68,8 @@ pub enum ApplyError {
     UnknownServer(String),
     /// The device list or the store couldn't be read; the cause is for the log.
     Unavailable(String),
+    /// A sign-in callback the Node's own check refused ([`crate::signin::check_callback`]).
+    Refused(crate::Refusal),
 }
 
 impl From<ApplyRefusal> for ApplyError {
@@ -92,6 +94,7 @@ impl ApplyError {
             Self::Apply(r) => r.code(),
             Self::OldCatalogue { .. } => Some("old_catalogue"),
             Self::UnknownServer(_) => Some("unknown_server"),
+            Self::Refused(r) => Some(r.code()),
             Self::Unavailable(_) => None,
         }
     }
@@ -107,6 +110,7 @@ impl std::fmt::Display for ApplyError {
             ),
             Self::UnknownServer(s) => write!(f, "the Node has no server `{s}`"),
             Self::Unavailable(e) => write!(f, "the Node's store failed: {e}"),
+            Self::Refused(r) => r.fmt(f),
         }
     }
 }
@@ -143,6 +147,11 @@ pub fn revision(conn: &Connection, server: &str) -> rusqlite::Result<Option<[u8;
         })
     })
     .transpose()
+}
+
+/// One server as stored, if the Node has it.
+pub fn get(conn: &Connection, server: &str) -> rusqlite::Result<Option<StoredServer>> {
+    Ok(list(conn)?.into_iter().find(|s| s.server == server))
 }
 
 /// Every server, by id.
@@ -277,6 +286,100 @@ pub fn apply_remove(
             Ok(())
         },
         in_force,
+    );
+    unreadable_or(result, unreadable)
+}
+
+/// What [`apply_remove`] would say about the revision and the nonce, read-only and without
+/// spending anything: a removal that names an older revision is `Superseded`, one whose nonce
+/// was already used is `Replayed`. The Node asks before it ends a sign-in, so a stale or
+/// replayed removal can't wipe the current tokens and then be refused.
+pub fn check_remove(
+    conn: &Connection,
+    envelope: &signed::Envelope,
+    server: &str,
+    now_ms: i64,
+) -> Result<(), ApplyError> {
+    if revision(conn, server)? != envelope.replaces {
+        return Err(ApplyRefusal::Superseded.into());
+    }
+    // Nonces past their expiry are pruned by an apply, so they don't count here either.
+    let recorded: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sync_signed_nonces
+         WHERE signer = ?1 AND nonce = ?2 AND expires_at >= ?3)",
+        rusqlite::params![envelope.signer.to_hex(), envelope.nonce.as_slice(), now_ms],
+        |r| r.get(0),
+    )?;
+    if recorded {
+        return Err(ApplyRefusal::Replayed.into());
+    }
+    Ok(())
+}
+
+/// Applies a verified `dn-connect-signin v1`: only its nonce is recorded, so a start is used
+/// once. Nothing else is written; the pending sign-in lives in the Node's memory.
+pub fn apply_signin(
+    conn: &Connection,
+    envelope: &signed::Envelope,
+    now_ms: i64,
+) -> Result<(), ApplyError> {
+    let signer = envelope.signer.to_hex();
+    let mut unreadable = None;
+    let result = signed::apply::<ApplyError>(
+        conn,
+        &Nonce {
+            signer: &signer,
+            nonce: envelope.nonce,
+            replaces: None,
+        },
+        now_ms,
+        |tx| {
+            holds::<crate::signin::ConnectSignin>(
+                tx,
+                envelope.signer,
+                envelope.signed_at,
+                &mut unreadable,
+            )
+        },
+        |_| Ok(None),
+        |_| Ok(()),
+        || {},
+    );
+    unreadable_or(result, unreadable)
+}
+
+/// Applies a verified `dn-connect-callback v1`: its nonce is recorded and `check` runs, in
+/// the one transaction. `check` is where the Node takes the pending sign-in out of its
+/// memory and runs [`crate::signin::check_callback`] on it, so a callback is used once: a
+/// replay finds its nonce spent, and a second callback finds no pending sign-in. A refusal
+/// from `check` rolls the nonce back; the pending sign-in stays gone.
+pub fn apply_callback(
+    conn: &Connection,
+    envelope: &signed::Envelope,
+    now_ms: i64,
+    check: impl FnOnce() -> Result<(), crate::Refusal>,
+) -> Result<(), ApplyError> {
+    let signer = envelope.signer.to_hex();
+    let mut unreadable = None;
+    let result = signed::apply::<ApplyError>(
+        conn,
+        &Nonce {
+            signer: &signer,
+            nonce: envelope.nonce,
+            replaces: None,
+        },
+        now_ms,
+        |tx| {
+            holds::<crate::signin::ConnectCallback>(
+                tx,
+                envelope.signer,
+                envelope.signed_at,
+                &mut unreadable,
+            )
+        },
+        |_| Ok(None),
+        |_| check().map_err(ApplyError::Refused),
+        || {},
     );
     unreadable_or(result, unreadable)
 }
