@@ -10,7 +10,7 @@
 //!   installed, and `requireSignedVersion` binds the signature to the announced version, so a
 //!   tampered `latest.json` can't pair a new version number with an older release.
 //! - The public key is not secret. It comes from `plugins.updater.pubkey` in
-//!   `tauri.conf.json`, or from `DEMIOS_UPDATER_PUBKEY` at build time. A build with neither
+//!   `tauri.conf.json`, or from `ALMEND_UPDATER_PUBKEY` at build time. A build with neither
 //!   doesn't check ([`UpdateMode::NoKey`]). The private key never comes near the app.
 
 use crate::distribution::Distribution;
@@ -25,7 +25,7 @@ pub const ENDPOINT: &str =
     "https://github.com/mimshavandi/almend-desktop/releases/latest/download/latest.json";
 
 /// The update public key given at build time, if any (it wins over `tauri.conf.json`).
-pub const BUILD_PUBKEY: Option<&str> = option_env!("DEMIOS_UPDATER_PUBKEY");
+pub const BUILD_PUBKEY: Option<&str> = option_env!("ALMEND_UPDATER_PUBKEY");
 
 /// Release notes are shown as plain text, cut to this many characters.
 pub const NOTES_MAX: usize = 20_000;
@@ -48,7 +48,7 @@ pub enum UpdateMode {
 
 /// The build's distribution (`build.rs` has already rejected unknown values).
 pub fn distribution() -> Distribution {
-    Distribution::parse(option_env!("DEMIOS_DISTRIBUTION")).unwrap_or(Distribution::Direct)
+    Distribution::parse(option_env!("ALMEND_DISTRIBUTION")).unwrap_or(Distribution::Direct)
 }
 
 /// How a build with these settings gets updates. Store and Flathub builds never update
@@ -546,7 +546,7 @@ mod tests {
     }
 
     /// What `cargo test` builds: without the feature the commands refuse and say why. The
-    /// distribution is fixed to a direct download, so `DEMIOS_DISTRIBUTION` at build time
+    /// distribution is fixed to a direct download, so `ALMEND_DISTRIBUTION` at build time
     /// (e.g. `flatpak`) doesn't change the result.
     #[cfg(not(feature = "updater"))]
     #[test]
