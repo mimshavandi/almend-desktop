@@ -1050,6 +1050,23 @@ mod tests {
     }
 
     #[test]
+    fn the_flag_is_set_only_after_the_list_is_written() {
+        let cfg = crate::config::McpServerConfig::stdio("x", "x", vec![]);
+        let c = std::sync::Arc::new(
+            McpClient::new(cfg, std::sync::Arc::new(crate::MemorySecretStore::new())).unwrap(),
+        );
+        // A poisoned list cannot be written: the flag must then stay unset, so nothing is kept.
+        let c2 = c.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = c2.secret_values.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        c.remember_secrets(&Default::default(), &[]);
+        assert_eq!(c.scrub_value(serde_json::json!({"a": 1})), None);
+    }
+
+    #[test]
     fn secrets_are_scrubbed_from_every_string_but_short_ones_are_left() {
         let mut v = serde_json::json!({
             "content": [{"type": "text", "text": "key=shared-prefix-words90 and again shared-prefix-words90"}],

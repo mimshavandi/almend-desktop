@@ -298,7 +298,8 @@ async fn a_chat_loses_its_activity_rows_even_when_the_ledger_delete_fails() {
         .unwrap()
         .execute("DROP TABLE tool_ledger_runs", [])
         .unwrap();
-    assert!(ex.forget_conversation("conv-1").is_err());
+    let err = ex.forget_conversation("conv-1").unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("ledger"), "{err}");
     assert!(rows(&db).is_empty());
 }
 

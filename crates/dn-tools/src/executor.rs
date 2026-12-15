@@ -1850,6 +1850,10 @@ impl Executor {
             activity::delete_for_conversation(c, conversation_id)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         });
+        // Both failing: the ledger error is returned, so the activity one goes to the diagnostics.
+        if let (Err(_), Err(e)) = (&n, &rows) {
+            self.record_diagnostic(e);
+        }
         let n = n?;
         rows?;
         Ok(n)
