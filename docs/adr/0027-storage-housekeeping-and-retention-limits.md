@@ -1,6 +1,6 @@
 # ADR-0027: Storage housekeeping and retention limits: what grows, what trims it, and what must never be trimmed
 
-**Status:** Proposed. Nothing here is built, and no code changes with this document. The defaults are recommendations; the questions in §9 are for the project owner. · **Date:** 2026-12-15 · **Deciders:** project owner, lead · **Relates to:** ADR-0014 (the Node), ADR-0016 (the Relay), ADR-0022 (data origin and retention), ADR-0026 (voice)
+**Status:** Accepted by the project owner on 2026-12-14, with every default as written. Nothing here is built yet, and no code changes with this document. · **Date:** 2026-12-15 · **Deciders:** project owner, lead · **Relates to:** ADR-0014 (the Node), ADR-0016 (the Relay), ADR-0022 (data origin and retention), ADR-0026 (voice)
 
 ## Context
 
@@ -185,6 +185,8 @@ Each is a recommendation with its reason; all are settings, not constants.
 | Full `VACUUM` on a Node | monthly at most, over 25% free | rare, needs double space |
 
 ## 9. Questions for the owner
+
+The project owner answered all ten as recommended on 2026-12-14. Each default in this document stands as written.
 
 1. **Should Almend ever remove old tool results and run history by itself?** The proposal is yes, after 90 days for tool results and 30 days for run debug data, with a one-time notice and a switch to turn it off. The other choice is to keep everything and only offer buttons.
 2. **A cap on how large Almend's own data may grow on a desktop.** The proposal has none for chats, only a warning when the disk is nearly full. Do you want a cap the person can set (for example "keep Almend under 20 GB, excluding models")?

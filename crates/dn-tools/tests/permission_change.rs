@@ -62,10 +62,14 @@ fn note(n: u32) -> dn_core::chat::ToolCall {
 }
 
 /// Runs the call; returns whether a card was shown (it is then denied) or it ran without.
-async fn asked(ex: &Arc<Executor>, rx: &mut Receiver<ApprovalRequest>, n: u32) -> bool {
+async fn asked(
+    ex: &Arc<Executor>,
+    rx: &mut Receiver<ApprovalRequest>,
+    tool_call: dn_core::chat::ToolCall,
+) -> bool {
     let ex2 = ex.clone();
     let run = dn_core::Id::new();
-    let task = tokio::spawn(async move { ex2.execute(&ctx_in("conv-1", run), &note(n)).await });
+    let task = tokio::spawn(async move { ex2.execute(&ctx_in("conv-1", run), &tool_call).await });
     match tokio::time::timeout(Duration::from_millis(500), rx.recv()).await {
         Ok(Some(card)) => {
             card.respond(ApprovalDecision::Deny);
@@ -106,7 +110,10 @@ async fn a_chat_grant_given_for_a_permission_that_changed_isnt_kept() {
         format!("{err:?}").contains("changed while it was waiting"),
         "{err:?}"
     );
-    assert!(asked(&ex, &mut rx, 2).await, "the retry ran on the grant");
+    assert!(
+        asked(&ex, &mut rx, note(2)).await,
+        "the retry ran on the grant"
+    );
 }
 
 /// A grant that exists is gone once the tool's permission changes, and doesn't come back when
@@ -123,12 +130,58 @@ async fn an_existing_grant_ends_when_the_permission_changes_and_stays_ended() {
         .unwrap()
         .respond(ApprovalDecision::ApproveForConversation);
     task.await.unwrap().unwrap();
-    assert!(!asked(&ex, &mut rx, 2).await, "the grant should apply");
+    assert!(
+        !asked(&ex, &mut rx, note(2)).await,
+        "the grant should apply"
+    );
     ex.set_overrides(stricter());
     assert!(
-        asked(&ex, &mut rx, 3).await,
+        asked(&ex, &mut rx, note(3)).await,
         "a raised risk keeps the grant"
     );
     ex.set_overrides(HashMap::new());
-    assert!(asked(&ex, &mut rx, 4).await, "the old grant came back");
+    assert!(
+        asked(&ex, &mut rx, note(4)).await,
+        "the old grant came back"
+    );
+}
+
+/// #904: turning a server's annotation trust on and off changes its tools' risk. A chat grant
+/// given before doesn't come back when the risk is the same again.
+#[tokio::test]
+async fn a_chat_grant_doesnt_come_back_after_annotation_trust_is_changed_and_changed_back() {
+    let (ex, mut rx) = executor();
+    let untrusted = || {
+        let mut cfg = trusted_fixture();
+        cfg.trust_annotations = Some(false);
+        McpClient::new(cfg, Arc::new(MemorySecretStore::new())).unwrap()
+    };
+    let echo = |n: u32| {
+        call(
+            &format!("e{n}"),
+            "mcp.fixture.echo",
+            serde_json::json!({"text": "x"}),
+        )
+    };
+    // Untrusted, `echo` asks once per chat: allow it for this chat.
+    ex.add_server(untrusted()).await.unwrap();
+    let ex2 = ex.clone();
+    let run = dn_core::Id::new();
+    let first = echo(1);
+    let task = tokio::spawn(async move { ex2.execute(&ctx_in("conv-1", run), &first).await });
+    rx.recv()
+        .await
+        .unwrap()
+        .respond(ApprovalDecision::ApproveForConversation);
+    task.await.unwrap().unwrap();
+    assert!(!asked(&ex, &mut rx, echo(2)).await, "the grant applies");
+    // Trust on: a read-only tool runs on its own. Trust off again: the same risk as before.
+    ex.add_server(McpClient::new(trusted_fixture(), Arc::new(MemorySecretStore::new())).unwrap())
+        .await
+        .unwrap();
+    ex.add_server(untrusted()).await.unwrap();
+    assert!(
+        asked(&ex, &mut rx, echo(3)).await,
+        "the old grant came back"
+    );
 }

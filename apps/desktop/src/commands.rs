@@ -312,7 +312,7 @@ pub async fn set_chat_skill(
 #[tauri::command]
 pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     chat::stop(&state, conversation_id);
-    // "Always allow in this chat" grants end with the chat.
+    // "Allow for this chat" grants end with the chat.
     if let Some(exec) = &state.executor {
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));

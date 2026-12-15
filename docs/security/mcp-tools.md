@@ -32,7 +32,14 @@ the approval gate, the side-effect ledger and MCP OAuth. Decision record: ADR-00
   must show them, not a model-written summary. Dropped prompts, a closed UI channel and
   prompts unanswered after 10 minutes (`DEFAULT_APPROVAL_TIMEOUT`) deny.
 - "Allow for this chat" grants are scoped to one conversation (or, for runs without a chat,
-  one agent run) and one capability, and never apply to `always_ask`.
+  one agent run) and one capability, and never apply to `always_ask`. A grant is kept with
+  the risk the tool had when it was given and lasts 8 hours, counted on the monotonic clock
+  and the wall clock (system sleep counts; a clock set back doesn't lengthen it). It ends
+  when the tool's risk, approval or on/off state changes, when the chat's model or provider
+  changes, when a remote model server is removed, and on restart (grants are in memory). A
+  grant set aside for an Undo is void if its chat was reset meanwhile, or its reset count
+  can't be read. The 8 hours and the wording were approved by the lead under the owner's
+  delegation, 2026-12-15.
 - Ledger replay never bypasses a decision: a replay returns the output of a run that was
   already approved and executed; it performs no new side effect.
 - **Residual:** reads auto-run, and a read can exfiltrate through its *arguments* to an
@@ -42,7 +49,7 @@ the approval gate, the side-effect ledger and MCP OAuth. Decision record: ADR-00
   set by the tool's add-on, the Connect catalogue or the user): sending a message,
   answering an invitation, paying.
   - No standing permission: a stored "run without asking" or "ask once per chat" choice is
-    ignored (`McpCapability::approval_ignored` says so), "Always allow in this chat" is
+    ignored (`McpCapability::approval_ignored` says so), "Allow for this chat" is
     refused (`GateOutcome::StandingRefused`), and a job's call is always held, whatever its
     `auto_tools` say.
   - The call runs only with a one-time token (`dn_tools::token`) bound to the call (run and

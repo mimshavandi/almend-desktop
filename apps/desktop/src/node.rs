@@ -735,6 +735,32 @@ pub async fn remove_device(state: &std::sync::Arc<AppState>, id: &str) -> IpcRes
     }
 }
 
+/// What Settings › Node says after Forget or Unpair when some of the group keys may remain
+/// in the system's password store (wording approved in docs/design/design-system.md §6). The
+/// names of the apps that show them go in only where this build can tell: not on Linux,
+/// where the Secret Service app differs by desktop.
+fn keys_may_remain() -> String {
+    let apps = if cfg!(any(target_os = "macos", target_os = "windows")) {
+        " (Keychain Access on a Mac, Credential Manager on Windows)"
+    } else {
+        ""
+    };
+    format!(
+        "This computer forgot the Node, but some of the keys it kept for it may remain in \
+         your system's password store, because their record was damaged. Nothing uses them \
+         any more. To remove them, delete the Almend items whose names start with \
+         \u{201c}device/group.\u{201d}{apps}."
+    )
+}
+
+/// `view` with the keychain note as its problem when `all_keys` is false.
+fn with_keys_note(mut view: NodeOverview, all_keys: bool) -> NodeOverview {
+    if !all_keys {
+        view.problem = Some(keys_may_remain());
+    }
+    view
+}
+
 /// Forgets the Node on this computer only, for a Node that is gone or has already removed
 /// this computer. The Node keeps listing this computer until it's removed there; the
 /// confirmation says so.
@@ -742,13 +768,14 @@ pub async fn forget(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
     join_cancel(&state.node).await;
     crate::node_sync::stop_and_wait(state).await;
     let st = state.clone();
-    tauri::async_runtime::spawn_blocking(move || -> IpcResult<()> {
-        crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
-        link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))
+    let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
+        let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
+        link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
+        Ok(all_keys)
     })
     .await
     .map_err(|e| IpcError::new("node", e.to_string()))??;
-    overview(state).await
+    Ok(with_keys_note(overview(state).await?, all_keys))
 }
 
 /// Unpairs this computer: the Node removes it, then this computer forgets the Node. If the
@@ -773,13 +800,14 @@ pub async fn unpair(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
     }
     crate::node_sync::stop_and_wait(state).await;
     let st = state.clone();
-    tauri::async_runtime::spawn_blocking(move || -> IpcResult<()> {
-        crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
-        link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))
+    let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
+        let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
+        link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
+        Ok(all_keys)
     })
     .await
     .map_err(|e| IpcError::new("node", e.to_string()))??;
-    overview(state).await
+    Ok(with_keys_note(overview(state).await?, all_keys))
 }
 
 #[cfg(test)]
@@ -898,6 +926,18 @@ mod tests {
         ] {
             let st = state();
             pair_with(&st, "Home desktop");
+            // The group this device joined: its chain, and its key in the secret store.
+            let node_keys = DeviceKeys::generate().unwrap();
+            let group = dn_sync::membership::NodeChain::create(&node_keys, "Home").unwrap();
+            dn_sync::membership::save(&st.db().unwrap(), group.chain()).unwrap();
+            dn_sync::membership::store_key(&*st.keys.store, &group.chain().group(), group.key())
+                .unwrap();
+            let key_kept = || {
+                dn_sync::membership::load_key(&*st.keys.store, &group.chain().group(), 0)
+                    .unwrap()
+                    .is_some()
+            };
+            assert!(key_kept());
             st.db().unwrap().execute(damage, []).unwrap();
             let view = overview(&st).await.unwrap();
             assert!(view.paired.is_some(), "{damage}");
@@ -914,8 +954,40 @@ mod tests {
             assert!(crate::node_role::refuse_if_paired(&st.db().unwrap()).is_err());
             let view = forget(&st).await.unwrap();
             assert!(view.paired.is_none(), "{damage}");
+            assert_eq!(view.problem, None, "{damage}: every key was found");
+            assert!(!key_kept(), "{damage}: the group key stays in the keychain");
             assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
             crate::node_role::refuse_if_paired(&st.db().unwrap()).unwrap();
+        }
+    }
+
+    /// When the stored chain can't be read, Forget finishes and says some keys may remain.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forgetting_with_a_damaged_chain_says_keys_may_remain() {
+        for damage in [
+            "UPDATE sync_membership SET bytes = x'00' WHERE n = 0",
+            "UPDATE sync_membership SET bytes = 'text' WHERE n = 0",
+        ] {
+            let st = state();
+            pair_with(&st, "Home desktop");
+            let node_keys = DeviceKeys::generate().unwrap();
+            let group = dn_sync::membership::NodeChain::create(&node_keys, "Home").unwrap();
+            dn_sync::membership::save(&st.db().unwrap(), group.chain()).unwrap();
+            st.db().unwrap().execute(damage, []).unwrap();
+            // The record is unreadable too, so Forget takes the path without the Node's key.
+            st.db()
+                .unwrap()
+                .execute("DELETE FROM sync_devices", [])
+                .unwrap();
+            let view = forget(&st).await.unwrap();
+            assert!(view.paired.is_none(), "{damage}");
+            let note = view.problem.expect(damage);
+            assert!(
+                note.contains("may remain in your system's password store")
+                    && note.contains("device/group."),
+                "{note}"
+            );
+            assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
         }
     }
 
