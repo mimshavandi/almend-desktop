@@ -899,14 +899,14 @@ CREATE TABLE sync_membership (
 ///
 /// Runs in a savepoint, so it joins the caller's transaction when there is one.
 pub fn save(conn: &rusqlite::Connection, chain: &Chain) -> Result<()> {
-    conn.execute_batch("SAVEPOINT sync_membership_save")?;
+    let sp = dn_store::savepoint(conn, "sync_membership_save")?;
     match save_entries(conn, chain) {
         Ok(()) => {
-            conn.execute_batch("RELEASE sync_membership_save")?;
+            sp.release(conn)?;
             Ok(())
         }
         Err(e) => {
-            conn.execute_batch("ROLLBACK TO sync_membership_save; RELEASE sync_membership_save")?;
+            sp.rollback(conn)?;
             Err(e)
         }
     }

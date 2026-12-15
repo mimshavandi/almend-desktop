@@ -42,14 +42,14 @@ pub type Result<T> = std::result::Result<T, MemoryError>;
 /// Runs `f` as one unit: a savepoint, so it nests inside a caller's transaction or another
 /// memory operation, and nothing is left half done when a step fails.
 pub(crate) fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Result<T> {
-    conn.execute_batch("SAVEPOINT memory_op")?;
+    let sp = dn_store::savepoint(conn, "memory_op")?;
     match f() {
         Ok(v) => {
-            conn.execute_batch("RELEASE memory_op")?;
+            sp.release(conn)?;
             Ok(v)
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO memory_op; RELEASE memory_op");
+            let _ = sp.rollback(conn);
             Err(e)
         }
     }

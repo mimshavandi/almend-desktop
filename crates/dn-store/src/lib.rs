@@ -134,6 +134,60 @@ fn apply_pragmas(conn: &mut Connection) -> Result<()> {
     Ok(())
 }
 
+/// What [`savepoint`] began: a whole `BEGIN IMMEDIATE` transaction when the connection had
+/// none open, otherwise a savepoint inside the caller's.
+#[must_use = "end it with release or rollback"]
+pub struct Savepoint {
+    name: &'static str,
+    outer: bool,
+}
+
+/// Starts a unit of work that nests. With no transaction open it is `BEGIN IMMEDIATE`, which
+/// takes the write lock up front: a bare `SAVEPOINT` there is a deferred transaction, and one
+/// that reads before it writes fails at once as busy (no timeout applies) when another
+/// connection to the file, like the tool ledger's, committed in between. Inside a
+/// caller's transaction it is a plain savepoint. End it with [`Savepoint::release`] or
+/// [`Savepoint::rollback`], which commit or roll back the whole transaction when this
+/// one began it.
+pub fn savepoint(conn: &Connection, name: &'static str) -> rusqlite::Result<Savepoint> {
+    let outer = conn.is_autocommit();
+    if outer {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    } else {
+        conn.execute_batch(&format!("SAVEPOINT {name}"))?;
+    }
+    Ok(Savepoint { name, outer })
+}
+
+impl Savepoint {
+    /// Keeps the work: `COMMIT` when this began the transaction, else `RELEASE`. If that
+    /// fails, the work is rolled back, so the connection is never left inside it.
+    pub fn release(self, conn: &Connection) -> rusqlite::Result<()> {
+        let sql = if self.outer {
+            "COMMIT".to_string()
+        } else {
+            format!("RELEASE {}", self.name)
+        };
+        conn.execute_batch(&sql).inspect_err(|_| {
+            let _ = self.undo(conn);
+        })
+    }
+
+    /// Drops the work: `ROLLBACK` when this began the transaction, else back to the savepoint.
+    pub fn rollback(self, conn: &Connection) -> rusqlite::Result<()> {
+        self.undo(conn)
+    }
+
+    fn undo(&self, conn: &Connection) -> rusqlite::Result<()> {
+        if self.outer {
+            conn.execute_batch("ROLLBACK")
+        } else {
+            let n = self.name;
+            conn.execute_batch(&format!("ROLLBACK TO {n}; RELEASE {n}"))
+        }
+    }
+}
+
 /// Copies the WAL into the main file and truncates it, so content deleted by the last
 /// transactions doesn't linger in old WAL frames. Best effort: another connection reading
 /// at the same time can keep frames; the next checkpoint gets them.
@@ -212,6 +266,80 @@ mod tests {
             .execute("INSERT INTO tool_ledger_entries (id) VALUES ('b')", [])
             .unwrap();
         main.execute_batch("COMMIT").unwrap();
+    }
+
+    fn probe() -> Connection {
+        let c = open_in_memory(&[]).unwrap();
+        c.execute_batch("CREATE TABLE probe (x INTEGER)").unwrap();
+        c
+    }
+
+    fn rows(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM probe", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_savepoint_outside_a_transaction_is_a_whole_one_that_commits_on_release() {
+        let c = probe();
+        let sp = savepoint(&c, "unit").unwrap();
+        assert!(!c.is_autocommit());
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        sp.release(&c).unwrap();
+        // The transaction ended: the row is kept and nothing is left open.
+        assert!(c.is_autocommit());
+        assert_eq!(rows(&c), 1);
+    }
+
+    #[test]
+    fn a_savepoint_outside_a_transaction_rolls_all_back_and_ends_it() {
+        let c = probe();
+        let sp = savepoint(&c, "unit").unwrap();
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        sp.rollback(&c).unwrap();
+        assert!(c.is_autocommit());
+        assert_eq!(rows(&c), 0);
+    }
+
+    #[test]
+    fn a_savepoint_inside_a_transaction_leaves_the_callers_transaction_open() {
+        let c = probe();
+        c.execute_batch("BEGIN").unwrap();
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        let kept = savepoint(&c, "unit").unwrap();
+        c.execute("INSERT INTO probe VALUES (2)", []).unwrap();
+        kept.release(&c).unwrap();
+        assert!(!c.is_autocommit());
+        let dropped = savepoint(&c, "unit").unwrap();
+        c.execute("INSERT INTO probe VALUES (3)", []).unwrap();
+        dropped.rollback(&c).unwrap();
+        // Only the dropped unit went; the caller's transaction is still its own to end.
+        assert!(!c.is_autocommit());
+        assert_eq!(rows(&c), 2);
+        c.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(rows(&c), 0);
+    }
+
+    #[test]
+    fn a_savepoint_outside_a_transaction_makes_another_connection_wait() {
+        const LEDGER: &[&str] = &["CREATE TABLE tool_ledger_entries (id TEXT PRIMARY KEY)"];
+        let dir = temp();
+        let path = dir.0.join("db.sqlite3");
+        let main = open(&path, &[MigrationSet::new("tool_ledger", LEDGER)]).unwrap();
+        let extra = open_connection(&path).unwrap();
+        extra.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let sp = savepoint(&main, "unit").unwrap();
+        let err = extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('a')", [])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DatabaseBusy
+        ));
+        sp.release(&main).unwrap();
+        extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('a')", [])
+            .unwrap();
     }
 
     #[test]

@@ -249,20 +249,14 @@ impl crate::state::AppState {
     /// still running at the revocation wrote afterwards goes too), then the age sweep.
     /// Blocking.
     pub fn sweep_expired(&self) -> IpcResult<usize> {
-        // The main database's lock is held across the whole sweep. The activity list sits in
-        // the same file but is written on the tool ledger's own connection, so without the
-        // lock its delete could land between another caller's read and write on the main
-        // connection, which SQLite refuses at once as busy (no timeout applies).
-        let mut db = self.db()?;
         // The activity list's 90 days: aged rows go even when no new call is recorded.
         if let Some(exec) = &self.executor
             && let Err(e) = exec.sweep_activity()
         {
             tracing::warn!("could not sweep the activity list: {}", e.developer_message);
         }
-        let settings = crate::settings::load(&db)?;
-        let n = on_start(&mut db, &settings)?;
-        drop(db);
+        let settings = self.settings()?;
+        let n = on_start(&mut *self.db()?, &settings)?;
         let mut files = 0;
         if !FILE_REMOVERS.is_empty() {
             // Read under the main lock, released before the file stores take theirs.

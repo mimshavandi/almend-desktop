@@ -1215,7 +1215,7 @@ impl ArtifactStore<'_> {
 /// run becomes the type's name. Idempotent, inside the caller's transaction (a savepoint).
 /// Returns how many versions and titles changed.
 pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
-    conn.execute_batch("SAVEPOINT artifact_origin")?;
+    let sp = dn_store::savepoint(conn, "artifact_origin")?;
     let r = (|| {
         let key = removal.origin().as_str();
         let mut changed = 0;
@@ -1328,11 +1328,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     })();
     match r {
         Ok(n) => {
-            conn.execute_batch("RELEASE artifact_origin")?;
+            sp.release(conn)?;
             Ok(n)
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO artifact_origin; RELEASE artifact_origin");
+            let _ = sp.rollback(conn);
             Err(e)
         }
     }

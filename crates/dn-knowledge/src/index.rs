@@ -657,13 +657,56 @@ fn corrupt(e: impl std::fmt::Display) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
 }
 
+/// A unit of work that nests, with the rule of `dn_store::savepoint` (this crate doesn't
+/// depend on dn-store): with no transaction open it is `BEGIN IMMEDIATE`, since a bare
+/// `SAVEPOINT` there is deferred and fails at once as busy if it read before another
+/// connection to the file wrote; inside a caller's transaction it is a savepoint.
+struct Nest {
+    outer: bool,
+}
+
+impl Nest {
+    fn begin(conn: &Connection) -> rusqlite::Result<Self> {
+        let outer = conn.is_autocommit();
+        conn.execute_batch(if outer {
+            "BEGIN IMMEDIATE"
+        } else {
+            "SAVEPOINT knowledge_origin"
+        })?;
+        Ok(Self { outer })
+    }
+
+    fn release(self, conn: &Connection) -> rusqlite::Result<()> {
+        conn.execute_batch(if self.outer {
+            "COMMIT"
+        } else {
+            "RELEASE knowledge_origin"
+        })
+        .inspect_err(|_| {
+            let _ = self.undo(conn);
+        })
+    }
+
+    fn rollback(self, conn: &Connection) -> rusqlite::Result<()> {
+        self.undo(conn)
+    }
+
+    fn undo(&self, conn: &Connection) -> rusqlite::Result<()> {
+        conn.execute_batch(if self.outer {
+            "ROLLBACK"
+        } else {
+            "ROLLBACK TO knowledge_origin; RELEASE knowledge_origin"
+        })
+    }
+}
+
 /// Removes the index's copies of `removal`'s origin (ADR-0022): every file with a matching
 /// chunk goes whole (its chunks, their search entries and its file row, so the owner's next
 /// sync re-indexes it from the redacted text), and recorded citations of those chunks are
 /// dropped. Idempotent, inside the caller's transaction (a savepoint). Returns how many
 /// chunks went.
 pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
-    conn.execute_batch("SAVEPOINT knowledge_origin")?;
+    let sp = Nest::begin(conn)?;
     let r = (|| {
         let candidates: Vec<(String, String, String)> = conn
             .prepare(
@@ -705,11 +748,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     })();
     match r {
         Ok(n) => {
-            conn.execute_batch("RELEASE knowledge_origin")?;
+            sp.release(conn)?;
             Ok(n)
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO knowledge_origin; RELEASE knowledge_origin");
+            let _ = sp.rollback(conn);
             Err(e)
         }
     }
