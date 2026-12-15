@@ -602,7 +602,7 @@ export function createMockApi(): Api {
     content: text === "" ? [] : [{ type: "text", text }],
     tool_calls: [],
     tool_call_id: null,
-    model: role === "assistant" ? "local:dev-fake" : null,
+    model: role === "assistant" ? (convs.find((c) => c.id === cid)?.model ?? "local:dev-fake") : null,
     status,
     finish_reason: null,
     error: null,
@@ -1411,6 +1411,12 @@ export function createMockApi(): Api {
       else throw { code: "invalid_input", message: `There is no skill called "${skill}".`, recovery: [] };
       return null;
     },
+    setChatModel: async (cid, model) => {
+      const c = convs.find((x) => x.id === cid);
+      if (c === undefined) throw { code: "not_found", message: "No such chat.", recovery: [] };
+      c.model = model;
+      return { grants_reset: false };
+    },
     sendMessage: async (cid, text, onEvent) => {
       const c = convs.find((x) => x.id === cid);
       const title = c !== undefined && c.title === "New chat" ? text.slice(0, 48) : null;
@@ -1427,7 +1433,7 @@ export function createMockApi(): Api {
       // IPC serialises; hand out copies so the UI never shares objects with the mock.
       const skill = skills.find((s) => s.name === chatSkills.get(cid)) ?? null;
       if (skill !== null) answerSkills.push({ message_id: a.id, name: skill.name, label: skill.label });
-      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null });
+      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null, grants_reset: false });
     },
     regenerate: async (cid, onEvent) => {
       const list = msgs.get(cid) ?? [];
@@ -1436,7 +1442,7 @@ export function createMockApi(): Api {
       const a = message(cid, "assistant", "", "streaming");
       list.push(a);
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
-      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null });
+      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
     stopGeneration: async (cid) => {
       const s = stops.get(cid);

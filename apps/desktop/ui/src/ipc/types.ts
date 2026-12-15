@@ -300,12 +300,20 @@ export interface ChatSummary {
   text: string;
 }
 
+/** A chat got another model (#878). */
+export interface ModelSwitched {
+  /** "Allow for this chat" answers ended: the UI says so. */
+  grants_reset: boolean;
+}
+
 export interface TurnStarted {
   user_message: StoredMessage | null;
   assistant_message: StoredMessage;
   title: string | null;
   /** Label of the skill this answer is written with, if any. */
   skill: string | null;
+  /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
+  grants_reset: boolean;
 }
 
 /** An answer written with a skill (skills.rs `AnswerSkill`). */

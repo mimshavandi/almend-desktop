@@ -1901,6 +1901,91 @@ mod tests {
         serving.await.unwrap().unwrap();
     }
 
+    /// A removal that names an old revision is refused before anything is ended: the tokens of
+    /// the server in force stay where they are.
+    #[tokio::test]
+    async fn a_stale_removal_leaves_the_tokens_in_place() {
+        use dn_connect::remove::RemoveBody;
+        use dn_connect::server::ServerBody;
+        let dir = TempDir::new("connect-stale");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let (node_id, node_key) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            (m.id, m.keys.ed25519)
+        };
+        let laptop = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let secrets = node.secrets.clone();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+        let ask = |m: Message| send_one(addr, &laptop, &node_key, m);
+        let reason = |m: &Message| match m {
+            Message::ConnectApplied { .. } => "applied".to_owned(),
+            Message::ConnectRefused { reason, .. } => reason.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+
+        let catalogue = include_str!("../../../apps/desktop/connect/catalogue.json");
+        let sig = include_str!("../../../apps/desktop/connect/catalogue.json.sig").trim();
+        let (m, s) = ServerBody {
+            node: node_id,
+            signer: laptop.id(),
+            signed_at: dn_store::now_ms() - 1_000,
+            nonce: [2; 16],
+            replaces: None,
+            catalogue: catalogue.into(),
+            catalogue_sig: sig.into(),
+            entry: "linear".into(),
+            client_id: None,
+            tools_off: Vec::new(),
+        }
+        .sign(&laptop)
+        .unwrap();
+        let added = ask(Message::ConnectServer {
+            message: dn_sync::b64::encode(&m),
+            signature: dn_sync::b64::encode(&s),
+        })
+        .await;
+        assert_eq!(reason(&added), "applied");
+
+        let token = dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id("linear"));
+        secrets
+            .set(&token, &dn_secrets::Secret::new("a-token"))
+            .unwrap();
+        for (nonce, replaces) in [(5u8, None), (6, Some([9; 16]))] {
+            let (m, s) = RemoveBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                server: "linear".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            let answer = ask(Message::ConnectRemove {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            })
+            .await;
+            assert_eq!(reason(&answer), "superseded");
+            assert!(
+                secrets.get(&token).unwrap().is_some(),
+                "the tokens survived a stale removal"
+            );
+        }
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert_eq!(servers.len(), 1);
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
     /// One message to the Node as `keys`, and its one answer.
     async fn send_one(addr: SocketAddr, keys: &DeviceKeys, node: &[u8; 32], m: Message) -> Message {
         request(addr, keys, node, &[m]).await.unwrap().remove(0)
