@@ -1120,7 +1120,7 @@ describe("App", () => {
 
   describe("a model per chat (#878)", () => {
     /** The fixture's catalog with another local model and a provider model without a key. */
-    function withModels(api: Api) {
+    function withModels(api: Api, keyed = false) {
       const list = api.listModels;
       api.listModels = async () => {
         const c = await list();
@@ -1129,7 +1129,7 @@ describe("App", () => {
           models: [
             ...c.models,
             { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null },
-            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: false, note: null },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: keyed, note: null },
           ],
         };
       };
@@ -1186,6 +1186,50 @@ describe("App", () => {
       fireEvent.keyDown(box, { key: "Enter" });
       fireEvent.click(await screen.findByRole("button", { name: "Choose another model" }));
       expect(await screen.findByRole("menu")).toBeTruthy();
+    });
+
+    it("a model picked before attaching a file is the new chat's, and its provider is named", async () => {
+      const { api, modelCalls, chat } = fakeApi();
+      withModels(api, true);
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      chat.pick = [{ name: "orders.csv", size: 676 }];
+      fireEvent.click(await screen.findByRole("button", { name: "Attach a data file" }));
+      expect(await screen.findByText("orders.csv")).toBeTruthy();
+      await waitFor(() => expect(modelCalls).toEqual([["id-1", "byok:openai:gpt-5"]]));
+      expect(screen.getByText(/OpenAI gets what the data tools compute/)).toBeTruthy();
+    });
+
+    it("consent finishes the switch in the chat it was asked for", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api, true);
+      const a = await api.createConversation(null);
+      const b = await api.createConversation(null);
+      await api.renameConversation(a.id, "Chat A");
+      await api.renameConversation(b.id, "Chat B");
+      let refused = false;
+      const set = api.setChatModel;
+      api.setChatModel = async (cid, model) => {
+        if (!refused) {
+          refused = true;
+          throw { code: "consent_needed", message: "This chat has content from Gmail.", consent: { server_id: "gmail", name: "Gmail" } };
+        }
+        return set(cid, model);
+      };
+      api.setCloudConsent = async (_id, allowed) => ({ allowed, asked: true });
+      modelCalls.length = 0;
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Chat A" }));
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
+      // Another chat opens while the question is up.
+      const other = screen.getByRole("button", { name: "Chat B", hidden: true });
+      fireEvent.click(other);
+      await waitFor(() => expect(other.getAttribute("aria-current")).toBe("page"));
+      fireEvent.click(screen.getByRole("button", { name: "Allow for cloud models" }));
+      await waitFor(() => expect(modelCalls).toEqual([[a.id, "byok:openai:gpt-5"]]));
     });
 
     it("can't switch while a reply streams", async () => {

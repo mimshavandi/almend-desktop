@@ -213,6 +213,9 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
+    /// here, not read from the chat, whose model can also change by sync.
+    pub grants_model: Mutex<HashMap<Id, String>>,
     live: Mutex<HashMap<Id, Live>>,
     removed_keys: Mutex<HashMap<String, RemovedKey>>,
     removed_servers: Mutex<HashMap<String, RemovedServer>>,
@@ -379,6 +382,7 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
             removed_servers: Mutex::new(HashMap::new()),

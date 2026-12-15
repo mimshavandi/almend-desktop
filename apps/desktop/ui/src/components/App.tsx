@@ -127,9 +127,10 @@ function Shell({ api }: { api: Api }) {
   // The chat's own model (#878): chosen before a new chat's first message, kept until it's
   // created; a switch waiting for a service's consent; whether the picker is open.
   const [pendingModel, setPendingModel] = useState<string | null>(null);
-  const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
+  // A switch waiting for the consent dialog, with the chat it is for.
+  const [pendingSwitch, setPendingSwitch] = useState<{ ref: string; id: Id | null } | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
-  const pickModelRef = useRef<(ref: string) => Promise<void>>(async () => undefined);
+  const pickModelRef = useRef<(ref: string, id: Id | null) => Promise<void>>(async () => undefined);
   // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
   const [modelGone, setModelGone] = useState(false);
   const failed = (e: unknown) => {
@@ -938,9 +939,8 @@ function Shell({ api }: { api: Api }) {
   // for it or the Chat slot's.
   const chatModelRef =
     chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
-  const pickModel = async (ref: string) => {
+  const pickModel = async (ref: string, id: Id | null = chat.conversationId) => {
     const name = describeModel(ref, catalog)?.text ?? ref;
-    const id = chat.conversationId;
     try {
       if (id === null) {
         setPendingModel(ref);
@@ -955,7 +955,7 @@ function Shell({ api }: { api: Api }) {
     } catch (e) {
       failed(e);
       if (isIpcError(e) && e.consent?.server_id != null) {
-        setPendingSwitch(ref);
+        setPendingSwitch({ ref, id });
         setConsentOpen(true);
       }
     }
@@ -976,16 +976,20 @@ function Shell({ api }: { api: Api }) {
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
       if (skill !== null) await api.setChatSkill(id, skill);
+      if (pendingModel !== null) {
+        await api.setChatModel(id, pendingModel);
+        setPendingModel(null);
+      }
       dispatch({ kind: "open", conversationId: id, messages: [] });
       void refreshConversations();
     },
-    [api, skill, refreshConversations],
+    [api, skill, pendingModel, refreshConversations],
   );
   const attachments = useChatFiles({
     api,
     conversationId: chat.conversationId,
     projectId: newChatProject,
-    provider: providerName(model, catalog),
+    provider: providerName(chatModelRef, catalog),
     toast,
     onCreated: adoptAttachedChat,
     focusComposer: () => composerRef.current?.focus(),
@@ -1168,7 +1172,7 @@ function Shell({ api }: { api: Api }) {
               const switching = pendingSwitch;
               setPendingSwitch(null);
               if (allowed && switching !== null) {
-                void pickModelRef.current(switching);
+                void pickModelRef.current(switching.ref, switching.id);
                 return;
               }
               if (allowed) {

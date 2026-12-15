@@ -111,19 +111,26 @@ pub struct TurnStarted {
 }
 
 /// A chat's "allow for this chat" answers were given with the model it was using. When a turn
-/// uses another model or provider, they are dropped and the tools ask again. Returns whether
-/// any were dropped.
-fn reset_grants_on_model_change(
-    state: &AppState,
-    conversation_id: Id,
-    previous: Option<&str>,
-    model: &ModelRef,
-) -> bool {
+/// or a switch uses another model or provider, they are dropped and the tools ask again.
+/// Compared with the model they were given under in this run, never with the chat's stored
+/// model, which another device can change by sync (#878). Returns whether any were dropped.
+fn reset_grants_on_model_change(state: &AppState, conversation_id: Id, model: &ModelRef) -> bool {
+    let previous = swap_grants_model(state, conversation_id, model);
     let held = state.holds_grants_for(&format!("conv:{conversation_id}"));
-    state
-        .executor
-        .as_ref()
-        .is_some_and(|exec| reset_grants(exec.gate(), conversation_id, previous, model, held))
+    state.executor.as_ref().is_some_and(|exec| {
+        reset_grants(
+            exec.gate(),
+            conversation_id,
+            previous.as_deref(),
+            model,
+            held,
+        )
+    })
+}
+
+/// Records `model` as the one this chat's grants are now given under, returning the previous one.
+fn swap_grants_model(state: &AppState, conversation_id: Id, model: &ModelRef) -> Option<String> {
+    crate::state::lock(&state.grants_model).insert(conversation_id, model.to_string())
 }
 
 /// `held`: some grants of this chat sit aside for an Undo; the reset voids them too, so the
@@ -236,10 +243,9 @@ pub fn set_model(
         .agent
         .resolve_for_chat(&settings, &state.models, &keys, Some(model))?;
     let db = state.db()?;
-    let conv = store::get_conversation(&db, conversation_id)?;
+    store::get_conversation(&db, conversation_id)?;
     check_consent(&db, conversation_id, &model)?;
-    let grants_reset =
-        reset_grants_on_model_change(state, conversation_id, conv.model.as_deref(), &model);
+    let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
     store::set_conversation_model(&db, conversation_id, &model.to_string())?;
     Ok(ModelSwitched { grants_reset })
 }
@@ -289,8 +295,7 @@ pub fn send(
         let skill = turn_skill(state, &db, conversation_id)?;
         // Before any write: content that needs consent doesn't go to a cloud model without it.
         let read = check_consent(&db, conversation_id, &model)?;
-        let grants_reset =
-            reset_grants_on_model_change(state, conversation_id, conv.model.as_deref(), &model);
+        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         let title = (conv.title == DEFAULT_TITLE).then(|| title_from(&text));
         if let Some(t) = &title {
             store::rename_conversation(&db, conversation_id, t)?;
@@ -368,14 +373,7 @@ pub fn regenerate(
             .ok_or_else(|| IpcError::invalid("Nothing to regenerate."))?;
         let skill = turn_skill(state, &db, conversation_id)?;
         let read = check_consent(&db, conversation_id, &model)?;
-        let grants_reset = reset_grants_on_model_change(
-            state,
-            conversation_id,
-            store::get_conversation(&db, conversation_id)?
-                .model
-                .as_deref(),
-            &model,
-        );
+        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         if let Some(after) = msgs.get(last_user + 1) {
             store::truncate_from(&db, conversation_id, after.id)?;
         }
@@ -1464,6 +1462,23 @@ mod tests {
             !reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model, false),
             "nothing left to reset, so no notice"
         );
+    }
+
+    #[tokio::test]
+    async fn a_model_changed_by_sync_still_resets_the_grants_given_under_the_old_one() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let a: ModelRef = "local:dev-fake".parse().unwrap();
+        let b: ModelRef = "local:other".parse().unwrap();
+        assert_eq!(swap_grants_model(&st, conv.id, &a), None);
+        // Another device moves the chat to B; sync writes it to the chat directly.
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:other").unwrap();
+        // The next turn here answers with B: the grants were given under A, so they go.
+        let previous = swap_grants_model(&st, conv.id, &b);
+        assert_eq!(previous.as_deref(), Some("local:dev-fake"));
+        let gate = granted_gate(conv.id).await;
+        assert!(reset_grants(&gate, conv.id, previous.as_deref(), &b, false));
+        assert!(asks_again(&gate, conv.id));
     }
 
     #[tokio::test]
