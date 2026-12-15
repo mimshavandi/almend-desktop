@@ -713,6 +713,7 @@ mod tests {
             updated_at: 1,
             origins,
             redacted_at,
+            web_citations: None,
         };
         let tagged_row = row(SENTINEL, gen1.clone(), None);
         assert!(sync_rows::insert_message(&c, &tagged_row).unwrap());
