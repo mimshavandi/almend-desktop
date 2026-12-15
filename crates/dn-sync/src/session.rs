@@ -599,9 +599,31 @@ pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) 
     clear(conn)
 }
 
-/// The part of [`reset`] that needs no Node: what sync kept in the database. For a pairing
-/// record that can't be read, so its Node's key (and with it the group) can't be found: the
-/// group keys in the secret store stay, as nothing names them.
+/// [`reset`] for a pairing record that can't be read, so the Node's key can't check the
+/// stored chain: the group and the epochs are read from the stored chain unchecked
+/// ([`crate::membership::stored_group`]) and their keys deleted, then [`clear`] runs. The
+/// keys go first, so a secret store that refuses leaves the chain in place and the next
+/// Forget tries again. Returns `false` when a stored chain's first entry can't be read, so
+/// no group could be named: the sync tables are cleared anyway (Forget must work), and the
+/// caller reports that keys may remain. `true` otherwise.
+pub fn reset_unreadable(conn: &Connection, store: &dyn SecretStore) -> Result<bool> {
+    let named = match crate::membership::stored_group(conn) {
+        Ok(Some((group, top))) => {
+            for epoch in 0..=top {
+                crate::membership::delete_key(store, &group, epoch)?;
+            }
+            true
+        }
+        Ok(None) => true,
+        Err(SyncError::Protocol(_)) => false,
+        Err(e) => return Err(e),
+    };
+    clear(conn)?;
+    Ok(named)
+}
+
+/// The part of [`reset`] that needs no Node: what sync kept in the database. It deletes no
+/// keys; [`reset`] and [`reset_unreadable`] do that first.
 pub fn clear(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "SAVEPOINT sync_reset;
@@ -979,6 +1001,60 @@ mod tests {
         assert_eq!(held(&conn).unwrap(), Vector::default());
         drop(conn);
         assert_eq!(laptop.titles(), ["Kept"], "the records stay");
+    }
+
+    /// A pairing record that can't be read has no Node key to check the chain against, but
+    /// Forget still deletes the group's keys (every epoch up to the chain's end, and none of
+    /// another group's), the chain and what sync kept (#909).
+    #[tokio::test]
+    async fn leaving_without_the_nodes_key_still_deletes_the_group_keys() {
+        let node = Node::new();
+        let laptop = Dev::new();
+        node.add(&laptop);
+        {
+            let conn = laptop.db.lock().unwrap();
+            chat::create_conversation(&conn, "Kept").unwrap();
+        }
+        laptop.sync(&node).await.unwrap();
+        let conn = laptop.db.lock().unwrap();
+        let group = node.group.lock().unwrap().chain().group();
+        // A later epoch's key, and a key of a group this device is not in.
+        let later = crate::envelope::GroupKey::generate(1).unwrap();
+        crate::membership::store_key(&laptop.store, &group, &later).unwrap();
+        let other = crate::change::GroupId([7; 16]);
+        let foreign = crate::envelope::GroupKey::generate(0).unwrap();
+        crate::membership::store_key(&laptop.store, &other, &foreign).unwrap();
+        let has = |g, e| {
+            crate::membership::load_key(&laptop.store, g, e)
+                .unwrap()
+                .is_some()
+        };
+        assert!(has(&group, 0) && has(&group, 1));
+
+        assert!(reset_unreadable(&conn, &laptop.store).unwrap());
+        assert!(!has(&group, 0) && !has(&group, 1), "the group's keys go");
+        assert!(has(&other, 0), "another group's key stays");
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
+        assert_eq!(held(&conn).unwrap(), Vector::default());
+        // Nothing stored is nothing to delete.
+        assert!(reset_unreadable(&conn, &laptop.store).unwrap());
+        drop(conn);
+        assert_eq!(laptop.titles(), ["Kept"], "the records stay");
+    }
+
+    /// A stored chain whose first entry can't be read names no group: the tables are
+    /// cleared so Forget works, and the caller is told the keys could not be named.
+    #[tokio::test]
+    async fn a_damaged_chain_is_cleared_and_reported() {
+        let node = Node::new();
+        let laptop = Dev::new();
+        node.add(&laptop);
+        laptop.sync(&node).await.unwrap();
+        let conn = laptop.db.lock().unwrap();
+        conn.execute("UPDATE sync_membership SET bytes = x'00' WHERE n = 0", [])
+            .unwrap();
+        assert!(!reset_unreadable(&conn, &laptop.store).unwrap());
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
     }
 
     /// Everything synced on a device, to compare devices: chats with their titles and

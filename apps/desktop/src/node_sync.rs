@@ -153,11 +153,18 @@ pub fn leave(state: &AppState) -> Result<(), String> {
         }
         Ok(None) => {}
         // A record that can't be read (its Node's entry is gone, or its id is damaged) must
-        // still be forgettable: what sync kept in the database goes; the group keys stay,
-        // as nothing names them without the Node's key.
+        // still be forgettable: what sync kept in the database goes, and the group keys
+        // the stored chain names (read without the Node's key).
         Err(SyncError::UnknownDevice) => {
             tracing::warn!("forgetting a Node whose pairing record can't be read");
-            session::clear(&db).map_err(|e| e.to_string())?;
+            let named =
+                session::reset_unreadable(&db, &*state.keys.store).map_err(|e| e.to_string())?;
+            if !named {
+                tracing::warn!(
+                    "the stored membership chain can't be read, so its group keys could not be \
+                     named and may remain in the keychain"
+                );
+            }
         }
         Err(e) => return Err(e.to_string()),
     }

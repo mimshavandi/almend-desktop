@@ -962,6 +962,29 @@ pub fn load(conn: &rusqlite::Connection, node: &PublicIdentity) -> Result<Option
     Chain::from_entries(&entries, node).map(Some)
 }
 
+/// The group of the stored chain and the highest epoch its keys can have, read WITHOUT
+/// checking the chain against a Node (no signatures, no replay). For a device whose pairing
+/// record can't be read, so there is no Node key to check against: it names the group keys
+/// to delete, and nothing else. An entry added is at most one epoch, so the entry count
+/// bounds the epoch; naming too many epochs only deletes keys that don't exist. `None`
+/// when no chain is stored; an error when the first entry can't be read.
+pub fn stored_group(conn: &rusqlite::Connection) -> Result<Option<(GroupId, u32)>> {
+    let mut stmt = conn.prepare("SELECT bytes FROM sync_membership ORDER BY n")?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, Vec<u8>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let (wire, _) = read_wire(first)?;
+    let Event::Create { group, .. } = &wire.event else {
+        return Err(SyncError::Protocol("a chain starts with Create"));
+    };
+    let group = GroupId(b64::decode_array::<16>(group).ok_or(SyncError::Protocol("bad group id"))?);
+    let top = u32::try_from(rows.len()).map_err(|_| SyncError::Protocol("chain too long"))?;
+    Ok(Some((group, top)))
+}
+
 /// The secret-store id of a group key: `device/group.<group>.<epoch>`. Group keys live in
 /// the device's secret store, never in SQLite or logs (§8.3).
 fn key_id(group: &GroupId, epoch: u32) -> dn_secrets::SecretId {

@@ -898,6 +898,18 @@ mod tests {
         ] {
             let st = state();
             pair_with(&st, "Home desktop");
+            // The group this device joined: its chain, and its key in the secret store.
+            let node_keys = DeviceKeys::generate().unwrap();
+            let group = dn_sync::membership::NodeChain::create(&node_keys, "Home").unwrap();
+            dn_sync::membership::save(&st.db().unwrap(), group.chain()).unwrap();
+            dn_sync::membership::store_key(&*st.keys.store, &group.chain().group(), group.key())
+                .unwrap();
+            let key_kept = || {
+                dn_sync::membership::load_key(&*st.keys.store, &group.chain().group(), 0)
+                    .unwrap()
+                    .is_some()
+            };
+            assert!(key_kept());
             st.db().unwrap().execute(damage, []).unwrap();
             let view = overview(&st).await.unwrap();
             assert!(view.paired.is_some(), "{damage}");
@@ -914,6 +926,7 @@ mod tests {
             assert!(crate::node_role::refuse_if_paired(&st.db().unwrap()).is_err());
             let view = forget(&st).await.unwrap();
             assert!(view.paired.is_none(), "{damage}");
+            assert!(!key_kept(), "{damage}: the group key stays in the keychain");
             assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
             crate::node_role::refuse_if_paired(&st.db().unwrap()).unwrap();
         }
