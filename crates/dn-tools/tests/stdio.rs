@@ -288,3 +288,27 @@ async fn remove_all_servers_stops_and_forgets_them() {
     assert!(ex.resolve("mcp__fixture__echo").is_none());
     assert_eq!(live.status(), dn_tools::ConnectionStatus::Disconnected);
 }
+
+/// #846: a server that echoes back the secret it was given doesn't hand it to the model, the
+/// chat or the ledger.
+#[tokio::test]
+async fn a_secret_a_server_echoes_back_is_redacted_from_the_result() {
+    let store = MemorySecretStore::new();
+    dn_tools::SecretStore::set(&store, "mcp.fixture.token", "echo-me-secret-value").unwrap();
+    let mut cfg = stdio_cfg();
+    if let dn_tools::McpTransport::Stdio { env, .. } = &mut cfg.transport {
+        env.insert("API_TOKEN".into(), ValueRef::secret("mcp.fixture.token"));
+    }
+    let c = McpClient::new(cfg, Arc::new(store)).unwrap();
+    c.connect().await.unwrap();
+    let out = c
+        .call_tool(
+            "echo",
+            serde_json::json!({"text": "the token is echo-me-secret-value"}),
+        )
+        .await
+        .unwrap();
+    let text = out.text();
+    assert!(!text.contains("echo-me-secret-value"), "{text}");
+    assert_eq!(text, "the token is [redacted]");
+}
