@@ -147,8 +147,19 @@ pub fn leave(state: &AppState) -> Result<(), String> {
     let db = state.db().map_err(|e| e.message)?;
     // Under the lock: a round's blocking step that starts after this does nothing.
     state.node.sync.generation.fetch_add(1, Ordering::SeqCst);
-    if let Some(l) = link::get(&db).map_err(|e| e.to_string())? {
-        session::reset(&db, &*state.keys.store, &l.node.keys).map_err(|e| e.to_string())?;
+    match link::get(&db) {
+        Ok(Some(l)) => {
+            session::reset(&db, &*state.keys.store, &l.node.keys).map_err(|e| e.to_string())?;
+        }
+        Ok(None) => {}
+        // A record that can't be read (its Node's entry is gone, or its id is damaged) must
+        // still be forgettable: what sync kept in the database goes; the group keys stay,
+        // as nothing names them without the Node's key.
+        Err(SyncError::UnknownDevice) => {
+            tracing::warn!("forgetting a Node whose pairing record can't be read");
+            session::clear(&db).map_err(|e| e.to_string())?;
+        }
+        Err(e) => return Err(e.to_string()),
     }
     dn_store::sync_rows::disable(&db).map_err(|e| e.to_string())
 }
