@@ -57,10 +57,13 @@ use std::str::FromStr;
 pub const MOBILE: &str = "crates/dn-mobile";
 pub const SANDBOX: &str = "crates/dn-sandbox";
 pub const MODELS: &str = "crates/dn-models";
-pub const GUARDED: [&str; 3] = [MOBILE, SANDBOX, MODELS];
+pub const PRINT: &str = "crates/dn-print";
+pub const GUARDED: [&str; 4] = [MOBILE, SANDBOX, MODELS, PRINT];
 pub const LAUNCHER: &str = "crates/dn-sandbox/src/bin/dn-sandbox-launch.rs";
 pub const PROBE: &str = "crates/dn-sandbox/src/bin/dn-sandbox-probe.rs";
 pub const WINFILE: &str = "crates/dn-models/src/winfile.rs";
+pub const PRINT_MACOS: &str = "crates/dn-print/src/macos.rs";
+pub const PRINT_WINDOWS: &str = "crates/dn-print/src/windows.rs";
 const PROTECTED_CRATES: [&str; 2] = ["windows-sys", "rustix"];
 
 /// A crate name as Cargo compares them: `-` and `_` are the same.
@@ -75,7 +78,22 @@ fn protected(name: &str) -> bool {
 /// The direct dependencies each guarded crate may have (dev and build included). A macro
 /// from a dependency can expand to `unsafe` that the lint never reports, so a new
 /// dependency of these crates is reviewed here as well as in docs/dependencies.md.
-const ALLOWED_DEPS: [(&str, &[&str]); 3] = [
+const ALLOWED_DEPS: [(&str, &[&str]); 4] = [
+    (
+        PRINT,
+        &[
+            "gtk",
+            "lopdf",
+            "objc2",
+            "objc2-app-kit",
+            "objc2-foundation",
+            "objc2-web-kit",
+            "thiserror",
+            "webkit2gtk",
+            "webview2-com",
+            "windows",
+        ],
+    ),
     (
         MOBILE,
         &[
@@ -141,6 +159,8 @@ const PINNED_PULLS: [(&str, &[&str]); 2] = [
 /// The approved `src/winfile.rs` (#471, the owner's decision, 2026-11-30). Doc comments
 /// don't count; any other change must be approved and copied here.
 const WINFILE_APPROVED: &str = include_str!("approved/winfile.rs.txt");
+const PRINT_MACOS_APPROVED: &str = include_str!("approved/print_macos.rs.txt");
+const PRINT_WINDOWS_APPROVED: &str = include_str!("approved/print_windows.rs.txt");
 
 /// The approved `unshare_user_and_net` (ADR-0021 A3), signature and body.
 const UNSHARE_APPROVED: &str = "fn unshare_user_and_net() -> ::rustix::io::Result<()> {
@@ -431,6 +451,24 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
             )],
         };
     }
+    // dn-print's two engine files (ADR-0024 A.4, owner question 2): exactly the approved text.
+    for (file, approved_text, name) in [
+        (PRINT_MACOS, PRINT_MACOS_APPROVED, "print_macos.rs.txt"),
+        (
+            PRINT_WINDOWS,
+            PRINT_WINDOWS_APPROVED,
+            "print_windows.rs.txt",
+        ),
+    ] {
+        if rel == file {
+            return match TokenStream::from_str(approved_text) {
+                Ok(approved) if same_tokens(ts.clone(), approved.clone()) => vec![],
+                _ => vec![format!(
+                    "{rel}: differs from the approved text; copy it to crates/xtask-unsafe/src/approved/{name} only with an approved change"
+                )],
+            };
+        }
+    }
     let mut found = vec![];
     if !t.lowering.is_empty() {
         found.push(format!(
@@ -489,6 +527,7 @@ pub fn source_problems(rel: &str, text: &str) -> Vec<String> {
         let where_ = match krate {
             MOBILE => "dn-mobile (only UniFFI's generated code may use it)",
             SANDBOX => "dn-sandbox outside the launcher's two approved functions",
+            PRINT => "dn-print outside src/macos.rs and src/windows.rs",
             _ => "dn-models outside src/winfile.rs",
         };
         found.push(format!("{rel}: `unsafe` in {where_}"));

@@ -1,0 +1,45 @@
+[package]
+name = "dn-print"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Writes a paginated PDF from a webview through each engine's own print path (ADR-0024 A.4). The spike behind it decides whether the `unsafe` exception stands."
+
+[dependencies]
+thiserror.workspace = true
+
+[dev-dependencies]
+# Test-only, never a normal dependency (the lead's condition); the version is exact.
+lopdf = { version = "=0.48.0", default-features = false }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSRunLoop", "NSDate", "NSDictionary", "NSObject", "NSGeometry", "NSValue", "NSEnumerator"] }
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSWindow", "NSResponder", "NSView", "NSPrintInfo", "NSPrintOperation", "NSGraphics", "NSPrinter"] }
+objc2-web-kit = { version = "0.3", features = ["WKWebView", "WKWebViewConfiguration", "WKNavigation", "objc2-app-kit"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.18"
+webkit2gtk = { version = "=2.0.2", features = ["v2_38"] }
+
+[target.'cfg(target_os = "windows")'.dependencies]
+webview2-com = "0.38"
+windows = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Com", "Win32_UI_WindowsAndMessaging"] }
+
+# Not the workspace's `forbid`: macos.rs and windows.rs call the engines' own print APIs
+# (ADR-0024 A.4, owner question 2). `deny` everywhere else; crates/xtask-unsafe allows
+# `unsafe` only in those two files, which must be exactly the approved text.
+[lints.rust]
+unsafe_code = "deny"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+
+# The engines want the main thread (WKWebView, WebView2's message loop, GTK), which the
+# default test harness doesn't give, so this target has its own `main`.
+[[test]]
+name = "engines"
+harness = false
