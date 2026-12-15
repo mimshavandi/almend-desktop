@@ -417,8 +417,6 @@ impl McpClient {
         refs: &std::collections::BTreeMap<String, crate::config::ValueRef>,
         resolved: &[(String, String)],
     ) {
-        self.secrets_known
-            .store(true, std::sync::atomic::Ordering::SeqCst);
         // Replace, not extend: each (re)connect resolves the full set again.
         if let Ok(mut v) = self.secret_values.lock() {
             *v = resolved
@@ -434,6 +432,10 @@ impl McpClient {
                 })
                 .flatten()
                 .collect();
+            // Only now: a reader that sees `secrets_known` finds the whole list (a poisoned
+            // lock leaves it unset, so nothing is kept).
+            self.secrets_known
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 

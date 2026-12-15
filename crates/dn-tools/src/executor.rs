@@ -1760,12 +1760,14 @@ impl Executor {
     /// resolved (T-STORE-11).
     pub fn forget_conversation(&self, conversation_id: &str) -> Result<usize, CoreError> {
         let scope = format!("conv:{conversation_id}");
-        let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope))?;
-        // The chat's activity rows go with it.
-        self.with_ledger("activity", |c| {
+        let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope));
+        // The chat's activity rows go with it, even when the ledger delete failed.
+        let rows = self.with_ledger("activity", |c| {
             activity::delete_for_conversation(c, conversation_id)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
-        })?;
+        });
+        let n = n?;
+        rows?;
         Ok(n)
     }
 
