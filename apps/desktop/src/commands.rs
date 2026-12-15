@@ -330,6 +330,7 @@ pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) ->
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
+    state.forget_grants_model(conversation_id);
     blocking(&state, move |s| {
         store::delete_conversation(&*s.db()?, conversation_id)?;
         // Out of the chat search at once, not only when it's purged at the next start.

@@ -142,7 +142,9 @@ fn reset_grants(
     model: &ModelRef,
     held: bool,
 ) -> bool {
-    if previous.is_none_or(|p| p == model.to_string()) {
+    // No model recorded (a grant given outside a turn, such as "Search again") counts as
+    // another model: the grants end rather than outlive a change nobody saw (#878).
+    if previous == Some(model.to_string().as_str()) {
         return false;
     }
     gate.clear_conversation(&format!("conv:{conversation_id}")) > 0 || held
@@ -1445,10 +1447,6 @@ mod tests {
             &model,
             false
         ));
-        assert!(
-            !reset_grants(&gate, conv, None, &model, false),
-            "a new chat has none"
-        );
         assert!(!asks_again(&gate, conv));
         assert!(reset_grants(
             &gate,
@@ -1479,6 +1477,28 @@ mod tests {
         let gate = granted_gate(conv.id).await;
         assert!(reset_grants(&gate, conv.id, previous.as_deref(), &b, false));
         assert!(asks_again(&gate, conv.id));
+    }
+
+    #[tokio::test]
+    async fn a_grant_given_outside_a_turn_ends_at_the_next_turn() {
+        // "Search again" runs a tool under conv:<id> with no turn, so no model is recorded.
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let gate = granted_gate(conv.id).await;
+        let model: ModelRef = "local:dev-fake".parse().unwrap();
+        let previous = swap_grants_model(&st, conv.id, &model);
+        assert_eq!(previous, None);
+        assert!(reset_grants(
+            &gate,
+            conv.id,
+            previous.as_deref(),
+            &model,
+            false
+        ));
+        assert!(asks_again(&gate, conv.id));
+        // A chat that's gone leaves no model behind.
+        st.forget_grants_model(conv.id);
+        assert!(crate::state::lock(&st.grants_model).is_empty());
     }
 
     #[tokio::test]

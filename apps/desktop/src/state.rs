@@ -1058,6 +1058,7 @@ impl AppState {
     /// start-up does for every tombstone. Blocking. Returns the parts it could not remove.
     pub fn forget_purged_chat(&self, conversation_id: Id) -> Vec<&'static str> {
         self.stop(conversation_id);
+        self.forget_grants_model(conversation_id);
         match self.db() {
             Ok(db) => forget_chat_data(
                 &db,
@@ -1067,6 +1068,11 @@ impl AppState {
             ),
             Err(_) => vec!["its artifacts, skill, sources and tool history"],
         }
+    }
+
+    /// The chat's grants end with it: so does the model they were given under (#878).
+    pub fn forget_grants_model(&self, conversation_id: Id) {
+        lock(&self.grants_model).remove(&conversation_id);
     }
 
     pub fn is_generating(&self, conversation_id: Id) -> bool {

@@ -234,6 +234,7 @@ pub(crate) fn forget_grants_of_chats_using(s: &AppState, prefix: &str) {
                 .filter(|c| c.model.as_deref().is_some_and(|m| m.starts_with(prefix)))
             {
                 exec.gate().clear_conversation(&format!("conv:{}", c.id));
+                s.forget_grants_model(c.id);
             }
         }
         Err(()) => {
