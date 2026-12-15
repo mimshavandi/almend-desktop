@@ -347,7 +347,7 @@ describe("Settings › Node (ADR-0014)", () => {
 
   it("after Forget, a note says when some keys may remain in the keychain", async () => {
     const gone: NodeOverview = { ...paired, online: false, status: null, devices: [] };
-    const note = "This computer forgot the Node, but some of the keys it kept for it may remain in your system keychain.";
+    const note = "This computer forgot the Node, but some of the keys it kept for it may remain in your system's password store.";
     const f = fake(gone, {
       nodeForget: async () => ({ ...none, problem: note }),
     });
@@ -358,7 +358,7 @@ describe("Settings › Node (ADR-0014)", () => {
     await waitFor(() => expect(button.disabled).toBe(false));
     fireEvent.click(button);
     expect(await screen.findByRole("heading", { name: "No Node paired" })).toBeTruthy();
-    expect(screen.getByText(/may remain in your system keychain/)).toBeTruthy();
+    expect(screen.getByText(/may remain in your system's password store/)).toBeTruthy();
   });
 
   it("an online Node doesn't offer Forget (Unpair removes this computer there too)", async () => {

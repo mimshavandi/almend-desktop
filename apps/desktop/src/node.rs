@@ -736,13 +736,27 @@ pub async fn remove_device(state: &std::sync::Arc<AppState>, id: &str) -> IpcRes
 }
 
 /// What Settings › Node says after Forget or Unpair when some of the group keys may remain
-/// in the keychain (the wording is proposed in docs/design/design-system.md §6).
-const KEYS_MAY_REMAIN: &str = "This computer forgot the Node, but some of the keys it kept for it may remain in your system keychain, because their record was damaged. Nothing uses them any more. To remove them, open your keychain app and delete the Almend items whose names start with \u{201c}device/group.\u{201d}";
+/// in the system's password store (wording approved in docs/design/design-system.md §6). The
+/// names of the apps that show them go in only where this build can tell: not on Linux,
+/// where the Secret Service app differs by desktop.
+fn keys_may_remain() -> String {
+    let apps = if cfg!(any(target_os = "macos", target_os = "windows")) {
+        " (Keychain Access on a Mac, Credential Manager on Windows)"
+    } else {
+        ""
+    };
+    format!(
+        "This computer forgot the Node, but some of the keys it kept for it may remain in \
+         your system's password store, because their record was damaged. Nothing uses them \
+         any more. To remove them, delete the Almend items whose names start with \
+         \u{201c}device/group.\u{201d}{apps}."
+    )
+}
 
 /// `view` with the keychain note as its problem when `all_keys` is false.
 fn with_keys_note(mut view: NodeOverview, all_keys: bool) -> NodeOverview {
     if !all_keys {
-        view.problem = Some(KEYS_MAY_REMAIN.to_owned());
+        view.problem = Some(keys_may_remain());
     }
     view
 }
@@ -969,7 +983,8 @@ mod tests {
             assert!(view.paired.is_none(), "{damage}");
             let note = view.problem.expect(damage);
             assert!(
-                note.contains("may remain") && note.contains("device/group."),
+                note.contains("may remain in your system's password store")
+                    && note.contains("device/group."),
                 "{note}"
             );
             assert_eq!(link::recorded_at(&st.db().unwrap()).unwrap(), None);
