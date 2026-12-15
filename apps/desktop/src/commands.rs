@@ -288,6 +288,19 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// Gives a chat another model (#878); the Chat slot stays as it is.
+#[tauri::command]
+pub async fn set_chat_model(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    model: String,
+) -> IpcResult<crate::chat::ModelSwitched> {
+    blocking(&state, move |s| {
+        crate::chat::set_model(s, conversation_id, &model)
+    })
+    .await
+}
+
 /// Picks the skill for a chat (`null` = none). It applies from the next answer on.
 #[tauri::command]
 pub async fn set_chat_skill(
@@ -312,11 +325,12 @@ pub async fn set_chat_skill(
 #[tauri::command]
 pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     chat::stop(&state, conversation_id);
-    // "Always allow in this chat" grants end with the chat.
+    // "Allow for this chat" grants end with the chat.
     if let Some(exec) = &state.executor {
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
+    state.forget_grants_model(conversation_id);
     blocking(&state, move |s| {
         store::delete_conversation(&*s.db()?, conversation_id)?;
         // Out of the chat search at once, not only when it's purged at the next start.

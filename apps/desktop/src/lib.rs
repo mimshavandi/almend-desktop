@@ -321,10 +321,13 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 .as_ref()
                 .map(|l| l.dir().to_path_buf())
                 .unwrap_or_else(dn_models::download::default_models_dir);
-            app.manage(std::sync::Arc::new(voice::Voice::new(
-                models_dir,
-                voice::helper_path(),
-            )));
+            let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
+            // Only an optimisation: a settings error is logged and the app opens anyway.
+            match state.settings() {
+                Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
+                Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
+            }
+            app.manage(voice);
             // Create the window hidden, fit it to the screen's work area (or put it back
             // where it was), then show it (#172, #195).
             window_state::open(app.handle(), &state)?;
@@ -409,6 +412,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::open_skills_folder,
             commands::get_chat_skill,
             commands::set_chat_skill,
+            commands::set_chat_model,
             commands::restore_conversation,
             projects::list_projects,
             projects::create_project,

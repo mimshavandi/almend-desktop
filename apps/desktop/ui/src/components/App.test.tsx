@@ -165,6 +165,7 @@ function fakeApi() {
   const downloads: string[] = [];
   const pauses: string[] = [];
   const chatSkills = new Map<string, string | null>();
+  const modelCalls: [string, string][] = [];
   const answerSkills: { message_id: string; name: string; label: string }[] = [];
   const localRows: LocalModelRow[] = [
     {
@@ -587,6 +588,12 @@ function fakeApi() {
       chatSkills.set(cid, skill);
       return null;
     },
+    setChatModel: async (cid, model) => {
+      modelCalls.push([cid, model]);
+      const c = convs.find((x) => x.id === cid);
+      if (c) c.model = model;
+      return { grants_reset: false };
+    },
     sendMessage: async (cid, text, onEvent) => {
       listener = onEvent;
       const u = m(cid, "user", text, "complete");
@@ -595,7 +602,7 @@ function fakeApi() {
       const c = convs.find((x) => x.id === cid);
       if (c) c.title = text;
       const sk = chatSkills.get(cid);
-      return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null };
+      return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
     },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
@@ -692,6 +699,7 @@ function fakeApi() {
   };
   return {
     api,
+    modelCalls,
     launch,
     chat,
     project,
@@ -1099,6 +1107,145 @@ describe("App", () => {
     expect(document.getElementById("composer-disclosure")).toBeTruthy();
   });
 
+  it("says so when a turn with another model reset the chat's allowed tools", async () => {
+    const { api } = fakeApi();
+    const send = api.sendMessage;
+    api.sendMessage = async (...args) => ({ ...(await send(...args)), grants_reset: true });
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
+  });
+
+  describe("a model per chat (#878)", () => {
+    /** The fixture's catalog with another local model and a provider model without a key. */
+    function withModels(api: Api, keyed = false) {
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: [
+            ...c.models,
+            { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: keyed, note: null },
+          ],
+        };
+      };
+    }
+
+    async function openPicker() {
+      const trigger = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      return screen.findByRole("menu");
+    }
+
+    it("picks a new chat's model before its first message and keeps the Chat slot", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(modelCalls).toEqual([["id-1", "local:other"]]));
+    });
+
+    it("switches an open chat, says so in the chat, and offers Set up for a model without a key", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      modelCalls.length = 0;
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      let menu = await openPicker();
+      expect(within(menu).getByRole("menuitem", { name: /gpt-5, not set up/ })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      await waitFor(() => expect(modelCalls).toEqual([[conv.id, "local:other"]]));
+      expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
+      menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /gpt-5/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
+      expect(modelCalls).toHaveLength(1);
+    });
+
+    it("a chat whose model is gone offers Choose another model, which opens the picker", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      api.sendMessage = async () => {
+        throw { code: "model_unavailable", message: "This chat's model isn't available. Choose another model.", recovery: [] };
+      };
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("button", { name: "Choose another model" }));
+      expect(await screen.findByRole("menu")).toBeTruthy();
+    });
+
+    it("a model picked before attaching a file is the new chat's, and its provider is named", async () => {
+      const { api, modelCalls, chat } = fakeApi();
+      withModels(api, true);
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      chat.pick = [{ name: "orders.csv", size: 676 }];
+      fireEvent.click(await screen.findByRole("button", { name: "Attach a data file" }));
+      expect(await screen.findByText("orders.csv")).toBeTruthy();
+      await waitFor(() => expect(modelCalls).toEqual([["id-1", "byok:openai:gpt-5"]]));
+      expect(screen.getByText(/OpenAI gets what the data tools compute/)).toBeTruthy();
+    });
+
+    it("consent finishes the switch in the chat it was asked for", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api, true);
+      const a = await api.createConversation(null);
+      const b = await api.createConversation(null);
+      await api.renameConversation(a.id, "Chat A");
+      await api.renameConversation(b.id, "Chat B");
+      let refused = false;
+      const set = api.setChatModel;
+      api.setChatModel = async (cid, model) => {
+        if (!refused) {
+          refused = true;
+          throw { code: "consent_needed", message: "This chat has content from Gmail.", consent: { server_id: "gmail", name: "Gmail" } };
+        }
+        return set(cid, model);
+      };
+      api.setCloudConsent = async (_id, allowed) => ({ allowed, asked: true });
+      modelCalls.length = 0;
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: "Chat A" }));
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /gpt-5/ }));
+      expect(await screen.findByText("Can Gmail's content go to your cloud chat model?")).toBeTruthy();
+      // Another chat opens while the question is up.
+      const other = screen.getByRole("button", { name: "Chat B", hidden: true });
+      fireEvent.click(other);
+      await waitFor(() => expect(other.getAttribute("aria-current")).toBe("page"));
+      fireEvent.click(screen.getByRole("button", { name: "Allow for cloud models" }));
+      await waitFor(() => expect(modelCalls).toEqual([[a.id, "byok:openai:gpt-5"]]));
+    });
+
+    it("can't switch while a reply streams", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() =>
+        expect((screen.getByRole("button", { name: /^Model for this chat:/ }) as HTMLButtonElement).disabled).toBe(true),
+      );
+      expect(screen.getByRole("button", { name: /Wait for the reply to finish, or stop it/ })).toBeTruthy();
+    });
+  });
+
   it("keeps the prompt when sending fails", async () => {
     const { api } = fakeApi();
     api.sendMessage = async () => {
@@ -1454,7 +1601,7 @@ describe("App", () => {
     const card = await screen.findByTestId("approval-card");
     expect(card.textContent).toContain('"path": "notes/todo.md"');
     expect(screen.getByText("Changes local data")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Always allow in this chat/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeTruthy();
     expect(f.responses).toEqual([]);
     // Keys in the first 500 ms after the card appears are ignored.
     fireEvent.keyDown(card, { key: "Enter", metaKey: true, ctrlKey: true });
@@ -1468,7 +1615,7 @@ describe("App", () => {
     // Destructive: no "always allow"; Esc denies.
     act(() => f.approve({ type: "requested", prompt: prompt("destructive") }));
     const card2 = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
     await act(() => new Promise((r) => setTimeout(r, 550)));
     fireEvent.keyDown(card2, { key: "Escape" });
     await waitFor(() => expect(f.responses[1]).toEqual(["r-destructive", "deny"]));
@@ -1497,7 +1644,7 @@ describe("App", () => {
       }),
     );
     const card = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
     const why = screen.getByTestId("approval-why");

@@ -64,4 +64,27 @@ describe("RateLimitedMessage", () => {
     expect(limitDetail(limit({ used: null, of: null }))).toBe("The request limit is reached.");
     expect(limitDetail(limit({ kind: "unknown" }))).toBeNull();
   });
+
+  it("after the chat switched model, Send again works at once and nothing is sent by itself", () => {
+    const onRetry = vi.fn();
+    render(
+      <TooltipProvider>
+        <RateLimitedMessage
+          message="groq is limiting requests."
+          limit={limit()}
+          receivedAt={Date.now()}
+          canRetry
+          onRetry={onRetry}
+          onChooseModel={vi.fn()}
+          switched
+        />
+      </TooltipProvider>,
+    );
+    expect(onRetry).not.toHaveBeenCalled();
+    expect(screen.queryByRole("button", { name: "Choose another model" })).toBeNull();
+    const again = screen.getByRole("button", { name: "Send again" }) as HTMLButtonElement;
+    expect(again.disabled).toBe(false);
+    fireEvent.click(again);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });

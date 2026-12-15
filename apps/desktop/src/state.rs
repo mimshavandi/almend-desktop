@@ -213,6 +213,9 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
+    /// here, not read from the chat, whose model can also change by sync.
+    pub grants_model: Mutex<HashMap<Id, String>>,
     live: Mutex<HashMap<Id, Live>>,
     removed_keys: Mutex<HashMap<String, RemovedKey>>,
     removed_servers: Mutex<HashMap<String, RemovedServer>>,
@@ -379,6 +382,7 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
             removed_servers: Mutex::new(HashMap::new()),
@@ -947,9 +951,14 @@ impl AppState {
             }
         }
         // Sync with the Node ends first: its group keys are found through the chain.
-        if let Err(e) = crate::node_sync::leave(self) {
-            tracing::warn!("could not end sync with the Node: {e}");
-            failed.push("sync data");
+        match crate::node_sync::leave(self) {
+            Ok(true) => {}
+            // Some group keys may remain in the keychain: the same note as any key left.
+            Ok(false) => keys_ok = false,
+            Err(e) => {
+                tracing::warn!("could not end sync with the Node: {e}");
+                failed.push("sync data");
+            }
         }
         // This computer's device keys (Settings › Node): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
@@ -1049,6 +1058,7 @@ impl AppState {
     /// start-up does for every tombstone. Blocking. Returns the parts it could not remove.
     pub fn forget_purged_chat(&self, conversation_id: Id) -> Vec<&'static str> {
         self.stop(conversation_id);
+        self.forget_grants_model(conversation_id);
         match self.db() {
             Ok(db) => forget_chat_data(
                 &db,
@@ -1058,6 +1068,11 @@ impl AppState {
             ),
             Err(_) => vec!["its artifacts, skill, sources and tool history"],
         }
+    }
+
+    /// The chat's grants end with it: so does the model they were given under (#878).
+    pub fn forget_grants_model(&self, conversation_id: Id) {
+        lock(&self.grants_model).remove(&conversation_id);
     }
 
     pub fn is_generating(&self, conversation_id: Id) -> bool {
@@ -1709,7 +1724,8 @@ mod tests {
         assert!(gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
         ));
         let evs = seen.lock().unwrap();
         assert!(matches!(evs[0], ToolEvent::Requested { .. }));
@@ -1744,7 +1760,8 @@ mod tests {
         assert!(!gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::Destructive
         ));
     }
 
