@@ -1,7 +1,7 @@
-The token patterns in `src/redact.rs` are a selection of the rules in Gitleaks
+The token patterns in `src/gitleaks_rules.tsv` (loaded by `src/redact.rs`) are a selection of the rules in Gitleaks
 (https://github.com/gitleaks/gitleaks), `config/gitleaks.toml` at commit
-09242ce9c8a60d9b051fc2d166f9e849b88c7ac0 (2025-11-20, between v8.29.1 and v8.30.0), 36 of its rules, with the changes
-`src/redact.rs` lists. The patterns marked "ours" there are not Gitleaks'.
+09242ce9c8a60d9b051fc2d166f9e849b88c7ac0 (2025-11-20, between v8.29.1 and v8.30.0), 36 of its 222 rules, copied unchanged by id,
+with the one change `src/redact.rs` lists. The patterns marked "ours" there are not Gitleaks'.
 
 MIT License
 

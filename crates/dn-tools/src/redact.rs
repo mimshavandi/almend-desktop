@@ -2,8 +2,9 @@
 //!
 //! Three things are removed, whatever tool the arguments were for:
 //! - anything shaped like a known key or token: a selection of Gitleaks' rules (36 of the
-//!   config's rules; MIT, see `NOTICE`), taken from `config/gitleaks.toml` at commit
-//!   `09242ce9c8a60d9b051fc2d166f9e849b88c7ac0` (2025-11-20, between v8.29.1 and v8.30.0).
+//!   222 in the config; MIT, see `NOTICE`), kept in `gitleaks_rules.tsv`, which was copied by
+//!   id from `config/gitleaks.toml` at commit `09242ce9c8a60d9b051fc2d166f9e849b88c7ac0`
+//!   (2025-11-20, between v8.29.1 and v8.30.0). The file is loaded, never retyped here.
 //!   Changes: where
 //!   a rule ends in a delimiter (a quote, a space, `;`) and captures the token in a group, only
 //!   the token is replaced; and the `pypi-upload-token` repeat `{50,1000}` is `{50,}` (the
@@ -26,120 +27,11 @@ use std::sync::OnceLock;
 const REDACTED: &str = "[redacted]";
 const BACKTRACK_LIMIT: usize = 1_000_000;
 
-/// `(id, pattern)`: Gitleaks' rules (see the module for what is changed), then ours.
-const RULES: &[(&str, &str)] = &[
-    (
-        "aws-access-token",
-        r#"\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b"#,
-    ),
-    ("github-pat", r#"ghp_[0-9a-zA-Z]{36}"#),
-    ("github-fine-grained-pat", r#"github_pat_\w{82}"#),
-    ("github-oauth", r#"gho_[0-9a-zA-Z]{36}"#),
-    ("github-app-token", r#"(?:ghu|ghs)_[0-9a-zA-Z]{36}"#),
-    ("github-refresh-token", r#"ghr_[0-9a-zA-Z]{36}"#),
-    ("gitlab-pat", r#"glpat-[\w-]{20}"#),
-    (
-        "slack-bot-token",
-        r#"xoxb-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*"#,
-    ),
-    (
-        "slack-user-token",
-        r#"xox[pe](?:-[0-9]{10,13}){3}-[a-zA-Z0-9-]{28,34}"#,
-    ),
-    ("slack-app-token", r#"(?i)xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+"#),
-    (
-        "slack-webhook-url",
-        r#"(?:https?://)?hooks.slack.com/(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,56}"#,
-    ),
-    (
-        "stripe-access-token",
-        r#"\b((?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99})(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "openai-api-key",
-        r#"\b(sk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})\b|sk-[a-zA-Z0-9]{20}T3BlbkFJ[a-zA-Z0-9]{20})(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "anthropic-api-key",
-        r#"\b(sk-ant-api03-[a-zA-Z0-9_\-]{93}AA)(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "gcp-api-key",
-        r#"\b(AIza[\w-]{35})(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "private-key",
-        r#"(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----"#,
-    ),
-    (
-        "jwt",
-        r#"\b(ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?)(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "npm-access-token",
-        r#"(?i)\b(npm_[a-z0-9]{36})(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "sendgrid-api-token",
-        r#"\b(SG\.(?i)[a-z0-9=_\-\.]{66})(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    ("twilio-api-key", r#"SK[0-9a-fA-F]{32}"#),
-    (
-        "huggingface-access-token",
-        r#"\b(hf_(?i:[a-z]{34}))(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "digitalocean-pat",
-        r#"\b(dop_v1_[a-f0-9]{64})(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    ("shopify-access-token", r#"shpat_[a-fA-F0-9]{32}"#),
-    (
-        "hashicorp-tf-api-token",
-        r#"(?i)[a-z0-9]{14}\.(?-i:atlasv1)\.[a-z0-9\-_=]{60,70}"#,
-    ),
-    ("pypi-upload-token", r#"pypi-AgEIcHlwaS5vcmc[\w-]{50,}"#),
-    ("linear-api-key", r#"lin_api_(?i)[a-z0-9]{40}"#),
-    (
-        "notion-api-token",
-        r#"\b(ntn_[0-9]{11}[A-Za-z0-9]{32}[A-Za-z0-9]{3})(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "anthropic-admin-api-key",
-        r#"\b(sk-ant-admin01-[a-zA-Z0-9_\-]{93}AA)(?:[\x60'"\s;]|\\[nr]|$)"#,
-    ),
-    (
-        "curl-auth-header",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    (
-        "curl-auth-user",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    (
-        "slack-legacy-bot-token",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    (
-        "slack-legacy-token",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    (
-        "slack-legacy-workspace-token",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    (
-        "slack-config-access-token",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    (
-        "slack-config-refresh-token",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    (
-        "telegram-bot-api-token",
-        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
-    ),
-    // Ours from here.
+/// Gitleaks' rules: `id<TAB>regex` lines (see the module).
+const GITLEAKS_RULES: &str = include_str!("gitleaks_rules.tsv");
+
+/// `(id, pattern)`: ours, for what a token rule can't know.
+const OUR_RULES: &[(&str, &str)] = &[
     (
         "url-password",
         r#"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:([^\s/@]+)@"#,
@@ -192,14 +84,31 @@ const NUMERIC_SECRET_PARTS: &[&str] = &["password", "passwd"];
 /// A name that says how long or how many, not what: its number is no secret.
 const NOT_A_SECRET_NUMBER: &[&str] = &["length", "len", "count", "size", "max", "min"];
 
+/// The patterns, in order: Gitleaks' (with the one change), then ours.
+fn patterns() -> impl Iterator<Item = (&'static str, String)> {
+    let gitleaks = GITLEAKS_RULES
+        .lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .filter_map(|l| l.split_once('\t'))
+        .map(|(id, re)| {
+            // The bounded count is too big for the engine's size limit.
+            let re = if id == "pypi-upload-token" {
+                re.replace("{50,1000}", "{50,}")
+            } else {
+                re.to_owned()
+            };
+            (id, re)
+        });
+    gitleaks.chain(OUR_RULES.iter().map(|(id, re)| (*id, (*re).to_owned())))
+}
+
 fn rules() -> Option<&'static [Regex]> {
     static RULES_COMPILED: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
     RULES_COMPILED
         .get_or_init(|| {
-            RULES
-                .iter()
+            patterns()
                 .map(|(_, p)| {
-                    RegexBuilder::new(p)
+                    RegexBuilder::new(&p)
                         .backtrack_limit(BACKTRACK_LIMIT)
                         .build()
                         .ok()
@@ -253,12 +162,34 @@ fn blank(v: &mut Value, numbers: bool) {
     }
 }
 
-fn walk(v: &mut Value, rules: &[Regex]) -> Option<()> {
+/// How much text is scanned in all. The stored copy is cut at 4000 characters, so what is
+/// scanned past this never shows; it is cut here so a huge argument can't stall the write.
+const SCAN_BUDGET: usize = 64 * 1024;
+
+/// `text` cut to what is left of the budget (and the budget reduced), `[cut]` when none is.
+fn within_budget(text: &str, budget: &mut usize) -> String {
+    if *budget == 0 {
+        return "[cut]".to_owned();
+    }
+    let mut end = text.len().min(*budget);
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    *budget -= end;
+    if end < text.len() {
+        *budget = 0;
+        format!("{}[cut]", &text[..end])
+    } else {
+        text.to_owned()
+    }
+}
+
+fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize) -> Option<()> {
     match v {
-        Value::String(s) => *s = redact_text(s, rules)?,
+        Value::String(s) => *s = redact_text(&within_budget(s, budget), rules)?,
         Value::Array(a) => {
             for x in a {
-                walk(x, rules)?;
+                walk(x, rules, budget)?;
             }
         }
         Value::Object(m) => {
@@ -269,9 +200,9 @@ fn walk(v: &mut Value, rules: &[Regex]) -> Option<()> {
                 if is_secret_name(&k) {
                     blank(&mut x, is_numeric_secret_name(&k));
                 } else {
-                    walk(&mut x, rules)?;
+                    walk(&mut x, rules, budget)?;
                 }
-                out.insert(redact_text(&k, rules)?, x);
+                out.insert(redact_text(&within_budget(&k, budget), rules)?, x);
             }
             *m = out;
         }
@@ -283,7 +214,7 @@ fn walk(v: &mut Value, rules: &[Regex]) -> Option<()> {
 /// `v` with secrets removed (see the module), or `None` when that couldn't be done: keep
 /// nothing then.
 pub fn redact(mut v: Value) -> Option<Value> {
-    walk(&mut v, rules()?)?;
+    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone())?;
     Some(v)
 }
 
@@ -295,7 +226,14 @@ mod tests {
     #[test]
     fn every_rule_compiles() {
         assert!(rules().is_some());
-        assert_eq!(rules().map(<[Regex]>::len), Some(RULES.len()));
+        assert_eq!(rules().map(<[Regex]>::len), Some(patterns().count()));
+        // The selection: 36 of Gitleaks' rules, each once.
+        let ids: std::collections::BTreeSet<_> = GITLEAKS_RULES
+            .lines()
+            .filter(|l| !l.starts_with('#'))
+            .filter_map(|l| l.split_once('\t').map(|(i, _)| i))
+            .collect();
+        assert_eq!(ids.len(), 36);
     }
 
     // Built from parts, so this file holds no string a scanner would flag.
@@ -320,6 +258,86 @@ mod tests {
         assert!(out.contains("use [redacted] then [redacted]"), "{out}");
         // Only the token goes, not the quote after it.
         assert!(out.contains("is the key"), "{out}");
+    }
+
+    #[test]
+    fn curl_slack_and_telegram_samples_are_replaced() {
+        // Made here from parts, so the source holds no token-shaped string.
+        let d = |n: usize| "7".repeat(n);
+        let a = |n: usize| "aB3dE5gH".chars().cycle().take(n).collect::<String>();
+        // (the Gitleaks rule that must match, the text, the secret that must go)
+        let samples = [
+            (
+                "curl-auth-header",
+                format!("curl -H 'Authorization: Bearer {}' https://x", a(24)),
+                a(24),
+            ),
+            (
+                "curl-auth-header",
+                format!("curl -H \"Authorization: Basic {}\" https://x", a(20)),
+                a(20),
+            ),
+            (
+                "curl-auth-user",
+                format!("curl -u 'bob:{}' https://x", a(16)),
+                a(16),
+            ),
+            (
+                "slack-legacy-bot-token",
+                format!("{}-{}-{}", "xoxb", d(10), a(20)),
+                a(20),
+            ),
+            (
+                "slack-legacy-token",
+                format!("{}-{}-{}-{}-{}", "xoxs", d(9), d(9), d(9), "abcdef12"),
+                "abcdef12".to_owned(),
+            ),
+            (
+                "slack-legacy-workspace-token",
+                format!("{}-{}", "xoxa", a(20)),
+                a(20),
+            ),
+            (
+                "slack-config-access-token",
+                format!("{}.xoxb-1-{}", "xoxe", "A1".repeat(82)),
+                "A1".repeat(82),
+            ),
+            (
+                "slack-config-refresh-token",
+                format!("{}-1-{}", "xoxe", "B2".repeat(73)),
+                "B2".repeat(73),
+            ),
+            (
+                "telegram-bot-api-token",
+                format!("{} = '{}:A{}'", "telegram_token", d(9), a(34)),
+                a(34),
+            ),
+        ];
+        let all: Vec<(&str, String)> = patterns().collect();
+        for (id, text, secret) in samples {
+            let (_, re) = all
+                .iter()
+                .find(|(i, _)| *i == id)
+                .expect("a rule by that id");
+            let re = RegexBuilder::new(re).build().unwrap();
+            assert!(re.is_match(&text).unwrap(), "{id} does not match {text}");
+            let out = redact(json!({"t": text.clone()})).unwrap().to_string();
+            assert!(!out.contains(&secret), "{text} -> {out}");
+        }
+    }
+
+    #[test]
+    fn hostile_input_is_cut_and_does_not_stall() {
+        // Long runs the curl rules and the generic ones backtrack over.
+        let big = format!("curl {}", "-H 'Authorization: x ' ".repeat(20_000));
+        let start = std::time::Instant::now();
+        let out = redact(json!({"a": big, "b": "x".repeat(10_000_000)})).unwrap();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(20),
+            "{:?}",
+            start.elapsed()
+        );
+        assert!(out.to_string().contains("[cut]"));
     }
 
     #[test]
