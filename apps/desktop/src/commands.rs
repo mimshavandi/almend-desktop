@@ -288,6 +288,19 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// Gives a chat another model (#878); the Chat slot stays as it is.
+#[tauri::command]
+pub async fn set_chat_model(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    model: String,
+) -> IpcResult<crate::chat::ModelSwitched> {
+    blocking(&state, move |s| {
+        crate::chat::set_model(s, conversation_id, &model)
+    })
+    .await
+}
+
 /// Picks the skill for a chat (`null` = none). It applies from the next answer on.
 #[tauri::command]
 pub async fn set_chat_skill(

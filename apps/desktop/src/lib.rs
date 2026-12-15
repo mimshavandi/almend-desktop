@@ -409,6 +409,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::open_skills_folder,
             commands::get_chat_skill,
             commands::set_chat_skill,
+            commands::set_chat_model,
             commands::restore_conversation,
             projects::list_projects,
             projects::create_project,
