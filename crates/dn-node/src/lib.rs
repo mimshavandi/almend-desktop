@@ -23,6 +23,7 @@ pub mod addons;
 pub mod config;
 mod connect_messages;
 mod connect_signin;
+mod connect_tools;
 pub mod consent;
 mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
@@ -162,6 +163,7 @@ pub struct Node {
     recheck: Arc<Notify>,
     addon_grants: AddonGrants,
     signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
 }
 
 /// Each add-on of this build, with its live grants (ADR-0014 §6a).
@@ -193,6 +195,19 @@ struct SignedExtras {
 }
 
 impl AddonEntry {
+    /// Whether its consent in force holds the origin `mcp:<server>`.
+    fn grants_origin(&self, server: &str) -> bool {
+        let Ok(origin) = dn_core::origin::OriginId::mcp(server) else {
+            return false;
+        };
+        self.extras
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .origins
+            .iter()
+            .any(|o| o.origin == origin)
+    }
+
     /// Puts a consent in force: grants, origins and cloud choice in one step, with the
     /// database still held by the caller.
     fn set_in_force(&self, grants: dn_plugin_api::Grants, extras: SignedExtras) {
@@ -289,6 +304,7 @@ impl Node {
                 MigrationSet::new("jobs", dn_jobs::migrations()),
                 MigrationSet::new("app_addons", dn_addons::store::migrations()),
                 MigrationSet::new("connect", dn_connect::store::migrations()),
+                MigrationSet::new("tool_ledger", dn_tools::migrations()),
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
@@ -389,6 +405,20 @@ impl Node {
                 .clone()
                 .map(|m| models.source(m, config.addon_models.background_checked.clone())),
         );
+        // The Connect servers' tools: their own connection for the side-effect ledger.
+        let ledger = dn_store::open_connection(&data_dir.join(config::DATABASE_FILE))
+            .map_err(|e| format!("couldn't open the tool ledger: {e}"))?;
+        if let Err(e) = dn_tools::ledger::mark_interrupted(&ledger) {
+            eprintln!("dn node: couldn't check the tool ledger: {e}");
+        }
+        let tools = connect_tools::ConnectTools::new(
+            db.clone(),
+            ledger,
+            store.clone() as Arc<dyn SecretStore>,
+            keys.id(),
+        );
+        tools.set_addons(addon_grants.clone());
+        backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
         let keys = Arc::new(keys);
@@ -444,6 +474,7 @@ impl Node {
             recheck: Arc::new(Notify::new()),
             addon_grants,
             signins: Default::default(),
+            tools,
         })
     }
 
@@ -489,6 +520,7 @@ impl Node {
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
                 signins: self.signins.clone(),
+                tools: self.tools.clone(),
             });
             tokio::spawn(control::serve(
                 self.control,
@@ -546,6 +578,7 @@ impl Node {
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
                 signins: self.signins.clone(),
+                tools: self.tools.clone(),
             };
             tokio::spawn(async move {
                 handle(stream, peer, &shared).await;
@@ -644,6 +677,7 @@ struct Shared {
     /// Woken when pause-all is lifted, so due jobs run at once.
     scheduler: Arc<Scheduler>,
     signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
 }
 
 /// Loads the group (creating it on first start), and brings it in line with the device
@@ -1685,6 +1719,7 @@ mod tests {
         add_device(&dir.0, &laptop.public(), "Laptop");
         let node = started(&dir.0).await;
         let addr = node.local_addr().unwrap();
+        let secrets = Arc::clone(&node.secrets);
         let stop = Arc::new(Notify::new());
         let serving = tokio::spawn(node.serve(stop.clone()));
 
@@ -1756,6 +1791,8 @@ mod tests {
         assert_eq!(servers[0].server, "linear");
         assert_eq!(servers[0].revision, revision(2));
         assert_eq!(servers[0].tools_off, vec!["delete_issue"]);
+        // Added, not signed in yet: the desktop shows "Needs sign-in".
+        assert!(!servers[0].signed_in);
         assert_eq!(servers[0].signer, laptop.id().to_hex());
         // A change that doesn't name the revision is refused; naming it replaces the server.
         assert_eq!(
@@ -1823,9 +1860,36 @@ mod tests {
             outcome(&ask(remove(5, Some([2; 16]))).await),
             "refused:superseded"
         );
+        // A stored sign-in the Node can't cancel at the service (here: unreadable, so no
+        // request is even made) doesn't keep the server: it is removed, the tokens are
+        // deleted, and the person is told to remove Almend's access themselves.
+        secrets
+            .set(
+                &dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id("linear")),
+                &dn_secrets::Secret::new("not json"),
+            )
+            .unwrap();
+        let Message::ConnectApplied {
+            server, warning, ..
+        } = ask(remove(6, Some([4; 16]))).await
+        else {
+            panic!("expected the removal to apply");
+        };
+        assert_eq!(server, "linear");
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("couldn't cancel this sign-in at")
+                    && w.contains("account settings")),
+            "{warning:?}"
+        );
         assert_eq!(
-            outcome(&ask(remove(6, Some([4; 16]))).await),
-            "applied:linear:"
+            secrets
+                .get(&dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id(
+                    "linear"
+                )))
+                .unwrap(),
+            None
         );
         assert_eq!(
             outcome(&ask(remove(7, None)).await),
@@ -1835,6 +1899,91 @@ mod tests {
             panic!("expected the servers");
         };
         assert!(servers.is_empty());
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// A removal that names an old revision is refused before anything is ended: the tokens of
+    /// the server in force stay where they are.
+    #[tokio::test]
+    async fn a_stale_removal_leaves_the_tokens_in_place() {
+        use dn_connect::remove::RemoveBody;
+        use dn_connect::server::ServerBody;
+        let dir = TempDir::new("connect-stale");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let (node_id, node_key) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            (m.id, m.keys.ed25519)
+        };
+        let laptop = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let secrets = node.secrets.clone();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+        let ask = |m: Message| send_one(addr, &laptop, &node_key, m);
+        let reason = |m: &Message| match m {
+            Message::ConnectApplied { .. } => "applied".to_owned(),
+            Message::ConnectRefused { reason, .. } => reason.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+
+        let catalogue = include_str!("../../../apps/desktop/connect/catalogue.json");
+        let sig = include_str!("../../../apps/desktop/connect/catalogue.json.sig").trim();
+        let (m, s) = ServerBody {
+            node: node_id,
+            signer: laptop.id(),
+            signed_at: dn_store::now_ms() - 1_000,
+            nonce: [2; 16],
+            replaces: None,
+            catalogue: catalogue.into(),
+            catalogue_sig: sig.into(),
+            entry: "linear".into(),
+            client_id: None,
+            tools_off: Vec::new(),
+        }
+        .sign(&laptop)
+        .unwrap();
+        let added = ask(Message::ConnectServer {
+            message: dn_sync::b64::encode(&m),
+            signature: dn_sync::b64::encode(&s),
+        })
+        .await;
+        assert_eq!(reason(&added), "applied");
+
+        let token = dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id("linear"));
+        secrets
+            .set(&token, &dn_secrets::Secret::new("a-token"))
+            .unwrap();
+        for (nonce, replaces) in [(5u8, None), (6, Some([9; 16]))] {
+            let (m, s) = RemoveBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                server: "linear".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            let answer = ask(Message::ConnectRemove {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            })
+            .await;
+            assert_eq!(reason(&answer), "superseded");
+            assert!(
+                secrets.get(&token).unwrap().is_some(),
+                "the tokens survived a stale removal"
+            );
+        }
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert_eq!(servers.len(), 1);
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
     }
@@ -2959,6 +3108,56 @@ mod tests {
         assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
     }
 
+    /// An add-on may use a Connect server's tools only while its consent in force holds the
+    /// origin `mcp:<server>`: not without it, not for another server, not after it is taken
+    /// away.
+    #[test]
+    fn an_addon_uses_a_server_only_with_its_grant() {
+        let id = dn_plugin_api::PluginId::new("twin").unwrap();
+        let entry = AddonEntry {
+            manifest: dn_plugin_api::PluginManifest::new(id.clone(), "Twin", "1.0.0"),
+            grants: dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+            extras: Arc::new(Mutex::new(SignedExtras::default())),
+            running: true,
+            not_running: None,
+        };
+        let addons: AddonGrants = Arc::from(vec![entry]);
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        assert!(!tools.may_use(&id, "linear"), "nothing set up refuses");
+        tools.set_addons(addons.clone());
+        assert!(!tools.may_use(&id, "linear"), "no grant refuses");
+        addons[0].set_in_force(
+            dn_plugin_api::Grants::none(),
+            SignedExtras {
+                origins: vec![dn_addons::load::GrantedOrigin {
+                    origin: dn_core::origin::OriginId::mcp("linear").unwrap(),
+                    cloud: false,
+                }],
+                models_cloud: false,
+            },
+        );
+        assert!(tools.may_use(&id, "linear"));
+        assert!(!tools.may_use(&id, "notion"), "another server refuses");
+        let other = dn_plugin_api::PluginId::new("brief").unwrap();
+        assert!(!tools.may_use(&other, "linear"), "another add-on refuses");
+        addons[0].clear_in_force();
+        assert!(
+            !tools.may_use(&id, "linear"),
+            "a consent taken away refuses"
+        );
+    }
+
     /// A pairing that fails after the device was listed takes it off again with the consents
     /// it signed in that moment and the grants from them (both rollback paths call this).
     #[tokio::test]
@@ -3030,6 +3229,7 @@ mod tests {
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
             signins: node.signins.clone(),
+            tools: node.tools.clone(),
         };
         let failing = shared(Arc::new(NoWrites(node.secrets.clone())));
         assert!(remove_member(&failing, laptop.id(), node.keys.id()).is_err());
@@ -3068,6 +3268,7 @@ mod tests {
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
             signins: node.signins.clone(),
+            tools: node.tools.clone(),
         }
     }
 

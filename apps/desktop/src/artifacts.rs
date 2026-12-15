@@ -657,10 +657,38 @@ pub struct ArtifactTools {
     pub sink: Arc<dyn EventSink>,
 }
 
+/// What `artifact_guide` returns for `args`: the named guide, or an error that lists them.
+/// The name picks a guide from a fixed list (the crate's `artifact-doc`, the `artifact-*`
+/// skills); it never names a path.
+fn guide_output(
+    skills: &crate::skills::Library,
+    args: &serde_json::Value,
+    local: bool,
+) -> ToolOutput {
+    let Some(name) = args.get("name").and_then(|n| n.as_str()) else {
+        return ToolOutput::error("Give the `name` of the guide to read.");
+    };
+    if name == dn_artifacts::protocol::GUIDE_DOC {
+        return ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE);
+    }
+    match skills.guide(name, local) {
+        Ok(text) => ToolOutput::text(text),
+        Err(message) => ToolOutput::error(message),
+    }
+}
+
 impl ArtifactTools {
     fn specs(&self) -> Vec<ToolSpec> {
+        let guides = self.state.skills.guides();
         dn_artifacts::tool_specs()
             .into_iter()
+            .map(|s| {
+                if s.name == dn_artifacts::protocol::TOOL_GUIDE {
+                    dn_artifacts::protocol::guide_spec(&guides)
+                } else {
+                    s
+                }
+            })
             .filter(|s| {
                 capability_id(&s.name).is_some_and(|c| self.state.agent.manifest.allows_tool(&c))
             })
@@ -766,7 +794,11 @@ impl RunTools {
                 )));
             };
             if call.name == dn_artifacts::protocol::TOOL_GUIDE {
-                return Ok(ToolOutput::text(dn_artifacts::protocol::DOC_GUIDE));
+                let local = self
+                    .gate
+                    .as_ref()
+                    .is_some_and(|g| g.locality != dn_core::origin::Locality::Cloud);
+                return Ok(guide_output(&a.state.skills, &call.arguments, local));
             }
             let state = Arc::clone(&a.state);
             let (conversation_id, message_id) = (a.conversation_id, a.message_id);
@@ -830,6 +862,23 @@ fn capped(state: &AppState, call: &ToolCall, ctx: &ToolContext, out: ToolOutput)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guide_tool_serves_the_doc_guide_and_refuses_what_it_does_not_know() {
+        use serde_json::json;
+        let lib = crate::skills::Library::default();
+        let doc = guide_output(&lib, &json!({"name": "artifact-doc"}), false);
+        assert!(!doc.is_error);
+        assert!(format!("{:?}", doc.content).contains("almend.doc/1"));
+        for args in [
+            json!({}),
+            json!({"name": 3}),
+            json!({"name": "../x"}),
+            json!({"name": "nope"}),
+        ] {
+            assert!(guide_output(&lib, &args, false).is_error, "{args}");
+        }
+    }
 
     fn req(uri: &str) -> Request<Vec<u8>> {
         Request::builder().uri(uri).body(vec![]).unwrap()

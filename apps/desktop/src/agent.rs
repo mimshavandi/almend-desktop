@@ -192,6 +192,21 @@ impl Agent {
         Some(self.resolve_preferred(slot, preference, models, keys))
     }
 
+    /// The model a chat answers with (#878): the one the chat holds, or, for a chat that has
+    /// none yet, the Chat slot's. A chat's own model never falls back to the slot's.
+    pub fn resolve_for_chat(
+        &self,
+        settings: &Settings,
+        models: &ModelRegistry,
+        keys: &KeyCheck,
+        chat: Option<ModelRef>,
+    ) -> Result<ModelRef, IpcError> {
+        match chat {
+            Some(m) => self.resolve_preferred(self.chat_slot(), m, models, keys),
+            None => self.resolve_model(settings, models, keys),
+        }
+    }
+
     fn resolve_preferred(
         &self,
         slot: ModelSlot,

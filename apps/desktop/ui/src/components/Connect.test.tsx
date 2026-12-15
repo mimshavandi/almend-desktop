@@ -23,6 +23,7 @@ const entry = (over: Partial<ConnectEntryView> = {}): ConnectEntryView => ({
   sign_in: "oauth",
   own_app_ready: false,
   server_id: null,
+  node_ok: true,
   ...over,
 });
 

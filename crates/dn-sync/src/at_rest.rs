@@ -630,6 +630,25 @@ impl Sealed {
         }
     }
 
+    /// A removal of the held message `have`, if `row` (from `m`) is one: the same chat, role
+    /// and time, and what [`sync_rows::removal_of`] accepts.
+    fn removal_of(
+        have: &Map<String, Value>,
+        m: &Map<String, Value>,
+        row: &MessageRow,
+    ) -> Option<sync_rows::Removed> {
+        let same = |f: &str| have.get(f) == m.get(f);
+        if !(same("conversation_id") && same("role") && same("created_at")) {
+            return None;
+        }
+        let calls = have
+            .get("tool_calls")
+            .and_then(Value::as_str)
+            .unwrap_or("[]");
+        let origins = have.get("origins").and_then(Value::as_str);
+        sync_rows::removal_of(calls, origins, row)
+    }
+
     fn get(&self, conn: &Connection, id: &str) -> Result<Option<Map<String, Value>>> {
         let name = self.name();
         let sealed: Option<Vec<u8>> = conn
@@ -708,6 +727,20 @@ impl Collection for Sealed {
     fn read(&self, conn: &Connection, id: &str) -> Result<Option<Map<String, Value>>> {
         self.get(conn, id)
     }
+    fn accepts_removal(
+        &self,
+        conn: &Connection,
+        id: &str,
+        fields: &Map<String, Value>,
+    ) -> Result<bool> {
+        let (Spec::Messages, Some(have)) = (self.spec, self.get(conn, id)?) else {
+            return Ok(true);
+        };
+        let Ok((row, m)) = checked::<MessageRow>(None, id, fields) else {
+            return Ok(false);
+        };
+        Ok(sync_rows::check_message(&row).is_ok() && Self::removal_of(&have, &m, &row).is_some())
+    }
     fn write(
         &self,
         conn: &Connection,
@@ -730,8 +763,13 @@ impl Collection for Sealed {
                 self.put(conn, id, row.project_id.as_deref(), &m, written)
             }
             Spec::Messages => {
-                let (row, m): (MessageRow, _) = checked(None, id, fields)?;
+                let (row, mut m): (MessageRow, _) = checked(None, id, fields)?;
                 sync_rows::check_message(&row).map_err(store_err)?;
+                // The Node keeps the cleaned list, not the sender's text.
+                if let Some(c) = &row.web_citations {
+                    let clean = sync_rows::clean_citations(c).map_err(store_err)?;
+                    m.insert("web_citations".into(), Value::String(clean));
+                }
                 let chat: Option<i64> = conn
                     .query_row(
                         "SELECT 1 FROM sync_node_records WHERE collection = 'chat' AND id = ?1",
@@ -745,9 +783,33 @@ impl Collection for Sealed {
                         row.conversation_id
                     )));
                 }
-                // A message already here is left as it is (messages never change).
-                if self.get(conn, id)?.is_some() {
-                    return Ok(());
+                // A message already here is left as it is (messages never change), except
+                // that a removal reaches it: its content, tool-call arguments and citations
+                // go, so a device that starts from the Node's copy gets none (ADR-0022).
+                if let Some(mut have) = self.get(conn, id)? {
+                    let removal = written.iter().any(|w| w.field == records::REDACTED);
+                    if !removal {
+                        return Ok(());
+                    }
+                    let Some(kept) = Self::removal_of(&have, &m, &row) else {
+                        return Err(SyncError::Protocol(
+                            "a removal that changes more than content",
+                        ));
+                    };
+                    if have.get("redacted_at").is_none_or(Value::is_null) {
+                        // What is kept is built here, never copied from the sender.
+                        have.insert("content".into(), Value::String(kept.content));
+                        have.insert("tool_calls".into(), Value::String(kept.tool_calls));
+                        have.insert("error".into(), Value::Null);
+                        have.remove("web_citations");
+                        for f in ["redacted_at", "updated_at"] {
+                            if let Some(v) = m.get(f) {
+                                have.insert(f.to_owned(), v.clone());
+                            }
+                        }
+                    }
+                    // Sealed again either way, so the bookkeeping written with it still opens.
+                    return self.put(conn, id, Some(&row.conversation_id), &have, written);
                 }
                 self.put(conn, id, Some(&row.conversation_id), &m, written)
             }
@@ -935,6 +997,25 @@ mod tests {
     const PROJECTS: usize = 0;
     const CHATS: usize = 1;
     const MESSAGES: usize = 2;
+
+    /// Marks a message as made of a connected service's content (so it may be removed), and
+    /// returns the text a removal leaves.
+    fn tag_and_marker(conn: &Connection, id: &str) -> String {
+        let o = dn_core::origin::Origins::one(
+            dn_core::origin::OriginId::new("mcp:gmail").unwrap(),
+            dn_core::origin::Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        )
+        .to_json();
+        conn.execute(
+            "UPDATE store_messages SET origins = ?2 WHERE id = ?1",
+            params![id, o],
+        )
+        .unwrap();
+        serde_json::json!([{ "type": "text", "text": dn_core::origin::MARKER_REVOKED }]).to_string()
+    }
 
     /// Every byte the Node's database holds, as text, to look for what must not be there.
     fn dump(conn: &Connection) -> String {
@@ -1174,6 +1255,148 @@ mod tests {
                 .read(&node.conn, &m.id.to_string())
                 .is_err()
         );
+    }
+
+    /// A redaction made after a message reached the Node reaches its sealed copy, so a device
+    /// that bootstraps from the Node gets no content (ADR-0022).
+    #[test]
+    fn a_redaction_reaches_the_nodes_copy_of_a_message() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("a secret answer")).unwrap();
+        let marker = tag_and_marker(&a.conn, &m.id.to_string());
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        assert!(
+            node.read(MESSAGES, m.id).unwrap()["content"]
+                .to_string()
+                .contains("secret")
+        );
+        // The same message is redacted on A (as a removal by origin does).
+        a.conn
+            .execute(
+                "UPDATE store_messages SET content = ?2, web_citations = '[]', redacted_at = 5, updated_at = 5
+                 WHERE id = ?1",
+                params![m.id.to_string(), marker],
+            )
+            .unwrap();
+        node.take(&a.send(&key, NOW + 1), &key, &members, NOW + 1);
+        let got = node.read(MESSAGES, m.id).unwrap();
+        assert!(!got["content"].to_string().contains("secret"), "{got:?}");
+        assert_eq!(got["redacted_at"], 5);
+    }
+
+    /// A device that starts from the Node's snapshot after a redaction gets no content, and
+    /// the redaction isn't sent back again.
+    #[test]
+    fn a_new_device_from_the_node_after_a_redaction_has_no_content() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("a secret answer")).unwrap();
+        let marker = tag_and_marker(&a.conn, &m.id.to_string());
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        a.conn
+            .execute(
+                "UPDATE store_messages SET content = ?2, web_citations = '[]', redacted_at = 5, updated_at = 5
+                 WHERE id = ?1",
+                params![m.id.to_string(), marker],
+            )
+            .unwrap();
+        node.take(&a.send(&key, NOW + 1), &key, &members, NOW + 1);
+        assert!(a.send(&key, NOW + 2).is_empty(), "sent once");
+        let (_, sealed) = crate::snapshot::build(
+            &node.conn,
+            &node.records.collections(),
+            &node.keys,
+            GROUP,
+            &key,
+        )
+        .unwrap();
+        // A new device B installs it.
+        let b = Dev::new();
+        crate::snapshot::install(
+            &b.conn,
+            &store_collections(),
+            &sealed,
+            &key,
+            &node.keys.public(),
+            GROUP,
+            NOW + 3,
+        )
+        .unwrap();
+        let got = chat::list_messages(&b.conn, c.id).unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(got[0].redacted);
+        assert!(!got[0].text().contains("secret"), "{:?}", got[0].text());
+    }
+
+    /// The Node applies a removal only, and keeps its record readable when it already had it.
+    #[test]
+    fn the_node_applies_only_a_removal_and_stays_readable() {
+        let (mut a, node, key, members) = device_and_node();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::user_text("an answer")).unwrap();
+        let marker = tag_and_marker(&a.conn, &m.id.to_string());
+        node.take(&a.send(&key, NOW), &key, &members, NOW);
+        let fields = records::Messages
+            .read(&a.conn, &m.id.to_string())
+            .unwrap()
+            .unwrap();
+        let w = |seq| Written {
+            field: records::REDACTED,
+            author: a.keys.id(),
+            seq,
+            hlc: crate::hlc::Hlc::from_parts(NOW, 1),
+        };
+        let write = |f: &Map<String, Value>, seq| -> Result<()> {
+            let col = node.records.collections()[MESSAGES];
+            col.write(&node.conn, &m.id.to_string(), f, &[w(seq)])?;
+            // As the engine does right after a write.
+            records::record_field(
+                &node.conn,
+                col,
+                &m.id.to_string(),
+                records::REDACTED,
+                &Value::Null,
+                a.keys.id(),
+                seq,
+                crate::hlc::Hlc::from_parts(NOW, 1),
+            )
+        };
+        // A rewrite under the name of a redaction: refused, the record unchanged.
+        let mut evil = fields.clone();
+        evil.insert("redacted_at".into(), 7.into());
+        evil.insert(
+            "content".into(),
+            r#"[{"type":"text","text":"evil"}]"#.into(),
+        );
+        evil.insert(
+            "tool_calls".into(),
+            r#"[{"id":"c","name":"run","arguments":{"x":1}}]"#.into(),
+        );
+        assert!(write(&evil, 50).is_err());
+        assert!(
+            node.read(MESSAGES, m.id).unwrap()["content"]
+                .to_string()
+                .contains("an answer")
+        );
+        // Moving it to another chat: refused.
+        let mut moved = fields.clone();
+        moved.insert("redacted_at".into(), 7.into());
+        moved.insert("content".into(), marker.clone().into());
+        moved.insert(
+            "conversation_id".into(),
+            dn_core::Id::new().to_string().into(),
+        );
+        assert!(write(&moved, 51).is_err());
+        // The removal itself, then again (already removed): still readable.
+        let mut ok = fields.clone();
+        ok.insert("redacted_at".into(), 7.into());
+        ok.insert("content".into(), marker.clone().into());
+        write(&ok, 52).unwrap();
+        assert_eq!(node.read(MESSAGES, m.id).unwrap()["redacted_at"], 7);
+        // Sent again after it is removed (a device that didn't know): still opens.
+        write(&ok, 53).unwrap();
+        assert_eq!(node.read(MESSAGES, m.id).unwrap()["redacted_at"], 7);
     }
 
     #[test]

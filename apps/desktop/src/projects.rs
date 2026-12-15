@@ -370,6 +370,7 @@ pub async fn delete_project(state: AppStateRef<'_>, project_id: Id) -> IpcResult
         if let Some(exec) = &state.executor {
             exec.gate().clear_conversation(&format!("conv:{c}"));
         }
+        state.forget_grants_model(*c);
     }
     let st = Arc::clone(state.inner());
     files_changed(&st, project_id);

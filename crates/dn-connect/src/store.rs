@@ -17,7 +17,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 /// The tables, append-only.
 pub fn migrations() -> &'static [&'static str] {
-    &["CREATE TABLE connect_servers (
+    &[
+        "CREATE TABLE connect_servers (
             server TEXT PRIMARY KEY,
             serial INTEGER NOT NULL,
             client_id TEXT,
@@ -32,7 +33,43 @@ pub fn migrations() -> &'static [&'static str] {
         CREATE TABLE connect_state (
             id INTEGER PRIMARY KEY CHECK (id = 1),
             last_serial INTEGER NOT NULL
-        );"]
+        );",
+        // The server revision a held call was held against: what the person allowed is
+        // that tool of that stored message, and a replaced server runs nothing held.
+        "CREATE TABLE connect_held_revision (
+            approval TEXT PRIMARY KEY,
+            server TEXT NOT NULL,
+            revision BLOB NOT NULL
+        );",
+    ]
+}
+
+/// Records the revision of `server` a held call was held against.
+pub fn bind_held(
+    conn: &Connection,
+    approval: &str,
+    server: &str,
+    revision: &[u8; 16],
+) -> rusqlite::Result<()> {
+    conn.execute(
+        "INSERT OR REPLACE INTO connect_held_revision (approval, server, revision)
+         VALUES (?1, ?2, ?3)",
+        params![approval, server, revision.as_slice()],
+    )
+    .map(|_| ())
+}
+
+/// The server and revision a held call was held against; none if it was never bound.
+pub fn held_revision(
+    conn: &Connection,
+    approval: &str,
+) -> rusqlite::Result<Option<(String, Vec<u8>)>> {
+    conn.query_row(
+        "SELECT server, revision FROM connect_held_revision WHERE approval = ?1",
+        [approval],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
 }
 
 /// A server as stored.
