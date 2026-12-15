@@ -1053,6 +1053,40 @@ mod tests {
     }
 
     #[test]
+    fn a_header_secret_is_recorded_whole_and_without_its_scheme() {
+        use crate::config::ValueRef;
+        let c = McpClient::new(
+            McpServerConfig::stdio("srv", "/bin/true", vec![]).unsandboxed(),
+            Arc::new(crate::secrets::MemorySecretStore::new()),
+        )
+        .unwrap();
+        let refs = std::collections::BTreeMap::from([
+            ("Authorization".to_owned(), ValueRef::secret("mcp.srv.auth")),
+            ("X-Plain".to_owned(), ValueRef::secret("mcp.srv.plain")),
+        ]);
+        c.remember_secrets(
+            &refs,
+            &[
+                (
+                    "Authorization".to_owned(),
+                    "Bearer sample-secret-word".to_owned(),
+                ),
+                ("X-Plain".to_owned(), "another-secret-word".to_owned()),
+            ],
+        );
+        let mut recorded = c.secret_values.lock().unwrap().clone();
+        recorded.sort();
+        assert_eq!(
+            recorded,
+            vec![
+                "Bearer sample-secret-word".to_owned(),
+                "another-secret-word".to_owned(),
+                "sample-secret-word".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
     fn an_error_a_server_words_is_scrubbed_in_all_three_messages() {
         let c = McpClient::new(
             McpServerConfig::stdio("srv", "/bin/true", vec![]).unsandboxed(),
