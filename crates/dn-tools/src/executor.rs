@@ -334,6 +334,83 @@ enum Target {
 /// How many times a retryable ledger write is tried when SQLite says busy.
 const LEDGER_BUSY_TRIES: u32 = 4;
 
+/// The write of one activity row, for the retry: a service with a data rule tags the row
+/// like the ledger's.
+fn activity_write(
+    entry: activity::NewEntry,
+    tag: Option<dn_core::origin::OriginId>,
+    key: Option<String>,
+) -> impl FnMut(&rusqlite::Connection) -> Result<(), ledger::LedgerError> + Send + 'static {
+    move |c| {
+        let mut entry = entry.clone();
+        if let Some(o) = &tag {
+            let stamp = dn_store::retention::stamp(c, o)
+                .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?;
+            entry.origins = entry
+                .origins
+                .union(&dn_core::origin::Origins::one(o.clone(), stamp));
+        }
+        activity::record(c, &entry, dn_store::now_ms(), key.as_deref()).map_err(|e| match e {
+            activity::ActivityError::Sql(e) => ledger::LedgerError::Sqlite(e),
+            other => ledger::LedgerError::Corrupt(other.to_string()),
+        })
+    }
+}
+
+fn run_ledger<T>(
+    ledger: &Mutex<rusqlite::Connection>,
+    cap_id: &str,
+    f: impl FnOnce(&rusqlite::Connection) -> Result<T, ledger::LedgerError>,
+) -> Result<T, ToolError> {
+    let conn = ledger
+        .lock()
+        .map_err(|_| ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned"))?;
+    f(&conn).map_err(|e| ledger_tool_error(cap_id, e))
+}
+
+/// For a write that is safe to try again (it changes nothing when it fails): a busy failure
+/// is retried a few times with a growing pause, and the lock is let go between tries.
+/// SQLite's own busy wait only polls, so a connection that writes back to back can starve
+/// this one past it; the pause gives it a gap. Any other failure, or one that stays busy, is
+/// returned as it is.
+fn run_ledger_retry<T>(
+    ledger: &Mutex<rusqlite::Connection>,
+    cap_id: &str,
+    mut f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError>,
+) -> Result<T, ToolError> {
+    let mut pause = std::time::Duration::from_millis(25);
+    for tries in 1.. {
+        let r = {
+            let conn = ledger.lock().map_err(|_| {
+                ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned")
+            })?;
+            f(&conn)
+        };
+        match r {
+            Err(e) if ledger_is_busy(&e) && tries < LEDGER_BUSY_TRIES => {
+                std::thread::sleep(pause);
+                pause *= 4;
+            }
+            Err(e) => return Err(ledger_tool_error(cap_id, e)),
+            Ok(v) => return Ok(v),
+        }
+    }
+    unreachable!("the loop returns")
+}
+
+fn join_ledger<T>(
+    cap_id: &str,
+    r: Result<Result<T, ToolError>, tokio::task::JoinError>,
+) -> Result<T, ToolError> {
+    r.map_err(|e| {
+        ToolError::new(
+            cap_id,
+            ToolErrorKind::Ledger,
+            format!("ledger task failed: {e}"),
+        )
+    })?
+}
+
 fn ledger_is_busy(e: &ledger::LedgerError) -> bool {
     matches!(
         e,
@@ -1188,41 +1265,36 @@ impl Executor {
         cap_id: &str,
         f: impl FnOnce(&rusqlite::Connection) -> Result<T, ledger::LedgerError>,
     ) -> Result<T, ToolError> {
-        let conn = self
-            .ledger
-            .lock()
-            .map_err(|_| ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned"))?;
-        f(&conn).map_err(|e| ledger_tool_error(cap_id, e))
+        run_ledger(&self.ledger, cap_id, f)
     }
 
-    /// Like [`Self::with_ledger`], for a write that is safe to try again (it changes nothing
-    /// when it fails): a busy failure is retried a few times with a growing pause, and the
-    /// lock is let go between tries. SQLite's own busy wait only polls, so a connection that
-    /// writes back to back can starve this one past it; the pause gives it a gap. Any other
-    /// failure, or one that stays busy, is returned as it is.
-    fn with_ledger_retry<T>(
+    /// [`Self::with_ledger`] on the blocking pool, for the call path: SQLite can wait on a
+    /// busy file, and that wait must not hold an async worker.
+    async fn ledger_blocking<T: Send + 'static>(
         &self,
         cap_id: &str,
-        mut f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError>,
+        f: impl FnOnce(&rusqlite::Connection) -> Result<T, ledger::LedgerError> + Send + 'static,
     ) -> Result<T, ToolError> {
-        let mut pause = std::time::Duration::from_millis(25);
-        for tries in 1.. {
-            let r = {
-                let conn = self.ledger.lock().map_err(|_| {
-                    ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned")
-                })?;
-                f(&conn)
-            };
-            match r {
-                Err(e) if ledger_is_busy(&e) && tries < LEDGER_BUSY_TRIES => {
-                    std::thread::sleep(pause);
-                    pause *= 4;
-                }
-                Err(e) => return Err(ledger_tool_error(cap_id, e)),
-                Ok(v) => return Ok(v),
-            }
-        }
-        unreachable!("the loop returns")
+        let ledger = self.ledger.clone();
+        let id = cap_id.to_owned();
+        join_ledger(
+            cap_id,
+            tokio::task::spawn_blocking(move || run_ledger(&ledger, &id, f)).await,
+        )
+    }
+
+    /// [`Self::with_ledger_retry`] on the blocking pool (its pauses sleep a thread).
+    async fn ledger_retry_blocking<T: Send + 'static>(
+        &self,
+        cap_id: &str,
+        f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError> + Send + 'static,
+    ) -> Result<T, ToolError> {
+        let ledger = self.ledger.clone();
+        let id = cap_id.to_owned();
+        join_ledger(
+            cap_id,
+            tokio::task::spawn_blocking(move || run_ledger_retry(&ledger, &id, f)).await,
+        )
     }
 
     /// Run a tool call end to end: preflight → (ledger replay) → approval → claim → call
@@ -1261,7 +1333,7 @@ impl Executor {
         if let Err(e) = &result {
             self.record_diagnostic(e);
         }
-        self.record_activity(ctx, call, &trace, &result);
+        self.record_activity(ctx, call, &trace, &result).await;
         result
     }
 
@@ -1270,7 +1342,7 @@ impl Executor {
     /// list says some activity couldn't be recorded. A call that never resolved to a tool
     /// (an unknown name, or tools turned off) is listed under the name it used, with no
     /// arguments.
-    fn record_activity(
+    async fn record_activity(
         &self,
         ctx: &CallContext,
         call: &ToolCall,
@@ -1336,34 +1408,15 @@ impl Executor {
         } else {
             None
         };
-        self.write_activity(&id, entry, tag.as_ref(), key.as_deref());
+        let write = activity_write(entry, tag, key);
+        let r = self.ledger_retry_blocking(&id, write).await;
+        self.note_activity_write(&id, r);
     }
 
-    /// Adds the row, trying again when SQLite says busy. Best effort: if it still can't be
-    /// written, the call is counted as unrecorded (the list says so) and the call goes on.
-    fn write_activity(
-        &self,
-        id: &str,
-        entry: activity::NewEntry,
-        tag: Option<&dn_core::origin::OriginId>,
-        key: Option<&str>,
-    ) {
-        if let Err(e) = self.with_ledger_retry(id, |c| {
-            let mut entry = entry.clone();
-            // A connected service with a data rule: the row is its content, tagged like the
-            // ledger's.
-            if let Some(o) = tag {
-                let stamp = dn_store::retention::stamp(c, o)
-                    .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?;
-                entry.origins = entry
-                    .origins
-                    .union(&dn_core::origin::Origins::one(o.clone(), stamp));
-            }
-            activity::record(c, &entry, dn_store::now_ms(), key).map_err(|e| match e {
-                activity::ActivityError::Sql(e) => ledger::LedgerError::Sqlite(e),
-                other => ledger::LedgerError::Corrupt(other.to_string()),
-            })
-        }) {
+    /// Counts an activity row that couldn't be written (the list says some activity wasn't
+    /// recorded) and keeps the reason in the diagnostics. Best effort: the call goes on.
+    fn note_activity_write(&self, id: &str, r: Result<(), ToolError>) {
+        if let Err(e) = r {
             self.activity_unrecorded
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.record_diagnostic(&ToolError::new(
@@ -1382,7 +1435,8 @@ impl Executor {
     #[cfg(any(test, feature = "test-seams"))]
     pub fn write_activity_for_test(&self, entry: activity::NewEntry) {
         let id = entry.capability_id.clone();
-        self.write_activity(&id, entry, None, None);
+        let r = run_ledger_retry(&self.ledger, &id, activity_write(entry, None, None));
+        self.note_activity_write(&id, r);
     }
 
     fn record_diagnostic(&self, e: &ToolError) {
@@ -1535,7 +1589,11 @@ impl Executor {
 
         // A succeeded write replays without asking again: no new side effect happens.
         if let Some(key) = &key
-            && let Some(e) = self.with_ledger(&id, |c| ledger::get(c, key))?
+            && let Some(e) = {
+                let key = key.clone();
+                self.ledger_blocking(&id, move |c| ledger::get(c, &key))
+                    .await?
+            }
         {
             if e.arguments != call.arguments
                 && matches!(
@@ -1583,8 +1641,11 @@ impl Executor {
         // (they would get a fresh key and could repeat the side effect, even under an
         // "allow for this chat" grant) until the user confirms what happened.
         if is_write
-            && let Some(pending) =
-                self.with_ledger(&id, |c| ledger::unknown_in_scope(c, &id, &scope))?
+            && let Some(pending) = {
+                let (cap, scope) = (id.clone(), scope.clone());
+                self.ledger_blocking(&id, move |c| ledger::unknown_in_scope(c, &cap, &scope))
+                    .await?
+            }
         {
             return Err(ToolError::new(
                 &id,
@@ -1690,19 +1751,32 @@ impl Executor {
             .and_then(|t| t.get(&cap.server_id).cloned());
         let attempt_base = match &key {
             Some(key) => {
-                match self.with_ledger_retry(&id, |c| {
-                    let origins = match &tag {
-                        Some(o) => dn_core::origin::Origins::one(
-                            o.clone(),
-                            dn_store::retention::stamp(c, o)
-                                .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?,
-                        ),
-                        None => dn_core::origin::Origins::new(),
-                    }
-                    // The arguments may hold what the calling run read (ADR-0022 A).
-                    .union(&ctx.origins);
-                    ledger::claim_tagged(c, key, &id, &scope, &call.arguments, &origins)
-                })? {
+                let (claim_key, claim_id, claim_scope) = (key.clone(), id.clone(), scope.clone());
+                let (claim_args, claim_tag, run_origins) =
+                    (call.arguments.clone(), tag.clone(), ctx.origins.clone());
+                match self
+                    .ledger_retry_blocking(&id, move |c| {
+                        let origins = match &claim_tag {
+                            Some(o) => dn_core::origin::Origins::one(
+                                o.clone(),
+                                dn_store::retention::stamp(c, o)
+                                    .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?,
+                            ),
+                            None => dn_core::origin::Origins::new(),
+                        }
+                        // The arguments may hold what the calling run read (ADR-0022 A).
+                        .union(&run_origins);
+                        ledger::claim_tagged(
+                            c,
+                            &claim_key,
+                            &claim_id,
+                            &claim_scope,
+                            &claim_args,
+                            &origins,
+                        )
+                    })
+                    .await?
+                {
                     Claim::Acquired { attempt } => {
                         guard = Some(ClaimGuard {
                             ledger: self.ledger.clone(),
@@ -1804,18 +1878,24 @@ impl Executor {
                 Ok(out) => {
                     let v = serde_json::to_value(out)
                         .map_err(|e| ToolError::new(&id, ToolErrorKind::Ledger, e.to_string()))?;
-                    self.with_ledger(&id, |c| {
-                        ledger::succeed(c, key, &v)?;
+                    let (key, origins) = (key.clone(), out.origins.clone());
+                    self.ledger_blocking(&id, move |c| {
+                        ledger::succeed(c, &key, &v)?;
                         // An add-on tool's output carries what its run read (ADR-0022
                         // Amendment A): its row goes with that content.
-                        ledger::add_origins(c, key, &out.origins)
-                    })?;
+                        ledger::add_origins(c, &key, &origins)
+                    })
+                    .await?;
                 }
                 Err(e) if e.maybe_executed => {
-                    self.with_ledger(&id, |c| ledger::mark_unknown(c, key, &e.developer_message))?;
+                    let (key, msg) = (key.clone(), e.developer_message.clone());
+                    self.ledger_blocking(&id, move |c| ledger::mark_unknown(c, &key, &msg))
+                        .await?;
                 }
                 Err(e) => {
-                    self.with_ledger(&id, |c| ledger::fail(c, key, &e.developer_message))?;
+                    let (key, msg) = (key.clone(), e.developer_message.clone());
+                    self.ledger_blocking(&id, move |c| ledger::fail(c, &key, &msg))
+                        .await?;
                 }
             }
             if let Some(g) = guard.as_mut() {
@@ -2295,7 +2375,7 @@ mod busy_retry_tests {
             other.execute_batch("COMMIT").unwrap();
             other
         });
-        exec.with_ledger_retry("x", write).unwrap();
+        run_ledger_retry(&exec.ledger, "x", write).unwrap();
         let _ = release.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2305,15 +2385,42 @@ mod busy_retry_tests {
         let (exec, other, dir) = setup();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut tries = 0;
-        let err = exec
-            .with_ledger_retry("x", |c| {
-                tries += 1;
-                write(c)
-            })
-            .unwrap_err();
+        let err = run_ledger_retry(&exec.ledger, "x", |c| {
+            tries += 1;
+            write(c)
+        })
+        .unwrap_err();
         assert_eq!(err.kind, ToolErrorKind::Ledger);
         assert_eq!(tries, LEDGER_BUSY_TRIES);
         other.execute_batch("ROLLBACK").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_busy_write_on_the_call_path_leaves_the_runtime_free() {
+        let (exec, other, dir) = setup();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(200));
+            other.execute_batch("COMMIT").unwrap();
+            other
+        });
+        // The one runtime thread keeps ticking while the write waits out its retries.
+        let ticks = Arc::new(std::sync::atomic::AtomicU32::new(0));
+        let t = ticks.clone();
+        let ticker = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+                t.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+        });
+        exec.ledger_retry_blocking("x", write).await.unwrap();
+        ticker.abort();
+        assert!(
+            ticks.load(std::sync::atomic::Ordering::SeqCst) >= 5,
+            "the runtime was blocked while the write waited"
+        );
+        let _ = release.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
 }
