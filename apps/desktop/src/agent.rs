@@ -21,10 +21,10 @@ const ANSWER_RULES: &str = "answer.rules";
 /// The app's chat slot maps to this agent slot.
 const CHAT_SLOT: &str = "primary";
 
-/// Where `skills/` lives: `DEMIOS_SKILLS_DIR`, else the bundled resources, else (debug)
+/// Where `skills/` lives: `ALMEND_SKILLS_DIR`, else the bundled resources, else (debug)
 /// the repository copy.
 pub fn skills_dir(resource_dir: Option<&Path>) -> Option<PathBuf> {
-    if let Some(p) = std::env::var_os("DEMIOS_SKILLS_DIR").filter(|v| !v.is_empty()) {
+    if let Some(p) = std::env::var_os("ALMEND_SKILLS_DIR").filter(|v| !v.is_empty()) {
         return Some(PathBuf::from(p));
     }
     if let Some(r) = resource_dir {

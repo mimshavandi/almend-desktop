@@ -869,10 +869,13 @@ async fn revoking_sends_the_refresh_token_to_the_services_endpoint() {
         dn_tools::oauth::Revoked::Done
     );
     let sent = state.revocations.lock().unwrap().clone();
-    assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0]["client_id"], "own-client");
-    assert_eq!(sent[0]["token_type_hint"], "refresh_token");
-    assert!(!sent[0]["token"].is_empty());
+    assert_eq!(sent.len(), 2, "the refresh token and the access token");
+    assert!(
+        sent.iter()
+            .all(|f| f["client_id"] == "own-client" && !f["token"].is_empty())
+    );
+    let hints: Vec<&str> = sent.iter().map(|f| f["token_type_hint"].as_str()).collect();
+    assert!(hints.contains(&"refresh_token") && hints.contains(&"access_token"));
     // It deletes nothing itself: the caller does, once this says Done.
     assert!(oauth.has_credentials(&cfg).unwrap());
 }

@@ -44,9 +44,9 @@ pub struct AppInfo {
     pub models_dir: Option<String>,
     /// How this build gets updates (T-STORE-08).
     pub updates: crate::updates::UpdateMode,
-    /// Commit the build was made from, set by CI (`DEMIOS_BUILD_COMMIT`); `None` for local builds.
+    /// Commit the build was made from, set by CI (`ALMEND_BUILD_COMMIT`); `None` for local builds.
     pub commit: Option<&'static str>,
-    /// Build channel set by CI (`DEMIOS_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
+    /// Build channel set by CI (`ALMEND_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
     pub channel: Option<&'static str>,
     /// Why the assistant's instructions (`skills/`) didn't load, if they didn't; chats
     /// can't start until this is fixed (#141).
@@ -65,8 +65,8 @@ pub async fn app_info(app: tauri::AppHandle, state: AppStateRef<'_>) -> IpcResul
             .as_ref()
             .map(|l| l.dir().display().to_string()),
         updates: crate::updates::current_mode(app.config()),
-        commit: option_env!("DEMIOS_BUILD_COMMIT").filter(|c| !c.is_empty()),
-        channel: option_env!("DEMIOS_BUILD_CHANNEL").filter(|c| !c.is_empty()),
+        commit: option_env!("ALMEND_BUILD_COMMIT").filter(|c| !c.is_empty()),
+        channel: option_env!("ALMEND_BUILD_CHANNEL").filter(|c| !c.is_empty()),
         agent_error: state.agent.load_error().map(str::to_owned),
     })
 }
@@ -312,7 +312,7 @@ pub async fn set_chat_skill(
 #[tauri::command]
 pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     chat::stop(&state, conversation_id);
-    // "Always allow in this chat" grants end with the chat.
+    // "Allow for this chat" grants end with the chat.
     if let Some(exec) = &state.executor {
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));
