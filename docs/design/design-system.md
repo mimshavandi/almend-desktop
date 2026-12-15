@@ -130,6 +130,16 @@ The Node screen with such a record shows the Node as "Your Node" with this note:
 
 Pairing with a Node on a computer that holds the Node role: "This computer is your Node, so it can't also pair with another Node. Nothing was changed. To make another computer your Node, choose Move the Node."
 
+### Forget and Unpair: keys that may remain (approved by the lead under the owner's delegation on 2026-12-15)
+
+Settings › Node, after Forget this Node or Unpair this device, when the keys this computer kept for the Node's group may still be in the system's password store because the record naming them was damaged (a warning under the "No Node paired" title; it shows once, in the answer to the action):
+
+- "This computer forgot the Node, but some of the keys it kept for it may remain in your system's password store, because their record was damaged. Nothing uses them any more. To remove them, delete the Almend items whose names start with “device/group.” (Keychain Access on a Mac, Credential Manager on Windows)."
+
+On Linux the parenthesis is left out: the Secret Service app differs by desktop and the app can't tell which one is installed.
+
+Delete all my data uses its existing note for keys that could not be removed; it has no new text.
+
 ## 7. Accessibility and keyboard
 
 WCAG 2.2 AA. Every control has name/role/state; streaming answers announced politely when complete (not per token); focus moves deliberately (new chat → composer; dialog close → trigger; approval resolved → next item). Axe in E2E must report nothing serious/critical; keyboard walkthrough of the MVP flow before release. Global shortcuts: `⌘N` new chat, `⌘K` search/command palette, `⌘\` sidebar, `⌘,` settings, `⌘.` stop generation, `⌘⇧C` copy last answer. Windows/Linux use `Ctrl`.
