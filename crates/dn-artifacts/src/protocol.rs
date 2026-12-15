@@ -11,9 +11,32 @@ use serde_json::{Value, json};
 pub const TOOL_CREATE: &str = "artifact_create";
 pub const TOOL_UPDATE: &str = "artifact_update";
 pub const TOOL_REWRITE: &str = "artifact_rewrite";
+pub const TOOL_GUIDE: &str = "artifact_guide";
+
+/// What `artifact_guide` returns: the shape of a `doc` artifact.
+pub const DOC_GUIDE: &str = r#"A `doc` artifact is a typed document (a report, letter, memo or article), given as JSON in the `doc` argument of artifact_create or artifact_rewrite. Give the whole document each time; artifact_update does not work on a doc.
+
+{"schema":"almend.doc/1","lang":"en","title":"…","blocks":[…],"sources":[…]}
+
+`lang` is a language tag (en, de, fa). `sources` is optional: {"id":"s1","title":"…","url":"https://…" (optional)}.
+
+Blocks (each has a `type`; an `id` is optional, the host assigns ids):
+- heading: {"type":"heading","level":1 to 4,"content":[inline…]}. The first heading is level 1 and a level never skips (1 then 3 is refused).
+- paragraph: {"type":"paragraph","content":[inline…]}
+- list: {"type":"list","ordered":false,"items":[[block…],…]} (items hold blocks; nest at most 3 deep)
+- table: {"type":"table","header_rows":1,"columns":N,"rows":[[[inline…] per cell] per row]}. Every row has exactly `columns` cells and `header_rows` is at least 1; at most 200 rows and 30 columns.
+- quote: {"type":"quote","content":[block…]}
+- code: {"type":"code","language":"rust","text":"…"} (`language` is optional: 1 to 32 characters from a-z, 0-9 and + # . _ -)
+- callout: {"type":"callout","kind":"info"|"warning","content":[block…]}
+- divider and page_break: {"type":"divider"}
+- image: not available to write yet (no picture can be attached from here).
+
+Inline runs: {"type":"text","text":"…","marks":[…]} with marks {"type":"bold"}, {"type":"italic"}, {"type":"code"} or {"type":"link","href":"https://…"} (https, http or mailto with one address only; link text says where it goes, not the address itself; at most 8 marks per run); and {"type":"citation","source":"s1"} naming a source id.
+
+Text is plain text, never HTML or Markdown, without control characters; a text field holds at most 100,000 characters and blocks nest at most 6 deep. The host refuses a document that breaks a rule and names the field and the rule, never your text; fix that field and send the whole document again."#;
 
 /// Type names the tools accept (`type` field).
-pub const TYPE_NAMES: [&str; 6] = ["html", "react", "svg", "mermaid", "markdown", "code"];
+pub const TYPE_NAMES: [&str; 7] = ["html", "react", "svg", "mermaid", "markdown", "code", "doc"];
 
 /// The libraries a React artifact may import (ADR-0024 §3): the bare names of the sandbox's
 /// library set, `LIBS` in ui/artifact-sandbox/scripts/libs.mjs. Change both together.
@@ -96,6 +119,10 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     },
                     "title": { "type": "string", "description": "Short human-readable title." },
                     "content": { "type": "string", "description": "Full content of the artifact (one file)." },
+                    "doc": {
+                        "type": "object",
+                        "description": "For type `doc` instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
+                    },
                     "files": {
                         "type": "array",
                         "description": "Instead of `content`, for a React artifact of several files: `index.tsx` and the files it imports (at most 64, 5 MB in all). Paths are relative, using letters, digits, `.`, `-`, `_` and `/`.",
@@ -117,6 +144,18 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     }
                 },
                 "required": ["type", "title"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
+            name: TOOL_GUIDE.into(),
+            description: "How to write a `doc` artifact (a typed document): its JSON shape and \
+                the rules the host checks. Read it before the first artifact_create of type `doc`."
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {},
+                "required": [],
                 "additionalProperties": false
             }),
         },
@@ -157,9 +196,13 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                         "description": "What the new version asks to do (leave it out to keep what the last version asked for) beyond showing itself; the person allows each one or not. `storage`: remember things on this computer through `window.almend.storage` (5 MB). `model`: ask the person's own AI model questions through `window.almend.model.complete`, within a daily limit. `files.open` and `files.save`: open or save one file the person picks, through `window.almend.files`.",
                         "items": { "type": "string", "enum": CAPABILITY_NAMES }
                     },
-                    "content": { "type": "string", "description": "New full content." }
+                    "content": { "type": "string", "description": "New full content." },
+                    "doc": {
+                        "type": "object",
+                        "description": "For a `doc` artifact instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
+                    },
                 },
-                "required": ["id", "content"],
+                "required": ["id"],
                 "additionalProperties": false
             }),
         },
@@ -167,7 +210,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
 }
 
 pub fn is_artifact_tool(name: &str) -> bool {
-    matches!(name, TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE)
+    matches!(name, TOOL_CREATE | TOOL_UPDATE | TOOL_REWRITE | TOOL_GUIDE)
 }
 
 /// Map a `type` value (ours, a MIME type, or Claude's `application/vnd.ant.*`) to a type.
@@ -179,6 +222,7 @@ pub fn parse_artifact_type(ty: &str, language: Option<&str>) -> Option<ArtifactT
         "svg" | "image/svg+xml" => ArtifactType::Svg,
         "mermaid" | "application/vnd.ant.mermaid" => ArtifactType::Mermaid,
         "markdown" | "md" | "text/markdown" => ArtifactType::Markdown,
+        "doc" => ArtifactType::Doc,
         "code" | "application/vnd.ant.code" => ArtifactType::Code {
             language: language
                 .map(str::trim)
@@ -260,6 +304,7 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             }
             check_title(title.trim())?;
             let (content, files) = match (args.get("content"), args.get("files")) {
+                _ if artifact_type == ArtifactType::Doc => (doc_arg(args, tool)?, Vec::new()),
                 (Some(_), Some(_)) => {
                     return Err(bad("give either `content` or `files`, not both".into()));
                 }
@@ -289,10 +334,34 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
         TOOL_REWRITE => Ok(ArtifactOp::Rewrite {
             id: id()?,
             path: path()?,
-            content: field("content")?,
+            content: if args.get("doc").is_some() {
+                doc_arg(args, tool)?
+            } else {
+                field("content")?
+            },
             capabilities: capabilities()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
+    }
+}
+
+/// The `doc` argument of a `doc` artifact: a JSON object, kept as the text the host checks.
+fn doc_arg(args: &Value, tool: &str) -> Result<String> {
+    let bad = |reason: &str| ArtifactError::InvalidToolInput {
+        tool: tool.to_owned(),
+        reason: reason.to_owned(),
+    };
+    if args.get("content").is_some() || args.get("files").is_some() {
+        return Err(bad("a document is given as `doc` only"));
+    }
+    match args.get("doc") {
+        Some(d @ Value::Object(_)) => {
+            let text = d.to_string();
+            check_content("doc", &text)?;
+            Ok(text)
+        }
+        Some(_) => Err(bad("`doc` must be an object")),
+        None => Err(bad("missing `doc`")),
     }
 }
 
@@ -364,7 +433,7 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn a_doc_is_a_type_but_no_tool_makes_one_until_its_validator_ships() {
+    fn a_doc_is_a_type_and_the_tools_name_it() {
         use dn_core::artifact::ArtifactType;
         assert_eq!(
             serde_json::to_string(&ArtifactType::Doc).unwrap(),
@@ -374,10 +443,8 @@ mod tests {
             serde_json::from_str::<ArtifactType>(r#"{"kind":"doc"}"#).unwrap(),
             ArtifactType::Doc
         );
-        for name in ["doc", "docs", "document", "application/vnd.almend.doc"] {
-            assert_eq!(parse_artifact_type(name, None), None, "{name}");
-        }
-        assert!(!TYPE_NAMES.contains(&"doc"));
+        assert_eq!(parse_artifact_type("doc", None), Some(ArtifactType::Doc));
+        assert!(TYPE_NAMES.contains(&"doc"));
     }
 
     use super::*;
@@ -395,7 +462,7 @@ mod tests {
     fn specs_are_valid_and_named() {
         let specs = tool_specs();
         let names: Vec<_> = specs.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, [TOOL_CREATE, TOOL_UPDATE, TOOL_REWRITE]);
+        assert_eq!(names, [TOOL_CREATE, TOOL_GUIDE, TOOL_UPDATE, TOOL_REWRITE]);
         for s in &specs {
             assert_eq!(s.input_schema["type"], "object");
             assert!(s.input_schema["required"].is_array());
@@ -608,6 +675,7 @@ mod multi_file_protocol_tests {
 #[cfg(test)]
 mod capability_protocol_tests {
     use super::*;
+    use crate::store::tests::db;
 
     fn call(name: &str, args: Value) -> ToolCall {
         ToolCall {
@@ -644,5 +712,168 @@ mod capability_protocol_tests {
             ));
             assert!(r.is_err(), "{bad}");
         }
+    }
+
+    fn good_doc() -> Value {
+        json!({"schema":"almend.doc/1","lang":"en","title":"T","blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"Hello <script>"}]},
+            {"type":"paragraph","content":[{"type":"text","text":"Body"}]}]})
+    }
+
+    #[test]
+    fn a_doc_is_made_checked_and_stored_as_canonical_json() {
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let conv = Id::new();
+        let make = |args: Value, ctx: &OpContext| {
+            execute_tool_call(&store, conv, &call(TOOL_CREATE, args), ctx)
+        };
+        let ok = make(
+            json!({"type":"doc","title":"Report","doc":good_doc()}),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        let v = ok.version;
+        let stored: Value = serde_json::from_str(&v.content).unwrap();
+        assert_eq!(stored["blocks"][0]["id"], "b1");
+        assert!(v.content.contains("<script>"), "text is kept as text");
+        // The model gives `doc`, never `content`.
+        assert!(
+            make(
+                json!({"type":"doc","title":"R","content":"{}"}),
+                &OpContext::model(None)
+            )
+            .is_err()
+        );
+        // A heading that skips a level: refused for a model, accepted with a warning for a person.
+        let mut skip = good_doc();
+        skip["blocks"][0]["level"] = json!(3);
+        let args = json!({"type":"doc","title":"R","doc":skip});
+        let e = make(args.clone(), &OpContext::model(None)).unwrap_err();
+        assert!(matches!(e, ArtifactError::InvalidDoc(_)));
+        assert!(!e.to_string().contains("Hello"), "no document text: {e}");
+        assert!(make(args, &OpContext::user()).is_ok());
+        // A rewrite is checked the same way; a text patch is refused.
+        let id = ok.artifact_id.to_string();
+        let mut bad = good_doc();
+        bad["blocks"][0]["content"][0]["marks"] =
+            json!([{"type":"link","href":"mailto:a@b.example,c@d.example"}]);
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_REWRITE, json!({"id":id,"doc":bad})),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        // No capabilities on a document, in a create or a rewrite.
+        let r = make(
+            json!({"type":"doc","title":"R","doc":good_doc(),"capabilities":["storage"]}),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(
+                TOOL_REWRITE,
+                json!({"id":id,"doc":good_doc(),"capabilities":["model"]}),
+            ),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_UPDATE, json!({"id":id,"old_str":"Body","new_str":"X"})),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let r = execute_tool_call(
+            &store,
+            conv,
+            &call(TOOL_REWRITE, json!({"id":id,"doc":good_doc()})),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        assert_eq!(r.version.n, 2);
+    }
+
+    #[test]
+    fn an_image_must_already_be_stored_for_the_document() {
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let mut d = good_doc();
+        d["blocks"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"image","asset":"0".repeat(64),"alt":"x"}));
+        let r = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(TOOL_CREATE, json!({"type":"doc","title":"R","doc":d})),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+    }
+
+    #[test]
+    fn the_guide_is_a_tool_and_doc_is_a_type() {
+        assert!(tool_specs().iter().any(|t| t.name == TOOL_GUIDE));
+        assert!(is_artifact_tool(TOOL_GUIDE));
+        assert!(TYPE_NAMES.contains(&"doc"));
+        assert_eq!(parse_artifact_type("doc", None), Some(ArtifactType::Doc));
+        assert!(DOC_GUIDE.contains("almend.doc/1"));
+    }
+
+    #[test]
+    fn what_the_guide_shows_is_accepted_and_the_author_is_the_write_path() {
+        use crate::doc::check;
+        use dn_core::artifact::Author;
+        // One of everything the guide describes.
+        let doc = json!({"schema":"almend.doc/1","lang":"de","title":"T","blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"A"}]},
+            {"type":"heading","level":4,"content":[{"type":"text","text":"B"}]}]});
+        // 1 then 4 skips levels: the guide says so.
+        assert!(check(doc.to_string().as_bytes(), Author::Model).is_err());
+        let doc = json!({"schema":"almend.doc/1","lang":"fa","title":"T","sources":[{"id":"s1","title":"S","url":"https://a.example"}],"blocks":[
+            {"type":"heading","level":1,"content":[{"type":"text","text":"A"}]},
+            {"type":"heading","level":2,"content":[{"type":"text","text":"B"}]},
+            {"type":"paragraph","content":[
+                {"type":"text","text":"x","marks":[{"type":"bold"},{"type":"italic"},{"type":"code"}]},
+                {"type":"text","text":"mail us","marks":[{"type":"link","href":"mailto:a@b.example"}]},
+                {"type":"citation","source":"s1"}]},
+            {"type":"list","ordered":false,"items":[[{"type":"paragraph","content":[{"type":"text","text":"i"}]}]]},
+            {"type":"table","header_rows":1,"columns":1,"rows":[[[{"type":"text","text":"h"}]],[[{"type":"text","text":"c"}]]]},
+            {"type":"quote","content":[{"type":"paragraph","content":[{"type":"text","text":"q"}]}]},
+            {"type":"code","language":"c++","text":"int x;"},
+            {"type":"callout","kind":"warning","content":[{"type":"paragraph","content":[{"type":"text","text":"w"}]}]},
+            {"type":"divider"},{"type":"page_break"}]});
+        assert!(check(doc.to_string().as_bytes(), Author::Model).is_ok());
+        // The author is the write path's, whatever the arguments say.
+        let c = db();
+        let store = ArtifactStore::new(&c);
+        let mut skip = good_doc();
+        skip["blocks"][0]["level"] = json!(3);
+        let r = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(
+                TOOL_CREATE,
+                json!({"type":"doc","title":"R","doc":skip,"author":"user"}),
+            ),
+            &OpContext::model(None),
+        );
+        assert!(matches!(r, Err(ArtifactError::InvalidDoc(_))));
+        let ok = execute_tool_call(
+            &store,
+            Id::new(),
+            &call(
+                TOOL_CREATE,
+                json!({"type":"doc","title":"R","doc":good_doc(),"author":"user"}),
+            ),
+            &OpContext::model(None),
+        )
+        .unwrap();
+        assert_eq!(ok.version.author, Author::Model);
     }
 }
