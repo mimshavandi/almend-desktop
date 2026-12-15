@@ -2440,6 +2440,40 @@ mod tests {
     }
 
     #[test]
+    fn activity_written_on_the_ledgers_connection_never_fails_a_main_transaction() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-race-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            let writer = std::thread::spawn(move || {
+                for _ in 0..1500 {
+                    exec.with_activity_connection(|c| {
+                        seed_activity(c, Id::new(), dn_store::now_ms())
+                    });
+                }
+            });
+            st.db()
+                .unwrap()
+                .execute_batch("CREATE TABLE race_probe (n INTEGER)")
+                .unwrap();
+            // The main connection reads, then writes, as the chat and memory code does.
+            for i in 0..1500 {
+                let mut c = st.db().unwrap();
+                let tx = c.transaction().unwrap();
+                let _: i64 = tx
+                    .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                    .unwrap();
+                tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i])
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            writer.join().unwrap();
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn delete_all_local_data_removes_the_activity_rows_settings_and_key() {
         let dir = std::env::temp_dir().join(format!("dn-app-activity-wipe-{}", Id::new()));
         let rt = tokio::runtime::Runtime::new().unwrap();

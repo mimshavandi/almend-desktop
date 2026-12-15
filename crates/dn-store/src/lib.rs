@@ -104,20 +104,25 @@ pub fn open_in_memory(sets: &[MigrationSet]) -> Result<Connection> {
 /// does not exist rather than creating an empty database.
 pub fn open_connection(path: &std::path::Path) -> Result<Connection> {
     use rusqlite::OpenFlags;
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    apply_pragmas(&conn)?;
+    apply_pragmas(&mut conn)?;
     Ok(conn)
 }
 
 /// How long a connection waits for another connection's write lock before `SQLITE_BUSY`.
 pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn apply_pragmas(conn: &Connection) -> Result<()> {
+fn apply_pragmas(conn: &mut Connection) -> Result<()> {
+    // A transaction takes the write lock when it starts. A deferred one that read first and
+    // wrote later fails at once with SQLITE_BUSY (no busy timeout applies) when another
+    // connection to the file, such as the tool ledger's, committed in between; this way it
+    // waits its turn instead.
+    conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     conn.pragma_update(None, "foreign_keys", true)?;
     // WAL lets readers and one writer on separate connections proceed together.
     // In-memory databases ignore it, which is fine.
@@ -199,14 +204,52 @@ mod tests {
             .unwrap();
         assert_eq!(runs, crate::migrations().len() as i64 + 1);
         // A reader on one connection does not block a writer on the other.
-        let tx = main.unchecked_transaction().unwrap();
-        let _: i64 = tx
+        main.execute_batch("BEGIN DEFERRED").unwrap();
+        let _: i64 = main
             .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
             .unwrap();
         extra
             .execute("INSERT INTO tool_ledger_entries (id) VALUES ('b')", [])
             .unwrap();
-        drop(tx);
+        main.execute_batch("COMMIT").unwrap();
+    }
+
+    #[test]
+    fn a_transaction_that_reads_then_writes_waits_for_another_connections_writes() {
+        const LEDGER: &[&str] = &["CREATE TABLE tool_ledger_entries (id TEXT PRIMARY KEY)"];
+        let dir = temp();
+        let path = dir.0.join("db.sqlite3");
+        let mut main = open(&path, &[MigrationSet::new("tool_ledger", LEDGER)]).unwrap();
+        let extra = open_connection(&path).unwrap();
+        let writer = std::thread::spawn(move || {
+            for i in 0..300 {
+                extra
+                    .execute(
+                        "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
+                        [format!("x{i}")],
+                    )
+                    .unwrap();
+            }
+        });
+        for i in 0..300 {
+            // Read, then write: a deferred transaction fails here, at once, when the other
+            // connection committed in between.
+            let tx = main.transaction().unwrap();
+            let _: i64 = tx
+                .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
+                .unwrap();
+            tx.execute(
+                "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
+                [format!("m{i}")],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        writer.join().unwrap();
+        let n: i64 = main
+            .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 600);
     }
 
     #[test]
