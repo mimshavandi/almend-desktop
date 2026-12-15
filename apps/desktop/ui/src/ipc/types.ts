@@ -306,6 +306,8 @@ export interface TurnStarted {
   title: string | null;
   /** Label of the skill this answer is written with, if any. */
   skill: string | null;
+  /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
+  grants_reset: boolean;
 }
 
 /** An answer written with a skill (skills.rs `AnswerSkill`). */

@@ -27,7 +27,7 @@ WebDriver (WebKitWebDriver on Linux, msedgedriver on Windows).
    - a raw `webkit.messageHandlers.ipc` message with a guessed key creates no conversation;
    - `RTCPeerConnection` is absent.
 
-The app is a **debug** build with `--features dev-fake-model,custom-protocol`: the canned streaming model plus the UI embedded from `dist/`. `DEMIOS_DATA_DIR` points at a temp dir for the run, and `DEMIOS_FAKE_DELAY_MS=80` slows the stream so Stop lands mid-answer. Selectors are `data-testid` only.
+The app is a **debug** build with `--features dev-fake-model,custom-protocol`: the canned streaming model plus the UI embedded from `dist/`. `ALMEND_DATA_DIR` points at a temp dir for the run, and `ALMEND_FAKE_DELAY_MS=80` slows the stream so Stop lands mid-answer. Selectors are `data-testid` only.
 
 ## Run locally (Linux or Windows)
 ```sh

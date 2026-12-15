@@ -947,9 +947,14 @@ impl AppState {
             }
         }
         // Sync with the Node ends first: its group keys are found through the chain.
-        if let Err(e) = crate::node_sync::leave(self) {
-            tracing::warn!("could not end sync with the Node: {e}");
-            failed.push("sync data");
+        match crate::node_sync::leave(self) {
+            Ok(true) => {}
+            // Some group keys may remain in the keychain: the same note as any key left.
+            Ok(false) => keys_ok = false,
+            Err(e) => {
+                tracing::warn!("could not end sync with the Node: {e}");
+                failed.push("sync data");
+            }
         }
         // This computer's device keys (Settings › Node): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
@@ -1709,7 +1714,8 @@ mod tests {
         assert!(gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
         ));
         let evs = seen.lock().unwrap();
         assert!(matches!(evs[0], ToolEvent::Requested { .. }));
@@ -1744,7 +1750,8 @@ mod tests {
         assert!(!gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::Destructive
         ));
     }
 
@@ -2106,7 +2113,7 @@ mod tests {
         let local = st.models.local.clone().expect("a local models instance");
         assert!(local.dir().starts_with(&dir), "{}", local.dir().display());
         assert_ne!(local.dir(), dn_models::download::default_models_dir());
-        if std::env::var_os("DEMIOS_DATA_DIR").is_none() {
+        if std::env::var_os("ALMEND_DATA_DIR").is_none() {
             assert_eq!(crate::data_dir(), None, "no default data folder in tests");
         }
         drop(st);

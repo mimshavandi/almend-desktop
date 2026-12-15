@@ -50,6 +50,19 @@ pub fn get(conn: &Connection) -> Result<Option<NodeLink>> {
     }))
 }
 
+/// When the pairing record was made (unix milliseconds), if there is one, **whether or not it
+/// can be read**: [`get`] fails on a record whose Node's device entry is gone or whose id is
+/// damaged, and the caller still has to know a record is there to clear or refuse on it.
+pub fn recorded_at(conn: &Connection) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT paired_at FROM sync_node_link WHERE id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 /// How to reach the Node: its direct address, its Relay, or both.
 #[derive(Clone, Copy, Debug)]
 pub struct Reach<'a> {

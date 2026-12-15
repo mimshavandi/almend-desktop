@@ -554,8 +554,10 @@ impl Executor {
         let Some(plugins) = self.rd(&self.plugins).map(|p| p.clone()) else {
             return;
         };
+        let mut changed = Vec::new();
         if let Some(mut caps) = self.wr(&self.capabilities) {
             for cap in caps.values_mut() {
+                let before = Self::permission_of(cap);
                 if is_plugin_server(&cap.server_id) {
                     if let Some(c) = Self::rebuilt_plugin_capability(cap, &plugins, &ov) {
                         *cap = c;
@@ -576,9 +578,28 @@ impl Executor {
                         *trusted,
                     );
                 }
+                if before != Self::permission_of(cap) {
+                    changed.push(cap.spec.id.clone());
+                }
             }
         }
+        // A chat grant was given for the permission the person saw. When that changes (even
+        // to change back later), it is gone and the tool asks again.
+        for id in &changed {
+            self.gate.forget_capability(id);
+        }
         self.reindex_names();
+    }
+
+    /// What a chat grant depends on: the tool's risk, its approval policy, whether it always
+    /// needs a fresh approval, and whether it is turned off.
+    fn permission_of(cap: &McpCapability) -> (RiskTier, ApprovalPolicy, bool, bool) {
+        (
+            cap.spec.risk,
+            cap.approval,
+            cap.spec.approval_required,
+            cap.disabled,
+        )
     }
 
     /// The capability for add-on tool `t`, with the user's override `ov`. The tier is the
@@ -860,14 +881,30 @@ impl Executor {
         // Never rebuild a server's tools without the user's overrides.
         let unavailable = || CoreError::from(self.unavailable_error(&format!("mcp.{server_id}")));
         let ov = self.rd(&self.overrides).ok_or_else(unavailable)?.clone();
+        let mut changed = Vec::new();
         {
             let mut all = self.wr(&self.capabilities).ok_or_else(unavailable)?;
+            let before: HashMap<String, _> = all
+                .iter()
+                .filter(|(_, c)| c.server_id == server_id)
+                .map(|(id, c)| (id.clone(), Self::permission_of(c)))
+                .collect();
             all.retain(|_, c| c.server_id != server_id);
             for t in &tools {
                 let id = crate::capability::capability_id(server_id, &t.name);
                 let cap = McpCapability::from_tool(server_id, t, ov.get(&id), trusted);
                 all.insert(id, cap);
             }
+            // A tool that is gone, or has another permission now (its server's annotation
+            // trust was turned off or on, say), loses its chat grants for good.
+            for (id, was) in before {
+                if all.get(&id).map(Self::permission_of) != Some(was) {
+                    changed.push(id);
+                }
+            }
+        }
+        for id in &changed {
+            self.gate.forget_capability(id);
         }
         self.reindex_names();
         Ok(self
@@ -1030,7 +1067,7 @@ impl Executor {
         let status = self.status_of(&cap);
         let ok = self
             .gate
-            .is_satisfied(&ctx.scope(), &cap.spec.id, cap.approval);
+            .is_satisfied(&ctx.scope(), &cap.spec.id, cap.approval, cap.spec.risk);
         Ok(preflight(&cap, &call.arguments, &status, ok))
     }
 
@@ -1217,7 +1254,10 @@ impl Executor {
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
-            job_auto || self.gate.is_satisfied(&scope, &id, cap.approval)
+            job_auto
+                || self
+                    .gate
+                    .is_satisfied(&scope, &id, cap.approval, cap.spec.risk)
         };
         let status = match &target {
             Target::Mcp(c) => c.status(),
@@ -1339,6 +1379,38 @@ impl Executor {
         // the card was open (even if the change was already reviewed again), that may no
         // longer be what runs: refuse, and a retry shows a new card.
         self.check_fresh(&cap.server_id, &id, seen)?;
+        // The card may have been open for minutes. If the tool was turned off, or its risk or
+        // approval changed meanwhile, the answer was for another permission: refuse, and a
+        // retry asks again under the current one (#846). The job's own grant is read from the
+        // call's context, which is fixed when the call starts; the Node and the add-on jobs
+        // check theirs again when a held call runs.
+        self.check_available(&call.name)?;
+        let now = self
+            .resolve(&call.name)
+            .ok_or_else(|| Self::not_found(&call.name))?;
+        if now.disabled
+            || now.spec.risk != cap.spec.risk
+            || now.spec.approval_required != cap.spec.approval_required
+            || now.approval != cap.approval
+        {
+            if let Some(token) = &token {
+                // The one-time approval isn't left behind for another call to find.
+                let _ = self.tokens.consume(token, &binding);
+            }
+            // "Allow in this chat" was saved with the answer, for the permission shown; it
+            // doesn't outlive the refusal.
+            self.gate.forget_grant(&scope, &id);
+            return Err(ToolError::new(
+                &id,
+                ToolErrorKind::PermissionChanged,
+                "the tool's permission changed while it waited for an answer",
+            )
+            .with_model_message(
+                "This tool's permission changed while it was waiting for the user. It wasn't \
+                 run; ask again if it is still needed.",
+            ));
+        }
+        Self::check_origin(ctx, &now, self.limit_tier(&now))?;
         if let Some(token) = &token {
             self.tokens.consume(token, &binding).map_err(|why| {
                 let detail = match why {
