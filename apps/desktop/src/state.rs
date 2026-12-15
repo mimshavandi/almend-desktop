@@ -947,9 +947,14 @@ impl AppState {
             }
         }
         // Sync with the Node ends first: its group keys are found through the chain.
-        if let Err(e) = crate::node_sync::leave(self) {
-            tracing::warn!("could not end sync with the Node: {e}");
-            failed.push("sync data");
+        match crate::node_sync::leave(self) {
+            Ok(true) => {}
+            // Some group keys may remain in the keychain: the same note as any key left.
+            Ok(false) => keys_ok = false,
+            Err(e) => {
+                tracing::warn!("could not end sync with the Node: {e}");
+                failed.push("sync data");
+            }
         }
         // This computer's device keys (Settings › Node): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
