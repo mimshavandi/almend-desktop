@@ -11,6 +11,7 @@ the approval gate, the side-effect ledger and MCP OAuth. Decision record: ADR-00
 | User files and accounts reachable by tools | local disk (stdio servers), remote services (HTTP servers) |
 | Conversation content | app database; is sent to the model and, as tool arguments, to servers |
 | Side-effect history | `tool_ledger_runs` (arguments + outputs of writes) |
+| Activity | `tool_activity` (every call, reads included: who asked, how it was allowed, result, one fixed line of why, arguments redacted of the server's secrets; a Sensitive tool keeps only an HMAC fingerprint under a key in the OS keychain (never in the database) unless the person turns on full text, and turning that off or a tool becoming Sensitive blanks what was kept; 90 days, swept at start and hourly, and removed with its chat; a write that fails is counted and shown, "Delete activity" clears it) |
 
 ## Trust boundaries
 1. **Model → tool call.** Model output is untrusted. Anything the model has read (web pages,

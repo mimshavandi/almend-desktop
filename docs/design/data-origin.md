@@ -107,6 +107,7 @@ A column not listed here must not hold content from a tool result. A new text co
 | `store_messages` | `content`, `tool_calls` (arguments), `error` | redacted to the marker / `[]` / NULL |
 | `store_conversations` | `title` | kept if the person set it. Otherwise, a title generated in a tagged run takes the run's origins and goes back to "Untitled chat" |
 | `tool_ledger_runs` | `arguments_json`, `output_json`, `error` | NULL. `idempotency_key` is kept, so it must never be derived from argument text (checked) |
+| `tool_activity` | `arguments`, `fingerprint` | NULL. The row stays and says a call happened (tool, time, who, result). `reason` is a fixed line, never a server's words |
 | `memory_items` | `subject`, `text` | row deleted |
 | `memory_versions` | `subject`, `text` | rows deleted with the item |
 | `memory_sources` | `title` | rows deleted with the item |

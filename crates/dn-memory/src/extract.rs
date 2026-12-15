@@ -531,16 +531,14 @@ pub async fn supersede_for(
             }
             v
         });
-    conn.execute_batch("SAVEPOINT memory_supersede")
-        .map_err(MemoryError::from)?;
+    let sp = dn_store::savepoint(conn, "memory_supersede").map_err(MemoryError::from)?;
     for id in &ids {
         if let Err(e) = store::supersede(conn, id, &item.id) {
-            let _ = conn.execute_batch("ROLLBACK TO memory_supersede; RELEASE memory_supersede");
+            let _ = sp.rollback();
             return Err(e.into());
         }
     }
-    conn.execute_batch("RELEASE memory_supersede")
-        .map_err(MemoryError::from)?;
+    sp.release().map_err(MemoryError::from)?;
     Ok(ids)
 }
 

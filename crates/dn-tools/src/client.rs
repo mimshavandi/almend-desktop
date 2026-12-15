@@ -247,6 +247,8 @@ pub struct McpClient {
     stderr_tail: Arc<StdMutex<VecDeque<String>>>,
     /// Secret values resolved for this server, scrubbed from diagnostics.
     secret_values: StdMutex<Vec<String>>,
+    /// Set once a connect has resolved this server's secrets (the list is complete).
+    secrets_known: std::sync::atomic::AtomicBool,
     connects: std::sync::atomic::AtomicU32,
     /// Where `tools/list_changed` goes (set by the executor when the server is added).
     tools_changed: Arc<StdMutex<Option<ToolsChangedSink>>>,
@@ -275,6 +277,7 @@ impl McpClient {
             status: StdMutex::new(ConnectionStatus::Disconnected),
             stderr_tail: Arc::new(StdMutex::new(VecDeque::new())),
             secret_values: StdMutex::new(Vec::new()),
+            secrets_known: std::sync::atomic::AtomicBool::new(false),
             connects: std::sync::atomic::AtomicU32::new(0),
             tools_changed: Arc::new(StdMutex::new(None)),
             sandbox: None,
@@ -358,6 +361,21 @@ impl McpClient {
         false
     }
 
+    /// `v` with this server's secret values replaced (what the activity list keeps). `None`
+    /// before the first connect resolved them: nothing is kept then (fails closed).
+    pub(crate) fn scrub_value(&self, mut v: serde_json::Value) -> Option<serde_json::Value> {
+        if !self.secrets_known.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let secrets = self
+            .secret_values
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        scrub_secrets(&mut v, &secrets);
+        Some(v)
+    }
+
     fn scrub_error(&self, mut e: ToolError) -> ToolError {
         let secrets = self
             .secret_values
@@ -399,6 +417,8 @@ impl McpClient {
         refs: &std::collections::BTreeMap<String, crate::config::ValueRef>,
         resolved: &[(String, String)],
     ) {
+        self.secrets_known
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         // Replace, not extend: each (re)connect resolves the full set again.
         if let Ok(mut v) = self.secret_values.lock() {
             *v = resolved
@@ -1014,6 +1034,18 @@ fn tool_from_json(v: &serde_json::Value) -> McpTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_scrubbed_into_the_activity_list_before_the_secrets_are_known() {
+        let cfg = crate::config::McpServerConfig::stdio("x", "x", vec![]);
+        let c = McpClient::new(cfg, std::sync::Arc::new(crate::MemorySecretStore::new())).unwrap();
+        assert_eq!(c.scrub_value(serde_json::json!({"a": 1})), None);
+        c.remember_secrets(&Default::default(), &[]);
+        assert_eq!(
+            c.scrub_value(serde_json::json!({"a": 1})),
+            Some(serde_json::json!({"a": 1}))
+        );
+    }
 
     #[test]
     fn secrets_are_scrubbed_from_every_string_but_short_ones_are_left() {
