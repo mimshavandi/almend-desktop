@@ -9,8 +9,8 @@ use crate::{Page, PrintError};
 use std::path::Path;
 use std::sync::mpsc;
 use webview2_com::Microsoft::Web::WebView2::Win32::{
-    CreateCoreWebView2EnvironmentWithOptions, ICoreWebView2_7, ICoreWebView2Controller,
-    ICoreWebView2Environment, ICoreWebView2Environment6,
+    COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE, CreateCoreWebView2EnvironmentWithOptions,
+    ICoreWebView2_7, ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Environment6,
 };
 use webview2_com::{
     CreateCoreWebView2ControllerCompletedHandler, CreateCoreWebView2EnvironmentCompletedHandler,
@@ -139,6 +139,12 @@ fn run(hwnd: HWND, html: &str, page: Page, out: &Path) -> Result<(), PrintError>
         let settings = env6.CreatePrintSettings().map_err(engine)?;
         settings.SetPageWidth(page.width).map_err(engine)?;
         settings.SetPageHeight(page.height).map_err(engine)?;
+        // Measured in the spike: a wide page (16:9) printed portrait, width and height swapped.
+        if page.width > page.height {
+            settings
+                .SetOrientation(COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE)
+                .map_err(engine)?;
+        }
         settings.SetMarginTop(page.margin).map_err(engine)?;
         settings.SetMarginBottom(page.margin).map_err(engine)?;
         settings.SetMarginLeft(page.margin).map_err(engine)?;
