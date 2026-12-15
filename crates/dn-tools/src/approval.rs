@@ -103,6 +103,9 @@ struct Grant {
     risk: RiskTier,
     policy: ApprovalPolicy,
     at: Instant,
+    /// The scope's reset count when it was given: a grant from before a reset (the model
+    /// changed) is void, even one held aside for an Undo.
+    epoch: u64,
 }
 
 /// A grant taken out of the gate for an Undo. It keeps its permission and its age.
@@ -113,6 +116,8 @@ pub struct HeldGrant((String, String), Grant);
 pub struct ApprovalGate {
     tx: mpsc::Sender<ApprovalRequest>,
     grants: Mutex<HashMap<(String, String), Grant>>,
+    /// How many times each scope's grants were reset by [`Self::clear_conversation`].
+    epochs: Mutex<HashMap<String, u64>>,
     grant_lifetime: Duration,
     timeout: Option<Duration>,
 }
@@ -125,6 +130,7 @@ impl ApprovalGate {
             Self {
                 tx,
                 grants: Mutex::new(HashMap::new()),
+                epochs: Mutex::new(HashMap::new()),
                 grant_lifetime: DEFAULT_GRANT_LIFETIME,
                 timeout: Some(DEFAULT_APPROVAL_TIMEOUT),
             },
@@ -136,6 +142,12 @@ impl ApprovalGate {
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout = Some(timeout);
         self
+    }
+
+    fn epoch(&self, scope: &str) -> u64 {
+        self.epochs
+            .lock()
+            .map_or(0, |e| e.get(scope).copied().unwrap_or(0))
     }
 
     /// How long a chat grant lasts. Default: [`DEFAULT_GRANT_LIFETIME`].
@@ -167,6 +179,7 @@ impl ApprovalGate {
                 };
                 if grant.risk == risk
                     && grant.policy == policy
+                    && grant.epoch == self.epoch(conversation_id)
                     && grant.at.elapsed() < self.grant_lifetime
                 {
                     return true;
@@ -181,6 +194,9 @@ impl ApprovalGate {
     /// conversation is closed).
     /// Returns how many it forgot.
     pub fn clear_conversation(&self, conversation_id: &str) -> usize {
+        if let Ok(mut e) = self.epochs.lock() {
+            *e.entry(conversation_id.to_owned()).or_default() += 1;
+        }
         let Ok(mut g) = self.grants.lock() else {
             return 0;
         };
@@ -231,7 +247,12 @@ impl ApprovalGate {
     /// Puts back grants returned by [`Self::take_capability_prefix`] (Undo of a removal).
     pub fn restore_grants(&self, grants: impl IntoIterator<Item = HeldGrant>) {
         if let Ok(mut g) = self.grants.lock() {
-            g.extend(grants.into_iter().map(|HeldGrant(key, grant)| (key, grant)));
+            g.extend(
+                grants
+                    .into_iter()
+                    .map(|HeldGrant(key, grant)| (key, grant))
+                    .filter(|((scope, _), grant)| grant.epoch == self.epoch(scope)),
+            );
         }
     }
 
@@ -260,6 +281,7 @@ impl ApprovalGate {
         let key = (prompt.scope.clone(), prompt.capability_id.clone());
         let policy = prompt.policy;
         let risk = prompt.risk;
+        let epoch = self.epoch(&prompt.scope);
         let (responder, answer) = oneshot::channel();
         if self
             .tx
@@ -291,6 +313,7 @@ impl ApprovalGate {
                             risk,
                             policy,
                             at: Instant::now(),
+                            epoch,
                         },
                     );
                 }
@@ -327,6 +350,7 @@ mod tests {
             risk: RiskTier::LowWrite,
             policy: ApprovalPolicy::AskOncePerConversation,
             at: Instant::now(),
+            epoch: 0,
         }
     }
 
@@ -432,6 +456,26 @@ mod tests {
             RiskTier::LowWrite
         ));
         assert!(gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
+    }
+
+    #[test]
+    fn a_grant_held_for_undo_is_void_after_its_chat_was_reset() {
+        let (gate, _rx) = ApprovalGate::new(1);
+        gate.grants
+            .lock()
+            .unwrap()
+            .insert(("c1".into(), "mcp.fs.write_file".into()), grant());
+        let held = gate.take_capability_prefix("mcp.fs.");
+        assert_eq!(held.len(), 1);
+        // The chat's model changed while the server was removed.
+        gate.clear_conversation("c1");
+        gate.restore_grants(held);
+        assert!(!gate.is_satisfied(
+            "c1",
+            "mcp.fs.write_file",
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
+        ));
     }
 
     #[test]
