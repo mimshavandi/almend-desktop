@@ -8,6 +8,11 @@ permissions:
 # Actions cache budget (T-GOV-13): the repo gets 10 GB. Rust caches are saved from main only;
 # pull requests restore main's entry and never save, so they can't evict it.
 # cache-cleanup.yml removes superseded main entries and closed PRs' entries.
+env:
+  # Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not the
+  # runner's own CPU: a native build crashes with an illegal instruction on machines without
+  # the runner's extras (#900).
+  GGML_NATIVE: "OFF"
 jobs:
   # Secret scanning (ADR-0009). On a pull request, only the PR's own commits: the checkout is
   # GitHub's merge commit, so HEAD^1 is the base and HEAD^2 the PR's head. Scanning every
@@ -43,6 +48,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Tauri (apps/desktop) links WebKitGTK on Linux.
       - name: Linux webview deps
@@ -149,6 +155,7 @@ jobs:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: apps/ios/build-xcframework.sh debug
       # The SwiftUI app over the core, for the Simulator, unsigned.
@@ -192,6 +199,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p dn-core --features ts ts_bindings
   # Real-app e2e (T-SHELL-05): tauri-driver + WebdriverIO against a debug build with
@@ -213,6 +221,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: e2e
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Linux webview + WebDriver deps
@@ -282,6 +291,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: e2e
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache tauri-driver

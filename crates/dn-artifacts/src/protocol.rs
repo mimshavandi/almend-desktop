@@ -13,7 +13,12 @@ pub const TOOL_UPDATE: &str = "artifact_update";
 pub const TOOL_REWRITE: &str = "artifact_rewrite";
 pub const TOOL_GUIDE: &str = "artifact_guide";
 
-/// What `artifact_guide` returns: the shape of a `doc` artifact.
+/// The guide `artifact_guide` serves from this crate: the shape of a `doc` artifact. Other
+/// guides are skills, `artifact-*` (ADR-0024 Amendment C); this name is reserved.
+pub const GUIDE_DOC: &str = "artifact-doc";
+const GUIDE_DOC_LINE: &str = "a typed document: a report, letter, memo or article";
+
+/// What `artifact_guide("artifact-doc")` returns.
 pub const DOC_GUIDE: &str = r#"A `doc` artifact is a typed document (a report, letter, memo or article), given as JSON in the `doc` argument of artifact_create or artifact_rewrite. Give the whole document each time; artifact_update does not work on a doc.
 
 {"schema":"almend.doc/1","lang":"en","title":"…","blocks":[…],"sources":[…]}
@@ -34,6 +39,29 @@ Blocks (each has a `type`; an `id` is optional, the host assigns ids):
 Inline runs: {"type":"text","text":"…","marks":[…]} with marks {"type":"bold"}, {"type":"italic"}, {"type":"code"} or {"type":"link","href":"https://…"} (https, http or mailto with one address only; link text says where it goes, not the address itself; at most 8 marks per run); and {"type":"citation","source":"s1"} naming a source id.
 
 Text is plain text, never HTML or Markdown, without control characters; a text field holds at most 100,000 characters and blocks nest at most 6 deep. The host refuses a document that breaks a rule and names the field and the rule, never your text; fix that field and send the whole document again."#;
+
+/// The `artifact_guide` tool, listing `extra` guides (name, one line) after `artifact-doc`.
+pub fn guide_spec(extra: &[(String, String)]) -> ToolSpec {
+    let mut list = format!("- {GUIDE_DOC}: {GUIDE_DOC_LINE}");
+    for (name, line) in extra {
+        list.push_str(&format!("\n- {name}: {line}"));
+    }
+    ToolSpec {
+        name: TOOL_GUIDE.into(),
+        description: format!(
+            "Read a guide before writing an artifact it covers. Give its `name`; the guide \
+             comes back as text. Guides:\n{list}"
+        ),
+        input_schema: json!({
+            "type": "object",
+            "properties": {
+                "name": { "type": "string", "description": "The guide's name, from the list." }
+            },
+            "required": ["name"],
+            "additionalProperties": false
+        }),
+    }
+}
 
 /// Type names the tools accept (`type` field).
 pub const TYPE_NAMES: [&str; 7] = ["html", "react", "svg", "mermaid", "markdown", "code", "doc"];
@@ -61,6 +89,9 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     file). Use it for substantial content the user may reuse or iterate on, not for short \
     answers. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
+    A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
+    its entries, so ask for `storage` and save what the person changes (a page that only looks like a \
+    list is not finished). \
     Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
     A React artifact may import only these libraries, which are bundled offline: react, \
     react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
@@ -121,7 +152,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "content": { "type": "string", "description": "Full content of the artifact (one file)." },
                     "doc": {
                         "type": "object",
-                        "description": "For type `doc` instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
+                        "description": "For type `doc` instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
                     },
                     "files": {
                         "type": "array",
@@ -147,18 +178,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
-        ToolSpec {
-            name: TOOL_GUIDE.into(),
-            description: "How to write a `doc` artifact (a typed document): its JSON shape and \
-                the rules the host checks. Read it before the first artifact_create of type `doc`."
-                .into(),
-            input_schema: json!({
-                "type": "object",
-                "properties": {},
-                "required": [],
-                "additionalProperties": false
-            }),
-        },
+        guide_spec(&[]),
         ToolSpec {
             name: TOOL_UPDATE.into(),
             description: "Edit an existing artifact by replacing one exact piece of text. \
@@ -199,7 +219,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                     "content": { "type": "string", "description": "New full content." },
                     "doc": {
                         "type": "object",
-                        "description": "For a `doc` artifact instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
+                        "description": "For a `doc` artifact instead of `content`: the document, as JSON of schema `almend.doc/1`. Call artifact_guide(\"artifact-doc\") for the shape. The host checks it and refuses a document that breaks a rule, naming the field and the rule."
                     },
                 },
                 "required": ["id"],
@@ -826,6 +846,24 @@ mod capability_protocol_tests {
     }
 
     #[test]
+    fn the_guide_tool_needs_a_name_and_lists_its_guides() {
+        let spec = guide_spec(&[("artifact-checklist".into(), "a list that remembers".into())]);
+        assert_eq!(spec.input_schema["required"], json!(["name"]));
+        assert!(spec.description.contains("- artifact-doc: "));
+        assert!(
+            spec.description
+                .contains("- artifact-checklist: a list that remembers")
+        );
+        // The default tool list names only the guide the crate holds.
+        let d = tool_specs()
+            .into_iter()
+            .find(|t| t.name == TOOL_GUIDE)
+            .unwrap()
+            .description;
+        assert!(d.contains(GUIDE_DOC) && !d.contains("checklist"));
+    }
+
+    #[test]
     fn what_the_guide_shows_is_accepted_and_the_author_is_the_write_path() {
         use crate::doc::check;
         use dn_core::artifact::Author;
@@ -875,5 +913,26 @@ mod capability_protocol_tests {
         )
         .unwrap();
         assert_eq!(ok.version.author, Author::Model);
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    /// ADR-0024 Amendment C.4: the always-on rule is in the description the model sees.
+    #[test]
+    fn the_create_tool_says_pages_are_interactive_and_remember() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|t| t.name == TOOL_CREATE)
+            .unwrap();
+        for part in [
+            "interactive and remembers by default",
+            "real checkboxes",
+            "`storage`",
+        ] {
+            assert!(spec.description.contains(part), "{part}");
+        }
     }
 }

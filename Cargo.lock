@@ -99,7 +99,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
-name = "almend-whisper"
+name = "almend-whisper-helper"
 version = "0.1.0"
 dependencies = [
  "dn-sandbox",
@@ -1375,6 +1375,7 @@ dependencies = [
  "dn-addons",
  "dn-agent",
  "dn-artifacts",
+ "dn-connect",
  "dn-core",
  "dn-data",
  "dn-inference",
@@ -1389,6 +1390,7 @@ dependencies = [
  "dn-runtime",
  "dn-sandbox",
  "dn-secrets",
+ "dn-skillscan",
  "dn-store",
  "dn-sync",
  "dn-tools",

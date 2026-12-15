@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-connect-signin"
+description = "Enables the node_connect_signin command without any pre-configured scope."
+commands.allow = ["node_connect_signin"]
+
+[[permission]]
+identifier = "deny-node-connect-signin"
+description = "Denies the node_connect_signin command without any pre-configured scope."
+commands.deny = ["node_connect_signin"]
