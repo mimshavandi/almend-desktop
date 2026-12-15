@@ -35,6 +35,7 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_connect;
 pub mod node_role;
 pub mod node_sync;
 pub mod origins;
@@ -321,10 +322,13 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 .as_ref()
                 .map(|l| l.dir().to_path_buf())
                 .unwrap_or_else(dn_models::download::default_models_dir);
-            app.manage(std::sync::Arc::new(voice::Voice::new(
-                models_dir,
-                voice::helper_path(),
-            )));
+            let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
+            // Only an optimisation: a settings error is logged and the app opens anyway.
+            match state.settings() {
+                Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
+                Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
+            }
+            app.manage(voice);
             // Create the window hidden, fit it to the screen's work area (or put it back
             // where it was), then show it (#172, #195).
             window_state::open(app.handle(), &state)?;
@@ -355,6 +359,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addon_set_job_enabled,
             addons::commands::node_addons,
             addons::commands::node_addon_consent,
+            node_connect::node_connect_servers,
+            node_connect::node_connect_add,
+            node_connect::node_connect_remove,
+            node_connect::node_connect_signin,
+            node_connect::node_connect_cancel_signin,
             addons::commands::node_addons_set_paused,
             addons::commands::addons_budget,
             addons::commands::addons_set_budget,
@@ -409,6 +418,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::open_skills_folder,
             commands::get_chat_skill,
             commands::set_chat_skill,
+            commands::set_chat_model,
             commands::restore_conversation,
             projects::list_projects,
             projects::create_project,
@@ -499,6 +509,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::watch_tools,
             commands::respond_approval,
             commands::list_unknown_outcomes,
+            commands::list_activity,
+            commands::delete_activity,
+            commands::set_activity_full_text,
             commands::resolve_unknown_outcome,
             commands::list_artifacts,
             commands::get_artifact,

@@ -593,7 +593,7 @@ mod tests {
     use dn_core::origin::{OriginId, Removal};
     use std::sync::Arc;
 
-    const SENTINEL: &str = "Invoice 4471 from Northwind, msg-17ab9c";
+    const SENTINEL: &str = "Invoice Q7ZK-4471 from Northwind, msg-17ab9c";
 
     /// A Gmail server that answers every search with two matches and counts the calls.
     struct Fake {
@@ -642,7 +642,7 @@ mod tests {
                 }
                 // As a search tool answers: one text block holding every thread.
                 let threads = json!({"threads": [
-                    {"id": "t1", "subject": "Northwind: invoice 4471 attached"},
+                    {"id": "t1", "subject": "Northwind: invoice Q7ZK-4471 attached"},
                     {"id": "t2", "subject": "Northwind: reminder"}
                 ], "nextPageToken": null});
                 Ok(dn_tools::McpCallOutput {
@@ -720,7 +720,7 @@ mod tests {
         let marker = chat_with_mail(&st, None, "Where's the Northwind invoice?");
         expire(&st);
         let db = st.db().unwrap();
-        for needle in [SENTINEL, "msg-17ab9c", "4471"] {
+        for needle in [SENTINEL, "msg-17ab9c", "Q7ZK-4471"] {
             assert!(
                 crate::origins::tests::tables_holding(&db, needle).is_empty(),
                 "{needle} is gone everywhere"
@@ -879,7 +879,7 @@ mod tests {
             "a wrong choice is refused"
         );
         let put = put_back(&st, found.search_id, &[0]).unwrap();
-        assert!(put.text().contains("invoice 4471 attached"));
+        assert!(put.text().contains("invoice Q7ZK-4471 attached"));
         assert!(!put.text().contains("reminder"), "only the chosen thread");
         assert_eq!(put.role, Role::Tool, "read as someone else's text");
         let stamp = put.origins.get(&gmail()).unwrap();

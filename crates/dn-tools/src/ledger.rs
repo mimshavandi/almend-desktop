@@ -40,6 +40,8 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         // The origins of a call to a server with a data rule (ADR-0022): its arguments and
         // output are that service's content, removed with it.
         "ALTER TABLE tool_ledger_runs ADD COLUMN origins TEXT;",
+        // The activity list (#897).
+        crate::activity::MIGRATION,
     ]
 }
 
