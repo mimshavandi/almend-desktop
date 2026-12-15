@@ -35,6 +35,13 @@ const noAddons = {
     throw { code: "node_addons_unavailable", message: "unavailable" };
   },
   nodeAddonConsent: async () => null,
+  nodeConnectServers: async () => {
+    throw { code: "node_not_paired", message: "No Node." };
+  },
+  nodeConnectAdd: async () => ({ warning: null }),
+  nodeConnectRemove: async () => ({ warning: null }),
+  nodeConnectSignin: async () => null,
+  nodeConnectCancelSignin: async () => null,
   nodeAddonsSetPaused: async (p: boolean) => p,
   addonsWatch: async () => null,
   addonDetail: async () => {

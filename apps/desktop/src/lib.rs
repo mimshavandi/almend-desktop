@@ -35,6 +35,7 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_connect;
 pub mod node_role;
 pub mod node_sync;
 pub mod origins;
@@ -358,6 +359,11 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             addons::commands::addon_set_job_enabled,
             addons::commands::node_addons,
             addons::commands::node_addon_consent,
+            node_connect::node_connect_servers,
+            node_connect::node_connect_add,
+            node_connect::node_connect_remove,
+            node_connect::node_connect_signin,
+            node_connect::node_connect_cancel_signin,
             addons::commands::node_addons_set_paused,
             addons::commands::addons_budget,
             addons::commands::addons_set_budget,
