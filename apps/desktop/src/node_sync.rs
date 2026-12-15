@@ -141,16 +141,35 @@ pub async fn stop_and_wait(state: &AppState) {
 
 /// Ends sync with the Node: stops the task, stops change logging, and deletes the group
 /// keys and what sync kept. Call it before the link is forgotten, after
-/// [`stop_and_wait`].
-pub fn leave(state: &AppState) -> Result<(), String> {
+/// [`stop_and_wait`]. Returns `false` when some group keys may remain in the keychain,
+/// because the stored chain naming them can't be read: the caller says so.
+pub fn leave(state: &AppState) -> Result<bool, String> {
     state.node.sync.stop();
     let db = state.db().map_err(|e| e.message)?;
     // Under the lock: a round's blocking step that starts after this does nothing.
     state.node.sync.generation.fetch_add(1, Ordering::SeqCst);
-    if let Some(l) = link::get(&db).map_err(|e| e.to_string())? {
-        session::reset(&db, &*state.keys.store, &l.node.keys).map_err(|e| e.to_string())?;
+    let all_keys = match link::get(&db) {
+        Ok(Some(l)) => {
+            session::reset(&db, &*state.keys.store, &l.node.keys).map_err(|e| e.to_string())?
+        }
+        Ok(None) => true,
+        // A record that can't be read (its Node's entry is gone, or its id is damaged) must
+        // still be forgettable: what sync kept in the database goes, and the group keys
+        // the stored chain names (read without the Node's key).
+        Err(SyncError::UnknownDevice) => {
+            tracing::warn!("forgetting a Node whose pairing record can't be read");
+            session::reset_unreadable(&db, &*state.keys.store).map_err(|e| e.to_string())?
+        }
+        Err(e) => return Err(e.to_string()),
+    };
+    if !all_keys {
+        tracing::warn!(
+            "the stored membership chain can't be read, so its group keys could not be named \
+             and may remain in the keychain"
+        );
     }
-    dn_store::sync_rows::disable(&db).map_err(|e| e.to_string())
+    dn_store::sync_rows::disable(&db).map_err(|e| e.to_string())?;
+    Ok(all_keys)
 }
 
 /// Whether waiting won't help: sync stops at once.

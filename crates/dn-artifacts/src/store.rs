@@ -209,6 +209,8 @@ CREATE TABLE artifact_model_use (
         r#"
 ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));
 "#,
+        // ADR-0024 Amendment A: the checked, re-encoded images of typed documents.
+        crate::assets::MIGRATION,
     ]
 }
 
@@ -438,6 +440,24 @@ impl<'c> ArtifactStore<'c> {
         check_content("content", content)?;
         let content = normalise_newlines(content);
         let files = normalise_files(files);
+        // A Document is checked by the host, as written by whoever the write path says wrote it.
+        let content = if *artifact_type == ArtifactType::Doc {
+            if !files.is_empty() {
+                return Err(ArtifactError::InvalidDoc(
+                    "a document is one `doc`, not `files`".into(),
+                ));
+            }
+            // A document has no code, so nothing it could ask the person for would do anything.
+            if !capabilities.is_empty() {
+                return Err(ArtifactError::InvalidDoc(
+                    "a document takes no `capabilities`".into(),
+                ));
+            }
+            // No picture is stored yet for a new artifact, so none can be named.
+            std::borrow::Cow::Owned(checked_doc(self.conn, None, &content, ctx.author)?)
+        } else {
+            content
+        };
         if !files.is_empty() {
             if !content.is_empty() {
                 return Err(ArtifactError::InvalidFiles(
@@ -515,6 +535,12 @@ impl<'c> ArtifactStore<'c> {
             return Err(ArtifactError::EmptyOldStr);
         }
         check_content("new_str", new_str)?;
+        if artifact_type_of(self.conn, id)? == ArtifactType::Doc {
+            return Err(ArtifactError::InvalidDoc(
+                "a document can't be patched by text: give the whole `doc` to artifact_rewrite"
+                    .into(),
+            ));
+        }
         let old_str = normalise_newlines(old_str);
         let new_str = normalise_newlines(new_str);
         let tx = WriteTx::begin(self.conn)?;
@@ -576,6 +602,16 @@ impl<'c> ArtifactStore<'c> {
         let content = normalise_newlines(content);
         let tx = WriteTx::begin(self.conn)?;
         ensure_in(tx.conn, id, conversation_id)?;
+        let content = if artifact_type_of(tx.conn, id)? == ArtifactType::Doc {
+            if capabilities.is_some_and(|c| !c.is_empty()) {
+                return Err(ArtifactError::InvalidDoc(
+                    "a document takes no `capabilities`".into(),
+                ));
+            }
+            std::borrow::Cow::Owned(checked_doc(tx.conn, Some(id), &content, ctx.author)?)
+        } else {
+            content
+        };
         let latest = latest_version(tx.conn, id)?;
         let latest_n = latest.n;
         let (content, files) = Target::of(&latest, path)?.replace(&latest, content.into_owned())?;
@@ -780,6 +816,44 @@ impl<'c> ArtifactStore<'c> {
             .optional()?
             .is_some())
     }
+}
+
+/// The stored canonical JSON of a checked document.
+/// Every image it names must already be stored for this artifact (`id`; none for a new one).
+fn checked_doc(conn: &Connection, id: Option<Id>, content: &str, author: Author) -> Result<String> {
+    let checked = crate::doc::check(content.as_bytes(), author)
+        .map_err(|r| ArtifactError::InvalidDoc(r.to_string()))?;
+    for hash in checked.assets() {
+        let stored = match id {
+            Some(id) => conn
+                .query_row(
+                    "SELECT 1 FROM artifact_assets WHERE artifact_id = ?1 AND hash = ?2",
+                    params![id.to_string(), hash],
+                    |_| Ok(()),
+                )
+                .optional()?
+                .is_some(),
+            None => false,
+        };
+        if !stored {
+            return Err(ArtifactError::InvalidDoc(
+                "an image names a picture that isn't stored for this document".into(),
+            ));
+        }
+    }
+    Ok(checked.to_json())
+}
+
+fn artifact_type_of(conn: &Connection, id: Id) -> Result<ArtifactType> {
+    let ty: String = conn
+        .query_row(
+            "SELECT artifact_type FROM artifact_artifacts WHERE id = ?1",
+            [id.to_string()],
+            |r| r.get(0),
+        )
+        .optional()?
+        .ok_or(ArtifactError::NotFound { id })?;
+    parse_type(&ty)
 }
 
 fn ensure_in(conn: &Connection, id: Id, conversation_id: Id) -> Result<()> {
@@ -1141,7 +1215,7 @@ impl ArtifactStore<'_> {
 /// run becomes the type's name. Idempotent, inside the caller's transaction (a savepoint).
 /// Returns how many versions and titles changed.
 pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
-    conn.execute_batch("SAVEPOINT artifact_origin")?;
+    let sp = dn_store::savepoint(conn, "artifact_origin")?;
     let r = (|| {
         let key = removal.origin().as_str();
         let mut changed = 0;
@@ -1254,11 +1328,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     })();
     match r {
         Ok(n) => {
-            conn.execute_batch("RELEASE artifact_origin")?;
+            sp.release()?;
             Ok(n)
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO artifact_origin; RELEASE artifact_origin");
+            let _ = sp.rollback();
             Err(e)
         }
     }
@@ -2414,10 +2488,43 @@ mod capability_tests {
         assert!(g.iter().any(|g| g.capability == model && g.paused));
         assert!(g.iter().all(|g| g.capability != storage || !g.paused));
         // Keep restores exactly what was paused.
-        let mut kept = d.keep_paused(id).unwrap();
-        kept.sort_by_key(|c| format!("{c:?}"));
-        assert_eq!(kept, vec![save, model]);
+        let kept = d.keep_paused(id).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&save) && kept.contains(&model));
         assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, save).unwrap());
+    }
+
+    /// Whether a model-written version pauses a capability's grant. Exhaustive on purpose: a new
+    /// capability does not compile here until someone decides, and the test below holds the
+    /// store's pause statement to the same answers.
+    fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
+        match c {
+            ArtifactCapability::Model | ArtifactCapability::FilesSave => true,
+            ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
+        }
+    }
+
+    #[test]
+    fn every_capability_has_a_pause_decision_and_the_store_follows_it() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let d = crate::ArtifactData::new(&c);
+        let ctx = OpContext::model(None);
+        for name in crate::protocol::CAPABILITY_NAMES {
+            let cap: ArtifactCapability = serde_json::from_value(serde_json::json!(name)).unwrap();
+            let id = s
+                .create(Id::new(), &ArtifactType::React, "A", "x", &[], &[cap], &ctx)
+                .unwrap()
+                .artifact_id;
+            d.set_grant(id, cap, true).unwrap();
+            s.update(s.get(id).unwrap().conversation_id, id, None, "x", "y", &ctx)
+                .unwrap();
+            assert_eq!(
+                !d.is_allowed(id, cap).unwrap(),
+                paused_by_a_model_version(cap),
+                "{name}"
+            );
+        }
     }
 
     #[test]

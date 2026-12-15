@@ -45,6 +45,9 @@ pub enum ToolErrorKind {
     /// The server said its tools changed (`tools/list_changed`, #178) and they are being
     /// listed and reviewed again; its tools are refused until then.
     Changing,
+    /// The tool's permission changed while a call waited for an answer. Not retryable by an
+    /// agent: the person is asked again, under the new permission.
+    PermissionChanged,
     /// The executor's state can't be trusted after an internal error (a lock was poisoned):
     /// every tool is refused until restart, so per-tool choices can never be skipped.
     Unavailable,
@@ -144,6 +147,9 @@ impl ToolError {
                 "The tool server for \"{tool}\" changed its tools. They are being checked \
                  again; try again in a moment."
             ),
+            ToolErrorKind::PermissionChanged => {
+                format!("The permission for \"{tool}\" changed while it was waiting. Ask again.")
+            }
             ToolErrorKind::Unavailable => "Tools are turned off after an internal error, so your \
                                            tool settings can't be skipped. Restart Almend to use \
                                            tools again."

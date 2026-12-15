@@ -5,6 +5,7 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  ActivityRow,
   FreePlanPreset,
   VoiceSettings,
   VoiceStatus,
@@ -543,7 +544,10 @@ export function createMockApi(): Api {
     sign_in: "oauth" as const,
     own_app_ready: false,
     server_id: null,
+    node_ok: true,
   }));
+  // The paired Node's services (server → signed in), for the Connect card's "On Home server" line.
+  const nodeConnect = new Map<string, boolean>();
   const connectView = (): ConnectView => ({
     entries: connectEntries.map((e) => ({
       ...e,
@@ -602,7 +606,7 @@ export function createMockApi(): Api {
     content: text === "" ? [] : [{ type: "text", text }],
     tool_calls: [],
     tool_call_id: null,
-    model: role === "assistant" ? "local:dev-fake" : null,
+    model: role === "assistant" ? (convs.find((c) => c.id === cid)?.model ?? "local:dev-fake") : null,
     status,
     finish_reason: null,
     error: null,
@@ -723,6 +727,8 @@ export function createMockApi(): Api {
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const waiting = new Map<string, { prompt: ApprovalPrompt; done: (d: ApprovalDecision) => void }>();
   const unknown: UnknownOutcome[] = [];
+  const activityRows: ActivityRow[] = [];
+  let activityFullText = false;
 
   /** "write …" messages simulate a tool call that needs approval. */
   const toolTurn = (cid: string, a: StoredMessage, q: string, onEvent: (e: ChatEvent) => void) => {
@@ -1411,6 +1417,12 @@ export function createMockApi(): Api {
       else throw { code: "invalid_input", message: `There is no skill called "${skill}".`, recovery: [] };
       return null;
     },
+    setChatModel: async (cid, model) => {
+      const c = convs.find((x) => x.id === cid);
+      if (c === undefined) throw { code: "not_found", message: "No such chat.", recovery: [] };
+      c.model = model;
+      return { grants_reset: false };
+    },
     sendMessage: async (cid, text, onEvent) => {
       const c = convs.find((x) => x.id === cid);
       const title = c !== undefined && c.title === "New chat" ? text.slice(0, 48) : null;
@@ -1427,7 +1439,7 @@ export function createMockApi(): Api {
       // IPC serialises; hand out copies so the UI never shares objects with the mock.
       const skill = skills.find((s) => s.name === chatSkills.get(cid)) ?? null;
       if (skill !== null) answerSkills.push({ message_id: a.id, name: skill.name, label: skill.label });
-      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null });
+      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null, grants_reset: false });
     },
     regenerate: async (cid, onEvent) => {
       const list = msgs.get(cid) ?? [];
@@ -1436,7 +1448,7 @@ export function createMockApi(): Api {
       const a = message(cid, "assistant", "", "streaming");
       list.push(a);
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
-      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null });
+      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
     stopGeneration: async (cid) => {
       const s = stops.get(cid);
@@ -1699,6 +1711,21 @@ export function createMockApi(): Api {
     ],
     pickMcpFolder: async () => "/Users/you/Documents/notes",
     connectCatalogue: async () => connectView(),
+    nodeConnectServers: async () => ({ node: "Home server", servers: [...nodeConnect].map(([server, signed_in]) => ({ server, signed_in })) }),
+    nodeConnectAdd: async (entryId) => {
+      nodeConnect.set(entryId, false);
+      return { warning: null };
+    },
+    nodeConnectRemove: async (server) => {
+      nodeConnect.delete(server);
+      return { warning: null };
+    },
+    nodeConnectSignin: async (server) => {
+      await new Promise((r) => setTimeout(r, 800));
+      nodeConnect.set(server, true);
+      return null;
+    },
+    nodeConnectCancelSignin: async () => null,
     connectOwnApp: async () => {
       throw { code: "not_found", message: "That service isn't in the list any more." };
     },
@@ -1866,6 +1893,24 @@ export function createMockApi(): Api {
       if (src === undefined) throw { code: "not_found", message: `No version ${to}.` };
       x.versions.push({ ...src, n: x.versions.length + 1, parent_n: to, author: "user", model: null, message_id: null, created_at: iso() });
       return structuredClone(x);
+    },
+    listActivity: async (f) => {
+      const rows = activityRows.filter(
+        (r) =>
+          (f.who_kind === null || r.who.kind === f.who_kind) &&
+          (f.outcome === null || r.outcome === f.outcome) &&
+          (f.text === null || r.title.toLowerCase().includes(f.text.toLowerCase())) &&
+          (f.before_id === null || r.id < f.before_id),
+      );
+      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
+    },
+    deleteActivity: async () => {
+      activityRows.length = 0;
+      return null;
+    },
+    setActivityFullText: async (on) => {
+      activityFullText = on;
+      return null;
     },
     listUnknownOutcomes: async () => [...unknown],
     resolveUnknownOutcome: async (key) => {

@@ -44,9 +44,9 @@ pub struct AppInfo {
     pub models_dir: Option<String>,
     /// How this build gets updates (T-STORE-08).
     pub updates: crate::updates::UpdateMode,
-    /// Commit the build was made from, set by CI (`DEMIOS_BUILD_COMMIT`); `None` for local builds.
+    /// Commit the build was made from, set by CI (`ALMEND_BUILD_COMMIT`); `None` for local builds.
     pub commit: Option<&'static str>,
-    /// Build channel set by CI (`DEMIOS_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
+    /// Build channel set by CI (`ALMEND_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
     pub channel: Option<&'static str>,
     /// Why the assistant's instructions (`skills/`) didn't load, if they didn't; chats
     /// can't start until this is fixed (#141).
@@ -65,8 +65,8 @@ pub async fn app_info(app: tauri::AppHandle, state: AppStateRef<'_>) -> IpcResul
             .as_ref()
             .map(|l| l.dir().display().to_string()),
         updates: crate::updates::current_mode(app.config()),
-        commit: option_env!("DEMIOS_BUILD_COMMIT").filter(|c| !c.is_empty()),
-        channel: option_env!("DEMIOS_BUILD_CHANNEL").filter(|c| !c.is_empty()),
+        commit: option_env!("ALMEND_BUILD_COMMIT").filter(|c| !c.is_empty()),
+        channel: option_env!("ALMEND_BUILD_CHANNEL").filter(|c| !c.is_empty()),
         agent_error: state.agent.load_error().map(str::to_owned),
     })
 }
@@ -288,6 +288,19 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// Gives a chat another model (#878); the Chat slot stays as it is.
+#[tauri::command]
+pub async fn set_chat_model(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    model: String,
+) -> IpcResult<crate::chat::ModelSwitched> {
+    blocking(&state, move |s| {
+        crate::chat::set_model(s, conversation_id, &model)
+    })
+    .await
+}
+
 /// Picks the skill for a chat (`null` = none). It applies from the next answer on.
 #[tauri::command]
 pub async fn set_chat_skill(
@@ -312,11 +325,12 @@ pub async fn set_chat_skill(
 #[tauri::command]
 pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     chat::stop(&state, conversation_id);
-    // "Always allow in this chat" grants end with the chat.
+    // "Allow for this chat" grants end with the chat.
     if let Some(exec) = &state.executor {
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
+    state.forget_grants_model(conversation_id);
     blocking(&state, move |s| {
         store::delete_conversation(&*s.db()?, conversation_id)?;
         // Out of the chat search at once, not only when it's purged at the next start.
@@ -664,6 +678,100 @@ pub struct UnknownOutcome {
     pub arguments: serde_json::Value,
     pub error: Option<String>,
     pub updated_at_ms: i64,
+}
+
+/// What the Activity screen shows (#897).
+#[derive(Serialize)]
+pub struct ActivityView {
+    pub entries: Vec<ActivityRow>,
+    /// More rows follow the last one.
+    pub more: bool,
+    pub keep_full_text: bool,
+    /// Calls since Almend started that couldn't be listed.
+    pub unrecorded: u64,
+}
+
+#[derive(Serialize)]
+pub struct ActivityRow {
+    #[serde(flatten)]
+    pub entry: dn_tools::activity::Entry,
+    /// The chat's title when the caller was a chat that still exists.
+    pub chat_title: Option<String>,
+}
+
+fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
+    crate::agent::model_error(dn_core::CoreError::from(e))
+}
+
+const ACTIVITY_PAGE: usize = 50;
+
+#[tauri::command]
+pub async fn list_activity(
+    state: AppStateRef<'_>,
+    mut filter: dn_tools::activity::Filter,
+) -> IpcResult<ActivityView> {
+    blocking(&state, move |s| {
+        let exec = tools_executor(s)?;
+        // The search also matches the chat's title, which only the app knows.
+        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+                .into_iter()
+                .filter(|c| c.title.to_lowercase().contains(&t))
+                .map(|c| c.id.to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut entries = exec
+            .activity_list(&filter, ACTIVITY_PAGE + 1)
+            .map_err(activity_error)?;
+        let more = entries.len() > ACTIVITY_PAGE;
+        entries.truncate(ACTIVITY_PAGE);
+        let db = s.db()?;
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                let chat_title = match &entry.who {
+                    dn_tools::activity::Who::Chat { id: Some(id) } => {
+                        serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
+                            .ok()
+                            .and_then(|id| store::get_conversation(&db, id).ok())
+                            .map(|c| c.title)
+                    }
+                    _ => None,
+                };
+                ActivityRow { entry, chat_title }
+            })
+            .collect();
+        Ok(ActivityView {
+            entries,
+            more,
+            keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
+            unrecorded: exec.activity_unrecorded(),
+        })
+    })
+    .await
+}
+
+/// "Delete activity": every row and the fingerprint key.
+#[tauri::command]
+pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
+    blocking(&state, |s| {
+        tools_executor(s)?
+            .delete_activity()
+            .map(|_| ())
+            .map_err(activity_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_activity_full_text(state: AppStateRef<'_>, on: bool) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        tools_executor(s)?
+            .set_activity_keep_full_text(on)
+            .map_err(activity_error)
+    })
+    .await
 }
 
 #[tauri::command]

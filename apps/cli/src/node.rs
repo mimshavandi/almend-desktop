@@ -358,6 +358,10 @@ async fn delete_all_command(data_dir: &Path, confirm: Option<String>) -> Result<
     if typed != plan.name {
         return Err("That isn't the Node's name. Nothing was deleted.".into());
     }
+    let ended = delete::end_connect_sign_ins(data_dir, &|k| std::env::var_os(k)).await?;
+    if ended > 0 {
+        eprintln!("Ended {ended} Connect sign-in(s) at their services.");
+    }
     let report = delete::delete_all(data_dir, &|k| std::env::var_os(k))?;
     eprintln!(
         "Deleted {} key(s) and {} file(s).",

@@ -264,6 +264,7 @@ export function NodeSettings({ api }: { api: Api }) {
     return (
       <>
         <section className="card" aria-label="Node">
+          {view.problem !== null && <InlineMessage tone="warning">{view.problem}</InlineMessage>}
           <EmptyState
             title="No Node paired"
             action={

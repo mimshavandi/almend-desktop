@@ -213,6 +213,9 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
+    /// here, not read from the chat, whose model can also change by sync.
+    pub grants_model: Mutex<HashMap<Id, String>>,
     live: Mutex<HashMap<Id, Live>>,
     removed_keys: Mutex<HashMap<String, RemovedKey>>,
     removed_servers: Mutex<HashMap<String, RemovedServer>>,
@@ -379,6 +382,7 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
             removed_servers: Mutex::new(HashMap::new()),
@@ -475,6 +479,13 @@ impl AppState {
             Arc::new(gate),
             Arc::new(Mutex::new(ledger)),
         ));
+        // The activity list's fingerprint key lives in the keychain, never in the database.
+        executor.set_activity_key_store(Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))));
+        // Activity past its 90 days goes at start (and every hour after, with the other
+        // sweeps).
+        if let Err(e) = executor.sweep_activity() {
+            tracing::warn!("could not sweep the activity list: {}", e.developer_message);
+        }
         // Incognito chats left from an earlier session (a crash, or quitting): gone with their
         // artifacts and files, before sync, the knowledge index or memory start (#346). Their
         // rows leave no tombstone, so they're forgotten here rather than below.
@@ -947,9 +958,14 @@ impl AppState {
             }
         }
         // Sync with the Node ends first: its group keys are found through the chain.
-        if let Err(e) = crate::node_sync::leave(self) {
-            tracing::warn!("could not end sync with the Node: {e}");
-            failed.push("sync data");
+        match crate::node_sync::leave(self) {
+            Ok(true) => {}
+            // Some group keys may remain in the keychain: the same note as any key left.
+            Ok(false) => keys_ok = false,
+            Err(e) => {
+                tracing::warn!("could not end sync with the Node: {e}");
+                failed.push("sync data");
+            }
         }
         // This computer's device keys (Settings › Node): a new identity after Delete all.
         if let Err(e) = self.keys.store.delete(&dn_sync::identity::secret_id()) {
@@ -1049,6 +1065,7 @@ impl AppState {
     /// start-up does for every tombstone. Blocking. Returns the parts it could not remove.
     pub fn forget_purged_chat(&self, conversation_id: Id) -> Vec<&'static str> {
         self.stop(conversation_id);
+        self.forget_grants_model(conversation_id);
         match self.db() {
             Ok(db) => forget_chat_data(
                 &db,
@@ -1058,6 +1075,11 @@ impl AppState {
             ),
             Err(_) => vec!["its artifacts, skill, sources and tool history"],
         }
+    }
+
+    /// The chat's grants end with it: so does the model they were given under (#878).
+    pub fn forget_grants_model(&self, conversation_id: Id) {
+        lock(&self.grants_model).remove(&conversation_id);
     }
 
     pub fn is_generating(&self, conversation_id: Id) -> bool {
@@ -1709,7 +1731,8 @@ mod tests {
         assert!(gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
         ));
         let evs = seen.lock().unwrap();
         assert!(matches!(evs[0], ToolEvent::Requested { .. }));
@@ -1744,7 +1767,8 @@ mod tests {
         assert!(!gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::Destructive
         ));
     }
 
@@ -2106,7 +2130,7 @@ mod tests {
         let local = st.models.local.clone().expect("a local models instance");
         assert!(local.dir().starts_with(&dir), "{}", local.dir().display());
         assert_ne!(local.dir(), dn_models::download::default_models_dir());
-        if std::env::var_os("DEMIOS_DATA_DIR").is_none() {
+        if std::env::var_os("ALMEND_DATA_DIR").is_none() {
             assert_eq!(crate::data_dir(), None, "no default data folder in tests");
         }
         drop(st);
@@ -2315,6 +2339,201 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    fn seed_activity(c: &Connection, conversation: Id, at_ms: i64) {
+        let e = dn_tools::activity::NewEntry {
+            capability_id: "mcp.notes.save".into(),
+            title: "Save note".into(),
+            server_id: "notes".into(),
+            risk: Some(dn_core::capability::RiskTier::LowWrite),
+            who: dn_tools::activity::Who::Chat {
+                id: Some(conversation.to_string()),
+            },
+            approval: Some(dn_tools::activity::Approval::ThisCall),
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({"text": "hello"}),
+            origins: Default::default(),
+        };
+        dn_tools::activity::record(c, &e, at_ms, None).unwrap();
+    }
+
+    fn activity_count(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_purged_chat_takes_its_activity_rows_while_the_app_runs() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-purge-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let (gone, kept) = {
+                let c = st.db().unwrap();
+                (
+                    store::create_conversation(&c, "gone").unwrap().id,
+                    store::create_conversation(&c, "kept").unwrap().id,
+                )
+            };
+            let exec = st.executor.clone().unwrap();
+            exec.with_activity_connection(|c| {
+                seed_activity(c, gone, dn_store::now_ms());
+                seed_activity(c, kept, dn_store::now_ms());
+            });
+            {
+                let c = st.db().unwrap();
+                store::delete_conversation(&c, gone).unwrap();
+                store::purge_deleted(&c, i64::MAX).unwrap();
+            }
+            assert!(st.forget_purged_chat(gone).is_empty());
+            exec.with_activity_connection(|c| assert_eq!(activity_count(c), 1));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_up_removes_activity_of_incognito_chats_and_of_chats_purged_earlier() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-start-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let (secret, purged, kept) = {
+            let c = dn_store::open(&path, &migration_sets()).unwrap();
+            let secret = store::create_conversation_with(&c, "Secret", None, true)
+                .unwrap()
+                .id;
+            let purged = store::create_conversation(&c, "purged").unwrap().id;
+            let kept = store::create_conversation(&c, "kept").unwrap().id;
+            store::delete_conversation(&c, purged).unwrap();
+            store::purge_deleted(&c, i64::MAX).unwrap();
+            for id in [secret, purged, kept] {
+                seed_activity(&c, id, dn_store::now_ms());
+            }
+            assert_eq!(activity_count(&c), 3);
+            (secret, purged, kept)
+        };
+        let _ = (secret, purged);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let c = st.db().unwrap();
+            let left: Vec<String> = c
+                .prepare("SELECT who_id FROM tool_activity")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(left, [kept.to_string()]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_hourly_sweep_ages_activity_out_with_no_new_call() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-sweep-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            let old = dn_store::now_ms() - 91 * 24 * 60 * 60 * 1000;
+            exec.with_activity_connection(|c| {
+                // The newer row first: recording a row also sweeps.
+                seed_activity(c, Id::new(), dn_store::now_ms());
+                seed_activity(c, Id::new(), old);
+                assert_eq!(activity_count(c), 2);
+            });
+            st.sweep_expired().unwrap();
+            exec.with_activity_connection(|c| assert_eq!(activity_count(c), 1));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn new_activity_entry(conversation: Id) -> dn_tools::activity::NewEntry {
+        dn_tools::activity::NewEntry {
+            capability_id: "mcp.notes.save".into(),
+            title: "Save note".into(),
+            server_id: "notes".into(),
+            risk: Some(dn_core::capability::RiskTier::LowWrite),
+            who: dn_tools::activity::Who::Chat {
+                id: Some(conversation.to_string()),
+            },
+            approval: Some(dn_tools::activity::Approval::ThisCall),
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({"text": "hello"}),
+            origins: Default::default(),
+        }
+    }
+
+    #[test]
+    fn activity_written_beside_main_transactions_is_written_or_counted_and_fails_none() {
+        const CALLS: usize = 300;
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-race-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            st.db()
+                .unwrap()
+                .execute_batch("CREATE TABLE race_probe (n INTEGER)")
+                .unwrap();
+            let writer = {
+                let exec = exec.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..CALLS {
+                        exec.write_activity_for_test(new_activity_entry(Id::new()));
+                    }
+                })
+            };
+            // The main connection reads, then writes, as the chat and memory code does, with a
+            // little other work between transactions.
+            for i in 0..CALLS {
+                {
+                    let mut c = st.db().unwrap();
+                    let tx = c.transaction().unwrap();
+                    let _: i64 = tx
+                        .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                        .unwrap();
+                    tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
+                        .unwrap();
+                    tx.commit().unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            writer.join().unwrap();
+            let written = exec.with_activity_connection(activity_count);
+            // Every call is on the list or counted as one that couldn't be.
+            assert_eq!(written as u64 + exec.activity_unrecorded(), CALLS as u64);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delete_all_local_data_removes_the_activity_rows_settings_and_key() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-wipe-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            let keys = dn_tools::DnSecrets(Arc::clone(&st.keys.store));
+            dn_tools::SecretStore::set(&keys, "activity.fingerprint_key", "k").unwrap();
+            exec.with_activity_connection(|c| {
+                seed_activity(c, Id::new(), dn_store::now_ms());
+                dn_tools::activity::set_keep_full_text(c, true).unwrap();
+            });
+            assert!(st.wipe_local_data().is_empty());
+            exec.with_activity_connection(|c| {
+                assert_eq!(activity_count(c), 0);
+                assert!(!dn_tools::activity::keep_full_text(c).unwrap());
+            });
+            assert!(
+                dn_tools::SecretStore::get(&keys, "activity.fingerprint_key")
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

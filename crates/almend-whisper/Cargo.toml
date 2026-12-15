@@ -1,5 +1,8 @@
 [package]
-name = "almend-whisper"
+# The package name differs from the program's: tauri-build copies sidecars into Cargo's
+# build-dir package folders (target/release/build/<package>/), and a package named like the
+# sidecar makes that copy fail.
+name = "almend-whisper-helper"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
