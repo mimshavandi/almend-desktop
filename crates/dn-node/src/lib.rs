@@ -23,6 +23,7 @@ pub mod addons;
 pub mod config;
 mod connect_messages;
 mod connect_signin;
+mod connect_tools;
 pub mod consent;
 mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
@@ -162,6 +163,7 @@ pub struct Node {
     recheck: Arc<Notify>,
     addon_grants: AddonGrants,
     signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
 }
 
 /// Each add-on of this build, with its live grants (ADR-0014 §6a).
@@ -289,6 +291,7 @@ impl Node {
                 MigrationSet::new("jobs", dn_jobs::migrations()),
                 MigrationSet::new("app_addons", dn_addons::store::migrations()),
                 MigrationSet::new("connect", dn_connect::store::migrations()),
+                MigrationSet::new("tool_ledger", dn_tools::migrations()),
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
@@ -389,6 +392,19 @@ impl Node {
                 .clone()
                 .map(|m| models.source(m, config.addon_models.background_checked.clone())),
         );
+        // The Connect servers' tools: their own connection for the side-effect ledger.
+        let ledger = dn_store::open_connection(&data_dir.join(config::DATABASE_FILE))
+            .map_err(|e| format!("couldn't open the tool ledger: {e}"))?;
+        if let Err(e) = dn_tools::ledger::mark_interrupted(&ledger) {
+            eprintln!("dn node: couldn't check the tool ledger: {e}");
+        }
+        let tools = connect_tools::ConnectTools::new(
+            db.clone(),
+            ledger,
+            store.clone() as Arc<dyn SecretStore>,
+            keys.id(),
+        );
+        backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
         let keys = Arc::new(keys);
@@ -444,6 +460,7 @@ impl Node {
             recheck: Arc::new(Notify::new()),
             addon_grants,
             signins: Default::default(),
+            tools,
         })
     }
 
@@ -489,6 +506,7 @@ impl Node {
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
                 signins: self.signins.clone(),
+                tools: self.tools.clone(),
             });
             tokio::spawn(control::serve(
                 self.control,
@@ -546,6 +564,7 @@ impl Node {
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
                 signins: self.signins.clone(),
+                tools: self.tools.clone(),
             };
             tokio::spawn(async move {
                 handle(stream, peer, &shared).await;
@@ -644,6 +663,7 @@ struct Shared {
     /// Woken when pause-all is lifted, so due jobs run at once.
     scheduler: Arc<Scheduler>,
     signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
 }
 
 /// Loads the group (creating it on first start), and brings it in line with the device
@@ -3115,6 +3135,7 @@ mod tests {
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
             signins: node.signins.clone(),
+            tools: node.tools.clone(),
         };
         let failing = shared(Arc::new(NoWrites(node.secrets.clone())));
         assert!(remove_member(&failing, laptop.id(), node.keys.id()).is_err());
@@ -3153,6 +3174,7 @@ mod tests {
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
             signins: node.signins.clone(),
+            tools: node.tools.clone(),
         }
     }
 
