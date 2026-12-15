@@ -51,6 +51,17 @@ fn trusted() -> Result<Option<([u8; 32], &'static str)>, CatalogueError> {
     }
 }
 
+/// The shipped catalogue file and its signature (hex), as a Node is sent them to check
+/// against its own pinned key. Only if they check out with the key this build trusts.
+pub fn shipped() -> Result<(String, String), CatalogueError> {
+    let (key, sig) = trusted()?.ok_or(CatalogueError::NoKey)?;
+    verify(SHIPPED, sig, &key)?;
+    let text = std::str::from_utf8(SHIPPED)
+        .map_err(|e| CatalogueError::Format(e.to_string()))?
+        .to_owned();
+    Ok((text, sig.trim().to_owned()))
+}
+
 /// The shipped catalogue, if its signature checks out with the key this build trusts.
 pub fn load() -> Result<Catalogue, CatalogueError> {
     let (key, sig) = trusted()?.ok_or(CatalogueError::NoKey)?;
@@ -204,6 +215,9 @@ pub struct EntryView {
     /// The tool server it is added as, if it is: same id and address, or any server with this
     /// address (added by hand).
     pub server_id: Option<String>,
+    /// A Node can take it (phase 1): it signs in in the browser and has no data rules, whose
+    /// content can't be kept off the Node's disk (ADR-0022).
+    pub node_ok: bool,
 }
 
 fn server_url(cfg: &dn_tools::McpServerConfig) -> Option<&str> {
@@ -280,6 +294,7 @@ pub fn view(cat: &Catalogue, servers: &[dn_tools::McpServerConfig]) -> ConnectVi
                 },
                 own_app_ready,
                 server_id,
+                node_ok: e.provider().is_none() && e.data_rules.is_none(),
             })
         })
         .collect();
