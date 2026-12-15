@@ -132,13 +132,13 @@ The browser tools are capabilities in the ordinary tool system (`browser.*`), na
 
 The owner's addition: a person who doesn't want to approve every click can **turn on standing permissions in Settings**. This **amends questions 2 and 5**: what they say is the **default**, and the person can loosen it.
 
-- **What can be switched on:** per **site** or for **all sites**, and per **action**: open a page, read, click, type. **All are off by default.**
+- **What can be switched on:** per **site** or for **all sites**, and per **action**: open a page, read, click, type, plus the separate switch for sending, posting and deleting below. **All are off by default.**
 - **At the moment a switch is turned on,** the app says plainly what it allows and what can go wrong ("Almend will be able to click, including buttons that send, post or delete, on <site> without asking. A page could steer it into doing that"), and the person confirms. Nothing is switched on by a sentence in a chat, a skill, a page or a model.
 - **All of them are listed in one place** in Settings, each with what it allows, when it was set and when it last ran, and each can be revoked there in one step. They also show in the Activity list when used.
 - **The signed-in profile:** permissions apply to signed-in sites too, but **only per site**. There is no "all sites" for the signed-in profile.
 - **The bar still shows "acting"; Stop and Take over keep working** (§6). A permission lowers the number of questions, not the person's control.
 - **Same key as other grants:** (site, action), as in §4. Unlike chat grants (8 hours, cleared when the chat's model changes), **Settings permissions are stored and survive restarts.** A model change **does not end them**, because the person chose them for the site, not for a model; they show in the Activity list when used. Cloud consent (§4, [ADR-0022](0022-data-origin-and-retention.md)) is separate and still asked: a Settings permission never sends page content to a cloud model by itself.
-- **With a click permission on a site,** the host's raised asks for forms that send, and for buttons named send, post, delete and the like on that site (§4) are covered. The risk is shown in the switch's text.
+- **Sending, posting and deleting are a separate switch.** A plain click permission does **not** cover the host's raised asks for forms that send and for buttons named send, post, delete and the like (§4): those keep asking. A second switch, **"Also allow sending, posting and deleting on <site>"**, is **per site only (no "all sites"), off by default,** and has its own risk text ("Almend will be able to send messages, post and delete things on <site> without asking, and a page could steer it into doing so"). A person who turns it on gets no prompts for those on that site. Purchases stay in the floor below. In the signed-in profile this switch is per site like the others.
 
 **The floor that Settings can't remove.** These still ask every time, whatever is switched on:
 - payments and purchases (a click or a form that pays or orders);
