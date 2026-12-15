@@ -27,6 +27,20 @@ fn main() -> ExitCode {
     };
     let mut out = BufWriter::new(std::io::stdout().lock());
     let mut input = BufReader::new(std::io::stdin().lock());
+    if let Some(missing) = missing_cpu_feature() {
+        // Answer the first request with the reason instead of stopping on an illegal
+        // instruction inside ggml.
+        let _ = read_request(&mut input);
+        let _ = write_reply(
+            &mut out,
+            &Reply::Error {
+                message: format!(
+                    "dictation needs a processor with {missing}, which this computer doesn't have"
+                ),
+            },
+        );
+        return ExitCode::from(1);
+    }
     let mut params = WhisperContextParameters::default();
     // The GPU only where the app asked for it (it isn't under the macOS sandbox profile, which
     // has no access to the GPU's services).
@@ -70,6 +84,24 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     }
+}
+
+/// ggml is built for x86-64 with AVX2, FMA and F16C (`.cargo/config.toml`, #900). The first
+/// of them this CPU lacks, if any.
+fn missing_cpu_feature() -> Option<&'static str> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return Some("AVX2");
+        }
+        if !std::arch::is_x86_feature_detected!("fma") {
+            return Some("FMA");
+        }
+        if !std::arch::is_x86_feature_detected!("f16c") {
+            return Some("F16C");
+        }
+    }
+    None
 }
 
 fn transcribe(
