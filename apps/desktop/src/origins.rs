@@ -249,6 +249,12 @@ impl crate::state::AppState {
     /// still running at the revocation wrote afterwards goes too), then the age sweep.
     /// Blocking.
     pub fn sweep_expired(&self) -> IpcResult<usize> {
+        // The activity list's 90 days: aged rows go even when no new call is recorded.
+        if let Some(exec) = &self.executor
+            && let Err(e) = exec.sweep_activity()
+        {
+            tracing::warn!("could not sweep the activity list: {}", e.developer_message);
+        }
         let settings = self.settings()?;
         let n = on_start(&mut *self.db()?, &settings)?;
         let mut files = 0;

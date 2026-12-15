@@ -475,6 +475,13 @@ impl AppState {
             Arc::new(gate),
             Arc::new(Mutex::new(ledger)),
         ));
+        // The activity list's fingerprint key lives in the keychain, never in the database.
+        executor.set_activity_key_store(Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))));
+        // Activity past its 90 days goes at start (and every hour after, with the other
+        // sweeps).
+        if let Err(e) = executor.sweep_activity() {
+            tracing::warn!("could not sweep the activity list: {}", e.developer_message);
+        }
         // Incognito chats left from an earlier session (a crash, or quitting): gone with their
         // artifacts and files, before sync, the knowledge index or memory start (#346). Their
         // rows leave no tombstone, so they're forgotten here rather than below.
@@ -2315,6 +2322,141 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    fn seed_activity(c: &Connection, conversation: Id, at_ms: i64) {
+        let e = dn_tools::activity::NewEntry {
+            capability_id: "mcp.notes.save".into(),
+            title: "Save note".into(),
+            server_id: "notes".into(),
+            risk: Some(dn_core::capability::RiskTier::LowWrite),
+            who: dn_tools::activity::Who::Chat {
+                id: Some(conversation.to_string()),
+            },
+            approval: Some(dn_tools::activity::Approval::ThisCall),
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({"text": "hello"}),
+            origins: Default::default(),
+        };
+        dn_tools::activity::record(c, &e, at_ms, None).unwrap();
+    }
+
+    fn activity_count(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_purged_chat_takes_its_activity_rows_while_the_app_runs() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-purge-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let (gone, kept) = {
+                let c = st.db().unwrap();
+                (
+                    store::create_conversation(&c, "gone").unwrap().id,
+                    store::create_conversation(&c, "kept").unwrap().id,
+                )
+            };
+            let exec = st.executor.clone().unwrap();
+            exec.with_activity_connection(|c| {
+                seed_activity(c, gone, dn_store::now_ms());
+                seed_activity(c, kept, dn_store::now_ms());
+            });
+            {
+                let c = st.db().unwrap();
+                store::delete_conversation(&c, gone).unwrap();
+                store::purge_deleted(&c, i64::MAX).unwrap();
+            }
+            assert!(st.forget_purged_chat(gone).is_empty());
+            exec.with_activity_connection(|c| assert_eq!(activity_count(c), 1));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn start_up_removes_activity_of_incognito_chats_and_of_chats_purged_earlier() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-start-{}", Id::new()));
+        let path = dir.join("db.sqlite3");
+        let (secret, purged, kept) = {
+            let c = dn_store::open(&path, &migration_sets()).unwrap();
+            let secret = store::create_conversation_with(&c, "Secret", None, true)
+                .unwrap()
+                .id;
+            let purged = store::create_conversation(&c, "purged").unwrap().id;
+            let kept = store::create_conversation(&c, "kept").unwrap().id;
+            store::delete_conversation(&c, purged).unwrap();
+            store::purge_deleted(&c, i64::MAX).unwrap();
+            for id in [secret, purged, kept] {
+                seed_activity(&c, id, dn_store::now_ms());
+            }
+            assert_eq!(activity_count(&c), 3);
+            (secret, purged, kept)
+        };
+        let _ = (secret, purged);
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&path).unwrap();
+            let c = st.db().unwrap();
+            let left: Vec<String> = c
+                .prepare("SELECT who_id FROM tool_activity")
+                .unwrap()
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert_eq!(left, [kept.to_string()]);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_hourly_sweep_ages_activity_out_with_no_new_call() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-sweep-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            let old = dn_store::now_ms() - 91 * 24 * 60 * 60 * 1000;
+            exec.with_activity_connection(|c| {
+                // The newer row first: recording a row also sweeps.
+                seed_activity(c, Id::new(), dn_store::now_ms());
+                seed_activity(c, Id::new(), old);
+                assert_eq!(activity_count(c), 2);
+            });
+            st.sweep_expired().unwrap();
+            exec.with_activity_connection(|c| assert_eq!(activity_count(c), 1));
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn delete_all_local_data_removes_the_activity_rows_settings_and_key() {
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-wipe-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            let keys = dn_tools::DnSecrets(Arc::clone(&st.keys.store));
+            dn_tools::SecretStore::set(&keys, "activity.fingerprint_key", "k").unwrap();
+            exec.with_activity_connection(|c| {
+                seed_activity(c, Id::new(), dn_store::now_ms());
+                dn_tools::activity::set_keep_full_text(c, true).unwrap();
+            });
+            assert!(st.wipe_local_data().is_empty());
+            exec.with_activity_connection(|c| {
+                assert_eq!(activity_count(c), 0);
+                assert!(!dn_tools::activity::keep_full_text(c).unwrap());
+            });
+            assert!(
+                dn_tools::SecretStore::get(&keys, "activity.fingerprint_key")
+                    .unwrap()
+                    .is_none()
+            );
+        });
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

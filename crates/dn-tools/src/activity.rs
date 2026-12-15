@@ -11,9 +11,9 @@
 //! - A result's text. Only whether it worked, and a fixed one-line reason (never a server's
 //!   words, which can quote content or a secret).
 //! - The arguments of a [`dn_core::capability::RiskTier::Sensitive`] tool, unless
-//!   [`set_keep_full_text`] is on: the row keeps only a fingerprint (a salted SHA-256, so a
-//!   guessable argument can't be checked against it without the salt, which stays in this
-//!   database).
+//!   [`set_keep_full_text`] is on: the row keeps only a fingerprint, an HMAC-SHA256 under a
+//!   per-install key the caller keeps in the OS keychain (never in this database). Other
+//!   tools' rows have no fingerprint. Without a key there is none either.
 //!
 //! The rows of a connected service with a data rule carry its origins and are redacted with
 //! it (ADR-0022): [`remove_by_origin`] clears their arguments and fingerprint.
@@ -21,7 +21,7 @@
 //! Functions take a `&rusqlite::Connection`; the table is created by the ledger's
 //! [`crate::migrations`].
 
-use aws_lc_rs::digest;
+use aws_lc_rs::hmac;
 use dn_core::capability::RiskTier;
 use dn_core::origin::{OriginId, Origins, Removal, Stamp};
 use rusqlite::{Connection, OptionalExtension, params};
@@ -156,7 +156,8 @@ pub struct NewEntry {
     pub capability_id: String,
     pub title: String,
     pub server_id: String,
-    pub risk: RiskTier,
+    /// `None` for a call whose tool isn't known.
+    pub risk: Option<RiskTier>,
     pub who: Who,
     /// `None` when the call ended before anyone was asked.
     pub approval: Option<Approval>,
@@ -190,38 +191,18 @@ pub struct Entry {
     pub fingerprint: Option<String>,
 }
 
-fn salt(conn: &Connection) -> Result<String, ActivityError> {
-    if let Some(s) = conn
-        .query_row(
-            "SELECT value FROM tool_activity_settings WHERE key = 'salt'",
-            [],
-            |r| r.get::<_, String>(0),
-        )
-        .optional()?
-    {
-        return Ok(s);
-    }
-    let mut bytes = [0u8; 16];
+/// A new per-install fingerprint key: 32 random bytes, hex.
+pub fn new_fingerprint_key() -> Result<String, ActivityError> {
+    let mut bytes = [0u8; 32];
     aws_lc_rs::rand::fill(&mut bytes)
-        .map_err(|_| ActivityError::Other("no random bytes for the fingerprint salt".into()))?;
-    let s: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-    conn.execute(
-        "INSERT OR IGNORE INTO tool_activity_settings (key, value) VALUES ('salt', ?1)",
-        [&s],
-    )?;
-    Ok(conn.query_row(
-        "SELECT value FROM tool_activity_settings WHERE key = 'salt'",
-        [],
-        |r| r.get(0),
-    )?)
+        .map_err(|_| ActivityError::Other("no random bytes for the fingerprint key".into()))?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
 }
 
-/// A short salted fingerprint of `arguments`: 16 hex characters.
-fn fingerprint(salt: &str, arguments: &str) -> String {
-    let mut ctx = digest::Context::new(&digest::SHA256);
-    ctx.update(salt.as_bytes());
-    ctx.update(arguments.as_bytes());
-    ctx.finish().as_ref()[..8]
+/// A short fingerprint of `arguments`: the first 8 bytes of HMAC-SHA256 under `key`, hex.
+fn fingerprint(key: &str, arguments: &str) -> String {
+    let k = hmac::Key::new(hmac::HMAC_SHA256, key.as_bytes());
+    hmac::sign(&k, arguments.as_bytes()).as_ref()[..8]
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
@@ -245,6 +226,51 @@ pub fn set_keep_full_text(conn: &Connection, on: bool) -> Result<(), ActivityErr
          ON CONFLICT (key) DO UPDATE SET value = excluded.value",
         [if on { "1" } else { "0" }],
     )?;
+    if !on {
+        // Turning it off takes back what was kept in full.
+        conn.execute(
+            "UPDATE tool_activity SET arguments = NULL WHERE risk = 'Sensitive'",
+            [],
+        )?;
+    }
+    Ok(())
+}
+
+/// A tool became Sensitive: its earlier rows lose their arguments, unless full text is on.
+pub fn blank_arguments(conn: &Connection, capability_id: &str) -> Result<usize, ActivityError> {
+    if keep_full_text(conn)? {
+        return Ok(0);
+    }
+    Ok(conn.execute(
+        "UPDATE tool_activity SET arguments = NULL WHERE capability_id = ?1",
+        [capability_id],
+    )?)
+}
+
+/// Drops rows older than [`RETENTION_DAYS`]. Run at start and on a timer, as well as by
+/// [`record`].
+pub fn sweep(conn: &Connection, now_ms: i64) -> Result<usize, ActivityError> {
+    Ok(conn.execute(
+        "DELETE FROM tool_activity WHERE at_ms < ?1",
+        [now_ms - RETENTION_DAYS * DAY_MS],
+    )?)
+}
+
+/// A deleted or purged chat takes its rows.
+pub fn delete_for_conversation(
+    conn: &Connection,
+    conversation_id: &str,
+) -> Result<usize, ActivityError> {
+    Ok(conn.execute(
+        "DELETE FROM tool_activity WHERE who_kind = 'chat' AND who_id = ?1",
+        [conversation_id],
+    )?)
+}
+
+/// "Delete all local data": the rows and the settings.
+pub fn delete_everything(conn: &Connection) -> Result<(), ActivityError> {
+    conn.execute("DELETE FROM tool_activity", [])?;
+    conn.execute("DELETE FROM tool_activity_settings", [])?;
     Ok(())
 }
 
@@ -256,10 +282,25 @@ fn who_columns(who: &Who) -> (&'static str, Option<&str>, Option<&str>, Option<&
 }
 
 /// Records a call and drops rows older than [`RETENTION_DAYS`].
-pub fn record(conn: &Connection, e: &NewEntry, now_ms: i64) -> Result<(), ActivityError> {
+///
+/// `key` is the fingerprint key; a Sensitive call's row has a fingerprint only when there is one.
+/// A call whose tool isn't known (`risk` is `None`) keeps no arguments.
+pub fn record(
+    conn: &Connection,
+    e: &NewEntry,
+    now_ms: i64,
+    key: Option<&str>,
+) -> Result<(), ActivityError> {
     let args_text = e.arguments.to_string();
-    let print = fingerprint(&salt(conn)?, &args_text);
-    let keep_text = e.risk != RiskTier::Sensitive || keep_full_text(conn)?;
+    let sensitive = e.risk == Some(RiskTier::Sensitive);
+    let print = key
+        .filter(|_| sensitive && !e.arguments.is_null())
+        .map(|k| fingerprint(k, &args_text));
+    let keep_text = match e.risk {
+        None => false,
+        Some(RiskTier::Sensitive) => keep_full_text(conn)?,
+        Some(_) => true,
+    } && !e.arguments.is_null();
     let arguments = keep_text.then(|| truncate(&args_text));
     let (kind, who_id, who_name, job) = who_columns(&e.who);
     let origins = (!e.origins.is_empty()).then(|| e.origins.to_json());
@@ -272,7 +313,8 @@ pub fn record(conn: &Connection, e: &NewEntry, now_ms: i64) -> Result<(), Activi
             e.capability_id,
             e.title,
             e.server_id,
-            format!("{:?}", e.risk),
+            e.risk
+                .map_or_else(|| "Unknown".to_owned(), |r| format!("{r:?}")),
             kind,
             who_id,
             who_name,
@@ -285,10 +327,7 @@ pub fn record(conn: &Connection, e: &NewEntry, now_ms: i64) -> Result<(), Activi
             origins,
         ],
     )?;
-    conn.execute(
-        "DELETE FROM tool_activity WHERE at_ms < ?1",
-        [now_ms - RETENTION_DAYS * DAY_MS],
-    )?;
+    sweep(conn, now_ms)?;
     Ok(())
 }
 
@@ -430,12 +469,16 @@ mod tests {
         c
     }
 
+    fn record(c: &Connection, e: &NewEntry, now: i64) -> Result<(), ActivityError> {
+        super::record(c, e, now, Some("test-key"))
+    }
+
     fn entry(risk: RiskTier, args: serde_json::Value) -> NewEntry {
         NewEntry {
             capability_id: "mcp.notes.save".into(),
             title: "Save note".into(),
             server_id: "notes".into(),
-            risk,
+            risk: Some(risk),
             who: Who::Chat {
                 id: Some("conv-1".into()),
             },
@@ -464,7 +507,7 @@ mod tests {
         assert_eq!(rows[0].approval, Some(Approval::Held));
         assert_eq!(rows[0].outcome, Outcome::Done);
         assert_eq!(rows[0].arguments.as_deref(), Some(r#"{"text":"hello"}"#));
-        assert_eq!(rows[0].fingerprint.as_ref().map(String::len), Some(16));
+        assert_eq!(rows[0].fingerprint, None, "only a sensitive tool has one");
     }
 
     #[test]
@@ -501,18 +544,72 @@ mod tests {
     }
 
     #[test]
-    fn the_fingerprint_depends_on_a_salt_kept_in_the_database() {
+    fn the_fingerprint_is_an_hmac_under_the_key_and_absent_without_one() {
         let (a, b) = (db(), db());
-        let args = serde_json::json!({"to": "someone"});
-        record(&a, &entry(RiskTier::Sensitive, args.clone()), 1).unwrap();
-        record(&b, &entry(RiskTier::Sensitive, args), 1).unwrap();
-        let fa = list(&a, &Filter::default(), 1).unwrap()[0]
-            .fingerprint
-            .clone();
-        let fb = list(&b, &Filter::default(), 1).unwrap()[0]
-            .fingerprint
-            .clone();
-        assert_ne!(fa, fb, "two installs must not share fingerprints");
+        let e = entry(RiskTier::Sensitive, serde_json::json!({"to": "someone"}));
+        super::record(&a, &e, 1, Some("key-one")).unwrap();
+        super::record(&b, &e, 1, Some("key-two")).unwrap();
+        let fp = |c: &Connection| {
+            list(c, &Filter::default(), 1).unwrap()[0]
+                .fingerprint
+                .clone()
+        };
+        assert_eq!(fp(&a).as_ref().map(String::len), Some(16));
+        assert_ne!(fp(&a), fp(&b), "another key gives another fingerprint");
+        // No key (the keychain failed): no fingerprint, never a weaker one.
+        let c = db();
+        super::record(&c, &e, 1, None).unwrap();
+        assert_eq!(fp(&c), None);
+        assert_eq!(list(&c, &Filter::default(), 1).unwrap()[0].arguments, None);
+    }
+
+    #[test]
+    fn turning_full_text_off_or_a_tool_turning_sensitive_blanks_the_arguments_kept() {
+        let c = db();
+        set_keep_full_text(&c, true).unwrap();
+        record(
+            &c,
+            &entry(RiskTier::Sensitive, serde_json::json!({"a": 1})),
+            1,
+        )
+        .unwrap();
+        assert!(
+            list(&c, &Filter::default(), 1).unwrap()[0]
+                .arguments
+                .is_some()
+        );
+        set_keep_full_text(&c, false).unwrap();
+        assert_eq!(list(&c, &Filter::default(), 1).unwrap()[0].arguments, None);
+        // A tool that was LowWrite and became Sensitive.
+        record(
+            &c,
+            &entry(RiskTier::LowWrite, serde_json::json!({"a": 2})),
+            2,
+        )
+        .unwrap();
+        assert!(
+            list(&c, &Filter::default(), 1).unwrap()[0]
+                .arguments
+                .is_some()
+        );
+        assert_eq!(blank_arguments(&c, "mcp.notes.save").unwrap(), 2);
+        assert_eq!(list(&c, &Filter::default(), 1).unwrap()[0].arguments, None);
+    }
+
+    #[test]
+    fn a_chat_takes_its_rows_and_aged_rows_go_without_a_new_call() {
+        let c = db();
+        record(&c, &entry(RiskTier::Read, serde_json::json!({})), 1_000).unwrap();
+        let mut other = entry(RiskTier::Read, serde_json::json!({}));
+        other.who = Who::Chat {
+            id: Some("conv-2".into()),
+        };
+        record(&c, &other, 1_000).unwrap();
+        assert_eq!(delete_for_conversation(&c, "conv-1").unwrap(), 1);
+        assert_eq!(list(&c, &Filter::default(), 10).unwrap().len(), 1);
+        assert_eq!(sweep(&c, 1_000 + RETENTION_DAYS * DAY_MS).unwrap(), 0);
+        assert_eq!(sweep(&c, 1_001 + RETENTION_DAYS * DAY_MS).unwrap(), 1);
+        assert!(list(&c, &Filter::default(), 10).unwrap().is_empty());
     }
 
     #[test]

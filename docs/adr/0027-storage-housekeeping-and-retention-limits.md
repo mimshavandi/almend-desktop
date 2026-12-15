@@ -24,6 +24,7 @@ On the maintainer's Mac, the only large store is the models folder (about 58 GB:
 | Chat change log (`store_sync_log`) | triggers on every insert, update and delete, plus once more when streaming ends | none found beyond wipe and snapshot install (*to check*) | per message write, unbounded |
 | Summaries | chat summarising | with the chat (*to check*) | per summarised chat |
 | Tool ledger (`tool_ledger_runs`) | each tool call | with the chat; the origin sweep | per tool call, unbounded |
+| Activity list (`tool_activity`) | each tool call, reads included | 90 days; with the chat; "Delete activity" | per tool call, bounded by the 90 days |
 | Full tool results (`tool_result_full`) | each large tool result, up to 2 MB a row | with the chat; the origin sweep | unbounded in total |
 | Run records (`app_runs`) | each model run | with the chat | per run, unbounded |
 | Projects and project files | person adds files | person deletes; limits of 100 files and 50 MiB a file | per project, capped per project |
@@ -101,6 +102,7 @@ Who trims: **Sweep** is an automatic job at start and then every hour or day; **
 | Chats and messages | kept until the person deletes them | Person | anything inside an expiring origin's window (rule 1) |
 | Chat change log | rows already carried by a snapshot every member holds | Sweep, with compaction | rows not yet acknowledged |
 | Tool ledger | keep the newest N per chat and everything from the last D days; older rows keep their summary line but lose the stored arguments | Sweep | rows of a held or running approval; the record that a tool changed something and was approved |
+| Activity list (`tool_activity`) | 90 days (owner decision), then the row goes; no per-chat cap | Sweep at start and hourly; Person ("Delete activity"); with the chat | none (it is a read-only record; "Delete all" and a deleted chat remove it) |
 | Full tool results | after D days, the stored result is replaced with its size and a "removed to save space" marker | Sweep | results in a chat the person pinned; results not yet shown |
 | Run records | after D days, drop the large context field and keep the row (model, time, counts) | Sweep | the row itself while its chat exists |
 | Summaries | follow the chat | Sweep with the chat | a summary the chat still needs |
