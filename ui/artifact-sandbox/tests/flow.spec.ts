@@ -1,6 +1,6 @@
 // Done-check: create → render → update → v2 → rollback, through the real UI.
 import { expect, test } from "@playwright/test";
-import { ART, frame, openDemo } from "./helpers";
+import { ART, frame, instrumentHost, openDemo } from "./helpers";
 
 test("create → render → update → v2 → rollback", async ({ page }) => {
   await openDemo(page);
@@ -281,4 +281,30 @@ test("the frame shell opened as a top-level page stays inert", async ({ page }) 
   await expect(page.locator("html")).toContainText("artifact pane");
   await page.waitForTimeout(300);
   expect(await page.evaluate(() => (window as unknown as { __seen: unknown[] }).__seen)).toEqual([]);
+});
+
+test("a typed document is drawn as a light page and its text never runs", async ({ page }) => {
+  await openDemo(page);
+  await instrumentHost(page);
+  const evil = "<img src=x onerror=\"parent.postMessage({probe:'ran'},'*')\"><script>parent.postMessage({probe:'ran'},'*')</script>";
+  const doc = {
+    schema: "almend.doc/1",
+    lang: "en",
+    title: "Report",
+    blocks: [
+      { type: "heading", level: 1, content: [{ type: "text", text: "Quarterly report" }] },
+      { type: "paragraph", content: [{ type: "text", text: evil }] },
+      { type: "table", header_rows: 1, columns: 2, rows: [[[{ type: "text", text: "Item" }], [{ type: "text", text: "Cost" }]], [[{ type: "text", text: "A" }], [{ type: "text", text: "3" }]]] },
+    ],
+  };
+  await page.evaluate((d) => window.dnDemo.show({ kind: "doc" }, JSON.stringify(d)), doc);
+  const f = frame(page);
+  await expect(f.locator("h1")).toHaveText("Quarterly report");
+  await expect(f.locator("th").first()).toHaveText("Item");
+  await expect(f.locator("p")).toContainText("<script>");
+  await expect(f.locator("img")).toHaveCount(0);
+  await expect(f.locator("html")).toHaveAttribute("lang", "en");
+  await expect(f.locator("article")).toHaveCSS("background-color", "rgb(255, 255, 255)");
+  await page.waitForTimeout(300);
+  expect(await page.evaluate(() => (window as unknown as { __probes?: unknown[] }).__probes ?? [])).toEqual([]);
 });
