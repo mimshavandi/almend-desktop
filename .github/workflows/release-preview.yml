@@ -25,6 +25,10 @@ concurrency:
   group: release-preview-${{ github.ref }}
   cancel-in-progress: false
 env:
+  # Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not the
+  # runner's own CPU: a native build crashes with an illegal instruction on machines without
+  # the runner's extras (#900).
+  GGML_NATIVE: "OFF"
   CARGO_ABOUT_VERSION: 0.9.3
   TAURI_DRIVER_VERSION: 2.0.6
   # Windows and Linux run local models on the GPU through Vulkan (T-INF-24). The LunarG SDK

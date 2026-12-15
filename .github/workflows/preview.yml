@@ -12,6 +12,11 @@ permissions:
 concurrency:
   group: preview-${{ github.ref }}
   cancel-in-progress: true
+env:
+  # Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not the
+  # runner's own CPU: a native build crashes with an illegal instruction on machines without
+  # the runner's extras (#900).
+  GGML_NATIVE: "OFF"
 jobs:
   macos:
     runs-on: macos-15

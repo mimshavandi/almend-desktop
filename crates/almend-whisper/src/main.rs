@@ -86,7 +86,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// ggml is built for x86-64 with AVX2, FMA and F16C (`.cargo/config.toml`, #900). The first
+/// ggml is built for x86-64 with AVX2, FMA and F16C (`GGML_NATIVE=OFF` in the CI and release workflows, #900). The first
 /// of them this CPU lacks, if any.
 fn missing_cpu_feature() -> Option<&'static str> {
     #[cfg(target_arch = "x86_64")]

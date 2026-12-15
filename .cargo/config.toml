@@ -1,6 +1,0 @@
-[env]
-# Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not for the
-# build machine's own CPU: a native build crashes with an illegal instruction on machines
-# without the build machine's extras (AVX-512), and CI's cache moves builds between machines
-# (#900). llama.cpp's build already does this for itself.
-GGML_NATIVE = "OFF"
