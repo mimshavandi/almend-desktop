@@ -16,7 +16,7 @@ Read this once before you write a `react` or `html` artifact. If the page is a l
 - It reflows at 320 px wide without sideways scrolling. Use `max-width` and wrapping, not fixed widths.
 
 **Colour and themes.**
-- The page works in light and in dark. Set `color-scheme: light dark` and use the system colours (`Canvas`, `CanvasText`, `GrayText`) or the app's tokens (`var(--dn-color-text)` and its siblings) rather than fixed hex values for text and backgrounds.
+- The page works in light and in dark. Set `color-scheme: light dark` and use the system colours (`Canvas`, `CanvasText`, `GrayText`, `AccentColor`) rather than fixed hex values for text and backgrounds. The app's design tokens (`--dn-*`) are not available inside artifacts: do not use `var(--dn-…)`.
 - Never state a contrast ratio you worked out yourself. If a colour pair is a choice you made (a badge, a chart colour), keep text at least 4.5:1 (large text 3:1) and borders and icons at least 3:1 against what is next to them.
 - Colour is never the only signal. An error has words and an icon, not only red.
 

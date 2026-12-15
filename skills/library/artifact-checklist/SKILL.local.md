@@ -4,7 +4,7 @@ description: "A to-do, packing or shopping list that remembers what is ticked: r
 allowed-tools: []
 license: Apache-2.0
 ---
-A list the person ticks off: a `react` artifact with `capabilities: ["storage"]`. Required: real `<input type="checkbox">` in a `<label>`; every change saved at once as JSON through `window.almend.storage`; add and delete (edit and reorder if the page has room); "n of m done"; an empty state; a loading state; an error message; "Clear done items" when some are done. No `<form onSubmit>` (the sandbox blocks it): buttons with `onClick`, plus Enter on the input. Show item text as text. If stored JSON is wrong, start empty. Start from this template and change what the brief asks for:
+A list the person ticks off (a failed save keeps the list on screen and says so): a `react` artifact with `capabilities: ["storage"]`. Required: real `<input type="checkbox">` in a `<label>`; every change saved at once as JSON through `window.almend.storage`; add and delete (edit and reorder if the page has room); "n of m done"; an empty state; a loading state; an error message; "Clear done items" when some are done. No `<form onSubmit>` (the sandbox blocks it): buttons with `onClick`, plus Enter on the input. Show item text as text. If stored JSON is wrong, start empty. Start from this template and change what the brief asks for:
 
 ```tsx
 import { useEffect, useState } from "react";
@@ -12,21 +12,31 @@ import { useEffect, useState } from "react";
 type Item = { id: string; text: string; done: boolean };
 const KEY = "checklist.v1";
 
+function parse(raw: string | null): Item[] {
+  try {
+    const v: unknown = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(v)) return [];
+    return v.flatMap((x) =>
+      x && typeof x.id === "string" && typeof x.text === "string" && typeof x.done === "boolean"
+        ? [{ id: x.id, text: x.text, done: x.done }]
+        : [],
+    );
+  } catch {
+    return [];
+  }
+}
+
 export default function Checklist() {
   const [items, setItems] = useState<Item[]>([]);
   const [ready, setReady] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [saveError, setSaveError] = useState(false);
   const [draft, setDraft] = useState("");
 
   useEffect(() => {
     window.almend.storage.get(KEY).then(
       (raw) => {
-        try {
-          const v = raw ? JSON.parse(raw) : [];
-          setItems(Array.isArray(v) ? v : []);
-        } catch {
-          setItems([]);
-        }
+        setItems(parse(raw));
         setReady(true);
       },
       () => setFailed(true),
@@ -35,7 +45,10 @@ export default function Checklist() {
 
   function change(next: Item[]) {
     setItems(next);
-    window.almend.storage.set(KEY, JSON.stringify(next)).catch(() => setFailed(true));
+    window.almend.storage.set(KEY, JSON.stringify(next)).then(
+      () => setSaveError(false),
+      () => setSaveError(true),
+    );
   }
 
   function add() {
@@ -43,7 +56,7 @@ export default function Checklist() {
     setDraft("");
   }
 
-  if (failed) return <p role="alert">The list could not be loaded or saved.</p>;
+  if (failed) return <p role="alert">The list could not be loaded. Allow the page to save on this computer, then reload it.</p>;
   if (!ready) return <p role="status">Loading your list…</p>;
   const done = items.filter((i) => i.done).length;
 
@@ -69,6 +82,7 @@ export default function Checklist() {
         ))}
       </ul>
       {done > 0 && <button type="button" onClick={() => change(items.filter((x) => !x.done))}>Clear done items</button>}
+      {saveError && <p role="alert">The last change could not be saved. It will be lost if you close this page.</p>}
     </main>
   );
 }

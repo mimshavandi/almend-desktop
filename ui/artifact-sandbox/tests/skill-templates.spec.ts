@@ -79,6 +79,35 @@ for (const file of ["SKILL.md", "SKILL.local.md"]) {
       });
       await show(page, { kind: "react" }, code);
       await expect(f.getByText("No items yet")).toBeVisible();
+
+      // Items of the wrong shape are dropped one by one: the page still renders, and keeps the good ones.
+      await page.evaluate(() => {
+        const seeded = new Map<string, string>([
+          ["checklist.v1", JSON.stringify([{ text: {} }, 7, null, { id: "b", text: "Sunscreen", done: false }])],
+        ]);
+        window.dnDemo.bridge.state.stores.get = () => seeded;
+      });
+      await show(page, { kind: "react" }, code);
+      await expect(f.getByTestId("progress")).toHaveText("0 of 1 done");
+      await expect(f.getByRole("checkbox", { name: "Sunscreen" })).toBeVisible();
+    });
+
+    test("a failed save keeps the list on screen and says so", async ({ page }) => {
+      await openDemo(page);
+      await page.evaluate(() => {
+        window.dnDemo.bridge.state.allow = true;
+      });
+      await show(page, { kind: "react" }, code);
+      const f = frame(page);
+      await expect(f.getByText("No items yet")).toBeVisible();
+      // Storage is refused from now on; the page already loaded.
+      await page.evaluate(() => {
+        window.dnDemo.bridge.state.allow = false;
+      });
+      await f.getByLabel("New item").fill("Passport");
+      await f.getByRole("button", { name: "Add" }).click();
+      await expect(f.getByRole("checkbox", { name: "Passport" })).toBeVisible();
+      await expect(f.getByRole("alert")).toContainText("could not be saved");
     });
 
     test("when storage is refused it says so instead of an empty list", async ({ page }) => {
