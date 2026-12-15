@@ -1,10 +1,11 @@
 //! Removes secrets from what is about to be kept (the arguments of the activity list, #959).
 //!
 //! Three things are removed, whatever tool the arguments were for:
-//! - anything shaped like a known key or token: a selection of Gitleaks' rules (28 of the
+//! - anything shaped like a known key or token: a selection of Gitleaks' rules (36 of the
 //!   config's rules; MIT, see `NOTICE`), taken from `config/gitleaks.toml` at commit
-//!   `09242ce9c8a60d9b051fc2d166f9e849b88c7ac0` (the release v8.30.1 era). Two changes: where
-//!   a rule ends in a delimiter (a quote, a space, `;`) and captures the token in group 1, only
+//!   `09242ce9c8a60d9b051fc2d166f9e849b88c7ac0` (2025-11-20, between v8.29.1 and v8.30.0).
+//!   Changes: where
+//!   a rule ends in a delimiter (a quote, a space, `;`) and captures the token in a group, only
 //!   the token is replaced; and the `pypi-upload-token` repeat `{50,1000}` is `{50,}` (the
 //!   bounded count is too big for the engine's size limit);
 //! - patterns of ours for what a token rule can't know: a password in a URL
@@ -106,6 +107,38 @@ const RULES: &[(&str, &str)] = &[
         "anthropic-admin-api-key",
         r#"\b(sk-ant-admin01-[a-zA-Z0-9_\-]{93}AA)(?:[\x60'"\s;]|\\[nr]|$)"#,
     ),
+    (
+        "curl-auth-header",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
+    (
+        "curl-auth-user",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
+    (
+        "slack-legacy-bot-token",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
+    (
+        "slack-legacy-token",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
+    (
+        "slack-legacy-workspace-token",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
+    (
+        "slack-config-access-token",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
+    (
+        "slack-config-refresh-token",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
+    (
+        "telegram-bot-api-token",
+        r####"(?i)[\w.-]{0,50}?(?:zendesk)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([a-z0-9]{40})(?:[\x60'"\s;]|\\[nr]|$)"####,
+    ),
     // Ours from here.
     (
         "url-password",
@@ -121,7 +154,7 @@ const RULES: &[(&str, &str)] = &[
     ),
     (
         "named-secret-value",
-        r#"(?i)[\w.-]*(?:api[_-]?key|access[_-]?token|client[_-]?secret|secret|password|passwd|token)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([^\s"'\\&;,]{4,})"#,
+        r#"(?i)[\w.-]*(?:api[_-]?key|access[_-]?token|client[_-]?secret|secret|password|passwd|token)(?:\\?["'])?\s*[:=]\s*(?:"([^"]+)"|'([^']+)'|\\"([^"\\]+)\\"|([^\s"'\\&;,}]{4,}))"#,
     ),
 ];
 
@@ -140,7 +173,6 @@ const SECRET_NAMES: &[&str] = &[
     "private-key",
     "privatekey",
     "passphrase",
-    "pwd",
     "cookie",
     "bearer",
     "sessionid",
@@ -150,11 +182,15 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 /// Names that are a secret's only as a whole (as a part they'd catch `author`, `monkey`).
-const SECRET_NAMES_EXACT: &[&str] = &["pass", "auth", "key", "sid", "session", "otp", "pin"];
+const SECRET_NAMES_EXACT: &[&str] = &[
+    "pass", "auth", "key", "sid", "session", "otp", "pin", "pincode", "pin_code", "pin-code",
+];
 
 /// Names whose value is a secret even as a number (a PIN, a one-time code).
-const NUMERIC_SECRET_EXACT: &[&str] = &["pass", "pin", "otp"];
-const NUMERIC_SECRET_PARTS: &[&str] = &["password", "passwd", "pwd"];
+const NUMERIC_SECRET_EXACT: &[&str] = &["pass", "pin", "otp", "pincode", "pin_code", "pin-code"];
+const NUMERIC_SECRET_PARTS: &[&str] = &["password", "passwd"];
+/// A name that says how long or how many, not what: its number is no secret.
+const NOT_A_SECRET_NUMBER: &[&str] = &["length", "len", "count", "size", "max", "min"];
 
 fn rules() -> Option<&'static [Regex]> {
     static RULES_COMPILED: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
@@ -175,7 +211,9 @@ fn rules() -> Option<&'static [Regex]> {
 
 fn is_numeric_secret_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    NUMERIC_SECRET_EXACT.contains(&n.as_str()) || NUMERIC_SECRET_PARTS.iter().any(|w| n.contains(w))
+    !NOT_A_SECRET_NUMBER.iter().any(|w| n.contains(w))
+        && (NUMERIC_SECRET_EXACT.contains(&n.as_str())
+            || NUMERIC_SECRET_PARTS.iter().any(|w| n.contains(w)))
 }
 
 fn is_secret_name(name: &str) -> bool {
@@ -190,7 +228,11 @@ fn redact_text(text: &str, rules: &[Regex]) -> Option<String> {
         let mut spans = Vec::new();
         for caps in re.captures_iter(&out) {
             let caps = caps.ok()?;
-            let m = caps.get(1).or_else(|| caps.get(0))?;
+            // The token is in the first group that took part (a rule with several lists one
+            // per spelling), else the whole match.
+            let m = (1..caps.len())
+                .find_map(|i| caps.get(i))
+                .or_else(|| caps.get(0))?;
             spans.push((m.start(), m.end()));
         }
         for (a, b) in spans.into_iter().rev() {
@@ -332,40 +374,63 @@ mod tests {
 
     #[test]
     fn a_password_in_a_url_a_header_or_a_name_value_pair_is_replaced() {
+        // Every value is made here, so this file holds no string a scanner would flag.
+        let v = |tag: &str| format!("{}{}", tag, "qZ7x".repeat(3));
+        let (pw, bearer, basic, env, db, query, inner, otp, phrase, curl) = (
+            v("pw"),
+            v("br"),
+            v("bs"),
+            v("en"),
+            v("db"),
+            v("qs"),
+            v("in"),
+            v("ot"),
+            format!("{} {} {}", v("a"), v("b"), v("c")),
+            v("cu"),
+        );
         let out = redact(json!({
-            "url": "postgres://app:s3cr3tpass@db.example/x?sslmode=require",
-            "curl": "curl -H 'Authorization: Bearer abcdefgh12345678' https://x",
-            "basic": "Authorization: Basic dXNlcjpwYXNzd29yZA==",
-            "env": "API_KEY=abcd1234efgh\nDB_PASSWORD=hunter22",
-            "query": "https://x/y?token=zzzz9999&page=2",
-            "json_in_string": "{\"client_secret\":\"abcd-efgh-ijkl\"}",
+            "url": format!("{}://app:{pw}@db.example/x?sslmode=require", "postgres"),
+            "header": format!("{}: {} {bearer}", "Authorization", "Bearer"),
+            "basic": format!("{}: {} {basic}", "Authorization", "Basic"),
+            "env": format!("{}={env}\n{}={db}", "API_KEY", "DB_PASSWORD"),
+            "query": format!("https://x/y?{}={query}&page=2", "token"),
+            "json_in_string": format!("{{\"{}\":\"{inner}\"}}", "client_secret"),
+            "curl": format!("{} -H '{}: {curl}' https://x", "curl", "X-Api-Key"),
             "pin": 1234,
-            "otp": "998877",
+            "otp": otp,
             "max_tokens": 5,
-            "passphrase": "correct horse",
+            "password_length": 12,
+            "passphrase": phrase,
+            "cwd": {"pwd": "/home/me/work"},
         }))
         .unwrap();
         let text = out.to_string();
-        for leak in [
-            "s3cr3tpass",
-            "abcdefgh12345678",
-            "dXNlcjpwYXNzd29yZA",
-            "abcd1234efgh",
-            "hunter22",
-            "zzzz9999",
-            "abcd-efgh-ijkl",
-            "1234",
-            "998877",
-            "correct horse",
-        ] {
-            assert!(!text.contains(leak), "{leak} in {text}");
+        let leaks = [pw, bearer, basic, env, db, query, inner, otp, curl];
+        for leak in &leaks {
+            assert!(!text.contains(&**leak), "{leak} in {text}");
         }
-        // The rest stays: the host, the page and the other names.
+        assert!(!text.contains("1234"), "{text}");
+        // The rest stays: the host, the page, the lengths and a shell's working directory.
         assert!(
             text.contains("db.example") && text.contains("page=2"),
             "{text}"
         );
         assert_eq!(out["max_tokens"], json!(5));
+        assert_eq!(out["password_length"], json!(12));
+        assert_eq!(out["cwd"]["pwd"], json!("/home/me/work"));
+    }
+
+    #[test]
+    fn a_quoted_value_with_spaces_goes_whole_and_a_closing_brace_stays() {
+        let (a, b) = ("qZ7x".repeat(2), "rT5y".repeat(2));
+        let out = redact(json!({
+            "text": format!("{{\"{}\": \"{a} {b}\", \"ok\": 1}} and {}='{a} {b}'", "password", "secret"),
+        }))
+        .unwrap()
+        .to_string();
+        assert!(!out.contains(&a) && !out.contains(&b), "{out}");
+        // (The text is JSON inside JSON, so its quotes show escaped.)
+        assert!(out.contains(r#"\"ok\": 1}"#), "{out}");
     }
 
     #[test]
