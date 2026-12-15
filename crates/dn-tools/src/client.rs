@@ -358,6 +358,17 @@ impl McpClient {
         false
     }
 
+    /// `v` with this server's secret values replaced (what the activity list keeps).
+    pub(crate) fn scrub_value(&self, mut v: serde_json::Value) -> serde_json::Value {
+        let secrets = self
+            .secret_values
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        scrub_secrets(&mut v, &secrets);
+        v
+    }
+
     fn scrub_error(&self, mut e: ToolError) -> ToolError {
         let secrets = self
             .secret_values

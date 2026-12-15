@@ -14,6 +14,7 @@
 //! Errors leave the crate as [`dn_core::CoreError::Capability`]. Threat model:
 //! `docs/security/mcp-tools.md`.
 
+pub mod activity;
 pub mod agent;
 pub mod approval;
 pub mod capability;
