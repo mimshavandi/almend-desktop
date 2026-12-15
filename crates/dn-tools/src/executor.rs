@@ -1852,6 +1852,33 @@ impl Executor {
         })
     }
 
+    /// The activity list, newest first (the Settings screen).
+    pub fn activity_list(
+        &self,
+        filter: &activity::Filter,
+        limit: usize,
+    ) -> Result<Vec<activity::Entry>, ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::list(c, filter, limit)
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// Whether a Sensitive tool's arguments are kept in full.
+    pub fn activity_keep_full_text(&self) -> Result<bool, ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::keep_full_text(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// Turns full text for Sensitive tools on or off; off blanks what was kept.
+    pub fn set_activity_keep_full_text(&self, on: bool) -> Result<(), ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::set_keep_full_text(c, on)
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
     /// How many calls since the list was last deleted couldn't be added to it. The list
     /// shows this as "Some activity couldn't be recorded".
     pub fn activity_unrecorded(&self) -> u64 {
