@@ -7,7 +7,8 @@ export type ArtifactType =
   | { kind: "svg" }
   | { kind: "mermaid" }
   | { kind: "markdown" }
-  | { kind: "code"; language: string };
+  | { kind: "code"; language: string }
+  | { kind: "doc" };
 
 export type ArtifactKind = ArtifactType["kind"];
 

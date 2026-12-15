@@ -105,7 +105,7 @@ function el<K extends keyof HTMLElementTagNameMap>(tag: K, attrs: Record<string,
   return e;
 }
 
-const TYPE_LABEL: Record<string, string> = { html: "HTML", react: "React", svg: "SVG", mermaid: "Diagram", markdown: "Document" };
+const TYPE_LABEL: Record<string, string> = { html: "HTML", react: "React", svg: "SVG", mermaid: "Diagram", markdown: "Document", doc: "Document" };
 
 function timeOf(rfc3339: string): string {
   const d = new Date(rfc3339);

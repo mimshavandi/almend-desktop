@@ -12,7 +12,12 @@ pub enum ArtifactType {
     Svg,
     Mermaid,
     Markdown,
-    Code { language: String },
+    Code {
+        language: String,
+    },
+    /// A typed document: closed-schema JSON the app draws itself (ADR-0024 Amendment A). Sheets,
+    /// Slides and Board join in their own rollout steps.
+    Doc,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

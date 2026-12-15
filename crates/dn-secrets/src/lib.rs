@@ -214,7 +214,7 @@ pub(crate) fn check(id: &SecretId, value: Option<&Secret>) -> Result<(), SecretE
 /// keychain may then only be opened under a test service name, one ending in `.test`, so
 /// no test can read, overwrite or delete the app's real keys. `cargo test` of this crate
 /// checks the same without it. Tests use [`MemoryStore`].
-pub const TEST_KEYCHAIN_ONLY_ENV: &str = "DEMIOS_TEST_KEYCHAIN_ONLY";
+pub const TEST_KEYCHAIN_ONLY_ENV: &str = "ALMEND_TEST_KEYCHAIN_ONLY";
 
 /// Panics when a test opens the real keychain (see [`TEST_KEYCHAIN_ONLY_ENV`]). A panic,
 /// not an error: callers may treat a keychain error as "no key", which would hide it.

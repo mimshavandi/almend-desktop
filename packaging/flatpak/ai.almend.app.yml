@@ -44,7 +44,7 @@ finish-args:
   # backend yet, so it talks to org.freedesktop.secrets directly.
   - --talk-name=org.freedesktop.secrets
   # Where the bundled skills (the agent's prompts) are installed below.
-  - --env=DEMIOS_SKILLS_DIR=/app/share/demios-desktop/skills
+  - --env=ALMEND_SKILLS_DIR=/app/share/demios-desktop/skills
   # Not requested, on purpose:
   # - no --filesystem: chats, settings and models live in ~/.var/app/ai.almend.app/; links
   #   open through the OpenURI portal and confirm dialogs are plain GTK windows, so neither
@@ -104,10 +104,10 @@ modules:
         npm_config_offline: 'true'
         XDG_CACHE_HOME: /run/build/demios-desktop/flatpak-node/cache
         # The licences list is required in this build: fail instead of shipping without it.
-        DEMIOS_REQUIRE_LICENSES: '1'
+        ALMEND_REQUIRE_LICENSES: '1'
         # Flathub updates the app: About says so, and the `updater` cargo feature must stay
         # off (the cargo build below doesn't enable it; build.rs refuses both together).
-        DEMIOS_DISTRIBUTION: flatpak
+        ALMEND_DISTRIBUTION: flatpak
     build-commands:
       - cd ui/artifact-sandbox && npm ci --offline --no-audit --no-fund
       - cd apps/desktop && npm ci --offline --no-audit --no-fund

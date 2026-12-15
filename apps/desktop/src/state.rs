@@ -2071,6 +2071,7 @@ mod tests {
             family: Default::default(),
             models: vec![],
             forwards: None,
+            preset: None,
         };
         st.remember_removed_server(
             server.clone(),
@@ -2105,7 +2106,7 @@ mod tests {
         let local = st.models.local.clone().expect("a local models instance");
         assert!(local.dir().starts_with(&dir), "{}", local.dir().display());
         assert_ne!(local.dir(), dn_models::download::default_models_dir());
-        if std::env::var_os("DEMIOS_DATA_DIR").is_none() {
+        if std::env::var_os("ALMEND_DATA_DIR").is_none() {
             assert_eq!(crate::data_dir(), None, "no default data folder in tests");
         }
         drop(st);
