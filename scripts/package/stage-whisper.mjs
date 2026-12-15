@@ -18,10 +18,14 @@ import { hostTriple } from "./stage-sandbox-launcher.mjs";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const NAME = "almend-whisper";
 
-/** Where the built helper sits: `target/[<triple>/]release/almend-whisper[.exe]`. */
-export function builtPath(triple, explicitTarget) {
+/**
+ * Where the built helper sits: `<target dir>/[<triple>/]release/almend-whisper[.exe]`. The
+ * target dir is `CARGO_TARGET_DIR` when set (the Windows release build uses a short one).
+ */
+export function builtPath(triple, explicitTarget, targetDir = process.env.CARGO_TARGET_DIR) {
   const exe = triple.includes("windows") ? ".exe" : "";
-  return join(root, "target", ...(explicitTarget ? [triple] : []), "release", `${NAME}${exe}`);
+  const dir = targetDir ? resolve(root, targetDir) : join(root, "target");
+  return join(dir, ...(explicitTarget ? [triple] : []), "release", `${NAME}${exe}`);
 }
 
 /** The name Tauri's `externalBin` wants: the base name, a dash and the target triple. */
