@@ -1532,6 +1532,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dn-agent",
+ "dn-artifacts",
  "dn-core",
  "dn-data",
  "dn-inference",
