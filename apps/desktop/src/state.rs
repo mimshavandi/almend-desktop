@@ -213,6 +213,9 @@ pub struct AppState {
     approval_sink: Mutex<Option<ToolSink>>,
     mcp_status: Mutex<std::collections::BTreeMap<String, McpServerStatus>>,
     running: Mutex<HashMap<Id, Running>>,
+    /// Per chat, the model its "allow for this chat" answers were given under (#878). Kept
+    /// here, not read from the chat, whose model can also change by sync.
+    pub grants_model: Mutex<HashMap<Id, String>>,
     live: Mutex<HashMap<Id, Live>>,
     removed_keys: Mutex<HashMap<String, RemovedKey>>,
     removed_servers: Mutex<HashMap<String, RemovedServer>>,
@@ -379,6 +382,7 @@ impl AppState {
             approval_sink: Mutex::new(None),
             mcp_status: Mutex::new(Default::default()),
             running: Mutex::new(HashMap::new()),
+            grants_model: Mutex::new(HashMap::new()),
             live: Mutex::new(HashMap::new()),
             removed_keys: Mutex::new(HashMap::new()),
             removed_servers: Mutex::new(HashMap::new()),
@@ -1054,6 +1058,7 @@ impl AppState {
     /// start-up does for every tombstone. Blocking. Returns the parts it could not remove.
     pub fn forget_purged_chat(&self, conversation_id: Id) -> Vec<&'static str> {
         self.stop(conversation_id);
+        self.forget_grants_model(conversation_id);
         match self.db() {
             Ok(db) => forget_chat_data(
                 &db,
@@ -1063,6 +1068,11 @@ impl AppState {
             ),
             Err(_) => vec!["its artifacts, skill, sources and tool history"],
         }
+    }
+
+    /// The chat's grants end with it: so does the model they were given under (#878).
+    pub fn forget_grants_model(&self, conversation_id: Id) {
+        lock(&self.grants_model).remove(&conversation_id);
     }
 
     pub fn is_generating(&self, conversation_id: Id) -> bool {

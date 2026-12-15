@@ -95,6 +95,7 @@ import type {
   AddonConsentAnswer,
   AddonPermission,
   MissedRunRule,
+  ModelSwitched,
 } from "./types";
 
 interface Commands {
@@ -238,6 +239,7 @@ interface Commands {
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
+  set_chat_model: { args: { conversationId: Id; model: string }; ret: ModelSwitched };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
   get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
   send_message: {
@@ -556,6 +558,9 @@ export const api = {
   /** Applies from the chat's next answer on; `null` = no skill. */
   setChatSkill: (conversationId: Id, skill: string | null) =>
     call("set_chat_skill", { conversationId, skill }),
+  /** Gives this chat another model (#878); the Chat slot stays the default for new chats. */
+  setChatModel: (conversationId: Id, model: string) =>
+    call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>

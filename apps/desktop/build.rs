@@ -52,6 +52,7 @@ const COMMANDS: &[&str] = &[
     "open_skills_folder",
     "get_chat_skill",
     "set_chat_skill",
+    "set_chat_model",
     "restore_conversation",
     "list_projects",
     "create_project",

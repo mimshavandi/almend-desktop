@@ -300,6 +300,12 @@ export interface ChatSummary {
   text: string;
 }
 
+/** A chat got another model (#878). */
+export interface ModelSwitched {
+  /** "Allow for this chat" answers ended: the UI says so. */
+  grants_reset: boolean;
+}
+
 export interface TurnStarted {
   user_message: StoredMessage | null;
   assistant_message: StoredMessage;
