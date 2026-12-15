@@ -60,7 +60,7 @@ function preview(text: string): string {
 }
 
 /**
- * Settings › Privacy › Activity (#897): a card of its own right below Privacy, with a
+ * Settings, the Activity card below Privacy (#897): a card of its own, with a
  * read-only list of what tools did, who asked and who allowed it. Kept 90 days on this
  * computer. The only way to remove entries is "Delete activity".
  */

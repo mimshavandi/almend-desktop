@@ -124,7 +124,7 @@ A folder that holds one of these places (say `~/.config`) is allowed, and the pr
 
 ## Activity
 
-Settings › Privacy › Activity lists what your tools did, newest first: when, which tool and service, who asked (a chat or an add-on), how it was allowed, and whether it worked. Reads are listed too. A refused or failed call says why in one line. Each row shows a shortened line of what the tool was given, and **Show** reveals the rest.
+In Settings, the Activity card below Privacy lists what your tools did, newest first: when, which tool and service, who asked (a chat or an add-on), how it was allowed, and whether it worked. Reads are listed too. A refused or failed call says why in one line. Each row shows a shortened line of what the tool was given, and **Show** reveals the rest.
 
 - It is kept on this computer for 90 days, then dropped. A deleted chat takes its entries with it, and **Delete activity** removes all of them.
 - The text a tool returned is never kept. Secrets the tool server knows are removed from what it was given, but that doesn't cover everything: what a tool built into Almend was given, or a token the model pasted into a request, can be stored as it was.
