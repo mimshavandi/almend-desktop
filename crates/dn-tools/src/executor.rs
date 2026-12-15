@@ -317,12 +317,32 @@ impl Drop for ClaimGuard {
         if !self.armed {
             return;
         }
-        let conn = match self.ledger.lock() {
-            Ok(c) => c,
-            Err(poisoned) => poisoned.into_inner(),
+        let (ledger, key) = (self.ledger.clone(), self.key.clone());
+        let write = move || {
+            let conn = match ledger.lock() {
+                Ok(c) => c,
+                Err(poisoned) => poisoned.into_inner(),
+            };
+            let _ = ledger::mark_unknown(&conn, &key, "dropped before the result was recorded");
         };
-        let _ = ledger::mark_unknown(&conn, &self.key, "dropped before the result was recorded");
+        // On a runtime, the write goes to the blocking pool (it can wait on SQLite); with
+        // none, it runs here.
+        match tokio::runtime::Handle::try_current() {
+            Ok(h) => {
+                h.spawn_blocking(write);
+            }
+            Err(_) => write(),
+        }
     }
+}
+
+/// What is written to a claimed row when the call is over.
+enum ResultWrite {
+    Succeeded(serde_json::Value, dn_core::origin::Origins),
+    Failed(String),
+    Unknown(String),
+    /// The output couldn't be turned into JSON: the row is marked unknown.
+    Unrecordable(String),
 }
 
 /// What runs a capability's calls.
@@ -1283,6 +1303,62 @@ impl Executor {
         )
     }
 
+    /// Writes a call's result to its claimed row on the blocking pool, and marks the row
+    /// unknown if that write fails: one task, so a call dropped meanwhile leaves the row
+    /// finished. Every write is guarded by `status = 'running'`, so a busy retry is safe.
+    async fn record_result_blocking(
+        &self,
+        cap_id: &str,
+        key: &str,
+        write: ResultWrite,
+    ) -> Result<(), ToolError> {
+        let ledger = self.ledger.clone();
+        let (id, key) = (cap_id.to_owned(), key.to_owned());
+        let (written, fallback) = tokio::task::spawn_blocking(move || {
+            let mut succeeded = false;
+            let written = run_ledger_retry(&ledger, &id, |c| match &write {
+                ResultWrite::Succeeded(v, origins) => {
+                    if !succeeded {
+                        ledger::succeed(c, &key, v)?;
+                        succeeded = true;
+                    }
+                    // An add-on tool's output carries what its run read (ADR-0022
+                    // Amendment A): its row goes with that content.
+                    ledger::add_origins(c, &key, origins)
+                }
+                ResultWrite::Failed(msg) => ledger::fail(c, &key, msg),
+                ResultWrite::Unknown(msg) | ResultWrite::Unrecordable(msg) => {
+                    ledger::mark_unknown(c, &key, msg)
+                }
+            });
+            let written = match (written, &write) {
+                (Ok(()), ResultWrite::Unrecordable(m)) => {
+                    Err(ToolError::new(&id, ToolErrorKind::Ledger, m.clone()))
+                }
+                (r, _) => r,
+            };
+            // The result couldn't be written: the row must not stay `running`.
+            let fallback = written.is_err().then(|| {
+                run_ledger_retry(&ledger, &id, |c| {
+                    ledger::mark_unknown(c, &key, "the result couldn't be recorded")
+                })
+            });
+            (written, fallback)
+        })
+        .await
+        .map_err(|e| {
+            ToolError::new(
+                cap_id,
+                ToolErrorKind::Ledger,
+                format!("ledger task failed: {e}"),
+            )
+        })?;
+        if let Some(Err(e)) = fallback {
+            self.record_diagnostic(&e);
+        }
+        written
+    }
+
     /// The claim of a write on the blocking pool. The guard that marks a claimed row unknown
     /// if the call is dropped is made inside the task, so a call dropped while the claim runs
     /// still leaves no row `running`: the finished task drops the guard.
@@ -1894,49 +1970,21 @@ impl Executor {
         });
 
         if let Some(key) = &key {
-            // The write below finishes the row even if this call is dropped while it runs,
-            // so the guard (which would mark the row unknown) stands down first.
+            // One task writes the result and, if that fails, marks the row unknown, so a call
+            // dropped meanwhile still leaves the row finished. The guard stands down: the
+            // task owns the row from here.
             if let Some(g) = guard.as_mut() {
                 g.disarm();
             }
-            let wrote = async {
-                match &result {
-                    Ok(out) => {
-                        let v = serde_json::to_value(out).map_err(|e| {
-                            ToolError::new(&id, ToolErrorKind::Ledger, e.to_string())
-                        })?;
-                        let (key, origins) = (key.clone(), out.origins.clone());
-                        self.ledger_blocking(&id, move |c| {
-                            ledger::succeed(c, &key, &v)?;
-                            // An add-on tool's output carries what its run read (ADR-0022
-                            // Amendment A): its row goes with that content.
-                            ledger::add_origins(c, &key, &origins)
-                        })
-                        .await
-                    }
-                    Err(e) if e.maybe_executed => {
-                        let (key, msg) = (key.clone(), e.developer_message.clone());
-                        self.ledger_blocking(&id, move |c| ledger::mark_unknown(c, &key, &msg))
-                            .await
-                    }
-                    Err(e) => {
-                        let (key, msg) = (key.clone(), e.developer_message.clone());
-                        self.ledger_blocking(&id, move |c| ledger::fail(c, &key, &msg))
-                            .await
-                    }
-                }
-            }
-            .await;
-            if let Err(e) = wrote {
-                // The result couldn't be written: the row must not stay `running`.
-                let key = key.clone();
-                let _ = self
-                    .ledger_blocking(&id, move |c| {
-                        ledger::mark_unknown(c, &key, "the result couldn't be recorded")
-                    })
-                    .await;
-                return Err(e);
-            }
+            let write = match &result {
+                Ok(out) => match serde_json::to_value(out) {
+                    Ok(v) => ResultWrite::Succeeded(v, out.origins.clone()),
+                    Err(e) => ResultWrite::Unrecordable(e.to_string()),
+                },
+                Err(e) if e.maybe_executed => ResultWrite::Unknown(e.developer_message.clone()),
+                Err(e) => ResultWrite::Failed(e.developer_message.clone()),
+            };
+            self.record_result_blocking(&id, key, write).await?;
         }
 
         result.map(|output| ToolOutcome {
@@ -2460,30 +2508,90 @@ mod busy_retry_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn claim_row(c: &rusqlite::Connection) -> Result<ledger::Claim, ledger::LedgerError> {
+        ledger::claim_tagged(
+            c,
+            "k",
+            "cap",
+            "scope",
+            &serde_json::json!({}),
+            &dn_core::origin::Origins::new(),
+        )
+    }
+
+    fn status_of(c: &rusqlite::Connection) -> Option<ledger::RunStatus> {
+        ledger::get(c, "k").unwrap().map(|r| r.status)
+    }
+
+    /// Holds the ledger busy from another connection for `hold`, then lets go.
+    fn hold_busy(other: rusqlite::Connection, hold: Duration) -> std::thread::JoinHandle<()> {
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(hold);
+            other.execute_batch("COMMIT").unwrap();
+        })
+    }
+
     #[tokio::test]
-    async fn a_call_dropped_while_its_claim_runs_leaves_the_row_unknown_not_running() {
+    async fn a_call_dropped_while_its_claim_waits_leaves_the_row_unknown_not_running() {
         let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
         let exec = Arc::new(exec);
+        let release = hold_busy(other, Duration::from_millis(150));
         let e2 = exec.clone();
-        let h = tokio::spawn(async move {
-            e2.claim_blocking("cap", "k", |c| {
-                ledger::claim_tagged(
-                    c,
-                    "k",
-                    "cap",
-                    "scope",
-                    &serde_json::json!({}),
-                    &dn_core::origin::Origins::new(),
-                )
-            })
+        let call =
+            tokio::spawn(async move { e2.claim_blocking("cap", "k", claim_row).await.map(|_| ()) });
+        // The claim task is waiting out its first pause; the call goes away now.
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        call.abort();
+        release.join().unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_call_dropped_while_its_result_is_written_still_finishes_the_row() {
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        claim_row(&reader).unwrap();
+        let exec = Arc::new(exec);
+        let release = hold_busy(other, Duration::from_millis(150));
+        let e2 = exec.clone();
+        let call = tokio::spawn(async move {
+            e2.record_result_blocking(
+                "cap",
+                "k",
+                ResultWrite::Succeeded(serde_json::json!("out"), dn_core::origin::Origins::new()),
+            )
             .await
         });
-        h.abort();
-        tokio::time::sleep(Duration::from_millis(300)).await;
-        let row = ledger::get(&other, "k").unwrap();
-        if let Some(row) = row {
-            assert_eq!(row.status, ledger::RunStatus::Unknown);
-        }
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        call.abort();
+        release.join().unwrap();
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Succeeded));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_result_write_that_stays_busy_marks_the_row_unknown_even_when_the_call_is_dropped() {
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        claim_row(&reader).unwrap();
+        let exec = Arc::new(exec);
+        // Busy for every try of the write (about 0.5 s), free before the fallback's last try.
+        let release = hold_busy(other, Duration::from_millis(800));
+        let e2 = exec.clone();
+        let call = tokio::spawn(async move {
+            e2.record_result_blocking("cap", "k", ResultWrite::Failed("boom".into()))
+                .await
+        });
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        call.abort();
+        release.join().unwrap();
+        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
