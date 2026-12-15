@@ -159,7 +159,9 @@ mod tests {
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn ggml_uses_no_cpu_extras_beyond_the_baseline() {
-        if env!("ALMEND_GGML_NATIVE") != "OFF" {
+        // Read when this crate compiles, which is when whisper-rs-sys builds ggml. No build
+        // script: one here clashes with Tauri's sidecar copy under Cargo's build-dir layout.
+        if option_env!("GGML_NATIVE") != Some("OFF") {
             assert!(
                 std::env::var_os("CI").is_none(),
                 "CI must build with GGML_NATIVE=OFF (#900)"

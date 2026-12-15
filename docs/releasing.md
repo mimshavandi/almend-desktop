@@ -121,4 +121,4 @@ Dictation turns speech into text in `almend-whisper`, a separate program shipped
 
 The microphone permission comes from `Info.plist` (`NSMicrophoneUsageDescription`, merged by Tauri) and `Entitlements.plist` (`com.apple.security.device.audio-input`, which the hardened runtime needs). Flatpak and MSIX don't carry the helper yet (#829).
 
-Development builds find the one `cargo build -p almend-whisper` puts in the same `target` folder.
+Development builds find the one `cargo build -p almend-whisper-helper` puts in the same `target` folder.
