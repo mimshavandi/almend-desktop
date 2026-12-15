@@ -6,8 +6,8 @@
 //!   `;`) and captures the token in group 1, only the token is replaced; and the
 //!   `pypi-upload-token` repeat `{50,1000}` is `{50,}` (the bounded count is too big for the
 //!   engine's size limit);
-//! - the string value of an argument whose name says it is a secret (`password`, `token`,
-//!   `api_key`, `authorization` and the like).
+//! - every string under an argument whose name says it is a secret (`password`, `token`,
+//!   `api_key`, `authorization`, `cookie` and the like); a token used as a name is replaced too.
 //!
 //! It fails closed: a pattern that can't be compiled or that stops at its backtracking limit
 //! makes [`redact`] return `None`, and the caller keeps nothing.
@@ -111,7 +111,17 @@ const SECRET_NAMES: &[&str] = &[
     "credential",
     "private_key",
     "private-key",
+    "pwd",
+    "cookie",
+    "bearer",
+    "sessionid",
+    "session_id",
+    "access_key",
+    "accesskey",
 ];
+
+/// Names that are a secret's only as a whole (as a part they'd catch `author`, `monkey`).
+const SECRET_NAMES_EXACT: &[&str] = &["pass", "auth", "key", "sid", "session"];
 
 fn rules() -> Option<&'static [Regex]> {
     static RULES_COMPILED: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
@@ -132,7 +142,7 @@ fn rules() -> Option<&'static [Regex]> {
 
 fn is_secret_name(name: &str) -> bool {
     let n = name.to_ascii_lowercase();
-    SECRET_NAMES.iter().any(|w| n.contains(w))
+    SECRET_NAMES.iter().any(|w| n.contains(w)) || SECRET_NAMES_EXACT.contains(&n.as_str())
 }
 
 /// `text` with every known token shape replaced. `None` if a pattern gave up.
@@ -152,6 +162,16 @@ fn redact_text(text: &str, rules: &[Regex]) -> Option<String> {
     Some(out)
 }
 
+/// Every string under `v`, whatever it holds, becomes `[redacted]` (numbers and flags stay).
+fn blank_strings(v: &mut Value) {
+    match v {
+        Value::String(s) => *s = REDACTED.to_owned(),
+        Value::Array(a) => a.iter_mut().for_each(blank_strings),
+        Value::Object(m) => m.values_mut().for_each(blank_strings),
+        _ => {}
+    }
+}
+
 fn walk(v: &mut Value, rules: &[Regex]) -> Option<()> {
     match v {
         Value::String(s) => *s = redact_text(s, rules)?,
@@ -161,12 +181,18 @@ fn walk(v: &mut Value, rules: &[Regex]) -> Option<()> {
             }
         }
         Value::Object(m) => {
-            for (k, x) in m.iter_mut() {
-                match x {
-                    Value::String(s) if is_secret_name(k) => *s = REDACTED.to_owned(),
-                    other => walk(other, rules)?,
+            let mut out = serde_json::Map::new();
+            for (k, mut x) in std::mem::take(m) {
+                // A name that says it holds a secret blanks everything under it; a token
+                // used as a name is replaced too.
+                if is_secret_name(&k) {
+                    blank_strings(&mut x);
+                } else {
+                    walk(&mut x, rules)?;
                 }
+                out.insert(redact_text(&k, rules)?, x);
             }
+            *m = out;
         }
         _ => {}
     }
@@ -243,6 +269,26 @@ mod tests {
                 "title": "plain",
             })
         );
+    }
+
+    #[test]
+    fn a_secret_name_blanks_what_is_under_it_and_tokens_as_names_are_replaced() {
+        let gh = fake("ghp_", &"a1B2".repeat(9));
+        let out = redact(json!({
+            "credentials": {"user": "a", "pass": "hunter2", "n": 2},
+            "passwords": ["a", "b"],
+            "cookie": "sid=1",
+            "headers": [{"authorization": "Bearer x"}],
+            "author": "Ann",
+            gh.clone(): true,
+        }))
+        .unwrap();
+        let text = out.to_string();
+        for leak in ["hunter2", "sid=1", "Bearer x", gh.as_str()] {
+            assert!(!text.contains(leak), "{text}");
+        }
+        assert_eq!(out["credentials"]["n"], json!(2));
+        assert_eq!(out["author"], json!("Ann"));
     }
 
     #[test]
