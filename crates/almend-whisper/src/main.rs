@@ -154,10 +154,19 @@ fn transcribe(
 #[cfg(test)]
 mod tests {
     /// ggml is built for the fixed baseline, so the helper runs on any x86-64 machine with
-    /// AVX2, not only on ones like the build machine (#900).
+    /// AVX2, not only on ones like the build machine (#900). Only a build with
+    /// `GGML_NATIVE=OFF` is checked; CI must make one.
     #[cfg(target_arch = "x86_64")]
     #[test]
     fn ggml_uses_no_cpu_extras_beyond_the_baseline() {
+        if env!("ALMEND_GGML_NATIVE") != "OFF" {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must build with GGML_NATIVE=OFF (#900)"
+            );
+            eprintln!("skipped: built without GGML_NATIVE=OFF, so ggml uses this machine's CPU");
+            return;
+        }
         let info = whisper_rs::print_system_info();
         for extra in ["AVX512", "AVX_VNNI", "AMX_INT8"] {
             assert!(
