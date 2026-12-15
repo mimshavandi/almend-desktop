@@ -1179,6 +1179,39 @@ mod tests {
     }
 
     #[test]
+    fn an_answers_web_citations_reach_the_other_device_with_its_message() {
+        let (mut a, mut b, key, members) = pair();
+        let c = chat::create_conversation(&a.conn, "Plans").unwrap();
+        let m = chat::add_message(&a.conn, c.id, NewMessage::assistant_placeholder(None)).unwrap();
+        let cited = dn_core::chat::WebCitation {
+            url: "https://example.com/a".into(),
+            title: Some("A".into()),
+            cited_text: Some("the passage".into()),
+        };
+        chat::finish_message(
+            &a.conn,
+            m.id,
+            chat::MessageOutcome {
+                content: vec![dn_core::chat::ContentPart::Text {
+                    text: "answer".into(),
+                }],
+                tool_calls: vec![],
+                status: chat::MessageStatus::Complete,
+                finish_reason: Some(dn_core::chat::FinishReason::Stop),
+                error: None,
+                web_citations: vec![cited.clone()],
+                search_suggestions: None,
+            },
+        )
+        .unwrap();
+        let envs = a.send(&key, NOW);
+        b.take(&envs, &key, &members, NOW);
+        let got = chat::list_messages(&b.conn, c.id).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].web_citations, vec![cited]);
+    }
+
+    #[test]
     fn concurrent_title_edits_keep_both_and_a_later_edit_settles_them() {
         let (mut a, mut b, key, members) = pair();
         let c = chat::create_conversation(&a.conn, "Plans").unwrap();

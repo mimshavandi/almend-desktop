@@ -730,8 +730,13 @@ impl Collection for Sealed {
                 self.put(conn, id, row.project_id.as_deref(), &m, written)
             }
             Spec::Messages => {
-                let (row, m): (MessageRow, _) = checked(None, id, fields)?;
+                let (row, mut m): (MessageRow, _) = checked(None, id, fields)?;
                 sync_rows::check_message(&row).map_err(store_err)?;
+                // The Node keeps the cleaned list, not the sender's text.
+                if let Some(c) = &row.web_citations {
+                    let clean = sync_rows::clean_citations(c).map_err(store_err)?;
+                    m.insert("web_citations".into(), Value::String(clean));
+                }
                 let chat: Option<i64> = conn
                     .query_row(
                         "SELECT 1 FROM sync_node_records WHERE collection = 'chat' AND id = ?1",

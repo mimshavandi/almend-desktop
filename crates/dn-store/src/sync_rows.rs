@@ -418,13 +418,68 @@ pub struct MessageRow {
     /// When its content was removed and replaced by a marker.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub redacted_at: Option<i64>,
+    /// The web pages a cloud model's own search cited (#369), as stored JSON text: plain
+    /// text, never links that open themselves. Absent when there are none, on a redacted
+    /// row, and from a device that doesn't send them (a missing field means none).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_citations: Option<String>,
+}
+
+/// The most citations, and the longest address and text, a synced row may carry: what the
+/// providers keep (`dn-providers`), so a row from another device can't be larger.
+const MAX_CITATIONS: usize = 50;
+const MAX_CITATION_URL: usize = 2_048;
+const MAX_CITATION_TEXT: usize = 2_000;
+
+/// Checks the citations of a row from another device and returns what is stored and sent on:
+/// the parsed list written out again, so a field this app doesn't know (which a hostile
+/// device could fill with anything) isn't passed along.
+pub fn clean_citations(json: &str) -> Result<String> {
+    let list: Vec<dn_core::chat::WebCitation> = serde_json::from_str(json)?;
+    let bad = |m: &str| Err(StoreError::Invalid(format!("web citations: {m}")));
+    if list.len() > MAX_CITATIONS {
+        return bad("too many");
+    }
+    for c in &list {
+        if !(c.url.starts_with("https://") || c.url.starts_with("http://"))
+            || c.url.len() > MAX_CITATION_URL
+            || c.url
+                .chars()
+                .any(|ch| ch.is_control() || ch.is_whitespace())
+        {
+            return bad(
+                "an address that isn't a web address, is too long, or has control characters",
+            );
+        }
+        // Hidden or reordering characters, and a user name or password: not what the
+        // confirmation would show (as `links::check_link` in the app).
+        let rest = c.url.split_once("://").map_or("", |(_, r)| r);
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        if c.url.chars().any(is_hidden_format) || authority.contains('@') {
+            return bad("an address with hidden characters or a user name");
+        }
+        let long = |t: &Option<String>| {
+            t.as_ref()
+                .is_some_and(|t| t.chars().count() > MAX_CITATION_TEXT)
+        };
+        if long(&c.title) || long(&c.cited_text) {
+            return bad("a text that is too long");
+        }
+    }
+    serde_json::to_string(&list).map_err(Into::into)
+}
+
+/// Direction marks and overrides, isolates and zero-width characters.
+fn is_hidden_format(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{061C}' | '\u{202A}'..='\u{202E}' | '\u{2060}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
 }
 
 pub fn message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
     Ok(conn
         .query_row(
             "SELECT id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-                    finish_reason, error, created_at, updated_at, origins, redacted_at
+                    finish_reason, error, created_at, updated_at, origins, redacted_at,
+                    CASE WHEN redacted_at IS NULL AND web_citations <> '[]' THEN web_citations END
              FROM store_messages WHERE id = ?1 AND status <> 'streaming' AND incognito = 0",
             [id],
             |r| {
@@ -443,6 +498,7 @@ pub fn message(conn: &Connection, id: &str) -> Result<Option<MessageRow>> {
                     updated_at: r.get(11)?,
                     origins: r.get(12)?,
                     redacted_at: r.get(13)?,
+                    web_citations: r.get(14)?,
                 })
             },
         )
@@ -468,6 +524,14 @@ pub fn check_message(row: &MessageRow) -> Result<Id> {
             "a streaming message isn't synced".into(),
         ));
     }
+    if let Some(c) = &row.web_citations {
+        if row.redacted_at.is_some() {
+            return Err(StoreError::Invalid(
+                "a redacted message carries no web citations".into(),
+            ));
+        }
+        clean_citations(c)?;
+    }
     Ok(chat)
 }
 
@@ -476,6 +540,11 @@ pub fn check_message(row: &MessageRow) -> Result<Id> {
 /// wins over content (ADR-0022). Content of a revoked origin generation isn't stored.
 pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     let chat = check_message(row)?;
+    let cleaned = row
+        .web_citations
+        .as_deref()
+        .map(clean_citations)
+        .transpose()?;
     let origins = dn_core::origin::Origins::from_json(row.origins.as_deref())
         .map_err(|e| StoreError::Invalid(e.to_string()))?;
     if row.redacted_at.is_none() {
@@ -509,8 +578,8 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
     let n = conn.execute(
         "INSERT OR IGNORE INTO store_messages
            (id, conversation_id, role, content, tool_calls, tool_call_id, model, status,
-            finish_reason, error, created_at, updated_at, origins, redacted_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+            finish_reason, error, created_at, updated_at, origins, redacted_at, web_citations)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
         params![
             row.id,
             row.conversation_id,
@@ -525,7 +594,8 @@ pub fn insert_message(conn: &Connection, row: &MessageRow) -> Result<bool> {
             row.created_at,
             row.updated_at,
             origins.to_json(),
-            row.redacted_at
+            row.redacted_at,
+            cleaned.as_deref().unwrap_or("[]")
         ],
     )?;
     Ok(n == 1)
@@ -718,6 +788,7 @@ mod tests {
             updated_at: 5,
             origins: None,
             redacted_at: None,
+            web_citations: None,
         };
         assert!(insert_message(&conn, &m).unwrap());
         assert!(
@@ -774,6 +845,7 @@ mod tests {
             updated_at: 5,
             origins: None,
             redacted_at: None,
+            web_citations: None,
         };
         for bad in [
             MessageRow {
@@ -945,6 +1017,7 @@ mod tests {
             updated_at: 1,
             origins: None,
             redacted_at: None,
+            web_citations: None,
         };
         assert!(insert_message(&conn, &row).is_err());
     }
@@ -962,5 +1035,178 @@ mod tests {
         assert!(chat(&conn, &i.id.to_string()).unwrap().is_none());
         assert!(message(&conn, &im.id.to_string()).unwrap().is_none());
         assert!(chat(&conn, &c.id.to_string()).unwrap().is_some());
+    }
+
+    fn cited_row(conn: &Connection, text: &str, citations: Option<&str>) -> MessageRow {
+        let c = ChatRow {
+            id: Id::new().to_string(),
+            title: "t".into(),
+            model: None,
+            project_id: None,
+            deleted_at: None,
+            created_at: 1,
+            updated_at: 1,
+            title_origins: None,
+        };
+        put_chat(conn, &c).unwrap();
+        MessageRow {
+            id: Id::new().to_string(),
+            conversation_id: c.id,
+            role: "assistant".into(),
+            content: format!("[{{\"type\":\"text\",\"text\":\"{text}\"}}]"),
+            tool_calls: "[]".into(),
+            tool_call_id: None,
+            model: None,
+            status: "complete".into(),
+            finish_reason: None,
+            error: None,
+            created_at: 2,
+            updated_at: 2,
+            origins: None,
+            redacted_at: None,
+            web_citations: citations.map(str::to_owned),
+        }
+    }
+
+    const CITED: &str =
+        r#"[{"url":"https://example.com/a","title":"A","cited_text":"the passage"}]"#;
+
+    /// An answer's web sources go with its row to another store, as plain text.
+    #[test]
+    fn web_citations_travel_with_the_message_row() {
+        let from = db();
+        let to = db();
+        let row = cited_row(&from, "answer", Some(CITED));
+        assert!(insert_message(&from, &row).unwrap());
+        let sent = message(&from, &row.id).unwrap().unwrap();
+        assert_eq!(sent.web_citations.as_deref(), Some(CITED));
+        // The other device has the chat, then applies the row.
+        let chat_row = chat(&from, &row.conversation_id).unwrap().unwrap();
+        put_chat(&to, &chat_row).unwrap();
+        check_message(&sent).unwrap();
+        assert!(insert_message(&to, &sent).unwrap());
+        let got = crate::chat::list_messages(&to, id(&row.conversation_id).unwrap()).unwrap();
+        assert_eq!(got[0].web_citations.len(), 1);
+        assert_eq!(got[0].web_citations[0].url, "https://example.com/a");
+        // Deleting the message deletes them.
+        delete_message(&to, &row.id).unwrap();
+        assert!(message(&to, &row.id).unwrap().is_none());
+    }
+
+    /// A row from a device that doesn't send the field means none; one with none sends none.
+    #[test]
+    fn a_missing_field_means_no_citations_and_none_is_not_sent() {
+        let conn = db();
+        let row = cited_row(&conn, "plain", None);
+        let json = serde_json::to_value(&row).unwrap();
+        assert!(json.get("web_citations").is_none(), "nothing is sent");
+        let back: MessageRow = serde_json::from_value(json).unwrap();
+        assert_eq!(back.web_citations, None);
+        assert!(insert_message(&conn, &back).unwrap());
+        assert_eq!(
+            message(&conn, &row.id).unwrap().unwrap().web_citations,
+            None
+        );
+        // An older device ignores the new field when it reads a row that has it.
+        let mut with = serde_json::to_value(cited_row(&conn, "x", Some(CITED))).unwrap();
+        with["field_from_the_future"] = serde_json::json!(1);
+        assert!(serde_json::from_value::<MessageRow>(with).is_ok());
+    }
+
+    /// A redaction wins over citations, whichever arrives first, and a redacted row has none.
+    #[test]
+    fn a_redaction_clears_citations_whichever_comes_first() {
+        let conn = db();
+        let row = cited_row(&conn, "answer", Some(CITED));
+        insert_message(&conn, &row).unwrap();
+        let redacted = MessageRow {
+            content: "[{\"type\":\"text\",\"text\":\"[removed]\"}]".into(),
+            redacted_at: Some(9),
+            updated_at: 9,
+            web_citations: None,
+            ..row.clone()
+        };
+        insert_message(&conn, &redacted).unwrap();
+        assert_eq!(
+            message(&conn, &row.id).unwrap().unwrap().web_citations,
+            None
+        );
+        // The unredacted row arriving afterwards changes nothing.
+        assert!(!insert_message(&conn, &row).unwrap());
+        let n: String = conn
+            .query_row(
+                "SELECT web_citations FROM store_messages WHERE id = ?1",
+                [&row.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, "[]");
+        // A redacted row that carries citations is refused.
+        let bad = MessageRow {
+            web_citations: Some(CITED.into()),
+            ..redacted
+        };
+        assert!(check_message(&bad).is_err());
+    }
+
+    /// What another device sends is checked: web addresses only, and the size the providers keep.
+    #[test]
+    fn citations_from_another_device_are_checked() {
+        let conn = db();
+        let row = cited_row(&conn, "a", None);
+        let with = |j: String| MessageRow {
+            web_citations: Some(j),
+            ..row.clone()
+        };
+        for bad in [
+            r#"[{"url":"javascript:alert(1)"}]"#.to_owned(),
+            r#"[{"url":"file:///etc/passwd"}]"#.to_owned(),
+            r#"[{"title":"no url"}]"#.to_owned(),
+            "[{\"url\":\"https://e.com/a b\"}]".to_owned(),
+            "[{\"url\":\"https://e.com/\\u0000\"}]".to_owned(),
+            "not json".to_owned(),
+            format!(r#"[{{"url":"https://e.com/{}"}}]"#, "a".repeat(2_100)),
+            format!(
+                r#"[{{"url":"https://e.com","cited_text":"{}"}}]"#,
+                "a".repeat(2_001)
+            ),
+            serde_json::to_string(
+                &(0..51)
+                    .map(|i| serde_json::json!({"url": format!("https://e.com/{i}")}))
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap(),
+        ] {
+            assert!(check_message(&with(bad.clone())).is_err(), "{bad}");
+        }
+        assert!(check_message(&with(CITED.into())).is_ok());
+        for bad in [
+            "[{\"url\":\"https://trusted.com@evil.com/\"}]",
+            "[{\"url\":\"https://e.com/\\u202e\"}]",
+            "[{\"url\":\"https://e.com/\\u200b\"}]",
+        ] {
+            assert!(check_message(&with(bad.into())).is_err(), "{bad}");
+        }
+        // An @ after the host is fine.
+        assert!(check_message(&with(r#"[{"url":"https://e.com/@user"}]"#.into())).is_ok());
+    }
+
+    /// A field this app doesn't know isn't stored, so it can't spread to every device.
+    #[test]
+    fn an_unknown_large_field_in_a_citation_is_not_stored() {
+        let from = db();
+        let big = "x".repeat(1 << 20);
+        let hostile = format!(r#"[{{"url":"https://a.example/","x":"{big}"}}]"#);
+        let row = cited_row(&from, "a", Some(&hostile));
+        check_message(&row).unwrap();
+        assert!(insert_message(&from, &row).unwrap());
+        let stored: String = from
+            .query_row(
+                "SELECT web_citations FROM store_messages WHERE id = ?1",
+                [&row.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, r#"[{"url":"https://a.example/"}]"#);
     }
 }
