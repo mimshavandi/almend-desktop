@@ -7,7 +7,7 @@
 // `tauri.vulkan-windows.conf.json` (Windows), and Tauri puts it next to the app's own
 // executable: macOS Contents/MacOS, signed with the app, hardened runtime and notarised with
 // it; Linux /usr/bin; Windows the install folder. Development builds find the one
-// `cargo build -p almend-whisper` puts in the same `target` folder.
+// `cargo build -p almend-whisper-helper` puts in the same `target` folder.
 
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync } from "node:fs";
@@ -17,6 +17,8 @@ import { hostTriple } from "./stage-sandbox-launcher.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "../..");
 const NAME = "almend-whisper";
+// The package (not named like the program: see crates/almend-whisper/Cargo.toml).
+const PACKAGE = "almend-whisper-helper";
 
 /**
  * Where the built helper sits: `<target dir>/[<triple>/]release/almend-whisper[.exe]`. The
@@ -39,7 +41,7 @@ function main(argv) {
   const explicitTarget = i >= 0 ? argv[i + 1] : undefined;
   if (i >= 0 && !explicitTarget) throw new Error("--target needs a triple");
   const triple = explicitTarget ?? hostTriple(execFileSync("rustc", ["-vV"], { encoding: "utf8" }));
-  const args = ["build", "--release", "--locked", "-p", NAME, "--bin", NAME];
+  const args = ["build", "--release", "--locked", "-p", PACKAGE, "--bin", NAME];
   if (explicitTarget) args.push("--target", explicitTarget);
   execFileSync("cargo", args, { cwd: root, stdio: "inherit" });
   const from = builtPath(triple, explicitTarget !== undefined);
