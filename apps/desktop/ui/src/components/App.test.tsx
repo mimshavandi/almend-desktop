@@ -684,6 +684,9 @@ function fakeApi() {
       return structuredClone(a);
     },
     listUnknownOutcomes: async () => [...unknowns],
+    listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }),
+    deleteActivity: async () => null,
+    setActivityFullText: async () => null,
     resolveUnknownOutcome: async (key, happened) => {
       resolved.push([key, happened]);
       unknowns.splice(0);
@@ -1305,7 +1308,8 @@ describe("App", () => {
     expect(screen.getByText(/Read-only tools run without asking/)).toBeTruthy();
     // No inert telemetry switch; a plain statement instead (T-STORE-11).
     expect(await screen.findByText(/Almend collects no usage data/)).toBeTruthy();
-    expect(screen.queryByRole("switch")).toBeNull();
+    // The only switch in Settings is the Activity one (#897); none is for usage data.
+    expect(screen.queryByRole("switch", { name: /usage|telemetry|analytics/i })).toBeNull();
     expect(screen.getByText("Where your data goes")).toBeTruthy();
   });
 
