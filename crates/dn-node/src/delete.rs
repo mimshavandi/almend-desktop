@@ -57,7 +57,7 @@ pub async fn ensure_stopped(data_dir: &Path) -> Result<(), String> {
     let path = data_dir.join(SOCKET_FILE);
     if tokio::net::UnixStream::connect(&path).await.is_ok() {
         return Err(
-            "the Node is running. Stop it first (for example `systemctl stop demios-node`, or \
+            "the Node is running. Stop it first (for example `systemctl stop almend-node`, or \
              Ctrl-C on `dn node run`), then run dn node delete-all again"
                 .into(),
         );
@@ -268,7 +268,7 @@ pub async fn end_connect_sign_ins(data_dir: &Path, env: server::Env<'_>) -> Resu
             Ok(Ok(dn_tools::oauth::Revoked::NoEndpoint)) => {
                 eprintln!(
                     "dn node: {}",
-                    super::connect_messages::no_revocation_warning(&entry.id, &entry.service)
+                    super::connect_messages::no_revocation_warning(&entry.service)
                 );
             }
             Ok(Err(e)) => by_hand(&row, &format!("the service couldn't end the sign-in ({e})")),

@@ -151,7 +151,7 @@ An artifact gets nothing beyond rendering unless it asks, and the person says ye
    - `files.open`: the host's file dialog, where the person picks a file and the artifact gets its name and bytes (at most 20 MB).
    - `files.save`: the host's save dialog, with the artifact's suggested name and bytes; the person picks where.
    - **The host's dialog is the control,** not a click: a frame's click can't be verified across the frame boundary. For `files.save`, the host first shows the name and size, then the OS dialog.
-   - **One dialog in flight per artifact,** and a pause after a cancel, so an artifact can't stack dialogs.
+   - **One dialog in flight per artifact,** and a pause after every dialog (5 s after a cancel, 2 s after a pick, doubling in a run up to 60 s), so an artifact can't stack dialogs or nag.
    - **Saved files are marked as downloaded:** macOS's quarantine attribute and Windows's Zone.Identifier, so Gatekeeper and SmartScreen check them.
    - **Executable and script names are refused** (`.app`, `.command`, `.sh`, `.desktop`, `.exe`, `.bat`, `.cmd`, `.ps1`, `.lnk`, `.jar` and the like), or saved with `.txt` added. The final name is shown in the host's UI.
    - The artifact never sees a path and can't list folders.
@@ -217,7 +217,7 @@ An artifact the person likes can be installed as a small app.
 | Bridge | Artifact code forges or floods requests. | Per-instance port; declared **and** granted checks on the host; typed schemas and size caps; a rate limit per method; no code ever returned. |
 | Storage | **Persistence**: an injected artifact keeps state across sessions, or hides content that should expire. | Per artifact, 5 MB; values carry origins (ADR-0022) and expire or purge with them; the store is visible and clearable in the artifact's details; removed with the artifact. |
 | Model | **Prompt-injection loops:** artifact code (written by a possibly injected model) runs the person's model in a loop, steers it, or asks it to write more code. **Cost:** BYOK spending. | Output is data only, never fed back into the chat, the agent or a tool; a locked request shape with no tools; the budget checked before sending; special tokens off locally; one request at a time; no chat context; ADR-0022 consent for cloud models; a "Stop" in the pane that revokes the grant at once. |
-| Files | Reading files the person didn't mean to share; writing over files; a wall of dialogs. | Only through the host's dialogs (a frame click can't be verified, so the dialog is the control); one dialog at a time with a pause after a cancel; the artifact never sees paths; size caps. |
+| Files | Reading files the person didn't mean to share; writing over files; a wall of dialogs. | Only through the host's dialogs (a frame click can't be verified, so the dialog is the control); one dialog at a time with a pause after every dialog that grows in a run; the artifact never sees paths; size caps. |
 | Network | Exfiltration to an allowed host; the LAN; mail sent to a third party. | The allow-list is per artifact and per host, granted in two steps; the proxy refuses private and loopback addresses and logs refused hosts; ruled origins need their consent; per-artifact client and proxy, no shared pool; CSP `connect-src 'none'` stays, so nothing goes around it. Closes **R6**. Data sent to an allowed host can't be taken back, and the grant says so. |
 | Installed apps | **Impersonation:** an app that looks like Almend's own Settings, a sign-in or an approval. | No capability in its webview (label pattern, tested); the fixed strip and title it can't draw over; name rules and a generic shortcut icon; the deep link opens only that app; a spoofed "enter your key" inside it is still R5, and the strip makes it plainly an app. |
 | New model-written versions | A later, injected turn rewrites a granted artifact to use its grants. | `network` and `model` are suspended for a model-written version until the person confirms, with the diff. |
@@ -533,7 +533,7 @@ Licences below were read from each project's own licence file or registry field,
 | python-docx, python-pptx, openpyxl | MIT | Depend; independent readers that check our files' text, sheets and formulas |
 | XlsxWriter and `rust_xlsxwriter` tests | BSD-2-Clause; MIT or Apache-2.0 | Adapt the pattern of comparing output with files made by Excel |
 | LibreOffice headless | MPL-2.0 and LGPL-3.0+ for the code (a GPL-3.0 notice file is also in the repository) | A separate CI program for round trips and page images; never linked or bundled |
-| veraPDF | GPL-3.0 and MPL-2.0 (dual) | A CI program, under its MPL-2.0 option, for PDF/UA and PDF/A checks; never bundled |
+| veraPDF | GPL-3.0 and MPL-2.0 (dual) | A CI program, under its MPL-2.0 option, for PDF/UA and PDF/A checks; never bundled; a documented check for now, and in CI only after the owner approves the workflow change (Amendment B.8) |
 | qpdf, `pdf.js` | Apache-2.0 | CI structure checks and render checks |
 | axe-core | MPL-2.0 | A dev dependency for the renderers' accessibility tests; unmodified use is fine |
 | poppler (`pdftoppm`, `pdftotext`) | Not read (understood to be GPL) | A CI program only |
@@ -550,7 +550,7 @@ No real-world corpus (Apache POI's test files, GovDocs, SafeDocs) is redistribut
 - **Slides** has no open model to adopt. PptxGenJS's objects (MIT) and Google's Slides API page-element shapes (read for ideas only; not copied) are the references.
 - **Read for ideas only:** Lexical and Slate (MIT, nothing gained over Tiptap), JSON Canvas (MIT, too small for Board, possible later as an import), Marp, Slidev and reveal.js (MIT, Markdown-based, possible later as an import), Pandoc's AST (GPL-2.0).
 
-**What this changes in the amendment.** The quality loop's scripts in those skills are Python meant for a skill sandbox, and ours run in Rust on the device, so we reuse their checklists, report formats and grader structure, not the scripts. A.4b's converter becomes a validator. The CI list in A.10 gains OOXML-Validator, python-docx, python-pptx, openpyxl, veraPDF, qpdf and axe-core. Each is listed with its licence in `docs/dependencies.md` as a CI-only tool when its step adds it, and anything adapted from the skills is credited ("adapted from anthropics/skills, Apache-2.0, commit …") in the file that uses it and in `docs/dependencies.md`.
+**What this changes in the amendment.** The quality loop's scripts in those skills are Python meant for a skill sandbox, and ours run in Rust on the device, so we reuse their checklists, report formats and grader structure, not the scripts. A.4b's converter becomes a validator. The CI list in A.10 gains OOXML-Validator, python-docx, python-pptx, openpyxl, veraPDF, qpdf and axe-core. Each is listed with its licence in `docs/dependencies.md` as a CI-only tool when its step adds it, and anything adapted from the skills is credited ("adapted from anthropics/skills, Apache-2.0, commit …") in the file that uses it and in `docs/dependencies.md`. veraPDF is a documented check until the owner approves adding it to CI (Amendment B.8).
 
 ### A.11 Threat model changes
 
@@ -635,3 +635,71 @@ Before opening, two independent reviews were run on the first draft: one on secu
 - **High (security).** The first draft loaded a sanitised snapshot of the frame's page into a second webview. A host can't read a cross-origin frame's DOM, so the frame would have sent it, and its markup and CSS could have made requests that `script-src 'none'` doesn't stop. It now loads only our own print renderer with the host's validated data and a full policy plus a per-engine request filter (A.4). Derived tool results (layout report, errors, conflict lists) were untagged and could have carried mail into a chat; they now carry the version's origins and no document text (A.2, A.6).
 - **Medium (security).** Per-type CSP for WebAssembly and fonts (A.3); import in a sandboxed helper with work budgets instead of a wall-clock limit (A.5); the import drop list gained field codes, `altChunk`, VML references, hidden content and resolved-namespace matching (A.5); safer writers and a positive formula list (A.4, A.4a); forged edits and origins through the port (A.7); an export confirmation that isn't `cloud_consent`, covering every route (A.4); the Node can't start an export (A.9); `dn-print` writes to a temporary file and runs asynchronously (A.4); every asset is re-encoded (A.2).
 - **Blockers and majors (design).** The snapshot design was unbuildable and contradicted itself (fixed as above). The frame CSP change was missing (A.3, question 4). The rollout's dependencies were wrong (A.13). The visual check's capture path and its link to the `unsafe` question were unstated (A.4, A.6, question 2). Evals needed a new suite and enough cases (A.6). The Sheets caps contradicted each other and cut data (A.2). Assets were copied into every version (A.2). Slides lacked tables and charts, and Board lacked coordinates, a theme and an accessible outline (A.2, A.3). Small models needed schema-bearing tool definitions (A.2). Sheets lacked row and column operations (A.2). The library table was incomplete (A.10).
+
+## Amendment B (accepted, 2026-12-14): tagged PDF for Docs, written by our own layout with `krilla`
+
+**Status:** Accepted by the project owner on 2026-12-14. Docs get tagged, accessible PDF through a new `dn-docpdf` crate using `krilla` with its `raster-images` feature off. It is built after A2 (`dn-print`); nothing in it is built yet, and the dependency is added in the PR that builds the crate, with its rows in `docs/dependencies.md` and a `cargo deny` check. veraPDF stays a documented check until the owner allows adding it to CI (a workflow change). **Issue:** #826.
+
+### B.1 Why
+
+A.4 sends PDF through each engine's print path and says plainly that it promises no tagging. The macOS spike wrote `Tagged: no`, and the other two engines are unverified. A screen reader gets no headings, lists, tables or picture descriptions from such a file. Docs is the type most likely to be read by someone who needs them, and it is the type whose structure we already hold in a validated, typed form (`almend.doc/1`), so tagging it is possible without guessing.
+
+### B.2 The proposal
+
+For **Docs only**, write the PDF ourselves from the validated document with `krilla` (MIT or Apache-2.0), which writes a tagged PDF and checks the PDF/UA-1 rules as it writes (it refuses to finish a file that breaks one it can see, for example a missing outline or a picture without a description). Sheets, Slides and Board keep the engine path from A.4.
+
+The engine path stays for Docs too, as **Print…** (the system dialog), because that is what people expect from "print". The export dialog says which one it is: "PDF (tagged for screen readers)" and "Print…". The dialog names what each gives and what it doesn't.
+
+This builds its own layout although option E (Typst) was rejected as a second layout engine, because the cost differs: Typst brings a few hundred packages and two advisories (RUSTSEC-2026-0194 and RUSTSEC-2026-0195), while `krilla` brings a small permissive tree (66 crates, no advisories) and the layout stays ours to test, with B.6's structure comparison holding it to the screen renderer.
+
+### B.3 What our layout has to do
+
+`krilla` writes pages; it does not lay text out. We would write, in a new crate (`dn-docpdf`, no `unsafe`, no window needed, so the Node can run it too):
+
+- **Fonts.** One bundled text face with Latin, Cyrillic and Greek, plus one for Arabic script and one for CJK, subset into the file (SIL OFL fonts, licences recorded). Fallback by script run, never by system font, so the file looks the same on every computer.
+- **Shaping and line breaking.** `rustybuzz` (already used by `krilla`) with `unicode-linebreak`, and `unicode-bidi` for right-to-left runs (Persian, Arabic, Hebrew) with mixed-direction lines, digits and punctuation placed by the bidi rules. This is where the most risk and most test cases are.
+- **Blocks.** Headings 1 to 4, paragraphs, nested lists (marker and body tagged `Lbl` and `LBody`), quotes, callouts, code (monospace, no wrapping inside a word, long lines wrapped at the page edge), dividers and page breaks.
+- **Tables.** Header cells tagged `TH` with their scope, column widths from content with a minimum, rows that split across pages with the header row repeated (the repeat is an artifact, not read twice).
+- **Pagination.** A4 or Letter, margins, widows and orphans, "keep with next" for headings, no heading alone at the foot of a page.
+- **Pictures.** From the asset store; a `Figure` with the description as its alt text, followed by its caption; a decorative picture is an artifact.
+- **Links.** Real link annotations, with the link's words as the tagged content, only to the addresses the validator already allowed.
+- **Metadata.** The document's title and language, `DisplayDocTitle`, the author the host sets (never the model's text), and the origin names required by ADR-0022.
+- **Outline.** A bookmark per heading.
+
+### B.4 Effort
+
+About four to six weeks for one person for a first release that is right for Latin and right-to-left text, with tables and pictures, plus about a week for CI checks. The risk is concentrated in bidi lines, table splitting and font coverage. A first release can say plainly what it doesn't cover (below) and ship Latin and Persian first.
+
+### B.5 Cost: the dependency
+
+Checked on 2026-12-14 with `krilla` 0.8.2 in a scratch project outside the repository:
+
+- **Licence:** `MIT OR Apache-2.0`. Across the whole tree (66 crates besides the project): MIT, Apache-2.0, Zlib, BSD-2/3, Unicode-3.0, 0BSD, Unlicense and BSL-1.0 options; `cargo deny check licenses` with this repository's `deny.toml` finds nothing it forbids.
+- **Advisories:** `cargo deny check advisories` reports none.
+- **Size:** 66 crates, of which the image decoders (`png`, `zune-jpeg`, `gif`, `image-webp`) are behind the default `raster-images` feature. We would turn that off and pass pictures our own asset store already decoded and re-encoded (A.2), so the decoders in the tree are the ones we already audit.
+- **`unsafe`:** `zune-jpeg` is already accepted (see `docs/dependencies.md`); any other `unsafe` in the tree is third-party and covered by `cargo deny`, not by our `xtask-unsafe`.
+
+### B.6 Two renderers, and how they don't drift
+
+Docs would have two page renderers: the screen view (HTML, in the frame, A.3) and the PDF (`dn-docpdf`). They would drift in line breaks and page breaks unless we hold them together:
+
+1. **One source of truth:** both read the same validated document; neither reads the other's output.
+2. **The PDF is the thing that is checked:** a fixed test document (all block kinds, right-to-left text, a table that splits, a picture) is rendered to PDF, and CI compares its text order and structure tree with the screen renderer's reading order (headings, lists, table cells in the same order, the same alt text), not its line breaks. Line breaks may differ; content and order may not.
+3. **The export dialog says it:** "The PDF is laid out by Almend, so line breaks can differ from the page you see."
+4. **A new block kind** doesn't pass CI until both renderers handle it (a test over the schema's block list, as for capabilities).
+
+### B.7 Spike
+
+The spike is a throw-away project, not in the repository: one document with a heading, a paragraph, a Persian paragraph, a list, a table with header cells and a figure with alt text, written with `krilla` as PDF/UA-1. `krilla` finished it with its own PDF/UA-1 validator on. The first attempt was refused (`MissingDocumentOutline`: PDF/UA needs a bookmark outline); after adding an outline the validator accepted the file, so the check does catch real omissions, and the file has a structure tree, `MarkInfo` marked, the language, the title in the document information and XMP, `pdfuaid:part` 1 and an outline. **veraPDF 1.30.4, PDF/UA-1 profile, run on 2026-12-14: compliant** (106 rules passed, 0 failed; 730 checks passed, 0 failed). A control file with no tagging (made by macOS `cupsfilter`) failed the same profile, so the check does tell the two apart. veraPDF was the plain installer package from software.verapdf.org (SHA-256 `04415ef3f149526a3048b9889723e81320ddf013bd891bcc7f0f297f3eadcc23`; its detached signature verified as good against key `13DD 102B 4DD6 9354 D12D E5A8 3184 8632 78B1 7FE7`, the fingerprint veraPDF publishes), run with Temurin JRE 21.0.13.1+2 (`OpenJDK21U-jre_aarch64_mac_hotspot_21.0.13.1_2.tar.gz`, SHA-256 `848feb1906c7de79de4f8391636042193fbd46eff86e26299506c4656f62c260`, equal to Adoptium's published value). Both ran from scratch folders by explicit path and were deleted afterwards. A pass means the structure rules a program can check; it says nothing about reading order or the quality of the descriptions (B.9). The spike used the system font and one line per block, so it says nothing about layout quality.
+
+### B.8 Checking it
+
+For now veraPDF with the PDF/UA-1 profile is a **documented check**, run by hand (step and result in the PR that builds `dn-docpdf`); running it in CI is a later step that needs the owner's approval of a workflow change. The check is (MPL-2.0 option, a separate program, never shipped) on the fixed test document, and `qpdf --check` and `pdftotext` for text order. veraPDF needs a Java runtime, which CI has. A.4's engine PDF is checked the same way, and the check is expected to report it as untagged; the dialog says so.
+
+### B.9 What it still won't cover
+
+PDF/UA-1 includes rules that a program can't check (reading order that makes sense, meaningful alt text, a table whose header cells are really headers). We check structure, not meaning. Sheets, Slides and Board PDFs from the engine path stay untagged. Math has no tagging in v1. The model-written alt text is only as good as the model's (the validator requires it to exist). Complex scripts beyond Latin, Cyrillic, Greek, Arabic script and CJK are out until a font for them is bundled.
+
+### B.10 Decision
+
+Accepted for Docs. Adding `krilla` happens with the crate, with the lead's approval of that PR and a row in `docs/dependencies.md`.

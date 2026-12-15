@@ -2,12 +2,14 @@ import { BookMarked, Blocks, Boxes, Cpu, ExternalLink, KeyRound, Mic, Server, Sl
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { AlmendLockup } from "./AlmendLogo";
+import { FreePlansCard, GeminiRegionRow, RegionFieldset, dataUseFor, usePresets } from "./FreePlans";
 import {
   errorMessage,
   type AddonViewSummary,
   type AddModelLink,
   type AppInfo,
   type KeychainStatus,
+  type Region,
   type LocalDataSummary,
   type McpServerStatus,
   type ModelCatalog,
@@ -476,6 +478,7 @@ function ModelsPage({
         )}
         {shown !== "device" && <KeychainNotice api={api} status={catalog.keychain} onCatalog={onCatalog} />}
         {shown === "servers" && <RemoteServersCard api={api} catalog={catalog} onCatalog={onCatalog} />}
+        {shown === "providers" && <FreePlansCard api={api} catalog={catalog} onCatalog={onCatalog} />}
         {shown === "providers" && (
           <section className="card" aria-labelledby="keys-h">
             <h2 id="keys-h">Provider keys</h2>
@@ -486,7 +489,10 @@ function ModelsPage({
             </p>
             {catalog.providers.map((p) => (
               <Fragment key={p.id}>
-                <ProviderRow api={api} provider={p} onCatalog={onCatalog} />
+                <ProviderRow api={api} catalog={catalog} provider={p} onCatalog={onCatalog} />
+                {p.key === "saved" && p.id === "gemini" && (
+                  <GeminiRegionRow api={api} catalog={catalog} onCatalog={onCatalog} />
+                )}
                 {p.key === "saved" && <ProviderModels api={api} catalog={catalog} provider={p} />}
               </Fragment>
             ))}
@@ -701,12 +707,14 @@ function ProviderModels({
   );
 }
 
-function ProviderRow({
+export function ProviderRow({
   api,
+  catalog,
   provider,
   onCatalog,
 }: {
   api: Api;
+  catalog: ModelCatalog;
   provider: ProviderInfo;
   onCatalog: (c: ModelCatalog) => void;
 }) {
@@ -714,19 +722,37 @@ function ProviderRow({
   const [key, setKey] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<"save" | "remove" | null>(null);
+  // Gemini: the same region question and warning as its free-plan setup (#854), so the
+  // warning can't be skipped by pasting the key here.
+  const presets = usePresets(api);
+  const regionPreset = provider.id === "gemini" ? (presets?.find((x) => x.data_use.by === "region") ?? null) : null;
+  const [region, setRegion] = useState<Region | undefined>(catalog.settings.gemini_region);
+  const [confirming, setConfirming] = useState(false);
+  const use = regionPreset === null ? null : dataUseFor(regionPreset, region);
 
   const saveKey = async () => {
     if (key.trim() === "") {
       setError("Paste the key first.");
       return;
     }
+    if (regionPreset !== null && region === undefined) {
+      setError("Say where you are first.");
+      return;
+    }
+    if (use?.tone === "warning" && !confirming) {
+      setConfirming(true);
+      return;
+    }
     setBusy("save");
     setError(null);
     try {
+      if (regionPreset !== null && region !== undefined) onCatalog(await api.setGeminiRegion(region));
       onCatalog(await api.setProviderKey(provider.id, key));
+      setConfirming(false);
       setKey("");
       toast({ tone: "success", title: `${provider.name} key saved` });
     } catch (e) {
+      setConfirming(false);
       setError(errorMessage(e));
     } finally {
       setBusy(null);
@@ -787,6 +813,7 @@ function ProviderRow({
         }
         onChange={(e) => {
           setKey(e.target.value);
+          setConfirming(false);
           if (error !== null) setError(null);
         }}
       />
@@ -797,14 +824,31 @@ function ProviderRow({
           loading={busy === "save"}
           icon={<KeyRound {...ICON} aria-hidden="true" />}
         >
-          Save key
+          {confirming ? "Use it anyway" : "Save key"}
         </Button>
+        {confirming && (
+          <Button variant="ghost" onClick={() => setConfirming(false)}>
+            Back
+          </Button>
+        )}
         {provider.key === "saved" && (
           <Button variant="ghost" loading={busy === "remove"} onClick={() => void removeKey()}>
             Remove key
           </Button>
         )}
       </div>
+      {regionPreset !== null && key !== "" && (
+        <RegionFieldset
+          region={region}
+          use={use}
+          onChange={(r) => {
+            setRegion(r);
+            setConfirming(false);
+            if (error !== null) setError(null);
+          }}
+        />
+      )}
+      {confirming && use !== null && <InlineMessage tone="warning">{use.detail}</InlineMessage>}
     </form>
   );
 }

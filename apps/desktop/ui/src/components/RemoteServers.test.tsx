@@ -50,6 +50,7 @@ function fake(statuses: RemoteServerStatus[] = [{ state: "connected", models: 4 
     compute: null,
   });
   const api = {
+    freePlanPresets: async () => [],
     serverAddress: async (url: string) => {
       const host = new URL(url).hostname;
       if (host === "localhost") return { place: "this_computer", named: false };
@@ -205,7 +206,7 @@ describe("RemoteServersCard", () => {
     expect(within(q).getByText(/Not sure\? Leave it/)).toBeTruthy();
     expect(screen.queryByTestId("named-host-help")).toBeNull();
     fireEvent.click(no);
-    expect(screen.getByTestId("named-host-help").textContent).toContain("studio.local");
+    expect((await screen.findByTestId("named-host-help")).textContent).toContain("studio.local");
     // Another address asks again.
     fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://localhost:11434" } });
     await waitFor(() =>

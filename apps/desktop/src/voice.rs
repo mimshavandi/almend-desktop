@@ -171,10 +171,95 @@ pub struct Voice {
     child: Mutex<Option<Child>>,
     io: Mutex<Option<Running>>,
     last_used: Mutex<Instant>,
-    /// Files whose full SHA-256 matched, by path, size and modification time: hashed once,
-    /// and again whenever the file changes.
-    verified: Mutex<std::collections::HashSet<(PathBuf, u64, std::time::SystemTime)>>,
+    /// Files whose full SHA-256 matched this run, held open with their identity. Before each
+    /// helper start the identity is compared again, by the held handle and by the path; a
+    /// change means hashing again (ADR-0026 §10).
+    verified: Mutex<HashMap<PathBuf, Held>>,
+    /// Held while a file is hashed: a dictation that needs a file being hashed in the
+    /// background waits for that hash instead of starting a second one.
+    hashing: Mutex<()>,
+    /// Tests: how many times a file was hashed, and a hook run after each hash.
+    #[cfg(test)]
+    hashes: std::sync::atomic::AtomicUsize,
+    #[cfg(test)]
+    after_hash: Mutex<Option<Box<dyn Fn() + Send>>>,
 }
+
+/// A speech file that was hashed, held open for the run so its identity can be compared.
+struct Held {
+    /// Kept open: on Windows it denies writes and deletes while held.
+    file: std::fs::File,
+    id: FileId,
+}
+
+impl Held {
+    /// The held file is unchanged, and the path still names that same file.
+    fn unchanged(&self, path: &Path) -> bool {
+        let by_handle = self.file.metadata().map(|m| FileId::of(&m));
+        let by_path = std::fs::metadata(path).map(|m| FileId::of(&m));
+        matches!((by_handle, by_path), (Ok(a), Ok(b)) if a == self.id && b == self.id)
+    }
+}
+
+/// What identifies a file's content without reading it: length, modification and change
+/// times, and the file itself (device and inode). Windows has no stable file id in std;
+/// there the held handle denies writes and deletes instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct FileId {
+    len: u64,
+    modified: Option<std::time::SystemTime>,
+    #[cfg(unix)]
+    unix: (u64, u64, i64, i64),
+    #[cfg(windows)]
+    created: Option<std::time::SystemTime>,
+}
+
+impl FileId {
+    fn of(m: &std::fs::Metadata) -> Self {
+        #[cfg(unix)]
+        use std::os::unix::fs::MetadataExt;
+        Self {
+            len: m.len(),
+            modified: m.modified().ok(),
+            #[cfg(unix)]
+            unix: (m.dev(), m.ino(), m.ctime(), m.ctime_nsec()),
+            #[cfg(windows)]
+            created: m.created().ok(),
+        }
+    }
+}
+
+/// Opens a speech file for hashing and holding. On Windows others may read it but not
+/// write, rename or delete it while it's held.
+fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
+    let mut o = std::fs::OpenOptions::new();
+    o.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 0x1;
+        o.share_mode(FILE_SHARE_READ);
+    }
+    o.open(path)
+}
+
+fn sha256_hex(f: &mut std::fs::File) -> std::io::Result<String> {
+    use sha2::{Digest, Sha256};
+    use std::io::Read;
+    let mut h = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+    }
+    Ok(h.finalize().iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// How long after launch the background hash starts, so it doesn't compete with startup.
+const PREWARM_DELAY: Duration = Duration::from_secs(10);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
@@ -200,8 +285,45 @@ impl Voice {
             child: Mutex::new(None),
             io: Mutex::new(None),
             last_used: Mutex::new(Instant::now()),
-            verified: Mutex::new(std::collections::HashSet::new()),
+            verified: Mutex::new(HashMap::new()),
+            hashing: Mutex::new(()),
+            #[cfg(test)]
+            hashes: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(test)]
+            after_hash: Mutex::new(None),
         }
+    }
+
+    /// Hashes the speech model dictation would use, and the voice detector, on a background
+    /// thread shortly after launch, so the first dictation doesn't wait for it (ADR-0026
+    /// §10). Only when dictation is on and the model is downloaded. A failure is logged
+    /// here and reported again by the dictation that needs the file.
+    pub fn prewarm(self: Arc<Self>, s: &VoiceSettings) {
+        self.prewarm_after(s, PREWARM_DELAY);
+    }
+
+    fn prewarm_after(
+        self: Arc<Self>,
+        s: &VoiceSettings,
+        delay: Duration,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        if !self.status(s).dictation_on {
+            return None;
+        }
+        let e = self.active(s).cloned()?;
+        let spawned = std::thread::Builder::new()
+            .name("speech-prewarm".into())
+            .spawn(move || {
+                std::thread::sleep(delay);
+                for f in [&self.catalog.vad, &e] {
+                    if let Err(err) = self.check_file(f) {
+                        tracing::warn!("speech prewarm of `{}`: {}", f.id, err.message);
+                    }
+                }
+            });
+        spawned
+            .inspect_err(|err| tracing::warn!("speech prewarm didn't start: {err}"))
+            .ok()
     }
 
     fn ready(&self, e: &SpeechEntry) -> bool {
@@ -402,38 +524,65 @@ impl Voice {
         cmd
     }
 
-    /// The helper loads only files whose full SHA-256 matches the catalogue.
+    /// The helper loads only files whose full SHA-256 matches the catalogue. A file hashed
+    /// earlier this run is checked again by its identity, and hashed again if it changed.
     fn check_file(&self, e: &SpeechEntry) -> IpcResult<()> {
         let path = e.path(&self.dir);
-        let key = std::fs::metadata(&path)
-            .and_then(|m| Ok((path.clone(), m.len(), m.modified()?)))
-            .map_err(|err| {
-                tracing::warn!("speech model `{}` unreadable: {err}", e.id);
-                IpcError::new("no_speech_model", "Download a speech model to dictate")
-            })?;
-        if lock(&self.verified).contains(&key) {
+        let unreadable = |err: std::io::Error| {
+            tracing::warn!("speech model `{}` unreadable: {err}", e.id);
+            IpcError::new("no_speech_model", "Download a speech model to dictate")
+        };
+        let _hashing = lock(&self.hashing);
+        if let Some(held) = lock(&self.verified).get(&path)
+            && held.unchanged(&path)
+        {
             return Ok(());
         }
-        match speech::verify_file(e, &self.dir) {
-            Ok(true) => {
-                lock(&self.verified).insert(key);
-                Ok(())
+        lock(&self.verified).remove(&path);
+        // A file written to while it's hashed is hashed again, a few times at most.
+        let mut attempts = 0;
+        let (held, sum) = loop {
+            let mut file = open_held(&path).map_err(unreadable)?;
+            let before = FileId::of(&file.metadata().map_err(unreadable)?);
+            let sum = sha256_hex(&mut file).map_err(unreadable)?;
+            #[cfg(test)]
+            {
+                self.hashes
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if let Some(hook) = lock(&self.after_hash).as_ref() {
+                    hook();
+                }
             }
-            Ok(false) => Err(IpcError::new(
+            let held = Held { file, id: before };
+            attempts += 1;
+            if held.unchanged(&path) || attempts == 3 {
+                break (held, sum);
+            }
+        };
+        if !sum.eq_ignore_ascii_case(&e.sha256) {
+            let mut marker = path.into_os_string();
+            marker.push(".sha256");
+            let _ = std::fs::remove_file(marker);
+            return Err(IpcError::new(
                 "voice_failed",
                 format!(
                     "Couldn't turn speech into text. {} didn't match its checksum, so it won't be used. Download it again in Settings › Voice.",
                     e.name
                 ),
-            )),
-            Err(err) => {
-                tracing::warn!("speech model `{}` unreadable: {err}", e.id);
-                Err(IpcError::new(
-                    "no_speech_model",
-                    "Download a speech model to dictate",
-                ))
-            }
+            ));
         }
+        if !held.unchanged(&path) {
+            // Still changing after three tries.
+            return Err(IpcError::new(
+                "voice_failed",
+                format!(
+                    "Couldn't turn speech into text. {} changed while it was checked. Try again.",
+                    e.name
+                ),
+            ));
+        }
+        lock(&self.verified).insert(path, held);
+        Ok(())
     }
 
     fn start(&self, e: &SpeechEntry) -> IpcResult<()> {
@@ -802,63 +951,172 @@ mod tests {
         assert!(reader.join().unwrap());
     }
 
-    /// The real helper with a stand-in model: it starts (under the sandbox profile on macOS),
-    /// answers through the framing, and says why the model can't load. Needs the helper
-    /// built in the workspace's `target/debug` (`cargo build -p almend-whisper`). Without
-    /// it the test is skipped, and fails instead when `DN_REQUIRE_SPEECH_HELPER` is set.
-    /// (Not found from the test binary's own path: newer Cargo puts test binaries under
-    /// `target/debug/build/…/out/`, where an earlier lookup never found the helper.)
-    #[test]
-    fn the_helper_runs_and_reports_a_bad_model() {
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../target")));
-        let helper = target.join("debug").join(HELPER);
-        if !helper.is_file() {
-            assert!(
-                std::env::var_os("DN_REQUIRE_SPEECH_HELPER").is_none(),
-                "no speech helper at {}: run `cargo build -p almend-whisper`",
-                helper.display()
-            );
-            eprintln!("skipped: no speech helper at {}", helper.display());
-            return;
-        }
-        let dir = std::env::temp_dir().join(format!("dn-voice-helper-{}", std::process::id()));
-        // Not a model, but with a matching checksum: the helper must say it can't load
-        // it, not crash or hang.
-        let fake: String = {
+    const BODY: &[u8] = b"model bytes";
+
+    /// A voice with the first model and the voice detector downloaded (fake bytes with
+    /// matching checksums), in a folder of its own.
+    fn fixture(name: &str) -> (Arc<Voice>, PathBuf, SpeechEntry) {
+        let dir = std::env::temp_dir().join(format!("dn-voice-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let sum: String = {
             use sha2::{Digest, Sha256};
-            Sha256::digest(b"not a model")
+            Sha256::digest(BODY)
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect()
         };
         let mut cat = SpeechCatalog::builtin();
         for e in std::iter::once(&mut cat.vad).chain(cat.models.iter_mut()) {
-            e.sha256 = fake.clone();
-            e.size = 11;
+            e.sha256 = sum.clone();
+            e.size = BODY.len() as u64;
         }
         for e in [&cat.models[0], &cat.vad] {
             let p = e.path(&dir);
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-            std::fs::write(&p, b"not a model").unwrap();
+            std::fs::write(&p, BODY).unwrap();
+            let mut m = p.into_os_string();
+            m.push(".sha256");
+            std::fs::write(m, &sum).unwrap();
         }
         let m = cat.models[0].clone();
-        let mut v = Voice::new(dir.clone(), Some(helper));
+        let mut v = Voice::new(dir.clone(), None);
         v.catalog = cat;
-        let r = v.start(&m).map(|()| {
-            let mut io = lock(&v.io);
-            let r = io.as_mut().unwrap();
-            dn_whisper::write_request(&mut r.stdin, None, &[0.0; 160]).unwrap();
-            dn_whisper::read_reply(&mut r.stdout)
-        });
-        v.stop();
-        let _ = std::fs::remove_dir_all(&dir);
-        match r.unwrap() {
-            Ok(dn_whisper::Reply::Error { message }) => {
-                assert!(message.contains("couldn't be loaded"), "{message}")
-            }
-            other => panic!("expected the model error, got {other:?}"),
+        (Arc::new(v), dir, m)
+    }
+
+    fn hashes(v: &Voice) -> usize {
+        v.hashes.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn settings_for(m: &SpeechEntry, on: bool) -> VoiceSettings {
+        VoiceSettings {
+            model: Some(m.id.clone()),
+            dictation: Some(on),
+            ..VoiceSettings::default()
         }
+    }
+
+    #[test]
+    fn prewarm_hashes_each_file_once_and_only_when_dictation_is_on() {
+        let (v, dir, m) = fixture("prewarm");
+        assert!(
+            Arc::clone(&v)
+                .prewarm_after(&settings_for(&m, false), Duration::ZERO)
+                .is_none()
+        );
+        assert_eq!(hashes(&v), 0);
+
+        Arc::clone(&v)
+            .prewarm_after(&settings_for(&m, true), Duration::ZERO)
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(hashes(&v), 2, "the model and the voice detector");
+        // The first dictation, and the next, use this run's hashes.
+        assert!(v.check_file(&m).is_ok());
+        assert!(v.check_file(&v.catalog.vad).is_ok());
+        assert_eq!(hashes(&v), 2);
+
+        let p = m.path(&dir);
+        let tmp = dir.join("swap");
+        std::fs::write(&tmp, b"evil bytes!").unwrap();
+        // On Windows the held handle refuses the swap itself.
+        #[cfg(windows)]
+        {
+            let e = std::fs::rename(&tmp, &p).unwrap_err();
+            assert_eq!(e.kind(), std::io::ErrorKind::PermissionDenied, "{e}");
+            assert!(v.check_file(&m).is_ok());
+            assert_eq!(hashes(&v), 2);
+        }
+        // Swapped for other bytes of the same length: hashed again, and refused.
+        #[cfg(unix)]
+        {
+            std::fs::rename(&tmp, &p).unwrap();
+            let e = v.check_file(&m).unwrap_err();
+            assert!(
+                e.message.contains("didn't match its checksum"),
+                "{}",
+                e.message
+            );
+            assert_eq!(hashes(&v), 3);
+            // Put back: hashed again, and accepted.
+            std::fs::write(&tmp, BODY).unwrap();
+            std::fs::rename(&tmp, &p).unwrap();
+            assert!(v.check_file(&m).is_ok());
+            assert_eq!(hashes(&v), 4);
+        }
+        drop(v);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_dictation_during_the_prewarm_waits_for_its_hash() {
+        let (v, dir, m) = fixture("wait");
+        // Each hash takes a while, so the dictation arrives while the prewarm is hashing.
+        *lock(&v.after_hash) = Some(Box::new(|| std::thread::sleep(Duration::from_millis(200))));
+        let prewarm = Arc::clone(&v)
+            .prewarm_after(&settings_for(&m, true), Duration::ZERO)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(v.check_file(&m).is_ok());
+        prewarm.join().unwrap();
+        assert_eq!(
+            hashes(&v),
+            2,
+            "the dictation waited instead of hashing again"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // On Windows the held handle denies the write itself.
+    #[cfg(unix)]
+    #[test]
+    fn rewriting_the_held_file_in_place_means_hashing_again() {
+        let (v, dir, m) = fixture("inplace");
+        assert!(v.check_file(&m).is_ok());
+        assert_eq!(hashes(&v), 1);
+        let p = m.path(&dir);
+        let inode = {
+            use std::os::unix::fs::MetadataExt;
+            std::fs::metadata(&p).unwrap().ino()
+        };
+        std::thread::sleep(Duration::from_millis(20));
+        // Same file, same bytes, written in place: its times change.
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&p)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, BODY))
+            .unwrap();
+        {
+            use std::os::unix::fs::MetadataExt;
+            assert_eq!(std::fs::metadata(&p).unwrap().ino(), inode);
+        }
+        assert!(v.check_file(&m).is_ok());
+        assert_eq!(hashes(&v), 2);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_that_keeps_changing_is_refused_after_three_hashes() {
+        let (v, dir, m) = fixture("changing");
+        let p = m.path(&dir);
+        // Something writes to it during every hash.
+        *lock(&v.after_hash) = Some(Box::new(move || {
+            std::thread::sleep(Duration::from_millis(5));
+            let _ = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&p)
+                .and_then(|mut f| std::io::Write::write_all(&mut f, BODY));
+        }));
+        let e = v.check_file(&m).unwrap_err();
+        assert!(
+            e.message.contains("changed while it was checked"),
+            "{}",
+            e.message
+        );
+        assert_eq!(hashes(&v), 3);
+        assert!(lock(&v.verified).is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

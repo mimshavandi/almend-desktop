@@ -44,9 +44,9 @@ pub struct AppInfo {
     pub models_dir: Option<String>,
     /// How this build gets updates (T-STORE-08).
     pub updates: crate::updates::UpdateMode,
-    /// Commit the build was made from, set by CI (`DEMIOS_BUILD_COMMIT`); `None` for local builds.
+    /// Commit the build was made from, set by CI (`ALMEND_BUILD_COMMIT`); `None` for local builds.
     pub commit: Option<&'static str>,
-    /// Build channel set by CI (`DEMIOS_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
+    /// Build channel set by CI (`ALMEND_BUILD_CHANNEL`, e.g. `preview`); `None` for local builds.
     pub channel: Option<&'static str>,
     /// Why the assistant's instructions (`skills/`) didn't load, if they didn't; chats
     /// can't start until this is fixed (#141).
@@ -65,8 +65,8 @@ pub async fn app_info(app: tauri::AppHandle, state: AppStateRef<'_>) -> IpcResul
             .as_ref()
             .map(|l| l.dir().display().to_string()),
         updates: crate::updates::current_mode(app.config()),
-        commit: option_env!("DEMIOS_BUILD_COMMIT").filter(|c| !c.is_empty()),
-        channel: option_env!("DEMIOS_BUILD_CHANNEL").filter(|c| !c.is_empty()),
+        commit: option_env!("ALMEND_BUILD_COMMIT").filter(|c| !c.is_empty()),
+        channel: option_env!("ALMEND_BUILD_CHANNEL").filter(|c| !c.is_empty()),
         agent_error: state.agent.load_error().map(str::to_owned),
     })
 }
@@ -288,6 +288,19 @@ pub async fn get_chat_skill(
     .await
 }
 
+/// Gives a chat another model (#878); the Chat slot stays as it is.
+#[tauri::command]
+pub async fn set_chat_model(
+    state: AppStateRef<'_>,
+    conversation_id: Id,
+    model: String,
+) -> IpcResult<crate::chat::ModelSwitched> {
+    blocking(&state, move |s| {
+        crate::chat::set_model(s, conversation_id, &model)
+    })
+    .await
+}
+
 /// Picks the skill for a chat (`null` = none). It applies from the next answer on.
 #[tauri::command]
 pub async fn set_chat_skill(
@@ -312,11 +325,12 @@ pub async fn set_chat_skill(
 #[tauri::command]
 pub async fn delete_conversation(state: AppStateRef<'_>, conversation_id: Id) -> IpcResult<()> {
     chat::stop(&state, conversation_id);
-    // "Always allow in this chat" grants end with the chat.
+    // "Allow for this chat" grants end with the chat.
     if let Some(exec) = &state.executor {
         exec.gate()
             .clear_conversation(&format!("conv:{conversation_id}"));
     }
+    state.forget_grants_model(conversation_id);
     blocking(&state, move |s| {
         store::delete_conversation(&*s.db()?, conversation_id)?;
         // Out of the chat search at once, not only when it's purged at the next start.
@@ -518,11 +532,64 @@ pub async fn set_provider_key(
         ));
     }
     blocking(&state, move |s| {
+        region_given(&provider_id, &s.settings()?)?;
         s.keys.set(&provider_id, &Secret::new(key))?;
         s.models.invalidate(&provider_id);
         catalog(s)
     })
     .await
+}
+
+/// Gemini's free-tier terms depend on where the person is (#854): its key is saved only
+/// once they've said. The warning for elsewhere is confirmed in the UI.
+fn region_given(provider_id: &str, settings: &crate::settings::Settings) -> IpcResult<()> {
+    if provider_id == "gemini" && settings.gemini_region.is_none() {
+        return Err(IpcError::invalid("Say where you are first."));
+    }
+    Ok(())
+}
+
+/// The free-plan presets, in the order they're listed (#854).
+#[tauri::command]
+pub fn free_plan_presets() -> &'static [dn_providers::presets::Preset] {
+    dn_providers::presets::PRESETS
+}
+
+/// Where the person said they are, for Gemini's free-tier terms (#854).
+#[tauri::command]
+pub async fn set_gemini_region(
+    state: AppStateRef<'_>,
+    region: dn_providers::presets::Region,
+) -> IpcResult<ModelCatalog> {
+    blocking(&state, move |s| {
+        let mut settings = s.settings()?;
+        settings.gemini_region = Some(region);
+        s.save_settings(&settings)?;
+        catalog(s)
+    })
+    .await
+}
+
+/// Tests a saved provider key by listing the provider's models (no tokens spent).
+/// Returns how many it lists.
+#[tauri::command]
+pub async fn check_provider_key(state: AppStateRef<'_>, provider_id: String) -> IpcResult<usize> {
+    let def =
+        models::provider(&provider_id).ok_or_else(|| IpcError::invalid("Unknown provider."))?;
+    let id = provider_id.clone();
+    let key = blocking(&state, move |s| Ok(s.keys.get(&id)?)).await?;
+    let key = key.ok_or_else(|| IpcError::invalid("Save a key first."))?;
+    let adapter = dn_providers::build(
+        dn_providers::ProviderConfig::new(&provider_id, def.kind).with_key(key),
+    )
+    .map_err(|e| IpcError::new("provider_failed", e.to_string()))?;
+    let list = adapter.list_models().await.map_err(|e| match e {
+        dn_core::CoreError::ModelUnavailable { user_message, .. } => {
+            IpcError::new("provider_failed", user_message)
+        }
+        e => IpcError::new("provider_failed", e.to_string()),
+    })?;
+    Ok(list.len())
 }
 
 /// Removes the key from the key store at once. It is held in memory for
@@ -1541,6 +1608,19 @@ pub async fn hub_resolve_link(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_gemini_key_needs_a_region_first() {
+        use crate::settings::Settings;
+        use dn_providers::presets::Region;
+        let mut s = Settings::default();
+        assert_eq!(
+            super::region_given("gemini", &s).unwrap_err().message,
+            "Say where you are first."
+        );
+        assert!(super::region_given("openai", &s).is_ok());
+        s.gemini_region = Some(Region::Elsewhere);
+        assert!(super::region_given("gemini", &s).is_ok());
+    }
 
     use super::*;
     use dn_core::Id;

@@ -345,11 +345,19 @@ async fn unknown_outcome_blocks_ask_once_grant_and_fresh_call_ids() {
         .respond(ApprovalDecision::ApproveForConversation);
     assert!(first.await.unwrap().is_err());
     assert_eq!(ex.unknown_outcomes().unwrap().len(), 1);
-    assert!(ex.gate().is_satisfied(
-        &ctx.scope(),
-        "mcp.fixture.slow_write",
-        dn_core::capability::ApprovalPolicy::AskOncePerConversation
-    ));
+    assert!(
+        ex.gate().is_satisfied(
+            &ctx.scope(),
+            "mcp.fixture.slow_write",
+            dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+            ex.capabilities()
+                .iter()
+                .find(|c| c.spec.id == "mcp.fixture.slow_write")
+                .unwrap()
+                .spec
+                .risk
+        )
+    );
 
     // (A) Same call again: refused despite the grant, no prompt.
     let e = ex

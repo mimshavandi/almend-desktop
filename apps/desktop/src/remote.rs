@@ -15,7 +15,7 @@ use crate::secrets::{Keys, Secret, SecretError};
 use crate::settings::{RemoteModel, RemoteServer, remote_key_id};
 use crate::state::AppState;
 use dn_core::CoreError;
-use dn_providers::{ProviderConfig, ProviderKind, ServerFamily};
+use dn_providers::{ProviderConfig, ProviderKind, ServerFamily, presets};
 use std::sync::Arc;
 
 const MAX_NAME: usize = 60;
@@ -28,12 +28,46 @@ pub async fn add_remote_server(
     api_key: Option<String>,
     forwards: Option<bool>,
 ) -> IpcResult<ModelCatalog> {
+    add_server(&state, name, base_url, api_key, forwards, None).await
+}
+
+/// Adds the server of a free-plan preset with the person's key (#854): its address, and
+/// only its free models where the preset says so. A key is required.
+#[tauri::command]
+pub async fn add_free_plan_server(
+    state: AppStateRef<'_>,
+    preset_id: String,
+    api_key: String,
+) -> IpcResult<ModelCatalog> {
+    let (p, base_url) = server_preset(&preset_id)?;
+    if api_key.trim().is_empty() {
+        return Err(IpcError::invalid("Paste the key first."));
+    }
+    add_server(
+        &state,
+        p.name.into(),
+        base_url.into(),
+        Some(api_key),
+        None,
+        Some(p),
+    )
+    .await
+}
+
+async fn add_server(
+    state: &AppStateRef<'_>,
+    name: String,
+    base_url: String,
+    api_key: Option<String>,
+    forwards: Option<bool>,
+    preset: Option<&'static presets::Preset>,
+) -> IpcResult<ModelCatalog> {
     let url = dn_providers::check_server_url(&base_url).map_err(|e| IpcError::invalid(e.0))?;
     // Asked only for a local address (ADR-0022 §4a); any other server is cloud anyway.
     let forwards = forwards.filter(|_| address_of(url.as_str()).place != ServerPlace::Cloud);
     let key = clean_key(api_key)?;
     let name = clean_name(&name, url.host_str().unwrap_or("Server"))?;
-    let existing = blocking(&state, |s| Ok(s.settings()?.remote_servers)).await?;
+    let existing = blocking(state, |s| Ok(s.settings()?.remote_servers)).await?;
     if let Some(r) = existing.iter().find(|r| r.base_url == url.as_str()) {
         return Err(IpcError::invalid(format!(
             "This server is already added as “{}”.",
@@ -46,7 +80,7 @@ pub async fn add_remote_server(
     if let Some(k) = &key {
         cfg = cfg.with_key(k.clone());
     }
-    let (family, models) = probe(cfg).await?;
+    let (family, models) = probe(cfg, preset).await?;
     let server = RemoteServer {
         id,
         name,
@@ -56,8 +90,9 @@ pub async fn add_remote_server(
         // `None` (not answered) counts as cloud (ADR-0022 §4a). The answer is about this
         // address: a future "edit address" must reset it to None.
         forwards,
+        preset: preset.map(|p| p.id.to_string()),
     };
-    blocking(&state, move |s| save_new_server(s, server, key)).await
+    blocking(state, move |s| save_new_server(s, server, key)).await
 }
 
 /// Stores a newly listed server and its key (if any) and returns the catalog.
@@ -128,7 +163,8 @@ pub async fn refresh_remote_server(
         Ok((server, cfg))
     })
     .await?;
-    let (family, mut models) = probe(cfg).await?;
+    let preset = server.preset.as_deref().and_then(presets::preset);
+    let (family, mut models) = probe(cfg, preset).await?;
     for m in &mut models {
         m.tool_calls_user = server.model(&m.id).and_then(|o| o.tool_calls_user);
     }
@@ -155,6 +191,9 @@ pub async fn remove_remote_server(
     blocking(&state, move |s| {
         let mut settings = s.settings()?;
         let server = find(&settings.remote_servers, &server_id)?.clone();
+        // First, before anything is changed: if a later step fails, the grants are gone,
+        // never kept.
+        forget_grants_of_chats_using(s, &format!("remote:{server_id}:"));
         let key = stored_key(&s.keys, &server.key_id())?;
         clear_key(&s.keys, &server.key_id())?;
         settings.remote_servers.retain(|r| r.id != server_id);
@@ -172,6 +211,37 @@ pub async fn remove_remote_server(
         catalog(s)
     })
     .await
+}
+
+/// "Allow for this chat" answers were given with the server behind a chat's model. Removing
+/// the server ends them for every chat that used it, so a server added again under the same
+/// name (and so the same id) at another address starts without them. `prefix` is
+/// `remote:<id>:`.
+pub(crate) fn forget_grants_of_chats_using(s: &AppState, prefix: &str) {
+    let Some(exec) = &s.executor else {
+        return;
+    };
+    // Fail safe: if the chats can't be listed, every chat's grants go. Losing grants is
+    // fine; keeping them for a server added again at another address is not.
+    let chats = s
+        .db()
+        .map_err(|_| ())
+        .and_then(|db| dn_store::chat::list_conversations(&db).map_err(|_| ()));
+    match chats {
+        Ok(chats) => {
+            for c in chats
+                .iter()
+                .filter(|c| c.model.as_deref().is_some_and(|m| m.starts_with(prefix)))
+            {
+                exec.gate().clear_conversation(&format!("conv:{}", c.id));
+                s.forget_grants_model(c.id);
+            }
+        }
+        Err(()) => {
+            tracing::warn!("could not list chats to end a removed server's grants; ended all");
+            exec.gate().clear_all();
+        }
+    }
 }
 
 /// Undo for [`remove_remote_server`]: the server, its key and its tasks come back.
@@ -262,6 +332,17 @@ fn status_for(e: &CoreError) -> ServerStatus {
     }
 }
 
+/// A preset that adds a server, and its address; a provider-key preset (Gemini) is refused.
+fn server_preset(id: &str) -> IpcResult<(&'static presets::Preset, &'static str)> {
+    let p = presets::preset(id).ok_or_else(|| IpcError::invalid("No such free plan."))?;
+    match p.target {
+        presets::PresetTarget::Server { base_url, .. } => Ok((p, base_url)),
+        presets::PresetTarget::Provider { .. } => Err(IpcError::invalid(
+            "This free plan uses a provider key, not a server.",
+        )),
+    }
+}
+
 /// The user's answer for a model whose server doesn't say whether it makes tool calls.
 /// Refused when the server does say: its answer wins.
 #[tauri::command]
@@ -295,7 +376,17 @@ pub async fn set_remote_model_tools(
 
 /// The server family and its models, or a clear error if it can't be reached or answers
 /// with something other than an OpenAI-compatible model list.
-async fn probe(mut cfg: ProviderConfig) -> IpcResult<(ServerFamily, Vec<RemoteModel>)> {
+async fn probe(
+    mut cfg: ProviderConfig,
+    preset: Option<&presets::Preset>,
+) -> IpcResult<(ServerFamily, Vec<RemoteModel>)> {
+    let (base, suffix) = match preset.map(|p| p.target) {
+        Some(presets::PresetTarget::Server {
+            base_url,
+            model_suffix,
+        }) => (Some(base_url), model_suffix),
+        _ => (None, None),
+    };
     let family = dn_providers::detect_server_family(&cfg).await;
     cfg.server_family = family;
     let adapter = dn_providers::build(cfg).map_err(core_error)?;
@@ -305,8 +396,9 @@ async fn probe(mut cfg: ProviderConfig) -> IpcResult<(ServerFamily, Vec<RemoteMo
             format!("Couldn't list the server's models. {}", core_message(&e)),
         )
     })?;
-    let models = list
+    let mut models: Vec<RemoteModel> = list
         .into_iter()
+        .filter(|m| suffix.is_none_or(|x| m.id.ends_with(x)))
         .map(|m| {
             let embedding = m
                 .embedding
@@ -318,9 +410,33 @@ async fn probe(mut cfg: ProviderConfig) -> IpcResult<(ServerFamily, Vec<RemoteMo
                 tool_calls_user: None,
                 embedding,
                 runs_remotely: m.runs_remotely,
+                hosts: None,
             }
         })
         .collect();
+    if suffix.is_some() && models.is_empty() {
+        return Err(IpcError::new(
+            "server_unreachable",
+            "The key works, but the server lists no free models right now.",
+        ));
+    }
+    // OpenRouter names each model's hosts; a failed lookup leaves `None` ("Unclear").
+    if let Some(base) = base.filter(|_| preset.is_some_and(|p| p.id == "openrouter-free")) {
+        // At most 8 lookups at a time, however many free models the list has.
+        let slots = Arc::new(tokio::sync::Semaphore::new(8));
+        let mut lookups = tokio::task::JoinSet::new();
+        for (i, m) in models.iter().enumerate() {
+            let id = m.id.clone();
+            let slots = Arc::clone(&slots);
+            lookups.spawn(async move {
+                let _slot = slots.acquire_owned().await;
+                (i, presets::openrouter_hosts(base, &id).await.ok())
+            });
+        }
+        while let Some(Ok((i, hosts))) = lookups.join_next().await {
+            models[i].hosts = hosts;
+        }
+    }
     Ok((family, models))
 }
 
@@ -513,6 +629,7 @@ mod tests {
             family: ServerFamily::Unknown,
             models: vec![],
             forwards: None,
+            preset: None,
         }
     }
 
@@ -773,5 +890,76 @@ mod tests {
         );
         assert_eq!(clean_name("", "localhost").unwrap(), "localhost");
         assert!(clean_name(&"x".repeat(61), "h").is_err());
+    }
+
+    /// A local server that answers every request: `/models` with `models`, others 404.
+    async fn models_server(models: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}/v1", l.local_addr().unwrap());
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = l.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let path = req.split_whitespace().nth(1).unwrap_or("");
+                    let (status, body) = if path.ends_with("/models") {
+                        ("200 OK", models)
+                    } else {
+                        ("404 Not Found", "{}")
+                    };
+                    let head = format!(
+                        "HTTP/1.1 {status}\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = sock.write_all(head.as_bytes()).await;
+                    let _ = sock.write_all(body.as_bytes()).await;
+                });
+            }
+        });
+        base
+    }
+
+    fn free_only(base: String) -> &'static presets::Preset {
+        let mut p = *presets::preset("openrouter-free").unwrap();
+        p.id = "test-free";
+        p.target = presets::PresetTarget::Server {
+            base_url: Box::leak(base.into_boxed_str()),
+            model_suffix: Some(":free"),
+        };
+        Box::leak(Box::new(p))
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_free_plan_keeps_only_its_free_models() {
+        let base =
+            models_server(r#"{"data":[{"id":"a/one:free"},{"id":"a/two"},{"id":"b/three:free"}]}"#)
+                .await;
+        let p = free_only(base.clone());
+        let cfg = ProviderConfig::new("t", ProviderKind::OpenAiCompatible).with_base_url(&base);
+        let (_, models) = probe(cfg, Some(p)).await.unwrap();
+        let ids: Vec<_> = models.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["a/one:free", "b/three:free"]);
+        assert!(
+            models.iter().all(|m| m.hosts.is_none()),
+            "only OpenRouter is asked"
+        );
+    }
+
+    #[test]
+    fn only_server_presets_add_a_server() {
+        assert!(server_preset("groq").is_ok());
+        assert!(server_preset("gemini-free").is_err());
+        assert!(server_preset("nope").is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_free_plan_with_no_free_models_says_so() {
+        let base = models_server(r#"{"data":[{"id":"a/two"}]}"#).await;
+        let p = free_only(base.clone());
+        let cfg = ProviderConfig::new("t", ProviderKind::OpenAiCompatible).with_base_url(&base);
+        let e = probe(cfg, Some(p)).await.unwrap_err();
+        assert!(e.message.contains("no free models"), "{}", e.message);
     }
 }

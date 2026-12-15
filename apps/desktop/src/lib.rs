@@ -60,17 +60,47 @@ pub mod window_state;
 
 use std::path::PathBuf;
 
-/// Where the app keeps its database. `DEMIOS_DATA_DIR` overrides the per-OS default
+/// Where the app keeps its database. `ALMEND_DATA_DIR` overrides the per-OS default
 /// (useful for a throwaway profile while developing). In tests there is no default: the
 /// person's real data folder is never used (#448).
 pub fn data_dir() -> Option<PathBuf> {
-    let set = std::env::var_os("DEMIOS_DATA_DIR")
+    let set = std::env::var_os("ALMEND_DATA_DIR")
         .filter(|v| !v.is_empty())
         .map(PathBuf::from);
     if cfg!(test) {
         return set;
     }
     set.or_else(|| dn_store::paths::app_data_dir(dn_store::paths::APP_ID))
+}
+
+/// `DEMIOS_DATA_DIR` was renamed to `ALMEND_DATA_DIR` with no fallback. Someone who still sets
+/// only the old name would otherwise open the default folder and see none of their data, so the
+/// app refuses to start and says what to rename (#859).
+pub fn refuse_old_data_dir_name(
+    old: Option<std::ffi::OsString>,
+    new: Option<std::ffi::OsString>,
+) -> Result<(), String> {
+    let old = old.filter(|v| !v.is_empty());
+    let new = new.filter(|v| !v.is_empty());
+    match (old, new) {
+        (Some(path), None) => Err(format!(
+            "DEMIOS_DATA_DIR is no longer read. Rename it to ALMEND_DATA_DIR to keep using {}.",
+            PathBuf::from(path).display()
+        )),
+        _ => Ok(()),
+    }
+}
+
+/// [`refuse_old_data_dir_name`] on this process's environment. Tests skip it: they set no
+/// variables of their own and never touch the person's real folder.
+pub fn check_data_dir_variable() -> Result<(), String> {
+    if cfg!(test) {
+        return Ok(());
+    }
+    refuse_old_data_dir_name(
+        std::env::var_os("DEMIOS_DATA_DIR"),
+        std::env::var_os("ALMEND_DATA_DIR"),
+    )
 }
 
 /// Whether the app window may load `url`: only the app's own origin (and the Vite dev
@@ -202,6 +232,10 @@ fn init_tracing() {
 /// [`run`] with add-ons (ADR-0013 §1): an add-on build's `main` passes its registry list.
 /// The regular build passes none, and Settings › Add-ons doesn't appear.
 pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
+    if let Err(e) = check_data_dir_variable() {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
     init_tracing();
     let builder = tauri::Builder::default()
         // First: a second launch (e.g. from an almend:// link) hands over to this one. With
@@ -288,10 +322,13 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                 .as_ref()
                 .map(|l| l.dir().to_path_buf())
                 .unwrap_or_else(dn_models::download::default_models_dir);
-            app.manage(std::sync::Arc::new(voice::Voice::new(
-                models_dir,
-                voice::helper_path(),
-            )));
+            let voice = std::sync::Arc::new(voice::Voice::new(models_dir, voice::helper_path()));
+            // Only an optimisation: a settings error is logged and the app opens anyway.
+            match state.settings() {
+                Ok(s) => std::sync::Arc::clone(&voice).prewarm(&s.voice),
+                Err(err) => tracing::warn!("speech prewarm skipped: {}", err.message),
+            }
+            app.manage(voice);
             // Create the window hidden, fit it to the screen's work area (or put it back
             // where it was), then show it (#172, #195).
             window_state::open(app.handle(), &state)?;
@@ -381,6 +418,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::open_skills_folder,
             commands::get_chat_skill,
             commands::set_chat_skill,
+            commands::set_chat_model,
             commands::restore_conversation,
             projects::list_projects,
             projects::create_project,
@@ -455,6 +493,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::node_role_activate,
             commands::set_provider_key,
             remote::add_remote_server,
+            remote::add_free_plan_server,
+            commands::free_plan_presets,
+            commands::set_gemini_region,
+            commands::check_provider_key,
             remote::refresh_remote_server,
             remote::remove_remote_server,
             remote::restore_remote_server,
@@ -594,7 +636,30 @@ mod microphone_tests {
 
 #[cfg(test)]
 mod tests {
-    use super::allowed_navigation;
+    use super::{allowed_navigation, refuse_old_data_dir_name};
+    use std::ffi::OsString;
+
+    #[test]
+    fn the_old_data_dir_name_alone_refuses_and_says_what_to_rename() {
+        let os = |s: &str| Some(OsString::from(s));
+        let e = refuse_old_data_dir_name(os("/data/almend"), None).unwrap_err();
+        assert_eq!(
+            e,
+            "DEMIOS_DATA_DIR is no longer read. Rename it to ALMEND_DATA_DIR to keep using /data/almend."
+        );
+        // An empty new name counts as not set.
+        assert!(refuse_old_data_dir_name(os("/data/almend"), os("")).is_err());
+        // Nothing to refuse: neither set, only the new one, both (the new one wins), or an empty old one.
+        assert!(refuse_old_data_dir_name(None, None).is_ok());
+        assert!(refuse_old_data_dir_name(None, os("/new")).is_ok());
+        assert!(refuse_old_data_dir_name(os("/old"), os("/new")).is_ok());
+        assert!(refuse_old_data_dir_name(os(""), None).is_ok());
+    }
+
+    #[test]
+    fn the_check_is_skipped_under_test() {
+        assert!(super::check_data_dir_variable().is_ok());
+    }
 
     #[test]
     fn navigation_is_limited_to_the_app() {
