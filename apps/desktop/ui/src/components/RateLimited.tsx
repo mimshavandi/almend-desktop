@@ -35,6 +35,7 @@ export function RateLimitedMessage({
   canRetry,
   onRetry,
   onChooseModel,
+  switched = false,
 }: {
   message: string;
   limit: RateLimit;
@@ -42,10 +43,12 @@ export function RateLimitedMessage({
   canRetry: boolean;
   onRetry: () => void;
   onChooseModel?: (() => void) | undefined;
+  /** The chat has another model now (#878): sending again doesn't wait for this limit. */
+  switched?: boolean;
 }) {
   const at = resetAt(limit, receivedAt);
   const [now, setNow] = useState(() => Date.now());
-  const waiting = at !== null && now < at;
+  const waiting = !switched && at !== null && now < at;
   useEffect(() => {
     if (at === null || Date.now() >= at) return;
     const t = window.setTimeout(() => setNow(Date.now()), at - Date.now());
@@ -64,10 +67,10 @@ export function RateLimitedMessage({
               disabled={waiting}
               onClick={onRetry}
             >
-              {waiting ? `Try again at ${clock(at)}` : "Try again"}
+              {switched ? "Send again" : waiting ? `Try again at ${clock(at)}` : "Try again"}
             </Button>
           )}
-          {onChooseModel !== undefined && (
+          {onChooseModel !== undefined && !switched && (
             <Button size="sm" variant="ghost" onClick={onChooseModel}>
               Choose another model
             </Button>

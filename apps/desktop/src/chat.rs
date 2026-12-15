@@ -111,19 +111,26 @@ pub struct TurnStarted {
 }
 
 /// A chat's "allow for this chat" answers were given with the model it was using. When a turn
-/// uses another model or provider, they are dropped and the tools ask again. Returns whether
-/// any were dropped.
-fn reset_grants_on_model_change(
-    state: &AppState,
-    conversation_id: Id,
-    previous: Option<&str>,
-    model: &ModelRef,
-) -> bool {
+/// or a switch uses another model or provider, they are dropped and the tools ask again.
+/// Compared with the model they were given under in this run, never with the chat's stored
+/// model, which another device can change by sync (#878). Returns whether any were dropped.
+fn reset_grants_on_model_change(state: &AppState, conversation_id: Id, model: &ModelRef) -> bool {
+    let previous = swap_grants_model(state, conversation_id, model);
     let held = state.holds_grants_for(&format!("conv:{conversation_id}"));
-    state
-        .executor
-        .as_ref()
-        .is_some_and(|exec| reset_grants(exec.gate(), conversation_id, previous, model, held))
+    state.executor.as_ref().is_some_and(|exec| {
+        reset_grants(
+            exec.gate(),
+            conversation_id,
+            previous.as_deref(),
+            model,
+            held,
+        )
+    })
+}
+
+/// Records `model` as the one this chat's grants are now given under, returning the previous one.
+fn swap_grants_model(state: &AppState, conversation_id: Id, model: &ModelRef) -> Option<String> {
+    crate::state::lock(&state.grants_model).insert(conversation_id, model.to_string())
 }
 
 /// `held`: some grants of this chat sit aside for an Undo; the reset voids them too, so the
@@ -135,7 +142,9 @@ fn reset_grants(
     model: &ModelRef,
     held: bool,
 ) -> bool {
-    if previous.is_none_or(|p| p == model.to_string()) {
+    // No model recorded (a grant given outside a turn, such as "Search again") counts as
+    // another model: the grants end rather than outlive a change nobody saw (#878).
+    if previous == Some(model.to_string().as_str()) {
         return false;
     }
     gate.clear_conversation(&format!("conv:{conversation_id}")) > 0 || held
@@ -166,25 +175,81 @@ fn title_from(text: &str) -> String {
     }
 }
 
-/// The model for the next turn and its backend. Blocking (settings, keychain).
 /// The model for the next turn and its backend. Blocking (settings, keychain, and loading
 /// a local model's weights).
 ///
-/// Only the chosen Chat model answers (#219). An empty slot gets the first suitable model
-/// once ([`crate::commands::fill_empty_slots`]); otherwise the turn asks for a choice.
-fn model_for_turn(state: &AppState) -> IpcResult<(ModelRef, Arc<dyn ChatModel>)> {
+/// A chat answers with its own model (#878); a chat with none yet uses the Chat slot's. An
+/// empty slot gets the first suitable model once ([`crate::commands::fill_empty_slots`]);
+/// otherwise the turn asks for a choice. Never falls back past the chosen model.
+fn model_for_turn(
+    state: &AppState,
+    conversation_id: Id,
+) -> IpcResult<(ModelRef, Arc<dyn ChatModel>)> {
     // No chat without the assistant's instructions (#141): refuse before anything is written.
     state.agent.ready()?;
+    let own = chat_model(state, conversation_id)?;
     let keys = crate::models::provider_keys(&state.keys);
     let settings = crate::commands::fill_empty_slots(state, state.settings()?, &keys)?;
-    let chosen = settings.slot("chat");
-    let model = match state.agent.resolve_model(&settings, &state.models, &keys) {
+    let chosen = own.clone().or_else(|| settings.slot("chat"));
+    let model = match state
+        .agent
+        .resolve_for_chat(&settings, &state.models, &keys, own)
+    {
         Ok(m) => m,
         // The resolver only knows "disabled"; say why when it's a local model too big here.
         Err(e) => return Err(chosen.and_then(|m| wont_fit_error(state, &m)).unwrap_or(e)),
     };
     let backend = state.models.get(&model, &state.keys).map_err(model_error)?;
     Ok((model, backend))
+}
+
+/// The model this chat holds, if any. A stored ref that no longer parses is an error, never
+/// a silent switch to the slot's model.
+fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRef>> {
+    let conv = store::get_conversation(&*state.db()?, conversation_id)?;
+    conv.model
+        .map(|m| {
+            m.parse::<ModelRef>().map_err(|_| {
+                IpcError::new(
+                    "model_unavailable",
+                    format!("This chat's model ({m}) isn't available. Choose another model."),
+                )
+            })
+        })
+        .transpose()
+}
+
+/// What changed when a chat got another model.
+#[derive(Clone, Debug, Serialize)]
+pub struct ModelSwitched {
+    /// "Allow for this chat" answers ended: the UI says so.
+    pub grants_reset: bool,
+}
+
+/// Gives this chat another model (#878). Refused while an answer streams, for a model that
+/// can't answer now, and for a cloud model the chat's connected content has no consent for
+/// (ADR-0022 §4): nothing changes then. The Chat slot is left as it is.
+pub fn set_model(
+    state: &Arc<AppState>,
+    conversation_id: Id,
+    model: &str,
+) -> IpcResult<ModelSwitched> {
+    let model: ModelRef = model
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("Unknown model: {model}")))?;
+    // Held while switching, so an answer can't start with the old model meanwhile.
+    let _reservation = state.reserve(conversation_id)?;
+    let keys = crate::models::provider_keys(&state.keys);
+    let settings = state.settings()?;
+    let model = state
+        .agent
+        .resolve_for_chat(&settings, &state.models, &keys, Some(model))?;
+    let db = state.db()?;
+    store::get_conversation(&db, conversation_id)?;
+    check_consent(&db, conversation_id, &model)?;
+    let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
+    store::set_conversation_model(&db, conversation_id, &model.to_string())?;
+    Ok(ModelSwitched { grants_reset })
 }
 
 fn wont_fit_error(state: &AppState, model: &ModelRef) -> Option<IpcError> {
@@ -223,7 +288,7 @@ pub fn send(
     // Reserve first: loading a local model can take seconds, and a second send meanwhile
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
-    let (model, backend) = model_for_turn(state)?;
+    let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
     let (user, assistant, title, history, skill, read, grants_reset) = {
         let db = state.db()?;
@@ -232,8 +297,7 @@ pub fn send(
         let skill = turn_skill(state, &db, conversation_id)?;
         // Before any write: content that needs consent doesn't go to a cloud model without it.
         let read = check_consent(&db, conversation_id, &model)?;
-        let grants_reset =
-            reset_grants_on_model_change(state, conversation_id, conv.model.as_deref(), &model);
+        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         let title = (conv.title == DEFAULT_TITLE).then(|| title_from(&text));
         if let Some(t) = &title {
             store::rename_conversation(&db, conversation_id, t)?;
@@ -300,7 +364,7 @@ pub fn regenerate(
     // Reserve first: loading a local model can take seconds, and a second send meanwhile
     // must get "busy", not load the weights again.
     let reservation = state.reserve(conversation_id)?;
-    let (model, backend) = model_for_turn(state)?;
+    let (model, backend) = model_for_turn(state, conversation_id)?;
     let mode = ArtifactMode::for_model(state, &model);
     let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
@@ -311,14 +375,7 @@ pub fn regenerate(
             .ok_or_else(|| IpcError::invalid("Nothing to regenerate."))?;
         let skill = turn_skill(state, &db, conversation_id)?;
         let read = check_consent(&db, conversation_id, &model)?;
-        let grants_reset = reset_grants_on_model_change(
-            state,
-            conversation_id,
-            store::get_conversation(&db, conversation_id)?
-                .model
-                .as_deref(),
-            &model,
-        );
+        let grants_reset = reset_grants_on_model_change(state, conversation_id, &model);
         if let Some(after) = msgs.get(last_user + 1) {
             store::truncate_from(&db, conversation_id, after.id)?;
         }
@@ -1390,10 +1447,6 @@ mod tests {
             &model,
             false
         ));
-        assert!(
-            !reset_grants(&gate, conv, None, &model, false),
-            "a new chat has none"
-        );
         assert!(!asks_again(&gate, conv));
         assert!(reset_grants(
             &gate,
@@ -1407,6 +1460,45 @@ mod tests {
             !reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model, false),
             "nothing left to reset, so no notice"
         );
+    }
+
+    #[tokio::test]
+    async fn a_model_changed_by_sync_still_resets_the_grants_given_under_the_old_one() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let a: ModelRef = "local:dev-fake".parse().unwrap();
+        let b: ModelRef = "local:other".parse().unwrap();
+        assert_eq!(swap_grants_model(&st, conv.id, &a), None);
+        // Another device moves the chat to B; sync writes it to the chat directly.
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:other").unwrap();
+        // The next turn here answers with B: the grants were given under A, so they go.
+        let previous = swap_grants_model(&st, conv.id, &b);
+        assert_eq!(previous.as_deref(), Some("local:dev-fake"));
+        let gate = granted_gate(conv.id).await;
+        assert!(reset_grants(&gate, conv.id, previous.as_deref(), &b, false));
+        assert!(asks_again(&gate, conv.id));
+    }
+
+    #[tokio::test]
+    async fn a_grant_given_outside_a_turn_ends_at_the_next_turn() {
+        // "Search again" runs a tool under conv:<id> with no turn, so no model is recorded.
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let gate = granted_gate(conv.id).await;
+        let model: ModelRef = "local:dev-fake".parse().unwrap();
+        let previous = swap_grants_model(&st, conv.id, &model);
+        assert_eq!(previous, None);
+        assert!(reset_grants(
+            &gate,
+            conv.id,
+            previous.as_deref(),
+            &model,
+            false
+        ));
+        assert!(asks_again(&gate, conv.id));
+        // A chat that's gone leaves no model behind.
+        st.forget_grants_model(conv.id);
+        assert!(crate::state::lock(&st.grants_model).is_empty());
     }
 
     #[tokio::test]
@@ -3483,5 +3575,155 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    // ---- a model per chat (#878)
+
+    /// Two fake models, "local:dev-fake" in the Chat slot and "local:other", plus a fake one
+    /// under a cloud ref.
+    fn two_models(delay_ms: u64) -> Arc<AppState> {
+        let mut models = crate::models::ModelRegistry::default();
+        for r in ["local:dev-fake", "local:other", "byok:openai:gpt"] {
+            models.register(
+                r.parse().unwrap(),
+                Arc::new(FakeChatModel {
+                    delay: Duration::from_millis(delay_ms),
+                }),
+            );
+        }
+        let mut s = AppState::in_memory().unwrap();
+        s.models = models;
+        let st = Arc::new(s);
+        let mut settings = crate::settings::Settings::default();
+        settings
+            .slots
+            .insert("chat".into(), "local:dev-fake".into());
+        st.save_settings(&settings).unwrap();
+        st
+    }
+
+    fn model_of(st: &AppState, conv: Id) -> Option<String> {
+        store::get_conversation(&st.db().unwrap(), conv)
+            .unwrap()
+            .model
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_keeps_its_own_model_when_the_chat_slot_changes() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        // A new chat starts on the Chat slot's model.
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "hi".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:dev-fake"));
+        wait_idle(&st, conv.id).await;
+        let mut settings = st.settings().unwrap();
+        settings.slots.insert("chat".into(), "local:other".into());
+        st.save_settings(&settings).unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "again".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:dev-fake"));
+        wait_idle(&st, conv.id).await;
+        // A new chat follows the slot.
+        let other = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, other.id, "hi".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:other"));
+        wait_idle(&st, other.id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn switching_a_chats_model_answers_with_it_and_leaves_the_slot() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+        set_model(&st, conv.id, "local:other").unwrap();
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:other"));
+        assert_eq!(
+            st.settings()
+                .unwrap()
+                .slot("chat")
+                .map(|m| m.to_string())
+                .as_deref(),
+            Some("local:dev-fake")
+        );
+        let (_e, s) = sink();
+        let t = send(&st, conv.id, "again".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:other"));
+        wait_idle(&st, conv.id).await;
+        // Before its first message too.
+        let new = st.create_conversation().unwrap();
+        set_model(&st, new.id, "local:other").unwrap();
+        let (_e, s) = sink();
+        let t = send(&st, new.id, "hi".into(), s).unwrap();
+        assert_eq!(t.assistant_message.model.as_deref(), Some("local:other"));
+        wait_idle(&st, new.id).await;
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn no_switch_while_an_answer_streams_or_to_a_model_that_cant_answer() {
+        let st = two_models(20);
+        let conv = st.create_conversation().unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "hi".into(), s).unwrap();
+        assert_eq!(
+            set_model(&st, conv.id, "local:other").unwrap_err().code,
+            "busy"
+        );
+        assert!(stop(&st, conv.id));
+        wait_idle(&st, conv.id).await;
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+        let e = set_model(&st, conv.id, "byok:anthropic:claude").unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        assert_eq!(
+            set_model(&st, conv.id, "nonsense").unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_whose_model_is_gone_says_so_and_writes_nothing() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:removed").unwrap();
+        let (_e, s) = sink();
+        let e = send(&st, conv.id, "hi".into(), s).unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        assert_eq!(count(&st, conv.id), 0);
+        // Another model can be chosen for it.
+        set_model(&st, conv.id, "local:other").unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
+    }
+
+    #[test]
+    fn a_cloud_model_needs_consent_for_the_chats_content_before_the_switch() {
+        use dn_core::origin::{OriginId, Origins};
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        {
+            let db = st.db().unwrap();
+            store::set_conversation_model(&db, conv.id, "local:dev-fake").unwrap();
+            let gmail = OriginId::new("mcp:gmail").unwrap();
+            store::add_message(
+                &db,
+                conv.id,
+                NewMessage::tool_result("c", "mail").with_origins(Origins::one(
+                    gmail.clone(),
+                    dn_store::retention::stamp(&db, &gmail).unwrap(),
+                )),
+            )
+            .unwrap();
+        }
+        let e = set_model(&st, conv.id, "byok:openai:gpt").unwrap_err();
+        assert_eq!(e.code, "consent_needed");
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+        // A local model needs none.
+        set_model(&st, conv.id, "local:other").unwrap();
+        assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:other"));
     }
 }
