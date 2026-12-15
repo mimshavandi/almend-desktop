@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-gemini-region"
+description = "Enables the set_gemini_region command without any pre-configured scope."
+commands.allow = ["set_gemini_region"]
+
+[[permission]]
+identifier = "deny-set-gemini-region"
+description = "Denies the set_gemini_region command without any pre-configured scope."
+commands.deny = ["set_gemini_region"]

@@ -26,6 +26,7 @@ import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
+import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
@@ -54,6 +55,8 @@ interface Props {
   onRegenerate: () => void;
   /** Failed answers whose model has no known context size: message id → model ref. */
   contextNeeded?: Record<Id, string>;
+  /** Answers stopped by a provider's limit (#854), with when the error arrived. */
+  rateLimited?: Record<Id, { limit: RateLimit; at: number }>;
   /** Models whose context size was saved since (their failed answer offers Retry). */
   contextSaved?: string[];
   /** Opens Settings › Models at the model's context size field. */
@@ -318,6 +321,8 @@ export function ChatView(p: Props) {
                   onOpenArtifact={p.onOpenArtifact}
                   summarising={p.state.summarising === m.id}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
+                  rateLimited={p.rateLimited?.[m.id]}
+                  onChooseModel={p.onConnect}
                 />
                 </Fragment>
               ))}
@@ -561,6 +566,8 @@ function Message({
   artifacts,
   onOpenArtifact,
   skill,
+  rateLimited,
+  onChooseModel,
 }: {
   /** Label of the skill this answer was written with. */
   skill?: string | undefined;
@@ -574,6 +581,8 @@ function Message({
   summarising: boolean;
   /** Offered with the error when the chat is too long: start a new chat. */
   newChat: (() => void) | undefined;
+  rateLimited?: { limit: RateLimit; at: number } | undefined;
+  onChooseModel?: (() => void) | undefined;
   /** This failed answer's model has no known context size (design ContextSize). */
   needsSize?: string | undefined;
   sizeSaved: string[];
@@ -681,7 +690,17 @@ function Message({
           onSet={onSetContextSize}
         />
       )}
-      {m.status === "error" && needsSize === undefined && (
+      {m.status === "error" && needsSize === undefined && rateLimited !== undefined && (
+        <RateLimitedMessage
+          message={m.error ?? "The provider is limiting requests."}
+          limit={rateLimited.limit}
+          receivedAt={rateLimited.at}
+          canRetry={retry}
+          onRetry={onRetry}
+          onChooseModel={onChooseModel}
+        />
+      )}
+      {m.status === "error" && needsSize === undefined && rateLimited === undefined && (
         <InlineMessage
           tone="error"
           action={

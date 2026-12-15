@@ -209,6 +209,8 @@ CREATE TABLE artifact_model_use (
         r#"
 ALTER TABLE artifact_grants ADD COLUMN paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1));
 "#,
+        // ADR-0024 Amendment A: the checked, re-encoded images of typed documents.
+        crate::assets::MIGRATION,
     ]
 }
 
@@ -221,6 +223,7 @@ pub fn type_name(t: &ArtifactType) -> &'static str {
         ArtifactType::Mermaid => "Diagram",
         ArtifactType::Markdown => "Document",
         ArtifactType::Code { .. } => "Code",
+        ArtifactType::Doc => "Document",
     }
 }
 
@@ -972,13 +975,14 @@ fn insert_version(
         ],
         |r| r.get(0),
     )?;
-    // A version the model wrote pauses the model grant (ADR-0024 §4) until the person confirms:
-    // its code may send other text to it than the version the person allowed. Storage stays.
-    // A version the person edited or restored keeps it.
+    // A version the model wrote pauses the model and files.save grants (ADR-0024 §4) until the
+    // person confirms: its code may send other text to the model, or write other bytes to a file,
+    // than the version the person allowed. Storage and files.open stay (they only read what the
+    // person chose). A version the person edited or restored keeps them.
     if ctx.author == Author::Model && n > 1 {
         conn.execute(
             "UPDATE artifact_grants SET paused = 1
-             WHERE artifact_id = ?1 AND capability = 'model' AND allowed = 1",
+             WHERE artifact_id = ?1 AND capability IN ('model', 'files.save') AND allowed = 1",
             [id.to_string()],
         )?;
     }
@@ -2394,20 +2398,61 @@ mod capability_tests {
         let d = crate::ArtifactData::new(&c);
         d.set_grant(id, storage, true).unwrap();
         d.set_grant(id, model, true).unwrap();
-        // The person's edit keeps both.
+        let (save, open) = (ArtifactCapability::FilesSave, ArtifactCapability::FilesOpen);
+        d.set_grant(id, save, true).unwrap();
+        d.set_grant(id, open, true).unwrap();
+        // The person's edit keeps all of them.
         s.update(conv, id, None, "x", "y", &OpContext::user())
             .unwrap();
         assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, storage).unwrap());
-        // The model's new version drops only the model's grant.
+        assert!(d.is_allowed(id, save).unwrap());
+        // The model's new version pauses the model and files.save grants only.
         s.update(conv, id, None, "y", "z", &ctx).unwrap();
         assert!(!d.is_allowed(id, model).unwrap(), "paused");
+        assert!(!d.is_allowed(id, save).unwrap(), "files.save paused");
         assert!(d.is_allowed(id, storage).unwrap(), "storage stays");
+        assert!(d.is_allowed(id, open).unwrap(), "files.open stays");
         let g = d.grants(id).unwrap();
         assert!(g.iter().any(|g| g.capability == model && g.paused));
         assert!(g.iter().all(|g| g.capability != storage || !g.paused));
         // Keep restores exactly what was paused.
-        assert_eq!(d.keep_paused(id).unwrap(), vec![model]);
-        assert!(d.is_allowed(id, model).unwrap());
+        let kept = d.keep_paused(id).unwrap();
+        assert_eq!(kept.len(), 2);
+        assert!(kept.contains(&save) && kept.contains(&model));
+        assert!(d.is_allowed(id, model).unwrap() && d.is_allowed(id, save).unwrap());
+    }
+
+    /// Whether a model-written version pauses a capability's grant. Exhaustive on purpose: a new
+    /// capability does not compile here until someone decides, and the test below holds the
+    /// store's pause statement to the same answers.
+    fn paused_by_a_model_version(c: ArtifactCapability) -> bool {
+        match c {
+            ArtifactCapability::Model | ArtifactCapability::FilesSave => true,
+            ArtifactCapability::Storage | ArtifactCapability::FilesOpen => false,
+        }
+    }
+
+    #[test]
+    fn every_capability_has_a_pause_decision_and_the_store_follows_it() {
+        let c = db();
+        let s = ArtifactStore::new(&c);
+        let d = crate::ArtifactData::new(&c);
+        let ctx = OpContext::model(None);
+        for name in crate::protocol::CAPABILITY_NAMES {
+            let cap: ArtifactCapability = serde_json::from_value(serde_json::json!(name)).unwrap();
+            let id = s
+                .create(Id::new(), &ArtifactType::React, "A", "x", &[], &[cap], &ctx)
+                .unwrap()
+                .artifact_id;
+            d.set_grant(id, cap, true).unwrap();
+            s.update(s.get(id).unwrap().conversation_id, id, None, "x", "y", &ctx)
+                .unwrap();
+            assert_eq!(
+                !d.is_allowed(id, cap).unwrap(),
+                paused_by_a_model_version(cap),
+                "{name}"
+            );
+        }
     }
 
     #[test]
