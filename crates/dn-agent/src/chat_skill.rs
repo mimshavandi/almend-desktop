@@ -173,6 +173,39 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// Loads one `SKILL.md`.
 pub fn load(file: &Path) -> Result<ChatSkill, ManifestError> {
+    let text = read_limited(file)?;
+    let folder = file
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str());
+    parse(file, &text, folder)
+}
+
+/// The file a skill's folder may hold for models that run on this computer: the same front
+/// matter, shorter instructions (#365).
+pub const LOCAL_SKILL_FILE: &str = "SKILL.local.md";
+
+/// The instructions of `<folder>/SKILL.local.md`, or `None` when the skill has no such file.
+/// A file that is there must parse and carry the same `name` as the skill: a bad one is an
+/// error, never quietly replaced by the full text. Only the instructions are used; the
+/// allowlist stays the one in `SKILL.md`.
+pub fn load_local(folder: &Path, skill: &ChatSkill) -> Result<Option<String>, ManifestError> {
+    let file = folder.join(LOCAL_SKILL_FILE);
+    match std::fs::symlink_metadata(&file) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(ManifestError::one(&file, "", format!("can't read: {e}"))),
+        // A link could point anywhere, and is never followed.
+        Ok(m) if !m.file_type().is_file() => {
+            return Err(ManifestError::one(&file, "", "must be a regular file"));
+        }
+        Ok(_) => {}
+    }
+    let text = read_limited(&file)?;
+    let local = parse(&file, &text, Some(&skill.name))?;
+    Ok(Some(local.instructions))
+}
+
+fn read_limited(file: &Path) -> Result<String, ManifestError> {
     let len = std::fs::metadata(file)
         .map_err(|e| ManifestError::one(file, "", format!("can't read: {e}")))?
         .len();
@@ -183,21 +216,27 @@ pub fn load(file: &Path) -> Result<ChatSkill, ManifestError> {
             format!("the file is larger than {} KB", MAX_FILE_BYTES / 1024),
         ));
     }
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| ManifestError::one(file, "", format!("can't read: {e}")))?;
-    let folder = file
-        .parent()
-        .and_then(|d| d.file_name())
-        .and_then(|n| n.to_str());
-    parse(file, &text, folder)
+    std::fs::read_to_string(file)
+        .map_err(|e| ManifestError::one(file, "", format!("can't read: {e}")))
 }
 
-/// Every `SKILL.md` under `dir`, sorted by name. Broken files are returned as errors next
-/// to the skills that loaded, so one bad file doesn't hide the rest.
+/// Every `SKILL.md` directly inside a folder of `dir` (`dir/<name>/SKILL.md`), sorted by
+/// name. A `SKILL.md` deeper down is an error: the folder a skill is read from must be
+/// `dir/<name>`, so that what is scanned and read next to it is the same folder. Broken
+/// files are returned as errors next to the skills that loaded, so one bad file doesn't
+/// hide the rest.
 pub fn load_dir(dir: &Path) -> (Vec<ChatSkill>, Vec<ManifestError>) {
     let mut skills = Vec::new();
     let mut errors = Vec::new();
     for f in find_files(dir, SKILL_FILE) {
+        if f.parent().and_then(Path::parent) != Some(dir) {
+            errors.push(ManifestError::one(
+                &f,
+                "",
+                "a skill's folder must be directly inside the skills folder",
+            ));
+            continue;
+        }
         match load(&f) {
             Ok(s) => skills.push(s),
             Err(e) => errors.push(e),
@@ -213,6 +252,56 @@ mod tests {
 
     fn p(text: &str) -> Result<ChatSkill, ManifestError> {
         parse(Path::new("SKILL.md"), text, Some("proofread"))
+    }
+
+    #[test]
+    fn a_skill_deeper_than_one_folder_is_refused() {
+        let dir = std::env::temp_dir().join(format!("dn-nested-skill-{}", std::process::id()));
+        for d in ["proofread", "nest/proofread"] {
+            std::fs::create_dir_all(dir.join(d)).unwrap();
+            std::fs::write(dir.join(d).join(SKILL_FILE), OK).unwrap();
+        }
+        let (skills, errors) = load_dir(&dir);
+        assert_eq!(skills.len(), 1);
+        assert_eq!(errors.len(), 1);
+        assert!(errors[0].file.ends_with("nest/proofread/SKILL.md"));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_local_file_that_is_a_link_is_refused() {
+        let dir = std::env::temp_dir().join(format!("dn-link-skill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("elsewhere.md"), OK).unwrap();
+        std::os::unix::fs::symlink(dir.join("elsewhere.md"), dir.join(LOCAL_SKILL_FILE)).unwrap();
+        assert!(load_local(&dir, &p(OK).unwrap()).is_err());
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn local_file_gives_its_instructions_or_none() {
+        let dir = std::env::temp_dir().join(format!("dn-local-skill-{}", std::process::id()));
+        let folder = dir.join("proofread");
+        std::fs::create_dir_all(&folder).unwrap();
+        let skill = p(OK).unwrap();
+        assert_eq!(load_local(&folder, &skill).unwrap(), None);
+        let local = OK.replace("Check the text.", "Short.");
+        std::fs::write(folder.join(LOCAL_SKILL_FILE), &local).unwrap();
+        assert_eq!(
+            load_local(&folder, &skill).unwrap().as_deref(),
+            Some("Short.")
+        );
+        // A local file of another name, or a broken one, is an error.
+        std::fs::write(
+            folder.join(LOCAL_SKILL_FILE),
+            local.replace("name: proofread", "name: other"),
+        )
+        .unwrap();
+        assert!(load_local(&folder, &skill).is_err());
+        std::fs::write(folder.join(LOCAL_SKILL_FILE), "no front matter").unwrap();
+        assert!(load_local(&folder, &skill).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     const OK: &str = "---\nname: proofread\ndescription: Fix spelling.\nallowed-tools: []\n---\n\nCheck the text.\n";
