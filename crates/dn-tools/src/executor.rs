@@ -82,6 +82,9 @@ pub struct JobCall {
     pub auto_tools: Vec<String>,
 }
 
+/// Keychain id of the activity list's fingerprint key.
+const ACTIVITY_KEY_ID: &str = "activity.fingerprint_key";
+
 /// What a call learned about itself on the way, for the activity list.
 #[derive(Default)]
 struct Trace {
@@ -239,6 +242,10 @@ pub struct Executor {
     /// One-time approvals for tools that always need a fresh approval (ADR-0013 §9.4).
     tokens: TokenBook,
     ledger: Arc<Mutex<rusqlite::Connection>>,
+    /// Where the activity list's fingerprint key lives (the OS keychain in the app).
+    activity_keys: Mutex<Option<Arc<dyn crate::secrets::SecretStore>>>,
+    /// Calls whose activity row couldn't be written, since the list was last deleted.
+    activity_unrecorded: std::sync::atomic::AtomicU64,
     retry: RetryPolicy,
     diagnostics: Mutex<std::collections::VecDeque<ToolDiagnostic>>,
     /// Set for good when a lock is found poisoned (#145): the maps behind it, and with them
@@ -425,6 +432,8 @@ impl Executor {
             gate,
             tokens: TokenBook::default(),
             ledger,
+            activity_keys: Mutex::new(None),
+            activity_unrecorded: std::sync::atomic::AtomicU64::new(0),
             retry: RetryPolicy::default(),
             diagnostics: Mutex::default(),
             unavailable: AtomicBool::new(false),
@@ -641,6 +650,7 @@ impl Executor {
         // to change back later), it is gone and the tool asks again.
         for id in &changed {
             self.gate.forget_capability(id);
+            self.blank_activity_if_sensitive(id);
         }
         self.reindex_names();
     }
@@ -926,11 +936,25 @@ impl Executor {
         let ov = self.rd(&self.overrides).ok_or_else(unavailable)?.clone();
         {
             let mut all = self.wr(&self.capabilities).ok_or_else(unavailable)?;
+            let was_sensitive: HashSet<String> = all
+                .values()
+                .filter(|c| c.server_id == server_id && c.spec.risk == RiskTier::Sensitive)
+                .map(|c| c.spec.id.clone())
+                .collect();
             all.retain(|_, c| c.server_id != server_id);
+            let mut now_sensitive = Vec::new();
             for t in &tools {
                 let id = crate::capability::capability_id(server_id, &t.name);
                 let cap = McpCapability::from_tool(server_id, t, ov.get(&id), trusted);
+                if cap.spec.risk == RiskTier::Sensitive && !was_sensitive.contains(&id) {
+                    now_sensitive.push(id.clone());
+                }
                 all.insert(id, cap);
+            }
+            drop(all);
+            // A tool that became Sensitive loses the arguments kept before.
+            for id in now_sensitive {
+                self.blank_activity_if_sensitive(&id);
             }
         }
         self.reindex_names();
@@ -1180,9 +1204,11 @@ impl Executor {
         result
     }
 
-    /// Adds the call to the activity list (#897). A failure to record is shown in the
-    /// diagnostics, never swallowed, and never fails the call itself. A call that never
-    /// resolved to a tool (an unknown name) has nothing to list.
+    /// Adds the call to the activity list (#897). It never fails the call: a write that
+    /// fails is counted ([`Self::activity_unrecorded`]) and shown in the diagnostics, and the
+    /// list says some activity couldn't be recorded. A call that never resolved to a tool
+    /// (an unknown name, or tools turned off) is listed under the name it used, with no
+    /// arguments.
     fn record_activity(
         &self,
         ctx: &CallContext,
@@ -1190,8 +1216,14 @@ impl Executor {
         trace: &Trace,
         result: &Result<ToolOutcome, ToolError>,
     ) {
-        let Some(cap) = &trace.cap else {
-            return;
+        let (id, title, server_id, risk) = match &trace.cap {
+            Some(c) => (
+                c.id.clone(),
+                c.title.clone(),
+                c.server_id.clone(),
+                Some(c.risk),
+            ),
+            None => (call.name.clone(), call.name.clone(), String::new(), None),
         };
         let (outcome, reason) = match result {
             Ok(_) => (activity::Outcome::Done, None),
@@ -1200,14 +1232,22 @@ impl Executor {
                 (outcome, Some(reason.to_owned()))
             }
         };
-        let arguments = match self.client(&cap.server_id) {
-            Some(c) => c.scrub_value(call.arguments.clone()),
-            // The server is gone, so its secrets can't be scrubbed: keep no arguments.
-            None => serde_json::Value::Null,
+        // Arguments are kept only when the server's secrets are known and scrubbed from them
+        // (a client that hasn't connected yet, or is gone, keeps none), or the tool runs in
+        // this process and has none.
+        let arguments = match (&trace.cap, self.client(&server_id)) {
+            (None, _) => serde_json::Value::Null,
+            (Some(_), Some(c)) => c
+                .scrub_value(call.arguments.clone())
+                .unwrap_or(serde_json::Value::Null),
+            (Some(cap), None) => match self.resolve(&cap.id).map(|c| self.target(&c)) {
+                Some(Ok(Target::InProcess(_))) => call.arguments.clone(),
+                _ => serde_json::Value::Null,
+            },
         };
         let tag = self
             .rd(&self.tagged)
-            .and_then(|t| t.get(&cap.server_id).cloned());
+            .and_then(|t| t.get(&server_id).cloned());
         let who = match &ctx.origin {
             CallOrigin::Chat => activity::Who::Chat {
                 id: ctx.conversation_id.clone(),
@@ -1219,10 +1259,10 @@ impl Executor {
             },
         };
         let mut entry = activity::NewEntry {
-            capability_id: cap.id.clone(),
-            title: cap.title.clone(),
-            server_id: cap.server_id.clone(),
-            risk: cap.risk,
+            capability_id: id.clone(),
+            title,
+            server_id,
+            risk,
             who,
             approval: trace.approval,
             outcome,
@@ -1230,7 +1270,12 @@ impl Executor {
             arguments,
             origins: ctx.origins.clone(),
         };
-        if let Err(e) = self.with_ledger(&cap.id, |c| {
+        let key = if risk == Some(RiskTier::Sensitive) {
+            self.activity_key(true)
+        } else {
+            None
+        };
+        if let Err(e) = self.with_ledger(&id, |c| {
             // A connected service with a data rule: the row is its content, tagged like the
             // ledger's.
             if let Some(o) = &tag {
@@ -1240,11 +1285,13 @@ impl Executor {
                     .origins
                     .union(&dn_core::origin::Origins::one(o.clone(), stamp));
             }
-            activity::record(c, &entry, dn_store::now_ms())
+            activity::record(c, &entry, dn_store::now_ms(), key.as_deref())
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         }) {
+            self.activity_unrecorded
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.record_diagnostic(&ToolError::new(
-                &cap.id,
+                &id,
                 ToolErrorKind::Ledger,
                 format!(
                     "couldn't add the call to the activity list: {}",
@@ -1347,15 +1394,15 @@ impl Executor {
         self.check_available(&call.name)?;
         // The server changed its tools and they aren't reviewed again yet: this call would
         // run on the old definition and approval (#178).
-        let seen = before.get(&cap.server_id).copied().unwrap_or(0);
-        self.check_fresh(&cap.server_id, &cap.spec.id, seen)?;
-        let id = cap.spec.id.clone();
         trace.cap = Some(TraceCap {
-            id: id.clone(),
+            id: cap.spec.id.clone(),
             title: cap.title.clone().unwrap_or_else(|| cap.tool_name.clone()),
             server_id: cap.server_id.clone(),
             risk: cap.spec.risk,
         });
+        let seen = before.get(&cap.server_id).copied().unwrap_or(0);
+        self.check_fresh(&cap.server_id, &cap.spec.id, seen)?;
+        let id = cap.spec.id.clone();
         let scope = ctx.scope();
         let job_auto = Self::check_origin(ctx, &cap, self.limit_tier(&cap))?;
         let target = self.target(&cap)?;
@@ -1710,7 +1757,13 @@ impl Executor {
     /// resolved (T-STORE-11).
     pub fn forget_conversation(&self, conversation_id: &str) -> Result<usize, CoreError> {
         let scope = format!("conv:{conversation_id}");
-        Ok(self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope))?)
+        let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope))?;
+        // The chat's activity rows go with it.
+        self.with_ledger("activity", |c| {
+            activity::delete_for_conversation(c, conversation_id)
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })?;
+        Ok(n)
     }
 
     /// The ledger row for `key`, if any.
@@ -1726,7 +1779,101 @@ impl Executor {
     /// Deletes the whole ledger ("Delete all local data").
     pub fn forget_all(&self) -> Result<usize, CoreError> {
         self.tokens.clear();
-        Ok(self.with_ledger("ledger", ledger::delete_all)?)
+        let n = self.with_ledger("ledger", ledger::delete_all)?;
+        self.with_ledger("activity", |c| {
+            activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })?;
+        self.remove_activity_key()?;
+        self.activity_unrecorded
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        Ok(n)
+    }
+
+    /// Where the activity list's fingerprint key is kept.
+    pub fn set_activity_key_store(&self, store: Arc<dyn crate::secrets::SecretStore>) {
+        if let Ok(mut s) = self.activity_keys.lock() {
+            *s = Some(store);
+        }
+    }
+
+    /// The fingerprint key; made on first use when `create`. `None` without a store or when
+    /// the keychain fails: a Sensitive row then has no fingerprint (never a weaker one).
+    fn activity_key(&self, create: bool) -> Option<String> {
+        let store = self.activity_keys.lock().ok()?.clone()?;
+        match store.get(ACTIVITY_KEY_ID) {
+            Ok(Some(k)) => Some(k),
+            Ok(None) if create => {
+                let k = activity::new_fingerprint_key().ok()?;
+                store.set(ACTIVITY_KEY_ID, &k).ok()?;
+                Some(k)
+            }
+            _ => None,
+        }
+    }
+
+    fn remove_activity_key(&self) -> Result<(), ToolError> {
+        let Some(store) = self.activity_keys.lock().ok().and_then(|s| s.clone()) else {
+            return Ok(());
+        };
+        store.delete(ACTIVITY_KEY_ID).map_err(|e| {
+            ToolError::new(
+                "activity",
+                ToolErrorKind::Ledger,
+                format!("fingerprint key: {e}"),
+            )
+        })
+    }
+
+    /// "Delete activity": every row goes and the fingerprint key is replaced on next use, so
+    /// no earlier fingerprint can be matched again. The "full text" choice stays.
+    pub fn delete_activity(&self) -> Result<usize, ToolError> {
+        let n = self.with_ledger("activity", |c| {
+            activity::delete_all(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })?;
+        self.remove_activity_key()?;
+        self.activity_unrecorded
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        Ok(n)
+    }
+
+    /// Drops activity older than 90 days. Run at start and on a timer.
+    pub fn sweep_activity(&self) -> Result<usize, ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::sweep(c, dn_store::now_ms())
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// How many calls since the list was last deleted couldn't be added to it. The list
+    /// shows this as "Some activity couldn't be recorded".
+    pub fn activity_unrecorded(&self) -> u64 {
+        self.activity_unrecorded
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Runs `f` on the activity database connection (for the app's tests of what removal
+    /// leaves behind).
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn with_activity_connection<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        f(&self.ledger.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn blank_activity_if_sensitive(&self, id: &str) {
+        let sensitive = self
+            .rd(&self.capabilities)
+            .and_then(|c| c.get(id).map(|c| c.spec.risk == RiskTier::Sensitive))
+            .unwrap_or(false);
+        if sensitive
+            && self
+                .with_ledger(id, |c| {
+                    activity::blank_arguments(c, id)
+                        .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+                })
+                .is_err()
+        {
+            self.activity_unrecorded
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// The one-time approval for a held call a person allowed (ADR-0013 §9.4): bound to
