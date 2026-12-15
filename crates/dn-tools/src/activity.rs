@@ -303,7 +303,10 @@ pub fn record(
     let arguments = keep_text.then(|| truncate(&args_text));
     let (kind, who_id, who_name, job) = who_columns(&e.who);
     let origins = (!e.origins.is_empty()).then(|| e.origins.to_json());
-    conn.execute(
+    // One write lock for the row and the sweep, so a busy failure leaves neither half done and
+    // the whole thing can be tried again.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute(
         "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
              who_id, who_name, job_name, approval, result, reason, arguments, fingerprint, origins)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
@@ -326,7 +329,8 @@ pub fn record(
             origins,
         ],
     )?;
-    sweep(conn, now_ms)?;
+    sweep(&tx, now_ms)?;
+    tx.commit()?;
     Ok(())
 }
 

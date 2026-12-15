@@ -331,6 +331,26 @@ enum Target {
     InProcess(Arc<dyn InProcessTool>),
 }
 
+/// How many times a retryable ledger write is tried when SQLite says busy.
+const LEDGER_BUSY_TRIES: u32 = 4;
+
+fn ledger_is_busy(e: &ledger::LedgerError) -> bool {
+    matches!(
+        e,
+        ledger::LedgerError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+            if f.code == rusqlite::ErrorCode::DatabaseBusy
+    )
+}
+
+fn ledger_tool_error(cap_id: &str, e: ledger::LedgerError) -> ToolError {
+    let kind = if matches!(e, ledger::LedgerError::ArgumentsMismatch(_)) {
+        ToolErrorKind::InvalidInput
+    } else {
+        ToolErrorKind::Ledger
+    };
+    ToolError::new(cap_id, kind, e.to_string())
+}
+
 impl Executor {
     /// The connection the executor keeps (the ledger's), for the kept full results of
     /// `agent.rs` (#510).
@@ -1172,14 +1192,37 @@ impl Executor {
             .ledger
             .lock()
             .map_err(|_| ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned"))?;
-        f(&conn).map_err(|e| {
-            let kind = if matches!(e, ledger::LedgerError::ArgumentsMismatch(_)) {
-                ToolErrorKind::InvalidInput
-            } else {
-                ToolErrorKind::Ledger
+        f(&conn).map_err(|e| ledger_tool_error(cap_id, e))
+    }
+
+    /// Like [`Self::with_ledger`], for a write that is safe to try again (it changes nothing
+    /// when it fails): a busy failure is retried a few times with a growing pause, and the
+    /// lock is let go between tries. SQLite's own busy wait only polls, so a connection that
+    /// writes back to back can starve this one past it; the pause gives it a gap. Any other
+    /// failure, or one that stays busy, is returned as it is.
+    fn with_ledger_retry<T>(
+        &self,
+        cap_id: &str,
+        mut f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError>,
+    ) -> Result<T, ToolError> {
+        let mut pause = std::time::Duration::from_millis(25);
+        for tries in 1.. {
+            let r = {
+                let conn = self.ledger.lock().map_err(|_| {
+                    ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned")
+                })?;
+                f(&conn)
             };
-            ToolError::new(cap_id, kind, e.to_string())
-        })
+            match r {
+                Err(e) if ledger_is_busy(&e) && tries < LEDGER_BUSY_TRIES => {
+                    std::thread::sleep(pause);
+                    pause *= 4;
+                }
+                Err(e) => return Err(ledger_tool_error(cap_id, e)),
+                Ok(v) => return Ok(v),
+            }
+        }
+        unreachable!("the loop returns")
     }
 
     /// Run a tool call end to end: preflight → (ledger replay) → approval → claim → call
@@ -1276,7 +1319,7 @@ impl Executor {
                 job: p.job.as_ref().map(|j| j.name.clone()),
             },
         };
-        let mut entry = activity::NewEntry {
+        let entry = activity::NewEntry {
             capability_id: id.clone(),
             title,
             server_id,
@@ -1293,23 +1336,38 @@ impl Executor {
         } else {
             None
         };
-        if let Err(e) = self.with_ledger(&id, |c| {
+        self.write_activity(&id, entry, tag.as_ref(), key.as_deref());
+    }
+
+    /// Adds the row, trying again when SQLite says busy. Best effort: if it still can't be
+    /// written, the call is counted as unrecorded (the list says so) and the call goes on.
+    fn write_activity(
+        &self,
+        id: &str,
+        entry: activity::NewEntry,
+        tag: Option<&dn_core::origin::OriginId>,
+        key: Option<&str>,
+    ) {
+        if let Err(e) = self.with_ledger_retry(id, |c| {
+            let mut entry = entry.clone();
             // A connected service with a data rule: the row is its content, tagged like the
             // ledger's.
-            if let Some(o) = &tag {
+            if let Some(o) = tag {
                 let stamp = dn_store::retention::stamp(c, o)
                     .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?;
                 entry.origins = entry
                     .origins
                     .union(&dn_core::origin::Origins::one(o.clone(), stamp));
             }
-            activity::record(c, &entry, dn_store::now_ms(), key.as_deref())
-                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+            activity::record(c, &entry, dn_store::now_ms(), key).map_err(|e| match e {
+                activity::ActivityError::Sql(e) => ledger::LedgerError::Sqlite(e),
+                other => ledger::LedgerError::Corrupt(other.to_string()),
+            })
         }) {
             self.activity_unrecorded
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             self.record_diagnostic(&ToolError::new(
-                &id,
+                id,
                 ToolErrorKind::Ledger,
                 format!(
                     "couldn't add the call to the activity list: {}",
@@ -1317,6 +1375,14 @@ impl Executor {
                 ),
             ));
         }
+    }
+
+    /// Writes an activity row as a finished call would (for the app's tests of writes beside
+    /// its own transactions).
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn write_activity_for_test(&self, entry: activity::NewEntry) {
+        let id = entry.capability_id.clone();
+        self.write_activity(&id, entry, None, None);
     }
 
     fn record_diagnostic(&self, e: &ToolError) {
@@ -1624,7 +1690,7 @@ impl Executor {
             .and_then(|t| t.get(&cap.server_id).cloned());
         let attempt_base = match &key {
             Some(key) => {
-                match self.with_ledger(&id, |c| {
+                match self.with_ledger_retry(&id, |c| {
                     let origins = match &tag {
                         Some(o) => dn_core::origin::Origins::one(
                             o.clone(),
@@ -2180,5 +2246,74 @@ mod poison_tests {
                 .unwrap_or_else(|p| p.into_inner())
                 .is_empty()
         );
+    }
+}
+
+/// A write that SQLite refuses as busy is tried again, and a busy that stays is the error.
+#[cfg(test)]
+mod busy_retry_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn setup() -> (Executor, rusqlite::Connection, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dn-tools-busy-{}", dn_core::Id::new()));
+        let path = dir.join("db.sqlite3");
+        let other = dn_store::open(
+            &path,
+            &[dn_store::MigrationSet::new(
+                "tool_ledger",
+                ledger::migrations(),
+            )],
+        )
+        .unwrap();
+        let mine = dn_store::open_connection(&path).unwrap();
+        // No SQLite wait: the retry is what is tested.
+        mine.busy_timeout(Duration::ZERO).unwrap();
+        let (gate, _rx) = ApprovalGate::new(4);
+        (
+            Executor::new(Arc::new(gate), Arc::new(Mutex::new(mine))),
+            other,
+            dir,
+        )
+    }
+
+    fn write(c: &rusqlite::Connection) -> Result<(), ledger::LedgerError> {
+        c.execute(
+            "INSERT INTO tool_activity_settings (key, value) VALUES ('k', 'v')
+             ON CONFLICT(key) DO NOTHING",
+            [],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_blocked_for_a_moment_goes_through_on_a_later_try() {
+        let (exec, other, dir) = setup();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            other.execute_batch("COMMIT").unwrap();
+            other
+        });
+        exec.with_ledger_retry("x", write).unwrap();
+        let _ = release.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_write_that_stays_busy_fails_with_the_ledger_error() {
+        let (exec, other, dir) = setup();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut tries = 0;
+        let err = exec
+            .with_ledger_retry("x", |c| {
+                tries += 1;
+                write(c)
+            })
+            .unwrap_err();
+        assert_eq!(err.kind, ToolErrorKind::Ledger);
+        assert_eq!(tries, LEDGER_BUSY_TRIES);
+        other.execute_batch("ROLLBACK").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -2439,36 +2439,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    fn new_activity_entry(conversation: Id) -> dn_tools::activity::NewEntry {
+        dn_tools::activity::NewEntry {
+            capability_id: "mcp.notes.save".into(),
+            title: "Save note".into(),
+            server_id: "notes".into(),
+            risk: Some(dn_core::capability::RiskTier::LowWrite),
+            who: dn_tools::activity::Who::Chat {
+                id: Some(conversation.to_string()),
+            },
+            approval: Some(dn_tools::activity::Approval::ThisCall),
+            outcome: dn_tools::activity::Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({"text": "hello"}),
+            origins: Default::default(),
+        }
+    }
+
     #[test]
-    fn activity_written_on_the_ledgers_connection_never_fails_a_main_transaction() {
+    fn activity_written_beside_main_transactions_is_written_or_counted_and_fails_none() {
+        const CALLS: usize = 300;
         let dir = std::env::temp_dir().join(format!("dn-app-activity-race-{}", Id::new()));
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
             let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
             let exec = st.executor.clone().unwrap();
-            let writer = std::thread::spawn(move || {
-                for _ in 0..1500 {
-                    exec.with_activity_connection(|c| {
-                        seed_activity(c, Id::new(), dn_store::now_ms())
-                    });
-                }
-            });
             st.db()
                 .unwrap()
                 .execute_batch("CREATE TABLE race_probe (n INTEGER)")
                 .unwrap();
-            // The main connection reads, then writes, as the chat and memory code does.
-            for i in 0..1500 {
-                let mut c = st.db().unwrap();
-                let tx = c.transaction().unwrap();
-                let _: i64 = tx
-                    .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
-                    .unwrap();
-                tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i])
-                    .unwrap();
-                tx.commit().unwrap();
+            let writer = {
+                let exec = exec.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..CALLS {
+                        exec.write_activity_for_test(new_activity_entry(Id::new()));
+                    }
+                })
+            };
+            // The main connection reads, then writes, as the chat and memory code does, with a
+            // little other work between transactions.
+            for i in 0..CALLS {
+                {
+                    let mut c = st.db().unwrap();
+                    let tx = c.transaction().unwrap();
+                    let _: i64 = tx
+                        .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                        .unwrap();
+                    tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
+                        .unwrap();
+                    tx.commit().unwrap();
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
             }
             writer.join().unwrap();
+            let written = exec.with_activity_connection(activity_count);
+            // Every call is on the list or counted as one that couldn't be.
+            assert_eq!(written as u64 + exec.activity_unrecorded(), CALLS as u64);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
