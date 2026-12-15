@@ -255,11 +255,15 @@ pub fn check(
         .contains(&dn_core::artifact::ArtifactCapability::Storage);
     c.storage_is_used =
         c.asked_for_storage && dn_artifacts::protocol::unused_capabilities(v).is_empty();
-    c.has_checkboxes = src.contains("type=\"checkbox\"")
-        || src.contains("type='checkbox'")
-        || src.contains("type: \"checkbox\"");
+    // Also `type={"checkbox"}` and `type={'checkbox'}`, with or without spaces around `=`.
+    let squeezed: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    c.has_checkboxes = ["\"checkbox\"", "'checkbox'"].iter().any(|q| {
+        ["type=", "type={", "type:"]
+            .iter()
+            .any(|p| squeezed.contains(&format!("{p}{q}")))
+    });
     c.no_raw_html = !src.contains("dangerouslySetInnerHTML") && !src.contains("innerHTML");
-    c.no_form_submit = !src.contains("onSubmit");
+    c.no_form_submit = !src.to_ascii_lowercase().contains("onsubmit");
     c
 }
 
@@ -452,6 +456,139 @@ mod tests {
         let v = version("<input type=\"checkbox\"/>", caps);
         let c = check("artifact-checklist", &guides(), Some(true), Some(&v));
         assert!(c.asked_for_storage && !c.storage_is_used);
+    }
+
+    #[test]
+    fn other_ways_to_write_a_checkbox_or_a_submit_are_seen() {
+        let caps = vec![ArtifactCapability::Storage];
+        for src in [
+            "<input type={'checkbox'} /> almend.storage",
+            "<input type={\"checkbox\"} /> almend.storage",
+            "<input type = \"checkbox\" /> almend.storage",
+        ] {
+            let c = check(
+                "artifact-checklist",
+                &guides(),
+                Some(true),
+                Some(&version(src, caps.clone())),
+            );
+            assert!(c.has_checkboxes, "{src}");
+        }
+        let v = version("<form onsubmit=\"f()\"/>", caps);
+        assert!(!check("artifact-checklist", &guides(), Some(true), Some(&v)).no_form_submit);
+    }
+
+    /// Reads both guides, then makes a checklist page that asks for storage and uses it.
+    struct Scripted(Mutex<u32>);
+    struct Items(std::collections::VecDeque<Result<dn_core::chat::StreamEvent, CoreError>>);
+    impl futures_core::Stream for Items {
+        type Item = Result<dn_core::chat::StreamEvent, CoreError>;
+        fn poll_next(
+            mut self: std::pin::Pin<&mut Self>,
+            _: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::task::Poll::Ready(self.0.pop_front())
+        }
+    }
+    impl dn_core::chat::ChatModel for Scripted {
+        fn chat(&self, _: dn_core::chat::ChatRequest) -> dn_core::chat::EventStream {
+            use dn_core::chat::{FinishReason, StreamEvent, Usage};
+            let mut n = self.0.lock().unwrap();
+            *n += 1;
+            let call = |name: &str, args: serde_json::Value| {
+                Ok(StreamEvent::ToolCall {
+                    call: ToolCall {
+                        id: format!("c{n}"),
+                        name: name.into(),
+                        arguments: args,
+                    },
+                })
+            };
+            let done = |f| {
+                Ok(StreamEvent::Done {
+                    finish_reason: f,
+                    usage: Usage {
+                        input_tokens: 10,
+                        output_tokens: 2,
+                        ..Default::default()
+                    },
+                })
+            };
+            let evs = match *n {
+                1 => vec![
+                    call(
+                        "artifact_guide",
+                        serde_json::json!({"name": "artifact-design"}),
+                    ),
+                    done(FinishReason::ToolCalls),
+                ],
+                2 => vec![
+                    call(
+                        "artifact_guide",
+                        serde_json::json!({"name": "artifact-list"}),
+                    ),
+                    done(FinishReason::ToolCalls),
+                ],
+                3 => vec![
+                    call(
+                        "artifact_create",
+                        serde_json::json!({
+                            "type": "react",
+                            "title": "Lisbon",
+                            "content": "export default () => <input type=\"checkbox\" onChange={() => window.almend.storage.set('k','v')} />",
+                            "capabilities": ["storage"]
+                        }),
+                    ),
+                    done(FinishReason::ToolCalls),
+                ],
+                _ => vec![
+                    Ok(StreamEvent::TextDelta {
+                        text: "Done.".into(),
+                    }),
+                    done(FinishReason::Stop),
+                ],
+            };
+            Box::pin(Items(evs.into()))
+        }
+    }
+
+    #[tokio::test]
+    async fn a_scripted_model_runs_through_run_case_and_every_check_reads_its_trace() {
+        let guides = Guides(vec![
+            (
+                "artifact-design".into(),
+                "Design.".into(),
+                "Full design.".into(),
+                Some("Short design.".into()),
+            ),
+            (
+                "artifact-list".into(),
+                "List.".into(),
+                "Full list.".into(),
+                None,
+            ),
+        ]);
+        let file = parse(BUILTIN).unwrap();
+        let case = Case {
+            id: "t".into(),
+            kind: "list".into(),
+            ask: "A list.".into(),
+        };
+        let model_ref = dn_core::model::ModelRef::Local {
+            model_id: "scripted".into(),
+        };
+        let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
+        cfg.max_steps = 8;
+        let item = run_case(&Scripted(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        assert_eq!(item.error, None);
+        assert_eq!(
+            item.calls,
+            ["artifact_guide", "artifact_guide", "artifact_create"]
+        );
+        assert_eq!(item.guides_read, ["artifact-design", "artifact-list"]);
+        assert!(item.checks.all(), "{:?}", item.checks);
+        assert!(item.pass && item.page.as_deref().is_some_and(|p| p.contains("checkbox")));
+        assert_eq!(item.steps, 4);
     }
 
     #[test]

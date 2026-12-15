@@ -436,6 +436,10 @@ pub fn execute_tool_call(
 /// files) has no call to the matching `window.almend` method (ADR-0024 Amendment C.5, the
 /// static check). A page that asks for `storage` and never calls it is the "list that doesn't
 /// remember" case. Returns the capability names, in the order the version lists them.
+///
+/// This is a substring match on the text, not a parse: a comment or a string that holds
+/// `almend.storage` counts as a call and suppresses the note. It is a nudge for the model, not a
+/// guarantee.
 pub fn unused_capabilities(version: &ArtifactVersion) -> Vec<&'static str> {
     let uses = |needle: &str| {
         version.content.contains(needle)
