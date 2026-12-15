@@ -14,11 +14,11 @@ Direct downloads from GitHub Releases (macOS DMG, Windows MSI/NSIS, Linux AppIma
 | Build | How it's built | Updates |
 |---|---|---|
 | Direct download (DMG, MSI/NSIS, AppImage) | `--features updater` and `--config tauri.updater.conf.json`, with the public key | Checks and installs signed updates, when asked |
-| Microsoft Store (MSIX) | `DEMIOS_DISTRIBUTION=msix`, without `updater` | The Store updates it |
-| Flathub | `DEMIOS_DISTRIBUTION=flatpak`, without `updater` | Flatpak updates it |
+| Microsoft Store (MSIX) | `ALMEND_DISTRIBUTION=msix`, without `updater` | The Store updates it |
+| Flathub | `ALMEND_DISTRIBUTION=flatpak`, without `updater` | Flatpak updates it |
 | Development and source builds | no `updater` feature | None. About says so |
 
-`apps/desktop/build.rs` fails the build if the `updater` feature is on and `DEMIOS_DISTRIBUTION` is `msix` or `flatpak`, or if `DEMIOS_DISTRIBUTION` has any other unknown value. The MSIX (T-STORE-04) and Flatpak (T-STORE-06) packaging must set `DEMIOS_DISTRIBUTION`.
+`apps/desktop/build.rs` fails the build if the `updater` feature is on and `ALMEND_DISTRIBUTION` is `msix` or `flatpak`, or if `ALMEND_DISTRIBUTION` has any other unknown value. The MSIX (T-STORE-04) and Flatpak (T-STORE-06) packaging must set `ALMEND_DISTRIBUTION`.
 
 A direct build with the updater but no public key shows "This build has no update key" and doesn't check.
 
@@ -42,17 +42,17 @@ Then:
    - `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`: its password.
 2. Give the release build the public key, either way:
    - commit the contents of `demios.key.pub` as `plugins.updater.pubkey` in `apps/desktop/tauri.conf.json`, or
-   - set it as the build environment variable `DEMIOS_UPDATER_PUBKEY` (for example a repository *variable*, not a secret). It wins over the config.
+   - set it as the build environment variable `ALMEND_UPDATER_PUBKEY` (for example a repository *variable*, not a secret). It wins over the config.
 
 ## What a release must publish (proposed release job)
 
 No release workflow exists yet. When one is added, its direct-download jobs need, per OS:
 
 ```bash
-DEMIOS_DISTRIBUTION=direct DEMIOS_FEATURES=updater npm run tauri build -- --features updater --config tauri.updater.conf.json
+ALMEND_DISTRIBUTION=direct ALMEND_FEATURES=updater npm run tauri build -- --features updater --config tauri.updater.conf.json
 ```
 
-`DEMIOS_FEATURES=updater` makes the open-source licences list (`scripts/licenses.mjs`) include the updater's crates. Run it with `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the job environment, taken from the secrets above. `tauri.updater.conf.json` turns on `bundle.createUpdaterArtifacts`, so the build also writes the update bundle and its `.sig` file. On macOS that's the `.app.tar.gz`, on Windows the `.msi` or `-setup.exe`, on Linux the `.AppImage`.
+`ALMEND_FEATURES=updater` makes the open-source licences list (`scripts/licenses.mjs`) include the updater's crates. Run it with `TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` in the job environment, taken from the secrets above. `tauri.updater.conf.json` turns on `bundle.createUpdaterArtifacts`, so the build also writes the update bundle and its `.sig` file. On macOS that's the `.app.tar.gz`, on Windows the `.msi` or `-setup.exe`, on Linux the `.AppImage`.
 
 The job then uploads to the GitHub release:
 

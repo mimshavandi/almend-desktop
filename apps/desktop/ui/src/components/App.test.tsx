@@ -631,6 +631,10 @@ function fakeApi() {
     setRemoteServerForwards: async () => catalog(),
     deleteProviderKey: async () => catalog(),
     restoreProviderKey: async () => catalog(),
+    freePlanPresets: async () => [],
+    addFreePlanServer: async () => catalog(),
+    setGeminiRegion: async () => catalog(),
+    checkProviderKey: async () => 0,
     watchLocalModels: async (onEvent) => {
       localSink = onEvent;
       return localRows;

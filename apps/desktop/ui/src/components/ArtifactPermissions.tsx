@@ -106,6 +106,8 @@ export interface ArtifactPermissionsProps {
   asks: ArtifactCapability[];
   /** The version on screen: "Keep its permissions?" answers for it, and the host refuses if a newer one exists. */
   version: number;
+  /** The version on screen is the newest: an older one never offers Keep (the host would refuse it). */
+  newest: boolean;
   /** The view's host-drawn parts: in the bar, and under it. */
   barSlot: HTMLElement;
   noticeSlot: HTMLElement;
@@ -246,8 +248,16 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
     </Button>
   );
 
+  // An older version can't be kept (the host refuses it): say where to do it, with no button.
+  const olderPausedNotice =
+    paused.length === 0 || p.newest ? null : (
+      <div className="ap-notice" role="region" aria-label="Permissions are paused" data-testid="artifact-permissions-older">
+        <p className="ap-title">Permissions are paused. Open the newest version to keep or turn them off.</p>
+      </div>
+    );
+
   const pausedNotice =
-    paused.length === 0 ? null : (
+    paused.length === 0 || !p.newest ? null : (
       <div className="ap-notice" role="region" aria-label="This artifact changed" data-testid="artifact-permissions-changed">
         <p className="ap-title">This artifact changed. Keep its permissions?</p>
         <ul className="ap-lines">
@@ -319,6 +329,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
   return (
     <>
       {createPortal(openDialog, p.barSlot)}
+      {olderPausedNotice !== null && createPortal(olderPausedNotice, p.noticeSlot)}
       {pausedNotice !== null && createPortal(pausedNotice, p.noticeSlot)}
       {pausedNotice === null && notice !== null && createPortal(notice, p.noticeSlot)}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
@@ -339,7 +350,7 @@ export function ArtifactPermissions(p: ArtifactPermissionsProps) {
               <div key={c} className="ap-row">
                 <div className="ap-row-main">
                   <strong>{text(c).name}</strong>
-                  <span className="dn-help">{allowed ? rowLine(c, perms) : grant(c)?.paused === true ? "Paused until you keep its permissions." : "Not allowed."}</span>
+                  <span className="dn-help">{allowed ? rowLine(c, perms) : grant(c)?.paused === true ? (p.newest ? "Paused until you keep its permissions." : "Paused. Open the newest version to keep or turn them off.") : "Not allowed."}</span>
                 </div>
                 <div className="ap-actions">
                   {allowed ? (

@@ -37,6 +37,7 @@ import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
+import type { RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
 import { ModelBadge } from "./ModelBadge";
 import { NewProjectView, ProjectView, type ProjectDraft } from "./ProjectView";
@@ -127,6 +128,7 @@ function Shell({ api }: { api: Api }) {
   // Answers that failed because nobody knows the model's context size (design ContextSize):
   // message id → model ref; and the models whose size was saved since.
   const [contextNeeded, setContextNeeded] = useState<Record<Id, string>>({});
+  const [rateLimited, setRateLimited] = useState<Record<Id, { limit: RateLimit; at: number }>>({});
   /** Failed answers whose chat is too long for the model: they offer a new chat. */
   const [newChatFor, setNewChatFor] = useState<Id[]>([]);
   const [contextSaved, setContextSaved] = useState<string[]>([]);
@@ -532,6 +534,11 @@ function Shell({ api }: { api: Api }) {
         if (event.recovery.some((r) => r.action === "new_chat")) {
           setNewChatFor((ids) => [...ids, event.message_id]);
         }
+        const limit = event.recovery.find((r): r is RateLimit => r.action === "rate_limited");
+        setRateLimited((m) => {
+          const { [event.message_id]: _, ...rest } = m;
+          return limit === undefined ? rest : { ...rest, [event.message_id]: { limit, at: Date.now() } };
+        });
         const need = event.recovery.find((r) => r.action === "set_context_size");
         if (need !== undefined && need.action === "set_context_size") {
           setContextNeeded((m) => ({ ...m, [event.message_id]: need.model_ref }));
@@ -1116,6 +1123,7 @@ function Shell({ api }: { api: Api }) {
             onStop={() => void stop()}
             onRegenerate={() => void regenerate()}
             contextNeeded={contextNeeded}
+            rateLimited={rateLimited}
             newChatFor={newChatFor}
             onNewChat={() => newChat()}
             contextSaved={contextSaved}
