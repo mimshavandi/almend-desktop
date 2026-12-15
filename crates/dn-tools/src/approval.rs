@@ -152,6 +152,8 @@ pub struct ApprovalGate {
     grants: Mutex<HashMap<(String, String), Grant>>,
     /// How many times each scope's grants were reset by [`Self::clear_conversation`].
     epochs: Mutex<HashMap<String, u64>>,
+    /// How many times every scope was reset at once ([`Self::clear_all`]).
+    all_epoch: Mutex<u64>,
     grant_lifetime: Duration,
     clock: Clock,
     timeout: Option<Duration>,
@@ -166,6 +168,7 @@ impl ApprovalGate {
                 tx,
                 grants: Mutex::new(HashMap::new()),
                 epochs: Mutex::new(HashMap::new()),
+                all_epoch: Mutex::new(0),
                 grant_lifetime: DEFAULT_GRANT_LIFETIME,
                 clock: Clock(Arc::new(Now::system)),
                 timeout: Some(DEFAULT_APPROVAL_TIMEOUT),
@@ -190,10 +193,9 @@ impl ApprovalGate {
     /// The scope's reset count. `None` when it can't be read: a grant is then void, never
     /// kept.
     fn epoch(&self, scope: &str) -> Option<u64> {
-        self.epochs
-            .lock()
-            .ok()
-            .map(|e| e.get(scope).copied().unwrap_or(0))
+        let all = *self.all_epoch.lock().ok()?;
+        let own = self.epochs.lock().ok()?.get(scope).copied().unwrap_or(0);
+        Some(all + own)
     }
 
     /// Whether `grant` has run out: 8 hours on the monotonic clock, or on the wall clock when
@@ -314,6 +316,9 @@ impl ApprovalGate {
 
     /// Forget every "allow for this chat" grant ("Delete all local data").
     pub fn clear_all(&self) {
+        if let Ok(mut all) = self.all_epoch.lock() {
+            *all += 1;
+        }
         if let Ok(mut g) = self.grants.lock() {
             g.clear();
         }
@@ -605,6 +610,24 @@ mod tests {
         assert_eq!(held.len(), 1);
         // The chat's model changed while the server was removed.
         gate.clear_conversation("c1");
+        gate.restore_grants(held);
+        assert!(!gate.is_satisfied(
+            "c1",
+            "mcp.fs.write_file",
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
+        ));
+    }
+
+    #[test]
+    fn a_grant_held_for_undo_is_void_after_every_chat_was_reset() {
+        let (gate, _rx) = ApprovalGate::new(1);
+        gate.grants
+            .lock()
+            .unwrap()
+            .insert(("c1".into(), "mcp.fs.write_file".into()), grant());
+        let held = gate.take_capability_prefix("mcp.fs.");
+        gate.clear_all();
         gate.restore_grants(held);
         assert!(!gate.is_satisfied(
             "c1",

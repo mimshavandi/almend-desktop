@@ -191,6 +191,9 @@ pub async fn remove_remote_server(
     blocking(&state, move |s| {
         let mut settings = s.settings()?;
         let server = find(&settings.remote_servers, &server_id)?.clone();
+        // First, before anything is changed: if a later step fails, the grants are gone,
+        // never kept.
+        forget_grants_of_chats_using(s, &format!("remote:{server_id}:"));
         let key = stored_key(&s.keys, &server.key_id())?;
         clear_key(&s.keys, &server.key_id())?;
         settings.remote_servers.retain(|r| r.id != server_id);
@@ -204,7 +207,6 @@ pub async fn remove_remote_server(
         settings.slots.retain(|_, m| !m.starts_with(&prefix));
         s.save_settings(&settings)?;
         s.models.invalidate(&remote_key_id(&server_id));
-        forget_grants_of_chats_using(s, &prefix)?;
         s.remember_removed_server(server, key, cleared);
         catalog(s)
     })
@@ -215,18 +217,30 @@ pub async fn remove_remote_server(
 /// the server ends them for every chat that used it, so a server added again under the same
 /// name (and so the same id) at another address starts without them. `prefix` is
 /// `remote:<id>:`.
-pub(crate) fn forget_grants_of_chats_using(s: &AppState, prefix: &str) -> IpcResult<()> {
+pub(crate) fn forget_grants_of_chats_using(s: &AppState, prefix: &str) {
     let Some(exec) = &s.executor else {
-        return Ok(());
+        return;
     };
-    let chats = dn_store::chat::list_conversations(&*s.db()?)?;
-    for c in chats
-        .iter()
-        .filter(|c| c.model.as_deref().is_some_and(|m| m.starts_with(prefix)))
-    {
-        exec.gate().clear_conversation(&format!("conv:{}", c.id));
+    // Fail safe: if the chats can't be listed, every chat's grants go. Losing grants is
+    // fine; keeping them for a server added again at another address is not.
+    let chats = s
+        .db()
+        .map_err(|_| ())
+        .and_then(|db| dn_store::chat::list_conversations(&db).map_err(|_| ()));
+    match chats {
+        Ok(chats) => {
+            for c in chats
+                .iter()
+                .filter(|c| c.model.as_deref().is_some_and(|m| m.starts_with(prefix)))
+            {
+                exec.gate().clear_conversation(&format!("conv:{}", c.id));
+            }
+        }
+        Err(()) => {
+            tracing::warn!("could not list chats to end a removed server's grants; ended all");
+            exec.gate().clear_all();
+        }
     }
-    Ok(())
 }
 
 /// Undo for [`remove_remote_server`]: the server, its key and its tasks come back.
