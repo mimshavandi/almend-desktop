@@ -389,6 +389,33 @@ export interface Settings {
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */
   remote_servers?: unknown[];
+  /** Where the person said they are, for Gemini's free-tier terms (#854); never guessed. */
+  gemini_region?: Region;
+}
+
+/** Where the person said they are: the EEA, Switzerland or the UK, or elsewhere. */
+export type Region = "eea_ch_uk" | "elsewhere";
+
+export interface DataUse {
+  tone: "success" | "neutral" | "warning";
+  label: string;
+  detail: string;
+}
+
+/** A provider with a free API plan (#854), from Almend's own list. */
+export interface FreePlanPreset {
+  id: string;
+  name: string;
+  summary: string;
+  target:
+    | { kind: "server"; base_url: string; model_suffix: string | null }
+    | { kind: "provider"; provider_id: string };
+  key_url: string;
+  limits: string;
+  limits_source: string;
+  data_use: { by: "fixed"; data_use: DataUse } | { by: "region"; eea_ch_uk: DataUse; elsewhere: DataUse };
+  data_use_source: string;
+  checked: string;
 }
 
 export interface SlotInfo {
@@ -594,6 +621,8 @@ export interface RemoteModelView {
   ollama_cloud: boolean;
   /** An Ollama model it couldn't check: counted as cloud too. */
   ollama_unchecked: boolean;
+  /** The hosts OpenRouter names for it (free-plan preset); null or missing: not known. */
+  hosts?: string[] | null;
 }
 
 /** Where a model server's address is (ADR-0022 §4a); `named`: a local address given by a name. */
@@ -619,6 +648,8 @@ export interface RemoteServerView {
   forwards: boolean | null;
   /** Chats on it can reach a cloud (not a local server that answers by itself). */
   cloud?: boolean;
+  /** The free-plan preset it was added from (#854). */
+  preset?: string | null;
   models: RemoteModelView[];
 }
 

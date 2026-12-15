@@ -42,13 +42,13 @@ const appDir = join(repoDir, "apps", "desktop");
 /**
  * Cargo features a Store build must not contain. The Store updates the app itself, so a
  * self-updater is not allowed in the package. `updater` is the updater's cargo feature (#58);
- * apps/desktop/build.rs also refuses it when DEMIOS_DISTRIBUTION=msix.
+ * apps/desktop/build.rs also refuses it when ALMEND_DISTRIBUTION=msix.
  */
 export const STORE_FORBIDDEN_FEATURES = ["updater"];
 
 /** The app's build environment for a Store package: tells the app (and its build.rs) it is the MSIX build. */
 export function storeBuildEnv(env = process.env) {
-  return { ...env, DEMIOS_REQUIRE_LICENSES: "1", DEMIOS_DISTRIBUTION: "msix" };
+  return { ...env, ALMEND_REQUIRE_LICENSES: "1", ALMEND_DISTRIBUTION: "msix" };
 }
 
 /** The values identity.json ships with; `--store` refuses them. */

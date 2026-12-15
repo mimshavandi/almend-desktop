@@ -33,7 +33,7 @@ export const REQUIRED = {
     "AZURE_SIGNING_ACCOUNT",
     "AZURE_SIGNING_PROFILE",
   ],
-  updater: ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "DEMIOS_UPDATER_PUBKEY"],
+  updater: ["TAURI_SIGNING_PRIVATE_KEY", "TAURI_SIGNING_PRIVATE_KEY_PASSWORD", "ALMEND_UPDATER_PUBKEY"],
 };
 
 const set = (env, k) => typeof env[k] === "string" && env[k].trim() !== "";
