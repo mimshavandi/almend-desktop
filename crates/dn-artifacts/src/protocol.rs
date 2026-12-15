@@ -61,6 +61,9 @@ const ARTIFACT_CREATE_DESCRIPTION: &str = "Create an artifact: a self-contained 
     file). Use it for substantial content the user may reuse or iterate on, not for short \
     answers. For anything interactive, make a `react` artifact written in TypeScript (TSX): one \
     file that `export default`s a component. Use `html` only for a simple, mostly static page. \
+    A page is interactive and remembers by default: a list has real checkboxes and a tracker keeps \
+    its entries, so ask for `storage` and save what the person changes (a page that only looks like a \
+    list is not finished). \
     Artifacts run in a sandbox without network access, so inline all data, CSS and other code. \
     A React artifact may import only these libraries, which are bundled offline: react, \
     react-dom, recharts (charts), lucide-react (icons), d3, three (3D), papaparse (CSV), xlsx \
@@ -875,5 +878,26 @@ mod capability_protocol_tests {
         )
         .unwrap();
         assert_eq!(ok.version.author, Author::Model);
+    }
+}
+
+#[cfg(test)]
+mod rule_tests {
+    use super::*;
+
+    /// ADR-0024 Amendment C.4: the always-on rule is in the description the model sees.
+    #[test]
+    fn the_create_tool_says_pages_are_interactive_and_remember() {
+        let spec = tool_specs()
+            .into_iter()
+            .find(|t| t.name == TOOL_CREATE)
+            .unwrap();
+        for part in [
+            "interactive and remembers by default",
+            "real checkboxes",
+            "`storage`",
+        ] {
+            assert!(spec.description.contains(part), "{part}");
+        }
     }
 }
