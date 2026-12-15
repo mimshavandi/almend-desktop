@@ -145,7 +145,7 @@ The threat: a page (or an ad, a comment, an image's text, a PDF, a title) tells 
 
 ### 8. Delegated and unattended runs
 
-The Twin add-on ([ADR-0020](0020-agent-runtime.md)), jobs and the Node use the **same tools through the same runtime**. Nothing in this ADR is for chat only. For a run with no person watching:
+A delegate add-on (an add-on acting for the person, [ADR-0013](0013-plugin-api.md)), jobs and the Node use the **same tools through the same runtime**. Nothing in this ADR is for chat only. For a run with no person watching:
 - The browser is **headless and ephemeral:** a fresh context per run, never the signed-in profile unless the person chose it for that task.
 - Without a person, the allowed steps are the `read` tier (open pages on the sites the task names, read, find, scroll, screenshot). Anything that would ask (a click that sends, a download, a password) **becomes a held approval** in the approvals inbox and on the paired phone ([ADR-0019](0019-iphone-app.md)), and the run waits or ends. `sensitive` steps have no standing grant here either.
 - A run has budgets (pages, minutes, tokens), set by the person and shown, and the stop works from any paired device.
