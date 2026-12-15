@@ -1283,7 +1283,33 @@ impl Executor {
         )
     }
 
-    /// [`Self::with_ledger_retry`] on the blocking pool (its pauses sleep a thread).
+    /// The claim of a write on the blocking pool. The guard that marks a claimed row unknown
+    /// if the call is dropped is made inside the task, so a call dropped while the claim runs
+    /// still leaves no row `running`: the finished task drops the guard.
+    async fn claim_blocking(
+        &self,
+        cap_id: &str,
+        key: &str,
+        f: impl FnMut(&rusqlite::Connection) -> Result<Claim, ledger::LedgerError> + Send + 'static,
+    ) -> Result<(Claim, Option<ClaimGuard>), ToolError> {
+        let ledger = self.ledger.clone();
+        let (id, key) = (cap_id.to_owned(), key.to_owned());
+        join_ledger(
+            cap_id,
+            tokio::task::spawn_blocking(move || {
+                let claim = run_ledger_retry(&ledger, &id, f)?;
+                let guard = matches!(claim, Claim::Acquired { .. }).then(|| ClaimGuard {
+                    ledger: ledger.clone(),
+                    key,
+                    armed: true,
+                });
+                Ok((claim, guard))
+            })
+            .await,
+        )
+    }
+
+    /// The same retrying write on the blocking pool (its pauses sleep a thread).
     async fn ledger_retry_blocking<T: Send + 'static>(
         &self,
         cap_id: &str,
@@ -1754,8 +1780,8 @@ impl Executor {
                 let (claim_key, claim_id, claim_scope) = (key.clone(), id.clone(), scope.clone());
                 let (claim_args, claim_tag, run_origins) =
                     (call.arguments.clone(), tag.clone(), ctx.origins.clone());
-                match self
-                    .ledger_retry_blocking(&id, move |c| {
+                let (claim, claimed) = self
+                    .claim_blocking(&id, key, move |c| {
                         let origins = match &claim_tag {
                             Some(o) => dn_core::origin::Origins::one(
                                 o.clone(),
@@ -1775,16 +1801,10 @@ impl Executor {
                             &origins,
                         )
                     })
-                    .await?
-                {
-                    Claim::Acquired { attempt } => {
-                        guard = Some(ClaimGuard {
-                            ledger: self.ledger.clone(),
-                            key: key.clone(),
-                            armed: true,
-                        });
-                        attempt
-                    }
+                    .await?;
+                guard = claimed;
+                match claim {
+                    Claim::Acquired { attempt } => attempt,
                     Claim::Replay { output } => {
                         return Ok(ToolOutcome {
                             capability_id: id,
@@ -1874,32 +1894,48 @@ impl Executor {
         });
 
         if let Some(key) = &key {
-            match &result {
-                Ok(out) => {
-                    let v = serde_json::to_value(out)
-                        .map_err(|e| ToolError::new(&id, ToolErrorKind::Ledger, e.to_string()))?;
-                    let (key, origins) = (key.clone(), out.origins.clone());
-                    self.ledger_blocking(&id, move |c| {
-                        ledger::succeed(c, &key, &v)?;
-                        // An add-on tool's output carries what its run read (ADR-0022
-                        // Amendment A): its row goes with that content.
-                        ledger::add_origins(c, &key, &origins)
-                    })
-                    .await?;
-                }
-                Err(e) if e.maybe_executed => {
-                    let (key, msg) = (key.clone(), e.developer_message.clone());
-                    self.ledger_blocking(&id, move |c| ledger::mark_unknown(c, &key, &msg))
-                        .await?;
-                }
-                Err(e) => {
-                    let (key, msg) = (key.clone(), e.developer_message.clone());
-                    self.ledger_blocking(&id, move |c| ledger::fail(c, &key, &msg))
-                        .await?;
-                }
-            }
+            // The write below finishes the row even if this call is dropped while it runs,
+            // so the guard (which would mark the row unknown) stands down first.
             if let Some(g) = guard.as_mut() {
                 g.disarm();
+            }
+            let wrote = async {
+                match &result {
+                    Ok(out) => {
+                        let v = serde_json::to_value(out).map_err(|e| {
+                            ToolError::new(&id, ToolErrorKind::Ledger, e.to_string())
+                        })?;
+                        let (key, origins) = (key.clone(), out.origins.clone());
+                        self.ledger_blocking(&id, move |c| {
+                            ledger::succeed(c, &key, &v)?;
+                            // An add-on tool's output carries what its run read (ADR-0022
+                            // Amendment A): its row goes with that content.
+                            ledger::add_origins(c, &key, &origins)
+                        })
+                        .await
+                    }
+                    Err(e) if e.maybe_executed => {
+                        let (key, msg) = (key.clone(), e.developer_message.clone());
+                        self.ledger_blocking(&id, move |c| ledger::mark_unknown(c, &key, &msg))
+                            .await
+                    }
+                    Err(e) => {
+                        let (key, msg) = (key.clone(), e.developer_message.clone());
+                        self.ledger_blocking(&id, move |c| ledger::fail(c, &key, &msg))
+                            .await
+                    }
+                }
+            }
+            .await;
+            if let Err(e) = wrote {
+                // The result couldn't be written: the row must not stay `running`.
+                let key = key.clone();
+                let _ = self
+                    .ledger_blocking(&id, move |c| {
+                        ledger::mark_unknown(c, &key, "the result couldn't be recorded")
+                    })
+                    .await;
+                return Err(e);
             }
         }
 
@@ -2421,6 +2457,33 @@ mod busy_retry_tests {
             "the runtime was blocked while the write waited"
         );
         let _ = release.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_call_dropped_while_its_claim_runs_leaves_the_row_unknown_not_running() {
+        let (exec, other, dir) = setup();
+        let exec = Arc::new(exec);
+        let e2 = exec.clone();
+        let h = tokio::spawn(async move {
+            e2.claim_blocking("cap", "k", |c| {
+                ledger::claim_tagged(
+                    c,
+                    "k",
+                    "cap",
+                    "scope",
+                    &serde_json::json!({}),
+                    &dn_core::origin::Origins::new(),
+                )
+            })
+            .await
+        });
+        h.abort();
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let row = ledger::get(&other, "k").unwrap();
+        if let Some(row) = row {
+            assert_eq!(row.status, ledger::RunStatus::Unknown);
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 }
