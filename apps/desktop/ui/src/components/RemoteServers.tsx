@@ -3,6 +3,7 @@ import { type RefObject, useCallback, useEffect, useId, useRef, useState } from 
 import type { Api } from "../ipc/commands";
 import {
   errorMessage,
+  type FreePlanPreset,
   type KeyState,
   type ModelCatalog,
   type RemoteModelView,
@@ -15,6 +16,7 @@ import { Badge, Button, EmptyState, ICON, InlineMessage, Switch, TextField } fro
 import { ContextSize } from "./ContextSize";
 import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
+import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine, usePresets } from "./FreePlans";
 
 /** How long Undo stays on the toast after a server is removed (the backend keeps it 15 s). */
 const UNDO_MS = 10_000;
@@ -46,6 +48,7 @@ export function RemoteServersCard({
   const formId = useId();
   const addRef = useRef<HTMLButtonElement>(null);
   const servers = catalog.remote_servers;
+  const presets = usePresets(api);
   const [answering, setAnswering] = useState<RemoteServerView | null>(null);
   const [announce, setAnnounce] = useState("");
   const changeRefs = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -170,6 +173,7 @@ export function RemoteServersCard({
               <span className="dn-help">
                 {s.base_url} · {s.models.length === 1 ? "1 model" : `${s.models.length} models`}
               </span>
+              <PresetLine preset={presets?.find((p) => p.id === s.preset) ?? null} />
               <PlaceHelp
                 server={s}
                 onAnswer={(el) => {
@@ -222,7 +226,14 @@ export function RemoteServersCard({
             </InlineMessage>
           )}
           {s.models.map((m) => (
-            <ModelRow key={m.id} api={api} server={s.name} model={m} onTools={(on) => void setTools(s, m, on)} />
+            <ModelRow
+              key={m.id}
+              api={api}
+              server={s.name}
+              model={m}
+              freeModel={s.preset === "openrouter-free"}
+              onTools={(on) => void setTools(s, m, on)}
+            />
           ))}
         </div>
       ))}
@@ -440,18 +451,43 @@ function CloudNote({ model: m }: { model: RemoteModelView }) {
   return null;
 }
 
+/** A server added from a free plan: its limits and what the provider does with prompts (#854). */
+function PresetLine({ preset }: { preset: FreePlanPreset | null }) {
+  if (preset === null) return null;
+  const use = dataUseFor(preset, undefined);
+  return (
+    <span className="free-plan-data">
+      <span className="dn-help">Free plan · {preset.limits}</span>
+      {use !== null && <DataUseBadge use={use} />}
+    </span>
+  );
+}
+
 function ModelRow({
   api,
   server,
   model: m,
+  freeModel = false,
   onTools,
 }: {
   api: Api;
   server: string;
   model: RemoteModelView;
+  /** An OpenRouter free model: show its host and that its data use is unclear. */
+  freeModel?: boolean;
   onTools: (on: boolean) => void;
 }) {
-  const size = m.embedding ? null : <ContextSize api={api} modelRef={m.model_ref} name={m.id} provider={server} />;
+  const size = (
+    <>
+      {freeModel && (
+        <span className="free-plan-data">
+          <span className="dn-help">{hostsLine(m.hosts)}</span>
+          <DataUseBadge use={OPENROUTER_MODEL_USE} />
+        </span>
+      )}
+      {m.embedding ? null : <ContextSize api={api} modelRef={m.model_ref} name={m.id} provider={server} />}
+    </>
+  );
   if (!m.embedding && !m.tool_support_reported) {
     return (
       <div className="row" data-testid="remote-model" data-model={m.id}>

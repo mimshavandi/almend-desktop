@@ -204,7 +204,7 @@ Decided by the owner: **local voice on the desktop (stages 1 to 3) is free**; **
 | Connected-service text read by a cloud voice without consent | Origin check where text is handed to the voice; local voice otherwise, and the UI says so |
 | Audio intercepted between phone or gadget and Node | Mutual TLS with pinned keys on a direct path; HPKE-sealed clips through the Relay; the Relay sees sizes and timing only |
 | A stolen gadget asks the Node for private data | Device key in the gadget's encrypted flash with secure boot; per-device scope; low-risk approvals only; revocable from any device |
-| A model file is swapped or tampered with | Pinned revision and SHA-256 from the catalogue (ADR-0011) |
+| A model file is swapped or tampered with | Pinned revision and SHA-256 from the catalogue (ADR-0011), hashed in full once per run before the helper loads it. Someone who can write the models folder as the same user is otherwise out of scope, but no cache on disk may stand in for that hash, as one would make it easy to bypass (#834) |
 | GPL code linked into Almend | Piper and espeak-ng not linked; Kokoro only without espeak-ng; `cargo deny` for crates, plus a CI check that fails on any espeak-ng symbol or data file in the build or a catalogue entry; ONNX Runtime built from source or pinned by hash |
 | A voice turn from speech in the room runs tools that send data out or write memory | Voice turns need an on-screen OK for those tools (§4.3) |
 | Someone else speaks to an unlocked phone or the gadget | No speaker verification (stated); scope limits on the gadget; approvals on screen with Face ID |

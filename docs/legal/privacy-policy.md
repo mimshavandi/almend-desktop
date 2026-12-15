@@ -171,7 +171,7 @@ The [contact form](https://almend.ai/contact/) sends your name, your email addre
 
 **Downloads:** the installers are served by GitHub, not by almend.ai. When you download one, your browser connects to `github.com`, which sends it on to `release-assets.githubusercontent.com`. GitHub sees your IP address, the file you ask for, and standard request headers, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). No GitHub account is needed.
 
-The only scripts are on two pages. The one on the [download page](https://almend.ai/download/) reads which system your browser reports, to suggest the right installer, and sends nothing anywhere. The page lists every installer without it. The one on the [contact page](https://almend.ai/contact/) records when the page was opened, so that forms sent within 3 seconds, which only bots do, can be ignored. It sends nothing and stores nothing, and the form works without it.
+The only scripts are on two pages. The one on the [download page](https://almend.ai/download/) reads which system your browser reports, to suggest the right installer, and sends nothing anywhere. The page lists every installer without it. The one on the [contact page](https://almend.ai/contact/) records when the page was opened, so that forms sent within 3 seconds, which only bots do, can be ignored. It sends nothing and stores nothing, and the form works without it. Other pages carry a small block of data for search engines (structured data). It never runs and sends nothing.
 
 We don't sell personal data, use it for advertising or make automated decisions about you, including profiling.
 

@@ -62,7 +62,12 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   `ConnectCallback` and their answers).
 /// - 5: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
 ///   Node" §3a), and `HeldItem.origins`.
-pub const PROTOCOL_MINOR: u16 = 7;
+/// - 8: a redaction of a message the peer already holds is applied by the Node and by
+///   devices (ADR-0022); an older peer skips it.
+pub const PROTOCOL_MINOR: u16 = 8;
+/// The first minor that applies a removal sent after the message: a device sends its earlier
+/// removals again once the Node it talks to is at this minor or later.
+pub const REMOVAL_MINOR: u16 = 8;
 /// The first minor with `SetPaused`: a desktop sends it only to a Node at this minor or later.
 pub const PAUSE_MINOR: u16 = 4;
 /// The first minor with the add-on messages: a device sends them only to a Node at this

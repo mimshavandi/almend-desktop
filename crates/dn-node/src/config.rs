@@ -437,7 +437,7 @@ pub fn secret_env_vars(vars: impl IntoIterator<Item = (OsString, OsString)>) -> 
         .filter(|k| {
             let upper = k.to_ascii_uppercase();
             SECRET_VARS.contains(&upper.as_str())
-                || (upper.starts_with("DEMIOS_")
+                || (upper.starts_with("ALMEND_")
                     && upper
                         .split('_')
                         .any(|w| ["KEY", "TOKEN", "SECRET", "PASSWORD", "PASSPHRASE"].contains(&w)))
@@ -593,15 +593,15 @@ mod tests {
         let vars = [
             ("OPENAI_API_KEY", "sk-test"),
             ("PATH", "/usr/bin"),
-            ("DEMIOS_PROVIDER_KEY", "x"),
-            ("DEMIOS_DATA_DIR", "/var/lib/demios"),
-            ("DEMIOS_KEYBOARD_LAYOUT", "de"),
+            ("ALMEND_PROVIDER_KEY", "x"),
+            ("ALMEND_DATA_DIR", "/var/lib/demios"),
+            ("ALMEND_KEYBOARD_LAYOUT", "de"),
             ("HF_TOKEN", ""),
         ]
         .map(|(k, v)| (OsString::from(k), OsString::from(v)));
         assert_eq!(
             secret_env_vars(vars),
-            ["DEMIOS_PROVIDER_KEY", "OPENAI_API_KEY"]
+            ["ALMEND_PROVIDER_KEY", "OPENAI_API_KEY"]
         );
     }
 

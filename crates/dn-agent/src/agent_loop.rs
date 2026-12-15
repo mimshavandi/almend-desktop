@@ -411,7 +411,9 @@ async fn run(
                 None => break,
                 Some(Err(e)) => {
                     call_span.record(gen_ai::ERROR_TYPE, error_kind(&e));
-                    tracing::warn!(parent: &call_span, error = %e, "model call failed");
+                    // The kind only: a provider's error can echo the request, and the
+                    // request can hold mail. The full text goes only to the person.
+                    tracing::warn!(parent: &call_span, error = error_kind(&e), "model call failed");
                     return Err(e);
                 }
                 Some(Ok(StreamEvent::TextDelta { text: t })) => {

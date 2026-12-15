@@ -15,7 +15,7 @@
 //   node scripts/licenses.mjs --if-available
 //                                        skip with a warning when cargo-about is missing, unless
 //                                        this is a release build: `tauri build` without --debug
-//                                        (TAURI_ENV_DEBUG=false) or DEMIOS_REQUIRE_LICENSES=1
+//                                        (TAURI_ENV_DEBUG=false) or ALMEND_REQUIRE_LICENSES=1
 //   node scripts/licenses.mjs --check    generate into memory and validate only (CI)
 
 import { execFileSync } from "node:child_process";
@@ -32,7 +32,7 @@ const outFile = join(appDir, "ui", "src", "generated", "licenses.json");
 
 /** A release build must ship the list; dev, test and debug builds may skip it. */
 export function listRequired(env = process.env, args = new Set()) {
-  if (env.DEMIOS_REQUIRE_LICENSES === "1") return true;
+  if (env.ALMEND_REQUIRE_LICENSES === "1") return true;
   // `tauri build` sets TAURI_ENV_DEBUG for beforeBuildCommand: "false" for release builds.
   if (env.TAURI_ENV_DEBUG === "false") return true;
   return !args.has("--if-available");
@@ -125,7 +125,7 @@ function rustLicences() {
         join(appDir, "Cargo.toml"),
         // The build's cargo features (e.g. `updater` for direct downloads, T-STORE-08), so the
         // list matches what that build contains.
-        ...(process.env.DEMIOS_FEATURES ? ["--features", process.env.DEMIOS_FEATURES] : []),
+        ...(process.env.ALMEND_FEATURES ? ["--features", process.env.ALMEND_FEATURES] : []),
         "--output-file",
         outPath,
       ],

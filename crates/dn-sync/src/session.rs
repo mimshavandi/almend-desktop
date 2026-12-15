@@ -436,7 +436,11 @@ pub async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         return Err(SyncError::Removed);
     }
 
-    // 3. Local edits.
+    // 3. Local edits. A Node that applies removals gets this device's earlier ones again.
+    if ch.peer_minor() >= crate::transport::REMOVAL_MINOR {
+        let conn = lock(dev.db)?;
+        crate::records::resend_removals(&conn, ch.peer_minor())?;
+    }
     dev.pump(&group, &mut report).await?;
 
     // 4. What the Node lacks.
@@ -592,6 +596,13 @@ pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) 
             crate::membership::delete_key(store, &chain.group(), epoch)?;
         }
     }
+    clear(conn)
+}
+
+/// The part of [`reset`] that needs no Node: what sync kept in the database. For a pairing
+/// record that can't be read, so its Node's key (and with it the group) can't be found: the
+/// group keys in the secret store stay, as nothing names them.
+pub fn clear(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "SAVEPOINT sync_reset;
          DELETE FROM sync_vector; DELETE FROM sync_seen; DELETE FROM sync_inbox;

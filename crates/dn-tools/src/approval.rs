@@ -145,6 +145,21 @@ impl ApprovalGate {
         }
     }
 
+    /// Forgets the "allow for this chat" grant of one capability in one scope, if any.
+    pub fn forget_grant(&self, scope: &str, capability_id: &str) {
+        if let Ok(mut g) = self.grants.lock() {
+            g.remove(&(scope.to_owned(), capability_id.to_owned()));
+        }
+    }
+
+    /// Forgets the grants of one capability in every scope: its permission changed, so what
+    /// the person allowed no longer applies.
+    pub fn forget_capability(&self, capability_id: &str) {
+        if let Ok(mut g) = self.grants.lock() {
+            g.retain(|(_, cap)| cap != capability_id);
+        }
+    }
+
     /// Forget "allow for this chat" grants for capabilities starting with `prefix` (e.g.
     /// `mcp.<server>.` when a server is removed or points somewhere new).
     pub fn clear_capability_prefix(&self, prefix: &str) {
