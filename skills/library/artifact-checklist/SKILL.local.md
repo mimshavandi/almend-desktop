@@ -63,7 +63,7 @@ export default function Checklist() {
   return (
     <main style={{ colorScheme: "light dark", background: "Canvas", color: "CanvasText", font: "16px/1.5 system-ui", padding: 16 }}>
       <h1>My list</h1>
-      <p data-testid="progress">{done} of {items.length} done</p>
+      <p role="status" data-testid="progress">{done} of {items.length} done</p>
       <div>
         <label htmlFor="new-item">New item </label>
         <input id="new-item" value={draft} onChange={(e) => setDraft(e.target.value)} onKeyDown={(e) => e.key === "Enter" && add()} />
