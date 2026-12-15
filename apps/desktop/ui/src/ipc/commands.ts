@@ -3,6 +3,8 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ActivityFilter,
+  ActivityView,
   FreePlanPreset,
   Region,
   VoiceSettings,
@@ -131,6 +133,9 @@ interface Commands {
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
   delete_all_local_data: { args: Record<string, never>; ret: null };
+  list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
+  delete_activity: { args: Record<string, never>; ret: null };
+  set_activity_full_text: { args: { on: boolean }; ret: null };
   local_data_summary: { args: Record<string, never>; ret: LocalDataSummary };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
@@ -384,6 +389,10 @@ export const api = {
   /** Deletes chats, settings, tool history, models, keychain entries and window storage. */
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
+  listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
+  /** "Delete activity": every row, and the fingerprint key. */
+  deleteActivity: () => call("delete_activity", {}),
+  setActivityFullText: (on: boolean) => call("set_activity_full_text", { on }),
   listMcpServers: () => call("list_mcp_servers", {}),
   /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
   sandboxPermissionStatus: () => call("sandbox_permission_status", {}),

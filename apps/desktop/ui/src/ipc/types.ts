@@ -1644,3 +1644,44 @@ export interface VoiceStatus {
   languages: string[];
   max_seconds_choices: number[];
 }
+
+// ---- Activity (#897)
+
+export type ActivityWho =
+  | { kind: "chat"; id: string | null }
+  | { kind: "addon"; id: string; name: string; job: string | null };
+export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held";
+export type ActivityResult = "done" | "refused" | "failed";
+
+export interface ActivityRow {
+  id: number;
+  at_ms: number;
+  source: string;
+  capability_id: string;
+  title: string;
+  server_id: string;
+  risk: string;
+  who: ActivityWho;
+  approval: ActivityApproval | null;
+  outcome: ActivityResult;
+  reason: string | null;
+  /** Null for a Sensitive tool's call unless full text is on, and for a removed one. */
+  arguments: string | null;
+  fingerprint: string | null;
+  chat_title: string | null;
+}
+
+export interface ActivityFilter {
+  who_kind: "chat" | "addon" | null;
+  outcome: ActivityResult | null;
+  text: string | null;
+  before_id: number | null;
+}
+
+export interface ActivityView {
+  entries: ActivityRow[];
+  more: boolean;
+  keep_full_text: boolean;
+  /** Calls since Almend started that couldn't be listed. */
+  unrecorded: number;
+}

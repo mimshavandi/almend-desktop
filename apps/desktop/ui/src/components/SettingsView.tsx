@@ -34,6 +34,7 @@ import {
 import { ConfirmDialog } from "./ConfirmDialog";
 import { AddonsPage } from "./Addons";
 import { Licences } from "./Licences";
+import { ActivityLog } from "./ActivityLog";
 import { ConnectCard } from "./Connect";
 import { McpServersCard } from "./McpServers";
 import { SandboxPermissionCard } from "./SandboxPermission";
@@ -995,6 +996,8 @@ function GeneralPage({
           )}
         </ul>
       </section>
+
+      <ActivityLog api={api} />
 
       <section className="card" aria-labelledby="help-h">
         <h2 id="help-h">Help and legal</h2>

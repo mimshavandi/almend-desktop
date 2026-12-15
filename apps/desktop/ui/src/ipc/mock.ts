@@ -5,6 +5,7 @@
 import type { Api } from "./commands";
 import { mockAddons } from "./mockAddons";
 import type {
+  ActivityRow,
   FreePlanPreset,
   VoiceSettings,
   VoiceStatus,
@@ -723,6 +724,8 @@ export function createMockApi(): Api {
   let approvalSink: ((e: ToolEvent) => void) | null = null;
   const waiting = new Map<string, { prompt: ApprovalPrompt; done: (d: ApprovalDecision) => void }>();
   const unknown: UnknownOutcome[] = [];
+  const activityRows: ActivityRow[] = [];
+  let activityFullText = false;
 
   /** "write …" messages simulate a tool call that needs approval. */
   const toolTurn = (cid: string, a: StoredMessage, q: string, onEvent: (e: ChatEvent) => void) => {
@@ -1872,6 +1875,24 @@ export function createMockApi(): Api {
       if (src === undefined) throw { code: "not_found", message: `No version ${to}.` };
       x.versions.push({ ...src, n: x.versions.length + 1, parent_n: to, author: "user", model: null, message_id: null, created_at: iso() });
       return structuredClone(x);
+    },
+    listActivity: async (f) => {
+      const rows = activityRows.filter(
+        (r) =>
+          (f.who_kind === null || r.who.kind === f.who_kind) &&
+          (f.outcome === null || r.outcome === f.outcome) &&
+          (f.text === null || r.title.toLowerCase().includes(f.text.toLowerCase())) &&
+          (f.before_id === null || r.id < f.before_id),
+      );
+      return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
+    },
+    deleteActivity: async () => {
+      activityRows.length = 0;
+      return null;
+    },
+    setActivityFullText: async (on) => {
+      activityFullText = on;
+      return null;
     },
     listUnknownOutcomes: async () => [...unknown],
     resolveUnknownOutcome: async (key) => {
