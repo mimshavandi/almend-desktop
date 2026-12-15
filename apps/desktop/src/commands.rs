@@ -680,6 +680,100 @@ pub struct UnknownOutcome {
     pub updated_at_ms: i64,
 }
 
+/// What the Activity screen shows (#897).
+#[derive(Serialize)]
+pub struct ActivityView {
+    pub entries: Vec<ActivityRow>,
+    /// More rows follow the last one.
+    pub more: bool,
+    pub keep_full_text: bool,
+    /// Calls since Almend started that couldn't be listed.
+    pub unrecorded: u64,
+}
+
+#[derive(Serialize)]
+pub struct ActivityRow {
+    #[serde(flatten)]
+    pub entry: dn_tools::activity::Entry,
+    /// The chat's title when the caller was a chat that still exists.
+    pub chat_title: Option<String>,
+}
+
+fn activity_error(e: dn_tools::error::ToolError) -> IpcError {
+    crate::agent::model_error(dn_core::CoreError::from(e))
+}
+
+const ACTIVITY_PAGE: usize = 50;
+
+#[tauri::command]
+pub async fn list_activity(
+    state: AppStateRef<'_>,
+    mut filter: dn_tools::activity::Filter,
+) -> IpcResult<ActivityView> {
+    blocking(&state, move |s| {
+        let exec = tools_executor(s)?;
+        // The search also matches the chat's title, which only the app knows.
+        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+                .into_iter()
+                .filter(|c| c.title.to_lowercase().contains(&t))
+                .map(|c| c.id.to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
+        let mut entries = exec
+            .activity_list(&filter, ACTIVITY_PAGE + 1)
+            .map_err(activity_error)?;
+        let more = entries.len() > ACTIVITY_PAGE;
+        entries.truncate(ACTIVITY_PAGE);
+        let db = s.db()?;
+        let entries = entries
+            .into_iter()
+            .map(|entry| {
+                let chat_title = match &entry.who {
+                    dn_tools::activity::Who::Chat { id: Some(id) } => {
+                        serde_json::from_value::<Id>(serde_json::Value::String(id.clone()))
+                            .ok()
+                            .and_then(|id| store::get_conversation(&db, id).ok())
+                            .map(|c| c.title)
+                    }
+                    _ => None,
+                };
+                ActivityRow { entry, chat_title }
+            })
+            .collect();
+        Ok(ActivityView {
+            entries,
+            more,
+            keep_full_text: exec.activity_keep_full_text().map_err(activity_error)?,
+            unrecorded: exec.activity_unrecorded(),
+        })
+    })
+    .await
+}
+
+/// "Delete activity": every row and the fingerprint key.
+#[tauri::command]
+pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
+    blocking(&state, |s| {
+        tools_executor(s)?
+            .delete_activity()
+            .map(|_| ())
+            .map_err(activity_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_activity_full_text(state: AppStateRef<'_>, on: bool) -> IpcResult<()> {
+    blocking(&state, move |s| {
+        tools_executor(s)?
+            .set_activity_keep_full_text(on)
+            .map_err(activity_error)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn list_unknown_outcomes(
     state: AppStateRef<'_>,

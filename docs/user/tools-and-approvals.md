@@ -121,3 +121,12 @@ A tool server you add to run in the sandbox reads only the folders you list and 
 
 A folder that holds one of these places (say `~/.config`) is allowed, and the prompt that asks before the server starts says that it holds them. The list is a safety net for a mistaken choice, not a guarantee: it is fixed, and a secret kept anywhere else isn't covered. Choose the smallest folder the server needs. The list lives in one place in the app, `SENSITIVE` in `apps/desktop/src/sandbox.rs`.
 
+
+## Activity
+
+In Settings, the Activity card below Privacy lists what your tools did, newest first: when, which tool and service, who asked (a chat or an add-on), how it was allowed, and whether it worked. Reads are listed too. A refused or failed call says why in one line. Each row shows a shortened line of what the tool was given, and **Show** reveals the rest.
+
+- It is kept on this computer for 90 days, then dropped. A deleted chat takes its entries with it, and **Delete activity** removes all of them.
+- The text a tool returned is never kept. Secrets the tool server knows are removed from what it was given, but that doesn't cover everything: what a tool built into Almend was given, or a token the model pasted into a request, can be stored as it was.
+- For a sensitive tool, only a fingerprint of what it was given is kept, unless you turn on **Keep full text for sensitive tools**. Turning it off again removes the text already kept.
+- If a call couldn't be added to the list, a message above it says how many since Almend started or the list was last deleted. The tool still ran.
