@@ -286,6 +286,24 @@ async fn a_deleted_chat_takes_its_activity_rows() {
 }
 
 #[tokio::test]
+async fn a_chat_loses_its_activity_rows_even_when_the_ledger_delete_fails() {
+    let (ex, _rx, db) = fixture().await;
+    ex.execute(
+        &ctx_in("conv-1", dn_core::Id::new()),
+        &call("e", "mcp.fixture.echo", serde_json::json!({"text": "hi"})),
+    )
+    .await
+    .unwrap();
+    db.lock()
+        .unwrap()
+        .execute("DROP TABLE tool_ledger_runs", [])
+        .unwrap();
+    let err = ex.forget_conversation("conv-1").unwrap_err();
+    assert!(err.to_string().to_lowercase().contains("ledger"), "{err}");
+    assert!(rows(&db).is_empty());
+}
+
+#[tokio::test]
 async fn a_call_to_an_unknown_tool_is_listed_with_no_arguments() {
     let (ex, _rx, db) = fixture().await;
     let r = ex

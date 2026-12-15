@@ -417,8 +417,6 @@ impl McpClient {
         refs: &std::collections::BTreeMap<String, crate::config::ValueRef>,
         resolved: &[(String, String)],
     ) {
-        self.secrets_known
-            .store(true, std::sync::atomic::Ordering::SeqCst);
         // Replace, not extend: each (re)connect resolves the full set again.
         if let Ok(mut v) = self.secret_values.lock() {
             *v = resolved
@@ -434,6 +432,10 @@ impl McpClient {
                 })
                 .flatten()
                 .collect();
+            // Only now: a reader that sees `secrets_known` finds the whole list (a poisoned
+            // lock leaves it unset, so nothing is kept).
+            self.secrets_known
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -1045,6 +1047,23 @@ mod tests {
             c.scrub_value(serde_json::json!({"a": 1})),
             Some(serde_json::json!({"a": 1}))
         );
+    }
+
+    #[test]
+    fn the_flag_is_set_only_after_the_list_is_written() {
+        let cfg = crate::config::McpServerConfig::stdio("x", "x", vec![]);
+        let c = std::sync::Arc::new(
+            McpClient::new(cfg, std::sync::Arc::new(crate::MemorySecretStore::new())).unwrap(),
+        );
+        // A poisoned list cannot be written: the flag must then stay unset, so nothing is kept.
+        let c2 = c.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = c2.secret_values.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        c.remember_secrets(&Default::default(), &[]);
+        assert_eq!(c.scrub_value(serde_json::json!({"a": 1})), None);
     }
 
     #[test]
