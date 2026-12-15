@@ -14,10 +14,15 @@ Almend checks the list's signature before showing it. If the check fails, the li
 
 Go to **Settings → Tools** and select **Add tool server**. Give it a name; the ID is suggested from the name and can't change later. Then choose where it runs:
 
-- **On this computer (a program Almend starts):** enter the command, its arguments and any environment variables. The program runs with your permissions, so add only programs you trust.
+- **On this computer (a program Almend starts):** enter the command, its arguments and any environment variables, then choose how it runs (see below).
 - **Remote (an HTTPS address):** enter the server address and any headers. If the server needs you to sign in with an account, turn on **Sign in with the server's account (OAuth)**.
 
 Mark a variable or header as secret, such as an API token, and its value goes into your system keychain. It is never shown again; leave a saved one empty to keep it. Names that look like secrets are marked secret for you.
+
+**How it runs.** Under **How it runs**, **Sandboxed** is selected for a new server. A sandboxed server can read only the folders you list (and its own program's folder), write only in its own folder, and reach only the hosts you list; with none, it has no internet. The other choice, **Run without sandbox**, is labelled "Runs with your full access": the program can read and change your files and reach the internet, like any program you start yourself. Choose it only for a program you trust, and it's never chosen for you. A server added in an earlier version, before the sandbox existed, asks you to choose before it can start.
+
+- **macOS and Linux:** the sandbox works on macOS, and on Linux with kernel 6.2 or later (Landlock ABI 3) with Landlock switched on. On an older kernel, or one with Landlock off or not built in, it says so and doesn't start the server.
+- **Windows:** there is no sandbox yet, so a sandboxed server doesn't start there. Remote servers work as before.
 
 Select **Add tool server** to save. The server connects, and its row shows **Connected** with the number of tools, or why it failed.
 
