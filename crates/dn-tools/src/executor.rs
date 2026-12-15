@@ -244,6 +244,8 @@ pub struct Executor {
     ledger: Arc<Mutex<rusqlite::Connection>>,
     /// Where the activity list's fingerprint key lives (the OS keychain in the app).
     activity_keys: Mutex<Option<Arc<dyn crate::secrets::SecretStore>>>,
+    /// Held while the fingerprint key is read, made or removed: one key at a time.
+    activity_key_lock: Mutex<()>,
     /// Calls whose activity row couldn't be written, since the list was last deleted.
     activity_unrecorded: std::sync::atomic::AtomicU64,
     retry: RetryPolicy,
@@ -433,6 +435,7 @@ impl Executor {
             tokens: TokenBook::default(),
             ledger,
             activity_keys: Mutex::new(None),
+            activity_key_lock: Mutex::new(()),
             activity_unrecorded: std::sync::atomic::AtomicU64::new(0),
             retry: RetryPolicy::default(),
             diagnostics: Mutex::default(),
@@ -1800,6 +1803,7 @@ impl Executor {
     /// the keychain fails: a Sensitive row then has no fingerprint (never a weaker one).
     fn activity_key(&self, create: bool) -> Option<String> {
         let store = self.activity_keys.lock().ok()?.clone()?;
+        let _one_at_a_time = self.activity_key_lock.lock().ok()?;
         match store.get(ACTIVITY_KEY_ID) {
             Ok(Some(k)) => Some(k),
             Ok(None) if create => {
@@ -1815,6 +1819,10 @@ impl Executor {
         let Some(store) = self.activity_keys.lock().ok().and_then(|s| s.clone()) else {
             return Ok(());
         };
+        let _one_at_a_time = self
+            .activity_key_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         store.delete(ACTIVITY_KEY_ID).map_err(|e| {
             ToolError::new(
                 "activity",

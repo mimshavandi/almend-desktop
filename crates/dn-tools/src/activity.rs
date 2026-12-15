@@ -236,11 +236,10 @@ pub fn set_keep_full_text(conn: &Connection, on: bool) -> Result<(), ActivityErr
     Ok(())
 }
 
-/// A tool became Sensitive: its earlier rows lose their arguments, unless full text is on.
+/// A tool became Sensitive: its earlier rows lose their arguments.
 pub fn blank_arguments(conn: &Connection, capability_id: &str) -> Result<usize, ActivityError> {
-    if keep_full_text(conn)? {
-        return Ok(0);
-    }
+    // Even with full text on: the rows were kept under the earlier tier, and turning full
+    // text off later only blanks rows marked Sensitive.
     Ok(conn.execute(
         "UPDATE tool_activity SET arguments = NULL WHERE capability_id = ?1",
         [capability_id],
