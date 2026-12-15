@@ -1174,6 +1174,20 @@ describe("App", () => {
       expect(modelCalls).toHaveLength(1);
     });
 
+    it("a chat whose model is gone offers Choose another model, which opens the picker", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      api.sendMessage = async () => {
+        throw { code: "model_unavailable", message: "This chat's model isn't available. Choose another model.", recovery: [] };
+      };
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      fireEvent.click(await screen.findByRole("button", { name: "Choose another model" }));
+      expect(await screen.findByRole("menu")).toBeTruthy();
+    });
+
     it("can't switch while a reply streams", async () => {
       const { api } = fakeApi();
       withModels(api);

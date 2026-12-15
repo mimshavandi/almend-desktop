@@ -68,6 +68,8 @@ interface Props {
   onConnect: () => void;
   /** Opens the chat's model picker (#878): from a provider's limit message. */
   onChooseModel?: () => void;
+  /** The error is that the chat's model can't answer: it offers the picker. */
+  modelGone?: boolean;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
   onKeychain: () => void;
   /** Approval requests of this conversation (shown inline, never auto-allowed). */
@@ -346,7 +348,16 @@ export function ChatView(p: Props) {
             />
           ))}
           {p.error !== null && (
-            <InlineMessage tone="error">
+            <InlineMessage
+              tone="error"
+              action={
+                p.modelGone === true && p.onChooseModel !== undefined ? (
+                  <Button size="sm" onClick={p.onChooseModel}>
+                    Choose another model
+                  </Button>
+                ) : undefined
+              }
+            >
               {p.error}
               {p.consent != null && (
                 <span className="consent-actions">

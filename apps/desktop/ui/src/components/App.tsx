@@ -54,6 +54,9 @@ type View =
   | { kind: "project"; id: Id | "new" }
   | { kind: "addon"; addon: string; view: string };
 
+/** Errors that mean the chat's model can't answer now; they offer "Choose another model". */
+const MODEL_GONE = ["model_unavailable", "model_source_required"];
+
 export function App({ api = realApi }: { api?: Api }) {
   configureSources(api.messageSources, api.knowledgeStatus);
   return (
@@ -127,8 +130,11 @@ function Shell({ api }: { api: Api }) {
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
   const pickModelRef = useRef<(ref: string) => Promise<void>>(async () => undefined);
+  // The chat's own model can't answer (gone, or no key): the error offers the picker (#878).
+  const [modelGone, setModelGone] = useState(false);
   const failed = (e: unknown) => {
     setError(errorMessage(e));
+    setModelGone(isIpcError(e) && MODEL_GONE.includes(e.code));
     const c = isIpcError(e) ? e.consent : undefined;
     setConsent(c?.server_id != null ? { server_id: c.server_id, name: c.name } : null);
   };
@@ -1183,6 +1189,7 @@ function Shell({ api }: { api: Api }) {
             model={chatModelRef}
             error={error}
             consent={consent}
+            modelGone={modelGone}
             onAllowConsent={() => setConsentOpen(true)}
             onChooseLocal={() => goSettings({ section: "models", tab: "device" })}
             composerRef={composerRef}

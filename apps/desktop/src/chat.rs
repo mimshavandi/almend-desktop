@@ -200,8 +200,12 @@ fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRe
     let conv = store::get_conversation(&*state.db()?, conversation_id)?;
     conv.model
         .map(|m| {
-            m.parse::<ModelRef>()
-                .map_err(|_| IpcError::invalid(format!("This chat's model ({m}) isn't known.")))
+            m.parse::<ModelRef>().map_err(|_| {
+                IpcError::new(
+                    "model_unavailable",
+                    format!("This chat's model ({m}) isn't available. Choose another model."),
+                )
+            })
         })
         .transpose()
 }
@@ -3643,6 +3647,22 @@ mod tests {
             "invalid_input"
         );
         assert_eq!(model_of(&st, conv.id).as_deref(), Some("local:dev-fake"));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_chat_whose_model_is_gone_says_so_and_writes_nothing() {
+        let st = two_models(0);
+        let conv = st.create_conversation().unwrap();
+        store::set_conversation_model(&st.db().unwrap(), conv.id, "local:removed").unwrap();
+        let (_e, s) = sink();
+        let e = send(&st, conv.id, "hi".into(), s).unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        assert_eq!(count(&st, conv.id), 0);
+        // Another model can be chosen for it.
+        set_model(&st, conv.id, "local:other").unwrap();
+        let (_e, s) = sink();
+        send(&st, conv.id, "hi".into(), s).unwrap();
+        wait_idle(&st, conv.id).await;
     }
 
     #[test]
