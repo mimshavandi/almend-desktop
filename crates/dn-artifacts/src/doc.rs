@@ -409,6 +409,25 @@ pub struct Checked {
 }
 
 impl Checked {
+    /// The hash of every image the document names, in order.
+    pub fn assets(&self) -> Vec<&str> {
+        fn walk<'a>(blocks: &'a [Block], out: &mut Vec<&'a str>) {
+            for b in blocks {
+                match b {
+                    Block::Image { asset, .. } => out.push(asset),
+                    Block::List { items, .. } => items.iter().for_each(|i| walk(i, out)),
+                    Block::Quote { content, .. } | Block::Callout { content, .. } => {
+                        walk(content, out)
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let mut out = Vec::new();
+        walk(&self.doc.blocks, &mut out);
+        out
+    }
+
     /// The canonical JSON that is stored.
     pub fn to_json(&self) -> String {
         serde_json::to_string(&self.doc).expect("a Doc always serialises")
@@ -843,7 +862,11 @@ fn href_byte(b: u8) -> bool {
 fn valid_mailto(rest: &str) -> bool {
     let (to, query) = rest.split_once('?').unwrap_or((rest, ""));
     let q = query.to_ascii_lowercase();
+    // One recipient: a comma or semicolon (Outlook's separator) would name several.
     !to.is_empty()
+        && !to.contains([',', ';'])
+        && !to.to_ascii_lowercase().contains("%2c")
+        && !to.to_ascii_lowercase().contains("%3b")
         && !rest.to_ascii_lowercase().contains("%0d")
         && !rest.to_ascii_lowercase().contains("%0a")
         && q.split('&')
@@ -1087,6 +1110,10 @@ mod tests {
             assert!(run(&link(ok), Author::User).is_ok(), "{ok}");
         }
         for bad in [
+            "mailto:a@b.example,c@d.example",
+            "mailto:a@b.example%2Cc@d.example",
+            "mailto:a@b.example;c@d.example",
+            "mailto:a@b.example%3Bc@d.example",
             "mailto:a@b.example?bcc=c@d.example",
             "mailto:a@b.example?body=x%0D%0ABcc:c",
             "mailto:?subject=x",

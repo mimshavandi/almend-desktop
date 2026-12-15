@@ -447,7 +447,8 @@ async fn removing_an_add_on_removes_its_tools_and_grants() {
     assert!(!ex.gate().is_satisfied(
         "conv:conv",
         "plugin.notes.save",
-        ApprovalPolicy::AskOncePerConversation
+        ApprovalPolicy::AskOncePerConversation,
+        RiskTier::LowWrite
     ));
 }
 
