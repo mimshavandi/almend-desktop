@@ -902,11 +902,13 @@ pub fn save(conn: &rusqlite::Connection, chain: &Chain) -> Result<()> {
     let sp = dn_store::savepoint(conn, "sync_membership_save")?;
     match save_entries(conn, chain) {
         Ok(()) => {
-            sp.release(conn)?;
+            sp.release()?;
             Ok(())
         }
         Err(e) => {
-            sp.rollback(conn)?;
+            if let Err(re) = sp.rollback() {
+                eprintln!("membership save: rolling back failed: {re}");
+            }
             Err(e)
         }
     }

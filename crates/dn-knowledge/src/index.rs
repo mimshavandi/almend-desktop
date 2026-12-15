@@ -661,42 +661,59 @@ fn corrupt(e: impl std::fmt::Display) -> rusqlite::Error {
 /// depend on dn-store): with no transaction open it is `BEGIN IMMEDIATE`, since a bare
 /// `SAVEPOINT` there is deferred and fails at once as busy if it read before another
 /// connection to the file wrote; inside a caller's transaction it is a savepoint.
-struct Nest {
+struct Nest<'c> {
+    conn: &'c Connection,
     outer: bool,
+    done: bool,
 }
 
-impl Nest {
-    fn begin(conn: &Connection) -> rusqlite::Result<Self> {
+impl<'c> Nest<'c> {
+    fn begin(conn: &'c Connection) -> rusqlite::Result<Self> {
         let outer = conn.is_autocommit();
         conn.execute_batch(if outer {
             "BEGIN IMMEDIATE"
         } else {
             "SAVEPOINT knowledge_origin"
         })?;
-        Ok(Self { outer })
+        Ok(Self {
+            conn,
+            outer,
+            done: false,
+        })
     }
 
-    fn release(self, conn: &Connection) -> rusqlite::Result<()> {
-        conn.execute_batch(if self.outer {
+    fn release(mut self) -> rusqlite::Result<()> {
+        let r = self.conn.execute_batch(if self.outer {
             "COMMIT"
         } else {
             "RELEASE knowledge_origin"
-        })
-        .inspect_err(|_| {
-            let _ = self.undo(conn);
-        })
+        });
+        if r.is_ok() {
+            self.done = true;
+        }
+        r
     }
 
-    fn rollback(self, conn: &Connection) -> rusqlite::Result<()> {
-        self.undo(conn)
+    fn rollback(mut self) -> rusqlite::Result<()> {
+        self.done = true;
+        self.undo()
     }
 
-    fn undo(&self, conn: &Connection) -> rusqlite::Result<()> {
-        conn.execute_batch(if self.outer {
+    fn undo(&self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(if self.outer {
             "ROLLBACK"
         } else {
             "ROLLBACK TO knowledge_origin; RELEASE knowledge_origin"
         })
+    }
+}
+
+/// Rolls back if neither `release` nor `rollback` ran (an early return, a panic).
+impl Drop for Nest<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.undo();
+        }
     }
 }
 
@@ -748,11 +765,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     })();
     match r {
         Ok(n) => {
-            sp.release(conn)?;
+            sp.release()?;
             Ok(n)
         }
         Err(e) => {
-            let _ = sp.rollback(conn);
+            let _ = sp.rollback();
             Err(e)
         }
     }
@@ -978,6 +995,18 @@ mod origin_tests {
 
     fn mail() -> OriginId {
         OriginId::mcp("gmail").unwrap()
+    }
+
+    #[test]
+    fn a_nest_dropped_unended_rolls_back_so_a_panic_leaves_no_transaction_open() {
+        let c = db();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _nest = Nest::begin(&c).unwrap();
+            assert!(!c.is_autocommit());
+            panic!("a step failed");
+        }));
+        assert!(r.is_err());
+        assert!(c.is_autocommit());
     }
 
     fn tag(generation: u32, first_at_ms: i64) -> Origins {

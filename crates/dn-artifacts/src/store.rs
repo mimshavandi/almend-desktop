@@ -1328,11 +1328,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     })();
     match r {
         Ok(n) => {
-            sp.release(conn)?;
+            sp.release()?;
             Ok(n)
         }
         Err(e) => {
-            let _ = sp.rollback(conn);
+            let _ = sp.rollback();
             Err(e)
         }
     }

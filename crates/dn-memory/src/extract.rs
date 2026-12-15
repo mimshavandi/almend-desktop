@@ -534,11 +534,11 @@ pub async fn supersede_for(
     let sp = dn_store::savepoint(conn, "memory_supersede").map_err(MemoryError::from)?;
     for id in &ids {
         if let Err(e) = store::supersede(conn, id, &item.id) {
-            let _ = sp.rollback(conn);
+            let _ = sp.rollback();
             return Err(e.into());
         }
     }
-    sp.release(conn).map_err(MemoryError::from)?;
+    sp.release().map_err(MemoryError::from)?;
     Ok(ids)
 }
 

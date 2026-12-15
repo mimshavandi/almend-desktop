@@ -45,11 +45,11 @@ pub(crate) fn atomic<T>(conn: &Connection, f: impl FnOnce() -> Result<T>) -> Res
     let sp = dn_store::savepoint(conn, "memory_op")?;
     match f() {
         Ok(v) => {
-            sp.release(conn)?;
+            sp.release()?;
             Ok(v)
         }
         Err(e) => {
-            let _ = sp.rollback(conn);
+            let _ = sp.rollback();
             Err(e)
         }
     }

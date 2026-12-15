@@ -580,9 +580,9 @@ pub fn replace_tagged(
     let sp = dn_store::savepoint(conn, "held_replace")?;
     let r = replace_in(conn, plugin, id, arguments, origins, now);
     if r.is_ok() {
-        sp.release(conn)?;
-    } else {
-        sp.rollback(conn)?;
+        sp.release()?;
+    } else if let Err(re) = sp.rollback() {
+        eprintln!("held replace: rolling back failed: {re}");
     }
     r
 }

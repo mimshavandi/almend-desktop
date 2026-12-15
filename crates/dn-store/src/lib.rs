@@ -135,11 +135,15 @@ fn apply_pragmas(conn: &mut Connection) -> Result<()> {
 }
 
 /// What [`savepoint`] began: a whole `BEGIN IMMEDIATE` transaction when the connection had
-/// none open, otherwise a savepoint inside the caller's.
+/// none open, otherwise a savepoint inside the caller's. Dropped without
+/// [`release`](Self::release) or [`rollback`](Self::rollback) (an early return, a panic), it
+/// rolls back, so the connection is never left holding the write lock.
 #[must_use = "end it with release or rollback"]
-pub struct Savepoint {
+pub struct Savepoint<'c> {
+    conn: &'c Connection,
     name: &'static str,
     outer: bool,
+    done: bool,
 }
 
 /// Starts a unit of work that nests. With no transaction open it is `BEGIN IMMEDIATE`, which
@@ -149,41 +153,58 @@ pub struct Savepoint {
 /// caller's transaction it is a plain savepoint. End it with [`Savepoint::release`] or
 /// [`Savepoint::rollback`], which commit or roll back the whole transaction when this
 /// one began it.
-pub fn savepoint(conn: &Connection, name: &'static str) -> rusqlite::Result<Savepoint> {
+pub fn savepoint<'c>(conn: &'c Connection, name: &'static str) -> rusqlite::Result<Savepoint<'c>> {
     let outer = conn.is_autocommit();
     if outer {
         conn.execute_batch("BEGIN IMMEDIATE")?;
     } else {
         conn.execute_batch(&format!("SAVEPOINT {name}"))?;
     }
-    Ok(Savepoint { name, outer })
+    Ok(Savepoint {
+        conn,
+        name,
+        outer,
+        done: false,
+    })
 }
 
-impl Savepoint {
+impl Savepoint<'_> {
     /// Keeps the work: `COMMIT` when this began the transaction, else `RELEASE`. If that
     /// fails, the work is rolled back, so the connection is never left inside it.
-    pub fn release(self, conn: &Connection) -> rusqlite::Result<()> {
+    pub fn release(mut self) -> rusqlite::Result<()> {
         let sql = if self.outer {
             "COMMIT".to_string()
         } else {
             format!("RELEASE {}", self.name)
         };
-        conn.execute_batch(&sql).inspect_err(|_| {
-            let _ = self.undo(conn);
-        })
+        let r = self.conn.execute_batch(&sql);
+        if r.is_ok() {
+            self.done = true;
+        }
+        r
     }
 
     /// Drops the work: `ROLLBACK` when this began the transaction, else back to the savepoint.
-    pub fn rollback(self, conn: &Connection) -> rusqlite::Result<()> {
-        self.undo(conn)
+    pub fn rollback(mut self) -> rusqlite::Result<()> {
+        self.done = true;
+        self.undo()
     }
 
-    fn undo(&self, conn: &Connection) -> rusqlite::Result<()> {
+    fn undo(&self) -> rusqlite::Result<()> {
         if self.outer {
-            conn.execute_batch("ROLLBACK")
+            self.conn.execute_batch("ROLLBACK")
         } else {
             let n = self.name;
-            conn.execute_batch(&format!("ROLLBACK TO {n}; RELEASE {n}"))
+            self.conn
+                .execute_batch(&format!("ROLLBACK TO {n}; RELEASE {n}"))
+        }
+    }
+}
+
+impl Drop for Savepoint<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.undo();
         }
     }
 }
@@ -285,7 +306,7 @@ mod tests {
         let sp = savepoint(&c, "unit").unwrap();
         assert!(!c.is_autocommit());
         c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
-        sp.release(&c).unwrap();
+        sp.release().unwrap();
         // The transaction ended: the row is kept and nothing is left open.
         assert!(c.is_autocommit());
         assert_eq!(rows(&c), 1);
@@ -296,7 +317,7 @@ mod tests {
         let c = probe();
         let sp = savepoint(&c, "unit").unwrap();
         c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
-        sp.rollback(&c).unwrap();
+        sp.rollback().unwrap();
         assert!(c.is_autocommit());
         assert_eq!(rows(&c), 0);
     }
@@ -308,16 +329,36 @@ mod tests {
         c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
         let kept = savepoint(&c, "unit").unwrap();
         c.execute("INSERT INTO probe VALUES (2)", []).unwrap();
-        kept.release(&c).unwrap();
+        kept.release().unwrap();
         assert!(!c.is_autocommit());
         let dropped = savepoint(&c, "unit").unwrap();
         c.execute("INSERT INTO probe VALUES (3)", []).unwrap();
-        dropped.rollback(&c).unwrap();
+        dropped.rollback().unwrap();
         // Only the dropped unit went; the caller's transaction is still its own to end.
         assert!(!c.is_autocommit());
         assert_eq!(rows(&c), 2);
         c.execute_batch("ROLLBACK").unwrap();
         assert_eq!(rows(&c), 0);
+    }
+
+    #[test]
+    fn a_savepoint_dropped_unended_rolls_back_so_a_panic_leaves_nothing_open() {
+        let c = probe();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _sp = savepoint(&c, "unit").unwrap();
+            c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+            panic!("a step failed");
+        }));
+        assert!(r.is_err());
+        assert!(c.is_autocommit());
+        assert_eq!(rows(&c), 0);
+        // Inside a caller's transaction, only the unit goes.
+        c.execute_batch("BEGIN").unwrap();
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        drop(savepoint(&c, "unit").unwrap());
+        assert!(!c.is_autocommit());
+        assert_eq!(rows(&c), 1);
+        c.execute_batch("ROLLBACK").unwrap();
     }
 
     #[test]
@@ -336,7 +377,7 @@ mod tests {
             err,
             rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DatabaseBusy
         ));
-        sp.release(&main).unwrap();
+        sp.release().unwrap();
         extra
             .execute("INSERT INTO tool_ledger_entries VALUES ('a')", [])
             .unwrap();
