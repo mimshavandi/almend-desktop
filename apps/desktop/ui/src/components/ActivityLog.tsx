@@ -50,10 +50,19 @@ function timeLabel(ms: number): string {
   return new Date(ms).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
 }
 
+const SEARCH_DELAY_MS = 250;
+const TOAST_MS = 4000;
+const PREVIEW_CHARS = 80;
+
+function preview(text: string): string {
+  const one = text.replace(/\s+/g, " ");
+  return one.length > PREVIEW_CHARS ? `${one.slice(0, PREVIEW_CHARS)}…` : one;
+}
+
 /**
- * Settings › Privacy › Activity (#897): a read-only list of what tools did, who asked and
- * who allowed it. Kept 90 days on this computer. The only way to remove entries is
- * "Delete activity".
+ * Settings › Privacy › Activity (#897): a card of its own right below Privacy, with a
+ * read-only list of what tools did, who asked and who allowed it. Kept 90 days on this
+ * computer. The only way to remove entries is "Delete activity".
  */
 export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: () => Date }) {
   const [filter, setFilter] = useState<ActivityFilter>(NO_FILTER);
@@ -65,22 +74,47 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
   const [deleting, setDeleting] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [search, setSearch] = useState("");
+  // Only the newest request may change what is shown: a late answer to an older filter, or
+  // a "Show more" the filter has since left behind, is dropped.
+  const seq = useRef(0);
   const deleteRef = useRef<HTMLButtonElement>(null);
   const filtered = filter.who_kind !== null || filter.outcome !== null || (filter.text ?? "") !== "";
 
   const load = useCallback(
     async (f: ActivityFilter, append: boolean) => {
+      const mine = ++seq.current;
+      setLoading(true);
       try {
         const v = await api.listActivity(f);
+        if (mine !== seq.current) return;
         setView(v);
         setRows((prev) => (append ? [...prev, ...v.entries] : v.entries));
         setError(null);
       } catch (e) {
-        setError(errorMessage(e));
+        if (mine === seq.current) setError(errorMessage(e));
+      } finally {
+        if (mine === seq.current) setLoading(false);
       }
     },
     [api],
   );
+
+  // The search waits for a pause in typing before it asks.
+  useEffect(() => {
+    const t = setTimeout(
+      () => setFilter((f) => ((f.text ?? "") === search ? f : { ...f, text: search === "" ? null : search })),
+      SEARCH_DELAY_MS,
+    );
+    return () => clearTimeout(t);
+  }, [search]);
+
+  useEffect(() => {
+    if (toast === null) return;
+    const t = setTimeout(() => setToast(null), TOAST_MS);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     void load({ ...filter, before_id: null }, false);
@@ -134,8 +168,8 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         <TextField
           label="Search tools and chats"
           type="search"
-          value={filter.text ?? ""}
-          onChange={(e) => setFilter({ ...filter, text: e.target.value === "" ? null : e.target.value })}
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
         />
         <label htmlFor="activity-who" className="dn-label">
           Who asked
@@ -197,13 +231,19 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       {view !== null && view.unrecorded > 0 && (
         <InlineMessage tone="warning">
           Some activity couldn't be recorded ({view.unrecorded} {view.unrecorded === 1 ? "call" : "calls"} since Almend
-          started). The tools still ran, but these calls aren't listed here.
+          started or the list was last deleted). The tools still ran, but these calls aren't listed here.
         </InlineMessage>
       )}
       {view === null && error === null && (
-        <div aria-label="Loading activity">
+        <div role="status">
+          <span className="dn-visually-hidden">Loading activity…</span>
           <Skeleton /> <Skeleton /> <Skeleton />
         </div>
+      )}
+      {view !== null && loading && (
+        <p className="dn-help" role="status">
+          Loading…
+        </p>
       )}
       {empty && !filtered && (
         <EmptyState title="Nothing yet">When a tool runs, it shows up here.</EmptyState>
@@ -211,7 +251,13 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       {empty && filtered && (
         <div>
           <p className="dn-help">No activity matches.</p>
-          <Button variant="ghost" onClick={() => setFilter(NO_FILTER)}>
+          <Button
+            variant="ghost"
+            onClick={() => {
+              setSearch("");
+              setFilter(NO_FILTER);
+            }}
+          >
             Clear filters
           </Button>
         </div>
@@ -231,13 +277,14 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
                 </span>
                 <Badge tone={RESULT[r.outcome].tone}>{RESULT[r.outcome].label}</Badge>
                 {r.reason !== null && <span className="dn-help">{r.reason}</span>}
+                {r.arguments !== null && !open.has(r.id) && <span className="dn-help">{preview(r.arguments)}</span>}
                 <Button variant="ghost" aria-expanded={open.has(r.id)} onClick={() => toggle(r.id)}>
                   {open.has(r.id) ? "Hide" : "Show"}
-                  <span className="sr-only"> what {r.title} was given</span>
+                  <span className="dn-visually-hidden"> what {r.title} was given</span>
                 </Button>
                 {open.has(r.id) &&
                   (r.arguments !== null ? (
-                    <pre className="dn-mono">{r.arguments}</pre>
+                    <pre className="tool-args">{r.arguments}</pre>
                   ) : r.fingerprint !== null ? (
                     <p className="dn-help">Sensitive · fingerprint {r.fingerprint}. The full text isn't kept.</p>
                   ) : (
@@ -249,7 +296,7 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
         </div>
       ))}
       {view?.more === true && rows.length > 0 && (
-        <Button onClick={() => void load({ ...filter, before_id: rows[rows.length - 1]!.id }, true)}>Show more</Button>
+        <Button disabled={loading} onClick={() => void load({ ...filter, before_id: rows[rows.length - 1]!.id }, true)}>Show more</Button>
       )}
       {toast !== null && (
         <p className="dn-help" role="status">

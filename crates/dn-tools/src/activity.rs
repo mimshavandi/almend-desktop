@@ -349,8 +349,13 @@ pub struct Filter {
     /// `chat` or `addon`.
     pub who_kind: Option<String>,
     pub outcome: Option<Outcome>,
-    /// Matches the tool's name, its server, an add-on's name or a job's name.
+    /// Matches the tool's name, its server, an add-on's name, a job's name, or a chat the
+    /// app named in `chat_ids`.
     pub text: Option<String>,
+    /// Chats whose title matches `text` (the app knows titles, this store doesn't). Set by
+    /// the app, never read from the screen.
+    #[serde(skip)]
+    pub chat_ids: Vec<String>,
     /// Only rows older than this id (the page before).
     pub before_id: Option<i64>,
 }
@@ -365,6 +370,7 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
                 .replace('_', "\\_")
         )
     });
+    let chat_ids = serde_json::to_string(&f.chat_ids).unwrap_or_else(|_| "[]".into());
     let mut stmt = conn.prepare(
         "SELECT id, at_ms, source, capability_id, title, server_id, risk, who_kind, who_id,
                 who_name, job_name, approval, result, reason, arguments, fingerprint
@@ -372,7 +378,9 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
          WHERE (?1 IS NULL OR who_kind = ?1)
            AND (?2 IS NULL OR result = ?2)
            AND (?3 IS NULL OR title LIKE ?3 ESCAPE '\\' OR capability_id LIKE ?3 ESCAPE '\\'
-                OR who_name LIKE ?3 ESCAPE '\\' OR job_name LIKE ?3 ESCAPE '\\')
+                OR server_id LIKE ?3 ESCAPE '\\'
+                OR who_name LIKE ?3 ESCAPE '\\' OR job_name LIKE ?3 ESCAPE '\\'
+                OR (who_kind = 'chat' AND who_id IN (SELECT value FROM json_each(?6))))
            AND (?4 IS NULL OR id < ?4)
          ORDER BY id DESC LIMIT ?5",
     )?;
@@ -382,7 +390,8 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
             f.outcome.map(Outcome::as_str),
             like,
             f.before_id,
-            limit as i64
+            limit as i64,
+            chat_ids
         ],
         |r| {
             let kind: String = r.get(7)?;
@@ -643,6 +652,7 @@ mod tests {
         let c = db();
         let mut a = entry(RiskTier::Read, serde_json::json!({}));
         a.title = "Search issues".into();
+        a.server_id = "zeta".into();
         record(&c, &a, 1).unwrap();
         let mut b = entry(RiskTier::LowWrite, serde_json::json!({}));
         b.who = Who::Addon {
@@ -685,6 +695,30 @@ mod tests {
             })
             .len(),
             0
+        );
+        // A chat the app named (its title matched) is found, and so is a server id.
+        let found = only(Filter {
+            text: Some("planning".into()),
+            chat_ids: vec!["conv-1".into()],
+            ..Default::default()
+        });
+        assert_eq!(found.len(), 1);
+        assert!(matches!(&found[0].who, Who::Chat { id: Some(i) } if i == "conv-1"));
+        assert_eq!(
+            only(Filter {
+                text: Some("planning".into()),
+                ..Default::default()
+            })
+            .len(),
+            0
+        );
+        assert_eq!(
+            only(Filter {
+                text: Some("zeta".into()),
+                ..Default::default()
+            })
+            .len(),
+            1
         );
         let newest = only(Filter::default())[0].id;
         assert_eq!(

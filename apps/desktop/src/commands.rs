@@ -708,10 +708,19 @@ const ACTIVITY_PAGE: usize = 50;
 #[tauri::command]
 pub async fn list_activity(
     state: AppStateRef<'_>,
-    filter: dn_tools::activity::Filter,
+    mut filter: dn_tools::activity::Filter,
 ) -> IpcResult<ActivityView> {
     blocking(&state, move |s| {
         let exec = tools_executor(s)?;
+        // The search also matches the chat's title, which only the app knows.
+        filter.chat_ids = match filter.text.as_deref().map(str::to_lowercase) {
+            Some(t) if !t.is_empty() => store::list_conversations(&*s.db()?)?
+                .into_iter()
+                .filter(|c| c.title.to_lowercase().contains(&t))
+                .map(|c| c.id.to_string())
+                .collect(),
+            _ => Vec::new(),
+        };
         let mut entries = exec
             .activity_list(&filter, ACTIVITY_PAGE + 1)
             .map_err(activity_error)?;

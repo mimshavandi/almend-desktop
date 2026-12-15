@@ -69,6 +69,37 @@ describe("ActivityLog", () => {
     expect(screen.getByText(/Sensitive · fingerprint 7f3a9c21d4e5b6a7/)).toBeTruthy();
   });
 
+  it("waits for a pause in typing before it searches", async () => {
+    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }));
+    render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
+    await screen.findByText("When a tool runs, it shows up here.");
+    const box = screen.getByLabelText("Search tools and chats");
+    fireEvent.change(box, { target: { value: "z" } });
+    fireEvent.change(box, { target: { value: "zz" } });
+    expect(list).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ text: "zz" }));
+  });
+
+  it("drops a late answer to an older filter", async () => {
+    const view = (title: string) => ({ entries: [row({ id: 1, title })], more: false, keep_full_text: false, unrecorded: 0 });
+    let release: (v: ReturnType<typeof view>) => void = () => {};
+    const list = vi
+      .fn()
+      .mockResolvedValueOnce(view("First"))
+      .mockImplementationOnce(() => new Promise((r) => (release = r)))
+      .mockResolvedValue(view("Third"));
+    render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
+    await screen.findByText("First");
+    fireEvent.click(screen.getByRole("switch", { name: /Keep full text/ }));
+    fireEvent.change(screen.getByLabelText("Search tools and chats"), { target: { value: "q" } });
+    expect(await screen.findByText("Third")).toBeTruthy();
+    release(view("Stale"));
+    await new Promise((r) => setTimeout(r, 20));
+    expect(screen.queryByText("Stale")).toBeNull();
+    expect(screen.getByText("Third")).toBeTruthy();
+  });
+
   it("says when nothing was recorded, and when a filter matches nothing", async () => {
     const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }));
     render(<ActivityLog api={api({}, { listActivity: list } as Partial<Api>)} />);
@@ -83,7 +114,7 @@ describe("ActivityLog", () => {
   it("warns when calls couldn't be recorded, with the count, and hides it at zero", async () => {
     const { unmount } = render(<ActivityLog api={api({ unrecorded: 3 })} />);
     expect(
-      await screen.findByText(/Some activity couldn't be recorded \(3 calls since Almend started\)\. The tools still ran, but these calls aren't listed here\./),
+      await screen.findByText(/Some activity couldn't be recorded \(3 calls since Almend started or the list was last deleted\)\. The tools still ran, but these calls aren't listed here\./),
     ).toBeTruthy();
     unmount();
     render(<ActivityLog api={api({ unrecorded: 0 })} />);
@@ -91,7 +122,7 @@ describe("ActivityLog", () => {
     expect(screen.queryByText(/couldn't be recorded/)).toBeNull();
   });
 
-  it("deletes everything after a confirmation, and toggles full text", async () => {
+  it("deletes everything after a confirmation, and toggles full text", { timeout: 15000 }, async () => {
     const a = api({ entries: [row({})] });
     render(<ActivityLog now={() => NOW} api={a} />);
     await screen.findByText("Create issue");
@@ -104,6 +135,7 @@ describe("ActivityLog", () => {
     fireEvent.click(buttons[buttons.length - 1]!);
     await waitFor(() => expect(a.deleteActivity).toHaveBeenCalled());
     expect(await screen.findByText("Activity deleted")).toBeTruthy();
+    await waitFor(() => expect(screen.queryByText("Activity deleted")).toBeNull(), { timeout: 6000 });
   });
 
   it("shows a load error with Retry", async () => {
