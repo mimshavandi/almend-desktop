@@ -4,6 +4,12 @@ declare module "runtime:*" {
   export default code;
 }
 
+// The design tokens' light `:root` block (scripts/build.mjs).
+declare module "runtime:tokens" {
+  const css: string;
+  export default css;
+}
+
 // The library set's import map (bare name → `/lib/…`), written by scripts/libs.mjs.
 declare module "runtime:importmap" {
   const imports: Record<string, string>;
