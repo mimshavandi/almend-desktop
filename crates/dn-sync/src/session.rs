@@ -590,13 +590,23 @@ async fn fetch_snapshot<S: AsyncRead + AsyncWrite + Unpin>(
 /// Ends sync on a device that leaves its Node (unpair, forget, Delete all): deletes the
 /// group keys this device holds for `node`, and everything sync kept, so nothing of the
 /// old group is sent or applied again. The records themselves stay.
-pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) -> Result<()> {
-    if let Some(chain) = crate::membership::load(conn, node)? {
-        for epoch in 0..=chain.epoch() {
-            crate::membership::delete_key(store, &chain.group(), epoch)?;
+///
+/// A stored chain that can't be read (`Protocol`: damaged, or not the chain `node` started)
+/// can't be checked against `node`, so it goes the way of [`reset_unreadable`]: Forget must
+/// finish. Returns what that returns: `false` when some group keys may remain.
+pub fn reset(conn: &Connection, store: &dyn SecretStore, node: &PublicIdentity) -> Result<bool> {
+    match crate::membership::load(conn, node) {
+        Ok(Some(chain)) => {
+            for epoch in 0..=chain.epoch() {
+                crate::membership::delete_key(store, &chain.group(), epoch)?;
+            }
         }
+        Ok(None) => {}
+        Err(SyncError::Protocol(_)) => return reset_unreadable(conn, store),
+        Err(e) => return Err(e),
     }
-    clear(conn)
+    clear(conn)?;
+    Ok(true)
 }
 
 /// [`reset`] for a pairing record that can't be read, so the Node's key can't check the
@@ -1055,6 +1065,143 @@ mod tests {
             .unwrap();
         assert!(!reset_unreadable(&conn, &laptop.store).unwrap());
         assert!(crate::membership::stored_group(&conn).unwrap().is_none());
+    }
+
+    /// A secret store whose second delete fails once, as a locked or denied keychain does.
+    struct FailsOnce {
+        inner: MemoryStore,
+        deletes: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SecretStore for FailsOnce {
+        fn get(
+            &self,
+            id: &dn_secrets::SecretId,
+        ) -> std::result::Result<Option<dn_secrets::Secret>, dn_secrets::SecretError> {
+            self.inner.get(id)
+        }
+        fn set(
+            &self,
+            id: &dn_secrets::SecretId,
+            value: &dn_secrets::Secret,
+        ) -> std::result::Result<(), dn_secrets::SecretError> {
+            self.inner.set(id, value)
+        }
+        fn delete(
+            &self,
+            id: &dn_secrets::SecretId,
+        ) -> std::result::Result<bool, dn_secrets::SecretError> {
+            let n = self
+                .deletes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if n == 1 {
+                return Err(dn_secrets::SecretError::Denied("locked".into()));
+            }
+            self.inner.delete(id)
+        }
+    }
+
+    /// A secret store that fails part-way leaves the chain in place and the error visible;
+    /// the next Forget deletes the rest (#925).
+    #[tokio::test]
+    async fn a_secret_store_that_fails_part_way_is_retried() {
+        let node = Node::new();
+        let laptop = Dev::new();
+        node.add(&laptop);
+        laptop.sync(&node).await.unwrap();
+        let conn = laptop.db.lock().unwrap();
+        let group = node.group.lock().unwrap().chain().group();
+        let store = FailsOnce {
+            inner: MemoryStore::new(),
+            deletes: Default::default(),
+        };
+        for epoch in 0..=1 {
+            let key = crate::envelope::GroupKey::generate(epoch).unwrap();
+            crate::membership::store_key(&store, &group, &key).unwrap();
+        }
+        let has = |e| {
+            crate::membership::load_key(&store, &group, e)
+                .unwrap()
+                .is_some()
+        };
+        assert!(matches!(
+            reset_unreadable(&conn, &store),
+            Err(SyncError::Secrets(_))
+        ));
+        assert!(
+            !has(0) && has(1),
+            "the first delete went, the second failed"
+        );
+        assert!(
+            crate::membership::stored_group(&conn).unwrap().is_some(),
+            "the chain stays, so the keys can still be named"
+        );
+        assert!(reset_unreadable(&conn, &store).unwrap());
+        assert!(!has(0) && !has(1));
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
+    }
+
+    /// A chain that names a group this device holds no keys for deletes nothing else.
+    #[tokio::test]
+    async fn a_chain_naming_a_group_this_device_does_not_hold_deletes_nothing_else() {
+        let node = Node::new();
+        let laptop = Dev::new();
+        node.add(&laptop);
+        laptop.sync(&node).await.unwrap();
+        let conn = laptop.db.lock().unwrap();
+        let group = node.group.lock().unwrap().chain().group();
+        // Only another group's keys are in the store: the device's own were never kept.
+        laptop
+            .store
+            .delete(&dn_secrets::SecretId::device(format!(
+                "group.{}.0",
+                b64::encode(&group.0)
+            )))
+            .unwrap();
+        let other = crate::change::GroupId([9; 16]);
+        for epoch in 0..=2 {
+            let key = crate::envelope::GroupKey::generate(epoch).unwrap();
+            crate::membership::store_key(&laptop.store, &other, &key).unwrap();
+        }
+        assert!(reset_unreadable(&conn, &laptop.store).unwrap());
+        for epoch in 0..=2 {
+            assert!(
+                crate::membership::load_key(&laptop.store, &other, epoch)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        assert!(crate::membership::stored_group(&conn).unwrap().is_none());
+    }
+
+    /// A chain row stored as text, not a blob, is an unreadable entry: Forget finishes, with
+    /// the pairing readable or not, and reports that keys may remain (#925).
+    #[tokio::test]
+    async fn a_chain_row_stored_as_text_does_not_block_forgetting() {
+        for readable in [false, true] {
+            let node = Node::new();
+            let laptop = Dev::new();
+            node.add(&laptop);
+            laptop.sync(&node).await.unwrap();
+            let conn = laptop.db.lock().unwrap();
+            conn.execute("UPDATE sync_membership SET bytes = 'text' WHERE n = 0", [])
+                .unwrap();
+            assert!(matches!(
+                crate::membership::stored_group(&conn),
+                Err(SyncError::Protocol(_))
+            ));
+            let kept = if readable {
+                reset(&conn, &laptop.store, &node.keys.public()).unwrap()
+            } else {
+                reset_unreadable(&conn, &laptop.store).unwrap()
+            };
+            assert!(!kept, "keys may remain, and the caller is told");
+            assert_eq!(held(&conn).unwrap(), Vector::default());
+            let n: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sync_membership", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(n, 0, "readable: {readable}");
+        }
     }
 
     /// Everything synced on a device, to compare devices: chats with their titles and
