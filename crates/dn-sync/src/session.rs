@@ -635,15 +635,15 @@ pub fn reset_unreadable(conn: &Connection, store: &dyn SecretStore) -> Result<bo
 /// The part of [`reset`] that needs no Node: what sync kept in the database. It deletes no
 /// keys; [`reset`] and [`reset_unreadable`] do that first.
 pub fn clear(conn: &Connection) -> Result<()> {
+    let sp = dn_store::savepoint(conn, "sync_reset")?;
     conn.execute_batch(
-        "SAVEPOINT sync_reset;
-         DELETE FROM sync_vector; DELETE FROM sync_seen; DELETE FROM sync_inbox;
+        "DELETE FROM sync_vector; DELETE FROM sync_seen; DELETE FROM sync_inbox;
          DELETE FROM sync_held_authors; DELETE FROM sync_clock; DELETE FROM sync_fields;
          DELETE FROM sync_conflicts; DELETE FROM sync_purged; DELETE FROM sync_scan;
          DELETE FROM sync_outbox; DELETE FROM sync_notices; DELETE FROM sync_envelopes;
-         DELETE FROM sync_membership;
-         RELEASE sync_reset;",
+         DELETE FROM sync_membership;",
     )?;
+    sp.release()?;
     Ok(())
 }
 

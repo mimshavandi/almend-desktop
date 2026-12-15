@@ -577,14 +577,13 @@ pub fn replace_tagged(
 ) -> Result<HeldApproval> {
     // A savepoint, so it also runs inside a caller's transaction (the host checks the
     // add-on's grant in the same one).
-    conn.execute_batch("SAVEPOINT held_replace")?;
+    let sp = dn_store::savepoint(conn, "held_replace")?;
     let r = replace_in(conn, plugin, id, arguments, origins, now);
-    let end = if r.is_ok() {
-        "RELEASE held_replace"
-    } else {
-        "ROLLBACK TO held_replace; RELEASE held_replace"
-    };
-    conn.execute_batch(end)?;
+    if r.is_ok() {
+        sp.release()?;
+    } else if let Err(re) = sp.rollback() {
+        eprintln!("held replace: rolling back failed: {re}");
+    }
     r
 }
 

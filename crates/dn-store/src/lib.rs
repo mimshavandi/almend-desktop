@@ -104,20 +104,25 @@ pub fn open_in_memory(sets: &[MigrationSet]) -> Result<Connection> {
 /// does not exist rather than creating an empty database.
 pub fn open_connection(path: &std::path::Path) -> Result<Connection> {
     use rusqlite::OpenFlags;
-    let conn = Connection::open_with_flags(
+    let mut conn = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE
             | OpenFlags::SQLITE_OPEN_URI
             | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    apply_pragmas(&conn)?;
+    apply_pragmas(&mut conn)?;
     Ok(conn)
 }
 
 /// How long a connection waits for another connection's write lock before `SQLITE_BUSY`.
 pub const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
-fn apply_pragmas(conn: &Connection) -> Result<()> {
+fn apply_pragmas(conn: &mut Connection) -> Result<()> {
+    // A transaction takes the write lock when it starts. A deferred one that read first and
+    // wrote later fails at once with SQLITE_BUSY (no busy timeout applies) when another
+    // connection to the file, such as the tool ledger's, committed in between; this way it
+    // waits its turn instead.
+    conn.set_transaction_behavior(rusqlite::TransactionBehavior::Immediate);
     conn.pragma_update(None, "foreign_keys", true)?;
     // WAL lets readers and one writer on separate connections proceed together.
     // In-memory databases ignore it, which is fine.
@@ -127,6 +132,81 @@ fn apply_pragmas(conn: &Connection) -> Result<()> {
     conn.pragma_update(None, "secure_delete", true)?;
     conn.busy_timeout(BUSY_TIMEOUT)?;
     Ok(())
+}
+
+/// What [`savepoint`] began: a whole `BEGIN IMMEDIATE` transaction when the connection had
+/// none open, otherwise a savepoint inside the caller's. Dropped without
+/// [`release`](Self::release) or [`rollback`](Self::rollback) (an early return, a panic), it
+/// rolls back, so the connection is never left holding the write lock.
+#[must_use = "end it with release or rollback"]
+pub struct Savepoint<'c> {
+    conn: &'c Connection,
+    name: &'static str,
+    outer: bool,
+    done: bool,
+}
+
+/// Starts a unit of work that nests. With no transaction open it is `BEGIN IMMEDIATE`, which
+/// takes the write lock up front: a bare `SAVEPOINT` there is a deferred transaction, and one
+/// that reads before it writes fails at once as busy (no timeout applies) when another
+/// connection to the file, like the tool ledger's, committed in between. Inside a
+/// caller's transaction it is a plain savepoint. End it with [`Savepoint::release`] or
+/// [`Savepoint::rollback`], which commit or roll back the whole transaction when this
+/// one began it.
+pub fn savepoint<'c>(conn: &'c Connection, name: &'static str) -> rusqlite::Result<Savepoint<'c>> {
+    let outer = conn.is_autocommit();
+    if outer {
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+    } else {
+        conn.execute_batch(&format!("SAVEPOINT {name}"))?;
+    }
+    Ok(Savepoint {
+        conn,
+        name,
+        outer,
+        done: false,
+    })
+}
+
+impl Savepoint<'_> {
+    /// Keeps the work: `COMMIT` when this began the transaction, else `RELEASE`. If that
+    /// fails, the work is rolled back, so the connection is never left inside it.
+    pub fn release(mut self) -> rusqlite::Result<()> {
+        let sql = if self.outer {
+            "COMMIT".to_string()
+        } else {
+            format!("RELEASE {}", self.name)
+        };
+        let r = self.conn.execute_batch(&sql);
+        if r.is_ok() {
+            self.done = true;
+        }
+        r
+    }
+
+    /// Drops the work: `ROLLBACK` when this began the transaction, else back to the savepoint.
+    pub fn rollback(mut self) -> rusqlite::Result<()> {
+        self.done = true;
+        self.undo()
+    }
+
+    fn undo(&self) -> rusqlite::Result<()> {
+        if self.outer {
+            self.conn.execute_batch("ROLLBACK")
+        } else {
+            let n = self.name;
+            self.conn
+                .execute_batch(&format!("ROLLBACK TO {n}; RELEASE {n}"))
+        }
+    }
+}
+
+impl Drop for Savepoint<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.undo();
+        }
+    }
 }
 
 /// Copies the WAL into the main file and truncates it, so content deleted by the last
@@ -199,14 +279,146 @@ mod tests {
             .unwrap();
         assert_eq!(runs, crate::migrations().len() as i64 + 1);
         // A reader on one connection does not block a writer on the other.
-        let tx = main.unchecked_transaction().unwrap();
-        let _: i64 = tx
+        main.execute_batch("BEGIN DEFERRED").unwrap();
+        let _: i64 = main
             .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
             .unwrap();
         extra
             .execute("INSERT INTO tool_ledger_entries (id) VALUES ('b')", [])
             .unwrap();
-        drop(tx);
+        main.execute_batch("COMMIT").unwrap();
+    }
+
+    fn probe() -> Connection {
+        let c = open_in_memory(&[]).unwrap();
+        c.execute_batch("CREATE TABLE probe (x INTEGER)").unwrap();
+        c
+    }
+
+    fn rows(c: &Connection) -> i64 {
+        c.query_row("SELECT COUNT(*) FROM probe", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_savepoint_outside_a_transaction_is_a_whole_one_that_commits_on_release() {
+        let c = probe();
+        let sp = savepoint(&c, "unit").unwrap();
+        assert!(!c.is_autocommit());
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        sp.release().unwrap();
+        // The transaction ended: the row is kept and nothing is left open.
+        assert!(c.is_autocommit());
+        assert_eq!(rows(&c), 1);
+    }
+
+    #[test]
+    fn a_savepoint_outside_a_transaction_rolls_all_back_and_ends_it() {
+        let c = probe();
+        let sp = savepoint(&c, "unit").unwrap();
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        sp.rollback().unwrap();
+        assert!(c.is_autocommit());
+        assert_eq!(rows(&c), 0);
+    }
+
+    #[test]
+    fn a_savepoint_inside_a_transaction_leaves_the_callers_transaction_open() {
+        let c = probe();
+        c.execute_batch("BEGIN").unwrap();
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        let kept = savepoint(&c, "unit").unwrap();
+        c.execute("INSERT INTO probe VALUES (2)", []).unwrap();
+        kept.release().unwrap();
+        assert!(!c.is_autocommit());
+        let dropped = savepoint(&c, "unit").unwrap();
+        c.execute("INSERT INTO probe VALUES (3)", []).unwrap();
+        dropped.rollback().unwrap();
+        // Only the dropped unit went; the caller's transaction is still its own to end.
+        assert!(!c.is_autocommit());
+        assert_eq!(rows(&c), 2);
+        c.execute_batch("ROLLBACK").unwrap();
+        assert_eq!(rows(&c), 0);
+    }
+
+    #[test]
+    fn a_savepoint_dropped_unended_rolls_back_so_a_panic_leaves_nothing_open() {
+        let c = probe();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _sp = savepoint(&c, "unit").unwrap();
+            c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+            panic!("a step failed");
+        }));
+        assert!(r.is_err());
+        assert!(c.is_autocommit());
+        assert_eq!(rows(&c), 0);
+        // Inside a caller's transaction, only the unit goes.
+        c.execute_batch("BEGIN").unwrap();
+        c.execute("INSERT INTO probe VALUES (1)", []).unwrap();
+        drop(savepoint(&c, "unit").unwrap());
+        assert!(!c.is_autocommit());
+        assert_eq!(rows(&c), 1);
+        c.execute_batch("ROLLBACK").unwrap();
+    }
+
+    #[test]
+    fn a_savepoint_outside_a_transaction_makes_another_connection_wait() {
+        const LEDGER: &[&str] = &["CREATE TABLE tool_ledger_entries (id TEXT PRIMARY KEY)"];
+        let dir = temp();
+        let path = dir.0.join("db.sqlite3");
+        let main = open(&path, &[MigrationSet::new("tool_ledger", LEDGER)]).unwrap();
+        let extra = open_connection(&path).unwrap();
+        extra.busy_timeout(std::time::Duration::ZERO).unwrap();
+        let sp = savepoint(&main, "unit").unwrap();
+        let err = extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('a')", [])
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            rusqlite::Error::SqliteFailure(f, _) if f.code == rusqlite::ErrorCode::DatabaseBusy
+        ));
+        sp.release().unwrap();
+        extra
+            .execute("INSERT INTO tool_ledger_entries VALUES ('a')", [])
+            .unwrap();
+    }
+
+    #[test]
+    fn a_transaction_that_reads_then_writes_waits_for_another_connections_writes() {
+        const LEDGER: &[&str] = &["CREATE TABLE tool_ledger_entries (id TEXT PRIMARY KEY)"];
+        let dir = temp();
+        let path = dir.0.join("db.sqlite3");
+        let mut main = open(&path, &[MigrationSet::new("tool_ledger", LEDGER)]).unwrap();
+        let extra = open_connection(&path).unwrap();
+        let writer = std::thread::spawn(move || {
+            for i in 0..300 {
+                extra
+                    .execute(
+                        "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
+                        [format!("x{i}")],
+                    )
+                    .unwrap();
+            }
+        });
+        for i in 0..300 {
+            // Read, then write: a deferred transaction fails here, at once, when the other
+            // connection committed in between.
+            let tx = main.transaction().unwrap();
+            let _: i64 = tx
+                .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
+                .unwrap();
+            tx.execute(
+                "INSERT INTO tool_ledger_entries (id) VALUES (?1)",
+                [format!("m{i}")],
+            )
+            .unwrap();
+            tx.commit().unwrap();
+        }
+        writer.join().unwrap();
+        let n: i64 = main
+            .query_row("SELECT COUNT(*) FROM tool_ledger_entries", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 600);
     }
 
     #[test]

@@ -3,6 +3,7 @@
 //! This is dn-tools' own API. The `dn_agent::ToolExecutor` adapter is a thin shim over
 //! [`Executor::tool_specs`] and [`Executor::execute_with_cancel`].
 
+use crate::activity;
 use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome};
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
@@ -79,6 +80,51 @@ pub struct JobCall {
     /// Capability ids the user set to run without asking for this add-on. Only these run
     /// at once from a job; the `read`-tier default doesn't count (ADR-0013 §2).
     pub auto_tools: Vec<String>,
+}
+
+/// Keychain id of the activity list's fingerprint key.
+const ACTIVITY_KEY_ID: &str = "activity.fingerprint_key";
+
+/// What a call learned about itself on the way, for the activity list.
+#[derive(Default)]
+struct Trace {
+    cap: Option<TraceCap>,
+    approval: Option<activity::Approval>,
+}
+
+struct TraceCap {
+    id: String,
+    title: String,
+    server_id: String,
+    risk: RiskTier,
+}
+
+/// How a failed call shows in the activity list: refused (nothing ran) or failed, and a fixed
+/// line. Never the server's words: they can quote content or a secret.
+fn activity_reason(kind: ToolErrorKind) -> (activity::Outcome, &'static str) {
+    use activity::Outcome::{Failed, Refused};
+    match kind {
+        ToolErrorKind::Denied => (Refused, "Not approved"),
+        ToolErrorKind::Blocked => (Refused, "The tool is turned off"),
+        ToolErrorKind::PermissionChanged => (Refused, "Its permission changed while it waited"),
+        ToolErrorKind::Held => (Refused, "Held for your answer"),
+        ToolErrorKind::Changing => (Refused, "The server changed its tools"),
+        ToolErrorKind::Unavailable => (Refused, "Tools were turned off after an internal error"),
+        ToolErrorKind::NeedsSandboxChoice | ToolErrorKind::NeedsSandboxPermission => {
+            (Refused, "The sandbox isn't set up")
+        }
+        ToolErrorKind::OutcomeUnknown => (Refused, "An earlier call may not have finished"),
+        ToolErrorKind::InFlight => (Refused, "The same call is already running"),
+        ToolErrorKind::InvalidInput => (Failed, "The call had missing or wrong input"),
+        ToolErrorKind::AuthRequired => (Failed, "The account needs to sign in again"),
+        ToolErrorKind::Timeout => (Failed, "The service took too long"),
+        ToolErrorKind::Connection => (Failed, "The service didn't answer"),
+        ToolErrorKind::Cancelled => (Failed, "Stopped"),
+        ToolErrorKind::NotFound => (Failed, "The tool isn't available"),
+        ToolErrorKind::Config => (Failed, "The tool isn't set up correctly"),
+        ToolErrorKind::Ledger => (Failed, "The result couldn't be recorded"),
+        ToolErrorKind::ToolFailed => (Failed, "The tool reported an error"),
+    }
 }
 
 impl CallContext {
@@ -196,6 +242,12 @@ pub struct Executor {
     /// One-time approvals for tools that always need a fresh approval (ADR-0013 §9.4).
     tokens: TokenBook,
     ledger: Arc<Mutex<rusqlite::Connection>>,
+    /// Where the activity list's fingerprint key lives (the OS keychain in the app).
+    activity_keys: Mutex<Option<Arc<dyn crate::secrets::SecretStore>>>,
+    /// Held while the fingerprint key is read, made or removed: one key at a time.
+    activity_key_lock: Mutex<()>,
+    /// Calls whose activity row couldn't be written, since the list was last deleted.
+    activity_unrecorded: std::sync::atomic::AtomicU64,
     retry: RetryPolicy,
     diagnostics: Mutex<std::collections::VecDeque<ToolDiagnostic>>,
     /// Set for good when a lock is found poisoned (#145): the maps behind it, and with them
@@ -277,6 +329,26 @@ impl Drop for ClaimGuard {
 enum Target {
     Mcp(Arc<McpClient>),
     InProcess(Arc<dyn InProcessTool>),
+}
+
+/// How many times a retryable ledger write is tried when SQLite says busy.
+const LEDGER_BUSY_TRIES: u32 = 4;
+
+fn ledger_is_busy(e: &ledger::LedgerError) -> bool {
+    matches!(
+        e,
+        ledger::LedgerError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
+            if f.code == rusqlite::ErrorCode::DatabaseBusy
+    )
+}
+
+fn ledger_tool_error(cap_id: &str, e: ledger::LedgerError) -> ToolError {
+    let kind = if matches!(e, ledger::LedgerError::ArgumentsMismatch(_)) {
+        ToolErrorKind::InvalidInput
+    } else {
+        ToolErrorKind::Ledger
+    };
+    ToolError::new(cap_id, kind, e.to_string())
 }
 
 impl Executor {
@@ -382,6 +454,9 @@ impl Executor {
             gate,
             tokens: TokenBook::default(),
             ledger,
+            activity_keys: Mutex::new(None),
+            activity_key_lock: Mutex::new(()),
+            activity_unrecorded: std::sync::atomic::AtomicU64::new(0),
             retry: RetryPolicy::default(),
             diagnostics: Mutex::default(),
             unavailable: AtomicBool::new(false),
@@ -587,6 +662,7 @@ impl Executor {
         // to change back later), it is gone and the tool asks again.
         for id in &changed {
             self.gate.forget_capability(id);
+            self.blank_activity_if_sensitive(id);
         }
         self.reindex_names();
     }
@@ -882,8 +958,14 @@ impl Executor {
         let unavailable = || CoreError::from(self.unavailable_error(&format!("mcp.{server_id}")));
         let ov = self.rd(&self.overrides).ok_or_else(unavailable)?.clone();
         let mut changed = Vec::new();
+        let mut now_sensitive = Vec::new();
         {
             let mut all = self.wr(&self.capabilities).ok_or_else(unavailable)?;
+            let was_sensitive: HashSet<String> = all
+                .values()
+                .filter(|c| c.server_id == server_id && c.spec.risk == RiskTier::Sensitive)
+                .map(|c| c.spec.id.clone())
+                .collect();
             let before: HashMap<String, _> = all
                 .iter()
                 .filter(|(_, c)| c.server_id == server_id)
@@ -893,6 +975,9 @@ impl Executor {
             for t in &tools {
                 let id = crate::capability::capability_id(server_id, &t.name);
                 let cap = McpCapability::from_tool(server_id, t, ov.get(&id), trusted);
+                if cap.spec.risk == RiskTier::Sensitive && !was_sensitive.contains(&id) {
+                    now_sensitive.push(id.clone());
+                }
                 all.insert(id, cap);
             }
             // A tool that is gone, or has another permission now (its server's annotation
@@ -905,6 +990,10 @@ impl Executor {
         }
         for id in &changed {
             self.gate.forget_capability(id);
+        }
+        // A tool that became Sensitive loses the arguments kept before.
+        for id in now_sensitive {
+            self.blank_activity_if_sensitive(&id);
         }
         self.reindex_names();
         Ok(self
@@ -1103,14 +1192,37 @@ impl Executor {
             .ledger
             .lock()
             .map_err(|_| ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned"))?;
-        f(&conn).map_err(|e| {
-            let kind = if matches!(e, ledger::LedgerError::ArgumentsMismatch(_)) {
-                ToolErrorKind::InvalidInput
-            } else {
-                ToolErrorKind::Ledger
+        f(&conn).map_err(|e| ledger_tool_error(cap_id, e))
+    }
+
+    /// Like [`Self::with_ledger`], for a write that is safe to try again (it changes nothing
+    /// when it fails): a busy failure is retried a few times with a growing pause, and the
+    /// lock is let go between tries. SQLite's own busy wait only polls, so a connection that
+    /// writes back to back can starve this one past it; the pause gives it a gap. Any other
+    /// failure, or one that stays busy, is returned as it is.
+    fn with_ledger_retry<T>(
+        &self,
+        cap_id: &str,
+        mut f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError>,
+    ) -> Result<T, ToolError> {
+        let mut pause = std::time::Duration::from_millis(25);
+        for tries in 1.. {
+            let r = {
+                let conn = self.ledger.lock().map_err(|_| {
+                    ToolError::new(cap_id, ToolErrorKind::Ledger, "ledger lock poisoned")
+                })?;
+                f(&conn)
             };
-            ToolError::new(cap_id, kind, e.to_string())
-        })
+            match r {
+                Err(e) if ledger_is_busy(&e) && tries < LEDGER_BUSY_TRIES => {
+                    std::thread::sleep(pause);
+                    pause *= 4;
+                }
+                Err(e) => return Err(ledger_tool_error(cap_id, e)),
+                Ok(v) => return Ok(v),
+            }
+        }
+        unreachable!("the loop returns")
     }
 
     /// Run a tool call end to end: preflight → (ledger replay) → approval → claim → call
@@ -1144,11 +1256,133 @@ impl Executor {
         cancel: impl std::future::Future<Output = ()> + Send,
     ) -> Result<ToolOutcome, ToolError> {
         let cancel = std::pin::pin!(cancel);
-        let result = self.execute_inner(ctx, call, cancel).await;
+        let mut trace = Trace::default();
+        let result = self.execute_inner(ctx, call, cancel, &mut trace).await;
         if let Err(e) = &result {
             self.record_diagnostic(e);
         }
+        self.record_activity(ctx, call, &trace, &result);
         result
+    }
+
+    /// Adds the call to the activity list (#897). It never fails the call: a write that
+    /// fails is counted ([`Self::activity_unrecorded`]) and shown in the diagnostics, and the
+    /// list says some activity couldn't be recorded. A call that never resolved to a tool
+    /// (an unknown name, or tools turned off) is listed under the name it used, with no
+    /// arguments.
+    fn record_activity(
+        &self,
+        ctx: &CallContext,
+        call: &ToolCall,
+        trace: &Trace,
+        result: &Result<ToolOutcome, ToolError>,
+    ) {
+        let (id, title, server_id, risk) = match &trace.cap {
+            Some(c) => (
+                c.id.clone(),
+                c.title.clone(),
+                c.server_id.clone(),
+                Some(c.risk),
+            ),
+            None => (call.name.clone(), call.name.clone(), String::new(), None),
+        };
+        let (outcome, reason) = match result {
+            Ok(_) => (activity::Outcome::Done, None),
+            Err(e) => {
+                let (outcome, reason) = activity_reason(e.kind);
+                (outcome, Some(reason.to_owned()))
+            }
+        };
+        // Arguments are kept only when the server's secrets are known and scrubbed from them
+        // (a client that hasn't connected yet, or is gone, keeps none), or the tool runs in
+        // this process and has none.
+        let arguments = match (&trace.cap, self.client(&server_id)) {
+            (None, _) => serde_json::Value::Null,
+            (Some(_), Some(c)) => c
+                .scrub_value(call.arguments.clone())
+                .unwrap_or(serde_json::Value::Null),
+            (Some(cap), None) => match self.resolve(&cap.id).map(|c| self.target(&c)) {
+                Some(Ok(Target::InProcess(_))) => call.arguments.clone(),
+                _ => serde_json::Value::Null,
+            },
+        };
+        let tag = self
+            .rd(&self.tagged)
+            .and_then(|t| t.get(&server_id).cloned());
+        let who = match &ctx.origin {
+            CallOrigin::Chat => activity::Who::Chat {
+                id: ctx.conversation_id.clone(),
+            },
+            CallOrigin::Plugin(p) => activity::Who::Addon {
+                id: p.plugin_id.clone(),
+                name: p.name.clone(),
+                job: p.job.as_ref().map(|j| j.name.clone()),
+            },
+        };
+        let entry = activity::NewEntry {
+            capability_id: id.clone(),
+            title,
+            server_id,
+            risk,
+            who,
+            approval: trace.approval,
+            outcome,
+            reason,
+            arguments,
+            origins: ctx.origins.clone(),
+        };
+        let key = if risk == Some(RiskTier::Sensitive) {
+            self.activity_key(true)
+        } else {
+            None
+        };
+        self.write_activity(&id, entry, tag.as_ref(), key.as_deref());
+    }
+
+    /// Adds the row, trying again when SQLite says busy. Best effort: if it still can't be
+    /// written, the call is counted as unrecorded (the list says so) and the call goes on.
+    fn write_activity(
+        &self,
+        id: &str,
+        entry: activity::NewEntry,
+        tag: Option<&dn_core::origin::OriginId>,
+        key: Option<&str>,
+    ) {
+        if let Err(e) = self.with_ledger_retry(id, |c| {
+            let mut entry = entry.clone();
+            // A connected service with a data rule: the row is its content, tagged like the
+            // ledger's.
+            if let Some(o) = tag {
+                let stamp = dn_store::retention::stamp(c, o)
+                    .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?;
+                entry.origins = entry
+                    .origins
+                    .union(&dn_core::origin::Origins::one(o.clone(), stamp));
+            }
+            activity::record(c, &entry, dn_store::now_ms(), key).map_err(|e| match e {
+                activity::ActivityError::Sql(e) => ledger::LedgerError::Sqlite(e),
+                other => ledger::LedgerError::Corrupt(other.to_string()),
+            })
+        }) {
+            self.activity_unrecorded
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            self.record_diagnostic(&ToolError::new(
+                id,
+                ToolErrorKind::Ledger,
+                format!(
+                    "couldn't add the call to the activity list: {}",
+                    e.developer_message
+                ),
+            ));
+        }
+    }
+
+    /// Writes an activity row as a finished call would (for the app's tests of writes beside
+    /// its own transactions).
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn write_activity_for_test(&self, entry: activity::NewEntry) {
+        let id = entry.capability_id.clone();
+        self.write_activity(&id, entry, None, None);
     }
 
     fn record_diagnostic(&self, e: &ToolError) {
@@ -1182,7 +1416,7 @@ impl Executor {
         policy: ApprovalPolicy,
         approval_required: bool,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
-    ) -> Result<(), ToolError> {
+    ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -1207,7 +1441,7 @@ impl Executor {
             }
         };
         match outcome {
-            GateOutcome::AutoAllowed | GateOutcome::Approved => Ok(()),
+            GateOutcome::AutoAllowed | GateOutcome::Approved => Ok(outcome),
             GateOutcome::Denied => Err(ToolError::new(id, ToolErrorKind::Denied, "user denied")),
             GateOutcome::Unanswered => Err(ToolError::new(
                 id,
@@ -1231,6 +1465,7 @@ impl Executor {
         ctx: &CallContext,
         call: &ToolCall,
         mut cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+        trace: &mut Trace,
     ) -> Result<ToolOutcome, ToolError> {
         self.check_available(&call.name)?;
         // Read before resolving, so the capability is never older than the generation it is
@@ -1243,6 +1478,12 @@ impl Executor {
         self.check_available(&call.name)?;
         // The server changed its tools and they aren't reviewed again yet: this call would
         // run on the old definition and approval (#178).
+        trace.cap = Some(TraceCap {
+            id: cap.spec.id.clone(),
+            title: cap.title.clone().unwrap_or_else(|| cap.tool_name.clone()),
+            server_id: cap.server_id.clone(),
+            risk: cap.spec.risk,
+        });
         let seen = before.get(&cap.server_id).copied().unwrap_or(0);
         self.check_fresh(&cap.server_id, &cap.spec.id, seen)?;
         let id = cap.spec.id.clone();
@@ -1366,10 +1607,22 @@ impl Executor {
         };
         let token = match (&ctx.approval, required) {
             // A person already answered this exact call (a held call). Checked below.
-            (Some(t), true) => Some(t.clone()),
+            (Some(t), true) => {
+                trace.approval = Some(activity::Approval::Held);
+                Some(t.clone())
+            }
             (_, required) => {
-                self.ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                let outcome = self
+                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
                     .await?;
+                trace.approval = Some(match (policy, outcome) {
+                    (ApprovalPolicy::Auto, _) if cap.spec.risk == RiskTier::Read => {
+                        activity::Approval::Read
+                    }
+                    (ApprovalPolicy::Auto, _) => activity::Approval::Always,
+                    (_, GateOutcome::AutoAllowed) => activity::Approval::ChatGrant,
+                    _ => activity::Approval::ThisCall,
+                });
                 // For such a tool only a plain Allow once gets here: the token for this one
                 // call, checked right before it runs.
                 required.then(|| self.tokens.mint(binding.clone()))
@@ -1437,7 +1690,7 @@ impl Executor {
             .and_then(|t| t.get(&cap.server_id).cloned());
         let attempt_base = match &key {
             Some(key) => {
-                match self.with_ledger(&id, |c| {
+                match self.with_ledger_retry(&id, |c| {
                     let origins = match &tag {
                         Some(o) => dn_core::origin::Origins::one(
                             o.clone(),
@@ -1591,7 +1844,13 @@ impl Executor {
     /// resolved (T-STORE-11).
     pub fn forget_conversation(&self, conversation_id: &str) -> Result<usize, CoreError> {
         let scope = format!("conv:{conversation_id}");
-        Ok(self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope))?)
+        let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope))?;
+        // The chat's activity rows go with it.
+        self.with_ledger("activity", |c| {
+            activity::delete_for_conversation(c, conversation_id)
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })?;
+        Ok(n)
     }
 
     /// The ledger row for `key`, if any.
@@ -1607,7 +1866,106 @@ impl Executor {
     /// Deletes the whole ledger ("Delete all local data").
     pub fn forget_all(&self) -> Result<usize, CoreError> {
         self.tokens.clear();
-        Ok(self.with_ledger("ledger", ledger::delete_all)?)
+        let n = self.with_ledger("ledger", ledger::delete_all)?;
+        self.with_ledger("activity", |c| {
+            activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })?;
+        self.remove_activity_key()?;
+        self.activity_unrecorded
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        Ok(n)
+    }
+
+    /// Where the activity list's fingerprint key is kept.
+    pub fn set_activity_key_store(&self, store: Arc<dyn crate::secrets::SecretStore>) {
+        if let Ok(mut s) = self.activity_keys.lock() {
+            *s = Some(store);
+        }
+    }
+
+    /// The fingerprint key; made on first use when `create`. `None` without a store or when
+    /// the keychain fails: a Sensitive row then has no fingerprint (never a weaker one).
+    fn activity_key(&self, create: bool) -> Option<String> {
+        let store = self.activity_keys.lock().ok()?.clone()?;
+        let _one_at_a_time = self.activity_key_lock.lock().ok()?;
+        match store.get(ACTIVITY_KEY_ID) {
+            Ok(Some(k)) => Some(k),
+            Ok(None) if create => {
+                let k = activity::new_fingerprint_key().ok()?;
+                store.set(ACTIVITY_KEY_ID, &k).ok()?;
+                Some(k)
+            }
+            _ => None,
+        }
+    }
+
+    fn remove_activity_key(&self) -> Result<(), ToolError> {
+        let Some(store) = self.activity_keys.lock().ok().and_then(|s| s.clone()) else {
+            return Ok(());
+        };
+        let _one_at_a_time = self
+            .activity_key_lock
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        store.delete(ACTIVITY_KEY_ID).map_err(|e| {
+            ToolError::new(
+                "activity",
+                ToolErrorKind::Ledger,
+                format!("fingerprint key: {e}"),
+            )
+        })
+    }
+
+    /// "Delete activity": every row goes and the fingerprint key is replaced on next use, so
+    /// no earlier fingerprint can be matched again. The "full text" choice stays.
+    pub fn delete_activity(&self) -> Result<usize, ToolError> {
+        let n = self.with_ledger("activity", |c| {
+            activity::delete_all(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })?;
+        self.remove_activity_key()?;
+        self.activity_unrecorded
+            .store(0, std::sync::atomic::Ordering::SeqCst);
+        Ok(n)
+    }
+
+    /// Drops activity older than 90 days. Run at start and on a timer.
+    pub fn sweep_activity(&self) -> Result<usize, ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::sweep(c, dn_store::now_ms())
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// How many calls since the list was last deleted couldn't be added to it. The list
+    /// shows this as "Some activity couldn't be recorded".
+    pub fn activity_unrecorded(&self) -> u64 {
+        self.activity_unrecorded
+            .load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Runs `f` on the activity database connection (for the app's tests of what removal
+    /// leaves behind).
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn with_activity_connection<T>(&self, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        f(&self.ledger.lock().unwrap_or_else(|p| p.into_inner()))
+    }
+
+    fn blank_activity_if_sensitive(&self, id: &str) {
+        let sensitive = self
+            .rd(&self.capabilities)
+            .and_then(|c| c.get(id).map(|c| c.spec.risk == RiskTier::Sensitive))
+            .unwrap_or(false);
+        if sensitive
+            && self
+                .with_ledger(id, |c| {
+                    activity::blank_arguments(c, id)
+                        .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+                })
+                .is_err()
+        {
+            self.activity_unrecorded
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
     }
 
     /// The one-time approval for a held call a person allowed (ADR-0013 §9.4): bound to
@@ -1888,5 +2246,74 @@ mod poison_tests {
                 .unwrap_or_else(|p| p.into_inner())
                 .is_empty()
         );
+    }
+}
+
+/// A write that SQLite refuses as busy is tried again, and a busy that stays is the error.
+#[cfg(test)]
+mod busy_retry_tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn setup() -> (Executor, rusqlite::Connection, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("dn-tools-busy-{}", dn_core::Id::new()));
+        let path = dir.join("db.sqlite3");
+        let other = dn_store::open(
+            &path,
+            &[dn_store::MigrationSet::new(
+                "tool_ledger",
+                ledger::migrations(),
+            )],
+        )
+        .unwrap();
+        let mine = dn_store::open_connection(&path).unwrap();
+        // No SQLite wait: the retry is what is tested.
+        mine.busy_timeout(Duration::ZERO).unwrap();
+        let (gate, _rx) = ApprovalGate::new(4);
+        (
+            Executor::new(Arc::new(gate), Arc::new(Mutex::new(mine))),
+            other,
+            dir,
+        )
+    }
+
+    fn write(c: &rusqlite::Connection) -> Result<(), ledger::LedgerError> {
+        c.execute(
+            "INSERT INTO tool_activity_settings (key, value) VALUES ('k', 'v')
+             ON CONFLICT(key) DO NOTHING",
+            [],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_blocked_for_a_moment_goes_through_on_a_later_try() {
+        let (exec, other, dir) = setup();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            other.execute_batch("COMMIT").unwrap();
+            other
+        });
+        exec.with_ledger_retry("x", write).unwrap();
+        let _ = release.join().unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_write_that_stays_busy_fails_with_the_ledger_error() {
+        let (exec, other, dir) = setup();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut tries = 0;
+        let err = exec
+            .with_ledger_retry("x", |c| {
+                tries += 1;
+                write(c)
+            })
+            .unwrap_err();
+        assert_eq!(err.kind, ToolErrorKind::Ledger);
+        assert_eq!(tries, LEDGER_BUSY_TRIES);
+        other.execute_batch("ROLLBACK").unwrap();
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
