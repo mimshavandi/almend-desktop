@@ -173,6 +173,33 @@ pub const MAX_FILE_BYTES: u64 = 64 * 1024;
 
 /// Loads one `SKILL.md`.
 pub fn load(file: &Path) -> Result<ChatSkill, ManifestError> {
+    let text = read_limited(file)?;
+    let folder = file
+        .parent()
+        .and_then(|d| d.file_name())
+        .and_then(|n| n.to_str());
+    parse(file, &text, folder)
+}
+
+/// The file a skill's folder may hold for models that run on this computer: the same front
+/// matter, shorter instructions (#365).
+pub const LOCAL_SKILL_FILE: &str = "SKILL.local.md";
+
+/// The instructions of `<folder>/SKILL.local.md`, or `None` when the skill has no such file.
+/// A file that is there must parse and carry the same `name` as the skill: a bad one is an
+/// error, never quietly replaced by the full text. Only the instructions are used; the
+/// allowlist stays the one in `SKILL.md`.
+pub fn load_local(folder: &Path, skill: &ChatSkill) -> Result<Option<String>, ManifestError> {
+    let file = folder.join(LOCAL_SKILL_FILE);
+    if !file.exists() {
+        return Ok(None);
+    }
+    let text = read_limited(&file)?;
+    let local = parse(&file, &text, Some(&skill.name))?;
+    Ok(Some(local.instructions))
+}
+
+fn read_limited(file: &Path) -> Result<String, ManifestError> {
     let len = std::fs::metadata(file)
         .map_err(|e| ManifestError::one(file, "", format!("can't read: {e}")))?
         .len();
@@ -183,13 +210,8 @@ pub fn load(file: &Path) -> Result<ChatSkill, ManifestError> {
             format!("the file is larger than {} KB", MAX_FILE_BYTES / 1024),
         ));
     }
-    let text = std::fs::read_to_string(file)
-        .map_err(|e| ManifestError::one(file, "", format!("can't read: {e}")))?;
-    let folder = file
-        .parent()
-        .and_then(|d| d.file_name())
-        .and_then(|n| n.to_str());
-    parse(file, &text, folder)
+    std::fs::read_to_string(file)
+        .map_err(|e| ManifestError::one(file, "", format!("can't read: {e}")))
 }
 
 /// Every `SKILL.md` under `dir`, sorted by name. Broken files are returned as errors next
@@ -213,6 +235,31 @@ mod tests {
 
     fn p(text: &str) -> Result<ChatSkill, ManifestError> {
         parse(Path::new("SKILL.md"), text, Some("proofread"))
+    }
+
+    #[test]
+    fn local_file_gives_its_instructions_or_none() {
+        let dir = std::env::temp_dir().join(format!("dn-local-skill-{}", std::process::id()));
+        let folder = dir.join("proofread");
+        std::fs::create_dir_all(&folder).unwrap();
+        let skill = p(OK).unwrap();
+        assert_eq!(load_local(&folder, &skill).unwrap(), None);
+        let local = OK.replace("Check the text.", "Short.");
+        std::fs::write(folder.join(LOCAL_SKILL_FILE), &local).unwrap();
+        assert_eq!(
+            load_local(&folder, &skill).unwrap().as_deref(),
+            Some("Short.")
+        );
+        // A local file of another name, or a broken one, is an error.
+        std::fs::write(
+            folder.join(LOCAL_SKILL_FILE),
+            local.replace("name: proofread", "name: other"),
+        )
+        .unwrap();
+        assert!(load_local(&folder, &skill).is_err());
+        std::fs::write(folder.join(LOCAL_SKILL_FILE), "no front matter").unwrap();
+        assert!(load_local(&folder, &skill).is_err());
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     const OK: &str = "---\nname: proofread\ndescription: Fix spelling.\nallowed-tools: []\n---\n\nCheck the text.\n";

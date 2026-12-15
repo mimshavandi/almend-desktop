@@ -1371,6 +1371,7 @@ dependencies = [
  "dn-runtime",
  "dn-sandbox",
  "dn-secrets",
+ "dn-skillscan",
  "dn-store",
  "dn-sync",
  "dn-tools",
