@@ -58,14 +58,16 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 /// - 4: `SetPaused` and its answers, and `jobs_paused` on `Addons` (ADR-0014 §6a, pause-all).
 /// - 6: the Connect server messages (`ConnectServersRequest`, `ConnectServer`,
 ///   `ConnectRemove` and their answers; design note "Connect on the Node").
+/// - 7: the Node's own sign-in for a Connect server (`ConnectSigninStart`,
+///   `ConnectCallback` and their answers).
 /// - 5: `HeldAnswer` and its answers (`dn-held-answer v1`, design note "Connect on the
 ///   Node" §3a), and `HeldItem.origins`.
-/// - 7: a redaction of a message the peer already holds is applied by the Node and by
+/// - 8: a redaction of a message the peer already holds is applied by the Node and by
 ///   devices (ADR-0022); an older peer skips it.
-pub const PROTOCOL_MINOR: u16 = 7;
+pub const PROTOCOL_MINOR: u16 = 8;
 /// The first minor that applies a removal sent after the message: a device sends its earlier
 /// removals again once the Node it talks to is at this minor or later.
-pub const REMOVAL_MINOR: u16 = 7;
+pub const REMOVAL_MINOR: u16 = 8;
 /// The first minor with `SetPaused`: a desktop sends it only to a Node at this minor or later.
 pub const PAUSE_MINOR: u16 = 4;
 /// The first minor with the add-on messages: a device sends them only to a Node at this
@@ -77,6 +79,9 @@ pub const HELD_ANSWER_MINOR: u16 = 5;
 /// The first minor with the Connect server messages ([`request_connect_servers`],
 /// [`send_connect_server`], [`send_connect_remove`]).
 pub const CONNECT_MINOR: u16 = 6;
+/// The first minor with the Node's sign-in messages ([`send_connect_signin`],
+/// [`send_connect_callback`]).
+pub const CONNECT_SIGNIN_MINOR: u16 = 7;
 /// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
 pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
@@ -364,11 +369,37 @@ pub enum Message {
         message: String,
         signature: String,
     },
+    /// A desktop's signed `dn-connect-signin v1` (minor 7): the Node starts its own sign-in
+    /// for a server and answers `ConnectSigninStarted` or `ConnectRefused`.
+    ConnectSigninStart {
+        message: String,
+        signature: String,
+    },
+    /// The Node started a sign-in: its id (32 hex digits) and the authorization address,
+    /// signed by the Node (`dn_connect::signin::AuthUrl`), both base64url.
+    ConnectSigninStarted {
+        signin_id: String,
+        url_message: String,
+        url_signature: String,
+    },
+    /// A desktop's signed `dn-connect-callback v1` with the callback address sealed to the
+    /// Node (minor 7): `enc` and `ciphertext` are base64url. Answered `ConnectApplied` once
+    /// the Node holds the tokens, or `ConnectRefused`.
+    ConnectCallback {
+        message: String,
+        signature: String,
+        enc: String,
+        ciphertext: String,
+    },
     /// The message was applied: the server, and its new revision (none after a removal).
     ConnectApplied {
         server: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<String>,
+        /// Something the person should do themselves, in one sentence (a removal whose
+        /// service has no way to cancel the sign-in).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        warning: Option<String>,
     },
     /// The message was refused and nothing changed. `reason` is a code, or `unavailable`;
     /// `detail` is one plain sentence, absent for `unavailable`.
@@ -805,6 +836,7 @@ pub enum ConnectOutcome {
     Applied {
         server: String,
         revision: Option<String>,
+        warning: Option<String>,
     },
     /// Refused, nothing changed: the code, and the sentence (none for [`UNAVAILABLE`]).
     Refused {
@@ -821,6 +853,103 @@ fn connect_supported<S>(channel: &Channel<S>) -> Result<()> {
         });
     }
     Ok(())
+}
+
+/// What the Node answered a sign-in start.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SigninStartOutcome {
+    Started {
+        signin_id: String,
+        url_message: Vec<u8>,
+        url_signature: Vec<u8>,
+    },
+    Refused {
+        reason: String,
+        detail: Option<String>,
+    },
+}
+
+fn signin_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < CONNECT_SIGNIN_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A desktop sends a signed `dn-connect-signin v1`: the Node starts its own sign-in. A Node
+/// below [`CONNECT_SIGNIN_MINOR`] is never asked.
+pub async fn send_connect_signin<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+) -> Result<SigninStartOutcome> {
+    signin_supported(channel)?;
+    channel
+        .send(&Message::ConnectSigninStart {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::ConnectSigninStarted {
+            signin_id,
+            url_message,
+            url_signature,
+        } => Ok(SigninStartOutcome::Started {
+            signin_id,
+            url_message: b64::decode(&url_message)
+                .ok_or(SyncError::Protocol("the sign-in address isn't base64url"))?,
+            url_signature: b64::decode(&url_signature)
+                .ok_or(SyncError::Protocol("the sign-in address isn't base64url"))?,
+        }),
+        Message::ConnectRefused { reason, detail } => {
+            Ok(SigninStartOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a sign-in start",
+        )),
+    }
+}
+
+/// A desktop sends the signed callback and the callback address sealed to the Node.
+pub async fn send_connect_callback<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    message: &[u8],
+    signature: &[u8],
+    enc: &[u8],
+    ciphertext: &[u8],
+) -> Result<ConnectOutcome> {
+    signin_supported(channel)?;
+    channel
+        .send(&Message::ConnectCallback {
+            message: b64::encode(message),
+            signature: b64::encode(signature),
+            enc: b64::encode(enc),
+            ciphertext: b64::encode(ciphertext),
+        })
+        .await?;
+    match channel.recv().await? {
+        Message::ConnectApplied {
+            server,
+            revision,
+            warning,
+        } => Ok(ConnectOutcome::Applied {
+            server,
+            revision,
+            warning,
+        }),
+        Message::ConnectRefused { reason, detail } => {
+            Ok(ConnectOutcome::Refused { reason, detail })
+        }
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to a callback",
+        )),
+    }
 }
 
 /// A device asks the Node on `channel` for its Connect servers. A Node below
@@ -844,9 +973,15 @@ async fn send_connect<S: AsyncRead + AsyncWrite + Unpin>(
     connect_supported(channel)?;
     channel.send(&request).await?;
     match channel.recv().await? {
-        Message::ConnectApplied { server, revision } => {
-            Ok(ConnectOutcome::Applied { server, revision })
-        }
+        Message::ConnectApplied {
+            server,
+            revision,
+            warning,
+        } => Ok(ConnectOutcome::Applied {
+            server,
+            revision,
+            warning,
+        }),
         Message::ConnectRefused { reason, detail } => {
             Ok(ConnectOutcome::Refused { reason, detail })
         }

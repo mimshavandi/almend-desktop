@@ -22,6 +22,7 @@ mod addon_messages;
 pub mod addons;
 pub mod config;
 mod connect_messages;
+mod connect_signin;
 pub mod consent;
 mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
@@ -160,6 +161,7 @@ pub struct Node {
     /// Asks the licence loop to check again now (after `dn node licence add`).
     recheck: Arc<Notify>,
     addon_grants: AddonGrants,
+    signins: Arc<connect_signin::Signins>,
 }
 
 /// Each add-on of this build, with its live grants (ADR-0014 §6a).
@@ -441,6 +443,7 @@ impl Node {
             licence: Arc::new(licence::Gate::new(licence_status)),
             recheck: Arc::new(Notify::new()),
             addon_grants,
+            signins: Default::default(),
         })
     }
 
@@ -485,6 +488,7 @@ impl Node {
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
+                signins: self.signins.clone(),
             });
             tokio::spawn(control::serve(
                 self.control,
@@ -541,6 +545,7 @@ impl Node {
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
+                signins: self.signins.clone(),
             };
             tokio::spawn(async move {
                 handle(stream, peer, &shared).await;
@@ -638,6 +643,7 @@ struct Shared {
     addon_grants: AddonGrants,
     /// Woken when pause-all is lifted, so due jobs run at once.
     scheduler: Arc<Scheduler>,
+    signins: Arc<connect_signin::Signins>,
 }
 
 /// Loads the group (creating it on first start), and brings it in line with the device
@@ -1158,7 +1164,19 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
                 connect_messages::add(shared, &device, &message, &signature)
             }
             Message::ConnectRemove { message, signature } => {
-                connect_messages::remove(shared, &device, &message, &signature)
+                connect_messages::remove(shared, &device, &message, &signature).await
+            }
+            Message::ConnectSigninStart { message, signature } => {
+                connect_signin::start(shared, &device, &message, &signature).await
+            }
+            Message::ConnectCallback {
+                message,
+                signature,
+                enc,
+                ciphertext,
+            } => {
+                connect_signin::callback(shared, &device, &message, &signature, &enc, &ciphertext)
+                    .await
             }
             Message::HeldAnswer { message, signature } => {
                 held_messages::apply(shared, &device, &message, &signature)
@@ -1657,11 +1675,11 @@ mod tests {
         use dn_connect::server::ServerBody;
         let dir = TempDir::new("connect");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
-        let (node_id, node_key) = {
+        let (node_id, node_key, node_pub) = {
             let node = started(&dir.0).await;
             let conn = lock(&node.db);
             let m = &DeviceList::members(&conn).unwrap()[0];
-            (m.id, m.keys.ed25519)
+            (m.id, m.keys.ed25519, m.keys)
         };
         let laptop = DeviceKeys::generate().unwrap();
         add_device(&dir.0, &laptop.public(), "Laptop");
@@ -1710,7 +1728,9 @@ mod tests {
             }
         };
         let outcome = |m: &Message| match m {
-            Message::ConnectApplied { server, revision } => {
+            Message::ConnectApplied {
+                server, revision, ..
+            } => {
                 format!("applied:{server}:{}", revision.clone().unwrap_or_default())
             }
             Message::ConnectRefused { reason, .. } => format!("refused:{reason}"),
@@ -1746,6 +1766,58 @@ mod tests {
             outcome(&ask(server(4, Some([2; 16]), sig)).await),
             format!("applied:linear:{}", revision(4))
         );
+        // The Node's own sign-in: a start for a server it doesn't have, and a callback for a
+        // sign-in it never started, are refused; neither reaches the service.
+        let start = |nonce: u8, server: &str| {
+            let (m, s) = dn_connect::signin::SigninBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                server: server.into(),
+                redirect_uri: "http://127.0.0.1:54321/callback".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectSigninStart {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        assert_eq!(
+            outcome(&ask(start(10, "github")).await),
+            "refused:unknown_server"
+        );
+        let callback = |nonce: u8| {
+            let id = [8u8; 16];
+            let sealed = dn_connect::signin::seal_callback(
+                &node_pub,
+                &id,
+                "http://127.0.0.1:54321/callback?code=c&state=s",
+            )
+            .unwrap();
+            let (m, s) = dn_connect::signin::CallbackBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                server: "linear".into(),
+                signin_id: id,
+                sealed_sha256: dn_connect::signin::sealed_sha256(&sealed),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectCallback {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+                enc: dn_sync::b64::encode(&sealed.enc),
+                ciphertext: dn_sync::b64::encode(&sealed.ciphertext),
+            }
+        };
+        assert_eq!(outcome(&ask(callback(11)).await), "refused:wrong_signin");
+        // That refusal spent nothing it shouldn't: the same message is judged the same way
+        // (the nonce went back with the transaction).
+        assert_eq!(outcome(&ask(callback(11)).await), "refused:wrong_signin");
         // A removal names the revision too, and a second removal finds nothing.
         assert_eq!(
             outcome(&ask(remove(5, Some([2; 16]))).await),
@@ -2041,7 +2113,7 @@ mod tests {
         let Err(e) = Node::start(&dir.0, Vec::new(), &no_env).await else {
             panic!("expected a refusal");
         };
-        assert!(e.starts_with("The Node is part of Demios Pro"), "{e}");
+        assert!(e.starts_with("The Node is part of Almend Pro"), "{e}");
         assert!(e.contains("dn node licence add"), "{e}");
         let store =
             server::open(&SecretsConfig::InsecurePlaintext.choice(), &dir.0, &no_env).unwrap();
@@ -2765,7 +2837,10 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.7"), "{reason}");
+        assert!(
+            reason.contains(&format!("protocol 1.{}", transport::PROTOCOL_MINOR)),
+            "{reason}"
+        );
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();
@@ -2954,6 +3029,7 @@ mod tests {
             records: node.records.clone(),
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
+            signins: node.signins.clone(),
         };
         let failing = shared(Arc::new(NoWrites(node.secrets.clone())));
         assert!(remove_member(&failing, laptop.id(), node.keys.id()).is_err());
@@ -2991,6 +3067,7 @@ mod tests {
             recheck: node.recheck.clone(),
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
+            signins: node.signins.clone(),
         }
     }
 

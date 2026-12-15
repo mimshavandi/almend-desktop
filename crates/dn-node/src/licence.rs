@@ -191,7 +191,7 @@ pub fn refusal_to_start(status: &Status, store_label: &str) -> Option<String> {
     match status {
         Status::Valid { .. } | Status::Ended { .. } => None,
         Status::Missing => Some(format!(
-            "The Node is part of Demios Pro, and this Node has no licence. Add a Pro or trial \
+            "The Node is part of Almend Pro, and this Node has no licence. Add a Pro or trial \
              licence with `dn node licence add --data-dir <dir> <file>`. {GET_ONE}. Nothing on \
              this Node was changed."
         )),
@@ -378,7 +378,7 @@ mod tests {
         let status = check(&store, test_key::keys(), T0, None);
         assert_eq!(status, Status::Missing);
         let msg = refusal_to_start(&status, "the system keychain").unwrap();
-        assert!(msg.starts_with("The Node is part of Demios Pro"), "{msg}");
+        assert!(msg.starts_with("The Node is part of Almend Pro"), "{msg}");
         assert!(msg.contains("dn node licence add"));
     }
 

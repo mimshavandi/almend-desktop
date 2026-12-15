@@ -55,6 +55,14 @@ const runtimeText = {
       contents: await readFile(join(root, "build", "importmap.json"), "utf8"),
       loader: "json",
     }));
+    // The design tokens' light values (ADR-0010), the first `:root` block of tokens.css: a typed
+    // document is a paper page and always light.
+    b.onLoad({ filter: /^tokens$/, namespace: "runtime" }, async () => {
+      const css = await readFile(join(root, "..", "design-tokens", "tokens.css"), "utf8");
+      const light = css.match(/^:root \{[\s\S]*?^\}/m);
+      if (!light) throw new Error("tokens.css has no :root block");
+      return { contents: light[0], loader: "text" };
+    });
     b.onLoad({ filter: /.*/, namespace: "runtime" }, async (a) => ({
       contents: await readFile(join(out, `${a.path}.js`), "utf8"),
       loader: "text",
