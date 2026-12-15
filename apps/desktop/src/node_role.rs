@@ -108,6 +108,41 @@ pub async fn status(state: &AppState) -> IpcResult<RoleView> {
         .map_err(|e| IpcError::new("node_role", e.to_string()))?
 }
 
+/// Refuses when this computer is already a paired device of a Node (a `sync_node_link` row in
+/// its database). Two Nodes for one group would each think they hold the role, and the move
+/// to a new Node is its own path (Move the Node), which asks the old Node first. So the person
+/// is told to leave the old group, or to move the Node here, and nothing is changed.
+///
+/// A record that can't be read (its Node's device entry is gone, or its id is damaged) counts
+/// as paired: this can't tell a stale record from a live one, and a wrong guess would make a
+/// second Node. Forgetting the Node clears it here only: the old Node still lists this
+/// computer, so the messages point to Unpair first for a Node that still runs.
+pub(crate) fn refuse_if_paired(db: &rusqlite::Connection) -> IpcResult<()> {
+    match dn_sync::link::get(db) {
+        Ok(None) => Ok(()),
+        Ok(Some(link)) => Err(IpcError::new(
+            "node_role_paired",
+            format!(
+                "This computer is paired with your Node, {name}, so it can't become a second \
+                 one. Nothing was changed. To make this computer your Node, choose Move the \
+                 Node here. To start a new Node instead, choose Unpair this device first, or \
+                 Forget this Node if {name} is gone.",
+                name = link.node.name
+            ),
+        )),
+        Err(e) => {
+            tracing::warn!("this computer's pairing record can't be read: {e}");
+            Err(IpcError::new(
+                "node_role_paired",
+                "This computer's record of the Node it is paired with can't be read, so it \
+                 can't tell whether it already belongs to a group. Nothing was changed. Choose \
+                 Forget this Node to clear the record, then try again. If that Node still runs, \
+                 remove this computer from its devices first.",
+            ))
+        }
+    }
+}
+
 /// Makes this computer the Node when `licence` is a Pro or trial licence in force.
 pub async fn activate(state: &AppState, licence: String) -> IpcResult<RoleView> {
     if cfg!(windows) {
@@ -116,6 +151,7 @@ pub async fn activate(state: &AppState, licence: String) -> IpcResult<RoleView> 
             "The Node isn't available on Windows yet (#261). Nothing was changed.",
         ));
     }
+    refuse_if_paired(&*state.db()?)?;
     let dir = node_dir(state)?;
     let holder = crate::node::keys(state)?.id();
     let name = crate::node::device_name();
@@ -162,5 +198,108 @@ mod tests {
         assert!(!dir.exists());
         assert_eq!(read(&dir).unwrap(), RoleView::NotActive);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn paired(name: &str) -> rusqlite::Connection {
+        let conn =
+            dn_store::open_in_memory(&[dn_store::MigrationSet::new("sync", dn_sync::migrations())])
+                .unwrap();
+        let node = DeviceKeys::generate().unwrap().public();
+        let reach = dn_sync::link::Reach {
+            address: Some("nas:7443"),
+            relay_url: None,
+        };
+        dn_sync::link::save(&conn, &node, name, reach, 5).unwrap();
+        conn
+    }
+
+    /// A desktop paired with a Node can't take the role: the refusal names the Node, says
+    /// nothing was changed and names the two ways out.
+    #[test]
+    fn a_desktop_paired_with_a_node_is_refused_and_told_what_to_do() {
+        let e = refuse_if_paired(&paired("Home desktop")).unwrap_err();
+        assert_eq!(e.code, "node_role_paired");
+        for part in [
+            "Home desktop",
+            "Nothing was changed",
+            "Move the Node here",
+            "Unpair this device",
+            "Forget this Node",
+        ] {
+            assert!(e.message.contains(part), "{part}: {}", e.message);
+        }
+    }
+
+    /// Not paired, or paired and then forgotten: nothing in the way.
+    #[test]
+    fn an_unpaired_desktop_may_take_the_role_and_so_may_one_that_forgot_its_node() {
+        let conn = paired("Home desktop");
+        assert!(refuse_if_paired(&conn).is_err());
+        dn_sync::link::forget(&conn).unwrap();
+        refuse_if_paired(&conn).unwrap();
+    }
+
+    /// A record whose Node's device entry is gone (stale), or whose id is damaged or made up
+    /// (forged), is refused like a live one, with its own words, and Forget clears it.
+    #[test]
+    fn a_stale_or_forged_group_record_is_refused_and_forgetting_clears_it() {
+        let stale = paired("Home desktop");
+        stale.execute("DELETE FROM sync_devices", []).unwrap();
+        let forged = paired("Home desktop");
+        forged
+            .execute("UPDATE sync_node_link SET node_id = 'not a device id'", [])
+            .unwrap();
+        let unknown = paired("Home desktop");
+        unknown
+            .execute(
+                "UPDATE sync_node_link SET node_id = ?1",
+                [DeviceKeys::generate().unwrap().id().to_hex()],
+            )
+            .unwrap();
+        for conn in [&stale, &forged, &unknown] {
+            let e = refuse_if_paired(conn).unwrap_err();
+            assert_eq!(e.code, "node_role_paired");
+            assert!(e.message.contains("can't be read"), "{}", e.message);
+            assert!(e.message.contains("Nothing was changed"), "{}", e.message);
+            dn_sync::link::forget(conn).unwrap();
+            refuse_if_paired(conn).unwrap();
+        }
+    }
+
+    /// The command itself refuses before it makes keys or a Node folder.
+    #[test]
+    fn activation_on_a_paired_desktop_makes_no_keys_and_no_node_folder() {
+        let dir = folder("paired-activate");
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let node = DeviceKeys::generate().unwrap().public();
+        let reach = dn_sync::link::Reach {
+            address: Some("nas:7443"),
+            relay_url: None,
+        };
+        dn_sync::link::save(&st.db().unwrap(), &node, "Home desktop", reach, 5).unwrap();
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let e = rt
+            .block_on(activate(&st, "not a licence".into()))
+            .unwrap_err();
+        // Windows refuses earlier, for its own reason; elsewhere it is the pairing.
+        assert_eq!(
+            e.code,
+            if cfg!(windows) {
+                "node_role"
+            } else {
+                "node_role_paired"
+            }
+        );
+        assert!(!dir.join("node").exists());
+        // Not even this desktop's pairing keys were made for it.
+        assert!(
+            st.keys
+                .store
+                .get(&dn_sync::identity::secret_id())
+                .unwrap()
+                .is_none()
+        );
+        drop(st);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
