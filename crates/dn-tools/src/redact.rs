@@ -1,13 +1,19 @@
 //! Removes secrets from what is about to be kept (the arguments of the activity list, #959).
 //!
-//! Two things are removed, whatever tool the arguments were for:
-//! - anything shaped like a known key or token: the patterns are Gitleaks' default rules
-//!   (MIT, see `NOTICE`), with one change: where a rule ends in a delimiter (a quote, a space,
-//!   `;`) and captures the token in group 1, only the token is replaced; and the
-//!   `pypi-upload-token` repeat `{50,1000}` is `{50,}` (the bounded count is too big for the
-//!   engine's size limit);
+//! Three things are removed, whatever tool the arguments were for:
+//! - anything shaped like a known key or token: a selection of Gitleaks' rules (28 of the
+//!   config's rules; MIT, see `NOTICE`), taken from `config/gitleaks.toml` at commit
+//!   `09242ce9c8a60d9b051fc2d166f9e849b88c7ac0` (the release v8.30.1 era). Two changes: where
+//!   a rule ends in a delimiter (a quote, a space, `;`) and captures the token in group 1, only
+//!   the token is replaced; and the `pypi-upload-token` repeat `{50,1000}` is `{50,}` (the
+//!   bounded count is too big for the engine's size limit);
+//! - patterns of ours for what a token rule can't know: a password in a URL
+//!   (`scheme://user:PASSWORD@host`), the value of an `Authorization` header or a `Bearer`
+//!   token, and `name=value` / `name: value` for names such as `api_key`, `token`, `secret`
+//!   and `password` (query strings, `.env` lines, JSON written inside a string);
 //! - every string under an argument whose name says it is a secret (`password`, `token`,
-//!   `api_key`, `authorization`, `cookie` and the like); a token used as a name is replaced too.
+//!   `api_key`, `authorization`, `cookie` and the like); a token used as a name is replaced
+//!   too.
 //!
 //! It fails closed: a pattern that can't be compiled or that stops at its backtracking limit
 //! makes [`redact`] return `None`, and the caller keeps nothing.
@@ -19,7 +25,7 @@ use std::sync::OnceLock;
 const REDACTED: &str = "[redacted]";
 const BACKTRACK_LIMIT: usize = 1_000_000;
 
-/// `(id, pattern)`: Gitleaks' default rules (see the module for the one pattern changed).
+/// `(id, pattern)`: Gitleaks' rules (see the module for what is changed), then ours.
 const RULES: &[(&str, &str)] = &[
     (
         "aws-access-token",
@@ -96,6 +102,27 @@ const RULES: &[(&str, &str)] = &[
         "notion-api-token",
         r#"\b(ntn_[0-9]{11}[A-Za-z0-9]{32}[A-Za-z0-9]{3})(?:[\x60'"\s;]|\\[nr]|$)"#,
     ),
+    (
+        "anthropic-admin-api-key",
+        r#"\b(sk-ant-admin01-[a-zA-Z0-9_\-]{93}AA)(?:[\x60'"\s;]|\\[nr]|$)"#,
+    ),
+    // Ours from here.
+    (
+        "url-password",
+        r#"[a-zA-Z][a-zA-Z0-9+.-]*://[^\s/:@]+:([^\s/@]+)@"#,
+    ),
+    (
+        "authorization-value",
+        r#"(?i)\bauthorization(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?(?:bearer|basic|token)\s+([A-Za-z0-9._~+/=-]{8,})"#,
+    ),
+    (
+        "bearer-token",
+        r#"(?i)\bbearer\s+([A-Za-z0-9._~+/=-]{16,})"#,
+    ),
+    (
+        "named-secret-value",
+        r#"(?i)[\w.-]*(?:api[_-]?key|access[_-]?token|client[_-]?secret|secret|password|passwd|token)(?:\\?["'])?\s*[:=]\s*(?:\\?["'])?([^\s"'\\&;,]{4,})"#,
+    ),
 ];
 
 /// Words that make an argument's name a secret's.
@@ -111,6 +138,8 @@ const SECRET_NAMES: &[&str] = &[
     "credential",
     "private_key",
     "private-key",
+    "privatekey",
+    "passphrase",
     "pwd",
     "cookie",
     "bearer",
@@ -121,7 +150,11 @@ const SECRET_NAMES: &[&str] = &[
 ];
 
 /// Names that are a secret's only as a whole (as a part they'd catch `author`, `monkey`).
-const SECRET_NAMES_EXACT: &[&str] = &["pass", "auth", "key", "sid", "session"];
+const SECRET_NAMES_EXACT: &[&str] = &["pass", "auth", "key", "sid", "session", "otp", "pin"];
+
+/// Names whose value is a secret even as a number (a PIN, a one-time code).
+const NUMERIC_SECRET_EXACT: &[&str] = &["pass", "pin", "otp"];
+const NUMERIC_SECRET_PARTS: &[&str] = &["password", "passwd", "pwd"];
 
 fn rules() -> Option<&'static [Regex]> {
     static RULES_COMPILED: OnceLock<Option<Vec<Regex>>> = OnceLock::new();
@@ -138,6 +171,11 @@ fn rules() -> Option<&'static [Regex]> {
                 .collect()
         })
         .as_deref()
+}
+
+fn is_numeric_secret_name(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    NUMERIC_SECRET_EXACT.contains(&n.as_str()) || NUMERIC_SECRET_PARTS.iter().any(|w| n.contains(w))
 }
 
 fn is_secret_name(name: &str) -> bool {
@@ -162,12 +200,13 @@ fn redact_text(text: &str, rules: &[Regex]) -> Option<String> {
     Some(out)
 }
 
-/// Every string under `v`, whatever it holds, becomes `[redacted]` (numbers and flags stay).
-fn blank_strings(v: &mut Value) {
+/// Every string under `v` becomes `[redacted]`; numbers too when `numbers` (flags stay).
+fn blank(v: &mut Value, numbers: bool) {
     match v {
         Value::String(s) => *s = REDACTED.to_owned(),
-        Value::Array(a) => a.iter_mut().for_each(blank_strings),
-        Value::Object(m) => m.values_mut().for_each(blank_strings),
+        Value::Number(_) if numbers => *v = Value::String(REDACTED.to_owned()),
+        Value::Array(a) => a.iter_mut().for_each(|x| blank(x, numbers)),
+        Value::Object(m) => m.values_mut().for_each(|x| blank(x, numbers)),
         _ => {}
     }
 }
@@ -186,7 +225,7 @@ fn walk(v: &mut Value, rules: &[Regex]) -> Option<()> {
                 // A name that says it holds a secret blanks everything under it; a token
                 // used as a name is replaced too.
                 if is_secret_name(&k) {
-                    blank_strings(&mut x);
+                    blank(&mut x, is_numeric_secret_name(&k));
                 } else {
                     walk(&mut x, rules)?;
                 }
@@ -289,6 +328,44 @@ mod tests {
         }
         assert_eq!(out["credentials"]["n"], json!(2));
         assert_eq!(out["author"], json!("Ann"));
+    }
+
+    #[test]
+    fn a_password_in_a_url_a_header_or_a_name_value_pair_is_replaced() {
+        let out = redact(json!({
+            "url": "postgres://app:s3cr3tpass@db.example/x?sslmode=require",
+            "curl": "curl -H 'Authorization: Bearer abcdefgh12345678' https://x",
+            "basic": "Authorization: Basic dXNlcjpwYXNzd29yZA==",
+            "env": "API_KEY=abcd1234efgh\nDB_PASSWORD=hunter22",
+            "query": "https://x/y?token=zzzz9999&page=2",
+            "json_in_string": "{\"client_secret\":\"abcd-efgh-ijkl\"}",
+            "pin": 1234,
+            "otp": "998877",
+            "max_tokens": 5,
+            "passphrase": "correct horse",
+        }))
+        .unwrap();
+        let text = out.to_string();
+        for leak in [
+            "s3cr3tpass",
+            "abcdefgh12345678",
+            "dXNlcjpwYXNzd29yZA",
+            "abcd1234efgh",
+            "hunter22",
+            "zzzz9999",
+            "abcd-efgh-ijkl",
+            "1234",
+            "998877",
+            "correct horse",
+        ] {
+            assert!(!text.contains(leak), "{leak} in {text}");
+        }
+        // The rest stays: the host, the page and the other names.
+        assert!(
+            text.contains("db.example") && text.contains("page=2"),
+            "{text}"
+        );
+        assert_eq!(out["max_tokens"], json!(5));
     }
 
     #[test]

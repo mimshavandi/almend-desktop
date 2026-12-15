@@ -292,6 +292,20 @@ pub fn record(
     now_ms: i64,
     key: Option<&str>,
 ) -> Result<(), ActivityError> {
+    let redacted = crate::redact::redact(e.arguments.clone());
+    record_redacted(conn, e, redacted.as_ref(), now_ms, key)
+}
+
+/// [`record`] with the arguments already redacted ([`crate::redact::redact`] of
+/// `e.arguments`; `None` when that couldn't be done: no text is kept). For a write that is
+/// tried again, so the redaction is done once.
+pub fn record_redacted(
+    conn: &Connection,
+    e: &NewEntry,
+    redacted: Option<&serde_json::Value>,
+    now_ms: i64,
+    key: Option<&str>,
+) -> Result<(), ActivityError> {
     // The fingerprint is of what was given; the text kept has secrets removed first (and is
     // cut after, so a cut can't leave half a token), and none is kept if that couldn't be done.
     let args_text = e.arguments.to_string();
@@ -305,7 +319,7 @@ pub fn record(
         Some(_) => true,
     } && !e.arguments.is_null();
     let arguments = if keep_text {
-        crate::redact::redact(e.arguments.clone()).map(|v| truncate(&v.to_string()))
+        redacted.map(|v| truncate(&v.to_string()))
     } else {
         None
     };

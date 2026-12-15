@@ -1,6 +1,7 @@
-The token patterns in `src/redact.rs` are taken from the default rules of Gitleaks
-(https://github.com/gitleaks/gitleaks, `config/gitleaks.toml`), unchanged except where
-`src/redact.rs` says otherwise.
+The token patterns in `src/redact.rs` are a selection of the rules in Gitleaks
+(https://github.com/gitleaks/gitleaks), `config/gitleaks.toml` at commit
+09242ce9c8a60d9b051fc2d166f9e849b88c7ac0 (the v8.30.1 era), 28 of its rules, with the changes
+`src/redact.rs` lists. The patterns marked "ours" there are not Gitleaks'.
 
 MIT License
 
