@@ -611,7 +611,8 @@ function Shell({ api }: { api: Api }) {
   const noteAnswerSkill = useCallback((turn: TurnStarted) => {
     const label = turn.skill;
     if (label !== null) setAnswerSkills((m) => ({ ...m, [turn.assistant_message.id]: label }));
-  }, []);
+    if (turn.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+  }, [toast]);
 
   const send = useCallback(
     async (text: string): Promise<boolean> => {

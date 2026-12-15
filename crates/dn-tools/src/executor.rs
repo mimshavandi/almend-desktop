@@ -557,12 +557,7 @@ impl Executor {
         let mut changed = Vec::new();
         if let Some(mut caps) = self.wr(&self.capabilities) {
             for cap in caps.values_mut() {
-                let before = (
-                    cap.spec.risk,
-                    cap.approval,
-                    cap.spec.approval_required,
-                    cap.disabled,
-                );
+                let before = Self::permission_of(cap);
                 if is_plugin_server(&cap.server_id) {
                     if let Some(c) = Self::rebuilt_plugin_capability(cap, &plugins, &ov) {
                         *cap = c;
@@ -583,13 +578,7 @@ impl Executor {
                         *trusted,
                     );
                 }
-                let after = (
-                    cap.spec.risk,
-                    cap.approval,
-                    cap.spec.approval_required,
-                    cap.disabled,
-                );
-                if before != after {
+                if before != Self::permission_of(cap) {
                     changed.push(cap.spec.id.clone());
                 }
             }
@@ -600,6 +589,17 @@ impl Executor {
             self.gate.forget_capability(id);
         }
         self.reindex_names();
+    }
+
+    /// What a chat grant depends on: the tool's risk, its approval policy, whether it always
+    /// needs a fresh approval, and whether it is turned off.
+    fn permission_of(cap: &McpCapability) -> (RiskTier, ApprovalPolicy, bool, bool) {
+        (
+            cap.spec.risk,
+            cap.approval,
+            cap.spec.approval_required,
+            cap.disabled,
+        )
     }
 
     /// The capability for add-on tool `t`, with the user's override `ov`. The tier is the
@@ -881,14 +881,30 @@ impl Executor {
         // Never rebuild a server's tools without the user's overrides.
         let unavailable = || CoreError::from(self.unavailable_error(&format!("mcp.{server_id}")));
         let ov = self.rd(&self.overrides).ok_or_else(unavailable)?.clone();
+        let mut changed = Vec::new();
         {
             let mut all = self.wr(&self.capabilities).ok_or_else(unavailable)?;
+            let before: HashMap<String, _> = all
+                .iter()
+                .filter(|(_, c)| c.server_id == server_id)
+                .map(|(id, c)| (id.clone(), Self::permission_of(c)))
+                .collect();
             all.retain(|_, c| c.server_id != server_id);
             for t in &tools {
                 let id = crate::capability::capability_id(server_id, &t.name);
                 let cap = McpCapability::from_tool(server_id, t, ov.get(&id), trusted);
                 all.insert(id, cap);
             }
+            // A tool that is gone, or has another permission now (its server's annotation
+            // trust was turned off or on, say), loses its chat grants for good.
+            for (id, was) in before {
+                if all.get(&id).map(Self::permission_of) != Some(was) {
+                    changed.push(id);
+                }
+            }
+        }
+        for id in &changed {
+            self.gate.forget_capability(id);
         }
         self.reindex_names();
         Ok(self
@@ -1051,7 +1067,7 @@ impl Executor {
         let status = self.status_of(&cap);
         let ok = self
             .gate
-            .is_satisfied(&ctx.scope(), &cap.spec.id, cap.approval);
+            .is_satisfied(&ctx.scope(), &cap.spec.id, cap.approval, cap.spec.risk);
         Ok(preflight(&cap, &call.arguments, &status, ok))
     }
 
@@ -1238,7 +1254,10 @@ impl Executor {
         let approved_already = if required {
             ctx.approval.is_some()
         } else {
-            job_auto || self.gate.is_satisfied(&scope, &id, cap.approval)
+            job_auto
+                || self
+                    .gate
+                    .is_satisfied(&scope, &id, cap.approval, cap.spec.risk)
         };
         let status = match &target {
             Target::Mcp(c) => c.status(),
