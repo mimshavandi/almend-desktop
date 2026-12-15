@@ -117,7 +117,7 @@ Destructive actions (delete chat, delete model, remove server): act immediately,
 
 Sentence case; no full stop on labels/buttons/titles; verb + noun buttons ("Add key", never "OK"/"Submit"); user words not system words ("Model", not "inference backend"; "On this device", not "local runtime"); errors say what happened, why if known, and what to do ("Couldn't reach Anthropic. Check your connection, then retry."). Never blame the user. Numbers with units ("4.7 GB", "38 tokens/s").
 
-### Proposed wording (not yet approved; the owner reviews it before the screen is built)
+### Node pairing and activation wording (approved by the project owner on 2026-12-14)
 
 Settings › Node. Button and menu names are written as the screens have them (ADR-0025 §10 "Move the Node here", "Move the Node"; "Unpair this device" and "Forget this Node" as in Settings › Node today). Forget this Node clears this computer only: the Node it was paired with still lists it, so a Node that still runs is left with Unpair this device.
 
