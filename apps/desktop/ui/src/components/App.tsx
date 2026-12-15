@@ -37,9 +37,10 @@ import { ArtifactPane, NO_ARTIFACT_TOOLS } from "./ArtifactPane";
 import { configureSources } from "./Sources";
 import { CloudConsentDialog } from "./CloudConsentDialog";
 import { AddonView } from "./AddonView";
-import type { RateLimit } from "./RateLimited";
+import { resetAt, type RateLimit } from "./RateLimited";
 import { ChatView, type ArtifactCardInfo } from "./ChatView";
-import { ModelBadge } from "./ModelBadge";
+import { ChatModelPicker } from "./ChatModelPicker";
+import { usePresets } from "./FreePlans";
 import { NewProjectView, ProjectView, type ProjectDraft } from "./ProjectView";
 import { Badge, Button, ICON, IconButton, InlineMessage, TooltipProvider } from "./primitives";
 import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute } from "./SettingsView";
@@ -120,6 +121,11 @@ function Shell({ api }: { api: Api }) {
   // A cloud model was refused for a service's content: the chat offers to allow it (#478).
   const [consent, setConsent] = useState<{ server_id: string; name: string } | null>(null);
   const [consentOpen, setConsentOpen] = useState(false);
+  // The chat's own model (#878): chosen before a new chat's first message, kept until it's
+  // created; a switch waiting for a service's consent; whether the picker is open.
+  const [pendingModel, setPendingModel] = useState<string | null>(null);
+  const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
   const failed = (e: unknown) => {
     setError(errorMessage(e));
     const c = isIpcError(e) ? e.consent : undefined;
@@ -394,6 +400,7 @@ function Shell({ api }: { api: Api }) {
     async (id: Id | null, { keepView = false }: { keepView?: boolean } = {}) => {
       if (!keepView) setView({ kind: "chat" });
       setNewChatProject(null);
+      setPendingModel(null);
       setError(null);
       void refreshUnknowns(id);
       openIdRef.current = id;
@@ -625,6 +632,7 @@ function Shell({ api }: { api: Api }) {
           const c = await api.createConversation(newChatProject);
           id = c.id;
           if (skill !== null) await api.setChatSkill(id, skill);
+          if (pendingModel !== null) await api.setChatModel(id, pendingModel);
           dispatch({ kind: "open", conversationId: id, messages: [] });
           dispatch({ kind: "sending" });
         }
@@ -639,7 +647,7 @@ function Shell({ api }: { api: Api }) {
         return false;
       }
     },
-    [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill],
+    [api, chat.conversationId, newChatProject, onEvent, refreshConversations, skill, noteAnswerSkill, pendingModel],
   );
 
   const chooseSkill = useCallback(
@@ -918,6 +926,42 @@ function Shell({ api }: { api: Api }) {
     (a) => a.scope.startsWith("conv:") && (view.kind !== "chat" || a.scope !== `conv:${chat.conversationId ?? ""}`),
   );
   const model = chatModel(catalog, devFake);
+  const presets = usePresets(api);
+  // The model this chat answers with: its own, or for a chat not created yet, the one picked
+  // for it or the Chat slot's.
+  const chatModelRef =
+    chat.conversationId === null ? (pendingModel ?? model) : (activeConversation?.model ?? model);
+  const pickModel = async (ref: string) => {
+    const name = describeModel(ref, catalog)?.text ?? ref;
+    const id = chat.conversationId;
+    try {
+      if (id === null) {
+        setPendingModel(ref);
+      } else {
+        const r = await api.setChatModel(id, ref);
+        await refreshConversations();
+        if (r.grants_reset) toast({ tone: "info", title: "Allowed tools were reset because the model changed" });
+      }
+      setError(null);
+      setConsent(null);
+      setAnnounce(`Switched this chat to ${name}.`);
+    } catch (e) {
+      failed(e);
+      if (isIpcError(e) && e.consent?.server_id != null) {
+        setPendingSwitch(ref);
+        setConsentOpen(true);
+      }
+    }
+  };
+  // Models of this chat's answers that hit a provider's limit, with when it resets.
+  const limited: Record<string, string> = {};
+  for (const [mid, r] of Object.entries(rateLimited)) {
+    const ref = chat.messages.find((m) => m.id === mid)?.model;
+    const at = resetAt(r.limit, r.at);
+    if (ref != null && at !== null && at > Date.now()) {
+      limited[ref] = new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    }
+  }
   // A chat created by attaching files (#370) opens like one created by its first message.
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
@@ -982,7 +1026,20 @@ function Shell({ api }: { api: Api }) {
           {title}
         </div>
         <div className="titlebar-end">
-          {view.kind === "chat" && <ModelBadge info={describeModel(model, catalog)} />}
+          {view.kind === "chat" && (
+            <ChatModelPicker
+              catalog={catalog}
+              presets={presets}
+              model={chatModelRef}
+              defaultModel={model}
+              streaming={chat.streamingId !== null}
+              limited={limited}
+              open={pickerOpen}
+              onOpenChange={setPickerOpen}
+              onPick={(ref) => void pickModel(ref)}
+              onSetUp={() => goSettings({ section: "models", tab: "providers" })}
+            />
+          )}
           {devFake && model === "local:dev-fake" && <Badge tone="warning">Dev build</Badge>}
           {view.kind === "chat" && (
             <IconButton
@@ -1098,6 +1155,12 @@ function Shell({ api }: { api: Api }) {
             open={consentOpen}
             onOpenChange={setConsentOpen}
             onAnswered={(allowed) => {
+              const switching = pendingSwitch;
+              setPendingSwitch(null);
+              if (allowed && switching !== null) {
+                void pickModel(switching);
+                return;
+              }
               if (allowed) {
                 setConsent(null);
                 setError(null);
@@ -1113,7 +1176,7 @@ function Shell({ api }: { api: Api }) {
             ready={ready}
             catalog={catalog}
             title={activeConversation?.title ?? "New chat"}
-            model={model}
+            model={chatModelRef}
             error={error}
             consent={consent}
             onAllowConsent={() => setConsentOpen(true)}
@@ -1136,6 +1199,7 @@ function Shell({ api }: { api: Api }) {
               })
             }
             onConnect={() => goSettings({ section: "models", tab: "device" })}
+            onChooseModel={() => setPickerOpen(true)}
             onKeychain={() => goSettings({ section: "models", tab: "providers" })}
             approvals={approvals.filter((a) => a.scope === `conv:${chat.conversationId ?? ""}`)}
             onDecide={decide}

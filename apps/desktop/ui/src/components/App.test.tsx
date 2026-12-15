@@ -165,6 +165,7 @@ function fakeApi() {
   const downloads: string[] = [];
   const pauses: string[] = [];
   const chatSkills = new Map<string, string | null>();
+  const modelCalls: [string, string][] = [];
   const answerSkills: { message_id: string; name: string; label: string }[] = [];
   const localRows: LocalModelRow[] = [
     {
@@ -587,6 +588,12 @@ function fakeApi() {
       chatSkills.set(cid, skill);
       return null;
     },
+    setChatModel: async (cid, model) => {
+      modelCalls.push([cid, model]);
+      const c = convs.find((x) => x.id === cid);
+      if (c) c.model = model;
+      return { grants_reset: false };
+    },
     sendMessage: async (cid, text, onEvent) => {
       listener = onEvent;
       const u = m(cid, "user", text, "complete");
@@ -692,6 +699,7 @@ function fakeApi() {
   };
   return {
     api,
+    modelCalls,
     launch,
     chat,
     project,
@@ -1108,6 +1116,76 @@ describe("App", () => {
     fireEvent.change(box, { target: { value: "hi" } });
     fireEvent.keyDown(box, { key: "Enter" });
     expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
+  });
+
+  describe("a model per chat (#878)", () => {
+    /** The fixture's catalog with another local model and a provider model without a key. */
+    function withModels(api: Api) {
+      const list = api.listModels;
+      api.listModels = async () => {
+        const c = await list();
+        return {
+          ...c,
+          models: [
+            ...c.models,
+            { model_ref: "local:other", label: "Other", source: "dev", capabilities: ["chat"], available: true, note: null },
+            { model_ref: "byok:openai:gpt-5", label: "gpt-5", source: "byok", capabilities: ["chat"], available: false, note: null },
+          ],
+        };
+      };
+    }
+
+    async function openPicker() {
+      const trigger = await screen.findByRole("button", { name: /^Model for this chat:/ });
+      trigger.focus();
+      fireEvent.keyDown(trigger, { key: "Enter" });
+      return screen.findByRole("menu");
+    }
+
+    it("picks a new chat's model before its first message and keeps the Chat slot", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() => expect(modelCalls).toEqual([["id-1", "local:other"]]));
+    });
+
+    it("switches an open chat, says so in the chat, and offers Set up for a model without a key", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      const conv = await api.createConversation(null);
+      await api.setChatModel(conv.id, "local:dev-fake");
+      modelCalls.length = 0;
+      render(<App api={api} />);
+      fireEvent.click(await screen.findByRole("button", { name: conv.title }));
+      let menu = await openPicker();
+      expect(within(menu).getByRole("menuitem", { name: /gpt-5.*Set up/ })).toBeTruthy();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      await waitFor(() => expect(modelCalls).toEqual([[conv.id, "local:other"]]));
+      expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
+      menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitem", { name: /gpt-5/ }));
+      expect(await screen.findByRole("heading", { level: 1, name: "Models" })).toBeTruthy();
+      expect(modelCalls).toHaveLength(1);
+    });
+
+    it("can't switch while a reply streams", async () => {
+      const { api } = fakeApi();
+      withModels(api);
+      render(<App api={api} />);
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      await waitFor(() =>
+        expect((screen.getByRole("button", { name: /^Model for this chat:/ }) as HTMLButtonElement).disabled).toBe(true),
+      );
+      expect(screen.getByLabelText(/Wait for the reply to finish, or stop it/)).toBeTruthy();
+    });
   });
 
   it("keeps the prompt when sending fails", async () => {
