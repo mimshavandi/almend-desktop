@@ -209,7 +209,7 @@ fn chat_model(state: &AppState, conversation_id: Id) -> IpcResult<Option<ModelRe
 /// What changed when a chat got another model.
 #[derive(Clone, Debug, Serialize)]
 pub struct ModelSwitched {
-    /// "Allow for this chat" answers ended (D-143): the UI says so.
+    /// "Allow for this chat" answers ended: the UI says so.
     pub grants_reset: bool,
 }
 

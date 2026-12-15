@@ -1164,7 +1164,7 @@ describe("App", () => {
       render(<App api={api} />);
       fireEvent.click(await screen.findByRole("button", { name: conv.title }));
       let menu = await openPicker();
-      expect(within(menu).getByRole("menuitem", { name: /gpt-5.*Set up/ })).toBeTruthy();
+      expect(within(menu).getByRole("menuitem", { name: /gpt-5, not set up/ })).toBeTruthy();
       fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
       await waitFor(() => expect(modelCalls).toEqual([[conv.id, "local:other"]]));
       expect(await screen.findByRole("button", { name: /^Model for this chat: On this device · Other/ })).toBeTruthy();
@@ -1184,7 +1184,7 @@ describe("App", () => {
       await waitFor(() =>
         expect((screen.getByRole("button", { name: /^Model for this chat:/ }) as HTMLButtonElement).disabled).toBe(true),
       );
-      expect(screen.getByLabelText(/Wait for the reply to finish, or stop it/)).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Wait for the reply to finish, or stop it/ })).toBeTruthy();
     });
   });
 

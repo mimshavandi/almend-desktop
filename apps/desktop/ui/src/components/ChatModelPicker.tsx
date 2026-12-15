@@ -98,7 +98,13 @@ export function ChatModelPicker({
   const use = current?.o.use ?? current?.g.use ?? null;
   const name = `Model for this chat: ${info?.text ?? "No model"}.${use !== null ? ` ${use.label}.` : ""}`;
   const trigger = (
-    <button type="button" className="model-picker" aria-label={name} disabled={streaming}>
+    <button
+      type="button"
+      className="model-picker"
+      aria-label={streaming ? `${name} Wait for the reply to finish, or stop it.` : name}
+      aria-disabled={streaming || undefined}
+      disabled={streaming}
+    >
       <ModelBadge info={info} />
       <ChevronDown {...ICON} aria-hidden="true" />
     </button>
@@ -107,9 +113,7 @@ export function ChatModelPicker({
     return (
       <RTooltip.Root>
         <RTooltip.Trigger asChild>
-          <span tabIndex={0} aria-label={`${name} Wait for the reply to finish, or stop it.`}>
-            {trigger}
-          </span>
+          <span tabIndex={0}>{trigger}</span>
         </RTooltip.Trigger>
         <RTooltip.Portal>
           <RTooltip.Content className="dn-tooltip" sideOffset={6}>
@@ -157,8 +161,13 @@ export function ChatModelPicker({
                       </span>
                     </RMenu.RadioItem>
                   ) : (
-                    <RMenu.Item key={o.ref} className="dn-menu-item model-picker-item" onSelect={onSetUp}>
-                      <span aria-disabled="true" className="model-picker-off">{o.label}</span>
+                    <RMenu.Item
+                      key={o.ref}
+                      className="dn-menu-item model-picker-item"
+                      aria-label={`${o.label}, not set up. Set up opens Settings › Models.`}
+                      onSelect={onSetUp}
+                    >
+                      <span className="model-picker-off">{o.label}</span>
                       <span className="dn-menu-hint">Set up</span>
                     </RMenu.Item>
                   );

@@ -126,6 +126,7 @@ function Shell({ api }: { api: Api }) {
   const [pendingModel, setPendingModel] = useState<string | null>(null);
   const [pendingSwitch, setPendingSwitch] = useState<string | null>(null);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const pickModelRef = useRef<(ref: string) => Promise<void>>(async () => undefined);
   const failed = (e: unknown) => {
     setError(errorMessage(e));
     const c = isIpcError(e) ? e.consent : undefined;
@@ -953,6 +954,9 @@ function Shell({ api }: { api: Api }) {
       }
     }
   };
+  // The consent dialog finishes a switch with the latest pickModel (this chat, not the one
+  // open when the dialog last rendered).
+  pickModelRef.current = pickModel;
   // Models of this chat's answers that hit a provider's limit, with when it resets.
   const limited: Record<string, string> = {};
   for (const [mid, r] of Object.entries(rateLimited)) {
@@ -1158,7 +1162,7 @@ function Shell({ api }: { api: Api }) {
               const switching = pendingSwitch;
               setPendingSwitch(null);
               if (allowed && switching !== null) {
-                void pickModel(switching);
+                void pickModelRef.current(switching);
                 return;
               }
               if (allowed) {
