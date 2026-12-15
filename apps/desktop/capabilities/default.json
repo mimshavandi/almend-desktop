@@ -54,6 +54,7 @@
     "allow-open-skills-folder",
     "allow-get-chat-skill",
     "allow-set-chat-skill",
+    "allow-set-chat-model",
     "allow-list-messages",
     "allow-get-chat-summary",
     "allow-send-message",

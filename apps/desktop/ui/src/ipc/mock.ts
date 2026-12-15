@@ -602,7 +602,7 @@ export function createMockApi(): Api {
     content: text === "" ? [] : [{ type: "text", text }],
     tool_calls: [],
     tool_call_id: null,
-    model: role === "assistant" ? "local:dev-fake" : null,
+    model: role === "assistant" ? (convs.find((c) => c.id === cid)?.model ?? "local:dev-fake") : null,
     status,
     finish_reason: null,
     error: null,
@@ -1410,6 +1410,12 @@ export function createMockApi(): Api {
       else if (skills.some((s) => s.name === skill)) chatSkills.set(cid, skill);
       else throw { code: "invalid_input", message: `There is no skill called "${skill}".`, recovery: [] };
       return null;
+    },
+    setChatModel: async (cid, model) => {
+      const c = convs.find((x) => x.id === cid);
+      if (c === undefined) throw { code: "not_found", message: "No such chat.", recovery: [] };
+      c.model = model;
+      return { grants_reset: false };
     },
     sendMessage: async (cid, text, onEvent) => {
       const c = convs.find((x) => x.id === cid);
