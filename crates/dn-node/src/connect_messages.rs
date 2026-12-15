@@ -14,16 +14,20 @@ use dn_sync::b64;
 use dn_sync::signed::Ctx;
 use dn_sync::transport::{self, Message, NodeConnectServer};
 
+/// What an applied message returns: the server, its new revision (none after a removal), the
+/// signer, and something the person must do themselves.
+type Applied = (String, Option<String>, String, Option<String>);
+
 /// A refused message: its code, the sentence sent with it (none for `unavailable`), and what
 /// the Node's log says.
-struct Refused {
-    code: &'static str,
-    detail: Option<String>,
-    log: String,
+pub(super) struct Refused {
+    pub(super) code: &'static str,
+    pub(super) detail: Option<String>,
+    pub(super) log: String,
 }
 
 impl Refused {
-    fn unavailable(cause: String) -> Self {
+    pub(super) fn unavailable(cause: String) -> Self {
         Self {
             code: transport::UNAVAILABLE,
             detail: None,
@@ -31,7 +35,16 @@ impl Refused {
         }
     }
 
-    fn said(code: &'static str, why: impl std::fmt::Display) -> Self {
+    /// A refusal whose person-facing sentence is `shown` and whose log line is `log`.
+    pub(super) fn said_with(code: &'static str, shown: &str, log: impl std::fmt::Display) -> Self {
+        Self {
+            code,
+            detail: Some(shown.to_owned()),
+            log: log.to_string(),
+        }
+    }
+
+    pub(super) fn said(code: &'static str, why: impl std::fmt::Display) -> Self {
         let why = why.to_string();
         Self {
             code,
@@ -94,15 +107,12 @@ pub(super) fn add(
     message: &str,
     signature: &str,
 ) -> Message {
-    answer(
-        from,
-        "add a server",
-        checked(shared, message, signature, true),
-    )
+    answer(from, "add a server", checked(shared, message, signature))
 }
 
-/// `ConnectRemove` from `from`. Refused, nothing changes.
-pub(super) fn remove(
+/// `ConnectRemove` from `from`. The server's tokens are revoked at its service and deleted
+/// first; if the service can't be reached the server stays, and the desktop may try again.
+pub(super) async fn remove(
     shared: &Shared,
     from: &dn_sync::Device,
     message: &str,
@@ -111,51 +121,48 @@ pub(super) fn remove(
     answer(
         from,
         "remove a server",
-        checked(shared, message, signature, false),
+        removed(shared, message, signature).await,
     )
 }
 
-fn answer(
-    from: &dn_sync::Device,
-    what: &str,
-    result: Result<(String, Option<String>, String), Refused>,
-) -> Message {
+fn answer(from: &dn_sync::Device, what: &str, result: Result<Applied, Refused>) -> Message {
     match result {
-        Ok((server, revision, signer)) => {
+        Ok((server, revision, signer, warning)) => {
             eprintln!(
                 "dn node: {signer} did {what}: {server} (sent by {} ({}))",
                 from.name, from.id
             );
-            Message::ConnectApplied { server, revision }
-        }
-        Err(r) => {
-            eprintln!(
-                "dn node: a message to {what} sent by {} ({}) was refused ({}): {}",
-                from.name, from.id, r.code, r.log
-            );
-            Message::ConnectRefused {
-                reason: r.code.to_owned(),
-                detail: r.detail,
+            Message::ConnectApplied {
+                server,
+                revision,
+                warning,
             }
         }
+        Err(r) => refusal(from, what, r),
     }
 }
 
-/// Checks and applies one message; on success the server, its new revision (none after a
-/// removal) and the signer.
-fn checked(
-    shared: &Shared,
-    message: &str,
-    signature: &str,
-    is_add: bool,
-) -> Result<(String, Option<String>, String), Refused> {
+/// The answer to a refused message, and the Node's log line.
+pub(super) fn refusal(from: &dn_sync::Device, what: &str, r: Refused) -> Message {
+    eprintln!(
+        "dn node: a message to {what} sent by {} ({}) was refused ({}): {}",
+        from.name, from.id, r.code, r.log
+    );
+    Message::ConnectRefused {
+        reason: r.code.to_owned(),
+        detail: r.detail,
+    }
+}
+
+/// The message and its signature, base64url decoded; too big is refused before the database
+/// is locked.
+pub(super) fn decode(message: &str, signature: &str) -> Result<(Vec<u8>, Vec<u8>), Refused> {
     let (Some(message), Some(signature)) = (b64::decode(message), b64::decode(signature)) else {
         return Err(Refused::said(
             "malformed",
             "the message or the signature isn't base64url",
         ));
     };
-    // Too big is refused before the database is locked.
     if message.len() > dn_connect::MAX_MESSAGE {
         return Err(Refused::said(
             "malformed",
@@ -166,42 +173,127 @@ fn checked(
             ),
         ));
     }
+    Ok((message, signature))
+}
+
+/// The catalogue key this build pins.
+pub(super) fn pinned_key() -> Result<[u8; 32], Refused> {
+    dn_connect::pinned_catalogue_key()
+        .map_err(|e| Refused::unavailable(format!("the pinned catalogue key: {e}")))?
+        .ok_or_else(|| {
+            Refused::said(
+                "no_catalogue_key",
+                "this Node's build has no catalogue key, so it can't check a server",
+            )
+        })
+}
+
+/// Checks and applies a `dn-connect-server v1`; on success the server, its new revision and
+/// the signer.
+fn checked(shared: &Shared, message: &str, signature: &str) -> Result<Applied, Refused> {
+    let (message, signature) = decode(message, signature)?;
     let now_ms = dn_store::now_ms();
+    let key = pinned_key()?;
     let conn = lock(&shared.db);
     let ctx = Ctx {
         node: shared.keys.id(),
         devices: &conn,
         now_ms,
     };
-    if is_add {
-        let key = dn_connect::pinned_catalogue_key()
-            .map_err(|e| Refused::unavailable(format!("the pinned catalogue key: {e}")))?
-            .ok_or_else(|| {
-                Refused::said(
-                    "no_catalogue_key",
-                    "this Node's build has no catalogue key, so it can't check a server",
-                )
-            })?;
-        let last_serial =
-            store::last_serial(&conn).map_err(|e| Refused::unavailable(e.to_string()))?;
-        let v = server::verify(
-            &message,
-            &signature,
-            &server::VerifyCtx {
-                envelope: ctx,
-                catalogue_key: &key,
-                last_serial,
-            },
-        )?;
-        store::apply_server(&conn, &message, &signature, &v, now_ms, || {})?;
-        Ok((
-            v.entry.id,
-            Some(hex(&v.envelope.nonce)),
-            v.envelope.signer.to_hex(),
-        ))
-    } else {
+    let last_serial = store::last_serial(&conn).map_err(|e| Refused::unavailable(e.to_string()))?;
+    let v = server::verify(
+        &message,
+        &signature,
+        &server::VerifyCtx {
+            envelope: ctx,
+            catalogue_key: &key,
+            last_serial,
+        },
+    )?;
+    store::apply_server(&conn, &message, &signature, &v, now_ms, || {})?;
+    Ok((
+        v.entry.id,
+        Some(hex(&v.envelope.nonce)),
+        v.envelope.signer.to_hex(),
+        None,
+    ))
+}
+
+/// Checks a removal, ends the server's sign-in at its service, deletes the tokens, then
+/// removes the server. The first step that fails stops the rest: a service that can't be
+/// reached leaves the server and its tokens, and the same message can be sent again.
+async fn removed(shared: &Shared, message: &str, signature: &str) -> Result<Applied, Refused> {
+    let (message, signature) = decode(message, signature)?;
+    let (envelope, name, target) = {
+        let conn = lock(&shared.db);
+        let ctx = Ctx {
+            node: shared.keys.id(),
+            devices: &conn,
+            now_ms: dn_store::now_ms(),
+        };
         let (envelope, name) = remove::verify(&message, &signature, &ctx)?;
-        store::apply_remove(&conn, &envelope, &name, now_ms, || {})?;
-        Ok((name, None, envelope.signer.to_hex()))
-    }
+        let target =
+            match store::get(&conn, &name).map_err(|e| Refused::unavailable(e.to_string()))? {
+                // Only the catalogue is checked, not the signer: a removal works after the
+                // desktop that added the server has left.
+                Some(s) => Some(server::stored_entry(&s.message, &pinned_key()?)?),
+                None => None,
+            };
+        (envelope, name, target)
+    };
+    // One at a time with a sign-in finishing for this server.
+    let _one_at_a_time = super::connect_signin::server_lock(&name).await;
+    // A stale or replayed removal is refused before anything is ended at the service.
+    store::check_remove(&lock(&shared.db), &envelope, &name, dn_store::now_ms())?;
+    let warning = match &target {
+        Some(entry) => end_sign_in(shared, entry).await?,
+        None => None,
+    };
+    let conn = lock(&shared.db);
+    store::apply_remove(&conn, &envelope, &name, dn_store::now_ms(), || {})?;
+    // A sign-in still waiting for this server is over with it.
+    shared.signins.forget_server(&name);
+    Ok((name, None, envelope.signer.to_hex(), warning))
+}
+
+/// Revokes a server's tokens at its service and deletes them from the Node's secret store.
+/// An error means the service couldn't be asked or refused: nothing was deleted.
+async fn end_sign_in(
+    shared: &Shared,
+    entry: &dn_tools::catalogue::Entry,
+) -> Result<Option<String>, Refused> {
+    let config = dn_connect::mcp_config(entry);
+    let oauth = super::connect_signin::oauth(shared);
+    let ask = std::time::Duration::from_secs(30);
+    let sorry = |log: String| {
+        Refused::said_with(
+            "revoke_failed",
+            "Almend couldn't end the sign-in at the service, so nothing was removed. \
+             Try again when the service is reachable.",
+            log,
+        )
+    };
+    let warning = match tokio::time::timeout(ask, oauth.revoke(&config)).await {
+        Ok(Ok(dn_tools::oauth::Revoked::NoEndpoint)) => {
+            let w = no_revocation_warning(&entry.id, &entry.service);
+            eprintln!("dn node: {w}");
+            Some(w)
+        }
+        Ok(Ok(_)) => None,
+        Ok(Err(e)) => return Err(sorry(e.to_string())),
+        Err(_) => return Err(sorry("the service didn't answer in time".into())),
+    };
+    oauth
+        .sign_out(&config)
+        .await
+        .map_err(|e| Refused::unavailable(format!("deleting the tokens failed: {e}")))?;
+    Ok(warning)
+}
+
+/// What a person does themselves when a service can't cancel a sign-in.
+pub(crate) fn no_revocation_warning(server: &str, service: &str) -> String {
+    format!(
+        "{server} has no way to cancel this sign-in; remove Almend's access in your {service} \
+         account settings"
+    )
 }
