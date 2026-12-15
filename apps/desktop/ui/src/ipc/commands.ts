@@ -89,6 +89,8 @@ import type {
   AddonSummary,
   NodeAddons,
   NodeShown,
+  NodeConnect,
+  NodeConnectDone,
   AddonDetail,
   CloudConsentBegun,
   AddonConsentRequest,
@@ -100,6 +102,11 @@ import type {
 
 interface Commands {
   node_addons: { args: Record<string, never>; ret: NodeAddons };
+  node_connect_servers: { args: Record<string, never>; ret: NodeConnect };
+  node_connect_add: { args: { entryId: string }; ret: NodeConnectDone };
+  node_connect_remove: { args: { server: string }; ret: NodeConnectDone };
+  node_connect_signin: { args: { server: string }; ret: null };
+  node_connect_cancel_signin: { args: { server: string }; ret: null };
   node_addons_set_paused: { args: { paused: boolean }; ret: boolean };
   node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
@@ -658,6 +665,15 @@ export const api = {
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
   /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
   nodeAddons: () => call("node_addons", {}),
+  /** The paired Node's Connect services. `node_not_paired` when there is none; `node_unreachable` when it is offline. */
+  nodeConnectServers: () => call("node_connect_servers", {}),
+  /** Signs a reviewed service in to the Node's list, here with this computer's key. */
+  nodeConnectAdd: (entryId: string) => call("node_connect_add", { entryId }),
+  /** Removes it from the Node: its sign-in is ended there and its tokens deleted, always. */
+  nodeConnectRemove: (server: string) => call("node_connect_remove", { server }),
+  /** Signs the Node in to a service, through this computer's browser. */
+  nodeConnectSignin: (server: string) => call("node_connect_signin", { server }),
+  nodeConnectCancelSignin: (server: string) => call("node_connect_cancel_signin", { server }),
   /** Resolves with the state the Node now holds. */
   nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
   /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */
