@@ -3,6 +3,7 @@
 //! This is dn-tools' own API. The `dn_agent::ToolExecutor` adapter is a thin shim over
 //! [`Executor::tool_specs`] and [`Executor::execute_with_cancel`].
 
+use crate::activity;
 use crate::approval::{ApprovalGate, ApprovalPrompt, GateOutcome};
 use crate::capability::{CapabilityOverride, McpCapability, preflight, with_hash_suffix};
 use crate::client::{McpCallOutput, McpClient};
@@ -79,6 +80,48 @@ pub struct JobCall {
     /// Capability ids the user set to run without asking for this add-on. Only these run
     /// at once from a job; the `read`-tier default doesn't count (ADR-0013 §2).
     pub auto_tools: Vec<String>,
+}
+
+/// What a call learned about itself on the way, for the activity list.
+#[derive(Default)]
+struct Trace {
+    cap: Option<TraceCap>,
+    approval: Option<activity::Approval>,
+}
+
+struct TraceCap {
+    id: String,
+    title: String,
+    server_id: String,
+    risk: RiskTier,
+}
+
+/// How a failed call shows in the activity list: refused (nothing ran) or failed, and a fixed
+/// line. Never the server's words: they can quote content or a secret.
+fn activity_reason(kind: ToolErrorKind) -> (activity::Outcome, &'static str) {
+    use activity::Outcome::{Failed, Refused};
+    match kind {
+        ToolErrorKind::Denied => (Refused, "Not approved"),
+        ToolErrorKind::Blocked => (Refused, "The tool is turned off"),
+        ToolErrorKind::PermissionChanged => (Refused, "Its permission changed while it waited"),
+        ToolErrorKind::Held => (Refused, "Held for your answer"),
+        ToolErrorKind::Changing => (Refused, "The server changed its tools"),
+        ToolErrorKind::Unavailable => (Refused, "Tools were turned off after an internal error"),
+        ToolErrorKind::NeedsSandboxChoice | ToolErrorKind::NeedsSandboxPermission => {
+            (Refused, "The sandbox isn't set up")
+        }
+        ToolErrorKind::OutcomeUnknown => (Refused, "An earlier call may not have finished"),
+        ToolErrorKind::InFlight => (Refused, "The same call is already running"),
+        ToolErrorKind::InvalidInput => (Failed, "The call had missing or wrong input"),
+        ToolErrorKind::AuthRequired => (Failed, "The account needs to sign in again"),
+        ToolErrorKind::Timeout => (Failed, "The service took too long"),
+        ToolErrorKind::Connection => (Failed, "The service didn't answer"),
+        ToolErrorKind::Cancelled => (Failed, "Stopped"),
+        ToolErrorKind::NotFound => (Failed, "The tool isn't available"),
+        ToolErrorKind::Config => (Failed, "The tool isn't set up correctly"),
+        ToolErrorKind::Ledger => (Failed, "The result couldn't be recorded"),
+        ToolErrorKind::ToolFailed => (Failed, "The tool reported an error"),
+    }
 }
 
 impl CallContext {
@@ -1128,11 +1171,87 @@ impl Executor {
         cancel: impl std::future::Future<Output = ()> + Send,
     ) -> Result<ToolOutcome, ToolError> {
         let cancel = std::pin::pin!(cancel);
-        let result = self.execute_inner(ctx, call, cancel).await;
+        let mut trace = Trace::default();
+        let result = self.execute_inner(ctx, call, cancel, &mut trace).await;
         if let Err(e) = &result {
             self.record_diagnostic(e);
         }
+        self.record_activity(ctx, call, &trace, &result);
         result
+    }
+
+    /// Adds the call to the activity list (#897). A failure to record is shown in the
+    /// diagnostics, never swallowed, and never fails the call itself. A call that never
+    /// resolved to a tool (an unknown name) has nothing to list.
+    fn record_activity(
+        &self,
+        ctx: &CallContext,
+        call: &ToolCall,
+        trace: &Trace,
+        result: &Result<ToolOutcome, ToolError>,
+    ) {
+        let Some(cap) = &trace.cap else {
+            return;
+        };
+        let (outcome, reason) = match result {
+            Ok(_) => (activity::Outcome::Done, None),
+            Err(e) => {
+                let (outcome, reason) = activity_reason(e.kind);
+                (outcome, Some(reason.to_owned()))
+            }
+        };
+        let arguments = match self.client(&cap.server_id) {
+            Some(c) => c.scrub_value(call.arguments.clone()),
+            // The server is gone, so its secrets can't be scrubbed: keep no arguments.
+            None => serde_json::Value::Null,
+        };
+        let tag = self
+            .rd(&self.tagged)
+            .and_then(|t| t.get(&cap.server_id).cloned());
+        let who = match &ctx.origin {
+            CallOrigin::Chat => activity::Who::Chat {
+                id: ctx.conversation_id.clone(),
+            },
+            CallOrigin::Plugin(p) => activity::Who::Addon {
+                id: p.plugin_id.clone(),
+                name: p.name.clone(),
+                job: p.job.as_ref().map(|j| j.name.clone()),
+            },
+        };
+        let mut entry = activity::NewEntry {
+            capability_id: cap.id.clone(),
+            title: cap.title.clone(),
+            server_id: cap.server_id.clone(),
+            risk: cap.risk,
+            who,
+            approval: trace.approval,
+            outcome,
+            reason,
+            arguments,
+            origins: ctx.origins.clone(),
+        };
+        if let Err(e) = self.with_ledger(&cap.id, |c| {
+            // A connected service with a data rule: the row is its content, tagged like the
+            // ledger's.
+            if let Some(o) = &tag {
+                let stamp = dn_store::retention::stamp(c, o)
+                    .map_err(|e| ledger::LedgerError::Origin(e.to_string()))?;
+                entry.origins = entry
+                    .origins
+                    .union(&dn_core::origin::Origins::one(o.clone(), stamp));
+            }
+            activity::record(c, &entry, dn_store::now_ms())
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        }) {
+            self.record_diagnostic(&ToolError::new(
+                &cap.id,
+                ToolErrorKind::Ledger,
+                format!(
+                    "couldn't add the call to the activity list: {}",
+                    e.developer_message
+                ),
+            ));
+        }
     }
 
     fn record_diagnostic(&self, e: &ToolError) {
@@ -1166,7 +1285,7 @@ impl Executor {
         policy: ApprovalPolicy,
         approval_required: bool,
         cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
-    ) -> Result<(), ToolError> {
+    ) -> Result<GateOutcome, ToolError> {
         let id = &cap.spec.id;
         let approval = self.gate.check(ApprovalPrompt {
             request_id: Id::new(),
@@ -1191,7 +1310,7 @@ impl Executor {
             }
         };
         match outcome {
-            GateOutcome::AutoAllowed | GateOutcome::Approved => Ok(()),
+            GateOutcome::AutoAllowed | GateOutcome::Approved => Ok(outcome),
             GateOutcome::Denied => Err(ToolError::new(id, ToolErrorKind::Denied, "user denied")),
             GateOutcome::Unanswered => Err(ToolError::new(
                 id,
@@ -1215,6 +1334,7 @@ impl Executor {
         ctx: &CallContext,
         call: &ToolCall,
         mut cancel: std::pin::Pin<&mut (impl std::future::Future<Output = ()> + Send)>,
+        trace: &mut Trace,
     ) -> Result<ToolOutcome, ToolError> {
         self.check_available(&call.name)?;
         // Read before resolving, so the capability is never older than the generation it is
@@ -1230,6 +1350,12 @@ impl Executor {
         let seen = before.get(&cap.server_id).copied().unwrap_or(0);
         self.check_fresh(&cap.server_id, &cap.spec.id, seen)?;
         let id = cap.spec.id.clone();
+        trace.cap = Some(TraceCap {
+            id: id.clone(),
+            title: cap.title.clone().unwrap_or_else(|| cap.tool_name.clone()),
+            server_id: cap.server_id.clone(),
+            risk: cap.spec.risk,
+        });
         let scope = ctx.scope();
         let job_auto = Self::check_origin(ctx, &cap, self.limit_tier(&cap))?;
         let target = self.target(&cap)?;
@@ -1347,10 +1473,22 @@ impl Executor {
         };
         let token = match (&ctx.approval, required) {
             // A person already answered this exact call (a held call). Checked below.
-            (Some(t), true) => Some(t.clone()),
+            (Some(t), true) => {
+                trace.approval = Some(activity::Approval::Held);
+                Some(t.clone())
+            }
             (_, required) => {
-                self.ask(ctx, &cap, call, policy, required, cancel.as_mut())
+                let outcome = self
+                    .ask(ctx, &cap, call, policy, required, cancel.as_mut())
                     .await?;
+                trace.approval = Some(match (policy, outcome) {
+                    (ApprovalPolicy::Auto, _) if cap.spec.risk == RiskTier::Read => {
+                        activity::Approval::Read
+                    }
+                    (ApprovalPolicy::Auto, _) => activity::Approval::Always,
+                    (_, GateOutcome::AutoAllowed) => activity::Approval::ChatGrant,
+                    _ => activity::Approval::ThisCall,
+                });
                 // For such a tool only a plain Allow once gets here: the token for this one
                 // call, checked right before it runs.
                 required.then(|| self.tokens.mint(binding.clone()))

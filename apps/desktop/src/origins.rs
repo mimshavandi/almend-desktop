@@ -14,6 +14,7 @@ use dn_store::retention::{PresentFn, RemoveFn};
 pub const REMOVERS: &[RemoveFn] = &[
     dn_tools::results::remove_by_origin,
     dn_tools::ledger::remove_by_origin,
+    dn_tools::activity::remove_by_origin,
     dn_jobs::held::remove_by_origin,
     dn_addons::store::remove_receipts_by_origin,
     // The frozen profiles copy memory items: before memory (#346).
@@ -28,6 +29,7 @@ pub const REMOVERS: &[RemoveFn] = &[
 pub const PRESENT: &[PresentFn] = &[
     dn_tools::results::origins_present,
     dn_tools::ledger::origins_present,
+    dn_tools::activity::origins_present,
     dn_jobs::held::origins_present,
     dn_addons::store::receipts_origins_present,
     crate::chat_profile::origins_present,
