@@ -595,7 +595,7 @@ function fakeApi() {
       const c = convs.find((x) => x.id === cid);
       if (c) c.title = text;
       const sk = chatSkills.get(cid);
-      return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null };
+      return { user_message: u, assistant_message: a, title: text, skill: sk === "proofread" ? "Proofread" : null, grants_reset: false };
     },
     regenerate: async () => {
       throw { code: "invalid_input", message: "Nothing to regenerate." };
@@ -1099,6 +1099,17 @@ describe("App", () => {
     expect(document.getElementById("composer-disclosure")).toBeTruthy();
   });
 
+  it("says so when a turn with another model reset the chat's allowed tools", async () => {
+    const { api } = fakeApi();
+    const send = api.sendMessage;
+    api.sendMessage = async (...args) => ({ ...(await send(...args)), grants_reset: true });
+    render(<App api={api} />);
+    const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: "hi" } });
+    fireEvent.keyDown(box, { key: "Enter" });
+    expect(await screen.findByText("Allowed tools were reset because the model changed")).toBeTruthy();
+  });
+
   it("keeps the prompt when sending fails", async () => {
     const { api } = fakeApi();
     api.sendMessage = async () => {
@@ -1454,7 +1465,7 @@ describe("App", () => {
     const card = await screen.findByTestId("approval-card");
     expect(card.textContent).toContain('"path": "notes/todo.md"');
     expect(screen.getByText("Changes local data")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Always allow in this chat/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeTruthy();
     expect(f.responses).toEqual([]);
     // Keys in the first 500 ms after the card appears are ignored.
     fireEvent.keyDown(card, { key: "Enter", metaKey: true, ctrlKey: true });
@@ -1468,7 +1479,7 @@ describe("App", () => {
     // Destructive: no "always allow"; Esc denies.
     act(() => f.approve({ type: "requested", prompt: prompt("destructive") }));
     const card2 = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
     await act(() => new Promise((r) => setTimeout(r, 550)));
     fireEvent.keyDown(card2, { key: "Escape" });
     await waitFor(() => expect(f.responses[1]).toEqual(["r-destructive", "deny"]));
@@ -1497,7 +1508,7 @@ describe("App", () => {
       }),
     );
     const card = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Always allow in this chat/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
     const why = screen.getByTestId("approval-why");

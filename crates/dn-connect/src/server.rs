@@ -150,14 +150,50 @@ pub struct Verified {
 /// no data rule.
 pub fn verify(message: &[u8], signature: &[u8], ctx: &VerifyCtx<'_>) -> Result<Verified, Refusal> {
     let (envelope, p) = signed::verify::<ConnectServer>(message, signature, &ctx.envelope)?;
-    catalogue::verify(p.catalogue.as_bytes(), &p.catalogue_sig, ctx.catalogue_key)
+    from_payload(envelope, p, ctx.catalogue_key, ctx.last_serial)
+}
+
+/// A stored message checked again, as the Node does each time it uses the server (a sign-in,
+/// a call): the signer is still a member and its signature holds, and the catalogue, the
+/// entry and the person's choices are those the message carries, checked against the pinned
+/// key. No clock and no nonce: the message was fresh when it was applied, and its serial
+/// can't be older than itself. Nothing the Node copied into a column is read.
+pub fn reverify(
+    message: &[u8],
+    signature: &[u8],
+    envelope: &Ctx<'_>,
+    catalogue_key: &[u8; 32],
+) -> Result<Verified, Refusal> {
+    let opened = signed::open_envelope::<ConnectServer>(message)?;
+    signed::check_signer::<ConnectServer>(&opened.envelope, message, signature, envelope)?;
+    let (envelope, p) = opened.payload::<ConnectServer>()?;
+    from_payload(envelope, p, catalogue_key, 0)
+}
+
+/// The entry of a stored message, taken only from the catalogue it carries, checked against
+/// the pinned key. For finding where a server's tokens must be revoked when the server is
+/// removed: no signer check, because a removal must work after the desktop that added the
+/// server has left. Never use it to run a server.
+pub fn stored_entry(message: &[u8], catalogue_key: &[u8; 32]) -> Result<Entry, Refusal> {
+    let opened = signed::open_envelope::<ConnectServer>(message)?;
+    let (envelope, p) = opened.payload::<ConnectServer>()?;
+    Ok(from_payload(envelope, p, catalogue_key, 0)?.entry)
+}
+
+fn from_payload(
+    envelope: Envelope,
+    p: Payload,
+    catalogue_key: &[u8; 32],
+    last_serial: u64,
+) -> Result<Verified, Refusal> {
+    catalogue::verify(p.catalogue.as_bytes(), &p.catalogue_sig, catalogue_key)
         .map_err(|_| Refusal::CatalogueSignature)?;
     let cat =
         catalogue::parse(p.catalogue.as_bytes()).map_err(|e| Refusal::Catalogue(e.to_string()))?;
-    if cat.serial < ctx.last_serial {
+    if cat.serial < last_serial {
         return Err(Refusal::OldCatalogue {
             serial: cat.serial,
-            last: ctx.last_serial,
+            last: last_serial,
         });
     }
     let entry = cat

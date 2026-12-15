@@ -1427,7 +1427,7 @@ export function createMockApi(): Api {
       // IPC serialises; hand out copies so the UI never shares objects with the mock.
       const skill = skills.find((s) => s.name === chatSkills.get(cid)) ?? null;
       if (skill !== null) answerSkills.push({ message_id: a.id, name: skill.name, label: skill.label });
-      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null });
+      return structuredClone({ user_message: u, assistant_message: a, title, skill: skill?.label ?? null, grants_reset: false });
     },
     regenerate: async (cid, onEvent) => {
       const list = msgs.get(cid) ?? [];
@@ -1436,7 +1436,7 @@ export function createMockApi(): Api {
       const a = message(cid, "assistant", "", "streaming");
       list.push(a);
       stops.set(cid, stream(cid, a, list[lastUser] ? (list[lastUser].content[0] as { text: string }).text : "", onEvent));
-      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null });
+      return structuredClone({ user_message: null, assistant_message: a, title: null, skill: null, grants_reset: false });
     },
     stopGeneration: async (cid) => {
       const s = stops.get(cid);

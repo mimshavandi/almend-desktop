@@ -942,15 +942,21 @@ fn save_entries(tx: &rusqlite::Connection, chain: &Chain) -> Result<()> {
     Ok(())
 }
 
+/// A column read as a blob; `None` when the stored value is another type (text, a number,
+/// NULL), which a damaged database can hold. The caller treats it as an unreadable entry.
+fn blob(r: &rusqlite::Row<'_>, i: usize) -> rusqlite::Result<Option<Vec<u8>>> {
+    Ok(r.get_ref(i)?.as_blob().ok().map(<[u8]>::to_vec))
+}
+
 /// Loads and checks the stored chain, if any, against the paired Node's key.
 pub fn load(conn: &rusqlite::Connection, node: &PublicIdentity) -> Result<Option<Chain>> {
     let mut stmt = conn.prepare("SELECT bytes, signature FROM sync_membership ORDER BY n")?;
-    let rows = stmt.query_map([], |r| {
-        Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, Vec<u8>>(1)?))
-    })?;
+    let rows = stmt.query_map([], |r| Ok((blob(r, 0)?, blob(r, 1)?)))?;
     let mut entries = Vec::new();
     for row in rows {
-        let (bytes, sig) = row?;
+        let (Some(bytes), Some(sig)) = row? else {
+            return Err(SyncError::Protocol("damaged membership entry"));
+        };
         let signature: [u8; 64] = sig
             .try_into()
             .map_err(|_| SyncError::Protocol("damaged membership entry"))?;
@@ -960,6 +966,33 @@ pub fn load(conn: &rusqlite::Connection, node: &PublicIdentity) -> Result<Option
         return Ok(None);
     }
     Chain::from_entries(&entries, node).map(Some)
+}
+
+/// The group of the stored chain and the highest epoch its keys can have, read WITHOUT
+/// checking the chain against a Node (no signatures, no replay). For a device whose pairing
+/// record can't be read, so there is no Node key to check against: it names the group keys
+/// to delete, and nothing else. An entry added is at most one epoch, so the entry count
+/// bounds the epoch; naming too many epochs only deletes keys that don't exist. `None`
+/// when no chain is stored; `Protocol` when the first entry can't be read (including a
+/// value of the wrong type).
+pub fn stored_group(conn: &rusqlite::Connection) -> Result<Option<(GroupId, u32)>> {
+    let mut stmt = conn.prepare("SELECT bytes FROM sync_membership ORDER BY n")?;
+    let rows = stmt
+        .query_map([], |r| blob(r, 0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let Some(first) = rows.first() else {
+        return Ok(None);
+    };
+    let first = first
+        .as_deref()
+        .ok_or(SyncError::Protocol("damaged membership entry"))?;
+    let (wire, _) = read_wire(first)?;
+    let Event::Create { group, .. } = &wire.event else {
+        return Err(SyncError::Protocol("a chain starts with Create"));
+    };
+    let group = GroupId(b64::decode_array::<16>(group).ok_or(SyncError::Protocol("bad group id"))?);
+    let top = u32::try_from(rows.len()).map_err(|_| SyncError::Protocol("chain too long"))?;
+    Ok(Some((group, top)))
 }
 
 /// The secret-store id of a group key: `device/group.<group>.<epoch>`. Group keys live in
