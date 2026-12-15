@@ -14,6 +14,7 @@ use dn_store::retention::{PresentFn, RemoveFn};
 pub const REMOVERS: &[RemoveFn] = &[
     dn_tools::results::remove_by_origin,
     dn_tools::ledger::remove_by_origin,
+    dn_tools::activity::remove_by_origin,
     dn_jobs::held::remove_by_origin,
     dn_addons::store::remove_receipts_by_origin,
     // The frozen profiles copy memory items: before memory (#346).
@@ -28,6 +29,7 @@ pub const REMOVERS: &[RemoveFn] = &[
 pub const PRESENT: &[PresentFn] = &[
     dn_tools::results::origins_present,
     dn_tools::ledger::origins_present,
+    dn_tools::activity::origins_present,
     dn_jobs::held::origins_present,
     dn_addons::store::receipts_origins_present,
     crate::chat_profile::origins_present,
@@ -247,6 +249,12 @@ impl crate::state::AppState {
     /// still running at the revocation wrote afterwards goes too), then the age sweep.
     /// Blocking.
     pub fn sweep_expired(&self) -> IpcResult<usize> {
+        // The activity list's 90 days: aged rows go even when no new call is recorded.
+        if let Some(exec) = &self.executor
+            && let Err(e) = exec.sweep_activity()
+        {
+            tracing::warn!("could not sweep the activity list: {}", e.developer_message);
+        }
         let settings = self.settings()?;
         let n = on_start(&mut *self.db()?, &settings)?;
         let mut files = 0;
