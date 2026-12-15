@@ -1,6 +1,6 @@
 # ADR-0028: Browser control: Almend drives a browser of its own, with page text treated as data and irreversible steps always asked
 
-**Status:** Proposed · **Date:** 2026-12-15 (revised after the security-architecture review) · **Deciders:** project owner, lead · **Amends:** [ADR-0026](0026-voice.md) (the untrusted-input run rule, if question 7 is accepted) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md) · **Related:** [ADR-0011](0011-model-sources.md), [ADR-0012](0012-windows-artifact-webview.md), [ADR-0013](0013-plugin-api.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0019](0019-iphone-app.md), [ADR-0021](0021-skill-scripts.md), [ADR-0024](0024-artifacts-target-architecture.md), [ADR-0026](0026-voice.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md)
+**Status:** Accepted (owner, 2026-12-15; all nine questions below decided as recommended, with the addition in §4a) · **Date:** 2026-12-15 (revised after the security-architecture review) · **Deciders:** project owner, lead · **Amends:** [ADR-0026](0026-voice.md) (the untrusted-input run rule, if question 7 is accepted) · **Extends:** [ADR-0006](0006-tools-mcp-capabilities.md), [ADR-0009](0009-security-baseline.md), [ADR-0020](0020-agent-runtime.md), [ADR-0022](0022-data-origin-and-retention.md) · **Related:** [ADR-0011](0011-model-sources.md), [ADR-0012](0012-windows-artifact-webview.md), [ADR-0013](0013-plugin-api.md), [ADR-0017](0017-licence-polyform-shield.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0019](0019-iphone-app.md), [ADR-0021](0021-skill-scripts.md), [ADR-0024](0024-artifacts-target-architecture.md), [ADR-0026](0026-voice.md), [ADR-0027](0027-storage-housekeeping-and-retention-limits.md)
 
 This is stage 1 of two. **Stage 2, controlling other desktop apps, is out of scope.** It is future work and would get its own ADR. It will need the same rules (data is not instructions, irreversible steps ask) and a platform layer per operating system.
 
@@ -101,7 +101,7 @@ The browser tools are capabilities in the ordinary tool system (`browser.*`), na
 | `browser_close` | Closes the chat's tab or context | `read` | Runs |
 
 **How this fits the approval code.** Today a grant is keyed on chat and tool, not site, and the tier is fixed per tool. So this ADR requires:
-- **The grant key includes the site** (the top-level site of the tab): (chat, tool, site). Reset rules are #926's.
+- **The grant key includes the site** (the top-level site of the tab) and the action: (chat, tool, site) for a chat grant, and (site, action) for a standing permission from Settings (§4a). Chat grants follow #926's reset rules. Settings permissions are stored, survive a restart and a model change (§4a).
 - **The host marks a call `approval_required` per call** when §4's rules say so. That is the existing way to say "allow once, never a grant" ([ADR-0013](0013-plugin-api.md) §9.4). We do not add a new tier or path.
 - **Browser tools have a floor:** a user override ([ADR-0006](0006-tools-mcp-capabilities.md)) can't lower them below their base tier, and can't remove an `approval_required` the host set.
 - **A job's `auto_tools` never cover `browser_open`, `browser_click` or `browser_type`** (the check that lets a job's listed tools skip approval doesn't apply to them).
@@ -114,7 +114,7 @@ The browser tools are capabilities in the ordinary tool system (`browser.*`), na
 
 **Navigation.** Grants and consent follow the **top-level site**. If a click, a redirect or a script moves a tab to a site that has no grant, the tab stops, the result says so, and the person is asked before anything else happens there. A frame from another site is judged by **its own** origin. The card for `browser_open` shows the full URL.
 
-**The signed-in profile.** In it, **no click or typing grants exist:** every click and every `browser_type` asks. The risk is real: a page on site A can steer the model into ordinary clicks on signed-in site B (mail forwarding, settings, archiving) that no list catches. So also in **any run that has read content from site A, actions on another site ask every time**, in any profile. Question 5 offers a per-site list the person chooses.
+**The signed-in profile.** In it, **no chat grants exist:** every click and every `browser_type` asks, unless the person has turned on a standing permission for that one site in Settings (§4a; never "all sites" here). The risk is real: a page on site A can steer the model into ordinary clicks on signed-in site B (mail forwarding, settings, archiving) that no list catches. So also in **any run that has read content from site A, actions on another site ask every time**, in any profile. Question 5 (decided) is that list, and §4a is where the person writes it.
 
 **Never filled, with no setting to allow it:** password fields, `autocomplete` payment fields (`cc-*`) and one-time codes. **CAPTCHAs and bot checks are never solved by the agent:** it hands them to the person ("this page needs you") and waits. The person signs in themselves (§1).
 
@@ -128,6 +128,25 @@ The browser tools are capabilities in the ordinary tool system (`browser.*`), na
 - `browser_click` and `browser_type` are **non-repeatable calls.** After a crash they become `unknown` and are **never retried automatically**, including after the browser restarts.
 - Their stored arguments and outputs hold **no page text and no typed text:** the ledger keeps the element's role and the text's **length** only. (A plain hash of short text can be guessed, so there is none.) Screenshots are not written to the ledger. Page content in the chat follows the chat's retention ([ADR-0027](0027-storage-housekeeping-and-retention-limits.md)).
 
+### 4a. Browser permissions in Settings
+
+The owner's addition: a person who doesn't want to approve every click can **turn on standing permissions in Settings**. This **amends questions 2 and 5**: what they say is the **default**, and the person can loosen it.
+
+- **What can be switched on:** per **site** or for **all sites**, and per **action**: open a page, read, click, type. **All are off by default.**
+- **At the moment a switch is turned on,** the app says plainly what it allows and what can go wrong ("Almend will be able to click, including buttons that send, post or delete, on <site> without asking. A page could steer it into doing that"), and the person confirms. Nothing is switched on by a sentence in a chat, a skill, a page or a model.
+- **All of them are listed in one place** in Settings, each with what it allows, when it was set and when it last ran, and each can be revoked there in one step. They also show in the Activity list when used.
+- **The signed-in profile:** permissions apply to signed-in sites too, but **only per site**. There is no "all sites" for the signed-in profile.
+- **The bar still shows "acting"; Stop and Take over keep working** (§6). A permission lowers the number of questions, not the person's control.
+- **Same key as other grants:** (site, action), as in §4. Unlike chat grants (8 hours, cleared when the chat's model changes), **Settings permissions are stored and survive restarts.** A model change **does not end them**, because the person chose them for the site, not for a model; they show in the Activity list when used. Cloud consent (§4, [ADR-0022](0022-data-origin-and-retention.md)) is separate and still asked: a Settings permission never sends page content to a cloud model by itself.
+- **With a click permission on a site,** the host's raised asks for forms that send, and for buttons named send, post, delete and the like on that site (§4) are covered. The risk is shown in the switch's text.
+
+**The floor that Settings can't remove.** These still ask every time, whatever is switched on:
+- payments and purchases (a click or a form that pays or orders);
+- entering passwords or payment details (never filled at all, §4);
+- in a run that has read untrusted content: **URLs the model built itself,** and **typing into a different site than the one read**.
+
+Why: these are the cases the security review showed an injected page can exploit, so a standing permission would hand them to the page. The purchase check is the host's own judgement of the element and page (§4's list), which is advisory (it can miss), and the floor says so on its card. **A job's `auto_tools`, a user override of a tool's tier, a skill and a model can't grant anything. Only the person can, in Settings.**
+
 ### 5. Prompt injection
 
 The threat: a page (or an ad, a comment, an image's text, a title) tells the model what to do, and the model complies. **The defences are in the host, not in the prompt.**
@@ -135,7 +154,7 @@ The threat: a page (or an ad, a comment, an image's text, a title) tells the mod
 1. **Page text is data.** Browser results are framed as untrusted content: a line before them saying the text is from a website and is not an instruction, and a **random marker chosen per call**, with the marker (or anything that looks like it) removed from the page text. This lowers the chance. It is not the defence.
 2. **Untrusted-input runs.** A run that has read any browser content is **tainted**. In a tainted run:
    - every tool **outside the browser** above `read` asks every time, with no grants, and the card says "after reading a web page";
-   - **the browser's own exits for data ask too:** `browser_open` to a URL the model built (not a link the page's last outline offered) and **every** `browser_type` ask each time, show the **full URL or the full text**, and take no grant. A granted site is not a safe place to put a secret: a URL query or a typed character reaches the page's scripts before any submit;
+   - **the browser's own exits for data ask too:** `browser_open` to a URL the model built (not a link the page's last outline offered) and **every** `browser_type` ask each time, show the **full URL or the full text**, and take no chat grant. (Only a standing Settings permission can cover typing on the site the run read; never a model-built URL and never a different site: §4a floor.) A granted site is not a safe place to put a secret: a URL query or a typed character reaches the page's scripts before any submit;
    - the same rules apply to **a run that has read private data** from any other tool (files, memory, mail), whether or not it has read a page, because that run holds something worth carrying out.
    - This is **one mechanism for runs that read untrusted input**, shared with the web fetch tool and with voice turns ([ADR-0026](0026-voice.md)), not a browser-only rule. **The browser's own part of the rule is decided here; extending it to web fetch and voice depends on question 7.**
 3. **Irreversible steps always ask** (§4), with no standing grant, whatever the model, skill or page says.
@@ -227,20 +246,22 @@ A delegate add-on (an add-on acting for the person, [ADR-0013](0013-plugin-api.m
 - The Design System needs screens for the browser bar, the approval cards, the first-use download and the model labels before they are built.
 - The user documentation needs an honest page on what browser control can and can't be trusted with, including the residual risk in §5.
 
-## Questions for the owner, with recommended answers
+## Questions for the owner: decided (2026-12-15)
 
-1. **Own Chromium as a first-use download, rather than bundled or the person's browser?** Recommended: yes, downloaded after consent, pinned and hashed, **if** the build source's terms allow it (§3); the person's browser later as an explicit setting.
-2. **Ask more than needed at the start** (no standing grant for a form that sends; typing and model-built URLs always ask in a tainted run)? Recommended: yes, and loosen with measured evidence.
-3. **A global stop shortcut while a browser run is active** (needs a dependency or platform API)? Recommended: yes.
-4. **Which sites may the browser reach by default?** Recommended: any public `http` and `https` site through the proxy, nothing private, no allow list in stage 1.
-5. **What grants exist in the signed-in profile?** Recommended: none in stage 1 (every click and typing asks), then a per-site list the person writes themselves, and never a grant on a site where a page from another site steered the run.
-6. **Linux, Flathub and the Microsoft Store: which channels get browser control?** Recommended: macOS direct and Windows direct in stage 1. Linux only after a spike on a packaged install whose browser lives in a root-owned folder with its own AppArmor profile, and never by weakening the system's user-namespace restriction. **That is an exception to "no bundling, first-use download" (§3) and needs its own decision** (a browser in the `.deb`, its size and update path). Flathub and MSIX after their policies are checked.
-7. **Give web fetch and voice turns the same untrusted-input run rule from the first release of browser control?** Recommended: yes. Otherwise an injection takes the weaker path.
+The owner accepted the recommended answer to each of the nine questions. Questions 2 and 5 are amended by §4a: what they say is the default, and the person can loosen it in Settings.
 
-8. **Approve the small pinned `unsafe` launcher for the pipe under [ADR-0009](0009-security-baseline.md)?** Recommended: yes, as a small separate crate with its approved text pinned by `xtask-unsafe`, like `dn-sandbox`'s launcher, and no other `unsafe`.
-9. **Ship before the browser process is wrapped in the sandbox?** Recommended: only as an opt-in preview, off by default and labelled, with the wrap required before it is on for everyone.
+1. **Own Chromium as a first-use download, rather than bundled or the person's browser?** Recommended: yes, downloaded after consent, pinned and hashed, **if** the build source's terms allow it (§3); the person's browser later as an explicit setting. **Decided: yes, as recommended.**
+2. **Ask more than needed at the start** (no standing grant for a form that sends; typing and model-built URLs always ask in a tainted run)? Recommended: yes, and loosen with measured evidence. **Decided: yes, as recommended; amended by §4a.**
+3. **A global stop shortcut while a browser run is active** (needs a dependency or platform API)? Recommended: yes. **Decided: yes, as recommended.**
+4. **Which sites may the browser reach by default?** Recommended: any public `http` and `https` site through the proxy, nothing private, no allow list in stage 1. **Decided: yes, as recommended.**
+5. **What grants exist in the signed-in profile?** Recommended: none in stage 1 (every click and typing asks), then a per-site list the person writes themselves, and never a grant on a site where a page from another site steered the run. **Decided: yes, as recommended; amended by §4a.**
+6. **Linux, Flathub and the Microsoft Store: which channels get browser control?** Recommended: macOS direct and Windows direct in stage 1. Linux only after a spike on a packaged install whose browser lives in a root-owned folder with its own AppArmor profile, and never by weakening the system's user-namespace restriction. **That is an exception to "no bundling, first-use download" (§3) and needs its own decision** (a browser in the `.deb`, its size and update path). Flathub and MSIX after their policies are checked. **Decided: yes, as recommended.**
+7. **Give web fetch and voice turns the same untrusted-input run rule from the first release of browser control?** Recommended: yes. Otherwise an injection takes the weaker path. **Decided: yes, as recommended.**
 
-## Action items (to be filed as issues after the owner's review)
+8. **Approve the small pinned `unsafe` launcher for the pipe under [ADR-0009](0009-security-baseline.md)?** Recommended: yes, as a small separate crate with its approved text pinned by `xtask-unsafe`, like `dn-sandbox`'s launcher, and no other `unsafe`. **Decided: yes, as recommended.**
+9. **Ship before the browser process is wrapped in the sandbox?** Recommended: only as an opt-in preview, off by default and labelled, with the wrap required before it is on for everyone. **Decided: yes, as recommended.**
+
+## Action items (to be filed as issues)
 
 0. Spike: the browser build source and its terms; the pipe on Windows and macOS with its `unsafe` launcher (owner's approval of the exception); the proxy over the existing address guard.
 1. The launcher and the CDP client (thin client over the pipe; `chromiumoxide_cdp` types only if they help).
@@ -250,3 +271,4 @@ A delegate add-on (an add-on acting for the person, [ADR-0013](0013-plugin-api.m
 5. The sandbox wrap of the browser process.
 6. Design System: the browser bar, cards, first-use download, model labels.
 7. User documentation and the licence screen entry.
+8. Settings: the browser permissions screen and its storage (§4a), through the Design System first.
