@@ -7,9 +7,9 @@
 use dn_core::Id;
 use dn_core::capability::{ApprovalPolicy, ApprovalRequester, RiskTier};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::HashMap;
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
 
 /// How long a call waits for an answer before it is denied (unless changed with
@@ -93,10 +93,27 @@ impl GateOutcome {
     }
 }
 
+/// How long "Allow for this chat" lasts (8 hours).
+pub const DEFAULT_GRANT_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
+
+/// What the person allowed: the tool under the permission it had when they said yes, and when.
+/// It applies only while the tool still has that risk and policy and the time hasn't run out.
+#[derive(Debug, Clone)]
+struct Grant {
+    risk: RiskTier,
+    policy: ApprovalPolicy,
+    at: Instant,
+}
+
+/// A grant taken out of the gate for an Undo. It keeps its permission and its age.
+#[derive(Debug, Clone)]
+pub struct HeldGrant((String, String), Grant);
+
 #[derive(Debug)]
 pub struct ApprovalGate {
     tx: mpsc::Sender<ApprovalRequest>,
-    grants: Mutex<HashSet<(String, String)>>,
+    grants: Mutex<HashMap<(String, String), Grant>>,
+    grant_lifetime: Duration,
     timeout: Option<Duration>,
 }
 
@@ -107,7 +124,8 @@ impl ApprovalGate {
         (
             Self {
                 tx,
-                grants: Mutex::new(HashSet::new()),
+                grants: Mutex::new(HashMap::new()),
+                grant_lifetime: DEFAULT_GRANT_LIFETIME,
                 timeout: Some(DEFAULT_APPROVAL_TIMEOUT),
             },
             rx,
@@ -120,29 +138,55 @@ impl ApprovalGate {
         self
     }
 
-    /// True when a call would run without asking.
+    /// How long a chat grant lasts. Default: [`DEFAULT_GRANT_LIFETIME`].
+    pub fn with_grant_lifetime(mut self, lifetime: Duration) -> Self {
+        self.grant_lifetime = lifetime;
+        self
+    }
+
+    /// True when a call would run without asking. A chat grant counts only for the risk and
+    /// policy the tool had when it was given, and for [`DEFAULT_GRANT_LIFETIME`]; an old or
+    /// mismatched grant is dropped here, and the call asks again.
     pub fn is_satisfied(
         &self,
         conversation_id: &str,
         capability_id: &str,
         policy: ApprovalPolicy,
+        risk: RiskTier,
     ) -> bool {
         match policy {
             ApprovalPolicy::Auto => true,
             ApprovalPolicy::AlwaysAsk => false,
-            ApprovalPolicy::AskOncePerConversation => self
-                .grants
-                .lock()
-                .is_ok_and(|g| g.contains(&(conversation_id.to_owned(), capability_id.to_owned()))),
+            ApprovalPolicy::AskOncePerConversation => {
+                let Ok(mut g) = self.grants.lock() else {
+                    return false;
+                };
+                let key = (conversation_id.to_owned(), capability_id.to_owned());
+                let Some(grant) = g.get(&key) else {
+                    return false;
+                };
+                if grant.risk == risk
+                    && grant.policy == policy
+                    && grant.at.elapsed() < self.grant_lifetime
+                {
+                    return true;
+                }
+                g.remove(&key);
+                false
+            }
         }
     }
 
     /// Forget "allow for this chat" grants for a scope (`CallContext::scope()`, e.g. when the
     /// conversation is closed).
-    pub fn clear_conversation(&self, conversation_id: &str) {
-        if let Ok(mut g) = self.grants.lock() {
-            g.retain(|(c, _)| c != conversation_id);
-        }
+    /// Returns how many it forgot.
+    pub fn clear_conversation(&self, conversation_id: &str) -> usize {
+        let Ok(mut g) = self.grants.lock() else {
+            return 0;
+        };
+        let before = g.len();
+        g.retain(|(c, _), _| c != conversation_id);
+        before - g.len()
     }
 
     /// Forgets the "allow for this chat" grant of one capability in one scope, if any.
@@ -156,7 +200,7 @@ impl ApprovalGate {
     /// the person allowed no longer applies.
     pub fn forget_capability(&self, capability_id: &str) {
         if let Ok(mut g) = self.grants.lock() {
-            g.retain(|(_, cap)| cap != capability_id);
+            g.retain(|(_, cap), _| cap != capability_id);
         }
     }
 
@@ -164,30 +208,30 @@ impl ApprovalGate {
     /// `mcp.<server>.` when a server is removed or points somewhere new).
     pub fn clear_capability_prefix(&self, prefix: &str) {
         if let Ok(mut g) = self.grants.lock() {
-            g.retain(|(_, cap)| !cap.starts_with(prefix));
+            g.retain(|(_, cap), _| !cap.starts_with(prefix));
         }
     }
 
     /// Like [`Self::clear_capability_prefix`], and returns the grants it forgot as
-    /// `(scope, capability)` pairs, so an Undo can put them back ([`Self::restore_grants`]).
+    /// [`HeldGrant`]s, so an Undo can put them back ([`Self::restore_grants`]).
     /// A poisoned lock forgets nothing it can return: the calls then ask again.
-    pub fn take_capability_prefix(&self, prefix: &str) -> Vec<(String, String)> {
+    pub fn take_capability_prefix(&self, prefix: &str) -> Vec<HeldGrant> {
         let Ok(mut g) = self.grants.lock() else {
             return Vec::new();
         };
-        let taken: Vec<(String, String)> = g
+        let taken: Vec<HeldGrant> = g
             .iter()
-            .filter(|(_, cap)| cap.starts_with(prefix))
-            .cloned()
+            .filter(|((_, cap), _)| cap.starts_with(prefix))
+            .map(|(key, grant)| HeldGrant(key.clone(), grant.clone()))
             .collect();
-        g.retain(|(_, cap)| !cap.starts_with(prefix));
+        g.retain(|(_, cap), _| !cap.starts_with(prefix));
         taken
     }
 
     /// Puts back grants returned by [`Self::take_capability_prefix`] (Undo of a removal).
-    pub fn restore_grants(&self, grants: impl IntoIterator<Item = (String, String)>) {
+    pub fn restore_grants(&self, grants: impl IntoIterator<Item = HeldGrant>) {
         if let Ok(mut g) = self.grants.lock() {
-            g.extend(grants);
+            g.extend(grants.into_iter().map(|HeldGrant(key, grant)| (key, grant)));
         }
     }
 
@@ -203,11 +247,19 @@ impl ApprovalGate {
     /// Allow once approves it.
     pub async fn check(&self, prompt: ApprovalPrompt) -> GateOutcome {
         let required = prompt.approval_required;
-        if !required && self.is_satisfied(&prompt.scope, &prompt.capability_id, prompt.policy) {
+        if !required
+            && self.is_satisfied(
+                &prompt.scope,
+                &prompt.capability_id,
+                prompt.policy,
+                prompt.risk,
+            )
+        {
             return GateOutcome::AutoAllowed;
         }
         let key = (prompt.scope.clone(), prompt.capability_id.clone());
         let policy = prompt.policy;
+        let risk = prompt.risk;
         let (responder, answer) = oneshot::channel();
         if self
             .tx
@@ -233,7 +285,14 @@ impl ApprovalGate {
                 if policy == ApprovalPolicy::AskOncePerConversation
                     && let Ok(mut g) = self.grants.lock()
                 {
-                    g.insert(key);
+                    g.insert(
+                        key,
+                        Grant {
+                            risk,
+                            policy,
+                            at: Instant::now(),
+                        },
+                    );
                 }
                 GateOutcome::Approved
             }
@@ -261,6 +320,14 @@ mod tests {
             !req.respond(ApprovalDecision::Approve),
             "a late answer has no effect"
         );
+    }
+
+    fn grant() -> Grant {
+        Grant {
+            risk: RiskTier::LowWrite,
+            policy: ApprovalPolicy::AskOncePerConversation,
+            at: Instant::now(),
+        }
     }
 
     fn prompt(policy: ApprovalPolicy) -> ApprovalPrompt {
@@ -324,8 +391,47 @@ mod tests {
         assert!(!gate.is_satisfied(
             "c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
         ));
+    }
+
+    #[test]
+    fn a_grant_ends_after_its_lifetime() {
+        let (gate, _rx) = ApprovalGate::new(1);
+        let gate = gate.with_grant_lifetime(Duration::from_millis(30));
+        gate.grants
+            .lock()
+            .unwrap()
+            .insert(("c1".into(), "mcp.fs.write_file".into()), grant());
+        let ask = ApprovalPolicy::AskOncePerConversation;
+        assert!(gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
+        std::thread::sleep(Duration::from_millis(60));
+        assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
+        assert!(
+            gate.grants.lock().unwrap().is_empty(),
+            "dropped, not just ignored"
+        );
+    }
+
+    #[test]
+    fn a_grant_is_for_the_risk_and_policy_it_was_given_under() {
+        let (gate, _rx) = ApprovalGate::new(1);
+        let key = ("c1".to_owned(), "mcp.fs.write_file".to_owned());
+        let ask = ApprovalPolicy::AskOncePerConversation;
+        gate.grants.lock().unwrap().insert(key.clone(), grant());
+        // The risk went up: it asks, and the old grant is gone for good.
+        assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::ExternalWrite));
+        assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
+        // The policy changed to auto and back to ask once: the old grant doesn't return.
+        gate.grants.lock().unwrap().insert(key, grant());
+        assert!(gate.is_satisfied(
+            "c1",
+            "mcp.fs.write_file",
+            ApprovalPolicy::Auto,
+            RiskTier::LowWrite
+        ));
+        assert!(gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
     }
 
     #[test]
@@ -333,16 +439,16 @@ mod tests {
         let (gate, _rx) = ApprovalGate::new(1);
         {
             let mut g = gate.grants.lock().unwrap();
-            g.insert(("c1".into(), "mcp.fs.write_file".into()));
-            g.insert(("c2".into(), "mcp.fs.delete".into()));
-            g.insert(("c1".into(), "mcp.fsx.write".into()));
+            g.insert(("c1".into(), "mcp.fs.write_file".into()), grant());
+            g.insert(("c2".into(), "mcp.fs.delete".into()), grant());
+            g.insert(("c1".into(), "mcp.fsx.write".into()), grant());
         }
         gate.clear_capability_prefix("mcp.fs.");
         let ask = ApprovalPolicy::AskOncePerConversation;
-        assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask));
-        assert!(!gate.is_satisfied("c2", "mcp.fs.delete", ask));
+        assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
+        assert!(!gate.is_satisfied("c2", "mcp.fs.delete", ask, RiskTier::LowWrite));
         assert!(
-            gate.is_satisfied("c1", "mcp.fsx.write", ask),
+            gate.is_satisfied("c1", "mcp.fsx.write", ask, RiskTier::LowWrite),
             "other server kept"
         );
     }

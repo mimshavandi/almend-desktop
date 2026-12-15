@@ -1709,7 +1709,8 @@ mod tests {
         assert!(gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite
         ));
         let evs = seen.lock().unwrap();
         assert!(matches!(evs[0], ToolEvent::Requested { .. }));
@@ -1744,7 +1745,8 @@ mod tests {
         assert!(!gate.is_satisfied(
             "conv:c1",
             "mcp.fs.write_file",
-            ApprovalPolicy::AskOncePerConversation
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::Destructive
         ));
     }
 

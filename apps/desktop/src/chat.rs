@@ -105,6 +105,36 @@ pub struct TurnStarted {
     pub title: Option<String>,
     /// The label of the skill this answer is written with, if any (T-SKL-03).
     pub skill: Option<String>,
+    /// "Allow for this chat" answers were dropped because this turn uses another model or
+    /// provider than the chat's last one: the UI says so.
+    pub grants_reset: bool,
+}
+
+/// A chat's "allow for this chat" answers were given with the model it was using. When a turn
+/// uses another model or provider, they are dropped and the tools ask again. Returns whether
+/// any were dropped.
+fn reset_grants_on_model_change(
+    state: &AppState,
+    conversation_id: Id,
+    previous: Option<&str>,
+    model: &ModelRef,
+) -> bool {
+    state
+        .executor
+        .as_ref()
+        .is_some_and(|exec| reset_grants(exec.gate(), conversation_id, previous, model))
+}
+
+fn reset_grants(
+    gate: &dn_tools::ApprovalGate,
+    conversation_id: Id,
+    previous: Option<&str>,
+    model: &ModelRef,
+) -> bool {
+    if previous.is_none_or(|p| p == model.to_string()) {
+        return false;
+    }
+    gate.clear_conversation(&format!("conv:{conversation_id}")) > 0
 }
 
 pub trait EventSink: Send + Sync + 'static {
@@ -191,13 +221,15 @@ pub fn send(
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state)?;
     let mode = ArtifactMode::for_model(state, &model);
-    let (user, assistant, title, history, skill, read) = {
+    let (user, assistant, title, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let conv = store::get_conversation(&db, conversation_id)?;
         // Before any write: a chat whose skill is gone stops here with a clear message.
         let skill = turn_skill(state, &db, conversation_id)?;
         // Before any write: content that needs consent doesn't go to a cloud model without it.
         let read = check_consent(&db, conversation_id, &model)?;
+        let grants_reset =
+            reset_grants_on_model_change(state, conversation_id, conv.model.as_deref(), &model);
         let title = (conv.title == DEFAULT_TITLE).then(|| title_from(&text));
         if let Some(t) = &title {
             store::rename_conversation(&db, conversation_id, t)?;
@@ -213,7 +245,7 @@ pub fn send(
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
         let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
-        (user, assistant, title, history, skill, read)
+        (user, assistant, title, history, skill, read, grants_reset)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
     start(
@@ -233,6 +265,7 @@ pub fn send(
         assistant_message: assistant,
         title,
         skill: label,
+        grants_reset,
     })
 }
 
@@ -265,7 +298,7 @@ pub fn regenerate(
     let reservation = state.reserve(conversation_id)?;
     let (model, backend) = model_for_turn(state)?;
     let mode = ArtifactMode::for_model(state, &model);
-    let (assistant, history, skill, read) = {
+    let (assistant, history, skill, read, grants_reset) = {
         let db = state.db()?;
         let msgs = store::list_messages(&db, conversation_id)?;
         let last_user = msgs
@@ -274,6 +307,14 @@ pub fn regenerate(
             .ok_or_else(|| IpcError::invalid("Nothing to regenerate."))?;
         let skill = turn_skill(state, &db, conversation_id)?;
         let read = check_consent(&db, conversation_id, &model)?;
+        let grants_reset = reset_grants_on_model_change(
+            state,
+            conversation_id,
+            store::get_conversation(&db, conversation_id)?
+                .model
+                .as_deref(),
+            &model,
+        );
         if let Some(after) = msgs.get(last_user + 1) {
             store::truncate_from(&db, conversation_id, after.id)?;
         }
@@ -287,7 +328,7 @@ pub fn regenerate(
             crate::skills::record_answer_skill(&db, conversation_id, assistant.id, s)?;
         }
         let history = turn_parts(state, &db, conversation_id, assistant.id, skill.as_deref())?;
-        (assistant, history, skill, read)
+        (assistant, history, skill, read, grants_reset)
     };
     let label = skill.as_ref().map(|s| s.skill.label());
     start(
@@ -307,6 +348,7 @@ pub fn regenerate(
         assistant_message: assistant,
         title: None,
         skill: label,
+        grants_reset,
     })
 }
 
@@ -1299,6 +1341,76 @@ mod tests {
     use crate::fake::FakeChatModel;
     use std::sync::Mutex;
     use std::time::Duration;
+
+    /// A chat's "allow for this chat" answer for `tool`, given through a real gate.
+    async fn granted_gate(conv: Id) -> dn_tools::ApprovalGate {
+        use dn_core::capability::{ApprovalPolicy, ApprovalRequester, RiskTier};
+        let (gate, mut rx) = dn_tools::ApprovalGate::new(1);
+        let prompt = dn_tools::ApprovalPrompt {
+            request_id: Id::new(),
+            scope: format!("conv:{conv}"),
+            capability_id: "mcp.fs.write_file".into(),
+            title: "write_file".into(),
+            description: String::new(),
+            risk: RiskTier::LowWrite,
+            policy: ApprovalPolicy::AskOncePerConversation,
+            arguments: serde_json::json!({}),
+            requester: ApprovalRequester::Model,
+            approval_required: false,
+        };
+        tokio::join!(gate.check(prompt), async {
+            let req = rx.recv().await.unwrap();
+            req.respond(dn_tools::ApprovalDecision::ApproveForConversation);
+        });
+        gate
+    }
+
+    fn asks_again(gate: &dn_tools::ApprovalGate, conv: Id) -> bool {
+        !gate.is_satisfied(
+            &format!("conv:{conv}"),
+            "mcp.fs.write_file",
+            dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+            dn_core::capability::RiskTier::LowWrite,
+        )
+    }
+
+    #[tokio::test]
+    async fn another_model_resets_the_chats_grants_and_the_same_one_keeps_them() {
+        let conv = Id::new();
+        let gate = granted_gate(conv).await;
+        let model: ModelRef = "byok:openai:gpt-x".parse().unwrap();
+        assert!(!reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-x"),
+            &model
+        ));
+        assert!(
+            !reset_grants(&gate, conv, None, &model),
+            "a new chat has none"
+        );
+        assert!(!asks_again(&gate, conv));
+        assert!(reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model));
+        assert!(asks_again(&gate, conv));
+        assert!(
+            !reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model),
+            "nothing left to reset, so no notice"
+        );
+    }
+
+    #[tokio::test]
+    async fn another_provider_with_the_same_model_name_resets_the_grants() {
+        let conv = Id::new();
+        let gate = granted_gate(conv).await;
+        let model: ModelRef = "byok:openai:shared-name".parse().unwrap();
+        assert!(reset_grants(
+            &gate,
+            conv,
+            Some("byok:other:shared-name"),
+            &model
+        ));
+        assert!(asks_again(&gate, conv));
+    }
 
     fn state(delay_ms: u64) -> Arc<AppState> {
         let mut models = crate::models::ModelRegistry::default();

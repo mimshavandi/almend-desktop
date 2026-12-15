@@ -1152,7 +1152,7 @@ pub struct RemovedMcpServer {
     data_rule: Option<String>,
     overrides: Vec<(String, dn_tools::CapabilityOverride)>,
     launches: Vec<String>,
-    grants: Vec<(String, String)>,
+    grants: Vec<dn_tools::HeldGrant>,
     at: std::time::Instant,
 }
 
@@ -1604,6 +1604,7 @@ mod tests {
             conv,
             cap,
             dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+            dn_core::capability::RiskTier::LowWrite,
         )
     }
 
