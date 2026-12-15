@@ -1164,6 +1164,7 @@ export interface NodeShown {
   manifest_sha256: string;
   version: string;
   requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+  origins?: { origin: string; request_sha256: string | null }[];
 }
 
 /** A permission already in force on the Node, allowed from another computer: the dialog
@@ -1202,6 +1203,8 @@ export interface NodeAddons {
   /** Whether the Node has background jobs paused, as it reports. */
   jobs_paused: boolean;
   addons: NodeAddonRow[];
+  /** Set when the Node's services couldn't be read; only the ones in use are listed. */
+  services_unavailable?: string | null;
 }
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */
@@ -1359,6 +1362,10 @@ export interface AddonOrigin {
   /** The service's name for the person: "Gmail". */
   service: string;
   granted: boolean;
+  /** "Removed from ‹Node›." and the like. */
+  note?: string | null;
+  /** False for a grant nothing asks for any more: shown, and can't be kept. */
+  keepable?: boolean;
 }
 
 export interface AddonConsentAnswer {
@@ -1366,6 +1373,8 @@ export interface AddonConsentAnswer {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** A Node's dialog: the services (`mcp:<server>`) whose results it may read there. */
+  origins?: string[];
 }
 
 // ---- Settings › Memory (MemorySettings)
