@@ -53,7 +53,7 @@ Each server's row has a **More actions** menu (the … button):
 
 - **Edit** changes a server's settings. If its address or program changes, type its secrets again.
 - **Reconnect** tries again after a server failed.
-- **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Always allow in this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
+- **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Allow for this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
 
 ## What asks first
 
@@ -93,7 +93,7 @@ Almend remembers each tool as it was when you marked it reviewed. When you add a
 When a tool needs your OK, a card appears in the chat. It shows what the tool will do, its risk badge, and the exact arguments it will receive. Then choose:
 
 - **Allow once** (⌘↵, Ctrl+Enter on Windows and Linux): run it this time.
-- **Always allow in this chat**: don't ask again for this tool in this chat. It's offered only for tools that change local data.
+- **Allow for this chat (8 hours)**: don't ask again for this tool in this chat. It's offered only for tools that change local data. It ends after 8 hours (the time the computer sleeps counts), when you switch the chat to another model or provider (a notice says "Allowed tools were reset because the model changed"), when the tool's risk or approval setting changes, when you remove the server, and when Almend restarts.
 - **Deny** (Esc): don't run it.
 
 Nothing runs without an answer. If you don't answer within 10 minutes, the request expires and the tool doesn't run. If a different chat is waiting for your approval, a message at the top offers **Open chat**.

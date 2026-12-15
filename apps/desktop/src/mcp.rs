@@ -973,6 +973,13 @@ impl AppState {
         Ok(())
     }
 
+    /// Whether any removed server holds a chat grant of `scope` (`conv:<id>`) for an Undo.
+    pub(crate) fn holds_grants_for(&self, scope: &str) -> bool {
+        crate::state::lock(&self.removed_mcp)
+            .values()
+            .any(|r| r.grants.iter().any(|g| g.scope() == scope))
+    }
+
     /// Forgets "allow in this chat" grants for every tool of a server.
     pub fn clear_mcp_grants(&self, id: &str) {
         if let Some(exec) = &self.executor {
@@ -1687,6 +1694,53 @@ mod tests {
         assert!(!has(&keys, "mcp.work.oauth"));
         assert!(!granted(&exec, "conv:a", "mcp.work.write"));
         responder.abort();
+    }
+
+    /// Removing a remote model server ends the grants of every chat that used it, so a server
+    /// added again under the same name (the same id) at another address starts without them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removing_a_remote_model_server_ends_the_grants_of_its_chats() {
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let (on_home, on_other) = {
+            let db = st.db().unwrap();
+            let a = dn_store::chat::create_conversation(&db, "a").unwrap().id;
+            let b = dn_store::chat::create_conversation(&db, "b").unwrap().id;
+            dn_store::chat::set_conversation_model(&db, a, "remote:home:llama").unwrap();
+            dn_store::chat::set_conversation_model(&db, b, "remote:elsewhere:llama").unwrap();
+            (a, b)
+        };
+        for c in [on_home, on_other] {
+            let prompt = dn_tools::ApprovalPrompt {
+                request_id: dn_core::Id::new(),
+                scope: format!("conv:{c}"),
+                capability_id: "mcp.fs.write_file".into(),
+                title: "write_file".into(),
+                description: String::new(),
+                risk: dn_core::capability::RiskTier::LowWrite,
+                policy: dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+                arguments: serde_json::json!({}),
+                requester: Default::default(),
+                approval_required: false,
+            };
+            tokio::join!(exec.gate().check(prompt), async {
+                rx.recv()
+                    .await
+                    .unwrap()
+                    .respond(dn_tools::ApprovalDecision::ApproveForConversation);
+            });
+            assert!(granted(&exec, &format!("conv:{c}"), "mcp.fs.write_file"));
+        }
+        crate::remote::forget_grants_of_chats_using(&st, "remote:home:").unwrap();
+        assert!(!granted(
+            &exec,
+            &format!("conv:{on_home}"),
+            "mcp.fs.write_file"
+        ));
+        assert!(granted(
+            &exec,
+            &format!("conv:{on_other}"),
+            "mcp.fs.write_file"
+        ));
     }
 
     #[tokio::test(flavor = "multi_thread")]

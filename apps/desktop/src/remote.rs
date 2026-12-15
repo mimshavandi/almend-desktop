@@ -204,10 +204,29 @@ pub async fn remove_remote_server(
         settings.slots.retain(|_, m| !m.starts_with(&prefix));
         s.save_settings(&settings)?;
         s.models.invalidate(&remote_key_id(&server_id));
+        forget_grants_of_chats_using(s, &prefix)?;
         s.remember_removed_server(server, key, cleared);
         catalog(s)
     })
     .await
+}
+
+/// "Allow for this chat" answers were given with the server behind a chat's model. Removing
+/// the server ends them for every chat that used it, so a server added again under the same
+/// name (and so the same id) at another address starts without them. `prefix` is
+/// `remote:<id>:`.
+pub(crate) fn forget_grants_of_chats_using(s: &AppState, prefix: &str) -> IpcResult<()> {
+    let Some(exec) = &s.executor else {
+        return Ok(());
+    };
+    let chats = dn_store::chat::list_conversations(&*s.db()?)?;
+    for c in chats
+        .iter()
+        .filter(|c| c.model.as_deref().is_some_and(|m| m.starts_with(prefix)))
+    {
+        exec.gate().clear_conversation(&format!("conv:{}", c.id));
+    }
+    Ok(())
 }
 
 /// Undo for [`remove_remote_server`]: the server, its key and its tasks come back.

@@ -119,22 +119,26 @@ fn reset_grants_on_model_change(
     previous: Option<&str>,
     model: &ModelRef,
 ) -> bool {
+    let held = state.holds_grants_for(&format!("conv:{conversation_id}"));
     state
         .executor
         .as_ref()
-        .is_some_and(|exec| reset_grants(exec.gate(), conversation_id, previous, model))
+        .is_some_and(|exec| reset_grants(exec.gate(), conversation_id, previous, model, held))
 }
 
+/// `held`: some grants of this chat sit aside for an Undo; the reset voids them too, so the
+/// person is told even when the gate itself held none.
 fn reset_grants(
     gate: &dn_tools::ApprovalGate,
     conversation_id: Id,
     previous: Option<&str>,
     model: &ModelRef,
+    held: bool,
 ) -> bool {
     if previous.is_none_or(|p| p == model.to_string()) {
         return false;
     }
-    gate.clear_conversation(&format!("conv:{conversation_id}")) > 0
+    gate.clear_conversation(&format!("conv:{conversation_id}")) > 0 || held
 }
 
 pub trait EventSink: Send + Sync + 'static {
@@ -1383,19 +1387,47 @@ mod tests {
             &gate,
             conv,
             Some("byok:openai:gpt-x"),
-            &model
+            &model,
+            false
         ));
         assert!(
-            !reset_grants(&gate, conv, None, &model),
+            !reset_grants(&gate, conv, None, &model, false),
             "a new chat has none"
         );
         assert!(!asks_again(&gate, conv));
-        assert!(reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model));
+        assert!(reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-y"),
+            &model,
+            false
+        ));
         assert!(asks_again(&gate, conv));
         assert!(
-            !reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model),
+            !reset_grants(&gate, conv, Some("byok:openai:gpt-y"), &model, false),
             "nothing left to reset, so no notice"
         );
+    }
+
+    #[tokio::test]
+    async fn a_reset_that_only_voids_grants_held_for_undo_is_still_reported() {
+        let conv = Id::new();
+        let (gate, _rx) = dn_tools::ApprovalGate::new(1);
+        let model: ModelRef = "byok:openai:gpt-x".parse().unwrap();
+        assert!(reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-y"),
+            &model,
+            true
+        ));
+        assert!(!reset_grants(
+            &gate,
+            conv,
+            Some("byok:openai:gpt-x"),
+            &model,
+            true
+        ));
     }
 
     #[tokio::test]
@@ -1407,7 +1439,8 @@ mod tests {
             &gate,
             conv,
             Some("byok:other:shared-name"),
-            &model
+            &model,
+            false
         ));
         assert!(asks_again(&gate, conv));
     }

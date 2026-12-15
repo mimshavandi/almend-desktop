@@ -8,8 +8,9 @@ use dn_core::Id;
 use dn_core::capability::{ApprovalPolicy, ApprovalRequester, RiskTier};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 use tokio::sync::{mpsc, oneshot};
 
 /// How long a call waits for an answer before it is denied (unless changed with
@@ -96,13 +97,39 @@ impl GateOutcome {
 /// How long "Allow for this chat" lasts (8 hours).
 pub const DEFAULT_GRANT_LIFETIME: Duration = Duration::from_secs(8 * 60 * 60);
 
-/// What the person allowed: the tool under the permission it had when they said yes, and when.
-/// It applies only while the tool still has that risk and policy and the time hasn't run out.
-#[derive(Debug, Clone)]
+/// The two clocks a grant's age is read from. The monotonic one doesn't count system sleep on
+/// macOS and Linux; the wall clock does, but can be set back. A grant is over when either says
+/// it is.
+#[derive(Clone, Copy, Debug)]
+pub struct Now {
+    pub mono: Instant,
+    pub wall: SystemTime,
+}
+
+impl Now {
+    pub fn system() -> Self {
+        Self {
+            mono: Instant::now(),
+            wall: SystemTime::now(),
+        }
+    }
+}
+
+#[derive(Clone)]
+struct Clock(Arc<dyn Fn() -> Now + Send + Sync>);
+
+impl std::fmt::Debug for Clock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Clock")
+    }
+}
+
+/// What the person allowed: the tool under the risk it had when they said yes, and when.
+/// It applies only while the tool still has that risk and the time hasn't run out.
+#[derive(Clone, Debug)]
 struct Grant {
     risk: RiskTier,
-    policy: ApprovalPolicy,
-    at: Instant,
+    at: Now,
     /// The scope's reset count when it was given: a grant from before a reset (the model
     /// changed) is void, even one held aside for an Undo.
     epoch: u64,
@@ -112,6 +139,13 @@ struct Grant {
 #[derive(Debug, Clone)]
 pub struct HeldGrant((String, String), Grant);
 
+impl HeldGrant {
+    /// The chat it was given in (`conv:<id>`).
+    pub fn scope(&self) -> &str {
+        &self.0.0
+    }
+}
+
 #[derive(Debug)]
 pub struct ApprovalGate {
     tx: mpsc::Sender<ApprovalRequest>,
@@ -119,6 +153,7 @@ pub struct ApprovalGate {
     /// How many times each scope's grants were reset by [`Self::clear_conversation`].
     epochs: Mutex<HashMap<String, u64>>,
     grant_lifetime: Duration,
+    clock: Clock,
     timeout: Option<Duration>,
 }
 
@@ -132,6 +167,7 @@ impl ApprovalGate {
                 grants: Mutex::new(HashMap::new()),
                 epochs: Mutex::new(HashMap::new()),
                 grant_lifetime: DEFAULT_GRANT_LIFETIME,
+                clock: Clock(Arc::new(Now::system)),
                 timeout: Some(DEFAULT_APPROVAL_TIMEOUT),
             },
             rx,
@@ -144,10 +180,31 @@ impl ApprovalGate {
         self
     }
 
-    fn epoch(&self, scope: &str) -> u64 {
+    /// Reads the time from `clock` instead of the system's (tests).
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn with_clock(mut self, clock: impl Fn() -> Now + Send + Sync + 'static) -> Self {
+        self.clock = Clock(Arc::new(clock));
+        self
+    }
+
+    /// The scope's reset count. `None` when it can't be read: a grant is then void, never
+    /// kept.
+    fn epoch(&self, scope: &str) -> Option<u64> {
         self.epochs
             .lock()
-            .map_or(0, |e| e.get(scope).copied().unwrap_or(0))
+            .ok()
+            .map(|e| e.get(scope).copied().unwrap_or(0))
+    }
+
+    /// Whether `grant` has run out: 8 hours on the monotonic clock, or on the wall clock when
+    /// that went forward (system sleep). A wall clock set back doesn't lengthen it.
+    fn expired(&self, grant: &Grant) -> bool {
+        let now = (self.clock.0)();
+        now.mono.saturating_duration_since(grant.at.mono) >= self.grant_lifetime
+            || now
+                .wall
+                .duration_since(grant.at.wall)
+                .is_ok_and(|d| d >= self.grant_lifetime)
     }
 
     /// How long a chat grant lasts. Default: [`DEFAULT_GRANT_LIFETIME`].
@@ -178,9 +235,8 @@ impl ApprovalGate {
                     return false;
                 };
                 if grant.risk == risk
-                    && grant.policy == policy
-                    && grant.epoch == self.epoch(conversation_id)
-                    && grant.at.elapsed() < self.grant_lifetime
+                    && self.epoch(conversation_id) == Some(grant.epoch)
+                    && !self.expired(grant)
                 {
                     return true;
                 }
@@ -251,7 +307,7 @@ impl ApprovalGate {
                 grants
                     .into_iter()
                     .map(|HeldGrant(key, grant)| (key, grant))
-                    .filter(|((scope, _), grant)| grant.epoch == self.epoch(scope)),
+                    .filter(|((scope, _), grant)| self.epoch(scope) == Some(grant.epoch)),
             );
         }
     }
@@ -282,6 +338,7 @@ impl ApprovalGate {
         let policy = prompt.policy;
         let risk = prompt.risk;
         let epoch = self.epoch(&prompt.scope);
+        let now = (self.clock.0)();
         let (responder, answer) = oneshot::channel();
         if self
             .tx
@@ -305,14 +362,14 @@ impl ApprovalGate {
             }
             Some(ApprovalDecision::ApproveForConversation) => {
                 if policy == ApprovalPolicy::AskOncePerConversation
+                    && let Some(epoch) = epoch
                     && let Ok(mut g) = self.grants.lock()
                 {
                     g.insert(
                         key,
                         Grant {
                             risk,
-                            policy,
-                            at: Instant::now(),
+                            at: now,
                             epoch,
                         },
                     );
@@ -348,8 +405,7 @@ mod tests {
     fn grant() -> Grant {
         Grant {
             risk: RiskTier::LowWrite,
-            policy: ApprovalPolicy::AskOncePerConversation,
-            at: Instant::now(),
+            at: Now::system(),
             epoch: 0,
         }
     }
@@ -420,18 +476,55 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn a_grant_ends_after_its_lifetime() {
+    /// A gate whose clock the test moves: `(monotonic, wall)` offsets from a fixed start.
+    fn gate_with_clock() -> (ApprovalGate, std::sync::Arc<Mutex<(Duration, i64)>>) {
         let (gate, _rx) = ApprovalGate::new(1);
-        let gate = gate.with_grant_lifetime(Duration::from_millis(30));
-        gate.grants
-            .lock()
-            .unwrap()
-            .insert(("c1".into(), "mcp.fs.write_file".into()), grant());
-        let ask = ApprovalPolicy::AskOncePerConversation;
-        assert!(gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
-        std::thread::sleep(Duration::from_millis(60));
-        assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
+        let start = Now::system();
+        let offsets = std::sync::Arc::new(Mutex::new((Duration::ZERO, 0_i64)));
+        let o = offsets.clone();
+        let gate = gate.with_clock(move || {
+            let (mono, wall) = *o.lock().unwrap();
+            Now {
+                mono: start.mono + mono,
+                wall: if wall >= 0 {
+                    start.wall + Duration::from_secs(wall as u64)
+                } else {
+                    start.wall - Duration::from_secs(wall.unsigned_abs())
+                },
+            }
+        });
+        gate.grants.lock().unwrap().insert(
+            ("c1".into(), "mcp.fs.write_file".into()),
+            Grant {
+                risk: RiskTier::LowWrite,
+                at: Now {
+                    mono: start.mono,
+                    wall: start.wall,
+                },
+                epoch: 0,
+            },
+        );
+        (gate, offsets)
+    }
+
+    fn live(gate: &ApprovalGate) -> bool {
+        gate.is_satisfied(
+            "c1",
+            "mcp.fs.write_file",
+            ApprovalPolicy::AskOncePerConversation,
+            RiskTier::LowWrite,
+        )
+    }
+
+    const HOUR: u64 = 3600;
+
+    #[test]
+    fn a_grant_ends_after_eight_hours() {
+        let (gate, at) = gate_with_clock();
+        *at.lock().unwrap() = (Duration::from_secs(8 * HOUR - 60), 8 * HOUR as i64 - 60);
+        assert!(live(&gate));
+        *at.lock().unwrap() = (Duration::from_secs(8 * HOUR), 8 * HOUR as i64);
+        assert!(!live(&gate));
         assert!(
             gate.grants.lock().unwrap().is_empty(),
             "dropped, not just ignored"
@@ -439,7 +532,50 @@ mod tests {
     }
 
     #[test]
-    fn a_grant_is_for_the_risk_and_policy_it_was_given_under() {
+    fn system_sleep_counts_toward_the_eight_hours() {
+        // The monotonic clock stood still while the computer slept; the wall clock didn't.
+        let (gate, at) = gate_with_clock();
+        *at.lock().unwrap() = (Duration::from_secs(60), 9 * HOUR as i64);
+        assert!(!live(&gate));
+    }
+
+    #[test]
+    fn a_wall_clock_set_back_doesnt_lengthen_a_grant() {
+        let (gate, at) = gate_with_clock();
+        *at.lock().unwrap() = (Duration::from_secs(9 * HOUR), -(2 * HOUR as i64));
+        assert!(!live(&gate), "the monotonic clock says it is over");
+        // And a wall clock set back doesn't end it early either.
+        let (gate, at) = gate_with_clock();
+        *at.lock().unwrap() = (Duration::from_secs(60), -(2 * HOUR as i64));
+        assert!(live(&gate));
+    }
+
+    #[test]
+    fn a_grant_whose_reset_count_cant_be_read_is_void() {
+        let (gate, _rx) = ApprovalGate::new(1);
+        gate.grants
+            .lock()
+            .unwrap()
+            .insert(("c1".into(), "mcp.fs.write_file".into()), grant());
+        let held = gate.take_capability_prefix("mcp.fs.");
+        let gate = std::sync::Arc::new(gate);
+        let g = gate.clone();
+        let _ = std::thread::spawn(move || {
+            let _held = g.epochs.lock().unwrap();
+            panic!("poison the reset counts");
+        })
+        .join();
+        gate.restore_grants(held);
+        assert!(!live(&gate), "restored with an unreadable count");
+        gate.grants
+            .lock()
+            .unwrap()
+            .insert(("c1".into(), "mcp.fs.write_file".into()), grant());
+        assert!(!live(&gate), "a grant is void when its count can't be read");
+    }
+
+    #[test]
+    fn a_grant_is_for_the_risk_it_was_given_under() {
         let (gate, _rx) = ApprovalGate::new(1);
         let key = ("c1".to_owned(), "mcp.fs.write_file".to_owned());
         let ask = ApprovalPolicy::AskOncePerConversation;
@@ -447,7 +583,7 @@ mod tests {
         // The risk went up: it asks, and the old grant is gone for good.
         assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::ExternalWrite));
         assert!(!gate.is_satisfied("c1", "mcp.fs.write_file", ask, RiskTier::LowWrite));
-        // The policy changed to auto and back to ask once: the old grant doesn't return.
+        // `Auto` needs no grant at all; it doesn't read or keep one.
         gate.grants.lock().unwrap().insert(key, grant());
         assert!(gate.is_satisfied(
             "c1",
