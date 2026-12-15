@@ -1,0 +1,43 @@
+---
+name: artifact-design
+description: "How to design any interactive page you write as an artifact: layout, states, keyboard use, contrast, safe text."
+allowed-tools: []
+license: Apache-2.0
+---
+Read this once before you write a `react` or `html` artifact. If the page is a list, tracker, table, dashboard, form or plan, also call `artifact_guide` for that kind, when there is one.
+
+**A page is a small app, not a picture.** It does what it looks like it does. A list has checkboxes you can tick, a tracker keeps its entries, a form checks its fields. If the person changes something and it is gone after a reload, the page is not finished: ask for `capabilities: ["storage"]` and save through `window.almend.storage` (values are strings, so use JSON; load on start, save on every change).
+
+**Layout.**
+- One clear main action per screen. Make it the strongest button.
+- A heading, then the content. No decoration that does nothing. No emoji as icons (use `lucide-react`). No gradients behind text, no placeholder text, no "Lorem ipsum".
+- Spacing in steps of 4 or 8 px. Related things sit closer to each other than to unrelated things.
+- Three to five text sizes. Body text at least 16 px, never below 12 px. Body line height about 1.5.
+- It reflows at 320 px wide without sideways scrolling. Use `max-width` and wrapping, not fixed widths.
+
+**Colour and themes.**
+- The page works in light and in dark. Set `color-scheme: light dark` and use the system colours (`Canvas`, `CanvasText`, `GrayText`) or the app's tokens (`var(--dn-color-text)` and its siblings) rather than fixed hex values for text and backgrounds.
+- Never state a contrast ratio you worked out yourself. If a colour pair is a choice you made (a badge, a chart colour), keep text at least 4.5:1 (large text 3:1) and borders and icons at least 3:1 against what is next to them.
+- Colour is never the only signal. An error has words and an icon, not only red.
+
+**Every part that can be empty, slow or fail has a designed state.**
+- Empty: say what goes here and how to add the first one ("No items yet. Add one above.").
+- Loading: the page shows that it is loading (storage answers after a moment). Never flash an empty state first.
+- Error: say what went wrong in plain words and what to do. A failed save is shown, not swallowed.
+
+**The sandbox blocks form submission.** A `<form onSubmit>` never fires. Use `<button type="button" onClick>` and an Enter key handler on the input (`onKeyDown`). Do not rely on `window.open`, `alert`, `confirm` or `prompt` either: show your own message or confirmation in the page.
+
+**Keyboard and screen readers.**
+- Everything you can click can be reached with Tab and used with Enter or Space. Use real `<button>`, `<input>`, `<label>` and `<a>`; do not put click handlers on a `<div>`.
+- Every input has a visible `<label>`. Every icon-only button has an `aria-label`.
+- Keep the focus ring visible. After you delete or add something, keep the focus on something that still exists.
+- Targets are at least 24 × 24 px (44 × 44 px for touch).
+- Announce changes that matter (an item added, a save failed) in a `role="status"` region.
+
+**Text from outside is text.**
+- Stored values, file contents and model answers can hold anything. Show them as text in React (`{value}`). Never `dangerouslySetInnerHTML`, never `innerHTML`, never build HTML by joining strings.
+- Parse stored JSON defensively: if it is missing or the wrong shape, start empty instead of crashing.
+
+**What the page can rely on.** `window.almend.storage` (`get`, `set`, `delete`, `keys`; 5 MB), `window.almend.model.complete` (asks the person's own model; a daily limit), `window.almend.files.open` and `.save` (the host's dialogs). There is no network: inline everything, and if a feature needs the internet, say so on the page instead of faking it.
+
+**Before you finish, check the page against this list:** it works without a mouse; it has an empty, a loading and an error state; its changes are saved; it looks right in dark; no text is cut off at 320 px; nothing from storage is shown as HTML.
