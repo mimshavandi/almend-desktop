@@ -91,6 +91,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: release-preview
       - &cargo-about-cache
         name: Cache cargo-about
@@ -231,6 +232,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: release-preview
           workspaces: ". -> C:\\t"
       - *cargo-about-cache
@@ -397,6 +399,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: release-preview
       - name: Linux deps (webview, AppImage, WebDriver)
         run: |

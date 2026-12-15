@@ -43,6 +43,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       # Tauri (apps/desktop) links WebKitGTK on Linux.
       - name: Linux webview deps
@@ -143,6 +144,7 @@ jobs:
           targets: aarch64-apple-ios, aarch64-apple-ios-sim
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: apps/ios/build-xcframework.sh debug
       # The SwiftUI app over the core, for the Simulator, unsigned.
@@ -186,6 +188,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test -p dn-core --features ts ts_bindings
   # Real-app e2e (T-SHELL-05): tauri-driver + WebdriverIO against a debug build with
@@ -207,6 +210,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: e2e
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Linux webview + WebDriver deps
@@ -276,6 +280,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: e2e
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Cache tauri-driver

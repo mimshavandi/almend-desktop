@@ -118,3 +118,20 @@ fn transcribe(
         text: text.trim().to_owned(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    /// ggml is built for the fixed baseline, so the helper runs on any x86-64 machine with
+    /// AVX2, not only on ones like the build machine (#900).
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn ggml_uses_no_cpu_extras_beyond_the_baseline() {
+        let info = whisper_rs::print_system_info();
+        for extra in ["AVX512", "AVX_VNNI", "AMX_INT8"] {
+            assert!(
+                !info.contains(&format!("{extra} = 1")),
+                "built with {extra}: {info}"
+            );
+        }
+    }
+}

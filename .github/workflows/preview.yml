@@ -32,6 +32,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: preview
       # A release build must ship the licences screen (scripts/licenses.mjs needs cargo-about).
       - name: Cache cargo-about

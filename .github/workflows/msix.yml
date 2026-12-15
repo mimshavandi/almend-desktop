@@ -32,6 +32,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: msix
       # A release build ships the open-source licences list (T-STORE-07), which needs cargo-about.
       - name: Cache cargo-about
