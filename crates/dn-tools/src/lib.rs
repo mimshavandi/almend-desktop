@@ -34,7 +34,7 @@ pub mod secrets;
 pub mod server_text;
 pub mod token;
 
-pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest};
+pub use approval::{ApprovalDecision, ApprovalGate, ApprovalPrompt, ApprovalRequest, HeldGrant};
 pub use capability::{CapabilityOverride, McpCapability};
 pub use client::{ConnectionStatus, McpCallOutput, McpClient, McpTool};
 pub use config::{

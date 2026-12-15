@@ -27,6 +27,20 @@ fn main() -> ExitCode {
     };
     let mut out = BufWriter::new(std::io::stdout().lock());
     let mut input = BufReader::new(std::io::stdin().lock());
+    if let Some(missing) = missing_cpu_feature() {
+        // Answer the first request with the reason instead of stopping on an illegal
+        // instruction inside ggml.
+        let _ = read_request(&mut input);
+        let _ = write_reply(
+            &mut out,
+            &Reply::Error {
+                message: format!(
+                    "dictation needs a processor with {missing}, which this computer doesn't have"
+                ),
+            },
+        );
+        return ExitCode::from(1);
+    }
     let mut params = WhisperContextParameters::default();
     // The GPU only where the app asked for it (it isn't under the macOS sandbox profile, which
     // has no access to the GPU's services).
@@ -70,6 +84,24 @@ fn main() -> ExitCode {
             return ExitCode::from(1);
         }
     }
+}
+
+/// ggml is built for x86-64 with AVX2, FMA and F16C (`GGML_NATIVE=OFF` in the CI and release workflows, #900). The first
+/// of them this CPU lacks, if any.
+fn missing_cpu_feature() -> Option<&'static str> {
+    #[cfg(target_arch = "x86_64")]
+    {
+        if !std::arch::is_x86_feature_detected!("avx2") {
+            return Some("AVX2");
+        }
+        if !std::arch::is_x86_feature_detected!("fma") {
+            return Some("FMA");
+        }
+        if !std::arch::is_x86_feature_detected!("f16c") {
+            return Some("F16C");
+        }
+    }
+    None
 }
 
 fn transcribe(
@@ -116,5 +148,31 @@ fn transcribe(
     }
     Reply::Text {
         text: text.trim().to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// ggml is built for the fixed baseline, so the helper runs on any x86-64 machine with
+    /// AVX2, not only on ones like the build machine (#900). Only a build with
+    /// `GGML_NATIVE=OFF` is checked; CI must make one.
+    #[cfg(target_arch = "x86_64")]
+    #[test]
+    fn ggml_uses_no_cpu_extras_beyond_the_baseline() {
+        if env!("ALMEND_GGML_NATIVE") != "OFF" {
+            assert!(
+                std::env::var_os("CI").is_none(),
+                "CI must build with GGML_NATIVE=OFF (#900)"
+            );
+            eprintln!("skipped: built without GGML_NATIVE=OFF, so ggml uses this machine's CPU");
+            return;
+        }
+        let info = whisper_rs::print_system_info();
+        for extra in ["AVX512", "AVX_VNNI", "AMX_INT8"] {
+            assert!(
+                !info.contains(&format!("{extra} = 1")),
+                "built with {extra}: {info}"
+            );
+        }
     }
 }
