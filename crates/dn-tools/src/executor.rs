@@ -421,6 +421,8 @@ fn activity_write(
     tag: Option<dn_core::origin::OriginId>,
     key: Option<String>,
 ) -> impl FnMut(&rusqlite::Connection) -> Result<(), ledger::LedgerError> + Send + 'static {
+    // Once, not on each try.
+    let redacted = crate::redact::redact(entry.arguments.clone());
     move |c| {
         let mut entry = entry.clone();
         if let Some(o) = &tag {
@@ -430,7 +432,14 @@ fn activity_write(
                 .origins
                 .union(&dn_core::origin::Origins::one(o.clone(), stamp));
         }
-        activity::record(c, &entry, dn_store::now_ms(), key.as_deref()).map_err(|e| match e {
+        activity::record_redacted(
+            c,
+            &entry,
+            redacted.as_ref(),
+            dn_store::now_ms(),
+            key.as_deref(),
+        )
+        .map_err(|e| match e {
             activity::ActivityError::Sql(e) => ledger::LedgerError::Sqlite(e),
             other => ledger::LedgerError::Corrupt(other.to_string()),
         })
@@ -1426,34 +1435,38 @@ impl Executor {
         let ledger = self.ledger.clone();
         let (id, key) = (cap_id.to_owned(), key.to_owned());
         let (written, fallback) = tokio::task::spawn_blocking(move || {
-            let mut succeeded = false;
             let written = run_ledger_retry(&ledger, &id, BusyRetry::Tries, |c| match &write {
+                // The result and the origins it carries (ADR-0022 Amendment A) go in together:
+                // a row is never `succeeded` without the tag that lets a revoked origin
+                // remove it, and a busy retry starts both again.
                 ResultWrite::Succeeded(v, origins) => {
-                    if !succeeded {
-                        ledger::succeed(c, &key, v)?;
-                        succeeded = true;
-                    }
-                    // An add-on tool's output carries what its run read (ADR-0022
-                    // Amendment A): its row goes with that content.
-                    ledger::add_origins(c, &key, origins)
+                    let tx = rusqlite::Transaction::new_unchecked(
+                        c,
+                        rusqlite::TransactionBehavior::Immediate,
+                    )?;
+                    ledger::succeed(&tx, &key, v)?;
+                    ledger::add_origins(&tx, &key, origins)?;
+                    Ok(tx.commit()?)
                 }
                 ResultWrite::Failed(msg) => ledger::fail(c, &key, msg),
                 ResultWrite::Unknown(msg) | ResultWrite::Unrecordable(msg) => {
                     ledger::mark_unknown(c, &key, msg)
                 }
             });
-            let written = match (written, &write) {
-                (Ok(()), ResultWrite::Unrecordable(m)) => {
-                    Err(ToolError::new(&id, ToolErrorKind::Ledger, m.clone()))
-                }
-                (r, _) => r,
-            };
             // The result couldn't be written: the row must not stay `running`.
             let fallback = written.is_err().then(|| {
                 run_ledger_retry(&ledger, &id, BusyRetry::Tries, |c| {
                     ledger::mark_unknown(c, &key, "the result couldn't be recorded")
                 })
             });
+            // An output that can't be written as JSON is marked unknown above; it is still an
+            // error for the caller, and needs no second mark.
+            let written = match (written, &write) {
+                (Ok(()), ResultWrite::Unrecordable(m)) => {
+                    Err(ToolError::new(&id, ToolErrorKind::Ledger, m.clone()))
+                }
+                (r, _) => r,
+            };
             (written, fallback)
         })
         .await
@@ -2852,6 +2865,58 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         until_status(&reader, ledger::RunStatus::Unknown).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_result_whose_origin_tag_cannot_be_written_is_not_left_succeeded() {
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        drop(other);
+        claim_row(&reader).unwrap();
+        // Writing the origins fails for good (not busy).
+        reader
+            .execute_batch(
+                "CREATE TRIGGER no_origins BEFORE UPDATE OF origins ON tool_ledger_runs
+                 BEGIN SELECT RAISE(ABORT, 'no origins'); END;",
+            )
+            .unwrap();
+        let tag = dn_core::origin::Origins::one(
+            dn_core::origin::OriginId::new("mcp:gmail").unwrap(),
+            dn_core::origin::Stamp {
+                generation: 1,
+                first_at_ms: 1,
+            },
+        );
+        let r = exec
+            .record_result_blocking(
+                "cap",
+                "k",
+                ResultWrite::Succeeded(serde_json::json!("out"), tag),
+            )
+            .await;
+        assert!(r.is_err());
+        // Neither `succeeded` (which a revoked origin couldn't remove) nor `running`.
+        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
+        assert!(
+            exec.recent_diagnostics().is_empty(),
+            "no second, failing mark"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_output_that_cannot_be_written_as_json_marks_the_row_once_with_no_diagnostic() {
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        drop(other);
+        claim_row(&reader).unwrap();
+        let r = exec
+            .record_result_blocking("cap", "k", ResultWrite::Unrecordable("not json".into()))
+            .await;
+        assert!(r.is_err());
+        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
+        assert!(exec.recent_diagnostics().is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

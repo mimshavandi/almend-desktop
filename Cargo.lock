@@ -1532,6 +1532,7 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "dn-agent",
+ "dn-artifacts",
  "dn-core",
  "dn-data",
  "dn-inference",
@@ -1929,6 +1930,7 @@ dependencies = [
  "dn-secrets",
  "dn-store",
  "dn-tools",
+ "fancy-regex",
  "process-wrap",
  "reqwest",
  "rmcp",
