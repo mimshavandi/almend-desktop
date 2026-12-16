@@ -417,6 +417,14 @@ impl Node {
             store.clone() as Arc<dyn SecretStore>,
             keys.id(),
         );
+        // What the add-ons' jobs ask of the connected services is recorded here, like the
+        // desktop's (#976), so it can be listed and copied to a desktop.
+        tools
+            .record_activity(
+                dn_store::open_connection(&data_dir.join(config::DATABASE_FILE))
+                    .map_err(|e| format!("couldn't open the activity record: {e}"))?,
+            )
+            .map_err(|e| format!("couldn't start the activity record: {e}"))?;
         tools.set_addons(addon_grants.clone());
         backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
@@ -588,10 +596,25 @@ impl Node {
         #[cfg(unix)]
         control.abort();
         licence_stop.notify_one();
-        licence_loop
+        let ended = licence_loop
             .await
-            .map_err(|e| format!("the licence check failed: {e}"))?
+            .map_err(|e| format!("the licence check failed: {e}"))?;
+        // Activity rows still queued are written before the Node stops (bounded), so a stop
+        // doesn't lose calls uncounted.
+        if !flush_activity_at_stop(&self.tools).await {
+            eprintln!("dn node: some activity rows couldn't be written before it stopped");
+        }
+        ended
     }
+}
+
+/// Writes the activity rows still queued, for at most the writer's budget (the desktop does
+/// the same at quit). Whether they all were.
+async fn flush_activity_at_stop(tools: &Arc<connect_tools::ConnectTools>) -> bool {
+    let tools = tools.clone();
+    tokio::task::spawn_blocking(move || tools.executor().flush_activity_on_quit())
+        .await
+        .unwrap_or(false)
 }
 
 /// Runs jobs only while the licence allows it: checks the licence at least once a day, at
@@ -3106,6 +3129,246 @@ mod tests {
         assert_eq!(*entry.extras.lock().unwrap(), on);
         entry.clear_in_force();
         assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
+    }
+
+    /// A plain add-on tool, to make a real capability call on the Node.
+    struct Echo;
+    impl dn_tools::InProcessTool for Echo {
+        fn call<'a>(
+            &'a self,
+            _ctx: &'a dn_tools::CallContext,
+            _arguments: serde_json::Value,
+        ) -> dn_agent::BoxFuture<'a, Result<dn_tools::McpCallOutput, dn_tools::error::ToolError>>
+        {
+            Box::pin(async {
+                Ok(dn_tools::McpCallOutput {
+                    content: serde_json::json!([{"type": "text", "text": "ok"}]),
+                    structured_content: None,
+                    is_error: false,
+                    origins: Default::default(),
+                })
+            })
+        }
+    }
+
+    fn echo_tool() -> dn_tools::PluginTool {
+        dn_tools::PluginTool {
+            name: "echo".into(),
+            title: "Echo".into(),
+            description: "echo".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+            output_schema: None,
+            risk: dn_core::capability::RiskTier::Read,
+            floor: dn_core::capability::RiskTier::Read,
+            idempotency_key_field: None,
+            approval_required: false,
+            handler: Arc::new(Echo),
+        }
+    }
+
+    fn job_call(run: dn_core::Id) -> (dn_tools::CallContext, dn_core::chat::ToolCall) {
+        let ctx = dn_tools::CallContext::for_plugin(
+            run,
+            dn_tools::PluginCall {
+                plugin_id: "brief".into(),
+                name: "Brief".into(),
+                max_tier: dn_core::capability::RiskTier::Read,
+                job: None,
+            },
+            Vec::new(),
+        );
+        // A key-shaped value, built at run time.
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let call = dn_core::chat::ToolCall {
+            id: "c1".into(),
+            name: "plugin.brief.echo".into(),
+            arguments: serde_json::json!({"note": token}),
+        };
+        (ctx, call)
+    }
+
+    /// #976, through the real start-up: a Node that has just started records what its tools
+    /// do (a start that doesn't begin the record counts the call unrecorded), the row is the
+    /// add-on's, and a key-shaped value in the arguments never reaches it.
+    #[tokio::test]
+    async fn a_started_node_records_a_real_tool_call_redacted() {
+        let dir = TempDir::new("nodecall");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let node = started(&dir.0).await;
+        let exec = node.tools.executor();
+        exec.add_plugin("brief", vec![echo_tool()]).unwrap();
+        let (ctx, call) = job_call(dn_core::Id::new());
+        exec.execute(&ctx, &call).await.unwrap();
+        assert!(exec.flush_activity(std::time::Duration::from_secs(5)));
+        assert_eq!(exec.activity_unrecorded(), 0, "the call was recorded");
+        let rows =
+            dn_tools::activity::list(&lock(&node.db), &dn_tools::activity::Filter::default(), 10)
+                .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0].who, dn_tools::activity::Who::Addon { .. }));
+        let shown = format!("{:?}", rows[0]);
+        assert!(
+            !shown.contains("ghp_"),
+            "no key-shaped value in the row: {shown}"
+        );
+        assert!(
+            rows[0].arguments.is_some(),
+            "the rest of the arguments is kept"
+        );
+    }
+
+    /// Told by the writer's busy handler that it is waiting on the database lock.
+    static WRITER_WAITING: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+
+    fn writer_is_waiting(_tries: i32) -> bool {
+        if let Some(tx) = WRITER_WAITING.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        true
+    }
+
+    /// A stop writes the rows still queued first. Another connection holds the database's
+    /// write lock until the test lets go, so the row can only be there once the stop has
+    /// waited for it: no timing involved.
+    #[tokio::test]
+    async fn stopping_the_node_writes_the_activity_still_queued() {
+        let dir = TempDir::new("nodeflush");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let node = started(&dir.0).await;
+        let tools = node.tools.clone();
+        let db = Arc::clone(&node.db);
+        let (tx, waiting) = std::sync::mpsc::channel();
+        *WRITER_WAITING.lock().unwrap() = Some(tx);
+        tools
+            .executor()
+            .set_activity_busy_handler_for_test(writer_is_waiting);
+        let blocker = dn_store::open_connection(&dir.0.join(config::DATABASE_FILE)).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "mcp.s.late".into(),
+                title: "Late".into(),
+                server_id: "s".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Chat { id: None },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        // The writer has the row and is stuck behind the lock.
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the writer never reached the lock");
+        let stopping = tokio::spawn({
+            let tools = tools.clone();
+            async move { flush_activity_at_stop(&tools).await }
+        });
+        // Let go once the stop is under way; the writer then finishes the row.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            blocker.execute_batch("COMMIT").unwrap();
+        });
+        assert!(stopping.await.unwrap());
+        release.join().unwrap();
+        let rows = dn_tools::activity::list(&lock(&db), &dn_tools::activity::Filter::default(), 10)
+            .unwrap();
+        *WRITER_WAITING.lock().unwrap() = None;
+        assert_eq!(
+            rows.len(),
+            1,
+            "the queued row was written before the stop finished"
+        );
+    }
+
+    /// #976: the Node records its executor's calls in the activity table, on a connection of
+    /// its own; a call that can't be recorded is counted, not silently lost.
+    #[test]
+    fn the_node_records_what_its_tools_do() {
+        let dir = TempDir::new("nodeact");
+        let path = dir.0.join("db.sqlite3");
+        let sets = [dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )];
+        let conn = dn_store::open(&path, &sets).unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            dn_store::open_connection(&path).unwrap(),
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        tools
+            .record_activity(dn_store::open_connection(&path).unwrap())
+            .unwrap();
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "mcp.fixture.echo".into(),
+                title: "Echo".into(),
+                server_id: "fixture".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Addon {
+                    id: "brief".into(),
+                    name: "Brief".into(),
+                    job: Some("morning".into()),
+                },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        assert!(
+            tools
+                .executor()
+                .flush_activity(std::time::Duration::from_secs(5))
+        );
+        let rows = dn_tools::activity::list(
+            &dn_store::open_connection(&path).unwrap(),
+            &dn_tools::activity::Filter::default(),
+            10,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(tools.executor().activity_unrecorded(), 0);
+    }
+
+    /// With no connection started, a call's row is counted as not recorded (what a Node did
+    /// before #976, and what the desktop warns about).
+    #[test]
+    fn without_a_record_connection_a_node_call_is_counted_not_recorded() {
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "x".into(),
+                title: "X".into(),
+                server_id: "s".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Chat { id: None },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        assert_eq!(tools.executor().activity_unrecorded(), 1);
     }
 
     /// The executor's ledger hashes a write's arguments under a key in the Node's keystore: with
