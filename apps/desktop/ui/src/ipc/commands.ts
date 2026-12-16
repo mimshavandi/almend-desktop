@@ -182,7 +182,7 @@ interface Commands {
   set_hf_token: { args: { token: string }; ret: boolean };
   delete_hf_token: { args: Record<string, never>; ret: boolean };
   list_conversations: { args: Record<string, never>; ret: Conversation[] };
-  create_conversation: { args: { projectId: Id | null }; ret: Conversation };
+  create_conversation: { args: { projectId: Id | null; model: string | null }; ret: Conversation };
   list_projects: { args: Record<string, never>; ret: ProjectSummary[] };
   create_project: { args: { name: string }; ret: Project };
   update_project: { args: { projectId: Id; name: string; instructions: string }; ret: Project };
@@ -232,7 +232,7 @@ interface Commands {
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   list_chat_files: { args: { conversationId: Id }; ret: ChatFile[] };
   add_chat_files: {
-    args: { conversationId: Id | null; projectId: Id | null; onProgress: Channel<ChatFilesProgress> };
+    args: { conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
     ret: AddedChatFiles;
   };
   remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
@@ -469,7 +469,8 @@ export const api = {
   openLink: (url: string) => call("open_link", { url }),
   listConversations: () => call("list_conversations", {}),
   /** A new chat, in `projectId` when given. */
-  createConversation: (projectId: Id | null = null) => call("create_conversation", { projectId }),
+  createConversation: (projectId: Id | null = null, model: string | null = null) =>
+    call("create_conversation", { projectId, model }),
   listProjects: () => call("list_projects", {}),
   createProject: (name: string) => call("create_project", { name }),
   updateProject: (projectId: Id, name: string, instructions: string) =>
@@ -541,8 +542,9 @@ export const api = {
   addChatFiles: (
     conversationId: Id | null,
     projectId: Id | null,
+    model: string | null,
     onProgress: (p: ChatFilesProgress) => void,
-  ) => call("add_chat_files", { conversationId, projectId, onProgress: channel(onProgress) }),
+  ) => call("add_chat_files", { conversationId, projectId, model, onProgress: channel(onProgress) }),
   /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
   removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
   restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),
