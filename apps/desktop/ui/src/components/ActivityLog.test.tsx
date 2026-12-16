@@ -106,7 +106,8 @@ describe("ActivityLog", () => {
     expect(await screen.findByText("When a tool runs, it shows up here.")).toBeTruthy();
     fireEvent.change(screen.getByLabelText("Search tools and chats"), { target: { value: "zzz" } });
     expect(await screen.findByText("No activity matches.")).toBeTruthy();
-    expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ text: "zzz" }));
+    // The filter is sent after a short delay; the empty text can show before it is.
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ text: "zzz" })));
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
     await waitFor(() => expect(screen.queryByText("No activity matches.")).toBeNull());
   });
