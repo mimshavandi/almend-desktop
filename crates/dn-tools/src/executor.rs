@@ -2098,10 +2098,10 @@ impl Executor {
         let rows = self.with_ledger("activity", |c| {
             activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         });
+        // The key that hashed the arguments goes with the ledger, whatever the deletes did.
+        let ledger_key_removed = self.delete_keychain_key(LEDGER_KEY_ID);
         let n = n?;
         rows?;
-        // The ledger is gone, so the key that hashed its arguments goes too.
-        let ledger_key_removed = self.delete_keychain_key(LEDGER_KEY_ID);
         key_removed?;
         ledger_key_removed?;
         self.activity_unrecorded

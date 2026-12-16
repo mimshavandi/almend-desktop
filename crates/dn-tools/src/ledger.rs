@@ -454,25 +454,35 @@ pub fn protect_legacy(conn: &Connection, args_key: &str) -> Result<usize, Ledger
         .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?
         .collect::<Result<_, _>>()?;
     for (key, args, out, error) in &rows {
-        let args: serde_json::Value = serde_json::from_str(args)?;
-        let out = out
-            .as_deref()
-            .map(serde_json::from_str::<serde_json::Value>)
-            .transpose()?
-            .as_ref()
-            .map(redacted_output)
-            .transpose()?;
+        let protected = (|| -> Result<_, LedgerError> {
+            let args: serde_json::Value = serde_json::from_str(args)?;
+            let out = out
+                .as_deref()
+                .map(serde_json::from_str::<serde_json::Value>)
+                .transpose()?
+                .as_ref()
+                .map(redacted_output)
+                .transpose()?;
+            Ok((
+                redacted_arguments(&args)?,
+                arguments_hash(args_key, &args)?,
+                out,
+            ))
+        })();
+        // A row that can't be read or checked keeps none of its text and is marked, so one
+        // bad row doesn't leave every other row raw. Its hash matches no arguments.
+        let (args, hash, out) = protected.unwrap_or_else(|_| {
+            (
+                "\"[withheld]\"".to_owned(),
+                "unreadable".to_owned(),
+                out.as_ref().map(|_| "\"[withheld]\"".to_owned()),
+            )
+        });
         tx.execute(
             "UPDATE tool_ledger_runs SET arguments_json = ?2, arguments_hash = ?3, output_json = ?4,
                  error = ?5
              WHERE idempotency_key = ?1",
-            params![
-                key,
-                redacted_arguments(&args)?,
-                arguments_hash(args_key, &args)?,
-                out,
-                error.as_deref().map(redacted_error)
-            ],
+            params![key, args, hash, out, error.as_deref().map(redacted_error)],
         )?;
     }
     tx.commit()?;
@@ -1040,5 +1050,31 @@ mod tests {
             )
             .unwrap();
         assert!(!e.contains(&t), "{e}");
+    }
+
+    #[test]
+    fn one_unreadable_old_row_does_not_leave_the_others_raw() {
+        let db = test_db();
+        let t = token();
+        for (k, args) in [
+            ("bad", "not json".to_owned()),
+            ("good", json!({"b": t}).to_string()),
+        ] {
+            db.execute(
+                "INSERT INTO tool_ledger_runs (idempotency_key, capability_id, conversation_id,
+                    arguments_json, status, attempts, created_at_ms, updated_at_ms)
+                 VALUES (?1, 'cap', 'c', ?2, 'unknown', 1, 1, 1)",
+                params![k, args],
+            )
+            .unwrap();
+        }
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 2);
+        let (a, _, h) = stored(&db, "good");
+        assert!(!a.contains(&t) && h.is_some_and(|h| h.len() == 64));
+        let (a, _, h) = stored(&db, "bad");
+        assert_eq!(
+            (a.as_str(), h.as_deref()),
+            ("\"[withheld]\"", Some("unreadable"))
+        );
     }
 }
