@@ -293,7 +293,7 @@ const CUT_PREFIXES: &[CutPrefix] = &[
     ("openai-api-key", "sk-proj-", false, After::Word, 10),
     ("openai-api-key", "sk-svcacct-", false, After::Word, 10),
     ("openai-api-key", "sk-admin-", false, After::Word, 10),
-    ("openai-api-key", "sk-", false, After::Alnum, 20),
+    ("openai-api-key", "sk-", false, After::Alnum, 8),
     ("anthropic-api-key", "sk-ant-api03-", false, After::Word, 10),
     (
         "anthropic-admin-api-key",
@@ -307,7 +307,7 @@ const CUT_PREFIXES: &[CutPrefix] = &[
     ("npm-access-token", "npm_", true, After::Alnum, 8),
     ("sendgrid-api-token", "SG.", false, After::Dotted, 10),
     ("twilio-api-key", "SK", false, After::Hex, 12),
-    ("huggingface-access-token", "hf_", false, After::Letters, 12),
+    ("huggingface-access-token", "hf_", false, After::Letters, 8),
     ("digitalocean-pat", "dop_v1_", false, After::Hex, 8),
     ("shopify-access-token", "shpat_", false, After::Hex, 8),
     ("pypi-upload-token", "pypi-AgEI", false, After::Word, 0),
@@ -480,7 +480,10 @@ fn open_quoted_value(body: &str) -> Option<(&str, usize)> {
         let value_start = i + quote.len();
         let value = &body[value_start..];
         let closed = if escaped {
-            value.contains("\\\"")
+            // The closing `\"` is one that isn't itself escaped (`\\\"` is a quote one level down).
+            value
+                .match_indices("\\\"")
+                .any(|(i, _)| !value[..i].ends_with('\\'))
         } else {
             let mut esc = false;
             value.chars().any(|c| {
@@ -493,8 +496,12 @@ fn open_quoted_value(body: &str) -> Option<(&str, usize)> {
             continue;
         }
         let head = body[..colon].trim_end();
-        let head = head.strip_suffix(quote)?;
-        let open = head.rfind(quote)?;
+        let Some(head) = head.strip_suffix(quote) else {
+            continue;
+        };
+        let Some(open) = head.rfind(quote) else {
+            continue;
+        };
         return Some((&head[open + quote.len()..], value_start));
     }
     None
@@ -833,6 +840,16 @@ mod tests {
             assert!(!out.contains("hunter2"), "{open} -> {out}");
             assert!(out.ends_with("[removed]… (cut)"), "{out}");
         }
+        // A colon that isn't after a key must not end the search.
+        let nested = r#"{"body":"{\"password\":\"correct horse said: \\\"hi… (cut)"#;
+        let out = mask_cut(nested, m);
+        assert!(!out.contains("correct horse"), "{out}");
+        // What a cut leaves of a long key is a short stretch: `sk-` + 7 and `hf_` + 7 stay
+        // (about a fifth of the token), 8 or more go.
+        assert_eq!(mask_cut("x sk-abcdefg… (cut)", m), "x sk-abcdefg… (cut)");
+        assert_eq!(mask_cut("x sk-abcdefgh… (cut)", m), "x [removed]… (cut)");
+        assert_eq!(mask_cut("x hf_abcdefg… (cut)", m), "x hf_abcdefg… (cut)");
+        assert_eq!(mask_cut("x hf_abcdefgh… (cut)", m), "x [removed]… (cut)");
         // Not under a secret name: kept, whole.
         let note = r#"{"note":"a plain sentence that was cut… (cut)"#;
         assert_eq!(mask_cut(note, m), note);
