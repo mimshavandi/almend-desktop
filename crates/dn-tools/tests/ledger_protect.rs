@@ -176,3 +176,51 @@ async fn a_keychain_that_returns_no_key_for_a_ledger_with_hashes_is_not_given_a_
         "no new key was made"
     );
 }
+
+#[tokio::test]
+async fn a_token_valued_idempotency_field_is_hashed_in_the_key_and_still_replays() {
+    let (ex, rx, db) = executor_with_ledger();
+    let mut rx = rx;
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            req.respond(ApprovalDecision::Approve);
+        }
+    });
+    ex.set_overrides(std::collections::HashMap::from([(
+        "mcp.fixture.write_note".to_owned(),
+        dn_tools::CapabilityOverride {
+            idempotency_key_field: Some("request_id".into()),
+            ..Default::default()
+        },
+    )]));
+    ex.add_server(McpClient::new(trusted_fixture(), Arc::new(MemorySecretStore::new())).unwrap())
+        .await
+        .unwrap();
+    let t = token();
+    let args = serde_json::json!({"note": "n", "request_id": t});
+    let ctx = ctx_in("c", dn_core::Id::new());
+    let first = ex
+        .execute(&ctx, &call("1", "mcp.fixture.write_note", args.clone()))
+        .await
+        .unwrap();
+    assert!(!first.replayed);
+    let again = ex
+        .execute(&ctx, &call("2", "mcp.fixture.write_note", args))
+        .await
+        .unwrap();
+    assert!(again.replayed, "the same token still replays");
+    let stored: String = db
+        .lock()
+        .unwrap()
+        .query_row(
+            "SELECT group_concat(idempotency_key || arguments_json) FROM tool_ledger_runs",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(
+        !stored.contains(&t),
+        "no raw token in the key column: {stored}"
+    );
+    assert!(stored.contains("field:request_id=h:"));
+}

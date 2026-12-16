@@ -114,6 +114,36 @@ fn arguments_hash(args_key: &str, arguments: &serde_json::Value) -> Result<Strin
         .collect())
 }
 
+/// The keyed hash of a tool's idempotency value (HMAC-SHA256 under `args_key`, hex): what a
+/// key holds in place of the value, which may be a secret. A separate domain from
+/// [`arguments_hash`], so the two never match each other.
+pub fn idempotency_value_hash(args_key: &str, value: &str) -> String {
+    let k = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, args_key.as_bytes());
+    let mut text = b"idempotency-value\0".to_vec();
+    text.extend_from_slice(value.as_bytes());
+    aws_lc_rs::hmac::sign(&k, &text)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// Splits a field-derived key `<cap>|<scope>|field:<name>=<value>` into what comes before
+/// the value and the value; `None` for a call-id key.
+fn split_field_key(key: &str) -> Option<(&str, &str)> {
+    let at = key.find("|field:")?;
+    let eq = at + key[at..].find('=')?;
+    Some((&key[..=eq], &key[eq + 1..]))
+}
+
+/// Whether a field key already ends in a hash: `=h:` and 64 hex digits. Judged from the end,
+/// so a field name holding `=` doesn't change the answer.
+fn is_hashed_key(key: &str) -> bool {
+    key.len() > 67
+        && key[key.len() - 64..].bytes().all(|b| b.is_ascii_hexdigit())
+        && key[..key.len() - 64].ends_with("=h:")
+}
+
 /// `v` as JSON text with every object's keys in order, so the same value always hashes the
 /// same (whatever order the map type keeps).
 fn canonical(v: &serde_json::Value) -> String {
@@ -540,8 +570,28 @@ pub fn protect_legacy(conn: &Connection, args_key: &str) -> Result<usize, Ledger
             params![key, args, hash, out, error.as_deref().map(redacted_error)],
         )?;
     }
+    // Keys made from a field's raw value (#972): the value is replaced by its keyed hash.
+    let field_keys: Vec<String> = tx
+        .prepare(
+            "SELECT idempotency_key FROM tool_ledger_runs WHERE idempotency_key LIKE '%|field:%'",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut rekeyed = 0;
+    for key in field_keys {
+        if !is_hashed_key(&key)
+            && let Some((head, value)) = split_field_key(&key)
+        {
+            let new = format!("{head}h:{}", idempotency_value_hash(args_key, value));
+            tx.execute(
+                "UPDATE tool_ledger_runs SET idempotency_key = ?2 WHERE idempotency_key = ?1",
+                params![key, new],
+            )?;
+            rekeyed += 1;
+        }
+    }
     tx.commit()?;
-    Ok(rows.len())
+    Ok(rows.len() + rekeyed)
 }
 
 /// Empties the write-ahead log, where the pages from before a rewrite still sit. `false`
@@ -1076,6 +1126,42 @@ mod tests {
         ));
         // Nothing left to do the second time.
         assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_key_made_from_a_raw_idempotency_value_is_rewritten_once_to_its_hash() {
+        let db = test_db();
+        let t = token();
+        let old = format!("cap|c|field:request_id={t}");
+        let args = json!({"request_id": t});
+        // Hashed arguments already (stored after #968), but the key holds the raw value.
+        claim(&db, TEST_KEY, &old, "cap", "c", &args).unwrap();
+        succeed(&db, &old, &json!("done")).unwrap();
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 1);
+        let new = format!(
+            "cap|c|field:request_id=h:{}",
+            idempotency_value_hash(TEST_KEY, &t)
+        );
+        assert!(get(&db, &old).unwrap().is_none());
+        assert_eq!(get(&db, &new).unwrap().unwrap().output, Some(json!("done")));
+        let all: String = db
+            .query_row(
+                "SELECT group_concat(idempotency_key || arguments_json) FROM tool_ledger_runs",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!all.contains(&t));
+        // A call-id key is left alone, and nothing is left to rewrite.
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 0);
+        // A field name holding `=` doesn't make a hashed key look raw.
+        let odd = format!(
+            "cap|c|field:a=b=h:{}",
+            idempotency_value_hash(TEST_KEY, "v")
+        );
+        claim(&db, TEST_KEY, &odd, "cap", "c", &json!({})).unwrap();
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 0);
+        assert!(get(&db, &odd).unwrap().is_some());
     }
 
     #[test]
