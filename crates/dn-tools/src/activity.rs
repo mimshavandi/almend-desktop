@@ -954,6 +954,7 @@ mod tests {
         };
         assert_eq!(titles(Some("node")), ["theirs"]);
         assert_eq!(titles(Some("addon")), ["mine"]);
+        assert!(titles(Some("chat")).is_empty(), "a Node's row is no chat's");
         assert_eq!(titles(None).len(), 2);
     }
 

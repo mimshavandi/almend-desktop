@@ -97,6 +97,14 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// The Node's own words and name are shown on the screen: cut to a length that fits a line or two.
+const MAX_MESSAGE_CHARS: usize = 200;
+const MAX_NAME_CHARS: usize = 100;
+
+fn cut(text: &str, max: usize) -> String {
+    text.chars().take(max).collect()
+}
+
 /// What a try changes in the status.
 pub(crate) fn record(status: &mut Status, result: &IpcResult<Copied>, now_ms: i64) {
     match result {
@@ -112,7 +120,7 @@ pub(crate) fn record(status: &mut Status, result: &IpcResult<Copied>, now_ms: i6
             status.failures = status.failures.saturating_add(1);
             status.problem = Some(Problem {
                 code: e.code.to_string(),
-                message: e.message.clone(),
+                message: cut(&e.message, MAX_MESSAGE_CHARS),
             });
         }
     }
@@ -188,7 +196,9 @@ where
     }
     record(&mut status, &result, dn_store::now_ms());
     status.delete_pending = status.paired && pending;
-    status.name = node.map(|(_, name)| name).filter(|_| status.paired);
+    status.name = node
+        .map(|(_, name)| cut(&name, MAX_NAME_CHARS))
+        .filter(|_| status.paired);
     status.clone()
 }
 
@@ -549,5 +559,21 @@ mod tests {
         );
         stop_and_wait(&st).await;
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Node's words and name are cut before they reach the screen.
+    #[test]
+    fn a_nodes_long_words_are_cut_before_they_are_shown() {
+        let mut status = Status::default();
+        let long = IpcError::new("node_refused", "x".repeat(10_000));
+        record(&mut status, &Err(long), 5);
+        assert_eq!(
+            status.problem.unwrap().message.chars().count(),
+            MAX_MESSAGE_CHARS
+        );
+        assert_eq!(
+            cut(&"é".repeat(500), MAX_NAME_CHARS).chars().count(),
+            MAX_NAME_CHARS
+        );
     }
 }

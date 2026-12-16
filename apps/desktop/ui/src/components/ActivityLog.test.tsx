@@ -30,6 +30,10 @@ function row(over: Partial<ActivityRow>): ActivityRow {
   };
 }
 
+/** Matches the smallest element whose whole text (across <bdi> parts) fits. */
+const whole = (re: RegExp) => (_: string, el: Element | null) =>
+  el !== null && re.test(el.textContent ?? "") && ![...el.children].some((c) => re.test(c.textContent ?? ""));
+
 const NO_NODE: NodeActivityStatus = {
   paired: false,
   name: null,
@@ -68,7 +72,7 @@ describe("ActivityLog", () => {
     expect(screen.getByText("Today")).toBeTruthy();
     expect(screen.getByText("Yesterday")).toBeTruthy();
     expect(screen.getByText(/Chat · Planning · You \(this call\)/)).toBeTruthy();
-    expect(screen.getByText(/Add-on · Digest · Morning · A held answer/)).toBeTruthy();
+    expect(screen.getByText(whole(/Add-on · Digest · Morning · A held answer/))).toBeTruthy();
     expect(screen.getByText("Refused")).toBeTruthy();
     expect(screen.getByText("Not approved")).toBeTruthy();
   });
@@ -172,7 +176,7 @@ describe("ActivityLog", () => {
 
   it("says when a reachable Node's rows last came across, with no button", async () => {
     render(<ActivityLog now={() => NOW} api={withNode(NODE)} />);
-    expect(await screen.findByText("Home server: copied 12 minutes ago.")).toBeTruthy();
+    expect(await screen.findByText(whole(/^Home server: copied 12 minutes ago\.$/))).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
   });
 
@@ -182,12 +186,12 @@ describe("ActivityLog", () => {
     const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }));
     render(<ActivityLog now={() => NOW} api={withNode(down, { retryNodeActivity: retry, listActivity: list } as Partial<Api>)} />);
     expect(
-      await screen.findByText(/Home server isn't reachable, so its latest activity isn't shown \(last copied 2 hours ago\)\. We keep\s+trying\./),
+      await screen.findByText(whole(/Home server isn't reachable, so its latest activity isn't shown \(last copied 2 hours ago\)\. We keep\s+trying\./)),
     ).toBeTruthy();
-    expect(screen.getByText("Your Delete hasn't reached Home server yet. It will when the Node is back.")).toBeTruthy();
+    expect(screen.getByText(whole(/^Your Delete hasn't reached Home server yet\. It will when the Node is back\.$/))).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     await waitFor(() => expect(retry).toHaveBeenCalled());
-    expect(await screen.findByText("Home server: copied 12 minutes ago.")).toBeTruthy();
+    expect(await screen.findByText(whole(/^Home server: copied 12 minutes ago\.$/))).toBeTruthy();
     expect(screen.queryByText(/hasn't reached/)).toBeNull();
     // Rows that came across with that try are listed.
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
@@ -201,7 +205,7 @@ describe("ActivityLog", () => {
     view.unmount();
     const old = { ...NODE, failures: 1, problem: { code: "node_version", message: "Your Node is too old." } };
     render(<ActivityLog now={() => NOW} api={withNode(old)} />);
-    expect(await screen.findByText("Home server is too old to share its activity. Update it.")).toBeTruthy();
+    expect(await screen.findByText(whole(/^Home server is too old to share its activity\. Update it\.$/))).toBeTruthy();
     expect(screen.queryByText(/We keep/)).toBeNull();
   });
 
@@ -216,7 +220,7 @@ describe("ActivityLog", () => {
     Element.prototype.scrollIntoView = vi.fn();
     const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0 }));
     render(<ActivityLog now={() => NOW} api={withNode(NODE, { listActivity: list } as Partial<Api>)} />);
-    expect(await screen.findByText(/Node · Home server · Digest · Morning · A held answer from Work laptop/)).toBeTruthy();
+    expect(await screen.findByText(whole(/Node · Home server · Digest · Morning · A held answer from Work laptop/))).toBeTruthy();
     fireEvent.click(screen.getByRole("combobox", { name: /Who asked/ }));
     fireEvent.click(await screen.findByRole("option", { name: "Node" }));
     await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ who_kind: "node" })));
@@ -239,5 +243,36 @@ describe("ActivityLog", () => {
     expect(screen.getByText(/It doesn't undo anything the tools did/)).toBeTruthy();
     expect(screen.queryByText(/A paired Node keeps/)).toBeNull();
     expect(screen.queryByText(/If you unpair the Node/)).toBeNull();
+  });
+
+  it("isolates what the Node sent, so a right-to-left override can't reorder our words, and shows a long message whole", async () => {
+    const evil = { ...NODE, name: "\u202Efdp.exe", failures: 1, problem: { code: "node_refused", message: "\u202Eboom ".repeat(10) + "y".repeat(10_000) } };
+    const copied = row({ id: 5, source: "n1", who: { kind: "addon", id: "d", name: "\u202EDigest", job: "\u202EJob" }, approval: "held", via_device: "\u202EPhone" });
+    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0 }));
+    const { container } = render(<ActivityLog now={() => NOW} api={withNode(evil, { listActivity: list } as Partial<Api>)} />);
+    await screen.findByText(whole(/Node · .*Digest/));
+    const bdis = [...container.querySelectorAll("bdi")].map((b) => b.textContent);
+    for (const sent of ["\u202Efdp.exe", "\u202EDigest", "\u202EJob", "\u202EPhone"]) expect(bdis).toContain(sent);
+    expect(bdis.some((t) => t?.startsWith("\u202Eboom"))).toBe(true);
+  });
+
+  it("disables Retry while it runs, so a double click sends one retry", async () => {
+    let finish: (s: NodeActivityStatus) => void = () => {};
+    const retry = vi.fn(() => new Promise<NodeActivityStatus>((r) => (finish = r)));
+    const down = { ...NODE, failures: 1, problem: { code: "node_unreachable", message: "x" } };
+    render(<ActivityLog now={() => NOW} api={withNode(down, { retryNodeActivity: retry } as unknown as Partial<Api>)} />);
+    const button = await screen.findByRole("button", { name: "Retry" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    expect(retry).toHaveBeenCalledTimes(1);
+    finish(NODE);
+    await screen.findByText(whole(/^Home server: copied 12 minutes ago\.$/));
+  });
+
+  it("labels a Node's row with a single Node when its name isn't known", async () => {
+    const copied = row({ id: 5, source: "n1", who: { kind: "addon", id: "d", name: "Digest", job: null } });
+    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0 }));
+    render(<ActivityLog now={() => NOW} api={api({}, { listActivity: list } as Partial<Api>)} />);
+    expect(await screen.findByText(whole(/ · Node · Digest · You \(this call\)/))).toBeTruthy();
   });
 });

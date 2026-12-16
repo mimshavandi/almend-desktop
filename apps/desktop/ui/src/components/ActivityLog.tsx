@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import {
   errorMessage,
@@ -28,15 +28,45 @@ const RESULT: Record<ActivityResult, { label: string; tone: "success" | "warning
 
 const NO_FILTER: ActivityFilter = { who_kind: null, outcome: null, text: null, before_id: null };
 
-function whoLabel(r: ActivityRow, node: string): string {
-  if (r.source !== "local" && r.who.kind === "addon")
-    return `Node · ${node} · ${r.who.name}${r.who.job === null ? "" : ` · ${r.who.job}`}`;
-  if (r.who.kind === "addon") return `Add-on · ${r.who.name}${r.who.job === null ? "" : ` · ${r.who.job}`}`;
+/** What the Node sent is isolated (<bdi>), so a right-to-left override in it can't reorder our words. */
+function B({ children }: { children: ReactNode }) {
+  return <bdi>{children}</bdi>;
+}
+
+function whoLabel(r: ActivityRow, node: string | null): ReactNode {
+  if (r.who.kind === "addon") {
+    const fromNode = r.source !== "local";
+    return (
+      <>
+        {fromNode ? "Node" : "Add-on"}
+        {fromNode && node !== null && (
+          <>
+            {" · "}
+            <B>{node}</B>
+          </>
+        )}
+        {" · "}
+        <B>{r.who.name}</B>
+        {r.who.job !== null && (
+          <>
+            {" · "}
+            <B>{r.who.job}</B>
+          </>
+        )}
+      </>
+    );
+  }
   return r.chat_title === null ? "Chat" : `Chat · ${r.chat_title}`;
 }
 
-function approvedBy(r: ActivityRow & { approval: ActivityApproval }): string {
-  return r.approval === "held" && r.via_device !== null ? `A held answer from ${r.via_device}` : APPROVED_BY[r.approval];
+function approvedBy(r: ActivityRow & { approval: ActivityApproval }): ReactNode {
+  return r.approval === "held" && r.via_device !== null ? (
+    <>
+      A held answer from <B>{r.via_device}</B>
+    </>
+  ) : (
+    APPROVED_BY[r.approval]
+  );
 }
 
 function ago(ms: number, nowMs: number): string {
@@ -205,7 +235,11 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
       setConfirming(false);
       setToast("Activity deleted");
       await load({ ...filter, before_id: null }, false);
-      api.nodeActivityStatus().then(takeNode, (e) => setError(errorMessage(e)));
+      try {
+        takeNode(await api.nodeActivityStatus());
+      } catch (e) {
+        setError(errorMessage(e));
+      }
     } catch (e) {
       setDeleteError(errorMessage(e));
     } finally {
@@ -337,8 +371,8 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
                   <span>{r.title}</span> <span className="dn-help">{service(r)}</span>
                 </span>
                 <span className="dn-help">
-                  {timeLabel(r.at_ms)} · {whoLabel(r, node?.name ?? "Node")}
-                  {r.approval !== null && ` · ${approvedBy({ ...r, approval: r.approval })}`}
+                  {timeLabel(r.at_ms)} · {whoLabel(r, node?.name ?? null)}
+                  {r.approval !== null && <> · {approvedBy({ ...r, approval: r.approval })}</>}
                 </span>
                 <Badge tone={RESULT[r.outcome].tone}>{RESULT[r.outcome].label}</Badge>
                 {r.reason !== null && <span className="dn-help">{r.reason}</span>}
@@ -388,11 +422,11 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
               are dropped the next time it is.
             </p>
             <p>If you unpair the Node before then, it keeps its entries until you delete them on it.</p>
+            {/* TODO(owner): this sentence is PROPOSED, not approved (Design System › ActivityLog). Keep it only once
+                the owner confirms; if they change or refuse it, change or remove it here and in the test. */}
+            <p>A Node you pair later is also asked to drop its entries from before this Delete.</p>
           </>
         )}
-        {/* TODO(owner): this sentence is PROPOSED, not approved (Design System › ActivityLog). Keep it only once
-            the owner confirms; if they change or refuse it, change or remove it here and in the test. */}
-        <p>A Node you pair later is also asked to drop its entries from before this Delete.</p>
       </ConfirmDialog>
     </section>
   );
@@ -414,9 +448,9 @@ function NodeNotice({
   retrying: boolean;
   onRetry: () => void;
 }) {
-  const name = node.name ?? "Your Node";
+  const name = node.name === null ? <>Your Node</> : <B>{node.name}</B>;
   const retryButton = (
-    <Button variant="ghost" size="sm" loading={retrying} onClick={onRetry}>
+    <Button variant="ghost" size="sm" loading={retrying} disabled={retrying} onClick={onRetry}>
       Retry
     </Button>
   );
@@ -437,7 +471,7 @@ function NodeNotice({
       )}
       {p !== null && LASTING.has(p.code) && (
         <InlineMessage tone="warning" action={retryButton}>
-          {p.code === "node_version" ? `${name} is too old to share its activity. Update it.` : p.message}
+          {p.code === "node_version" ? <>{name} is too old to share its activity. Update it.</> : <B>{p.message}</B>}
         </InlineMessage>
       )}
       {node.delete_pending && (
