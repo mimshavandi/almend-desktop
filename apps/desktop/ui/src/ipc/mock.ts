@@ -926,9 +926,9 @@ export function createMockApi(): Api {
     },
     listConversations: async () =>
       convs.filter((c) => !deleted.has(c.id)).sort((x, y) => y.updated_at - x.updated_at),
-    createConversation: async (projectId = null) => {
+    createConversation: async (projectId = null, model = null) => {
       if (projectId !== null) liveProject(projectId);
-      const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
       convs.push(c);
       msgs.set(c.id, []);
       return c;
@@ -1329,11 +1329,11 @@ export function createMockApi(): Api {
     listChatFiles: async (cid) =>
       chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
     // The mock has no file picker: each call "picks" two tables and a PDF.
-    addChatFiles: async (cid, projectId, onProgress) => {
+    addChatFiles: async (cid, projectId, model, onProgress) => {
       let conversationId = cid;
       if (conversationId === null) {
         if (projectId !== null) liveProject(projectId);
-        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+        const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
         convs.push(c);
         msgs.set(c.id, []);
         conversationId = c.id;
