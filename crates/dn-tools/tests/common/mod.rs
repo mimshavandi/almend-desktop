@@ -62,6 +62,7 @@ pub fn executor_with_ledger() -> (
     .unwrap();
     let db = Arc::new(Mutex::new(conn));
     let ex = Executor::new(Arc::new(gate), db.clone());
+    ex.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
     ex.set_activity_connection(dn_store::open_connection(&path).unwrap())
         .unwrap();
     (Arc::new(ex), rx, db)

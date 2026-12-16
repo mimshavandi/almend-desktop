@@ -229,6 +229,8 @@ impl Shared {
     }
 
     fn run(&self, conn: &mut rusqlite::Connection, mut job: Job) {
+        // With the test-only variant compiled out this match has one arm.
+        #[allow(clippy::infallible_destructuring_match)]
         let write = match job.work {
             Work::Row(ref mut w) => w,
             #[cfg(any(test, feature = "test-seams"))]

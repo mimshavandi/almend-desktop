@@ -792,6 +792,7 @@ pub(crate) mod tests {
         let key = format!("{cap}|conv:{}|field:id={text}", conv.id);
         dn_tools::ledger::claim(
             db,
+            "test-key",
             &key,
             &cap,
             &format!("conv:{}", conv.id),
