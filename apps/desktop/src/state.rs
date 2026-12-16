@@ -2599,6 +2599,10 @@ mod tests {
                 released,
             });
             exec.set_activity_busy_handler_for_test(count_busy);
+            // A row's retry time is far longer than the test can take on any runner: how fast
+            // the writes get in between the main transactions is not what is checked, only
+            // that they all do (the budget's own end is tested in the executor).
+            exec.set_activity_budget_for_test(std::time::Duration::from_secs(600));
             // The main connection holds the write lock while the burst is queued.
             let mut c = st.db().unwrap();
             c.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -2622,7 +2626,7 @@ mod tests {
             }
             let main_took = started.elapsed();
             drop(c);
-            let flushed = exec.flush_activity(std::time::Duration::from_secs(10));
+            let flushed = exec.flush_activity(std::time::Duration::from_secs(120));
             let all_took = started.elapsed();
             let written = exec.with_activity_connection(activity_count);
             // The retry gets every one in: none is only counted.
