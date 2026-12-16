@@ -247,9 +247,11 @@ pub struct Executor {
     /// Held while the fingerprint key is read, made or removed: one key at a time.
     activity_key_lock: Mutex<()>,
     /// Calls whose activity row couldn't be written, since the list was last deleted.
-    activity_unrecorded: std::sync::atomic::AtomicU64,
+    activity_unrecorded: Arc<std::sync::atomic::AtomicU64>,
+    /// Activity rows queued or being written (they're written after the call returns).
+    activity_pending: Arc<PendingWrites>,
     retry: RetryPolicy,
-    diagnostics: Mutex<std::collections::VecDeque<ToolDiagnostic>>,
+    diagnostics: Arc<Mutex<std::collections::VecDeque<ToolDiagnostic>>>,
     /// Set for good when a lock is found poisoned (#145): the maps behind it, and with them
     /// the user's per-tool choices, can't be trusted, so every tool is refused until
     /// restart. Never read as "no overrides" or "no tools" and carry on.
@@ -354,6 +356,64 @@ enum Target {
 /// How many times a retryable ledger write is tried when SQLite says busy.
 const LEDGER_BUSY_TRIES: u32 = 4;
 
+/// How long an activity write keeps trying while SQLite says busy: the app's own
+/// transactions can hold the lock back to back for a second or more, and an activity row
+/// waits off the call path. Also the most a flush (delete, quit) waits for queued rows.
+const ACTIVITY_RETRY_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+/// The longest pause between an activity write's tries.
+const ACTIVITY_RETRY_PAUSE_MAX: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// How a busy retry is bounded.
+#[derive(Clone, Copy)]
+enum BusyRetry {
+    /// A few tries with a growing pause (the claim and result writes).
+    Tries,
+    /// Tries with a short pause until this much time has passed (activity rows).
+    Within(std::time::Duration),
+}
+
+/// Writes of activity rows that were queued and haven't finished.
+#[derive(Default)]
+struct PendingWrites {
+    count: Mutex<usize>,
+    idle: std::sync::Condvar,
+}
+
+impl PendingWrites {
+    fn start(self: &Arc<Self>) -> PendingWrite {
+        *self.count.lock().unwrap_or_else(|p| p.into_inner()) += 1;
+        PendingWrite(self.clone())
+    }
+
+    /// Waits until none is pending, or `budget` passes. Whether none is pending.
+    fn wait_idle(&self, budget: std::time::Duration) -> bool {
+        let deadline = std::time::Instant::now() + budget;
+        let mut n = self.count.lock().unwrap_or_else(|p| p.into_inner());
+        while *n > 0 {
+            let Some(left) = deadline.checked_duration_since(std::time::Instant::now()) else {
+                return false;
+            };
+            n = self
+                .idle
+                .wait_timeout(n, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        true
+    }
+}
+
+/// One pending write; it ends when this is dropped (done, failed, or never run).
+struct PendingWrite(Arc<PendingWrites>);
+
+impl Drop for PendingWrite {
+    fn drop(&mut self) {
+        let mut n = self.0.count.lock().unwrap_or_else(|p| p.into_inner());
+        *n -= 1;
+        self.0.idle.notify_all();
+    }
+}
+
 /// The write of one activity row, for the retry: a service with a data rule tags the row
 /// like the ledger's.
 fn activity_write(
@@ -396,8 +456,10 @@ fn run_ledger<T>(
 fn run_ledger_retry<T>(
     ledger: &Mutex<rusqlite::Connection>,
     cap_id: &str,
+    retry: BusyRetry,
     mut f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError>,
 ) -> Result<T, ToolError> {
+    let started = std::time::Instant::now();
     let mut pause = std::time::Duration::from_millis(25);
     for tries in 1.. {
         let r = {
@@ -407,15 +469,63 @@ fn run_ledger_retry<T>(
             f(&conn)
         };
         match r {
-            Err(e) if ledger_is_busy(&e) && tries < LEDGER_BUSY_TRIES => {
+            Err(e)
+                if ledger_is_busy(&e)
+                    && match retry {
+                        BusyRetry::Tries => tries < LEDGER_BUSY_TRIES,
+                        BusyRetry::Within(budget) => started.elapsed() < budget,
+                    } =>
+            {
                 std::thread::sleep(pause);
-                pause *= 4;
+                pause = match retry {
+                    BusyRetry::Tries => pause * 4,
+                    BusyRetry::Within(_) => (pause * 2).min(ACTIVITY_RETRY_PAUSE_MAX),
+                };
             }
             Err(e) => return Err(ledger_tool_error(cap_id, e)),
             Ok(v) => return Ok(v),
         }
     }
     unreachable!("the loop returns")
+}
+
+/// Writes an activity row with the activity retry. One that can't be written is counted (the
+/// list says some activity wasn't recorded) and its reason kept in the diagnostics; the call
+/// it belongs to has already gone on.
+fn write_activity_row(
+    ledger: &Mutex<rusqlite::Connection>,
+    unrecorded: &std::sync::atomic::AtomicU64,
+    diagnostics: &Mutex<std::collections::VecDeque<ToolDiagnostic>>,
+    id: &str,
+    write: impl FnMut(&rusqlite::Connection) -> Result<(), ledger::LedgerError>,
+) {
+    if let Err(e) = run_ledger_retry(ledger, id, BusyRetry::Within(ACTIVITY_RETRY_BUDGET), write) {
+        unrecorded.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        push_diagnostic(
+            diagnostics,
+            &ToolError::new(
+                id,
+                ToolErrorKind::Ledger,
+                format!(
+                    "couldn't add the call to the activity list: {}",
+                    e.developer_message
+                ),
+            ),
+        );
+    }
+}
+
+fn push_diagnostic(diagnostics: &Mutex<std::collections::VecDeque<ToolDiagnostic>>, e: &ToolError) {
+    if let Ok(mut d) = diagnostics.lock() {
+        if d.len() == DIAGNOSTICS_KEPT {
+            d.pop_front();
+        }
+        d.push_back(ToolDiagnostic {
+            capability_id: e.capability_id.clone(),
+            kind: format!("{:?}", e.kind),
+            developer_message: e.developer_message.chars().take(DIAGNOSTIC_CHARS).collect(),
+        });
+    }
 }
 
 fn join_ledger<T>(
@@ -553,9 +663,10 @@ impl Executor {
             ledger,
             activity_keys: Mutex::new(None),
             activity_key_lock: Mutex::new(()),
-            activity_unrecorded: std::sync::atomic::AtomicU64::new(0),
+            activity_unrecorded: Arc::default(),
+            activity_pending: Arc::default(),
             retry: RetryPolicy::default(),
-            diagnostics: Mutex::default(),
+            diagnostics: Arc::default(),
             unavailable: AtomicBool::new(false),
             changes: Arc::default(),
             generations: Arc::default(),
@@ -1316,7 +1427,7 @@ impl Executor {
         let (id, key) = (cap_id.to_owned(), key.to_owned());
         let (written, fallback) = tokio::task::spawn_blocking(move || {
             let mut succeeded = false;
-            let written = run_ledger_retry(&ledger, &id, |c| match &write {
+            let written = run_ledger_retry(&ledger, &id, BusyRetry::Tries, |c| match &write {
                 ResultWrite::Succeeded(v, origins) => {
                     if !succeeded {
                         ledger::succeed(c, &key, v)?;
@@ -1339,7 +1450,7 @@ impl Executor {
             };
             // The result couldn't be written: the row must not stay `running`.
             let fallback = written.is_err().then(|| {
-                run_ledger_retry(&ledger, &id, |c| {
+                run_ledger_retry(&ledger, &id, BusyRetry::Tries, |c| {
                     ledger::mark_unknown(c, &key, "the result couldn't be recorded")
                 })
             });
@@ -1373,7 +1484,7 @@ impl Executor {
         join_ledger(
             cap_id,
             tokio::task::spawn_blocking(move || {
-                let claim = run_ledger_retry(&ledger, &id, f)?;
+                let claim = run_ledger_retry(&ledger, &id, BusyRetry::Tries, f)?;
                 let guard = matches!(claim, Claim::Acquired { .. }).then(|| ClaimGuard {
                     ledger: ledger.clone(),
                     key,
@@ -1382,20 +1493,6 @@ impl Executor {
                 Ok((claim, guard))
             })
             .await,
-        )
-    }
-
-    /// The same retrying write on the blocking pool (its pauses sleep a thread).
-    async fn ledger_retry_blocking<T: Send + 'static>(
-        &self,
-        cap_id: &str,
-        f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError> + Send + 'static,
-    ) -> Result<T, ToolError> {
-        let ledger = self.ledger.clone();
-        let id = cap_id.to_owned();
-        join_ledger(
-            cap_id,
-            tokio::task::spawn_blocking(move || run_ledger_retry(&ledger, &id, f)).await,
         )
     }
 
@@ -1451,6 +1548,8 @@ impl Executor {
         trace: &Trace,
         result: &Result<ToolOutcome, ToolError>,
     ) {
+        // Pending from here, before the key is read, so a delete's flush can't miss this row.
+        let pending = self.activity_pending.start();
         let (id, title, server_id, risk) = match &trace.cap {
             Some(c) => (
                 c.id.clone(),
@@ -1510,26 +1609,36 @@ impl Executor {
         } else {
             None
         };
-        let write = activity_write(entry, tag, key);
-        let r = self.ledger_retry_blocking(&id, write).await;
-        self.note_activity_write(&id, r);
+        self.queue_activity_write(&id, pending, activity_write(entry, tag, key));
     }
 
-    /// Counts an activity row that couldn't be written (the list says some activity wasn't
-    /// recorded) and keeps the reason in the diagnostics. Best effort: the call goes on.
-    fn note_activity_write(&self, id: &str, r: Result<(), ToolError>) {
-        if let Err(e) = r {
-            self.activity_unrecorded
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.record_diagnostic(&ToolError::new(
-                id,
-                ToolErrorKind::Ledger,
-                format!(
-                    "couldn't add the call to the activity list: {}",
-                    e.developer_message
-                ),
-            ));
-        }
+    /// Writes the row on the blocking pool and doesn't wait for it: the call never waits on
+    /// the activity list. The write retries while SQLite is busy (see
+    /// [`ACTIVITY_RETRY_BUDGET`]); one that still fails is counted and diagnosed.
+    /// [`Self::flush_activity`] waits for what is queued.
+    fn queue_activity_write(
+        &self,
+        id: &str,
+        pending: PendingWrite,
+        write: impl FnMut(&rusqlite::Connection) -> Result<(), ledger::LedgerError> + Send + 'static,
+    ) {
+        let (ledger, unrecorded, diagnostics) = (
+            self.ledger.clone(),
+            self.activity_unrecorded.clone(),
+            self.diagnostics.clone(),
+        );
+        let id = id.to_owned();
+        drop(tokio::task::spawn_blocking(move || {
+            write_activity_row(&ledger, &unrecorded, &diagnostics, &id, write);
+            drop(pending);
+        }));
+    }
+
+    /// Waits until the activity rows queued so far are written (or counted unrecorded), for at
+    /// most `budget`. Whether they all are. A row can need the whole retry budget, so quit and
+    /// "delete activity" wait that long.
+    pub fn flush_activity(&self, budget: std::time::Duration) -> bool {
+        self.activity_pending.wait_idle(budget)
     }
 
     /// Writes an activity row as a finished call would (for the app's tests of writes beside
@@ -1537,8 +1646,13 @@ impl Executor {
     #[cfg(any(test, feature = "test-seams"))]
     pub fn write_activity_for_test(&self, entry: activity::NewEntry) {
         let id = entry.capability_id.clone();
-        let r = run_ledger_retry(&self.ledger, &id, activity_write(entry, None, None));
-        self.note_activity_write(&id, r);
+        write_activity_row(
+            &self.ledger,
+            &self.activity_unrecorded,
+            &self.diagnostics,
+            &id,
+            activity_write(entry, None, None),
+        );
     }
 
     /// Has the activity connection call `handler` on each failed lock attempt (the app's
@@ -1553,16 +1667,7 @@ impl Executor {
     }
 
     fn record_diagnostic(&self, e: &ToolError) {
-        if let Ok(mut d) = self.diagnostics.lock() {
-            if d.len() == DIAGNOSTICS_KEPT {
-                d.pop_front();
-            }
-            d.push_back(ToolDiagnostic {
-                capability_id: e.capability_id.clone(),
-                kind: format!("{:?}", e.kind),
-                developer_message: e.developer_message.chars().take(DIAGNOSTIC_CHARS).collect(),
-            });
-        }
+        push_diagnostic(&self.diagnostics, e);
     }
 
     /// Developer detail of recent failures, newest last (for a local diagnostics view/log).
@@ -2018,6 +2123,7 @@ impl Executor {
     /// Drops the finished ledger rows of a purged conversation; unknown ones stay until
     /// resolved (T-STORE-11).
     pub fn forget_conversation(&self, conversation_id: &str) -> Result<usize, CoreError> {
+        self.flush_pending_before_delete("ledger")?;
         let scope = format!("conv:{conversation_id}");
         let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope));
         // The chat's activity rows go with it, even when the ledger delete failed.
@@ -2047,6 +2153,7 @@ impl Executor {
     /// Deletes the whole ledger ("Delete all local data").
     pub fn forget_all(&self) -> Result<usize, CoreError> {
         self.tokens.clear();
+        self.flush_pending_before_delete("ledger")?;
         let n = self.with_ledger("ledger", ledger::delete_all)?;
         self.with_ledger("activity", |c| {
             activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
@@ -2100,6 +2207,7 @@ impl Executor {
     /// "Delete activity": every row goes and the fingerprint key is replaced on next use, so
     /// no earlier fingerprint can be matched again. The "full text" choice stays.
     pub fn delete_activity(&self) -> Result<usize, ToolError> {
+        self.flush_pending_before_delete("activity")?;
         let n = self.with_ledger("activity", |c| {
             activity::delete_all(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })?;
@@ -2107,6 +2215,26 @@ impl Executor {
         self.activity_unrecorded
             .store(0, std::sync::atomic::Ordering::SeqCst);
         Ok(n)
+    }
+
+    /// Quit: waits for queued activity rows, no longer than a row's own retry budget, so
+    /// quitting never hangs on a busy database. Whether they all landed.
+    pub fn flush_activity_on_quit(&self) -> bool {
+        self.flush_activity(ACTIVITY_RETRY_BUDGET)
+    }
+
+    /// Queued activity rows land before a delete-all, so none is written after it. A row
+    /// that doesn't land within the budget is an error: the delete would leave it behind.
+    fn flush_pending_before_delete(&self, cap_id: &str) -> Result<(), ToolError> {
+        if self.flush_activity(ACTIVITY_RETRY_BUDGET) {
+            Ok(())
+        } else {
+            Err(ToolError::new(
+                cap_id,
+                ToolErrorKind::Ledger,
+                "activity is still being written; try again",
+            ))
+        }
     }
 
     /// Drops activity older than 90 days. Run at start and on a timer.
@@ -2138,6 +2266,7 @@ impl Executor {
 
     /// Turns full text for Sensitive tools on or off; off blanks what was kept.
     pub fn set_activity_keep_full_text(&self, on: bool) -> Result<(), ToolError> {
+        self.flush_pending_before_delete("activity")?;
         self.with_ledger("activity", |c| {
             activity::set_keep_full_text(c, on)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
@@ -2503,7 +2632,7 @@ mod busy_retry_tests {
             other.execute_batch("COMMIT").unwrap();
             other
         });
-        run_ledger_retry(&exec.ledger, "x", write).unwrap();
+        run_ledger_retry(&exec.ledger, "x", BusyRetry::Tries, write).unwrap();
         let _ = release.join().unwrap();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2513,7 +2642,7 @@ mod busy_retry_tests {
         let (exec, other, dir) = setup();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let mut tries = 0;
-        let err = run_ledger_retry(&exec.ledger, "x", |c| {
+        let err = run_ledger_retry(&exec.ledger, "x", BusyRetry::Tries, |c| {
             tries += 1;
             write(c)
         })
@@ -2525,30 +2654,28 @@ mod busy_retry_tests {
     }
 
     #[tokio::test(flavor = "current_thread")]
-    async fn a_busy_write_on_the_call_path_leaves_the_runtime_free() {
+    async fn a_queued_activity_write_behind_a_held_lock_is_waited_out_off_the_call() {
         let (exec, other, dir) = setup();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            other.execute_batch("COMMIT").unwrap();
-            other
-        });
-        // The one runtime thread keeps ticking while the write waits out its retries.
-        let ticks = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let t = ticks.clone();
-        let ticker = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                t.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        });
-        exec.ledger_retry_blocking("x", write).await.unwrap();
-        ticker.abort();
+        exec.queue_activity_write("x", exec.activity_pending.start(), write);
+        // The queueing returned with the lock still held, so the write can't have finished.
         assert!(
-            ticks.load(std::sync::atomic::Ordering::SeqCst) >= 5,
-            "the runtime was blocked while the write waited"
+            !exec.flush_activity(Duration::ZERO),
+            "write should be pending"
         );
-        let _ = release.join().unwrap();
+        other.execute_batch("COMMIT").unwrap();
+        assert!(
+            exec.flush_activity(ACTIVITY_RETRY_BUDGET),
+            "write never finished"
+        );
+        assert_eq!(exec.activity_unrecorded(), 0);
+        let n: i64 = exec.with_activity_connection(|c| {
+            c.query_row("SELECT count(*) FROM tool_activity_settings", [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        });
+        assert_eq!(n, 1);
         let _ = std::fs::remove_dir_all(dir);
     }
 
