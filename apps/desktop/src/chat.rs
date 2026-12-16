@@ -252,6 +252,37 @@ pub fn set_model(
     Ok(ModelSwitched { grants_reset })
 }
 
+/// A new chat, with `model` as its own when one was picked before the chat existed. The
+/// model is checked first, so a pick that can't answer creates nothing (#944).
+pub fn create_chat(
+    state: &Arc<AppState>,
+    project_id: Option<Id>,
+    incognito: bool,
+    model: Option<&str>,
+) -> IpcResult<store::Conversation> {
+    let Some(model) = model else {
+        return state.create_conversation_with(project_id, incognito);
+    };
+    let model: ModelRef = model
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("Unknown model: {model}")))?;
+    let keys = crate::models::provider_keys(&state.keys);
+    let settings = state.settings()?;
+    let model = state
+        .agent
+        .resolve_for_chat(&settings, &state.models, &keys, Some(model))?;
+    // A new chat has no content yet, so no consent is needed for the model (ADR-0022).
+    let mut conv = state.create_conversation_with(project_id, incognito)?;
+    let db = state.db()?;
+    if let Err(e) = store::set_conversation_model(&db, conv.id, &model.to_string()) {
+        store::delete_conversation(&db, conv.id)?;
+        return Err(e.into());
+    }
+    swap_grants_model(state, conv.id, &model);
+    conv.model = Some(model.to_string());
+    Ok(conv)
+}
+
 fn wont_fit_error(state: &AppState, model: &ModelRef) -> Option<IpcError> {
     let local = state.models.local.as_ref()?;
     let id = crate::local::catalogue_id(model)?;
@@ -3698,6 +3729,26 @@ mod tests {
         let (_e, s) = sink();
         send(&st, conv.id, "hi".into(), s).unwrap();
         wait_idle(&st, conv.id).await;
+    }
+
+    #[test]
+    fn a_new_chat_with_a_model_that_cant_answer_is_not_created() {
+        let st = two_models(0);
+        let before = store::list_conversations(&st.db().unwrap()).unwrap().len();
+        let e = create_chat(&st, None, false, Some("local:removed")).unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        let e = create_chat(&st, None, false, Some("nonsense")).unwrap_err();
+        assert_eq!(e.code, "invalid_input");
+        assert_eq!(
+            store::list_conversations(&st.db().unwrap()).unwrap().len(),
+            before
+        );
+        // A model that can answer is set on the new chat in the same step.
+        let c = create_chat(&st, None, false, Some("local:other")).unwrap();
+        assert_eq!(c.model.as_deref(), Some("local:other"));
+        assert_eq!(model_of(&st, c.id).as_deref(), Some("local:other"));
+        // Without a pick the chat has no model of its own yet.
+        assert_eq!(create_chat(&st, None, false, None).unwrap().model, None);
     }
 
     #[test]

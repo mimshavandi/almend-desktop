@@ -190,12 +190,13 @@ fn root(state: &AppState) -> IpcResult<PathBuf> {
 }
 
 /// [`add`] into `conversation_id`, or into a new chat (in `project_id`, if given) created for
-/// the picked files. The new chat stays even if every file was refused: the person picked
-/// something, and the reasons show in it.
+/// the picked files, with `model` as its own when one was picked (#944). The new chat stays
+/// even if every file was refused: the person picked something, and the reasons show in it.
 pub fn add_to(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     conversation_id: Option<Id>,
     project_id: Option<Id>,
+    model: Option<&str>,
     paths: &[PathBuf],
     on_progress: &dyn Fn(Progress),
 ) -> IpcResult<AddedFiles> {
@@ -203,7 +204,7 @@ pub fn add_to(
     root(state)?;
     let c = match conversation_id {
         Some(c) => c,
-        None => state.create_conversation_in(project_id)?.id,
+        None => crate::chat::create_chat(state, project_id, false, model)?.id,
     };
     add_with(state, c, paths, on_progress)
 }
@@ -528,6 +529,7 @@ pub async fn add_chat_files(
     state: AppStateRef<'_>,
     conversation_id: Option<Id>,
     project_id: Option<Id>,
+    model: Option<String>,
     on_progress: tauri::ipc::Channel<Progress>,
 ) -> IpcResult<AddedFiles> {
     use tauri_plugin_dialog::DialogExt;
@@ -567,9 +569,16 @@ pub async fn add_chat_files(
         .filter_map(|p| p.into_path().ok())
         .collect();
     crate::commands::blocking(&state, move |s| {
-        add_to(s, conversation_id, project_id, &paths, &|a| {
-            let _ = on_progress.send(a);
-        })
+        add_to(
+            s,
+            conversation_id,
+            project_id,
+            model.as_deref(),
+            &paths,
+            &|a| {
+                let _ = on_progress.send(a);
+            },
+        )
     })
     .await
 }
@@ -816,6 +825,7 @@ mod tests {
             &st,
             None,
             Some(p.id),
+            None,
             &[src(&dir, "a.csv", b"x\n1\n")],
             &|_| {},
         )
@@ -833,6 +843,7 @@ mod tests {
                 &st,
                 None,
                 Some(Id::new()),
+                None,
                 &[src(&dir, "c.csv", b"x\n1\n")],
                 &|_| {}
             )
@@ -848,6 +859,7 @@ mod tests {
         let again = add_to(
             &st,
             Some(c),
+            None,
             None,
             &[src(&dir, "b.csv", b"x\n1\n")],
             &|_| {},
@@ -865,6 +877,7 @@ mod tests {
         let out = add_to(
             &st,
             Some(c.id),
+            None,
             None,
             &[
                 src(&dir, "a.csv", b"x\n1\n"),
