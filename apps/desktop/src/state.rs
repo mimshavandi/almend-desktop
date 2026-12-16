@@ -2482,9 +2482,23 @@ mod tests {
         }
     }
 
+    /// Told by the activity writer's busy handler that it failed to get the lock.
+    static WRITER_BUSY: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+
+    fn tell_busy(_: i32) -> bool {
+        if let Some(tx) = WRITER_BUSY.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+        false
+    }
+
+    /// Each main transaction (read, then write, as the chat and memory code do) is open
+    /// while one activity write waits behind it: the test moves on only once the writer has
+    /// failed to get in, so every round overlaps and none depends on who is faster.
     #[test]
     fn activity_written_beside_main_transactions_is_written_or_counted_and_fails_none() {
-        const CALLS: usize = 300;
+        const CALLS: usize = 40;
         let dir = std::env::temp_dir().join(format!("dn-app-activity-race-{}", Id::new()));
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -2494,24 +2508,37 @@ mod tests {
                 .unwrap()
                 .execute_batch("CREATE TABLE race_probe (n INTEGER)")
                 .unwrap();
-            // One queued write per main transaction: the writer and the transactions wait
-            // for each other, and neither can starve the other.
-            // The main connection reads, then writes, as the chat and memory code does.
+            let (tx_busy, busy) = std::sync::mpsc::channel();
+            *WRITER_BUSY.lock().unwrap() = Some(tx_busy);
+            exec.set_activity_busy_handler_for_test(tell_busy);
             for i in 0..CALLS {
-                exec.write_activity_for_test(new_activity_entry(Id::new()));
                 let mut c = st.db().unwrap();
                 let tx = c.transaction().unwrap();
                 let _: i64 = tx
                     .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
                     .unwrap();
+                exec.write_activity_for_test(new_activity_entry(Id::new()));
+                // The writer has tried the held lock and been refused.
+                busy.recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the writer never met the main transaction");
                 tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
                     .unwrap();
                 tx.commit().unwrap();
+                drop(c);
+                // The write lands after the transaction (its retry); one at a time.
+                assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
             }
-            assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
+            *WRITER_BUSY.lock().unwrap() = None;
             let written = exec.with_activity_connection(activity_count);
-            // Every call is on the list or counted as one that couldn't be.
-            assert_eq!(written as u64 + exec.activity_unrecorded(), CALLS as u64);
+            // The lock was let go within each row's budget: all written, none counted.
+            assert_eq!(written, CALLS as i64);
+            assert_eq!(exec.activity_unrecorded(), 0);
+            let probes: i64 = st
+                .db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(probes, CALLS as i64, "no main transaction failed");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
