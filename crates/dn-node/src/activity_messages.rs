@@ -15,6 +15,7 @@ pub(super) fn page(shared: &Shared, after: i64, limit: u32) -> Message {
         Ok((rows, more)) => Message::Activity {
             rows: rows.into_iter().map(wire).collect(),
             more,
+            now_ms: dn_store::now_ms(),
         },
         Err(e) => {
             eprintln!("dn node: reading the activity rows failed: {e}");

@@ -1805,7 +1805,7 @@ mod tests {
         let replies = request(addr, &phone, &node_key, &[ask(0, 1), ask(0, 100)])
             .await
             .unwrap();
-        let Message::Activity { rows, more } = &replies[0] else {
+        let Message::Activity { rows, more, .. } = &replies[0] else {
             panic!("expected activity, got {replies:?}");
         };
         assert_eq!(
@@ -1815,7 +1815,7 @@ mod tests {
         );
         assert_eq!(rows[0].title, "one");
         assert_eq!(rows[0].via_device.as_deref(), Some("Work laptop"));
-        let Message::Activity { rows, more } = &replies[1] else {
+        let Message::Activity { rows, more, .. } = &replies[1] else {
             panic!("expected activity, got {replies:?}");
         };
         assert_eq!(
@@ -1893,7 +1893,7 @@ mod tests {
         };
         assert_eq!(*removed, 3);
         assert!(*up_to_id > 0, "the highest dropped id comes back");
-        let Message::Activity { rows, more } = &replies[1] else {
+        let Message::Activity { rows, more, .. } = &replies[1] else {
             panic!("expected activity, got {replies:?}");
         };
         assert!(rows.is_empty() && !more);
