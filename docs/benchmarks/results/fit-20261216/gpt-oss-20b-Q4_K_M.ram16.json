@@ -1,0 +1,52 @@
+{
+  "footprint": {
+    "embedding": false,
+    "expert_bytes": 10152345600,
+    "expert_count": 32,
+    "expert_used": 4,
+    "kv_elems_per_token": 12288,
+    "n_ctx_train": 131072,
+    "n_embd": 2880,
+    "n_layer": 24,
+    "n_params": 20914757184,
+    "n_vocab": 201088,
+    "quant": "Q4_K_M",
+    "sliding_window": 128,
+    "swa_kv_elems_per_token": 12288,
+    "weight_bytes": 11611750656
+  },
+  "machine": {
+    "memory": {
+      "gpu_budget": null,
+      "kind": "unified"
+    },
+    "total_ram": 17179869184
+  },
+  "model": "gpt-oss-20b-Q4_K_M.gguf",
+  "report": {
+    "moe_preset": "some_experts_in_ram",
+    "notes": [
+      "Re-quantised to IQ3_XXS, this model would run comfortably.",
+      "Quantised (q8_0) KV cache keeps the context window usable.",
+      "Experts of 10 layers stay in CPU RAM; attention runs on the GPU."
+    ],
+    "recommended": {
+      "budget_bytes": 11453246122,
+      "kv": "q8_0",
+      "kv_bytes": 35094528,
+      "n_ctx": 2048,
+      "need_bytes": 13255832627,
+      "overhead_bytes": 749993984,
+      "placement": {
+        "gpu_layers": null,
+        "moe_cpu_layers": 10
+      },
+      "prompt_cache_bytes": 858993459,
+      "ratio": 0.9644887632914767,
+      "status": "memory_pressure",
+      "weight_bytes": 11611750656
+    },
+    "status": "memory_pressure",
+    "suggested_quant": "IQ3_XXS"
+  }
+}
