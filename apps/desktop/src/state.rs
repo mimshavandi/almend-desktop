@@ -2623,6 +2623,7 @@ mod tests {
             let exec = st.executor.clone().unwrap();
             let keys = dn_tools::DnSecrets(Arc::clone(&st.keys.store));
             dn_tools::SecretStore::set(&keys, "activity.fingerprint_key", "k").unwrap();
+            dn_tools::SecretStore::set(&keys, "ledger.arguments_key", "k").unwrap();
             exec.with_activity_connection(|c| {
                 seed_activity(c, Id::new(), dn_store::now_ms());
                 dn_tools::activity::set_keep_full_text(c, true).unwrap();
@@ -2634,6 +2635,11 @@ mod tests {
             });
             assert!(
                 dn_tools::SecretStore::get(&keys, "activity.fingerprint_key")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                dn_tools::SecretStore::get(&keys, "ledger.arguments_key")
                     .unwrap()
                     .is_none()
             );

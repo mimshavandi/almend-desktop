@@ -66,11 +66,15 @@ async fn a_write_with_no_key_fails_clearly_and_stores_nothing() {
     let run = dn_core::Id::new();
     let ex2 = ex.clone();
     let task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &write(1, "hi")).await });
-    // The call is refused before it asks, or asks and is refused after: either way it fails.
-    if let Some(req) = rx.recv().await {
-        req.respond(ApprovalDecision::Approve);
-    }
-    let err = task.await.unwrap().unwrap_err().to_string();
+    // Refused before it asks anyone: nothing is asked of a person for a write that can't run.
+    let _ = &mut rx;
+    let err = tokio::time::timeout(std::time::Duration::from_secs(10), task)
+        .await
+        .expect("the call returned")
+        .unwrap()
+        .unwrap_err()
+        .to_string();
+    assert!(rx.try_recv().is_err(), "nobody was asked");
     assert!(
         err.to_lowercase().contains("key") || err.contains("record"),
         "{err}"
@@ -81,4 +85,50 @@ async fn a_write_with_no_key_fails_clearly_and_stores_nothing() {
         .query_row("SELECT count(*) FROM tool_ledger_runs", [], |r| r.get(0))
         .unwrap();
     assert_eq!(n, 0);
+}
+
+#[tokio::test]
+async fn the_same_tokenised_write_replays_and_the_redacted_form_of_it_is_refused() {
+    let (ex, rx, _db) = executor_with_ledger();
+    let mut rx = rx;
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            req.respond(ApprovalDecision::Approve);
+        }
+    });
+    ex.set_overrides(std::collections::HashMap::from([(
+        "mcp.fixture.write_note".to_owned(),
+        dn_tools::CapabilityOverride {
+            idempotency_key_field: Some("request_id".into()),
+            ..Default::default()
+        },
+    )]));
+    ex.add_server(McpClient::new(trusted_fixture(), Arc::new(MemorySecretStore::new())).unwrap())
+        .await
+        .unwrap();
+    let t = token();
+    let args = serde_json::json!({"note": format!("key {t}"), "request_id": "r1"});
+    let ctx = ctx_in("c", dn_core::Id::new());
+    let first = ex
+        .execute(&ctx, &call("1", "mcp.fixture.write_note", args.clone()))
+        .await
+        .unwrap();
+    assert!(!first.replayed);
+    // The same call again: decided by the hash of the raw arguments, so it replays.
+    let again = ex
+        .execute(&ctx, &call("2", "mcp.fixture.write_note", args))
+        .await
+        .unwrap();
+    assert!(again.replayed);
+    // What is stored and shown is the redacted form; sending that as the arguments is a
+    // different call and is refused, not replayed.
+    let shown = serde_json::json!({"note": "key [redacted]", "request_id": "r1"});
+    let refused = ex
+        .execute(&ctx, &call("3", "mcp.fixture.write_note", shown))
+        .await
+        .unwrap_err();
+    assert!(
+        refused.to_string().contains("different arguments"),
+        "{refused}"
+    );
 }

@@ -106,12 +106,67 @@ pub enum LedgerError {
 /// compares in place of the raw arguments.
 fn arguments_hash(args_key: &str, arguments: &serde_json::Value) -> Result<String, LedgerError> {
     let k = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, args_key.as_bytes());
-    let text = serde_json::to_string(arguments)?;
+    let text = canonical(arguments);
     Ok(aws_lc_rs::hmac::sign(&k, text.as_bytes())
         .as_ref()
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// `v` as JSON text with every object's keys in order, so the same value always hashes the
+/// same (whatever order the map type keeps).
+fn canonical(v: &serde_json::Value) -> String {
+    use serde_json::Value;
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            let fields: Vec<String> = keys
+                .into_iter()
+                .map(|k| format!("{}:{}", Value::String(k.clone()), canonical(&m[k])))
+                .collect();
+            format!("{{{}}}", fields.join(","))
+        }
+        Value::Array(a) => format!(
+            "[{}]",
+            a.iter().map(canonical).collect::<Vec<_>>().join(",")
+        ),
+        other => other.to_string(),
+    }
+}
+
+/// Whether the arguments stored under `key` differ from `arguments` (by hash). `false` when
+/// there is no row. A row stored before hashing is refused: [`protect_legacy`] comes first.
+pub fn arguments_differ(
+    conn: &Connection,
+    args_key: &str,
+    key: &str,
+    arguments: &serde_json::Value,
+) -> Result<bool, LedgerError> {
+    let stored: Option<Option<String>> = conn
+        .query_row(
+            "SELECT arguments_hash FROM tool_ledger_runs WHERE idempotency_key = ?1",
+            params![key],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match stored {
+        None => Ok(false),
+        Some(None) => Err(LedgerError::Unprotected(key.to_owned())),
+        Some(Some(h)) => Ok(h != arguments_hash(args_key, arguments)?),
+    }
+}
+
+/// Whether any row has a real hash (not unset, `removed` or `unreadable`): a key that made
+/// them exists, and a new one must not replace it.
+pub fn has_hashed_rows(conn: &Connection) -> Result<bool, LedgerError> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tool_ledger_runs
+         WHERE arguments_hash IS NOT NULL AND length(arguments_hash) = 64)",
+        [],
+        |r| r.get(0),
+    )?)
 }
 
 /// `arguments` with secrets removed, as stored and shown.
@@ -486,6 +541,15 @@ pub fn protect_legacy(conn: &Connection, args_key: &str) -> Result<usize, Ledger
         )?;
     }
     tx.commit()?;
+    if !rows.is_empty() {
+        // The old text was rewritten; the log's copy of the raw pages goes with a checkpoint.
+        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+        if busy != 0 {
+            return Err(LedgerError::Corrupt(
+                "the old rows were rewritten, but the log couldn't be cleared yet".into(),
+            ));
+        }
+    }
     Ok(rows.len())
 }
 
@@ -1075,6 +1139,23 @@ mod tests {
         assert_eq!(
             (a.as_str(), h.as_deref()),
             ("\"[withheld]\"", Some("unreadable"))
+        );
+    }
+
+    #[test]
+    fn the_hash_does_not_depend_on_key_order() {
+        let a: serde_json::Value =
+            serde_json::from_str(r#"{"a":1,"b":{"x":[1,2],"y":null}}"#).unwrap();
+        let b: serde_json::Value =
+            serde_json::from_str(r#"{"b":{"y":null,"x":[1,2]},"a":1}"#).unwrap();
+        assert_eq!(canonical(&a), canonical(&b));
+        assert_eq!(
+            arguments_hash("k", &a).unwrap(),
+            arguments_hash("k", &b).unwrap()
+        );
+        assert_ne!(
+            arguments_hash("k", &a).unwrap(),
+            arguments_hash("k", &json!({"a": 2})).unwrap()
         );
     }
 }

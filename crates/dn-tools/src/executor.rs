@@ -256,6 +256,8 @@ pub struct Executor {
     activity: Arc<crate::activity_writer::Shared>,
     /// Whether rows from before arguments were hashed have been protected ([`Self::protect_ledger`]).
     ledger_protected: AtomicBool,
+    /// The ledger's arguments key, once read from the keychain.
+    ledger_key_cache: Mutex<Option<String>>,
     retry: RetryPolicy,
     diagnostics: Arc<Mutex<std::collections::VecDeque<ToolDiagnostic>>>,
     /// Set for good when a lock is found poisoned (#145): the maps behind it, and with them
@@ -592,6 +594,7 @@ impl Executor {
             activity_unrecorded: activity_unrecorded.clone(),
             activity: crate::activity_writer::Shared::new(activity_unrecorded, diagnostics.clone()),
             ledger_protected: AtomicBool::new(false),
+            ledger_key_cache: Mutex::new(None),
             retry: RetryPolicy::default(),
             diagnostics,
             unavailable: AtomicBool::new(false),
@@ -1733,6 +1736,18 @@ impl Executor {
 
         let is_write = cap.spec.risk != RiskTier::Read;
         let key = is_write.then(|| Self::idempotency_key(&cap, ctx, call));
+        // A write's arguments are compared by hash, so its key comes first, and rows from
+        // before hashing are protected before anything is compared.
+        let args_key = match &key {
+            Some(_) => {
+                let k = self.ledger_key(&id)?;
+                if !self.ledger_protected.load(Ordering::SeqCst) {
+                    self.protect_ledger()?;
+                }
+                Some(k)
+            }
+            None => None,
+        };
 
         // A succeeded write replays without asking again: no new side effect happens.
         if let Some(key) = &key
@@ -1742,7 +1757,20 @@ impl Executor {
                     .await?
             }
         {
-            if e.arguments != call.arguments
+            let differs = {
+                let (key, args_key, arguments) =
+                    (key.clone(), args_key.clone(), call.arguments.clone());
+                self.ledger_blocking(&id, move |c| {
+                    ledger::arguments_differ(
+                        c,
+                        args_key.as_deref().unwrap_or_default(),
+                        &key,
+                        &arguments,
+                    )
+                })
+                .await?
+            };
+            if differs
                 && matches!(
                     e.status,
                     ledger::RunStatus::Succeeded | ledger::RunStatus::Unknown
@@ -1898,10 +1926,9 @@ impl Executor {
             .and_then(|t| t.get(&cap.server_id).cloned());
         let attempt_base = match &key {
             Some(key) => {
+                // Read again, not reused from before the approval wait: a delete-all since
+                // then has replaced the key.
                 let args_key = self.ledger_key(&id)?;
-                if !self.ledger_protected.load(Ordering::SeqCst) {
-                    self.protect_ledger()?;
-                }
                 let (claim_key, claim_id, claim_scope) = (key.clone(), id.clone(), scope.clone());
                 let (claim_args, claim_tag, run_origins) =
                     (call.arguments.clone(), tag.clone(), ctx.origins.clone());
@@ -2099,7 +2126,15 @@ impl Executor {
             activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         });
         // The key that hashed the arguments goes with the ledger, whatever the deletes did.
-        let ledger_key_removed = self.delete_keychain_key(LEDGER_KEY_ID);
+        // The cache is held across the removal: no call can re-read the old key in between.
+        let ledger_key_removed = {
+            let mut cached = self
+                .ledger_key_cache
+                .lock()
+                .unwrap_or_else(|p| p.into_inner());
+            *cached = None;
+            self.delete_keychain_key(LEDGER_KEY_ID)
+        };
         let n = n?;
         rows?;
         key_removed?;
@@ -2136,17 +2171,54 @@ impl Executor {
         }
     }
 
-    /// The key that hashes a write's arguments. Without it (no key store, or the keychain
-    /// fails) there is no hash to keep and the write is refused: nothing is stored unhashed.
+    /// The key that hashes a write's arguments, kept in memory once read. Without it (no key
+    /// store, or the keychain fails) the write is refused: nothing is stored unhashed. A key
+    /// is made only when no row has a hash yet: a keychain that merely failed to return the
+    /// key must not be answered with a new one, which no old row would match.
     fn ledger_key(&self, cap_id: &str) -> Result<String, ToolError> {
-        self.keychain_key(LEDGER_KEY_ID, true).ok_or_else(|| {
-            ToolError::new(
-                cap_id,
-                ToolErrorKind::Ledger,
-                "no key to protect this call's arguments (the OS keychain isn't available)",
+        let refuse = |why: &str| {
+            ToolError::new(cap_id, ToolErrorKind::Ledger, why).with_model_message(
+                "This write didn't run: the app can't record it safely right now.",
             )
-            .with_model_message("This write didn't run: the app can't record it safely right now.")
-        })
+        };
+        let mut cached = self
+            .ledger_key_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(k) = cached.as_ref() {
+            return Ok(k.clone());
+        }
+        let store = self
+            .activity_keys
+            .lock()
+            .ok()
+            .and_then(|s| s.clone())
+            .ok_or_else(|| refuse("no key to protect this call's arguments (no key store)"))?;
+        let _one_at_a_time = self
+            .activity_key_lock
+            .lock()
+            .map_err(|_| refuse("key lock poisoned"))?;
+        let key = match store.get(LEDGER_KEY_ID) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                if self.with_ledger(cap_id, ledger::has_hashed_rows)? {
+                    return Err(refuse("the key protecting tool history is missing"));
+                }
+                let k = activity::new_fingerprint_key()
+                    .map_err(|e| refuse(&format!("no new key: {e}")))?;
+                store
+                    .set(LEDGER_KEY_ID, &k)
+                    .map_err(|e| refuse(&format!("the keychain didn't keep the key: {e}")))?;
+                // What the keychain holds is what is used.
+                match store.get(LEDGER_KEY_ID) {
+                    Ok(Some(back)) if back == k => k,
+                    _ => return Err(refuse("the keychain didn't return the key it was given")),
+                }
+            }
+            Err(e) => return Err(refuse(&format!("the keychain couldn't be read: {e}"))),
+        };
+        *cached = Some(key.clone());
+        Ok(key)
     }
 
     /// Redacts and hashes the ledger rows stored before arguments were hashed (#968), once
