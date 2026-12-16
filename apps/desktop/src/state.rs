@@ -2522,6 +2522,10 @@ mod tests {
         /// How many different writers must have failed once before the lock is let go.
         at: usize,
         writers: std::collections::HashSet<std::thread::ThreadId>,
+        /// Failed attempts in all, and whether the main transaction's end was seen in time:
+        /// what the test says when it fails.
+        calls: u32,
+        ended_in_time: Option<bool>,
         release: std::sync::mpsc::Sender<()>,
         released: std::sync::mpsc::Receiver<()>,
     }
@@ -2531,13 +2535,17 @@ mod tests {
     fn count_busy(_: i32) -> bool {
         let mut b = BURST.lock().unwrap();
         let b = b.as_mut().expect("a script");
+        b.calls += 1;
         // Each write runs on a thread of its own, so a thread is a write.
         if b.writers.insert(std::thread::current().id()) && b.writers.len() == b.at {
             b.release.send(()).unwrap();
             // Bounded: a regression that never gets here fails the test, it doesn't hang CI.
-            b.released
+            let ok = b
+                .released
                 .recv_timeout(std::time::Duration::from_secs(10))
-                .expect("the main transaction ended");
+                .is_ok();
+            b.ended_in_time = Some(ok);
+            assert!(ok, "the main transaction ended");
         }
         false
     }
@@ -2561,6 +2569,8 @@ mod tests {
             *BURST.lock().unwrap() = Some(Burst {
                 at: CALLS,
                 writers: Default::default(),
+                calls: 0,
+                ended_in_time: None,
                 release,
                 released,
             });
@@ -2584,20 +2594,33 @@ mod tests {
                 .expect("every write failed once on the held lock");
             c.execute_batch("COMMIT").unwrap();
             released_tx.send(()).unwrap();
+            let started = std::time::Instant::now();
             for i in 0..AFTER {
                 let tx = c.transaction().unwrap();
                 tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
                     .unwrap();
                 tx.commit().unwrap();
             }
+            let main_took = started.elapsed();
             drop(c);
             for w in writers {
                 w.join().unwrap();
             }
+            let all_took = started.elapsed();
             let written = exec.with_activity_connection(activity_count);
             // The retry gets every one in: none is only counted.
-            assert_eq!(exec.activity_unrecorded(), 0);
-            assert_eq!(written, CALLS as i64);
+            let report = {
+                let b = BURST.lock().unwrap();
+                let b = b.as_ref().unwrap();
+                format!(
+                    "main's {AFTER} transactions took {main_took:?}, the writes were all done {all_took:?} after the release; {} failed attempts for {} writers; the end of the main transaction was seen in time: {:?}",
+                    b.calls,
+                    b.writers.len(),
+                    b.ended_in_time
+                )
+            };
+            assert_eq!(exec.activity_unrecorded(), 0, "{report}");
+            assert_eq!(written, CALLS as i64, "{report}");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
