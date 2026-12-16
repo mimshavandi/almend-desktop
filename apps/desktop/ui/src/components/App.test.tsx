@@ -704,6 +704,7 @@ function fakeApi() {
     deleteActivity: async () => null,
     nodeActivityStatus: async () => ({
       paired: false,
+      name: null,
       last_copied_ms: null,
       problem: null,
       delete_pending: false,
@@ -711,6 +712,7 @@ function fakeApi() {
     }),
     retryNodeActivity: async () => ({
       paired: false,
+      name: null,
       last_copied_ms: null,
       problem: null,
       delete_pending: false,

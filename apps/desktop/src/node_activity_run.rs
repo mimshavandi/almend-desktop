@@ -31,6 +31,8 @@ pub(crate) fn wait_after(failures: u32) -> Duration {
 pub struct Status {
     /// A Node is paired (nothing else here means anything without one).
     pub paired: bool,
+    /// The paired Node's name, for the screen's words.
+    pub name: Option<String>,
     /// When rows last came across (ms), if they ever have.
     pub last_copied_ms: Option<i64>,
     /// Why the last try failed, until one works.
@@ -128,11 +130,12 @@ impl Control {
     }
 }
 
-fn paired_node(state: &AppState) -> Option<String> {
+/// The paired Node's id and name.
+fn paired_node(state: &AppState) -> Option<(String, String)> {
     link::get(&*state.db().ok()?)
         .ok()
         .flatten()
-        .map(|l| l.node.id.to_hex())
+        .map(|l| (l.node.id.to_hex(), l.node.name.clone()))
 }
 
 /// Whether the Node is still paired, for a run to ask.
@@ -171,9 +174,10 @@ where
     if matches!(&result, Err(e) if e.code == "activity_stopped") {
         return Status::default();
     }
-    let pending = match (&state.executor, paired_node(state)) {
-        (Some(exec), Some(node)) => exec
-            .node_activity_state(&node)
+    let node = paired_node(state);
+    let pending = match (&state.executor, &node) {
+        (Some(exec), Some((node, _))) => exec
+            .node_activity_state(node)
             .map(|(_, to_tell)| to_tell.is_some())
             .unwrap_or(false),
         _ => false,
@@ -184,6 +188,7 @@ where
     }
     record(&mut status, &result, dn_store::now_ms());
     status.delete_pending = status.paired && pending;
+    status.name = node.map(|(_, name)| name).filter(|_| status.paired);
     status.clone()
 }
 
@@ -369,6 +374,7 @@ mod tests {
         let after = run_once(&st).await;
         assert!(after.paired && after.delete_pending, "{after:?}");
         assert_eq!(after.failures, 1);
+        assert_eq!(after.name.as_deref(), Some("Home desktop"));
         assert!(after.problem.is_some_and(|p| !p.message.is_empty()));
         assert_eq!(st.node.activity.status().failures, 1);
         let _ = std::fs::remove_dir_all(dir);

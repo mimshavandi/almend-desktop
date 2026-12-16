@@ -1906,6 +1906,7 @@ export function createMockApi(): Api {
     },
     nodeActivityStatus: async () => ({
       paired: false,
+      name: null,
       last_copied_ms: null,
       problem: null,
       delete_pending: false,
@@ -1913,6 +1914,7 @@ export function createMockApi(): Api {
     }),
     retryNodeActivity: async () => ({
       paired: false,
+      name: null,
       last_copied_ms: null,
       problem: null,
       delete_pending: false,

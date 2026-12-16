@@ -1,7 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Api } from "../ipc/commands";
-import type { ActivityRow, ActivityView } from "../ipc/types";
+import type { ActivityRow, ActivityView, NodeActivityStatus } from "../ipc/types";
 import { ActivityLog } from "./ActivityLog";
 
 afterEach(cleanup);
@@ -24,16 +24,29 @@ function row(over: Partial<ActivityRow>): ActivityRow {
     reason: null,
     arguments: '{"title":"Bug"}',
     fingerprint: null,
+    via_device: null,
     chat_title: "Planning",
     ...over,
   };
 }
+
+const NO_NODE: NodeActivityStatus = {
+  paired: false,
+  name: null,
+  last_copied_ms: null,
+  problem: null,
+  delete_pending: false,
+  failures: 0,
+};
+const NODE: NodeActivityStatus = { ...NO_NODE, paired: true, name: "Home server", last_copied_ms: NOW.getTime() - 12 * 60_000 };
 
 function api(view: Partial<ActivityView>, extra: Partial<Api> = {}): Api {
   return {
     listActivity: vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0, ...view })),
     deleteActivity: vi.fn(async () => null),
     setActivityFullText: vi.fn(async () => null),
+    nodeActivityStatus: vi.fn(async () => NO_NODE),
+    retryNodeActivity: vi.fn(async () => NO_NODE),
     ...extra,
   } as unknown as Api;
 }
@@ -145,5 +158,86 @@ describe("ActivityLog", () => {
     expect(await screen.findByText("Couldn't read activity.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("When a tool runs, it shows up here.")).toBeTruthy();
+  });
+
+  const withNode = (status: NodeActivityStatus, extra: Partial<Api> = {}) =>
+    api({ entries: [] }, { nodeActivityStatus: vi.fn(async () => status), ...extra } as Partial<Api>);
+
+  it("shows nothing about a Node when none is paired", async () => {
+    render(<ActivityLog now={() => NOW} api={api({})} />);
+    await screen.findByText("Nothing yet");
+    expect(screen.queryByText(/copied/)).toBeNull();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("says when a reachable Node's rows last came across, with no button", async () => {
+    render(<ActivityLog now={() => NOW} api={withNode(NODE)} />);
+    expect(await screen.findByText("Home server: copied 12 minutes ago.")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("says a Node isn't reachable, that it is tried again, and that a Delete is still to be heard; Retry asks again", async () => {
+    const down = { ...NODE, failures: 1, delete_pending: true, last_copied_ms: NOW.getTime() - 2 * 3_600_000, problem: { code: "node_unreachable", message: "x" } };
+    const retry = vi.fn(async () => NODE);
+    const list = vi.fn(async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }));
+    render(<ActivityLog now={() => NOW} api={withNode(down, { retryNodeActivity: retry, listActivity: list } as Partial<Api>)} />);
+    expect(
+      await screen.findByText(/Home server isn't reachable, so its latest activity isn't shown \(last copied 2 hours ago\)\. We keep\s+trying\./),
+    ).toBeTruthy();
+    expect(screen.getByText("Your Delete hasn't reached Home server yet. It will when the Node is back.")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(retry).toHaveBeenCalled());
+    expect(await screen.findByText("Home server: copied 12 minutes ago.")).toBeTruthy();
+    expect(screen.queryByText(/hasn't reached/)).toBeNull();
+    // Rows that came across with that try are listed.
+    await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  });
+
+  it("gives a refusal's reason without promising another try, and a too-old Node its own words", async () => {
+    const refused = { ...NODE, failures: 1, problem: { code: "node_refused", message: "The Node's clock is 5 hours behind this computer's. Set it right." } };
+    const view = render(<ActivityLog now={() => NOW} api={withNode(refused)} />);
+    expect(await screen.findByText(/clock is 5 hours behind/)).toBeTruthy();
+    expect(screen.queryByText(/We keep/)).toBeNull();
+    view.unmount();
+    const old = { ...NODE, failures: 1, problem: { code: "node_version", message: "Your Node is too old." } };
+    render(<ActivityLog now={() => NOW} api={withNode(old)} />);
+    expect(await screen.findByText("Home server is too old to share its activity. Update it.")).toBeTruthy();
+    expect(screen.queryByText(/We keep/)).toBeNull();
+  });
+
+  it("names a Node's rows and the device that answered, and asks for them by the Node option", async () => {
+    const copied = row({
+      id: 5,
+      source: "n1",
+      who: { kind: "addon", id: "d", name: "Digest", job: "Morning" },
+      approval: "held",
+      via_device: "Work laptop",
+    });
+    Element.prototype.scrollIntoView = vi.fn();
+    const list = vi.fn(async () => ({ entries: [copied], more: false, keep_full_text: false, unrecorded: 0 }));
+    render(<ActivityLog now={() => NOW} api={withNode(NODE, { listActivity: list } as Partial<Api>)} />);
+    expect(await screen.findByText(/Node · Home server · Digest · Morning · A held answer from Work laptop/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("combobox", { name: /Who asked/ }));
+    fireEvent.click(await screen.findByRole("option", { name: "Node" }));
+    await waitFor(() => expect(list).toHaveBeenLastCalledWith(expect.objectContaining({ who_kind: "node" })));
+  });
+
+  it("words the Delete dialog for a paired Node, and leaves the Node sentences out without one", { timeout: 15000 }, async () => {
+    const open = async (a: Api) => {
+      render(<ActivityLog now={() => NOW} api={a} />);
+      await screen.findByText("Create issue");
+      await waitFor(() => expect((screen.getByRole("button", { name: "Delete activity" }) as HTMLButtonElement).disabled).toBe(false));
+      fireEvent.click(screen.getByRole("button", { name: "Delete activity" }));
+      await screen.findByText("Delete all activity?");
+    };
+    await open(withNode(NODE, { listActivity: vi.fn(async () => ({ entries: [row({})], more: false, keep_full_text: false, unrecorded: 0 })) } as Partial<Api>));
+    expect(screen.getByText(/A paired Node keeps its own entries; Delete activity asks it to drop them too/)).toBeTruthy();
+    expect(screen.getByText("If you unpair the Node before then, it keeps its entries until you delete them on it.")).toBeTruthy();
+    expect(screen.getByText("A Node you pair later is also asked to drop its entries from before this Delete.")).toBeTruthy();
+    cleanup();
+    await open(api({ entries: [row({})] }));
+    expect(screen.getByText(/It doesn't undo anything the tools did/)).toBeTruthy();
+    expect(screen.queryByText(/A paired Node keeps/)).toBeNull();
+    expect(screen.queryByText(/If you unpair the Node/)).toBeNull();
   });
 });
