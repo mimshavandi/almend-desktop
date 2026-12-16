@@ -35,6 +35,8 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_activity;
+pub mod node_activity_run;
 pub mod node_connect;
 pub mod node_role;
 pub mod node_sync;
@@ -253,8 +255,19 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
         .plugin(navigation_guard())
         // The artifact frame origin (T-ART-06): serves only the sandbox frame shell.
         // On Windows also the artifact webview's host page (artifact_child.rs, ADR-0012).
-        .register_uri_scheme_protocol(artifacts::SCHEME, |ctx, request| {
+        .register_asynchronous_uri_scheme_protocol(artifacts::SCHEME, |ctx, request, responder| {
             let label = ctx.webview_label();
+            // `model.complete` from the artifact webview waits for the model, so it is answered
+            // later, off this thread (#863).
+            if let Some(r) = artifact_child::model_request(ctx.app_handle(), label, &request) {
+                let app = ctx.app_handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    responder.respond(no_microphone(
+                        artifact_child::answered(artifact_child::model_reply(app, r)).await,
+                    ));
+                });
+                return;
+            }
             // Google's Search Suggestions (#707): main window only; never in the artifact
             // webview.
             if label != artifact_child::LABEL
@@ -263,13 +276,16 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             {
                 use tauri::Manager;
                 let state = ctx.app_handle().state::<state::AppState>();
-                return no_microphone(search_suggestions::response(&state, &request));
+                responder.respond(no_microphone(search_suggestions::response(
+                    &state, &request,
+                )));
+                return;
             }
-            no_microphone(
+            responder.respond(no_microphone(
                 artifact_child::host_response(ctx.app_handle(), label, &request).unwrap_or_else(
                     || artifacts::frame_response(&request, label == artifact_child::LABEL),
                 ),
-            )
+            ));
         })
         // Used from Rust only (`commands::report_problem`): no link-click handler is injected
         // into the webview, and none of its JS commands are granted (see capabilities).
@@ -311,6 +327,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             install_add_links(app.handle(), &state);
             knowledge::start(&state);
             node_sync::start(&state);
+            node_activity_run::start(&state);
             addons::Addons::install(&state, addons);
             // The page's first commands need these, so they come before the window.
             app.manage(state.clone());
@@ -511,6 +528,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_unknown_outcomes,
             commands::list_activity,
             commands::delete_activity,
+            commands::node_activity_status,
+            commands::retry_node_activity,
             commands::set_activity_full_text,
             commands::resolve_unknown_outcome,
             commands::list_artifacts,

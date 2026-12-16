@@ -327,9 +327,10 @@ function fakeApi() {
       return null;
     },
     listConversations: async () => [...convs],
-    createConversation: async (projectId = null) => {
+    createConversation: async (projectId = null, model = null) => {
       created.push(projectId);
-      const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      if (model !== null) modelCalls.push([c.id, model]);
       convs.unshift(c);
       msgs.set(c.id, []);
       return c;
@@ -526,14 +527,15 @@ function fakeApi() {
     },
     listChatFiles: async (cid) =>
       chat.files.filter((f) => f.conversation_id === cid && !f.removed).map(({ removed: _r, ...f }) => f),
-    addChatFiles: async (cid, projectId, onProgress) => {
+    addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
         return { cancelled: true, added: [], skipped: [], conversation_id: null };
       }
       let conversationId = cid;
       if (conversationId === null) {
-        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+        const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+        if (model !== null) modelCalls.push([c.id, model]);
         convs.unshift(c);
         msgs.set(c.id, []);
         conversationId = c.id;
@@ -700,6 +702,20 @@ function fakeApi() {
     listUnknownOutcomes: async () => [...unknowns],
     listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }),
     deleteActivity: async () => null,
+    nodeActivityStatus: async () => ({
+      paired: false,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    retryNodeActivity: async () => ({
+      paired: false,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
     setActivityFullText: async () => null,
     resolveUnknownOutcome: async (key, happened) => {
       resolved.push([key, happened]);
@@ -1198,6 +1214,31 @@ describe("App", () => {
       expect(await screen.findByRole("menu")).toBeTruthy();
     });
 
+    it("a picked model that can't answer creates no chat and sends nothing (#944)", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      const create = api.createConversation;
+      api.createConversation = async (projectId = null, model = null) => {
+        if (model !== null) throw { code: "model_unavailable", message: "Other isn't available.", recovery: [] };
+        return create(projectId, model);
+      };
+      let sent = 0;
+      api.sendMessage = async () => {
+        sent += 1;
+        throw new Error("not reached");
+      };
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(await screen.findByText(/Other isn't available/)).toBeTruthy();
+      expect(await api.listConversations()).toEqual([]);
+      expect(sent).toBe(0);
+      expect(modelCalls).toEqual([]);
+    });
+
     it("a model picked before attaching a file is the new chat's, and its provider is named", async () => {
       const { api, modelCalls, chat } = fakeApi();
       withModels(api, true);
@@ -1428,15 +1469,44 @@ describe("App", () => {
     };
     render(<App api={api} />);
     await openSettings("Models");
-    fireEvent.click(await screen.findByRole("button", { name: "Set Tiny Model as default for Chat" }));
+    // One task suits it here (the fake has one chat slot): a button that names the task.
+    const use = await screen.findByRole("button", { name: "Use for Chat (Tiny Model)" });
+    expect(use.textContent).toBe("Use for Chat");
+    fireEvent.click(use);
     expect(await screen.findByText("Now used for Chat")).toBeTruthy();
     expect((await api.getSettings()).slots["chat"]).toBe("local:m1");
     expect(await screen.findByText("Default for Chat")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Set Tiny Model as default for Chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use for Chat (Tiny Model)" })).toBeNull();
     // A provider's models, once its key is saved, have it too.
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Set gpt-5 as default for Chat" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use for Chat (gpt-5)" }));
     await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
+  });
+
+  it("a provider's model, with Chat and Background both open, has one Set as default menu", async () => {
+    const f = fakeApi();
+    const { api } = f;
+    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null };
+      const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
+      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    const trigger = await screen.findByRole("button", { name: "Set as default (gpt-5)" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Chat", "Background"]);
+    fireEvent.click(items[1]!);
+    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBe("byok:openai:gpt-5"));
+    // Chat is still open: the row now has a button that names it.
+    expect(await screen.findByRole("button", { name: "Use for Chat (gpt-5)" })).toBeTruthy();
+    expect(screen.getByText("Default for Background")).toBeTruthy();
   });
 
   it("shows models and settings with telemetry off", async () => {
@@ -1871,7 +1941,7 @@ describe("App", () => {
     const bar = await screen.findByRole("progressbar");
     expect(bar.getAttribute("aria-valuenow")).toBe("500000000");
     expect(screen.getByText(/500 MB of 2.0 GB · 3 min left/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pause download of / }));
     await waitFor(() => expect(f.pauses).toEqual(["m1"]));
 
     act(() =>

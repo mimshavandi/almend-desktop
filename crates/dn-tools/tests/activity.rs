@@ -257,11 +257,52 @@ async fn the_fingerprint_key_is_in_the_key_store_and_delete_activity_and_delete_
             .unwrap()
             .is_some()
     );
+    // The write made the key that hashes its arguments in the ledger; Delete activity leaves
+    // it (the ledger's hashes must keep matching), delete-all removes it.
+    let has_ledger_key = || {
+        dn_tools::SecretStore::get(&*keys, "ledger.arguments_key")
+            .unwrap()
+            .is_some()
+    };
+    assert!(has_ledger_key());
+    ex.delete_activity().unwrap();
+    assert!(has_ledger_key());
     ex.forget_all().unwrap();
+    assert!(!has_ledger_key());
     assert!(rows(&ex, &db).is_empty());
     assert!(!activity::keep_full_text(&db.lock().unwrap()).unwrap());
     assert!(
         dn_tools::SecretStore::get(&*keys, "activity.fingerprint_key")
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn delete_all_removes_the_ledger_key_even_when_the_ledger_delete_fails() {
+    let (ex, mut rx, db) = fixture().await;
+    let keys = Arc::new(MemorySecretStore::new());
+    ex.set_activity_key_store(keys.clone());
+    let ex2 = ex.clone();
+    let task = tokio::spawn(async move {
+        ex2.execute(&ctx_in("c", dn_core::Id::new()), &note(1))
+            .await
+    });
+    rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
+    task.await.unwrap().unwrap();
+    assert!(
+        dn_tools::SecretStore::get(&*keys, "ledger.arguments_key")
+            .unwrap()
+            .is_some()
+    );
+    db.lock()
+        .unwrap()
+        .execute("DROP TABLE tool_ledger_runs", [])
+        .unwrap();
+    assert!(ex.forget_all().is_err());
+    assert!(rows(&ex, &db).is_empty());
+    assert!(
+        dn_tools::SecretStore::get(&*keys, "ledger.arguments_key")
             .unwrap()
             .is_none()
     );

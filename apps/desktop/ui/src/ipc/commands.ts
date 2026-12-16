@@ -5,6 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ActivityFilter,
   ActivityView,
+  NodeActivityStatus,
   FreePlanPreset,
   Region,
   VoiceSettings,
@@ -142,6 +143,8 @@ interface Commands {
   delete_all_local_data: { args: Record<string, never>; ret: null };
   list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
   delete_activity: { args: Record<string, never>; ret: null };
+  node_activity_status: { args: Record<string, never>; ret: NodeActivityStatus };
+  retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
   set_activity_full_text: { args: { on: boolean }; ret: null };
   local_data_summary: { args: Record<string, never>; ret: LocalDataSummary };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
@@ -182,7 +185,7 @@ interface Commands {
   set_hf_token: { args: { token: string }; ret: boolean };
   delete_hf_token: { args: Record<string, never>; ret: boolean };
   list_conversations: { args: Record<string, never>; ret: Conversation[] };
-  create_conversation: { args: { projectId: Id | null }; ret: Conversation };
+  create_conversation: { args: { projectId: Id | null; model: string | null }; ret: Conversation };
   list_projects: { args: Record<string, never>; ret: ProjectSummary[] };
   create_project: { args: { name: string }; ret: Project };
   update_project: { args: { projectId: Id; name: string; instructions: string }; ret: Project };
@@ -232,7 +235,7 @@ interface Commands {
   restore_project_file: { args: { projectId: Id; fileId: Id }; ret: null };
   list_chat_files: { args: { conversationId: Id }; ret: ChatFile[] };
   add_chat_files: {
-    args: { conversationId: Id | null; projectId: Id | null; onProgress: Channel<ChatFilesProgress> };
+    args: { conversationId: Id | null; projectId: Id | null; model: string | null; onProgress: Channel<ChatFilesProgress> };
     ret: AddedChatFiles;
   };
   remove_chat_file: { args: { conversationId: Id; fileId: Id }; ret: null };
@@ -399,6 +402,10 @@ export const api = {
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
   /** "Delete activity": every row, and the fingerprint key. */
   deleteActivity: () => call("delete_activity", {}),
+  /** What is known about the paired Node's activity rows (no screen uses it yet). */
+  nodeActivityStatus: () => call("node_activity_status", {}),
+  /** A try now; the status after it. */
+  retryNodeActivity: () => call("retry_node_activity", {}),
   setActivityFullText: (on: boolean) => call("set_activity_full_text", { on }),
   listMcpServers: () => call("list_mcp_servers", {}),
   /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
@@ -469,7 +476,8 @@ export const api = {
   openLink: (url: string) => call("open_link", { url }),
   listConversations: () => call("list_conversations", {}),
   /** A new chat, in `projectId` when given. */
-  createConversation: (projectId: Id | null = null) => call("create_conversation", { projectId }),
+  createConversation: (projectId: Id | null = null, model: string | null = null) =>
+    call("create_conversation", { projectId, model }),
   listProjects: () => call("list_projects", {}),
   createProject: (name: string) => call("create_project", { name }),
   updateProject: (projectId: Id, name: string, instructions: string) =>
@@ -541,8 +549,9 @@ export const api = {
   addChatFiles: (
     conversationId: Id | null,
     projectId: Id | null,
+    model: string | null,
     onProgress: (p: ChatFilesProgress) => void,
-  ) => call("add_chat_files", { conversationId, projectId, onProgress: channel(onProgress) }),
+  ) => call("add_chat_files", { conversationId, projectId, model, onProgress: channel(onProgress) }),
   /** Removes a chat file for now; `restoreChatFile` brings it back during the Undo. */
   removeChatFile: (conversationId: Id, fileId: Id) => call("remove_chat_file", { conversationId, fileId }),
   restoreChatFile: (conversationId: Id, fileId: Id) => call("restore_chat_file", { conversationId, fileId }),

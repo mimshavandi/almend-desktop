@@ -36,6 +36,8 @@ aws-lc-rs.workspace = true
 dn-plugin-api = { workspace = true, features = ["testing"] }
 # The add-on consents the Node's tests send.
 dn-addons = { workspace = true, features = ["test-util"] }
+# Its test seam, to write an activity row as a finished call would.
+dn-tools = { path = "../dn-tools", version = "0.1.0", features = ["test-seams"] }
 
 [lints]
 workspace = true

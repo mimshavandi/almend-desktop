@@ -50,8 +50,11 @@ impl ConnectTools {
         // The gate's requests go nowhere: a Node asks nobody at the time of a call. A job's
         // call is held and answered by a desktop, and runs with that answer's approval.
         let (gate, _requests) = ApprovalGate::new(1);
+        let exec = Arc::new(Executor::new(Arc::new(gate), Arc::new(Mutex::new(ledger))));
+        // The key that hashes a write's arguments for the ledger lives in the Node's keystore.
+        exec.set_activity_key_store(Arc::new(dn_tools::DnSecrets(secrets.clone())));
         Arc::new(Self {
-            exec: Arc::new(Executor::new(Arc::new(gate), Arc::new(Mutex::new(ledger)))),
+            exec,
             db,
             secrets,
             node,
@@ -61,6 +64,28 @@ impl ConnectTools {
             job_tiers: std::sync::OnceLock::new(),
             addons: std::sync::OnceLock::new(),
         })
+    }
+
+    /// Starts recording the calls this Node's executor makes in the activity table, on a
+    /// connection of its own to the Node's database (the writer, redaction and delete rules
+    /// are the desktop's), and drops what is past its 90 days. Without it every call is
+    /// counted as not recorded.
+    pub(super) fn record_activity(&self, conn: Connection) -> Result<(), String> {
+        self.exec
+            .set_activity_connection(conn)
+            .map_err(|e| e.developer_message)?;
+        self.exec
+            .sweep_activity()
+            .map_err(|e| e.developer_message)?;
+        Ok(())
+    }
+
+    /// Drops activity rows past their 90 days.
+    pub(super) fn sweep_activity(&self) -> Result<(), String> {
+        self.exec
+            .sweep_activity()
+            .map(drop)
+            .map_err(|e| e.developer_message)
     }
 
     /// The jobs' declared tiers, read again at run time (a held call may only run at or
@@ -289,6 +314,19 @@ impl ConnectTools {
                  may, so the call wasn't run"
             ));
         }
+        // The device that answered, by the name it has now (the device list's), for the
+        // activity row: "A held answer from ‹device›".
+        let via = call
+            .answered_by
+            .as_deref()
+            .and_then(dn_sync::identity::DeviceId::from_hex)
+            .and_then(|id| {
+                dn_sync::devices::DeviceList::get(&lock(&self.db), id)
+                    .ok()
+                    .flatten()
+            })
+            .map(|d| d.name)
+            .unwrap_or_else(|| "a paired device".to_owned());
         let run = call.run;
         let (call, tc, token) = self
             .exec
@@ -309,7 +347,8 @@ impl ConnectTools {
             Vec::new(),
         )
         .with_approval(token)
-        .with_origins(call.origins.clone());
+        .with_origins(call.origins.clone())
+        .with_via_device(via);
         let result = self
             .exec
             .execute(&ctx, &tc)

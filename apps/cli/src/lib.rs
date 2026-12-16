@@ -1535,6 +1535,8 @@ mod tests {
         ModelFootprint {
             weight_bytes: 18_600_000_000,
             expert_bytes: 17_500_000_000,
+            expert_count: 0,
+            expert_used: 0,
             n_params: 30_500_000_000,
             n_layer: 48,
             n_ctx_train: 40_960,

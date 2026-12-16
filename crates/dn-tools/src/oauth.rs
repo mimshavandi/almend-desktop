@@ -17,7 +17,7 @@
 use crate::client::HttpAuthProvider;
 use crate::config::{McpServerConfig, McpTransport, OAuthSettings};
 use crate::error::{ToolError, ToolErrorKind};
-use crate::secrets::SecretStore;
+use crate::secrets::{SecretStore, blocking};
 use rmcp::transport::auth::{
     AuthError, AuthorizationManager, AuthorizationMetadata, AuthorizationRequest,
     AuthorizationSession, CredentialRefreshGuard, CredentialStore, OAuthClientConfig,
@@ -47,10 +47,10 @@ impl SecretCredentialStore {
         }
     }
 
-    fn load_sync(&self) -> Result<Option<StoredCredentials>, AuthError> {
-        let raw = self
-            .secrets
-            .get(&self.secret_id)
+    async fn load_secret(&self) -> Result<Option<StoredCredentials>, AuthError> {
+        let id = self.secret_id.clone();
+        let raw = blocking(&self.secrets, move |s| s.get(&id))
+            .await
             .map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
         raw.map(|s| {
             serde_json::from_str(&s).map_err(|e| AuthError::CredentialStoreError(e.to_string()))
@@ -58,17 +58,19 @@ impl SecretCredentialStore {
         .transpose()
     }
 
-    fn save_sync(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
-        let s = serde_json::to_string(credentials)
+    async fn save_secret(&self, credentials: &StoredCredentials) -> Result<(), AuthError> {
+        let json = serde_json::to_string(credentials)
             .map_err(|e| AuthError::CredentialStoreError(e.to_string()))?;
-        self.secrets
-            .set(&self.secret_id, &s)
+        let id = self.secret_id.clone();
+        blocking(&self.secrets, move |s| s.set(&id, &json))
+            .await
             .map_err(|e| AuthError::CredentialStoreError(e.to_string()))
     }
 
-    fn clear_sync(&self) -> Result<(), AuthError> {
-        self.secrets
-            .delete(&self.secret_id)
+    async fn clear_secret(&self) -> Result<(), AuthError> {
+        let id = self.secret_id.clone();
+        blocking(&self.secrets, move |s| s.delete(&id))
+            .await
             .map_err(|e| AuthError::CredentialStoreError(e.to_string()))
     }
 }
@@ -83,7 +85,7 @@ impl CredentialStore for SecretCredentialStore {
         'life0: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async move { self.load_sync() })
+        Box::pin(async move { self.load_secret().await })
     }
 
     fn save<'life0, 'async_trait>(
@@ -94,7 +96,7 @@ impl CredentialStore for SecretCredentialStore {
         'life0: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async move { self.save_sync(&credentials) })
+        Box::pin(async move { self.save_secret(&credentials).await })
     }
 
     fn clear<'life0, 'async_trait>(&'life0 self) -> BoxFut<'async_trait, Result<(), AuthError>>
@@ -102,7 +104,7 @@ impl CredentialStore for SecretCredentialStore {
         'life0: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(async move { self.clear_sync() })
+        Box::pin(async move { self.clear_secret().await })
     }
 
     fn acquire_refresh_guard<'life0, 'async_trait>(
@@ -332,7 +334,7 @@ fn auth_err(source: &str, e: AuthError) -> ToolError {
 impl OAuthManager {
     /// The pre-registered client's secret, if the server's settings name one. A named
     /// secret that isn't in the store is an error, so sign-in never goes ahead without it.
-    fn client_secret(
+    async fn client_secret(
         &self,
         config: &McpServerConfig,
         settings: &OAuthSettings,
@@ -340,7 +342,8 @@ impl OAuthManager {
         let Some(id) = &settings.client_secret_id else {
             return Ok(None);
         };
-        match self.secrets.get(id) {
+        let id = id.clone();
+        match blocking(&self.secrets, move |s| s.get(&id)).await {
             Ok(Some(v)) if !v.trim().is_empty() => Ok(Some(v)),
             Ok(_) => Err(err(
                 &source(config),
@@ -539,7 +542,7 @@ impl OAuthManager {
         }
         if let Some(client_id) = &settings.client_id {
             request = request.with_preregistered_client(client_id.clone());
-            if let Some(secret) = self.client_secret(config, settings)? {
+            if let Some(secret) = self.client_secret(config, settings).await? {
                 request = request.with_client_secret(secret);
             }
         }
@@ -584,10 +587,11 @@ impl OAuthManager {
     }
 
     /// Whether tokens are stored for this server.
-    pub fn has_credentials(&self, config: &McpServerConfig) -> Result<bool, ToolError> {
+    pub async fn has_credentials(&self, config: &McpServerConfig) -> Result<bool, ToolError> {
         let (_, settings) = http_oauth(config)?;
-        self.secrets
-            .get(&settings.credential_secret_id)
+        let id = settings.credential_secret_id.clone();
+        blocking(&self.secrets, move |s| s.get(&id))
+            .await
             .map(|v| v.is_some())
             .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))
     }
@@ -601,9 +605,9 @@ impl OAuthManager {
     pub async fn revoke(&self, config: &McpServerConfig) -> Result<Revoked, ToolError> {
         let (_, settings) = http_oauth(config)?;
         let _lock = sign_in_lock(&settings.credential_secret_id).await;
-        let stored = self
-            .secrets
-            .get(&settings.credential_secret_id)
+        let id = settings.credential_secret_id.clone();
+        let stored = blocking(&self.secrets, move |s| s.get(&id))
+            .await
             .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))?;
         let Some(stored) = stored else {
             return Ok(Revoked::NothingStored);
@@ -649,7 +653,7 @@ impl OAuthManager {
                 ),
             )
         })?;
-        let secret = self.client_secret(config, settings)?;
+        let secret = self.client_secret(config, settings).await?;
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .timeout(std::time::Duration::from_secs(20))
@@ -697,8 +701,9 @@ impl OAuthManager {
     pub async fn sign_out(&self, config: &McpServerConfig) -> Result<(), ToolError> {
         let (_, settings) = http_oauth(config)?;
         let _lock = sign_in_lock(&settings.credential_secret_id).await;
-        self.secrets
-            .delete(&settings.credential_secret_id)
+        let id = settings.credential_secret_id.clone();
+        blocking(&self.secrets, move |s| s.delete(&id))
+            .await
             .map_err(|e| err(&source(config), ToolErrorKind::Config, e.to_string()))
     }
 }
@@ -970,9 +975,10 @@ impl OAuthManager {
     }
 
     /// Whether tokens are stored for a [`FixedAuthServer`].
-    pub fn has_credentials_fixed(&self, server: &FixedAuthServer) -> Result<bool, ToolError> {
-        self.secrets
-            .get(&server.credential_secret_id)
+    pub async fn has_credentials_fixed(&self, server: &FixedAuthServer) -> Result<bool, ToolError> {
+        let id = server.credential_secret_id.clone();
+        blocking(&self.secrets, move |s| s.get(&id))
+            .await
             .map(|v| v.is_some())
             .map_err(|e| err(&server.source, ToolErrorKind::Config, e.to_string()))
     }
@@ -980,8 +986,9 @@ impl OAuthManager {
     /// Forget the stored tokens of a [`FixedAuthServer`].
     pub async fn sign_out_fixed(&self, server: &FixedAuthServer) -> Result<(), ToolError> {
         let _lock = sign_in_lock(&server.credential_secret_id).await;
-        self.secrets
-            .delete(&server.credential_secret_id)
+        let id = server.credential_secret_id.clone();
+        blocking(&self.secrets, move |s| s.delete(&id))
+            .await
             .map_err(|e| err(&server.source, ToolErrorKind::Config, e.to_string()))
     }
 }
@@ -1019,9 +1026,10 @@ impl HttpAuthProvider for OAuthManager {
             // Loading stored tokens configures the client from its id alone; a server whose
             // token endpoint needs the secret would then refuse every refresh.
             let (_, settings) = http_oauth(&config)?;
-            if let (Some(client_id), Some(secret)) =
-                (&settings.client_id, self.client_secret(&config, settings)?)
-            {
+            if let (Some(client_id), Some(secret)) = (
+                &settings.client_id,
+                self.client_secret(&config, settings).await?,
+            ) {
                 manager
                     .configure_client(
                         // The redirect isn't used to refresh; the client needs one anyway.
@@ -1191,6 +1199,34 @@ mod tests {
         assert!(secrets.get("mcp.x.oauth").unwrap().is_some());
         store.clear().await.unwrap();
         assert!(secrets.get("mcp.x.oauth").unwrap().is_none());
+    }
+
+    /// Loading, saving and clearing tokens wait for the keychain without holding the runtime
+    /// (#949): on a one-thread runtime, a task that runs meanwhile releases each call.
+    #[tokio::test(flavor = "current_thread")]
+    async fn credential_store_leaves_the_runtime_free_while_the_keychain_waits() {
+        let (gated, release) = crate::secrets::GatedStore::new();
+        let store = SecretCredentialStore::new(gated.clone(), "mcp.x.oauth");
+        let releaser = tokio::spawn(async move {
+            for _ in 0..4 {
+                release.send(()).unwrap();
+            }
+        });
+        assert!(store.load().await.unwrap().is_none());
+        store
+            .save(StoredCredentials::new(
+                "client-1".into(),
+                None,
+                vec![],
+                None,
+            ))
+            .await
+            .unwrap();
+        assert_eq!(store.load().await.unwrap().unwrap().client_id, "client-1");
+        store.clear().await.unwrap();
+        releaser.await.unwrap();
+        let here = std::thread::current().id();
+        assert!(gated.threads.lock().unwrap().iter().all(|t| *t != here));
     }
 
     #[tokio::test]

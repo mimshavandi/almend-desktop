@@ -496,6 +496,10 @@ impl AppState {
         if let Err(e) = executor.sweep_activity() {
             tracing::warn!("could not sweep the activity list: {}", e.developer_message);
         }
+        // Ledger rows from before arguments were hashed: redacted once, now the key is there.
+        if let Err(e) = executor.protect_ledger() {
+            tracing::warn!("could not protect the ledger rows: {}", e.developer_message);
+        }
         // Incognito chats left from an earlier session (a crash, or quitting): gone with their
         // artifacts and files, before sync, the knowledge index or memory start (#346). Their
         // rows leave no tombstone, so they're forgotten here rather than below.
@@ -816,6 +820,7 @@ impl AppState {
         crate::node::join_cancel(&self.node).await;
         // A sync round still running must end before its keys and tables are deleted.
         crate::node_sync::stop_and_wait(self).await;
+        crate::node_activity_run::stop_and_wait(self).await;
         if !self.stop_all_and_wait(REPLY_STOP_TIMEOUT).await {
             tracing::warn!("some replies did not stop in time; deleting anyway");
             failed.push("an answer that was still being written (it may have been saved again)");
@@ -1988,7 +1993,8 @@ mod tests {
             let l = dn_store::open_connection(&path).unwrap();
             let args = serde_json::json!({});
             for (key, conv) in [("done", gone.id), ("unk", gone.id), ("live", kept.id)] {
-                dn_tools::ledger::claim(&l, key, "cap", &format!("conv:{conv}"), &args).unwrap();
+                dn_tools::ledger::claim(&l, "test-key", key, "cap", &format!("conv:{conv}"), &args)
+                    .unwrap();
             }
             dn_tools::ledger::succeed(&l, "done", &serde_json::json!("ok")).unwrap();
             dn_tools::ledger::mark_unknown(&l, "unk", "cancelled").unwrap();
@@ -2000,7 +2006,8 @@ mod tests {
                 [old.to_string()],
             )
             .unwrap();
-            dn_tools::ledger::claim(&l, "old", "cap", &format!("conv:{old}"), &args).unwrap();
+            dn_tools::ledger::claim(&l, "test-key", "old", "cap", &format!("conv:{old}"), &args)
+                .unwrap();
             dn_tools::ledger::succeed(&l, "old", &serde_json::json!("ok")).unwrap();
             (gone, kept)
         };
@@ -2365,6 +2372,7 @@ mod tests {
             reason: None,
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
+            via_device: None,
         };
         dn_tools::activity::record(c, &e, at_ms, None).unwrap();
     }
@@ -2473,12 +2481,27 @@ mod tests {
             reason: None,
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
+            via_device: None,
         }
     }
 
+    /// Told by the activity writer's busy handler that it failed to get the lock.
+    static WRITER_BUSY: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+
+    fn tell_busy(_: i32) -> bool {
+        if let Some(tx) = WRITER_BUSY.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+        false
+    }
+
+    /// Each main transaction (read, then write, as the chat and memory code do) is open
+    /// while one activity write waits behind it: the test moves on only once the writer has
+    /// failed to get in, so every round overlaps and none depends on who is faster.
     #[test]
     fn activity_written_beside_main_transactions_is_written_or_counted_and_fails_none() {
-        const CALLS: usize = 300;
+        const CALLS: usize = 40;
         let dir = std::env::temp_dir().join(format!("dn-app-activity-race-{}", Id::new()));
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(async {
@@ -2488,24 +2511,37 @@ mod tests {
                 .unwrap()
                 .execute_batch("CREATE TABLE race_probe (n INTEGER)")
                 .unwrap();
-            // One queued write per main transaction: the writer and the transactions wait
-            // for each other, and neither can starve the other.
-            // The main connection reads, then writes, as the chat and memory code does.
+            let (tx_busy, busy) = std::sync::mpsc::channel();
+            *WRITER_BUSY.lock().unwrap() = Some(tx_busy);
+            exec.set_activity_busy_handler_for_test(tell_busy);
             for i in 0..CALLS {
-                exec.write_activity_for_test(new_activity_entry(Id::new()));
                 let mut c = st.db().unwrap();
                 let tx = c.transaction().unwrap();
                 let _: i64 = tx
                     .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
                     .unwrap();
+                exec.write_activity_for_test(new_activity_entry(Id::new()));
+                // The writer has tried the held lock and been refused.
+                busy.recv_timeout(std::time::Duration::from_secs(30))
+                    .expect("the writer never met the main transaction");
                 tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
                     .unwrap();
                 tx.commit().unwrap();
+                drop(c);
+                // The write lands after the transaction (its retry); one at a time.
+                assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
             }
-            assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
+            *WRITER_BUSY.lock().unwrap() = None;
             let written = exec.with_activity_connection(activity_count);
-            // Every call is on the list or counted as one that couldn't be.
-            assert_eq!(written as u64 + exec.activity_unrecorded(), CALLS as u64);
+            // The lock was let go within each row's budget: all written, none counted.
+            assert_eq!(written, CALLS as i64);
+            assert_eq!(exec.activity_unrecorded(), 0);
+            let probes: i64 = st
+                .db()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(probes, CALLS as i64, "no main transaction failed");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2566,6 +2602,10 @@ mod tests {
                 released,
             });
             exec.set_activity_busy_handler_for_test(count_busy);
+            // A row's retry time is far longer than the test can take on any runner: how fast
+            // the writes get in between the main transactions is not what is checked, only
+            // that they all do (the budget's own end is tested in the executor).
+            exec.set_activity_budget_for_test(std::time::Duration::from_secs(600));
             // The main connection holds the write lock while the burst is queued.
             let mut c = st.db().unwrap();
             c.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -2589,7 +2629,7 @@ mod tests {
             }
             let main_took = started.elapsed();
             drop(c);
-            let flushed = exec.flush_activity(std::time::Duration::from_secs(10));
+            let flushed = exec.flush_activity(std::time::Duration::from_secs(120));
             let all_took = started.elapsed();
             let written = exec.with_activity_connection(activity_count);
             // The retry gets every one in: none is only counted.
@@ -2617,6 +2657,7 @@ mod tests {
             let exec = st.executor.clone().unwrap();
             let keys = dn_tools::DnSecrets(Arc::clone(&st.keys.store));
             dn_tools::SecretStore::set(&keys, "activity.fingerprint_key", "k").unwrap();
+            dn_tools::SecretStore::set(&keys, "ledger.arguments_key", "k").unwrap();
             exec.with_activity_connection(|c| {
                 seed_activity(c, Id::new(), dn_store::now_ms());
                 dn_tools::activity::set_keep_full_text(c, true).unwrap();
@@ -2628,6 +2669,11 @@ mod tests {
             });
             assert!(
                 dn_tools::SecretStore::get(&keys, "activity.fingerprint_key")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                dn_tools::SecretStore::get(&keys, "ledger.arguments_key")
                     .unwrap()
                     .is_none()
             );

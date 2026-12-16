@@ -327,7 +327,7 @@ async fn pkce_flow_stores_tokens_and_connects() {
     let e = client.connect().await.unwrap_err();
     assert_eq!(e.kind, dn_tools::error::ToolErrorKind::AuthRequired);
     assert_eq!(client.status(), ConnectionStatus::NeedsAuth);
-    assert!(!oauth.has_credentials(&cfg).unwrap());
+    assert!(!oauth.has_credentials(&cfg).await.unwrap());
 
     // Begin: discovery + dynamic registration + PKCE authorize URL.
     let redirect = "http://127.0.0.1:1/callback";
@@ -366,7 +366,7 @@ async fn pkce_flow_stores_tokens_and_connects() {
     assert_eq!(last.get("redirect_uri").map(String::as_str), Some(redirect));
     let stored = secrets.get("mcp.secured.oauth").unwrap().unwrap();
     assert!(stored.contains(ACCESS_TOKEN));
-    assert!(oauth.has_credentials(&cfg).unwrap());
+    assert!(oauth.has_credentials(&cfg).await.unwrap());
 
     // Now the client connects with the stored bearer token.
     let client = McpClient::new(cfg.clone(), secrets.clone())
@@ -377,7 +377,7 @@ async fn pkce_flow_stores_tokens_and_connects() {
     assert_eq!(client.status(), ConnectionStatus::Connected);
 
     oauth.sign_out(&cfg).await.unwrap();
-    assert!(!oauth.has_credentials(&cfg).unwrap());
+    assert!(!oauth.has_credentials(&cfg).await.unwrap());
 }
 
 /// The person's own app at an authorization server without dynamic registration (Google):
@@ -436,7 +436,7 @@ async fn an_error_redirect_counts_only_with_the_sign_ins_state() {
         .await
         .unwrap_err();
     assert!(e.person_message.is_some_and(|m| m.contains("cancelled")));
-    assert!(!oauth.has_credentials(&cfg).unwrap());
+    assert!(!oauth.has_credentials(&cfg).await.unwrap());
 }
 
 #[tokio::test]
@@ -581,7 +581,7 @@ async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
         .complete(&format!("{redirect}?code=the-code&state={state_param}"))
         .await
         .unwrap();
-    assert!(oauth.has_credentials_fixed(&server).unwrap());
+    assert!(oauth.has_credentials_fixed(&server).await.unwrap());
     assert_eq!(
         q.get("resource").map(String::as_str),
         Some(server.resource.as_str()),
@@ -614,7 +614,7 @@ async fn a_fixed_server_signs_in_with_a_public_client_and_refreshes() {
     );
 
     oauth.sign_out_fixed(&server).await.unwrap();
-    assert!(!oauth.has_credentials_fixed(&server).unwrap());
+    assert!(!oauth.has_credentials_fixed(&server).await.unwrap());
 
     // Another app id: Microsoft's AADSTS code in the description says what to fix.
     let wrong = FixedAuthServer {
@@ -877,7 +877,7 @@ async fn revoking_sends_the_refresh_token_to_the_services_endpoint() {
     let hints: Vec<&str> = sent.iter().map(|f| f["token_type_hint"].as_str()).collect();
     assert!(hints.contains(&"refresh_token") && hints.contains(&"access_token"));
     // It deletes nothing itself: the caller does, once this says Done.
-    assert!(oauth.has_credentials(&cfg).unwrap());
+    assert!(oauth.has_credentials(&cfg).await.unwrap());
 }
 
 #[tokio::test]

@@ -189,10 +189,11 @@ pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
     incognito: Option<bool>,
+    model: Option<String>,
 ) -> IpcResult<Conversation> {
     let incognito = incognito.unwrap_or(false);
     blocking(&state, move |s| {
-        s.create_conversation_with(project_id, incognito)
+        crate::chat::create_chat(s, project_id, incognito, model.as_deref())
     })
     .await
 }
@@ -752,16 +753,42 @@ pub async fn list_activity(
     .await
 }
 
-/// "Delete activity": every row and the fingerprint key.
+/// "Delete activity": every row and the fingerprint key. A paired Node is told to drop its
+/// rows too, as soon as it can be reached.
 #[tauri::command]
 pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
-    blocking(&state, |s| {
-        tools_executor(s)?
+    delete_activity_and_tell_the_node(state.inner()).await
+}
+
+pub(crate) async fn delete_activity_and_tell_the_node(state: &Arc<AppState>) -> IpcResult<()> {
+    let st = Arc::clone(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_executor(&st)?
             .delete_activity()
             .map(|_| ())
             .map_err(activity_error)
     })
     .await
+    .map_err(|e| IpcError::new("activity", e.to_string()))??;
+    crate::node_activity_run::nudge(state);
+    Ok(())
+}
+
+/// What the screen shows about the paired Node's rows: reachable, unreachable (with the
+/// reason), a Delete the Node hasn't heard yet.
+#[tauri::command]
+pub async fn node_activity_status(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(state.node.activity.status())
+}
+
+/// "Retry": a try now; the status after it.
+#[tauri::command]
+pub async fn retry_node_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(crate::node_activity_run::run_once(state.inner()).await)
 }
 
 #[tauri::command]
