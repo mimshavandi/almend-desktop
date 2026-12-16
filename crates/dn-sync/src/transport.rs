@@ -373,15 +373,19 @@ pub enum Message {
         rows: Vec<NodeActivityRow>,
         more: bool,
     },
-    /// A current member asks the Node to delete its activity rows up to `before_ms`, the
-    /// desktop's time of the Delete (minor 9): Delete activity on a desktop. Rows the Node
-    /// wrote after it stay.
+    /// A current member asks the Node to delete its activity rows up to the Delete, which
+    /// was `age_ms` ago by the desktop's clock (minor 9): Delete activity on a desktop. The
+    /// Node cuts at its own now minus that age, so the clocks needn't agree; rows it wrote
+    /// after stay.
     ActivityDrop {
-        before_ms: i64,
+        age_ms: i64,
     },
     /// The rows were deleted.
     ActivityDropped {
         removed: u64,
+        /// The highest id among the Node's own rows it dropped (0: none): the desktop
+        /// passes them by id.
+        up_to_id: i64,
     },
     /// A current member asks for the Node's Connect servers (minor 6). Read-only.
     ConnectServersRequest,
@@ -1057,16 +1061,16 @@ pub async fn request_activity<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// A device asks the Node to delete its activity rows up to `before_ms`. How many it
-/// deleted.
+/// A device asks the Node to delete its activity rows up to a Delete made `age_ms` ago. How
+/// many it deleted, and the highest row id among them.
 pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
-    before_ms: i64,
-) -> Result<u64> {
+    age_ms: i64,
+) -> Result<(u64, i64)> {
     activity_supported(channel)?;
-    channel.send(&Message::ActivityDrop { before_ms }).await?;
+    channel.send(&Message::ActivityDrop { age_ms }).await?;
     match channel.recv().await? {
-        Message::ActivityDropped { removed } => Ok(removed),
+        Message::ActivityDropped { removed, up_to_id } => Ok((removed, up_to_id)),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol(
             "expected the Node's answer to an activity drop",
@@ -1927,12 +1931,18 @@ mod tests {
         let text = serde_json::to_string(&req).unwrap();
         assert_eq!(text, r#"{"type":"activity_request","after":7,"limit":25}"#);
         assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), req);
-        let dropped = Message::ActivityDropped { removed: 3 };
+        let dropped = Message::ActivityDropped {
+            removed: 3,
+            up_to_id: 8,
+        };
         let text = serde_json::to_string(&dropped).unwrap();
-        assert_eq!(text, r#"{"type":"activity_dropped","removed":3}"#);
         assert_eq!(
-            serde_json::to_string(&Message::ActivityDrop { before_ms: 9 }).unwrap(),
-            r#"{"type":"activity_drop","before_ms":9}"#
+            text,
+            r#"{"type":"activity_dropped","removed":3,"up_to_id":8}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::ActivityDrop { age_ms: 9 }).unwrap(),
+            r#"{"type":"activity_drop","age_ms":9}"#
         );
         // A row from a Node that doesn't know `via_device` or `origins` still reads.
         let row: NodeActivityRow = serde_json::from_str(

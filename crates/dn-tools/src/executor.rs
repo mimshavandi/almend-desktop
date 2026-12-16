@@ -2303,13 +2303,14 @@ impl Executor {
         Ok(n)
     }
 
-    /// A desktop's "Delete activity" reaching this Node: the rows up to `before_ms` go, and a
-    /// call still being written can't add one after (the epoch moves on).
-    pub fn delete_activity_before(&self, before_ms: i64) -> Result<usize, ToolError> {
-        self.activity.invalidate_all();
+    /// A desktop's "Delete activity" reaching this Node, `age_ms` after it was pressed: the
+    /// rows up to then (by this Node's clock) go. A row still being written is stamped when it
+    /// is written, so it is after the cut and stays. The fingerprint key is not rotated: only
+    /// a delete of everything does that. Returns how many went and the highest row id.
+    pub fn delete_activity_before(&self, age_ms: i64) -> Result<(usize, i64), ToolError> {
+        let cut = activity::cut_for(dn_store::now_ms(), age_ms);
         self.with_ledger("activity", |c| {
-            activity::delete_before(c, before_ms)
-                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+            activity::delete_before(c, cut).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })
     }
 
@@ -2361,9 +2362,14 @@ impl Executor {
     }
 
     /// The Node has dropped its rows after a "Delete activity".
-    pub fn node_activity_dropped(&self, node_id: &str, before_ms: i64) -> Result<(), ToolError> {
+    pub fn node_activity_dropped(
+        &self,
+        node_id: &str,
+        before_ms: i64,
+        up_to_id: i64,
+    ) -> Result<(), ToolError> {
         self.with_ledger("activity", |c| {
-            activity::node_dropped(c, node_id, before_ms)
+            activity::node_dropped(c, node_id, before_ms, up_to_id)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })
     }
@@ -3101,6 +3107,19 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         assert_eq!(exec.activity_unrecorded(), 0);
         assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A partial drop (a Node told of a desktop's Delete) doesn't move the epoch: a call still
+    /// being written is after the cut and its row is a real one.
+    #[test]
+    fn a_drop_up_to_a_time_keeps_the_rows_still_being_written() {
+        let (exec, _other, dir) = setup();
+        let epoch = exec.activity.epoch();
+        exec.delete_activity_before(0).unwrap();
+        assert_eq!(exec.activity.epoch(), epoch);
+        exec.delete_activity().unwrap();
+        assert_ne!(exec.activity.epoch(), epoch, "a delete of everything does");
         let _ = std::fs::remove_dir_all(dir);
     }
 

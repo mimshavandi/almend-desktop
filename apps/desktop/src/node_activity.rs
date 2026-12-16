@@ -64,8 +64,11 @@ pub async fn copy_node_activity(state: &Arc<AppState>) -> IpcResult<Copied> {
         // Told up to the time read before sending: a Delete pressed meanwhile has a later
         // time and is still to be told.
         if let Some(before_ms) = to_tell {
-            transport::send_activity_drop(&mut ch, before_ms).await?;
-            exec.node_activity_dropped(&node, before_ms)
+            // How long ago, by this computer's clock: the Node cuts by its own.
+            let age_ms = (dn_store::now_ms() - before_ms).max(0);
+            let (_, up_to_id) = transport::send_activity_drop(&mut ch, age_ms).await?;
+            after = after.max(up_to_id);
+            exec.node_activity_dropped(&node, before_ms, up_to_id)
                 .map_err(|e| dn_sync::SyncError::Refused(e.developer_message))?;
             done.dropped = true;
         }

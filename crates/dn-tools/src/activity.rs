@@ -646,7 +646,7 @@ pub fn import_node_rows(
     if to_tell.is_some() {
         return Ok(0);
     }
-    let deleted = deleted_at(&tx)?;
+
     // A page is at most MAX_PAGE_ROWS rows with ids above the cursor, in order.
     let mut prev = after;
     for r in rows {
@@ -670,8 +670,9 @@ pub fn import_node_rows(
             .as_deref()
             .is_none_or(|o| Origins::from_json(Some(o)).is_ok());
         // A Node has no chats: only its add-ons' rows are taken, so none can sit under, or be
-        // deleted with, a chat here. A row from before the last Delete is never copied back.
-        if r.at_ms < oldest || r.at_ms <= deleted || r.who_kind != "addon" || !origins_ok {
+        // deleted with, a chat here. (What the Node dropped for a Delete is passed by id, not by
+        // comparing its clock with this one's: see `node_dropped`.)
+        if r.at_ms < oldest || r.who_kind != "addon" || !origins_ok {
             continue;
         }
         // What a removed or revoked connection's origin forbids is not written.
@@ -707,10 +708,15 @@ pub fn import_node_rows(
                 } else {
                     // Redacted again here: the Node's word that it did so isn't relied on.
                     r.arguments.as_deref().and_then(|a| {
-                        serde_json::from_str(a)
-                            .ok()
-                            .and_then(crate::redact::redact)
-                            .map(|v: serde_json::Value| truncate(&v.to_string()))
+                        // Text the Node already cut isn't JSON: its tokens are removed as
+                        // text, and it stays visible as the Node cut it.
+                        match serde_json::from_str::<serde_json::Value>(a) {
+                            Ok(v) => crate::redact::redact(v).map(|v| truncate(&v.to_string())),
+                            Err(_) => crate::redact::redact_tokens(serde_json::Value::String(
+                                a.to_owned(),
+                            ))
+                            .and_then(|v| v.as_str().map(truncate)),
+                        }
                     })
                 },
                 r.fingerprint.as_deref().map(cap),
@@ -729,13 +735,22 @@ pub fn import_node_rows(
     Ok(copied)
 }
 
-/// The Node has dropped what it held up to `before_ms` (what it was told). A later Delete
-/// has a later time, so it stays to be told.
-pub fn node_dropped(conn: &Connection, node_id: &str, before_ms: i64) -> Result<(), ActivityError> {
+/// The Node has dropped what it held up to `before_ms` (this computer's time of the Delete it
+/// was told about), the last of its rows having id `up_to_id`. The cursor passes them: what
+/// the Node dropped is skipped by id, never by comparing its clock with this one's. A later
+/// Delete has a later time, so it stays to be told.
+pub fn node_dropped(
+    conn: &Connection,
+    node_id: &str,
+    before_ms: i64,
+    up_to_id: i64,
+) -> Result<(), ActivityError> {
     conn.execute(
-        "INSERT INTO tool_activity_node (node_id, after_id, dropped_to_ms) VALUES (?1, 0, ?2)
-         ON CONFLICT(node_id) DO UPDATE SET dropped_to_ms = MAX(dropped_to_ms, excluded.dropped_to_ms)",
-        params![node_id, before_ms],
+        "INSERT INTO tool_activity_node (node_id, after_id, dropped_to_ms) VALUES (?1, ?3, ?2)
+         ON CONFLICT(node_id) DO UPDATE SET
+             dropped_to_ms = MAX(dropped_to_ms, excluded.dropped_to_ms),
+             after_id = MAX(after_id, excluded.after_id)",
+        params![node_id, before_ms, up_to_id],
     )?;
     Ok(())
 }
@@ -761,9 +776,24 @@ pub fn delete_all(conn: &Connection) -> Result<usize, ActivityError> {
     Ok(n)
 }
 
-/// A Node was told to drop its rows up to `before_ms`: they go.
-pub fn delete_before(conn: &Connection, before_ms: i64) -> Result<usize, ActivityError> {
-    Ok(conn.execute("DELETE FROM tool_activity WHERE at_ms <= ?1", [before_ms])?)
+/// Where a Node cuts for a Delete made `age_ms` ago on the desktop: by its own clock, so the
+/// two clocks never have to agree.
+pub fn cut_for(node_now_ms: i64, age_ms: i64) -> i64 {
+    node_now_ms.saturating_sub(age_ms.max(0))
+}
+
+/// A Node was told to drop its rows up to `cut_ms` (its own time): they go. Returns how many,
+/// and the highest id of its own rows among them (0: none).
+pub fn delete_before(conn: &Connection, cut_ms: i64) -> Result<(usize, i64), ActivityError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let top: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM tool_activity WHERE source = 'local' AND at_ms <= ?1",
+        [cut_ms],
+        |r| r.get(0),
+    )?;
+    let n = tx.execute("DELETE FROM tool_activity WHERE at_ms <= ?1", [cut_ms])?;
+    tx.commit()?;
+    Ok((n, top))
 }
 
 /// Removes the content of `removal`'s origin (ADR-0022): the arguments and the fingerprint go
@@ -914,8 +944,77 @@ mod tests {
         assert_eq!(n, 1, "nothing of the failed page stayed");
     }
 
+    fn node_entry(n: i64) -> NewEntry {
+        NewEntry {
+            who: Who::Addon {
+                id: "brief".into(),
+                name: "Brief".into(),
+                job: None,
+            },
+            ..entry(RiskTier::Read, serde_json::json!({"n": n}))
+        }
+    }
+
+    /// The whole of a Delete across two clocks: the Node's runs `skew_ms` ahead (or behind,
+    /// negative) of this computer's. Rows the Node wrote before the Delete go and never come
+    /// back; the one it wrote after is copied.
+    fn delete_across_clocks(skew_ms: i64) {
+        let desktop = db();
+        let node = db();
+        let d_now = dn_store::now_ms();
+        let on_node = |real_offset_ms: i64| d_now + real_offset_ms + skew_ms;
+        record(&node, &node_entry(1), on_node(-2000)).unwrap();
+        record(&node, &node_entry(2), on_node(-1000)).unwrap();
+        // This computer's copy of what the Node had, and the Delete.
+        let (page, _) = export_after(&node, 0, 10, 1 << 20).unwrap();
+        assert_eq!(import_node_rows(&desktop, "n", &page, d_now).unwrap(), 2);
+        delete_all(&desktop).unwrap();
+        let (_, to_tell) = node_state(&desktop, "n").unwrap();
+        let deleted = to_tell.expect("to be told");
+        // After the Delete, the Node writes another row.
+        record(&node, &node_entry(3), on_node(1000)).unwrap();
+        // The Node is told half a second after the Delete, by this computer's clock; its own
+        // clock then reads `on_node(500)`.
+        let age = 500;
+        let cut = cut_for(on_node(age + (deleted - d_now)), age);
+        let (removed, up_to) = delete_before(&node, cut).unwrap();
+        assert_eq!((removed, up_to), (2, 2), "skew {skew_ms}");
+        node_dropped(&desktop, "n", deleted, up_to).unwrap();
+        assert_eq!(node_state(&desktop, "n").unwrap(), (2, None));
+        // The copy that follows holds the row after the Delete, and only that.
+        let (page, _) = export_after(&node, 2, 10, 1 << 20).unwrap();
+        assert_eq!(page.len(), 1);
+        assert_eq!(
+            import_node_rows(&desktop, "n", &page, d_now + 2000).unwrap(),
+            1
+        );
+        let shown = list(&desktop, &Filter::default(), 10).unwrap();
+        assert_eq!(shown.len(), 1, "skew {skew_ms}");
+    }
+
     #[test]
-    fn delete_activity_tells_each_node_up_to_its_time_and_later_rows_still_come() {
+    fn a_delete_reaches_a_node_whose_clock_is_ahead_or_behind() {
+        for skew in [0, 3_600_000, -3_600_000, 86_400_000, -86_400_000] {
+            delete_across_clocks(skew);
+        }
+    }
+
+    #[test]
+    fn a_partial_drop_leaves_the_rows_after_the_cut_and_says_how_far_it_went() {
+        let node = db();
+        record(&node, &node_entry(1), 1_000).unwrap();
+        record(&node, &node_entry(2), 2_000).unwrap();
+        record(&node, &node_entry(3), 3_000).unwrap();
+        assert_eq!(delete_before(&node, 2_000).unwrap(), (2, 2));
+        let (left, _) = export_after(&node, 0, 10, 1 << 20).unwrap();
+        assert_eq!(left.len(), 1);
+        assert_eq!(delete_before(&node, 0).unwrap(), (0, 0));
+        assert_eq!(cut_for(10_000, 2_500), 7_500);
+        assert_eq!(cut_for(10_000, -5), 10_000, "an age is never negative");
+    }
+
+    #[test]
+    fn delete_activity_tells_each_node_and_a_page_in_flight_is_not_kept() {
         let c = db();
         let now = dn_store::now_ms();
         import_node_rows(&c, "n", &[node_row(5, now - 10, "a", "Read")], now).unwrap();
@@ -928,17 +1027,12 @@ mod tests {
             import_node_rows(&c, "n", &[node_row(6, now + 50, "b", "Read")], now + 60).unwrap(),
             0
         );
-        node_dropped(&c, "n", t).unwrap();
-        assert_eq!(node_state(&c, "n").unwrap(), (5, None));
-        // A row the Node had before the Delete is never copied back; one after it is.
-        let page = [
-            node_row(6, t - 1, "old", "Read"),
-            node_row(7, t + 100, "new", "Read"),
-        ];
-        assert_eq!(import_node_rows(&c, "n", &page, t + 200).unwrap(), 1);
-        let shown = list(&c, &Filter::default(), 10).unwrap();
-        assert_eq!(shown.len(), 1);
-        assert_eq!(shown[0].title, "new");
+        node_dropped(&c, "n", t, 6).unwrap();
+        assert_eq!(node_state(&c, "n").unwrap(), (6, None));
+        assert_eq!(
+            import_node_rows(&c, "n", &[node_row(7, now + 100, "new", "Read")], now + 200).unwrap(),
+            1
+        );
         // Forgetting a Node removes its copies and its cursor.
         assert_eq!(forget_node(&c, "n").unwrap(), 1);
         assert_eq!(node_state(&c, "n").unwrap().0, 0);
@@ -955,7 +1049,7 @@ mod tests {
         // The Node is being told up to t1; the person deletes again meanwhile.
         std::thread::sleep(std::time::Duration::from_millis(3));
         delete_all(&c).unwrap();
-        node_dropped(&c, "n", t1).unwrap();
+        node_dropped(&c, "n", t1, 1).unwrap();
         let still = node_state(&c, "n").unwrap().1;
         assert!(still.is_some_and(|t2| t2 > t1), "the later Delete stays");
     }
@@ -969,14 +1063,28 @@ mod tests {
         let (after, to_tell) = node_state(&c, "n").unwrap();
         let t = to_tell.expect("the Node is still to be told");
         assert_eq!(after, 0, "the cursor starts again");
-        node_dropped(&c, "n", t).unwrap();
-        // The Node still offers its old rows from the start: none are copied back.
-        let old = [
-            node_row(1, now - 1000, "x", "Read"),
-            node_row(5, now - 10, "a", "Read"),
-        ];
-        assert_eq!(import_node_rows(&c, "n", &old, now + 1).unwrap(), 0);
+        // The Node dropped its rows 1 to 5; the next page starts after them.
+        node_dropped(&c, "n", t, 5).unwrap();
+        assert_eq!(node_state(&c, "n").unwrap(), (5, None));
+        // Its old rows are asked for no more, and offered ones at or before the cursor are
+        // refused as a page that doesn't start where it was asked to.
+        let old = [node_row(1, now - 1000, "x", "Read")];
+        assert!(import_node_rows(&c, "n", &old, now + 1).is_err());
         assert!(list(&c, &Filter::default(), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_page_the_node_already_cut_still_has_its_tokens_removed_and_stays_visible() {
+        let c = db();
+        let now = dn_store::now_ms();
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let mut cut = node_row(1, now - 5, "cut", "Read");
+        cut.arguments = Some(format!("{{\"note\":\"{token} and more text… (cut)"));
+        import_node_rows(&c, "n", &[cut], now).unwrap();
+        let shown = list(&c, &Filter::default(), 10).unwrap();
+        let args = shown[0].arguments.clone().expect("not silently dropped");
+        assert!(!args.contains(&token), "{args}");
+        assert!(args.contains("(cut)"));
     }
 
     #[test]
@@ -985,7 +1093,7 @@ mod tests {
         assert_eq!(node_state(&c, "fresh").unwrap(), (0, None));
         delete_all(&c).unwrap();
         let t = node_state(&c, "fresh").unwrap().1.unwrap();
-        node_dropped(&c, "fresh", t).unwrap();
+        node_dropped(&c, "fresh", t, 0).unwrap();
         assert_eq!(node_state(&c, "fresh").unwrap(), (0, None));
         // Another Node, paired a long time later, is told the same time: no more.
         assert_eq!(node_state(&c, "later").unwrap().1, Some(t));

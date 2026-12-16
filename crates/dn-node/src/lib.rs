@@ -1234,8 +1234,8 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             Message::ActivityRequest { after, limit } => {
                 activity_messages::page(shared, after, limit)
             }
-            Message::ActivityDrop { before_ms } => {
-                activity_messages::drop_before(shared, &device, before_ms)
+            Message::ActivityDrop { age_ms } => {
+                activity_messages::drop_before(shared, &device, age_ms)
             }
             Message::ConnectServersRequest => connect_messages::list(shared),
             Message::ConnectServer { message, signature } => {
@@ -1849,24 +1849,33 @@ mod tests {
                 addr,
                 &stranger,
                 &node_key,
-                &[Message::ActivityDrop {
-                    before_ms: i64::MAX
-                }]
+                &[Message::ActivityDrop { age_ms: 0 }]
             )
             .await
             .is_err()
         );
 
-        // Told a time before every row: nothing goes (rows after the Delete stay).
+        // A Delete a century ago: nothing goes (rows after it stay).
         let replies = request(
             addr,
             &phone,
             &node_key,
-            &[Message::ActivityDrop { before_ms: 0 }, ask(0, 10)],
+            &[
+                Message::ActivityDrop {
+                    age_ms: 100 * 365 * 24 * 3600 * 1000,
+                },
+                ask(0, 10),
+            ],
         )
         .await
         .unwrap();
-        assert_eq!(replies[0], Message::ActivityDropped { removed: 0 });
+        assert_eq!(
+            replies[0],
+            Message::ActivityDropped {
+                removed: 0,
+                up_to_id: 0
+            }
+        );
         let Message::Activity { rows, .. } = &replies[1] else {
             panic!("expected activity, got {replies:?}");
         };
@@ -1875,16 +1884,15 @@ mod tests {
             addr,
             &phone,
             &node_key,
-            &[
-                Message::ActivityDrop {
-                    before_ms: i64::MAX,
-                },
-                ask(0, 10),
-            ],
+            &[Message::ActivityDrop { age_ms: 0 }, ask(0, 10)],
         )
         .await
         .unwrap();
-        assert_eq!(replies[0], Message::ActivityDropped { removed: 3 });
+        let Message::ActivityDropped { removed, up_to_id } = &replies[0] else {
+            panic!("expected a drop answer, got {replies:?}");
+        };
+        assert_eq!(*removed, 3);
+        assert!(*up_to_id > 0, "the highest dropped id comes back");
         let Message::Activity { rows, more } = &replies[1] else {
             panic!("expected activity, got {replies:?}");
         };

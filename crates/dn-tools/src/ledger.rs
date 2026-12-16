@@ -50,8 +50,8 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         "ALTER TABLE tool_ledger_runs ADD COLUMN key_hashed INTEGER;",
         // The device that answered a held call, as named when it answered (#940).
         "ALTER TABLE tool_activity ADD COLUMN via_device TEXT;",
-        // Per paired Node: the last of its activity rows copied here, and whether it still
-        // has to be told to drop its rows (#940).
+        // Per paired Node: the last of its activity rows copied here, and up to when it was
+        // told to drop its rows (#940).
         crate::activity::NODE_MIGRATION,
     ]
 }
