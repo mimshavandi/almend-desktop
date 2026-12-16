@@ -30,6 +30,20 @@ impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
     }
 }
 
+/// Runs a keychain call on Tokio's blocking pool and waits for it without holding a runtime
+/// worker. Async code uses this instead of calling the store directly: a keychain call can wait
+/// for a long time (a gnome-keyring unlock prompt waits for the person), and on a runtime thread
+/// that stalls every task on it (#949).
+pub async fn blocking<T: Send + 'static>(
+    store: &Arc<dyn SecretStore>,
+    f: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
+) -> Result<T, SecretError> {
+    let store = store.clone();
+    tokio::task::spawn_blocking(move || f(&*store))
+        .await
+        .map_err(|e| SecretError(format!("keychain task failed: {e}")))?
+}
+
 /// [`SecretStore`] over `dn-secrets` (OS keychain). dn-tools ids (`mcp.github.token`,
 /// `mcp.github.oauth`) map to `SecretId::mcp(id)`, i.e. keychain account `mcp/<id>`.
 ///
@@ -113,9 +127,85 @@ impl SecretStore for MemorySecretStore {
     }
 }
 
+/// A store that waits in every call until it is released, like a keychain waiting for the
+/// person to answer an unlock prompt, and notes which thread the call ran on. Tests of async
+/// code run on a current-thread runtime: a call made on the runtime's thread can never be
+/// released by another task there, so it times out instead (#949).
+#[cfg(test)]
+pub(crate) struct GatedStore {
+    inner: MemorySecretStore,
+    gate: Mutex<std::sync::mpsc::Receiver<()>>,
+    pub threads: Mutex<Vec<std::thread::ThreadId>>,
+}
+
+#[cfg(test)]
+impl GatedStore {
+    /// The store and the sender that lets one call through per message.
+    pub fn new() -> (Arc<Self>, std::sync::mpsc::Sender<()>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let store = Arc::new(Self {
+            inner: MemorySecretStore::new(),
+            gate: Mutex::new(rx),
+            threads: Mutex::default(),
+        });
+        (store, tx)
+    }
+
+    fn wait(&self) -> Result<(), SecretError> {
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().id());
+        self.gate
+            .lock()
+            .unwrap()
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .map_err(|_| SecretError("the keychain call was never released".into()))
+    }
+}
+
+#[cfg(test)]
+impl SecretStore for GatedStore {
+    fn get(&self, secret_id: &str) -> Result<Option<String>, SecretError> {
+        self.wait()?;
+        self.inner.get(secret_id)
+    }
+    fn set(&self, secret_id: &str, value: &str) -> Result<(), SecretError> {
+        self.wait()?;
+        self.inner.set(secret_id, value)
+    }
+    fn delete(&self, secret_id: &str) -> Result<(), SecretError> {
+        self.wait()?;
+        self.inner.delete(secret_id)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A waiting keychain call doesn't hold the runtime: another task on the same one-thread
+    /// runtime runs meanwhile and lets it through.
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocking_leaves_the_runtime_free_while_a_call_waits() {
+        let (store, release) = GatedStore::new();
+        let store: Arc<dyn SecretStore> = store;
+        let releaser = tokio::spawn(async move { release.send(()).unwrap() });
+        let got = blocking(&store, |s| s.get("mcp.x")).await;
+        releaser.await.unwrap();
+        assert_eq!(got.unwrap(), None);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn blocking_runs_the_call_off_the_runtime_thread() {
+        let (store, release) = GatedStore::new();
+        release.send(()).unwrap();
+        let dynstore: Arc<dyn SecretStore> = store.clone();
+        blocking(&dynstore, |s| s.get("mcp.x")).await.unwrap();
+        let threads = store.threads.lock().unwrap();
+        assert_eq!(threads.len(), 1);
+        assert_ne!(threads[0], std::thread::current().id());
+    }
 
     #[test]
     fn dn_secrets_adapter_round_trip() {

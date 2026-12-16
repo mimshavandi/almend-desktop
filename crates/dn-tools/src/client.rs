@@ -5,7 +5,7 @@
 //! *call* on its own: whether a call may be re-sent is the executor's decision
 //! ([`dn_core::capability::CapabilitySpec::retry_safe`]).
 
-use crate::config::{McpServerConfig, McpTransport, resolve_values};
+use crate::config::{McpServerConfig, McpTransport, resolve_values_async};
 use crate::error::{ToolError, ToolErrorKind};
 use crate::secrets::SecretStore;
 use rmcp::model::CallToolRequestParams;
@@ -632,7 +632,7 @@ impl McpClient {
                 sandbox,
             } => {
                 let prefix = format!("mcp.{}", self.config.id);
-                let resolved = resolve_values(&prefix, env, self.secrets.as_ref())?;
+                let resolved = resolve_values_async(&prefix, env, &self.secrets).await?;
                 self.remember_secrets(env, &resolved);
                 let (mut cmd, proxy, handoff) = match sandbox {
                     StdioSandbox::Sandboxed(s) => {
@@ -755,7 +755,7 @@ impl McpClient {
                 use rmcp::transport::streamable_http_client::StreamableHttpClientTransportConfig;
                 let prefix = format!("mcp.{}", self.config.id);
                 let mut custom = HashMap::new();
-                let resolved = resolve_values(&prefix, headers, self.secrets.as_ref())?;
+                let resolved = resolve_values_async(&prefix, headers, &self.secrets).await?;
                 self.remember_secrets(headers, &resolved);
                 for (name, value) in resolved {
                     let n = reqwest::header::HeaderName::from_bytes(name.as_bytes())
