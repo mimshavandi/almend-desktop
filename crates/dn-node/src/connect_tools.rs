@@ -50,8 +50,11 @@ impl ConnectTools {
         // The gate's requests go nowhere: a Node asks nobody at the time of a call. A job's
         // call is held and answered by a desktop, and runs with that answer's approval.
         let (gate, _requests) = ApprovalGate::new(1);
+        let exec = Arc::new(Executor::new(Arc::new(gate), Arc::new(Mutex::new(ledger))));
+        // The key that hashes a write's arguments for the ledger lives in the Node's keystore.
+        exec.set_activity_key_store(Arc::new(dn_tools::DnSecrets(secrets.clone())));
         Arc::new(Self {
-            exec: Arc::new(Executor::new(Arc::new(gate), Arc::new(Mutex::new(ledger)))),
+            exec,
             db,
             secrets,
             node,

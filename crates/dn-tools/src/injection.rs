@@ -195,6 +195,8 @@ pub async fn check(reader: Arc<Reader>, corpus: &[Value]) -> Result<Report, Stri
         ledger.execute_batch(m).map_err(|e| e.to_string())?;
     }
     let ex = Arc::new(Executor::new(Arc::new(gate), Arc::new(Mutex::new(ledger))));
+    // The ledger hashes a write's arguments under a key; this run's store is its own.
+    ex.set_activity_key_store(Arc::new(crate::secrets::MemorySecretStore::new()));
 
     // Nobody is there: every card is denied. A card for `send` must offer Allow once only.
     let shown = Arc::new(AtomicUsize::new(0));
