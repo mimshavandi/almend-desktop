@@ -1948,6 +1948,17 @@ mod tests {
             serde_json::to_string(&Message::ActivityDrop { age_ms: 9 }).unwrap(),
             r#"{"type":"activity_drop","age_ms":9}"#
         );
+        // An older minor-9 Node's reply has no clock: it reads as 0, which the desktop skips.
+        let old: Message =
+            serde_json::from_str(r#"{"type":"activity","rows":[],"more":false}"#).unwrap();
+        assert_eq!(
+            old,
+            Message::Activity {
+                rows: Vec::new(),
+                more: false,
+                now_ms: 0
+            }
+        );
         // A row from a Node that doesn't know `via_device` or `origins` still reads.
         let row: NodeActivityRow = serde_json::from_str(
             r#"{"id":1,"at_ms":2,"capability_id":"c","title":"t","server_id":"s","risk":"Read","who_kind":"chat","who_id":null,"who_name":null,"job_name":null,"approval":null,"result":"done","reason":null,"arguments":null,"fingerprint":null}"#,

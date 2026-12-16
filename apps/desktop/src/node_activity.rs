@@ -82,9 +82,10 @@ pub(crate) async fn copy_pages(
 ) -> Result<(), dn_sync::SyncError> {
     for _ in 0..MAX_PAGES {
         let (rows, more, node_now) = source.page(after).await?;
-        let offset = node_now - dn_store::now_ms();
-        if node_now != 0 && offset.abs() > MAX_CLOCK_OFFSET_MS {
-            let hours = offset.abs() / 3_600_000;
+        // The Node's number is untrusted: no arithmetic that can overflow.
+        let offset = node_now.saturating_sub(dn_store::now_ms());
+        if node_now != 0 && offset.unsigned_abs() > MAX_CLOCK_OFFSET_MS as u64 {
+            let hours = offset.unsigned_abs() / 3_600_000;
             return Err(dn_sync::SyncError::Refused(format!(
                 "The Node's clock is {hours} hours {} this computer's. Set it right; its activity isn't copied until then.",
                 if offset > 0 { "ahead of" } else { "behind" }
@@ -177,6 +178,8 @@ mod tests {
     struct Fake {
         asked: Vec<i64>,
         node_now_offset_ms: i64,
+        /// What the Node says its clock is, in place of now plus the offset.
+        node_now: Option<i64>,
     }
 
     impl Pages for Fake {
@@ -185,7 +188,9 @@ mod tests {
             after: i64,
         ) -> Result<(Vec<NodeActivityRow>, bool, i64), dn_sync::SyncError> {
             self.asked.push(after);
-            let now = dn_store::now_ms() + self.node_now_offset_ms;
+            let now = self
+                .node_now
+                .unwrap_or_else(|| dn_store::now_ms() + self.node_now_offset_ms);
             Ok(match after {
                 0 => (vec![wire_row(1), wire_row(2)], true, now),
                 2 => (vec![wire_row(3)], false, now),
@@ -209,6 +214,7 @@ mod tests {
             let mut src = Fake {
                 asked: Vec::new(),
                 node_now_offset_ms: 0,
+                node_now: None,
             };
             let mut done = Copied::default();
             copy_pages(&exec, "node-a", 0, &mut src, &mut done)
@@ -231,6 +237,7 @@ mod tests {
                 let mut src = Fake {
                     asked: Vec::new(),
                     node_now_offset_ms: offset,
+                    node_now: None,
                 };
                 let mut done = Copied::default();
                 let err = copy_pages(&exec, "node-a", 0, &mut src, &mut done)
@@ -247,6 +254,41 @@ mod tests {
             let mut src = Fake {
                 asked: Vec::new(),
                 node_now_offset_ms: 3_600_000,
+                node_now: None,
+            };
+            let mut done = Copied::default();
+            copy_pages(&exec, "node-a", 0, &mut src, &mut done)
+                .await
+                .unwrap();
+            assert_eq!(done.rows, 3);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_hostile_clock_value_is_refused_without_overflowing_and_a_missing_one_is_skipped() {
+        let dir = std::env::temp_dir().join(format!("dn-app-node-hostile-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (_st, exec) = state_executor(&dir);
+            for hostile in [i64::MIN, i64::MAX] {
+                let mut src = Fake {
+                    asked: Vec::new(),
+                    node_now_offset_ms: 0,
+                    node_now: Some(hostile),
+                };
+                let mut done = Copied::default();
+                let err = copy_pages(&exec, "node-a", 0, &mut src, &mut done)
+                    .await
+                    .unwrap_err();
+                assert!(matches!(err, dn_sync::SyncError::Refused(_)), "{hostile}");
+                assert_eq!(done.rows, 0);
+            }
+            // An older minor-9 Node sends no clock (0): the check is skipped, rows copy.
+            let mut src = Fake {
+                asked: Vec::new(),
+                node_now_offset_ms: 0,
+                node_now: Some(0),
             };
             let mut done = Copied::default();
             copy_pages(&exec, "node-a", 0, &mut src, &mut done)
