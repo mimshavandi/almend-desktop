@@ -736,15 +736,16 @@ pub(crate) mod tests {
                 if f.code == rusqlite::ErrorCode::DatabaseBusy)
         };
 
-        // What `unchecked_transaction` did: read, the other connection writes, then ours can't.
-        let tx = a.unchecked_transaction().unwrap();
-        let _: i64 = tx
+        // A deferred transaction (what `unchecked_transaction` was): read, the other connection
+        // writes, then ours can't.
+        a.execute_batch("BEGIN DEFERRED").unwrap();
+        let _: i64 = a
             .query_row("SELECT count(*) FROM probe", [], |r| r.get(0))
             .unwrap();
         b.execute("INSERT INTO probe VALUES (1)", []).unwrap();
-        let err = tx.execute("INSERT INTO probe VALUES (2)", []).unwrap_err();
+        let err = a.execute("INSERT INTO probe VALUES (2)", []).unwrap_err();
         assert!(busy(&err), "{err}");
-        drop(tx);
+        a.execute_batch("ROLLBACK").unwrap();
 
         // `write_tx`: the other connection can't write while ours is open; ours then does.
         let tx = write_tx(&a).unwrap();

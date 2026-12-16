@@ -2,7 +2,10 @@
 // executes artifact content; it only places it into this document, escaped where it is data.
 
 import importMap from "runtime:importmap";
+import paperTokens from "runtime:tokens";
 import type { ArtifactFile, ArtifactType } from "./types";
+import { drawDoc } from "./doc-html";
+import { escapeHtml } from "./escape";
 
 /**
  * Where the library set is served (ADR-0024 §3): the artifact origin's `/lib/`, as
@@ -65,9 +68,7 @@ export function jsonForHtml(value: unknown): string {
     .replace(/\u2029/g, "\\u2029");
 }
 
-export function escapeHtml(s: string): string {
-  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
-}
+export { escapeHtml };
 
 /** Inline `<script>` text must not contain `</script` (built runtimes are checked at build time). */
 function inlineScript(code: string, attrs = ""): string {
@@ -92,6 +93,23 @@ pre, code { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; }
 pre { overflow: auto; padding: 12px; border-radius: 6px; background: rgba(127,127,127,.12); }
 table { border-collapse: collapse; } th, td { border: 1px solid rgba(127,127,127,.4); padding: 4px 8px; }
 img { max-width: 100%; }
+`;
+
+// A typed document is always a light paper page, whatever the app's theme (A.3); its look comes
+// from the design tokens (light values), never from the document.
+const PAPER_CSS = `
+body { margin: 0; padding: var(--dn-space-6) var(--dn-space-4); background: var(--dn-color-bg); color: var(--dn-color-text); font: var(--dn-text-md)/1.6 var(--dn-font-sans); }
+article { box-sizing: border-box; max-width: 760px; margin: 0 auto; padding: var(--dn-space-12) var(--dn-space-12); background: var(--dn-color-surface); border-radius: var(--dn-radius-md); box-shadow: var(--dn-shadow-1); overflow-wrap: anywhere; }
+h1 { font-size: var(--dn-text-2xl); line-height: 1.25; margin: 0 0 .6em; } h2 { font-size: var(--dn-text-xl); margin: 1.4em 0 .5em; } h3 { font-size: var(--dn-text-lg); margin: 1.2em 0 .4em; } h4 { font-size: var(--dn-text-md); margin: 1.1em 0 .3em; }
+p { margin: 0 0 .9em; } ul, ol { margin: 0 0 .9em; padding-left: 1.5em; }
+table { border-collapse: collapse; width: 100%; margin: 0 0 1em; } th, td { border: 1px solid var(--dn-color-border); padding: var(--dn-space-2) var(--dn-space-3); text-align: left; vertical-align: top; } th { background: var(--dn-color-surface-sunken); }
+blockquote { margin: 0 0 .9em; padding-left: 1em; border-left: 3px solid var(--dn-color-border-strong); color: var(--dn-color-text-muted); }
+pre { overflow: auto; margin: 0 0 1em; padding: var(--dn-space-3); border-radius: var(--dn-radius-md); background: var(--dn-color-code-bg); font: var(--dn-text-sm)/1.5 var(--dn-font-mono); } code { font: .9em var(--dn-font-mono); } pre code { font-size: var(--dn-text-sm); }
+.callout { margin: 0 0 1em; padding: var(--dn-space-3) var(--dn-space-4); border-radius: var(--dn-radius-md); border: 1px solid var(--dn-color-accent); background: var(--dn-color-accent-soft); } .callout.warning { border-color: var(--dn-color-warning); background: var(--dn-color-warning-soft); } .callout .label { display: block; margin-bottom: var(--dn-space-1); }
+.link, .cite { color: var(--dn-color-accent-text); } .link { text-decoration: underline; } .refs ol { padding-left: 1.5em; } .refs .url { color: var(--dn-color-text-subtle); }
+.image { display: flex; align-items: center; justify-content: center; height: 120px; margin: 0 0 .5em; background: var(--dn-color-surface-sunken); color: var(--dn-color-text-subtle); border-radius: var(--dn-radius-md); } figure { margin: 0 0 1em; }
+hr { border: 0; border-top: 1px solid var(--dn-color-border); margin: 1.5em 0; } .page-break { border-top: 1px dashed var(--dn-color-border-strong); margin: 1.5em 0; break-after: page; }
+@media print { body { background: var(--dn-color-surface); padding: 0; } article { box-shadow: none; max-width: none; padding: 0; } }
 `;
 
 const CODE_CSS = `
@@ -167,9 +185,11 @@ export function buildDocument(type: ArtifactType, content: string, rt: Runtimes,
       return `${head}<style>${RENDERED_CSS}${CENTER_CSS}</style></head><body><div id="root"></div>${data()}${renderer()}</body></html>`;
     case "react":
       return `${head}</head><body><div id="root"></div>${data()}${files()}${renderer()}</body></html>`;
-    case "doc":
-      // Typed documents are drawn by the app from validated data (ADR-0024 Amendment A), never
-      // built as a page here: failing loudly keeps a Doc from ever being shown as HTML.
-      throw new Error("a Doc is not built as a page");
+    case "doc": {
+      // A typed document is drawn from checked data by our own code (ADR-0024 Amendment A): no
+      // artifact script runs, and the text is escaped on the way in. A malformed one throws.
+      const d = drawDoc(content);
+      return `${head.replace("<html>", `<html lang="${escapeHtml(d.lang)}">`)}<title>${escapeHtml(d.title)}</title><style>${paperTokens}${PAPER_CSS}</style></head><body><article>${d.html}</article></body></html>`;
+    }
   }
 }

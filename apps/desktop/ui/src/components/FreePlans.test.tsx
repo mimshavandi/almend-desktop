@@ -90,3 +90,33 @@ describe("FreePlansCard", () => {
     expect(hostsLine(null)).toBe("Host not known");
   });
 });
+
+describe("the Gemini key row in Providers", () => {
+  it("asks for the region and warns before saving, like the free-plan setup", async () => {
+    const { ProviderRow } = await import("./SettingsView");
+    const api = createMockApi();
+    const catalog = await api.listModels();
+    const setKey = vi.spyOn(api, "setProviderKey");
+    render(
+      <TooltipProvider>
+        <ToastProvider>
+          <ProviderRow
+            api={api}
+            catalog={catalog}
+            provider={{ id: "gemini", name: "Google Gemini", key: "none" } as never}
+            onCatalog={() => undefined}
+          />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    fireEvent.change(screen.getByLabelText("Google Gemini"), { target: { value: "AIza-test" } });
+    await screen.findByText("Where are you?");
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(await screen.findByText("Say where you are first.")).toBeTruthy();
+    fireEvent.click(screen.getByLabelText("Elsewhere"));
+    fireEvent.click(screen.getByRole("button", { name: "Save key" }));
+    expect(setKey).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "Use it anyway" }));
+    await waitFor(() => expect(setKey).toHaveBeenCalledWith("gemini", "AIza-test"));
+  });
+});

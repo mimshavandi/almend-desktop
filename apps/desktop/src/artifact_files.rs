@@ -14,6 +14,11 @@ pub const MAX_OPEN_BYTES: u64 = 20 * 1024 * 1024;
 pub const MAX_SAVE_BYTES: usize = 20 * 1024 * 1024;
 /// How long an artifact waits after the person cancels a dialog before it may ask again.
 pub const PAUSE_AFTER_CANCEL: Duration = Duration::from_secs(5);
+/// How long it waits after the person picked something: the next dialog can't follow at once.
+pub const PAUSE_AFTER_PICK: Duration = Duration::from_secs(2);
+/// Each dialog in a run doubles the pause, up to this; a quiet minute starts the run over.
+pub const PAUSE_MAX: Duration = Duration::from_secs(60);
+pub const PAUSE_RESET: Duration = Duration::from_secs(60);
 /// The longest file name the host accepts, in characters.
 const MAX_NAME: usize = 100;
 
@@ -317,12 +322,12 @@ pub fn save_confirm_text(name: &SaveName, bytes: u64, title: &str) -> String {
 pub enum DialogRefused {
     /// A dialog of this artifact is already open.
     InFlight,
-    /// The person cancelled one a moment ago.
+    /// The person answered one a moment ago.
     Paused,
 }
 
-/// One dialog at a time per artifact, and a pause after a cancel, so an artifact can't stack
-/// dialogs or nag.
+/// One dialog at a time per artifact, and a pause after every dialog (longer after a cancel, and
+/// doubling in a run of them), so an artifact can't stack dialogs or nag.
 #[derive(Default)]
 pub struct Dialogs(Arc<Mutex<HashMap<Id, Slot>>>);
 
@@ -330,6 +335,26 @@ pub struct Dialogs(Arc<Mutex<HashMap<Id, Slot>>>);
 struct Slot {
     open: bool,
     paused_until: Option<Instant>,
+    /// Dialogs answered in the current run.
+    run: u32,
+}
+
+impl Slot {
+    fn answered(&mut self, now: Instant, base: Duration) {
+        // Quiet means a minute with no dialog after the previous pause ran out (measured from its
+        // end, not its start, or a 60 s pause would end every run).
+        if self
+            .paused_until
+            .is_none_or(|t| now.saturating_duration_since(t) > PAUSE_RESET)
+        {
+            self.run = 0;
+        }
+        self.run = self.run.saturating_add(1);
+        let pause = base
+            .saturating_mul(1u32 << (self.run - 1).min(16))
+            .min(PAUSE_MAX);
+        self.paused_until = Some(now + pause);
+    }
 }
 
 impl Dialogs {
@@ -351,18 +376,27 @@ impl Dialogs {
     }
 }
 
-/// The artifact's open dialog. Dropping it frees the slot; [`Self::cancelled`] also starts the
-/// pause.
+/// The artifact's open dialog. Dropping it frees the slot; [`Self::cancelled`] and
+/// [`Self::picked`] also start the pause.
 pub struct DialogGuard {
     map: Arc<Mutex<HashMap<Id, Slot>>>,
     artifact: Id,
 }
 
 impl DialogGuard {
-    /// The person cancelled: the artifact may not ask again for [`PAUSE_AFTER_CANCEL`].
+    /// The person cancelled: the artifact may not ask again for [`PAUSE_AFTER_CANCEL`] (more in a run).
     pub fn cancelled(self, now: Instant) {
+        self.ended(now, PAUSE_AFTER_CANCEL);
+    }
+
+    /// The person picked a file or place: a shorter pause, [`PAUSE_AFTER_PICK`] (more in a run).
+    pub fn picked(&self, now: Instant) {
+        self.ended(now, PAUSE_AFTER_PICK);
+    }
+
+    fn ended(&self, now: Instant, base: Duration) {
         let mut map = self.map.lock().unwrap_or_else(|p| p.into_inner());
-        map.entry(self.artifact).or_default().paused_until = Some(now + PAUSE_AFTER_CANCEL);
+        map.entry(self.artifact).or_default().answered(now, base);
     }
 }
 
@@ -393,7 +427,7 @@ fn refused(r: DialogRefused) -> BridgeError {
         DialogRefused::InFlight => err("busy", "A file dialog for this artifact is already open"),
         DialogRefused::Paused => err(
             "cancelled",
-            "The person just cancelled a file dialog: try again in a few seconds",
+            "A file dialog just closed: try again in a few seconds",
         ),
     }
 }
@@ -487,6 +521,7 @@ pub async fn open(
         guard.cancelled(Instant::now());
         return Err(err("cancelled", "The person didn't pick a file"));
     };
+    guard.picked(Instant::now());
     // The person's yes may have been taken back while the dialog was open.
     recheck(alive).await?;
     tauri::async_runtime::spawn_blocking(move || read_picked(&picked))
@@ -666,6 +701,7 @@ pub async fn save(
         guard.cancelled(Instant::now());
         return Ok(json!({ "saved": false }));
     };
+    guard.picked(Instant::now());
     // The grant, the consent and the render may have changed while the dialogs were open.
     recheck(alive).await?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -794,28 +830,56 @@ mod tests {
     }
 
     #[test]
-    fn one_dialog_at_a_time_and_a_pause_after_a_cancel() {
+    fn one_dialog_at_a_time_and_a_pause_after_every_dialog() {
         let dialogs = Dialogs::default();
         let (a, b) = (Id::new(), Id::new());
         let t0 = Instant::now();
         let first = dialogs.begin(a, t0).unwrap();
         assert_eq!(dialogs.begin(a, t0).err(), Some(DialogRefused::InFlight));
         // Another artifact isn't held up.
-        let other = dialogs.begin(b, t0).unwrap();
-        drop(other);
-        // Answered (not cancelled): free again at once.
+        drop(dialogs.begin(b, t0).unwrap());
+        // Picked: a short pause, then free.
+        first.picked(t0);
         drop(first);
-        let second = dialogs.begin(a, t0).unwrap();
-        // Cancelled: paused for a while, then free.
-        second.cancelled(t0);
         assert_eq!(dialogs.begin(a, t0).err(), Some(DialogRefused::Paused));
+        let t1 = t0 + PAUSE_AFTER_PICK;
+        let second = dialogs.begin(a, t1).unwrap();
+        // Cancelled second in the run: 5 s doubled.
+        second.cancelled(t1);
+        let doubled = PAUSE_AFTER_CANCEL * 2;
         assert_eq!(
             dialogs
-                .begin(a, t0 + PAUSE_AFTER_CANCEL - Duration::from_millis(1))
+                .begin(a, t1 + doubled - Duration::from_millis(1))
                 .err(),
             Some(DialogRefused::Paused)
         );
-        assert!(dialogs.begin(a, t0 + PAUSE_AFTER_CANCEL).is_ok());
+        let t2 = t1 + doubled;
+        assert!(dialogs.begin(a, t2).is_ok());
+    }
+
+    #[test]
+    fn the_pause_is_capped_and_a_quiet_minute_starts_the_run_over() {
+        let mut slot = Slot::default();
+        let mut now = Instant::now();
+        for _ in 0..40 {
+            slot.answered(now, PAUSE_AFTER_CANCEL);
+            assert!(slot.paused_until.unwrap() <= now + PAUSE_MAX);
+            now = slot.paused_until.unwrap();
+        }
+        // Each dialog ends a little after the last pause ran out: dialogs 7 to 10 stay at 60 s.
+        let mut slot = Slot::default();
+        let mut now = Instant::now();
+        let mut pauses = Vec::new();
+        for _ in 0..12 {
+            slot.answered(now, PAUSE_AFTER_CANCEL);
+            pauses.push(slot.paused_until.unwrap() - now);
+            now = slot.paused_until.unwrap() + Duration::from_millis(5);
+        }
+        assert_eq!(&pauses[..5], &[5, 10, 20, 40, 60].map(Duration::from_secs));
+        assert!(pauses[4..].iter().all(|p| *p == PAUSE_MAX), "{pauses:?}");
+        now = slot.paused_until.unwrap() + PAUSE_RESET + Duration::from_secs(1);
+        slot.answered(now, PAUSE_AFTER_PICK);
+        assert_eq!(slot.paused_until.unwrap(), now + PAUSE_AFTER_PICK);
     }
 
     #[test]

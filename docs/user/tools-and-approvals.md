@@ -14,10 +14,15 @@ Almend checks the list's signature before showing it. If the check fails, the li
 
 Go to **Settings → Tools** and select **Add tool server**. Give it a name; the ID is suggested from the name and can't change later. Then choose where it runs:
 
-- **On this computer (a program Almend starts):** enter the command, its arguments and any environment variables. The program runs with your permissions, so add only programs you trust.
+- **On this computer (a program Almend starts):** enter the command, its arguments and any environment variables, then choose how it runs (see below).
 - **Remote (an HTTPS address):** enter the server address and any headers. If the server needs you to sign in with an account, turn on **Sign in with the server's account (OAuth)**.
 
 Mark a variable or header as secret, such as an API token, and its value goes into your system keychain. It is never shown again; leave a saved one empty to keep it. Names that look like secrets are marked secret for you.
+
+**How it runs.** Under **How it runs**, **Sandboxed** is selected for a new server. A sandboxed server can read only the folders you list (and its own program's folder), write only in its own folder, and reach only the hosts you list; with none, it has no internet. The other choice, **Run without sandbox**, is labelled "Runs with your full access": the program can read and change your files and reach the internet, like any program you start yourself. Choose it only for a program you trust, and it's never chosen for you. A server added in an earlier version, before the sandbox existed, asks you to choose before it can start.
+
+- **macOS and Linux:** the sandbox works on macOS, and on Linux with kernel 6.2 or later (Landlock ABI 3) with Landlock switched on. On an older kernel, or one with Landlock off or not built in, it says so and doesn't start the server.
+- **Windows:** there is no sandbox yet, so a sandboxed server doesn't start there. Remote servers work as before.
 
 Select **Add tool server** to save. The server connects, and its row shows **Connected** with the number of tools, or why it failed.
 
@@ -53,7 +58,7 @@ Each server's row has a **More actions** menu (the … button):
 
 - **Edit** changes a server's settings. If its address or program changes, type its secrets again.
 - **Reconnect** tries again after a server failed.
-- **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Always allow in this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
+- **Remove** stops the server and deletes its settings, the secrets and sign-in saved for it in your keychain, its tool choices, and the "Allow for this chat" approvals for its tools. For 10 seconds, **Undo** on the message that appears puts it all back and connects the server again. Chats that used its tools keep their history.
 
 ## What asks first
 
@@ -93,7 +98,7 @@ Almend remembers each tool as it was when you marked it reviewed. When you add a
 When a tool needs your OK, a card appears in the chat. It shows what the tool will do, its risk badge, and the exact arguments it will receive. Then choose:
 
 - **Allow once** (⌘↵, Ctrl+Enter on Windows and Linux): run it this time.
-- **Always allow in this chat**: don't ask again for this tool in this chat. It's offered only for tools that change local data.
+- **Allow for this chat (8 hours)**: don't ask again for this tool in this chat. It's offered only for tools that change local data. It ends after 8 hours (the time the computer sleeps counts), when you switch the chat to another model or provider (a notice says "Allowed tools were reset because the model changed"), when the tool's risk or approval setting changes, when you remove the server, and when Almend restarts.
 - **Deny** (Esc): don't run it.
 
 Nothing runs without an answer. If you don't answer within 10 minutes, the request expires and the tool doesn't run. If a different chat is waiting for your approval, a message at the top offers **Open chat**.
@@ -116,3 +121,12 @@ A tool server you add to run in the sandbox reads only the folders you list and 
 
 A folder that holds one of these places (say `~/.config`) is allowed, and the prompt that asks before the server starts says that it holds them. The list is a safety net for a mistaken choice, not a guarantee: it is fixed, and a secret kept anywhere else isn't covered. Choose the smallest folder the server needs. The list lives in one place in the app, `SENSITIVE` in `apps/desktop/src/sandbox.rs`.
 
+
+## Activity
+
+In Settings, the Activity card below Privacy lists what your tools did, newest first: when, which tool and service, who asked (a chat or an add-on), how it was allowed, and whether it worked. Reads are listed too. A refused or failed call says why in one line. Each row shows a shortened line of what the tool was given, and **Show** reveals the rest.
+
+- It is kept on this computer for 90 days, then dropped. A deleted chat takes its entries with it, and **Delete activity** removes all of them.
+- The text a tool returned is never kept. Secrets are removed from what it was given: the values its tool server knows, anything shaped like a known key or token (for example a GitHub or Stripe key), a password in a web address, an `Authorization` header or `Bearer` token, `name=value` pairs for names such as `api_key`, `token`, `secret` and `password` (a value of fewer than four characters is kept), and anything under an argument named like a password or token. A secret in a shape we don't recognise can still be kept, so don't paste one into a chat.
+- For a sensitive tool, only a fingerprint of what it was given is kept, unless you turn on **Keep full text for sensitive tools**. Turning it off again removes the text already kept.
+- If a call couldn't be added to the list, a message above it says how many since Almend started or the list was last deleted. The tool still ran.

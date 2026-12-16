@@ -107,6 +107,10 @@ struct Report {
     model: serde_json::Value,
     machine: serde_json::Value,
     options: Option<dn_inference::LoadOptions>,
+    /// Whether this llama.cpp build can run layers on a GPU here, as it detected at start
+    /// (`options` is only what was asked for). `false`: every layer ran on the CPU.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    gpu_offload: Option<bool>,
     load_ms: Option<f64>,
     n_prompt: u32,
     n_gen: u32,
@@ -420,6 +424,7 @@ async fn run_local(a: &BenchArgs) -> Result<Report, String> {
         model,
         machine: machine_json(),
         options: Some(opts),
+        gpu_offload: Some(LlamaCppBackend::supports_gpu()),
         load_ms: Some(load_ms),
         n_prompt: a.n_prompt,
         n_gen: a.n_gen,
@@ -477,6 +482,7 @@ async fn run_endpoint(a: &BenchArgs, ep: &str) -> Result<Report, String> {
         model,
         machine: machine_json(),
         options: None,
+        gpu_offload: None,
         load_ms: None,
         n_prompt: a.n_prompt,
         n_gen: a.n_gen,

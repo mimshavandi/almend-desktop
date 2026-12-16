@@ -438,12 +438,28 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* ---------- local models (download rows, §4) ---------- */
 .local-row { align-items: flex-start; }
 .local-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
-.local-license { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1); }
-.local-license code { font-size: var(--dn-text-xs); }
-.local-actions { flex-direction: column; align-items: flex-end; padding-top: 0; }
+/* The model-card line stays on one line: the address shrinks with an ellipsis (its full text is
+   the tooltip) and the copy button keeps its place after it. */
+.local-license { display: flex; align-items: center; gap: var(--dn-space-1); min-width: 0; }
+.local-license-text { flex: none; max-width: 100%; }
+.local-license code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dn-text-xs); }
+.local-license .dn-iconbtn { flex: none; }
+.local-actions { flex-wrap: wrap; justify-content: flex-end; align-items: center; padding-top: 0; }
+.local-actions:empty { display: none; }
 .local-blocked { display: inline-flex; align-items: center; gap: var(--dn-space-1); }
+/* The in-progress line (design-system §4): bar, size and time, then the icon-only controls, on
+   one line across the whole row, so its right edge is the right edge of the action column. */
+.dl-strip { container-type: inline-size; flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1) var(--dn-space-2); min-width: 0; }
+.dl-strip .dl-text { flex: none; white-space: nowrap; }
+.dl-strip .dl-text-fill { flex: 1 1 auto; white-space: normal; }
+/* Too narrow for one line (200 % zoom): the bar and the controls keep line one, the size and time go below. */
+@container (max-width: 28rem) {
+  .dl-strip .dl-text:not(.dl-text-fill) { order: 1; flex: 0 0 100%; white-space: normal; }
+}
 .dl-progress { display: grid; gap: var(--dn-space-1); margin-top: var(--dn-space-1); }
+.dl-controls { display: inline-flex; flex: none; gap: var(--dn-space-1); margin-left: auto; }
 .dl-bar {
+  flex: 1 1 calc(var(--dn-space-16) * 2); min-width: var(--dn-space-16);
   height: var(--dn-space-2); border-radius: var(--dn-radius-full);
   background: var(--dn-color-surface-sunken); overflow: hidden;
 }
@@ -626,6 +642,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .mcp-how > label { display: flex; align-items: center; gap: var(--dn-space-2); }
 .mcp-how-body { display: grid; gap: var(--dn-space-3); padding-left: var(--dn-space-6); }
 .mcp-warn-note { font-size: var(--dn-text-sm); color: var(--dn-color-warning-text, var(--dn-color-text-muted)); }
+.dn-mono { font-family: var(--dn-font-mono); overflow-wrap: anywhere; }
 .mcp-mono { font-family: var(--dn-font-mono); font-size: var(--dn-text-sm); overflow-wrap: anywhere; }
 .mcp-folder, .mcp-chip { display: flex; align-items: center; justify-content: space-between; gap: var(--dn-space-2); }
 .mcp-blocked-chips { display: grid; gap: var(--dn-space-1); }
@@ -890,3 +907,25 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .addon-view-draft-body { border: 1px solid var(--dn-color-border); border-radius: var(--dn-radius-md); padding: var(--dn-space-3); white-space: pre-wrap; overflow-wrap: anywhere; }
 .addon-view-draft-body .diff-add { background: var(--dn-color-success-soft); }
 .addon-view-draft-body .diff-del { text-decoration: line-through; }
+
+/* The chat's own model in the header (#878, Design System ChatModelPicker). */
+.model-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--dn-space-1);
+  padding: var(--dn-space-1);
+  border: 1px solid var(--dn-color-border);
+  border-radius: var(--dn-radius-md);
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.model-picker:disabled { cursor: default; opacity: 0.6; }
+.model-picker-menu { min-width: 300px; max-width: 380px; }
+.model-picker-group { display: grid; gap: var(--dn-space-1); padding: var(--dn-space-2) var(--dn-space-2) var(--dn-space-1); }
+.model-picker-name { font-size: var(--dn-text-sm); font-weight: 600; }
+.model-picker-use { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
+.model-picker-item { align-items: flex-start; }
+.model-picker-off { color: var(--dn-color-text-muted); }
+.model-switch { text-align: center; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); margin: var(--dn-space-2) 0; }

@@ -22,6 +22,8 @@ mod addon_messages;
 pub mod addons;
 pub mod config;
 mod connect_messages;
+mod connect_signin;
+mod connect_tools;
 pub mod consent;
 mod held_messages;
 // The control channel is a Unix socket; Windows has none yet (#261).
@@ -160,6 +162,8 @@ pub struct Node {
     /// Asks the licence loop to check again now (after `dn node licence add`).
     recheck: Arc<Notify>,
     addon_grants: AddonGrants,
+    signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
 }
 
 /// Each add-on of this build, with its live grants (ADR-0014 §6a).
@@ -191,6 +195,19 @@ struct SignedExtras {
 }
 
 impl AddonEntry {
+    /// Whether its consent in force holds the origin `mcp:<server>`.
+    fn grants_origin(&self, server: &str) -> bool {
+        let Ok(origin) = dn_core::origin::OriginId::mcp(server) else {
+            return false;
+        };
+        self.extras
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .origins
+            .iter()
+            .any(|o| o.origin == origin)
+    }
+
     /// Puts a consent in force: grants, origins and cloud choice in one step, with the
     /// database still held by the caller.
     fn set_in_force(&self, grants: dn_plugin_api::Grants, extras: SignedExtras) {
@@ -287,6 +304,7 @@ impl Node {
                 MigrationSet::new("jobs", dn_jobs::migrations()),
                 MigrationSet::new("app_addons", dn_addons::store::migrations()),
                 MigrationSet::new("connect", dn_connect::store::migrations()),
+                MigrationSet::new("tool_ledger", dn_tools::migrations()),
             ],
         )
         .map_err(|e| format!("couldn't open the Node's database: {e}"))?;
@@ -387,6 +405,28 @@ impl Node {
                 .clone()
                 .map(|m| models.source(m, config.addon_models.background_checked.clone())),
         );
+        // The Connect servers' tools: their own connection for the side-effect ledger.
+        let ledger = dn_store::open_connection(&data_dir.join(config::DATABASE_FILE))
+            .map_err(|e| format!("couldn't open the tool ledger: {e}"))?;
+        if let Err(e) = dn_tools::ledger::mark_interrupted(&ledger) {
+            eprintln!("dn node: couldn't check the tool ledger: {e}");
+        }
+        let tools = connect_tools::ConnectTools::new(
+            db.clone(),
+            ledger,
+            store.clone() as Arc<dyn SecretStore>,
+            keys.id(),
+        );
+        // What the add-ons' jobs ask of the connected services is recorded here, like the
+        // desktop's (#976), so it can be listed and copied to a desktop.
+        tools
+            .record_activity(
+                dn_store::open_connection(&data_dir.join(config::DATABASE_FILE))
+                    .map_err(|e| format!("couldn't open the activity record: {e}"))?,
+            )
+            .map_err(|e| format!("couldn't start the activity record: {e}"))?;
+        tools.set_addons(addon_grants.clone());
+        backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
         let scheduler = Arc::new(Scheduler::new(job_host, jobs, db.clone(), clock));
         let keys = Arc::new(keys);
@@ -441,6 +481,8 @@ impl Node {
             licence: Arc::new(licence::Gate::new(licence_status)),
             recheck: Arc::new(Notify::new()),
             addon_grants,
+            signins: Default::default(),
+            tools,
         })
     }
 
@@ -485,6 +527,8 @@ impl Node {
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
+                signins: self.signins.clone(),
+                tools: self.tools.clone(),
             });
             tokio::spawn(control::serve(
                 self.control,
@@ -541,6 +585,8 @@ impl Node {
                 recheck: self.recheck.clone(),
                 addon_grants: self.addon_grants.clone(),
                 scheduler: self.scheduler.clone(),
+                signins: self.signins.clone(),
+                tools: self.tools.clone(),
             };
             tokio::spawn(async move {
                 handle(stream, peer, &shared).await;
@@ -550,10 +596,25 @@ impl Node {
         #[cfg(unix)]
         control.abort();
         licence_stop.notify_one();
-        licence_loop
+        let ended = licence_loop
             .await
-            .map_err(|e| format!("the licence check failed: {e}"))?
+            .map_err(|e| format!("the licence check failed: {e}"))?;
+        // Activity rows still queued are written before the Node stops (bounded), so a stop
+        // doesn't lose calls uncounted.
+        if !flush_activity_at_stop(&self.tools).await {
+            eprintln!("dn node: some activity rows couldn't be written before it stopped");
+        }
+        ended
     }
+}
+
+/// Writes the activity rows still queued, for at most the writer's budget (the desktop does
+/// the same at quit). Whether they all were.
+async fn flush_activity_at_stop(tools: &Arc<connect_tools::ConnectTools>) -> bool {
+    let tools = tools.clone();
+    tokio::task::spawn_blocking(move || tools.executor().flush_activity_on_quit())
+        .await
+        .unwrap_or(false)
 }
 
 /// Runs jobs only while the licence allows it: checks the licence at least once a day, at
@@ -638,6 +699,8 @@ struct Shared {
     addon_grants: AddonGrants,
     /// Woken when pause-all is lifted, so due jobs run at once.
     scheduler: Arc<Scheduler>,
+    signins: Arc<connect_signin::Signins>,
+    tools: Arc<connect_tools::ConnectTools>,
 }
 
 /// Loads the group (creating it on first start), and brings it in line with the device
@@ -1158,7 +1221,19 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
                 connect_messages::add(shared, &device, &message, &signature)
             }
             Message::ConnectRemove { message, signature } => {
-                connect_messages::remove(shared, &device, &message, &signature)
+                connect_messages::remove(shared, &device, &message, &signature).await
+            }
+            Message::ConnectSigninStart { message, signature } => {
+                connect_signin::start(shared, &device, &message, &signature).await
+            }
+            Message::ConnectCallback {
+                message,
+                signature,
+                enc,
+                ciphertext,
+            } => {
+                connect_signin::callback(shared, &device, &message, &signature, &enc, &ciphertext)
+                    .await
             }
             Message::HeldAnswer { message, signature } => {
                 held_messages::apply(shared, &device, &message, &signature)
@@ -1657,16 +1732,17 @@ mod tests {
         use dn_connect::server::ServerBody;
         let dir = TempDir::new("connect");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
-        let (node_id, node_key) = {
+        let (node_id, node_key, node_pub) = {
             let node = started(&dir.0).await;
             let conn = lock(&node.db);
             let m = &DeviceList::members(&conn).unwrap()[0];
-            (m.id, m.keys.ed25519)
+            (m.id, m.keys.ed25519, m.keys)
         };
         let laptop = DeviceKeys::generate().unwrap();
         add_device(&dir.0, &laptop.public(), "Laptop");
         let node = started(&dir.0).await;
         let addr = node.local_addr().unwrap();
+        let secrets = Arc::clone(&node.secrets);
         let stop = Arc::new(Notify::new());
         let serving = tokio::spawn(node.serve(stop.clone()));
 
@@ -1710,7 +1786,9 @@ mod tests {
             }
         };
         let outcome = |m: &Message| match m {
-            Message::ConnectApplied { server, revision } => {
+            Message::ConnectApplied {
+                server, revision, ..
+            } => {
                 format!("applied:{server}:{}", revision.clone().unwrap_or_default())
             }
             Message::ConnectRefused { reason, .. } => format!("refused:{reason}"),
@@ -1736,6 +1814,8 @@ mod tests {
         assert_eq!(servers[0].server, "linear");
         assert_eq!(servers[0].revision, revision(2));
         assert_eq!(servers[0].tools_off, vec!["delete_issue"]);
+        // Added, not signed in yet: the desktop shows "Needs sign-in".
+        assert!(!servers[0].signed_in);
         assert_eq!(servers[0].signer, laptop.id().to_hex());
         // A change that doesn't name the revision is refused; naming it replaces the server.
         assert_eq!(
@@ -1746,14 +1826,93 @@ mod tests {
             outcome(&ask(server(4, Some([2; 16]), sig)).await),
             format!("applied:linear:{}", revision(4))
         );
+        // The Node's own sign-in: a start for a server it doesn't have, and a callback for a
+        // sign-in it never started, are refused; neither reaches the service.
+        let start = |nonce: u8, server: &str| {
+            let (m, s) = dn_connect::signin::SigninBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                server: server.into(),
+                redirect_uri: "http://127.0.0.1:54321/callback".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectSigninStart {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            }
+        };
+        assert_eq!(
+            outcome(&ask(start(10, "github")).await),
+            "refused:unknown_server"
+        );
+        let callback = |nonce: u8| {
+            let id = [8u8; 16];
+            let sealed = dn_connect::signin::seal_callback(
+                &node_pub,
+                &id,
+                "http://127.0.0.1:54321/callback?code=c&state=s",
+            )
+            .unwrap();
+            let (m, s) = dn_connect::signin::CallbackBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                server: "linear".into(),
+                signin_id: id,
+                sealed_sha256: dn_connect::signin::sealed_sha256(&sealed),
+            }
+            .sign(&laptop)
+            .unwrap();
+            Message::ConnectCallback {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+                enc: dn_sync::b64::encode(&sealed.enc),
+                ciphertext: dn_sync::b64::encode(&sealed.ciphertext),
+            }
+        };
+        assert_eq!(outcome(&ask(callback(11)).await), "refused:wrong_signin");
+        // That refusal spent nothing it shouldn't: the same message is judged the same way
+        // (the nonce went back with the transaction).
+        assert_eq!(outcome(&ask(callback(11)).await), "refused:wrong_signin");
         // A removal names the revision too, and a second removal finds nothing.
         assert_eq!(
             outcome(&ask(remove(5, Some([2; 16]))).await),
             "refused:superseded"
         );
+        // A stored sign-in the Node can't cancel at the service (here: unreadable, so no
+        // request is even made) doesn't keep the server: it is removed, the tokens are
+        // deleted, and the person is told to remove Almend's access themselves.
+        secrets
+            .set(
+                &dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id("linear")),
+                &dn_secrets::Secret::new("not json"),
+            )
+            .unwrap();
+        let Message::ConnectApplied {
+            server, warning, ..
+        } = ask(remove(6, Some([4; 16]))).await
+        else {
+            panic!("expected the removal to apply");
+        };
+        assert_eq!(server, "linear");
+        assert!(
+            warning
+                .as_deref()
+                .is_some_and(|w| w.contains("couldn't cancel this sign-in at")
+                    && w.contains("account settings")),
+            "{warning:?}"
+        );
         assert_eq!(
-            outcome(&ask(remove(6, Some([4; 16]))).await),
-            "applied:linear:"
+            secrets
+                .get(&dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id(
+                    "linear"
+                )))
+                .unwrap(),
+            None
         );
         assert_eq!(
             outcome(&ask(remove(7, None)).await),
@@ -1763,6 +1922,91 @@ mod tests {
             panic!("expected the servers");
         };
         assert!(servers.is_empty());
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// A removal that names an old revision is refused before anything is ended: the tokens of
+    /// the server in force stay where they are.
+    #[tokio::test]
+    async fn a_stale_removal_leaves_the_tokens_in_place() {
+        use dn_connect::remove::RemoveBody;
+        use dn_connect::server::ServerBody;
+        let dir = TempDir::new("connect-stale");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let (node_id, node_key) = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let m = &DeviceList::members(&conn).unwrap()[0];
+            (m.id, m.keys.ed25519)
+        };
+        let laptop = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &laptop.public(), "Laptop");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let secrets = node.secrets.clone();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+        let ask = |m: Message| send_one(addr, &laptop, &node_key, m);
+        let reason = |m: &Message| match m {
+            Message::ConnectApplied { .. } => "applied".to_owned(),
+            Message::ConnectRefused { reason, .. } => reason.clone(),
+            other => panic!("unexpected {other:?}"),
+        };
+
+        let catalogue = include_str!("../../../apps/desktop/connect/catalogue.json");
+        let sig = include_str!("../../../apps/desktop/connect/catalogue.json.sig").trim();
+        let (m, s) = ServerBody {
+            node: node_id,
+            signer: laptop.id(),
+            signed_at: dn_store::now_ms() - 1_000,
+            nonce: [2; 16],
+            replaces: None,
+            catalogue: catalogue.into(),
+            catalogue_sig: sig.into(),
+            entry: "linear".into(),
+            client_id: None,
+            tools_off: Vec::new(),
+        }
+        .sign(&laptop)
+        .unwrap();
+        let added = ask(Message::ConnectServer {
+            message: dn_sync::b64::encode(&m),
+            signature: dn_sync::b64::encode(&s),
+        })
+        .await;
+        assert_eq!(reason(&added), "applied");
+
+        let token = dn_secrets::SecretId::mcp(dn_connect::oauth_secret_id("linear"));
+        secrets
+            .set(&token, &dn_secrets::Secret::new("a-token"))
+            .unwrap();
+        for (nonce, replaces) in [(5u8, None), (6, Some([9; 16]))] {
+            let (m, s) = RemoveBody {
+                node: node_id,
+                signer: laptop.id(),
+                signed_at: dn_store::now_ms() - 1_000,
+                nonce: [nonce; 16],
+                replaces,
+                server: "linear".into(),
+            }
+            .sign(&laptop)
+            .unwrap();
+            let answer = ask(Message::ConnectRemove {
+                message: dn_sync::b64::encode(&m),
+                signature: dn_sync::b64::encode(&s),
+            })
+            .await;
+            assert_eq!(reason(&answer), "superseded");
+            assert!(
+                secrets.get(&token).unwrap().is_some(),
+                "the tokens survived a stale removal"
+            );
+        }
+        let Message::ConnectServers { servers } = ask(Message::ConnectServersRequest).await else {
+            panic!("expected the servers");
+        };
+        assert_eq!(servers.len(), 1);
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
     }
@@ -2041,7 +2285,7 @@ mod tests {
         let Err(e) = Node::start(&dir.0, Vec::new(), &no_env).await else {
             panic!("expected a refusal");
         };
-        assert!(e.starts_with("The Node is part of Demios Pro"), "{e}");
+        assert!(e.starts_with("The Node is part of Almend Pro"), "{e}");
         assert!(e.contains("dn node licence add"), "{e}");
         let store =
             server::open(&SecretsConfig::InsecurePlaintext.choice(), &dir.0, &no_env).unwrap();
@@ -2765,7 +3009,10 @@ mod tests {
         let Message::Refused { reason } = ch.recv().await.unwrap() else {
             panic!("expected a refusal");
         };
-        assert!(reason.contains("protocol 1.6"), "{reason}");
+        assert!(
+            reason.contains(&format!("protocol 1.{}", transport::PROTOCOL_MINOR)),
+            "{reason}"
+        );
         ch.send(&Message::StatusRequest).await.unwrap();
         assert!(matches!(ch.recv().await.unwrap(), Message::Status(_)));
         ch.send(&Message::Done).await.unwrap();
@@ -2884,6 +3131,316 @@ mod tests {
         assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
     }
 
+    /// A plain add-on tool, to make a real capability call on the Node.
+    struct Echo;
+    impl dn_tools::InProcessTool for Echo {
+        fn call<'a>(
+            &'a self,
+            _ctx: &'a dn_tools::CallContext,
+            _arguments: serde_json::Value,
+        ) -> dn_agent::BoxFuture<'a, Result<dn_tools::McpCallOutput, dn_tools::error::ToolError>>
+        {
+            Box::pin(async {
+                Ok(dn_tools::McpCallOutput {
+                    content: serde_json::json!([{"type": "text", "text": "ok"}]),
+                    structured_content: None,
+                    is_error: false,
+                    origins: Default::default(),
+                })
+            })
+        }
+    }
+
+    fn echo_tool() -> dn_tools::PluginTool {
+        dn_tools::PluginTool {
+            name: "echo".into(),
+            title: "Echo".into(),
+            description: "echo".into(),
+            input_schema: serde_json::json!({"type": "object"}),
+            output_schema: None,
+            risk: dn_core::capability::RiskTier::Read,
+            floor: dn_core::capability::RiskTier::Read,
+            idempotency_key_field: None,
+            approval_required: false,
+            handler: Arc::new(Echo),
+        }
+    }
+
+    fn job_call(run: dn_core::Id) -> (dn_tools::CallContext, dn_core::chat::ToolCall) {
+        let ctx = dn_tools::CallContext::for_plugin(
+            run,
+            dn_tools::PluginCall {
+                plugin_id: "brief".into(),
+                name: "Brief".into(),
+                max_tier: dn_core::capability::RiskTier::Read,
+                job: None,
+            },
+            Vec::new(),
+        );
+        // A key-shaped value, built at run time.
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let call = dn_core::chat::ToolCall {
+            id: "c1".into(),
+            name: "plugin.brief.echo".into(),
+            arguments: serde_json::json!({"note": token}),
+        };
+        (ctx, call)
+    }
+
+    /// #976, through the real start-up: a Node that has just started records what its tools
+    /// do (a start that doesn't begin the record counts the call unrecorded), the row is the
+    /// add-on's, and a key-shaped value in the arguments never reaches it.
+    #[tokio::test]
+    async fn a_started_node_records_a_real_tool_call_redacted() {
+        let dir = TempDir::new("nodecall");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let node = started(&dir.0).await;
+        let exec = node.tools.executor();
+        exec.add_plugin("brief", vec![echo_tool()]).unwrap();
+        let (ctx, call) = job_call(dn_core::Id::new());
+        exec.execute(&ctx, &call).await.unwrap();
+        assert!(exec.flush_activity(std::time::Duration::from_secs(5)));
+        assert_eq!(exec.activity_unrecorded(), 0, "the call was recorded");
+        let rows =
+            dn_tools::activity::list(&lock(&node.db), &dn_tools::activity::Filter::default(), 10)
+                .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(matches!(rows[0].who, dn_tools::activity::Who::Addon { .. }));
+        let shown = format!("{:?}", rows[0]);
+        assert!(
+            !shown.contains("ghp_"),
+            "no key-shaped value in the row: {shown}"
+        );
+        assert!(
+            rows[0].arguments.is_some(),
+            "the rest of the arguments is kept"
+        );
+    }
+
+    /// Told by the writer's busy handler that it is waiting on the database lock.
+    static WRITER_WAITING: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+
+    fn writer_is_waiting(_tries: i32) -> bool {
+        if let Some(tx) = WRITER_WAITING.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        true
+    }
+
+    /// A stop writes the rows still queued first. Another connection holds the database's
+    /// write lock until the test lets go, so the row can only be there once the stop has
+    /// waited for it: no timing involved.
+    #[tokio::test]
+    async fn stopping_the_node_writes_the_activity_still_queued() {
+        let dir = TempDir::new("nodeflush");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let node = started(&dir.0).await;
+        let tools = node.tools.clone();
+        let db = Arc::clone(&node.db);
+        let (tx, waiting) = std::sync::mpsc::channel();
+        *WRITER_WAITING.lock().unwrap() = Some(tx);
+        tools
+            .executor()
+            .set_activity_busy_handler_for_test(writer_is_waiting);
+        let blocker = dn_store::open_connection(&dir.0.join(config::DATABASE_FILE)).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "mcp.s.late".into(),
+                title: "Late".into(),
+                server_id: "s".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Chat { id: None },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        // The writer has the row and is stuck behind the lock.
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the writer never reached the lock");
+        let stopping = tokio::spawn({
+            let tools = tools.clone();
+            async move { flush_activity_at_stop(&tools).await }
+        });
+        // Let go once the stop is under way; the writer then finishes the row.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            blocker.execute_batch("COMMIT").unwrap();
+        });
+        assert!(stopping.await.unwrap());
+        release.join().unwrap();
+        let rows = dn_tools::activity::list(&lock(&db), &dn_tools::activity::Filter::default(), 10)
+            .unwrap();
+        *WRITER_WAITING.lock().unwrap() = None;
+        assert_eq!(
+            rows.len(),
+            1,
+            "the queued row was written before the stop finished"
+        );
+    }
+
+    /// #976: the Node records its executor's calls in the activity table, on a connection of
+    /// its own; a call that can't be recorded is counted, not silently lost.
+    #[test]
+    fn the_node_records_what_its_tools_do() {
+        let dir = TempDir::new("nodeact");
+        let path = dir.0.join("db.sqlite3");
+        let sets = [dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )];
+        let conn = dn_store::open(&path, &sets).unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            dn_store::open_connection(&path).unwrap(),
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        tools
+            .record_activity(dn_store::open_connection(&path).unwrap())
+            .unwrap();
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "mcp.fixture.echo".into(),
+                title: "Echo".into(),
+                server_id: "fixture".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Addon {
+                    id: "brief".into(),
+                    name: "Brief".into(),
+                    job: Some("morning".into()),
+                },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        assert!(
+            tools
+                .executor()
+                .flush_activity(std::time::Duration::from_secs(5))
+        );
+        let rows = dn_tools::activity::list(
+            &dn_store::open_connection(&path).unwrap(),
+            &dn_tools::activity::Filter::default(),
+            10,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(tools.executor().activity_unrecorded(), 0);
+    }
+
+    /// With no connection started, a call's row is counted as not recorded (what a Node did
+    /// before #976, and what the desktop warns about).
+    #[test]
+    fn without_a_record_connection_a_node_call_is_counted_not_recorded() {
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "x".into(),
+                title: "X".into(),
+                server_id: "s".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Chat { id: None },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        assert_eq!(tools.executor().activity_unrecorded(), 1);
+    }
+
+    /// The executor's ledger hashes a write's arguments under a key in the Node's keystore: with
+    /// no key store every idempotent write would fail.
+    #[test]
+    fn the_connect_executor_has_a_key_store_for_the_ledger() {
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        // Makes the key (there is no row yet) and finds no old row to protect.
+        assert_eq!(tools.executor().protect_ledger().unwrap(), 0);
+    }
+
+    /// An add-on may use a Connect server's tools only while its consent in force holds the
+    /// origin `mcp:<server>`: not without it, not for another server, not after it is taken
+    /// away.
+    #[test]
+    fn an_addon_uses_a_server_only_with_its_grant() {
+        let id = dn_plugin_api::PluginId::new("twin").unwrap();
+        let entry = AddonEntry {
+            manifest: dn_plugin_api::PluginManifest::new(id.clone(), "Twin", "1.0.0"),
+            grants: dn_plugin_api::GrantsHandle::new(dn_plugin_api::Grants::none()),
+            extras: Arc::new(Mutex::new(SignedExtras::default())),
+            running: true,
+            not_running: None,
+        };
+        let addons: AddonGrants = Arc::from(vec![entry]);
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        assert!(!tools.may_use(&id, "linear"), "nothing set up refuses");
+        tools.set_addons(addons.clone());
+        assert!(!tools.may_use(&id, "linear"), "no grant refuses");
+        addons[0].set_in_force(
+            dn_plugin_api::Grants::none(),
+            SignedExtras {
+                origins: vec![dn_addons::load::GrantedOrigin {
+                    origin: dn_core::origin::OriginId::mcp("linear").unwrap(),
+                    cloud: false,
+                }],
+                models_cloud: false,
+            },
+        );
+        assert!(tools.may_use(&id, "linear"));
+        assert!(!tools.may_use(&id, "notion"), "another server refuses");
+        let other = dn_plugin_api::PluginId::new("brief").unwrap();
+        assert!(!tools.may_use(&other, "linear"), "another add-on refuses");
+        addons[0].clear_in_force();
+        assert!(
+            !tools.may_use(&id, "linear"),
+            "a consent taken away refuses"
+        );
+    }
+
     /// A pairing that fails after the device was listed takes it off again with the consents
     /// it signed in that moment and the grants from them (both rollback paths call this).
     #[tokio::test]
@@ -2954,6 +3511,8 @@ mod tests {
             records: node.records.clone(),
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
+            signins: node.signins.clone(),
+            tools: node.tools.clone(),
         };
         let failing = shared(Arc::new(NoWrites(node.secrets.clone())));
         assert!(remove_member(&failing, laptop.id(), node.keys.id()).is_err());
@@ -2991,6 +3550,8 @@ mod tests {
             recheck: node.recheck.clone(),
             addon_grants: node.addon_grants.clone(),
             scheduler: node.scheduler.clone(),
+            signins: node.signins.clone(),
+            tools: node.tools.clone(),
         }
     }
 

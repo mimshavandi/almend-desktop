@@ -6,6 +6,7 @@
 //! crate's `artifact_*` tables and is run by `dn-store`. Contract types live in
 //! [`dn_core::artifact`].
 
+pub mod assets;
 pub mod doc;
 pub mod error;
 pub mod files;

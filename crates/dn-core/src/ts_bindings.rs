@@ -48,6 +48,8 @@ fn export_all(dir: &Path) {
         RunResult,
         StreamEvent,
         RecoveryAction,
+        LimitKind,
+        LimitWindow,
         CoreError,
         Envelope,
         Capability,

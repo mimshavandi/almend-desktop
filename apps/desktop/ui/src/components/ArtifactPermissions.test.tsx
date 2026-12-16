@@ -105,12 +105,47 @@ describe("ArtifactPermissions", () => {
     await waitFor(() => expect(within(noticeSlot).queryByRole("region")).toBeNull());
   });
 
+  it("reads the grants again when the shown version changes, so a pause shows without reopening", async () => {
+    const { api, calls } = fake();
+    const s = setup(api, { version: 1 });
+    await waitFor(() => expect(calls.filter((c) => c === "read")).toHaveLength(1));
+    s.rerender(
+      <TooltipProvider>
+        <ToastProvider>
+          <ArtifactPermissions
+            api={api}
+            conversationId="c1"
+            artifactId="a1"
+            title="Habit tracker"
+            asks={["storage"]}
+            version={2}
+            newest
+            barSlot={s.barSlot}
+            noticeSlot={s.noticeSlot}
+            notNow={false}
+            onNotNow={() => {}}
+            modelLine={() => null}
+            onReload={() => {}}
+          />
+        </ToastProvider>
+      </TooltipProvider>,
+    );
+    await waitFor(() => expect(calls.filter((c) => c === "read")).toHaveLength(2));
+  });
+
   it("offers no Keep on a version that isn't the newest", async () => {
     const paused: ArtifactGrant = { capability: "model", allowed: true, paused: true, decided_at: "2026-12-02T10:00:00Z" };
     const { api } = fake({ grants: [paused] });
     const { noticeSlot } = setup(api, { asks: ["model"], newest: false });
     await waitFor(() => expect(within(noticeSlot).queryByRole("region", { name: "This artifact changed" })).toBeNull());
     expect(within(noticeSlot).queryByRole("button", { name: "Keep" })).toBeNull();
+    // It says where to do it instead, and the dialog's row says the same.
+    const note = await within(noticeSlot).findByRole("region", { name: "Permissions are paused" });
+    expect(within(note).getByText("Permissions are paused. Open the newest version to keep or turn them off.")).toBeTruthy();
+    expect(within(note).queryByRole("button")).toBeNull();
+    fireEvent.click(await screen.findByTestId("artifact-permissions-open"));
+    expect(await screen.findByText("Paused. Open the newest version to keep or turn them off.")).toBeTruthy();
+    expect(screen.queryByText("Paused until you keep its permissions.")).toBeNull();
   });
 
   it("Turn them off turns the paused ones off", async () => {

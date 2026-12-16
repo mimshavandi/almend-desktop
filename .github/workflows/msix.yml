@@ -12,6 +12,11 @@ on:
       - .github/workflows/msix.yml
 permissions:
   contents: read
+env:
+  # Build whisper.cpp's ggml for a fixed CPU baseline (AVX2/FMA/F16C on x86-64), not the
+  # runner's own CPU: a native build crashes with an illegal instruction on machines without
+  # the runner's extras (#900).
+  GGML_NATIVE: "OFF"
 jobs:
   msix:
     runs-on: windows-latest
@@ -32,6 +37,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
+          prefix-key: v1-ggml-baseline
           key: msix
       # A release build ships the open-source licences list (T-STORE-07), which needs cargo-about.
       - name: Cache cargo-about

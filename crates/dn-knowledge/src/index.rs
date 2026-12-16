@@ -657,13 +657,73 @@ fn corrupt(e: impl std::fmt::Display) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(Box::new(std::io::Error::other(e.to_string())))
 }
 
+/// A unit of work that nests, with the rule of `dn_store::savepoint` (this crate doesn't
+/// depend on dn-store): with no transaction open it is `BEGIN IMMEDIATE`, since a bare
+/// `SAVEPOINT` there is deferred and fails at once as busy if it read before another
+/// connection to the file wrote; inside a caller's transaction it is a savepoint.
+struct Nest<'c> {
+    conn: &'c Connection,
+    outer: bool,
+    done: bool,
+}
+
+impl<'c> Nest<'c> {
+    fn begin(conn: &'c Connection) -> rusqlite::Result<Self> {
+        let outer = conn.is_autocommit();
+        conn.execute_batch(if outer {
+            "BEGIN IMMEDIATE"
+        } else {
+            "SAVEPOINT knowledge_origin"
+        })?;
+        Ok(Self {
+            conn,
+            outer,
+            done: false,
+        })
+    }
+
+    fn release(mut self) -> rusqlite::Result<()> {
+        let r = self.conn.execute_batch(if self.outer {
+            "COMMIT"
+        } else {
+            "RELEASE knowledge_origin"
+        });
+        if r.is_ok() {
+            self.done = true;
+        }
+        r
+    }
+
+    fn rollback(mut self) -> rusqlite::Result<()> {
+        self.done = true;
+        self.undo()
+    }
+
+    fn undo(&self) -> rusqlite::Result<()> {
+        self.conn.execute_batch(if self.outer {
+            "ROLLBACK"
+        } else {
+            "ROLLBACK TO knowledge_origin; RELEASE knowledge_origin"
+        })
+    }
+}
+
+/// Rolls back if neither `release` nor `rollback` ran (an early return, a panic).
+impl Drop for Nest<'_> {
+    fn drop(&mut self) {
+        if !self.done {
+            let _ = self.undo();
+        }
+    }
+}
+
 /// Removes the index's copies of `removal`'s origin (ADR-0022): every file with a matching
 /// chunk goes whole (its chunks, their search entries and its file row, so the owner's next
 /// sync re-indexes it from the redacted text), and recorded citations of those chunks are
 /// dropped. Idempotent, inside the caller's transaction (a savepoint). Returns how many
 /// chunks went.
 pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Result<usize> {
-    conn.execute_batch("SAVEPOINT knowledge_origin")?;
+    let sp = Nest::begin(conn)?;
     let r = (|| {
         let candidates: Vec<(String, String, String)> = conn
             .prepare(
@@ -705,11 +765,11 @@ pub fn remove_by_origin(conn: &Connection, removal: &Removal) -> rusqlite::Resul
     })();
     match r {
         Ok(n) => {
-            conn.execute_batch("RELEASE knowledge_origin")?;
+            sp.release()?;
             Ok(n)
         }
         Err(e) => {
-            let _ = conn.execute_batch("ROLLBACK TO knowledge_origin; RELEASE knowledge_origin");
+            let _ = sp.rollback();
             Err(e)
         }
     }
@@ -935,6 +995,18 @@ mod origin_tests {
 
     fn mail() -> OriginId {
         OriginId::mcp("gmail").unwrap()
+    }
+
+    #[test]
+    fn a_nest_dropped_unended_rolls_back_so_a_panic_leaves_no_transaction_open() {
+        let c = db();
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _nest = Nest::begin(&c).unwrap();
+            assert!(!c.is_autocommit());
+            panic!("a step failed");
+        }));
+        assert!(r.is_err());
+        assert!(c.is_autocommit());
     }
 
     fn tag(generation: u32, first_at_ms: i64) -> Origins {

@@ -8,3 +8,9 @@
 c6b4b7ad4eb2a521a81eff8fb60fd29adffbed5a:.gitleaksignore:generic-api-key:3
 d6d2fcbad172dde13381ee9df22b71e44dd0cc66:.gitleaksignore:generic-api-key:3
 5875b386dfd3889a1ac6cb01425d660d14f5353d:.gitleaksignore:generic-api-key:3
+#
+# PR 966: two test fixtures in a commit of the redaction tests (an invented bearer token in a
+# curl line, an invented API_KEY= value). Later commits build the values in code. The commit
+# stays on the PR branch because it isn't force-pushed.
+9970e0652725695b0aea86e4142d7af1acf419f3:crates/dn-tools/src/redact.rs:curl-auth-header:337
+9970e0652725695b0aea86e4142d7af1acf419f3:crates/dn-tools/src/redact.rs:generic-api-key:339
