@@ -1871,7 +1871,7 @@ describe("App", () => {
     const bar = await screen.findByRole("progressbar");
     expect(bar.getAttribute("aria-valuenow")).toBe("500000000");
     expect(screen.getByText(/500 MB of 2.0 GB · 3 min left/)).toBeTruthy();
-    fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+    fireEvent.click(screen.getByRole("button", { name: /^Pause download of / }));
     await waitFor(() => expect(f.pauses).toEqual(["m1"]));
 
     act(() =>
