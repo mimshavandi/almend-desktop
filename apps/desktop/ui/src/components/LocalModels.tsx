@@ -392,6 +392,11 @@ function LocalModelRowView({
           </span>
         )}
         <span className="local-meta">
+          {s.state === "ready" && !removing && (
+            <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>
+              On this device
+            </Badge>
+          )}
           <Badge
             tone={fit.tone}
             icon={<Cpu {...SMALL} aria-hidden="true" />}
@@ -460,21 +465,17 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>
-              On this device
-            </Badge>
             <SetDefault modelRef={row.model_ref} name={row.name} />
-            <Button
+            <IconButton
               size="sm"
-              icon={<Trash2 {...ICON} aria-hidden="true" />}
-              loading={busy}
-              disabled={row.remove_blocked !== null}
+              label="Remove model"
               aria-label={`Remove ${row.name} (${formatBytes(row.size)})`}
+              disabled={busy || row.remove_blocked !== null}
               {...(row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
               onClick={() => void remove()}
             >
-              Remove
-            </Button>
+              <Trash2 {...ICON} aria-hidden="true" />
+            </IconButton>
           </>
         )}
         {row.fit.status === "memory_blocked" && s.state === "not_downloaded" && (

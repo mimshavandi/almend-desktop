@@ -243,4 +243,22 @@ describe("On this device: the download controls are icon buttons on the progress
     expect(code.getAttribute("title")).toBe("https://huggingface.co/Qwen/Qwen3-8B-GGUF");
     expect(code.nextElementSibling).toBe(copy);
   });
+
+  it("an installed row: Remove is an icon button with a tooltip, and the actions share one line", async () => {
+    const r = row({ state: "ready" });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const rm = await screen.findByRole("button", { name: "Remove Qwen3 8B (5.0 GB)" });
+    expect(rm.textContent).toBe("");
+    expect(rm.className).toContain("dn-iconbtn-sm");
+    act(() => rm.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Remove model");
+    fireEvent.keyDown(rm, { key: "Escape" });
+    // Its place is the action column, on one line with the default control (a row, not a stack).
+    expect(rm.closest(".local-actions")).toBeTruthy();
+    expect(screen.getByText("On this device", { selector: ".dn-badge" }).closest(".local-meta")).toBeTruthy();
+    fireEvent.click(rm);
+    await waitFor(() => expect(calls).toEqual(["remove qwen3-8b"]));
+  });
 });
+

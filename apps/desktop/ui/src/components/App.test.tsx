@@ -1428,14 +1428,17 @@ describe("App", () => {
     };
     render(<App api={api} />);
     await openSettings("Models");
-    fireEvent.click(await screen.findByRole("button", { name: "Set Tiny Model as default for Chat" }));
+    // One task suits it here (the fake has one chat slot): a button that names the task.
+    const use = await screen.findByRole("button", { name: "Use for Chat (Tiny Model)" });
+    expect(use.textContent).toBe("Use for Chat");
+    fireEvent.click(use);
     expect(await screen.findByText("Now used for Chat")).toBeTruthy();
     expect((await api.getSettings()).slots["chat"]).toBe("local:m1");
     expect(await screen.findByText("Default for Chat")).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Set Tiny Model as default for Chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Use for Chat (Tiny Model)" })).toBeNull();
     // A provider's models, once its key is saved, have it too.
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Set gpt-5 as default for Chat" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Use for Chat (gpt-5)" }));
     await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
   });
 
