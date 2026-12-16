@@ -628,7 +628,7 @@ pub async fn join_wait(
         // Paired: sync starts (the first round seeds what's already here). Started while
         // `active` is still held, so a Delete all waiting on it finds the task and stops it.
         crate::node_sync::start(state);
-        crate::node_activity_run::nudge(state);
+        crate::node_activity_run::resume(state);
     }
     *active = None;
     drop(active);
@@ -774,12 +774,15 @@ pub async fn forget(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
-        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
+        // The link first: a run that slips through finds no Node.
         link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
+        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
         Ok(all_keys)
     })
     .await
-    .map_err(|e| IpcError::new("node", e.to_string()))??;
+    .map_err(|e| IpcError::new("node", e.to_string()))
+    .and_then(|r| r);
+    let all_keys = crate::node_activity_run::resume_on_error(state, all_keys)?;
     Ok(with_keys_note(overview(state).await?, all_keys))
 }
 
@@ -808,12 +811,15 @@ pub async fn unpair(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
-        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
+        // The link first: a run that slips through finds no Node.
         link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
+        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
         Ok(all_keys)
     })
     .await
-    .map_err(|e| IpcError::new("node", e.to_string()))??;
+    .map_err(|e| IpcError::new("node", e.to_string()))
+    .and_then(|r| r);
+    let all_keys = crate::node_activity_run::resume_on_error(state, all_keys)?;
     Ok(with_keys_note(overview(state).await?, all_keys))
 }
 
@@ -977,7 +983,12 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(count(&exec).len(), 2);
+        crate::node_activity_run::start(&st);
         forget(&st).await.unwrap();
+        assert!(
+            !st.node.activity.scheduled(),
+            "forgetting ends the schedule"
+        );
         let left = count(&exec);
         assert_eq!(left.len(), 1, "only this computer's row stays");
         assert_eq!(left[0].title, "Local");

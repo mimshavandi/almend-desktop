@@ -7,7 +7,6 @@ use crate::error::IpcResult;
 use crate::node_activity::{Copied, copy_node_activity};
 use crate::state::AppState;
 use dn_sync::link;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -74,7 +73,7 @@ pub struct Control {
     run: tokio::sync::Mutex<()>,
     /// Set when the Node is unpaired, cleared when one is paired: a run that finds it set
     /// writes nothing.
-    stopped: AtomicBool,
+    stopped: Arc<tokio::sync::watch::Sender<bool>>,
     /// Held by the schedule's task while it exists (a test sees that it ended).
     alive: Arc<()>,
 }
@@ -86,7 +85,7 @@ impl Default for Control {
             wake: tokio::sync::Notify::new(),
             task: Mutex::default(),
             run: tokio::sync::Mutex::new(()),
-            stopped: AtomicBool::new(false),
+            stopped: Arc::new(tokio::sync::watch::channel(false).0),
             alive: Arc::new(()),
         }
     }
@@ -121,6 +120,12 @@ impl Control {
     pub fn status(&self) -> Status {
         lock(&self.status).clone()
     }
+
+    /// Whether the schedule's task exists.
+    #[cfg(test)]
+    pub(crate) fn scheduled(&self) -> bool {
+        lock(&self.task).is_some()
+    }
 }
 
 fn paired_node(state: &AppState) -> Option<String> {
@@ -130,17 +135,39 @@ fn paired_node(state: &AppState) -> Option<String> {
         .map(|l| l.node.id.to_hex())
 }
 
+/// Whether the Node is still paired, for a run to ask.
+type Live = Arc<dyn Fn() -> bool + Send + Sync>;
+
 /// One try now, its result in the status; it waits for a run in progress first. A Delete
 /// still to be told is read after, so the status shows what the Node has heard. After the
 /// Node was unpaired it does nothing and returns the empty status.
 pub async fn run_once(state: &Arc<AppState>) -> Status {
+    let st = state.clone();
+    run_with(state, move |live| async move {
+        copy_node_activity(&st, &*live).await
+    })
+    .await
+}
+
+/// [`run_once`] with the copy given: a run that stop_and_wait finds going is dropped at its
+/// next await (a Node that stopped answering can't hold an unpair).
+async fn run_with<F, Fut>(state: &Arc<AppState>, copy: F) -> Status
+where
+    F: FnOnce(Live) -> Fut,
+    Fut: std::future::Future<Output = IpcResult<Copied>>,
+{
     let control = &state.node.activity;
     let _one_at_a_time = control.run.lock().await;
-    let live = || !control.stopped.load(Ordering::SeqCst);
+    let flag = control.stopped.clone();
+    let live = move || !*flag.borrow();
     if !live() {
         return Status::default();
     }
-    let result = copy_node_activity(state, &live).await;
+    let mut stopped = control.stopped.subscribe();
+    let result = tokio::select! {
+        r = copy(Arc::new(live.clone())) => r,
+        _ = stopped.wait_for(|s| *s) => return Status::default(),
+    };
     if matches!(&result, Err(e) if e.code == "activity_stopped") {
         return Status::default();
     }
@@ -160,12 +187,14 @@ pub async fn run_once(state: &Arc<AppState>) -> Status {
     status.clone()
 }
 
-/// Starts the schedule if it isn't running: a try at once, then every few minutes, and after
-/// a failure again after a growing wait. A Delete or Retry wakes it early. With no Node
-/// paired it waits to be woken. Also what a new pairing calls: it lifts a stop.
+/// Starts the schedule if it isn't running (a stop stays: only [`resume`] lifts it): a try
+/// at once, then every few minutes, and after a failure again after a growing wait. A
+/// Delete or Retry wakes it early. With no Node paired it waits to be woken.
 pub fn start(state: &Arc<AppState>) {
     let control = &state.node.activity;
-    control.stopped.store(false, Ordering::SeqCst);
+    if *control.stopped.borrow() {
+        return;
+    }
     let mut task = lock(&control.task);
     if task.is_some() {
         return;
@@ -188,15 +217,31 @@ pub fn start(state: &Arc<AppState>) {
     }));
 }
 
-/// Something wants a try soon (a Delete, a new pairing): wakes the schedule, starting it if
-/// it isn't running.
+/// Something wants a try soon (a Delete): wakes the schedule, starting it if it isn't
+/// running. While the Node is being unpaired it does nothing.
 pub fn nudge(state: &Arc<AppState>) {
-    let running = lock(&state.node.activity.task).is_some();
-    if running && !state.node.activity.stopped.load(Ordering::SeqCst) {
-        state.node.activity.wake.notify_one();
+    let control = &state.node.activity;
+    let running = lock(&control.task).is_some();
+    if running {
+        control.wake.notify_one();
     } else {
         start(state);
     }
+}
+
+/// A Node was paired (or unpairing failed and the pairing stays): copying may run again. Only
+/// this lifts a stop.
+pub fn resume(state: &Arc<AppState>) {
+    state.node.activity.stopped.send_replace(false);
+    start(state);
+}
+
+/// Passes `result` on; when it is an error the pairing is still there, so copying resumes.
+pub fn resume_on_error<T, E>(state: &Arc<AppState>, result: Result<T, E>) -> Result<T, E> {
+    if result.is_err() {
+        resume(state);
+    }
+    result
 }
 
 /// The Node is being unpaired or forgotten: the schedule ends, a run in progress finishes
@@ -204,7 +249,7 @@ pub fn nudge(state: &Arc<AppState>) {
 /// paired again. Call it before [`forget`].
 pub async fn stop_and_wait(state: &AppState) {
     let control = &state.node.activity;
-    control.stopped.store(true, Ordering::SeqCst);
+    control.stopped.send_replace(true);
     let task = lock(&control.task).take();
     if let Some(t) = task {
         t.abort();
@@ -405,8 +450,17 @@ mod tests {
         // A late Retry changes nothing.
         assert_eq!(run_once(&st).await, Status::default());
         assert_eq!(st.node.activity.status(), Status::default());
-        // Pairing again starts it afresh.
-        nudge(&st);
+        // A Delete after the stop starts nothing (the Node is still being forgotten).
+        crate::commands::delete_activity_and_tell_the_node(&st)
+            .await
+            .unwrap();
+        assert!(
+            lock(&st.node.activity.task).is_none(),
+            "a Delete started a schedule"
+        );
+        assert_eq!(st.node.activity.status(), Status::default());
+        // Only pairing again starts it afresh.
+        resume(&st);
         assert!(
             until(|| st.node.activity.status().failures == 1).await,
             "not restarted"
@@ -424,5 +478,46 @@ mod tests {
         let mut s = Status::default();
         record(&mut s, &Err(IpcError::new("node_unreachable", "down")), 1);
         assert_eq!(wait_for(&s), Duration::from_secs(30));
+    }
+
+    /// A Node that accepted and never answers can't hold up an unpair: the run in progress is
+    /// dropped when the stop comes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_node_that_never_answers_does_not_hold_the_stop() {
+        let (st, dir) = open("hang");
+        let runner = {
+            let st = st.clone();
+            tokio::spawn(async move {
+                run_with(&st, |_live| std::future::pending::<IpcResult<Copied>>()).await
+            })
+        };
+        // The run holds the lock.
+        assert!(until(|| st.node.activity.run.try_lock().is_err()).await);
+        tokio::time::timeout(Duration::from_secs(10), stop_and_wait(&st))
+            .await
+            .expect("the stop hung on a Node that never answers");
+        assert_eq!(runner.await.unwrap(), Status::default());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// When unpairing fails after the stop, the pairing is still there and copying resumes;
+    /// when it works, nothing restarts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_unpair_resumes_copying() {
+        let (st, dir) = open("failed");
+        pair_unreachable(&st);
+        stop_and_wait(&st).await;
+        assert!(resume_on_error(&st, Ok::<(), ()>(())).is_ok());
+        assert!(
+            lock(&st.node.activity.task).is_none(),
+            "restarted after success"
+        );
+        assert!(resume_on_error(&st, Err::<(), _>("nope")).is_err());
+        assert!(
+            until(|| st.node.activity.status().failures == 1).await,
+            "not resumed"
+        );
+        stop_and_wait(&st).await;
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

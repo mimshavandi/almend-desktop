@@ -47,6 +47,22 @@ pub(crate) fn row(r: NodeActivityRow) -> Row {
     }
 }
 
+/// How long the Node has to answer one request.
+const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn bounded<T>(
+    request: impl std::future::Future<Output = Result<T, dn_sync::SyncError>>,
+) -> Result<T, dn_sync::SyncError> {
+    tokio::time::timeout(REPLY_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| {
+            Err(dn_sync::SyncError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the Node didn't answer",
+            )))
+        })
+}
+
 /// Why a run ended early, apart from the Node's own answers.
 enum Fail {
     Sync(dn_sync::SyncError),
@@ -91,7 +107,7 @@ pub async fn copy_node_activity(
         if let Some(before_ms) = to_tell {
             // How long ago, by this computer's clock: the Node cuts by its own.
             let age_ms = (dn_store::now_ms() - before_ms).max(0);
-            let (_, up_to_id) = transport::send_activity_drop(&mut ch, age_ms).await?;
+            let (_, up_to_id) = bounded(transport::send_activity_drop(&mut ch, age_ms)).await?;
             if !live() {
                 return Err(Fail::Stopped);
             }
@@ -101,8 +117,12 @@ pub async fn copy_node_activity(
             done.dropped = true;
         }
         for _ in 0..MAX_PAGES {
-            let (rows, more) =
-                transport::request_activity(&mut ch, after, ACTIVITY_PAGE_ROWS as u32).await?;
+            let (rows, more) = bounded(transport::request_activity(
+                &mut ch,
+                after,
+                ACTIVITY_PAGE_ROWS as u32,
+            ))
+            .await?;
             let Some(last) = rows.last().map(|r| r.id) else {
                 done.more = false;
                 return Ok(());
