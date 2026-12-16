@@ -417,6 +417,14 @@ impl Node {
             store.clone() as Arc<dyn SecretStore>,
             keys.id(),
         );
+        // What the add-ons' jobs ask of the connected services is recorded here, like the
+        // desktop's (#976), so it can be listed and copied to a desktop.
+        tools
+            .record_activity(
+                dn_store::open_connection(&data_dir.join(config::DATABASE_FILE))
+                    .map_err(|e| format!("couldn't open the activity record: {e}"))?,
+            )
+            .map_err(|e| format!("couldn't start the activity record: {e}"))?;
         tools.set_addons(addon_grants.clone());
         backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
@@ -3106,6 +3114,92 @@ mod tests {
         assert_eq!(*entry.extras.lock().unwrap(), on);
         entry.clear_in_force();
         assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
+    }
+
+    /// #976: the Node records its executor's calls in the activity table, on a connection of
+    /// its own; a call that can't be recorded is counted, not silently lost.
+    #[test]
+    fn the_node_records_what_its_tools_do() {
+        let dir = TempDir::new("nodeact");
+        let path = dir.0.join("db.sqlite3");
+        let sets = [dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )];
+        let conn = dn_store::open(&path, &sets).unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            dn_store::open_connection(&path).unwrap(),
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        tools
+            .record_activity(dn_store::open_connection(&path).unwrap())
+            .unwrap();
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "mcp.fixture.echo".into(),
+                title: "Echo".into(),
+                server_id: "fixture".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Addon {
+                    id: "brief".into(),
+                    name: "Brief".into(),
+                    job: Some("morning".into()),
+                },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        assert!(
+            tools
+                .executor()
+                .flush_activity(std::time::Duration::from_secs(5))
+        );
+        let rows = dn_tools::activity::list(
+            &dn_store::open_connection(&path).unwrap(),
+            &dn_tools::activity::Filter::default(),
+            10,
+        )
+        .unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(tools.executor().activity_unrecorded(), 0);
+    }
+
+    /// With no connection started, a call's row is counted as not recorded (what a Node did
+    /// before #976, and what the desktop warns about).
+    #[test]
+    fn without_a_record_connection_a_node_call_is_counted_not_recorded() {
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        tools
+            .executor()
+            .write_activity_for_test(dn_tools::activity::NewEntry {
+                capability_id: "x".into(),
+                title: "X".into(),
+                server_id: "s".into(),
+                risk: None,
+                who: dn_tools::activity::Who::Chat { id: None },
+                approval: None,
+                outcome: dn_tools::activity::Outcome::Done,
+                reason: None,
+                arguments: serde_json::json!({}),
+                origins: Default::default(),
+            });
+        assert_eq!(tools.executor().activity_unrecorded(), 1);
     }
 
     /// The executor's ledger hashes a write's arguments under a key in the Node's keystore: with
