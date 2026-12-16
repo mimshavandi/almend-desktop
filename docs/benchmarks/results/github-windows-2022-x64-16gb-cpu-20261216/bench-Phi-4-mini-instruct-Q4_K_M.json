@@ -1,0 +1,203 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797284510,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "phi3",
+    "file": "Phi-4-mini-instruct-Q4_K_M.gguf",
+    "file_size": 2491874272,
+    "moe": false,
+    "n_ctx": 832,
+    "n_layer": 32,
+    "n_params": 3836021856,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "x86_64",
+    "cpu": "AMD EPYC 7763 64-Core Processor                ",
+    "cpu_threads": 4,
+    "devices": [
+      {
+        "backend": "CPU",
+        "description": "AMD EPYC 7763 64-Core Processor                ",
+        "kind": "cpu",
+        "memory_free": 14608879616,
+        "memory_total": 17174360064,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": false,
+    "memory": {
+      "memory": {
+        "kind": "cpu_only"
+      },
+      "total_ram": 17174360064
+    },
+    "os": "windows"
+  },
+  "options": {
+    "n_ctx": 832,
+    "gpu_layers": null,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": null,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 858718003
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "46bcd040271c497ee454c7ff577615abf2853ba2971b472e417468ac2bf47f52"
+    }
+  },
+  "gpu_offload": false,
+  "load_ms": 2502.7068999999997,
+  "n_prompt": 512,
+  "n_gen": 128,
+  "runs": [
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 14898.9093,
+      "gen_ms": 13454.3102,
+      "prompt_tokens_per_s": 34.364931666507964,
+      "gen_tokens_per_s": 9.513679861491525
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 15023.609,
+      "gen_ms": 13475.413400000001,
+      "prompt_tokens_per_s": 34.079694166694566,
+      "gen_tokens_per_s": 9.498780942779833
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 14853.9554,
+      "gen_ms": 13722.8722,
+      "prompt_tokens_per_s": 34.46893343977591,
+      "gen_tokens_per_s": 9.327493409142148
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 34.304519757659484,
+    "stddev": 0.16454786937800492
+  },
+  "gen_tokens_per_s": {
+    "mean": 9.446651404471169,
+    "stddev": 0.08447668448677641
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 548,
+        "gen_tokens": 128,
+        "ttft_ms": 16306.364500000001,
+        "gen_tokens_per_s": 9.279277222922461
+      },
+      {
+        "prompt_tokens": 548,
+        "gen_tokens": 23,
+        "ttft_ms": 16316.079800000001,
+        "gen_tokens_per_s": 9.163360220853642
+      },
+      {
+        "prompt_tokens": 548,
+        "gen_tokens": 48,
+        "ttft_ms": 16321.623,
+        "gen_tokens_per_s": 9.206713159131612
+      }
+    ],
+    "ttft_ms": {
+      "mean": 16314.689100000001,
+      "stddev": 6.306398360923429
+    },
+    "gen_tokens_per_s": {
+      "mean": 9.21645020096924,
+      "stddev": 0.04782116219113625
+    }
+  },
+  "quality": {
+    "passed": 10,
+    "total": 14,
+    "items": [
+      {
+        "id": "arith-mul",
+        "pass": true,
+        "answer": "391"
+      },
+      {
+        "id": "arith-word",
+        "pass": true,
+        "answer": "8"
+      },
+      {
+        "id": "sequence",
+        "pass": false,
+        "answer": "32"
+      },
+      {
+        "id": "minutes",
+        "pass": false,
+        "answer": "105"
+      },
+      {
+        "id": "apples",
+        "pass": true,
+        "answer": "9"
+      },
+      {
+        "id": "py-len",
+        "pass": false,
+        "answer": "5"
+      },
+      {
+        "id": "weekday",
+        "pass": false,
+        "answer": "Thursday"
+      },
+      {
+        "id": "gold",
+        "pass": true,
+        "answer": "Au"
+      },
+      {
+        "id": "capital",
+        "pass": true,
+        "answer": "Ottawa"
+      },
+      {
+        "id": "shortest",
+        "pass": true,
+        "answer": "Lee"
+      },
+      {
+        "id": "reverse",
+        "pass": true,
+        "answer": "ananab"
+      },
+      {
+        "id": "german",
+        "pass": true,
+        "answer": "Danke"
+      },
+      {
+        "id": "json-object",
+        "pass": true,
+        "answer": "```json\n{\n  \"name\": \"Ada\",\n  \"age\": 36\n}\n```"
+      },
+      {
+        "id": "json-primes",
+        "pass": true,
+        "answer": "```json\n{\n  \"primes\": [2, 3, 5, 7]\n}\n```"
+      }
+    ]
+  },
+  "peak_rss_bytes": 4075806720
+}

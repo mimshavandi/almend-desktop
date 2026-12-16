@@ -1,0 +1,203 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797283559,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "qwen3",
+    "file": "Qwen3-4B-Q4_K_M.gguf",
+    "file_size": 2497280256,
+    "moe": false,
+    "n_ctx": 832,
+    "n_layer": 36,
+    "n_params": 4022468096,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "x86_64",
+    "cpu": "Intel(R) Xeon(R) 6975P-C",
+    "cpu_threads": 4,
+    "devices": [
+      {
+        "backend": "CPU",
+        "description": "Intel(R) Xeon(R) 6975P-C",
+        "kind": "cpu",
+        "memory_free": 16464269312,
+        "memory_total": 16464269312,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": false,
+    "memory": {
+      "memory": {
+        "kind": "cpu_only"
+      },
+      "total_ram": 16464269312
+    },
+    "os": "linux"
+  },
+  "options": {
+    "n_ctx": 832,
+    "gpu_layers": null,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": null,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 823213465
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361"
+    }
+  },
+  "gpu_offload": false,
+  "load_ms": 1463.1269659999998,
+  "n_prompt": 512,
+  "n_gen": 128,
+  "runs": [
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 18099.950332,
+      "gen_ms": 15808.23207,
+      "prompt_tokens_per_s": 28.287370440724587,
+      "gen_tokens_per_s": 8.097047122866536
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 18109.305016000002,
+      "gen_ms": 16098.077921000002,
+      "prompt_tokens_per_s": 28.2727580957765,
+      "gen_tokens_per_s": 7.951259810528282
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 18356.484241000002,
+      "gen_ms": 16094.982865999998,
+      "prompt_tokens_per_s": 27.892051292503268,
+      "gen_tokens_per_s": 7.952788832748299
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 28.150726609668116,
+    "stddev": 0.18300832392539276
+  },
+  "gen_tokens_per_s": {
+    "mean": 8.00036525538104,
+    "stddev": 0.06836725387005961
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 21225.032808,
+        "gen_tokens_per_s": 8.066324858962338
+      },
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 21290.896348000002,
+        "gen_tokens_per_s": 7.9777156531395095
+      },
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 21187.827852000002,
+        "gen_tokens_per_s": 8.035505499339855
+      }
+    ],
+    "ttft_ms": {
+      "mean": 21234.585669333333,
+      "stddev": 42.61628473299801
+    },
+    "gen_tokens_per_s": {
+      "mean": 8.026515337147234,
+      "stddev": 0.036728872396933204
+    }
+  },
+  "quality": {
+    "passed": 11,
+    "total": 14,
+    "items": [
+      {
+        "id": "arith-mul",
+        "pass": true,
+        "answer": "391"
+      },
+      {
+        "id": "arith-word",
+        "pass": true,
+        "answer": "To find the cost of 12 pens when the shop sells 3 pens for 2 euros:\n\n- 3 pens cost 2 euros.\n- So, 1 pen costs $ \\frac{2}{3} $ euros.\n- Therefore, 12 pens cost:  \n  $$\n  12 \\times \\frac{2}{3} = 8\n  $$\n"
+      },
+      {
+        "id": "sequence",
+        "pass": true,
+        "answer": "42"
+      },
+      {
+        "id": "minutes",
+        "pass": false,
+        "answer": "140"
+      },
+      {
+        "id": "apples",
+        "pass": true,
+        "answer": "Let's break it down step by step:\n\n1. You start with **5 apples**.\n2. You **eat 2**, so you have **5 - 2 = 3** apples left.\n3. Then you **buy twice as many as you have left**, which is **2 × 3 = 6** a"
+      },
+      {
+        "id": "py-len",
+        "pass": false,
+        "answer": "9"
+      },
+      {
+        "id": "weekday",
+        "pass": false,
+        "answer": "Friday"
+      },
+      {
+        "id": "gold",
+        "pass": true,
+        "answer": "Au"
+      },
+      {
+        "id": "capital",
+        "pass": true,
+        "answer": "Ottawa"
+      },
+      {
+        "id": "shortest",
+        "pass": true,
+        "answer": "Lee."
+      },
+      {
+        "id": "reverse",
+        "pass": true,
+        "answer": "anananab"
+      },
+      {
+        "id": "german",
+        "pass": true,
+        "answer": "Danke."
+      },
+      {
+        "id": "json-object",
+        "pass": true,
+        "answer": "{\"name\": \"Ada\", \"age\": 36}"
+      },
+      {
+        "id": "json-primes",
+        "pass": true,
+        "answer": "{\"primes\": [2, 3, 5, 7]}"
+      }
+    ]
+  },
+  "peak_rss_bytes": 4871348224
+}
