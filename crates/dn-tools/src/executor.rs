@@ -1317,10 +1317,12 @@ impl Executor {
         if let Some(field) = &cap.spec.idempotency_key_field
             && let Some(v) = call.arguments.get(field)
         {
+            // A string as it is; anything else in its canonical text, so key order and the
+            // number 5 against the string "5" can't give two keys for one value.
             let v = v
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| v.to_string());
+                .unwrap_or_else(|| ledger::canonical_text(v));
             // The value may be a secret: the key holds its keyed hash (#972).
             let h = ledger::idempotency_value_hash(args_key, &v);
             return format!("{}|{}|field:{field}=h:{h}", cap.spec.id, ctx.scope());
@@ -1933,10 +1935,15 @@ impl Executor {
         let tag = self
             .rd(&self.tagged)
             .and_then(|t| t.get(&cap.server_id).cloned());
+        // Read again, not reused from before the approval wait: a delete-all since then has
+        // replaced the key, and the ledger key holds a hash under it.
+        let mut key = key;
+        if key.is_some() {
+            let k = self.ledger_key(&id)?;
+            key = Some(Self::idempotency_key(&cap, ctx, call, &k));
+        }
         let attempt_base = match &key {
             Some(key) => {
-                // Read again, not reused from before the approval wait: a delete-all since
-                // then has replaced the key.
                 let args_key = self.ledger_key(&id)?;
                 let (claim_key, claim_id, claim_scope) = (key.clone(), id.clone(), scope.clone());
                 let (claim_args, claim_tag, run_origins) =
