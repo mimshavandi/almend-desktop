@@ -1541,6 +1541,17 @@ impl Executor {
         self.note_activity_write(&id, r);
     }
 
+    /// Has the activity connection call `handler` on each failed lock attempt (the app's
+    /// tests of a burst of writes behind a held lock).
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn set_activity_busy_handler_for_test(&self, handler: fn(i32) -> bool) {
+        self.ledger
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .busy_handler(Some(handler))
+            .unwrap();
+    }
+
     fn record_diagnostic(&self, e: &ToolError) {
         if let Ok(mut d) = self.diagnostics.lock() {
             if d.len() == DIAGNOSTICS_KEPT {
@@ -2556,58 +2567,7 @@ mod busy_retry_tests {
         ledger::get(c, "k").unwrap().map(|r| r.status)
     }
 
-    /// Holds the ledger busy from another connection for `hold`, then lets go.
-    fn hold_busy(other: rusqlite::Connection, hold: Duration) -> std::thread::JoinHandle<()> {
-        other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        std::thread::spawn(move || {
-            std::thread::sleep(hold);
-            other.execute_batch("COMMIT").unwrap();
-        })
-    }
-
-    #[tokio::test]
-    async fn a_call_dropped_while_its_claim_waits_leaves_the_row_unknown_not_running() {
-        let (exec, other, dir) = setup();
-        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
-        let exec = Arc::new(exec);
-        let release = hold_busy(other, Duration::from_millis(150));
-        let e2 = exec.clone();
-        let call =
-            tokio::spawn(async move { e2.claim_blocking("cap", "k", claim_row).await.map(|_| ()) });
-        // The claim task is waiting out its first pause; the call goes away now.
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        call.abort();
-        release.join().unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[tokio::test]
-    async fn a_call_dropped_while_its_result_is_written_still_finishes_the_row() {
-        let (exec, other, dir) = setup();
-        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
-        claim_row(&reader).unwrap();
-        let exec = Arc::new(exec);
-        let release = hold_busy(other, Duration::from_millis(150));
-        let e2 = exec.clone();
-        let call = tokio::spawn(async move {
-            e2.record_result_blocking(
-                "cap",
-                "k",
-                ResultWrite::Succeeded(serde_json::json!("out"), dn_core::origin::Origins::new()),
-            )
-            .await
-        });
-        tokio::time::sleep(Duration::from_millis(60)).await;
-        call.abort();
-        release.join().unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
-        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Succeeded));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    /// What the busy handler of the executor's ledger connection does in the test below.
+    /// What the busy handler of the executor's ledger connection does (see [`script_busy`]).
     struct BusyScript {
         calls: u32,
         /// Told once, on the first busy attempt.
@@ -2619,7 +2579,9 @@ mod busy_retry_tests {
         release_at: u32,
     }
 
+    /// The handler is a plain fn, so its script is global: the tests that use it take turns.
     static BUSY_SCRIPT: Mutex<Option<BusyScript>> = Mutex::new(None);
+    static ONE_SCRIPT_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Counts the failed lock attempts (one per try, as the connection waits no time of its
     /// own) and, on the scripted one, has the lock let go and waits until it is.
@@ -2637,14 +2599,15 @@ mod busy_retry_tests {
         false
     }
 
-    #[tokio::test]
-    async fn a_result_write_that_stays_busy_marks_the_row_unknown_even_when_the_call_is_dropped() {
+    /// Holds the ledger busy from `other`, and lets go on the `release_at`th failed attempt
+    /// (that attempt still fails, the next one gets in). Returns what tells that the first
+    /// attempt failed, and the holder's thread.
+    fn script_busy(
+        exec: &Executor,
+        other: rusqlite::Connection,
+        release_at: u32,
+    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
         use std::sync::mpsc::channel;
-        let (exec, other, dir) = setup();
-        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
-        claim_row(&reader).unwrap();
-        // Busy for every try of the result write (LEDGER_BUSY_TRIES), and free for the
-        // fallback's second try: the lock is let go on the attempt after the write's last.
         let (first, first_rx) = channel();
         let (release, release_rx) = channel();
         let (released_tx, released) = channel();
@@ -2653,7 +2616,7 @@ mod busy_retry_tests {
             first,
             release,
             released,
-            release_at: LEDGER_BUSY_TRIES + 1,
+            release_at,
         });
         exec.ledger
             .lock()
@@ -2666,25 +2629,91 @@ mod busy_retry_tests {
             other.execute_batch("COMMIT").unwrap();
             released_tx.send(()).unwrap();
         });
+        (first_rx, holder)
+    }
+
+    /// Waits for the first failed attempt, on the blocking pool.
+    async fn first_busy(first: std::sync::mpsc::Receiver<()>) {
+        tokio::task::spawn_blocking(move || first.recv().unwrap())
+            .await
+            .unwrap();
+    }
+
+    /// Waits until the row is `want`; the blocking task ends by itself, so this only gives
+    /// it the time, and a wrong end shows as the wrong status.
+    async fn until_status(c: &rusqlite::Connection, want: ledger::RunStatus) {
+        for _ in 0..1000 {
+            if status_of(c) == Some(want) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn a_call_dropped_while_its_claim_waits_leaves_the_row_unknown_not_running() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        // The claim fails once, then gets in.
+        let (first, holder) = script_busy(&exec, other, 1);
+        let exec = Arc::new(exec);
+        let e2 = exec.clone();
+        let call =
+            tokio::spawn(async move { e2.claim_blocking("cap", "k", claim_row).await.map(|_| ()) });
+        // The claim task is waiting out its first pause; the call goes away now.
+        first_busy(first).await;
+        call.abort();
+        holder.join().unwrap();
+        until_status(&reader, ledger::RunStatus::Unknown).await;
+        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_call_dropped_while_its_result_is_written_still_finishes_the_row() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        claim_row(&reader).unwrap();
+        let (first, holder) = script_busy(&exec, other, 1);
+        let exec = Arc::new(exec);
+        let e2 = exec.clone();
+        let call = tokio::spawn(async move {
+            e2.record_result_blocking(
+                "cap",
+                "k",
+                ResultWrite::Succeeded(serde_json::json!("out"), dn_core::origin::Origins::new()),
+            )
+            .await
+        });
+        first_busy(first).await;
+        call.abort();
+        holder.join().unwrap();
+        until_status(&reader, ledger::RunStatus::Succeeded).await;
+        assert_eq!(status_of(&reader), Some(ledger::RunStatus::Succeeded));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn a_result_write_that_stays_busy_marks_the_row_unknown_even_when_the_call_is_dropped() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        claim_row(&reader).unwrap();
+        // Busy for every try of the result write (LEDGER_BUSY_TRIES), and free for the
+        // fallback's second try: the lock is let go on the attempt after the write's last.
+        let (first, holder) = script_busy(&exec, other, LEDGER_BUSY_TRIES + 1);
         let exec = Arc::new(exec);
         let e2 = exec.clone();
         let call = tokio::spawn(async move {
             e2.record_result_blocking("cap", "k", ResultWrite::Failed("boom".into()))
                 .await
         });
-        // The write is on its first busy try; the call goes away now.
-        tokio::task::spawn_blocking(move || first_rx.recv().unwrap())
-            .await
-            .unwrap();
+        first_busy(first).await;
         call.abort();
         holder.join().unwrap();
-        // The blocking task finishes by itself; wait for its end (not for a set time).
-        for _ in 0..1000 {
-            if status_of(&reader) != Some(ledger::RunStatus::Running) {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
+        until_status(&reader, ledger::RunStatus::Unknown).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         let _ = std::fs::remove_dir_all(dir);
     }

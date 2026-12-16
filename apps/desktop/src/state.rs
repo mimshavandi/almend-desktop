@@ -2516,6 +2516,84 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// The script of [`count_busy`]: after `at` failed attempts on the activity connection,
+    /// tell the main thread (which holds the write lock) to let go, and wait until it has.
+    struct Burst {
+        at: u32,
+        calls: u32,
+        release: std::sync::mpsc::Sender<()>,
+        released: std::sync::mpsc::Receiver<()>,
+    }
+
+    static BURST: std::sync::Mutex<Option<Burst>> = std::sync::Mutex::new(None);
+
+    fn count_busy(_: i32) -> bool {
+        let mut b = BURST.lock().unwrap();
+        let b = b.as_mut().expect("a script");
+        b.calls += 1;
+        if b.calls == b.at {
+            b.release.send(()).unwrap();
+            b.released.recv().unwrap();
+        }
+        false
+    }
+
+    #[test]
+    fn a_burst_of_activity_writes_queued_behind_a_main_transaction_is_written_or_counted_and_fails_none()
+     {
+        const CALLS: u32 = 40;
+        const AFTER: usize = 100;
+        let dir = std::env::temp_dir().join(format!("dn-app-activity-burst-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+            let exec = st.executor.clone().unwrap();
+            st.db()
+                .unwrap()
+                .execute_batch("CREATE TABLE race_probe (n INTEGER)")
+                .unwrap();
+            let (release, release_rx) = std::sync::mpsc::channel();
+            let (released_tx, released) = std::sync::mpsc::channel();
+            *BURST.lock().unwrap() = Some(Burst {
+                at: CALLS,
+                calls: 0,
+                release,
+                released,
+            });
+            exec.set_activity_busy_handler_for_test(count_busy);
+            // The main connection holds the write lock while the burst starts.
+            let mut c = st.db().unwrap();
+            c.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let writers: Vec<_> = (0..CALLS)
+                .map(|_| {
+                    let exec = exec.clone();
+                    std::thread::spawn(move || {
+                        exec.write_activity_for_test(new_activity_entry(Id::new()));
+                    })
+                })
+                .collect();
+            // Every write has failed once on the held lock (the handler counts them): now the
+            // main transaction ends, and the writes retry beside the main transactions that
+            // follow.
+            release_rx.recv().unwrap();
+            c.execute_batch("COMMIT").unwrap();
+            released_tx.send(()).unwrap();
+            for i in 0..AFTER {
+                let tx = c.transaction().unwrap();
+                tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
+                    .unwrap();
+                tx.commit().unwrap();
+            }
+            drop(c);
+            for w in writers {
+                w.join().unwrap();
+            }
+            let written = exec.with_activity_connection(activity_count);
+            assert_eq!(written as u64 + exec.activity_unrecorded(), CALLS as u64);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     #[test]
     fn delete_all_local_data_removes_the_activity_rows_settings_and_key() {
         let dir = std::env::temp_dir().join(format!("dn-app-activity-wipe-{}", Id::new()));
