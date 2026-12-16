@@ -1,0 +1,51 @@
+{
+  "footprint": {
+    "embedding": false,
+    "expert_bytes": 14353039360,
+    "expert_count": 128,
+    "expert_used": 8,
+    "kv_elems_per_token": 10240,
+    "n_ctx_train": 262144,
+    "n_embd": 2816,
+    "n_layer": 30,
+    "n_params": 25233142046,
+    "n_vocab": 262144,
+    "quant": "Q4_K_M",
+    "sliding_window": 1024,
+    "swa_kv_elems_per_token": 102400,
+    "weight_bytes": 16931717056
+  },
+  "machine": {
+    "memory": {
+      "gpu_budget": null,
+      "kind": "unified"
+    },
+    "total_ram": 8589934592
+  },
+  "model": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+  "report": {
+    "moe_preset": null,
+    "notes": [
+      "Too large for this machine at any common quant; pick a smaller model.",
+      "Quantised (q8_0) KV cache keeps the context window usable."
+    ],
+    "recommended": {
+      "budget_bytes": 5726623061,
+      "kv": "q8_0",
+      "kv_bytes": 189399040,
+      "n_ctx": 2048,
+      "need_bytes": 18425125209,
+      "overhead_bytes": 874512384,
+      "placement": {
+        "gpu_layers": null,
+        "moe_cpu_layers": 0
+      },
+      "prompt_cache_bytes": 429496729,
+      "ratio": 3.2174503215482373,
+      "status": "memory_blocked",
+      "weight_bytes": 16931717056
+    },
+    "status": "memory_blocked",
+    "suggested_quant": null
+  }
+}
