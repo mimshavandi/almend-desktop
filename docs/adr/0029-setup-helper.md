@@ -31,7 +31,7 @@ Three facts about small models shape the design:
 5. **Download, don't bundle.** The installer stays about the size it is. The helper is fetched from Hugging Face, pinned and checksum-verified, after the person says yes. Until it is there, and if it never is, the hardware check and the recommendations still work, because they are plain code (§5, §10).
 6. **The model is chosen by measured gates** on a new `dn eval` set (§6), in each of the seven languages of the Almend landing site: English, German, French, Spanish, Italian, Arabic and Persian. Candidates are all Apache-2.0 and from Hugging Face. We do not pick by reputation.
 7. **Nothing leaves the computer.** The helper runs locally, its conversation is not saved, and Delete all local data removes the model and its state (§8).
-8. **No new dependency and no workflow change** are needed.
+8. **No new dependency and no workflow change** are planned. If the translation and right-to-left mechanism (action item 6) needs a library, that goes to the owner first.
 
 ## 1. The hardware check (plain code)
 
@@ -77,7 +77,7 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 | **Windows (MSIX)** | Built unsigned for now (`msix.yml`). A Store package has no custom install pages. | First launch only. |
 | **macOS (DMG)** | A drag-to-Applications window. No steps, no scripts. | First launch only, same wording and default. |
 | **Linux (deb, rpm, AppImage, Flatpak)** | AppImage and Flatpak have no install step. rpm documents pre/post-install scripts, deb was not confirmed, and either way a root script is the wrong place to ask a person anything or to download. | First launch only. |
-| **Silent or managed install** | NSIS `/S` shows nothing. | **Default is off:** nothing is downloaded without a person saying yes. The answer is unrecorded, so the first launch asks. **Decided (owner, 2026-12-16):** an administrator setting forces the helper on or off, and the default stays off. The setting wins over the installer's answer and the person's choice, and when it forces the helper off the helper row, the Get button and the installer question are not shown. The mechanism (a file or an environment variable) and what "forced on" does at the first launch are settled in the build issue and go to the owner with the screens; it is not an exception to the click rule unless the owner says so. |
+| **Silent or managed install** | NSIS `/S` shows nothing. | **Default is off:** nothing is downloaded without a person saying yes. The answer is unrecorded, so the first launch asks. **Decided (owner, 2026-12-16):** an administrator setting forces the helper on or off, and the default stays off. **To settle with the owner at the screen review (not decided):** that the setting wins over the installer's answer and the person's choice, what it hides when it forces the helper off (the helper row, the Get button, the installer question), what "forced on" does at the first launch, and the mechanism (a file or an environment variable). Forced on is not an exception to the click rule unless the owner decides so. |
 
 #### The Windows installer step: decided, option (b)
 
@@ -121,7 +121,7 @@ Licences, sizes and language claims were read from Hugging Face on 2026-12-16 (m
 
 | Model | Licence | GGUF (own repo) | The seven languages (card) | Notes |
 |---|---|---|---|---|
-| SmolLM2-360M-Instruct | Apache-2.0 | Q8_0, 386 MB | English only | Card says it mainly understands English. **It cannot meet the language gate** (six of seven languages), so it is not run |
+| SmolLM2-360M-Instruct | Apache-2.0 | Q8_0, 386 MB | English only | Card says it mainly understands English. **Excluded by its own card's claim (English only):** it cannot meet the language gate (six of seven languages), so it is not run |
 | Qwen2.5-0.5B-Instruct | Apache-2.0 | Q4_K_M, 491 MB | The Hub metadata lists `en` only; the card says "over 29 languages" and names, of ours, English, French, Spanish, German, Italian and Arabic. **Persian is not named** | **Already in `catalog.json`**; tool-capable template; measured in #119. The eval decides Persian |
 | Qwen3-0.6B | Apache-2.0 | Q8_0, 639 MB | Card says "100+ languages and dialects" with no list, so all seven are a claim the eval must confirm | Thinking mode must be off for this job |
 | Granite 4.0 **350M** (`granite-4.0-350m`, not the `-h` Mamba hybrid) | Apache-2.0 | Q4_K_M, 237 MB | 12 listed on the card (en, de, es, fr, ja, pt, ar, cs, it, ko, nl, zh): six of our seven, **Persian is not listed** | Config: `GraniteMoeHybridForCausalLM` with 28 attention layers and no Mamba layers. Our pinned llama.cpp (llama-cpp-sys-2 0.1.161) has the `granitehybrid` architecture; a load and a chat on it are still to be tested. A Persian pass is unlikely; the eval measures it rather than assuming |
@@ -186,7 +186,7 @@ The helper is one entry in `catalog.json`, like every other model: repo, pinned 
 ## 8. Privacy and removal
 
 - The helper runs on this computer. Nothing is sent: the question, the `SetupReport` and the answers stay in memory.
-- The only network traffic is the one download, from Hugging Face directly to this computer (ADR-0011), started by a click (the first-launch screen's, or the tick in the installer, which counts as the person's click). The app has no server of its own to ask.
+- The only network traffic is the one download, from Hugging Face directly to this computer (ADR-0011), started by a click (the first-launch screen's, or the tick in the installer, which counts as the person's click); a forced-on administrator setting is not an exception unless the owner decides so (§5). The app has no server of its own to ask.
 - Its conversation is not saved. **Delete all local data** removes the helper's file, its saved answer (installed or declined), and the first-run state, with everything else.
 - The helper is listed under **Settings → Models** like any local model, with its size and a Remove button, so the person can see it is there and take it away.
 - The installer's choice file (§5) is read once and deleted after the first launch records the answer in settings.
@@ -289,7 +289,7 @@ Every control is reachable and operable by keyboard, with visible focus, and the
 
 - Easier: a person with no model, and no idea what to pick, gets a clear next step. Offline and key-only users aren't charged for it.
 - Harder: a new eval set to build and keep, answer cards to keep in step with the catalogue (a test enforces this), and one more entry in `catalog.json` that every release must check.
-- No new dependency. No workflow change. No signing key involved.
+- No new dependency is planned (see Decision 8), and no workflow change. No signing key involved.
 - Harder, from the seven languages: 1,400 eval cases to translate and review, card keywords in seven languages, and the first translated and right-to-left screens in the app.
 - Revisit: a bigger helper when 8 GB machines stop being the floor; more languages if the landing site adds them (each needs its cases, keywords and translations first).
 
@@ -329,4 +329,5 @@ Issues to file once the lead has reviewed this list (none is filed yet):
 9. The Windows installer Yes/No question (§5), translated into the seven languages.
 10. The one-day Windows spike: a passive update and `/S` show no question, an interactive install does, Cancel works as today, and the box works in all seven languages including right to left.
 11. The administrator setting that forces the helper on or off (mechanism and what "forced on" does at first launch go to the owner with the screens).
-12. **Later, not scheduled:** the offline installer as an extra release asset.
+12. A native-speaker review of the translations and the card keywords in the seven languages; the owner decides who does it.
+13. **Later, not scheduled:** the offline installer as an extra release asset.
