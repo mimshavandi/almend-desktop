@@ -74,6 +74,8 @@ pub struct NodeState {
     cancels: std::sync::atomic::AtomicU64,
     /// Sync with the paired Node (crate::node_sync).
     pub sync: crate::node_sync::SyncControl,
+    /// Copying the Node's activity rows (crate::node_activity_run).
+    pub activity: crate::node_activity_run::Control,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -626,6 +628,7 @@ pub async fn join_wait(
         // Paired: sync starts (the first round seeds what's already here). Started while
         // `active` is still held, so a Delete all waiting on it finds the task and stops it.
         crate::node_sync::start(state);
+        crate::node_activity_run::resume(state);
     }
     *active = None;
     drop(active);
@@ -767,14 +770,19 @@ fn with_keys_note(mut view: NodeOverview, all_keys: bool) -> NodeOverview {
 pub async fn forget(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview> {
     join_cancel(&state.node).await;
     crate::node_sync::stop_and_wait(state).await;
+    crate::node_activity_run::stop_and_wait(state).await;
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
+        // The link first: a run that slips through finds no Node.
         link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
+        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
         Ok(all_keys)
     })
     .await
-    .map_err(|e| IpcError::new("node", e.to_string()))??;
+    .map_err(|e| IpcError::new("node", e.to_string()))
+    .and_then(|r| r);
+    let all_keys = crate::node_activity_run::resume_on_error(state, all_keys)?;
     Ok(with_keys_note(overview(state).await?, all_keys))
 }
 
@@ -799,14 +807,19 @@ pub async fn unpair(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
         }
     }
     crate::node_sync::stop_and_wait(state).await;
+    crate::node_activity_run::stop_and_wait(state).await;
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
+        // The link first: a run that slips through finds no Node.
         link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
+        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
         Ok(all_keys)
     })
     .await
-    .map_err(|e| IpcError::new("node", e.to_string()))??;
+    .map_err(|e| IpcError::new("node", e.to_string()))
+    .and_then(|r| r);
+    let all_keys = crate::node_activity_run::resume_on_error(state, all_keys)?;
     Ok(with_keys_note(overview(state).await?, all_keys))
 }
 
@@ -912,6 +925,80 @@ mod tests {
             5,
         )
         .unwrap();
+    }
+
+    /// Forgetting the Node stops the schedule and takes what was copied from it (its rows and
+    /// its cursor); this computer's own rows stay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forgetting_the_node_removes_the_activity_copied_from_it() {
+        let dir = std::env::temp_dir().join(format!("dn-app-node-forget-{}", dn_core::Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        pair_with(&st, "Home desktop");
+        let exec = st.executor.clone().unwrap();
+        let now = dn_store::now_ms();
+        let row = |id: i64| dn_tools::activity::Row {
+            id,
+            at_ms: now - 5,
+            capability_id: "mcp.s.t".into(),
+            title: "t".into(),
+            server_id: "s".into(),
+            risk: "Read".into(),
+            who_kind: "addon".into(),
+            who_id: Some("a".into()),
+            who_name: Some("Brief".into()),
+            job_name: None,
+            approval: None,
+            via_device: None,
+            result: "done".into(),
+            reason: None,
+            arguments: None,
+            fingerprint: None,
+            origins: None,
+        };
+        assert_eq!(exec.import_node_activity("node-a", &[row(1)]).unwrap(), 1);
+        // This computer's own row.
+        exec.with_activity_connection(|c| {
+            dn_tools::activity::record(
+                c,
+                &dn_tools::activity::NewEntry {
+                    capability_id: "mcp.s.local".into(),
+                    title: "Local".into(),
+                    server_id: "s".into(),
+                    risk: Some(dn_core::capability::RiskTier::Read),
+                    who: dn_tools::activity::Who::Chat { id: None },
+                    approval: None,
+                    outcome: dn_tools::activity::Outcome::Done,
+                    reason: None,
+                    arguments: serde_json::json!({}),
+                    origins: Default::default(),
+                    via_device: None,
+                },
+                now,
+                None,
+            )
+            .unwrap();
+        });
+        let count = |exec: &dn_tools::Executor| {
+            exec.activity_list(&dn_tools::activity::Filter::default(), 10)
+                .unwrap()
+        };
+        assert_eq!(count(&exec).len(), 2);
+        crate::node_activity_run::start(&st);
+        forget(&st).await.unwrap();
+        assert!(
+            !st.node.activity.scheduled(),
+            "forgetting ends the schedule"
+        );
+        let left = count(&exec);
+        assert_eq!(left.len(), 1, "only this computer's row stays");
+        assert_eq!(left[0].title, "Local");
+        assert_eq!(
+            exec.node_activity_state("node-a").unwrap().0,
+            0,
+            "and its cursor"
+        );
+        assert!(link::get(&st.db().unwrap()).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A stale record (its Node's device entry is gone) or a forged one (a made-up id) is

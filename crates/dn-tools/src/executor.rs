@@ -2374,6 +2374,13 @@ impl Executor {
         })
     }
 
+    /// The Node was unpaired or forgotten: its copied rows and cursors go.
+    pub fn forget_node_activity(&self) -> Result<usize, ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::forget_all_nodes(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
     /// Whether a Sensitive tool's arguments are kept in full.
     pub fn activity_keep_full_text(&self) -> Result<bool, ToolError> {
         self.with_ledger("activity", |c| {

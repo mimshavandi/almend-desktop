@@ -51,6 +51,42 @@ pub(crate) fn row(r: NodeActivityRow) -> Row {
 /// placed by time (the 90-day limit is judged by the Node's times).
 const MAX_CLOCK_OFFSET_MS: i64 = 24 * 60 * 60 * 1000;
 
+/// How long the Node has to answer one request.
+const REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+async fn bounded<T>(
+    request: impl std::future::Future<Output = Result<T, dn_sync::SyncError>>,
+) -> Result<T, dn_sync::SyncError> {
+    tokio::time::timeout(REPLY_TIMEOUT, request)
+        .await
+        .unwrap_or_else(|_| {
+            Err(dn_sync::SyncError::Io(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "the Node didn't answer",
+            )))
+        })
+}
+
+/// Why a run ended early, apart from the Node's own answers.
+#[derive(Debug)]
+pub(crate) enum Fail {
+    Sync(dn_sync::SyncError),
+    /// This computer's database refused: not the Node's doing.
+    Local(String),
+    /// The Node was unpaired or forgotten meanwhile: nothing more is written.
+    Stopped,
+}
+
+impl From<dn_sync::SyncError> for Fail {
+    fn from(e: dn_sync::SyncError) -> Self {
+        Fail::Sync(e)
+    }
+}
+
+fn local(e: dn_tools::error::ToolError) -> Fail {
+    Fail::Local(e.developer_message)
+}
+
 /// Where pages of a Node's rows come from.
 pub(crate) trait Pages {
     async fn page(
@@ -66,7 +102,12 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Pages for Wire<'_,
         &mut self,
         after: i64,
     ) -> Result<(Vec<NodeActivityRow>, bool, i64), dn_sync::SyncError> {
-        transport::request_activity(self.0, after, ACTIVITY_PAGE_ROWS as u32).await
+        bounded(transport::request_activity(
+            self.0,
+            after,
+            ACTIVITY_PAGE_ROWS as u32,
+        ))
+        .await
     }
 }
 
@@ -79,26 +120,28 @@ pub(crate) async fn copy_pages(
     mut after: i64,
     source: &mut impl Pages,
     done: &mut Copied,
-) -> Result<(), dn_sync::SyncError> {
+    live: &(dyn Fn() -> bool + Sync),
+) -> Result<(), Fail> {
     for _ in 0..MAX_PAGES {
         let (rows, more, node_now) = source.page(after).await?;
         // The Node's number is untrusted: no arithmetic that can overflow.
         let offset = node_now.saturating_sub(dn_store::now_ms());
         if node_now != 0 && offset.unsigned_abs() > MAX_CLOCK_OFFSET_MS as u64 {
             let hours = offset.unsigned_abs() / 3_600_000;
-            return Err(dn_sync::SyncError::Refused(format!(
+            return Err(Fail::Sync(dn_sync::SyncError::Refused(format!(
                 "The Node's clock is {hours} hours {} this computer's. Set it right; its activity isn't copied until then.",
                 if offset > 0 { "ahead of" } else { "behind" }
-            )));
+            ))));
         }
         let Some(last) = rows.last().map(|r| r.id) else {
             done.more = false;
             return Ok(());
         };
         let page: Vec<Row> = rows.into_iter().map(row).collect();
-        done.rows += exec
-            .import_node_activity(node, &page)
-            .map_err(|e| dn_sync::SyncError::Refused(e.developer_message))?;
+        if !live() {
+            return Err(Fail::Stopped);
+        }
+        done.rows += exec.import_node_activity(node, &page).map_err(local)?;
         after = last;
         done.more = more;
         if !more {
@@ -108,9 +151,34 @@ pub(crate) async fn copy_pages(
     Ok(())
 }
 
+/// What the app shows for a run that ended early; `sync` words what the Node's own answers
+/// mean.
+fn into_ipc(e: Fail, sync: impl FnOnce(&dn_sync::SyncError) -> IpcError) -> IpcError {
+    match e {
+        Fail::Stopped => IpcError::new("activity_stopped", "The Node was unpaired."),
+        Fail::Local(detail) => {
+            tracing::warn!("couldn't store the Node's activity: {detail}");
+            IpcError::new(
+                "activity",
+                "Couldn't save the Node's activity on this computer.",
+            )
+        }
+        Fail::Sync(dn_sync::SyncError::NodeTooOld { .. }) => IpcError::new(
+            "node_version",
+            "Your Node is too old to share its activity. Update it.",
+        ),
+        Fail::Sync(e) => sync(&e),
+    }
+}
+
 /// Copies the paired Node's new activity rows here. First tells the Node to drop its rows if
-/// a "Delete activity" hasn't reached it yet.
-pub async fn copy_node_activity(state: &Arc<AppState>) -> IpcResult<Copied> {
+/// a "Delete activity" hasn't reached it yet. `live` says whether the Node is still paired:
+/// it is checked before the Node is told and before each page is stored, and a run that finds
+/// it false writes nothing more.
+pub async fn copy_node_activity(
+    state: &Arc<AppState>,
+    live: &(dyn Fn() -> bool + Sync),
+) -> IpcResult<Copied> {
     let exec = state
         .executor
         .clone()
@@ -118,32 +186,30 @@ pub async fn copy_node_activity(state: &Arc<AppState>) -> IpcResult<Copied> {
     let (_, link, mut ch) = crate::node::member_channel(state).await?;
     let node = link.node.id.to_hex();
     let mut done = Copied::default();
-    let result: Result<(), dn_sync::SyncError> = async {
-        let (mut after, to_tell) = exec
-            .node_activity_state(&node)
-            .map_err(|e| dn_sync::SyncError::Refused(e.developer_message))?;
+    let result: Result<(), Fail> = async {
+        if !live() {
+            return Err(Fail::Stopped);
+        }
+        let (mut after, to_tell) = exec.node_activity_state(&node).map_err(local)?;
         // Told up to the time read before sending: a Delete pressed meanwhile has a later
         // time and is still to be told.
         if let Some(before_ms) = to_tell {
             // How long ago, by this computer's clock: the Node cuts by its own.
             let age_ms = (dn_store::now_ms() - before_ms).max(0);
-            let (_, up_to_id) = transport::send_activity_drop(&mut ch, age_ms).await?;
+            let (_, up_to_id) = bounded(transport::send_activity_drop(&mut ch, age_ms)).await?;
+            if !live() {
+                return Err(Fail::Stopped);
+            }
             after = after.max(up_to_id);
             exec.node_activity_dropped(&node, before_ms, up_to_id)
-                .map_err(|e| dn_sync::SyncError::Refused(e.developer_message))?;
+                .map_err(local)?;
             done.dropped = true;
         }
-        copy_pages(&exec, &node, after, &mut Wire(&mut ch), &mut done).await
+        copy_pages(&exec, &node, after, &mut Wire(&mut ch), &mut done, live).await
     }
     .await;
     let _ = ch.close().await;
-    result.map_err(|e| match e {
-        dn_sync::SyncError::NodeTooOld { .. } => IpcError::new(
-            "node_version",
-            "Your Node is too old to share its activity. Update it.",
-        ),
-        e => crate::node::channel_problem(&link, &e),
-    })?;
+    result.map_err(|e| into_ipc(e, |e| crate::node::channel_problem(&link, e)))?;
     Ok(done)
 }
 
@@ -217,7 +283,7 @@ mod tests {
                 node_now: None,
             };
             let mut done = Copied::default();
-            copy_pages(&exec, "node-a", 0, &mut src, &mut done)
+            copy_pages(&exec, "node-a", 0, &mut src, &mut done, &|| true)
                 .await
                 .unwrap();
             assert_eq!(src.asked, [0, 2]);
@@ -240,10 +306,10 @@ mod tests {
                     node_now: None,
                 };
                 let mut done = Copied::default();
-                let err = copy_pages(&exec, "node-a", 0, &mut src, &mut done)
+                let err = copy_pages(&exec, "node-a", 0, &mut src, &mut done, &|| true)
                     .await
                     .unwrap_err();
-                let dn_sync::SyncError::Refused(msg) = err else {
+                let Fail::Sync(dn_sync::SyncError::Refused(msg)) = err else {
                     panic!("{err:?}");
                 };
                 assert!(msg.contains("clock") && msg.contains("hours"), "{msg}");
@@ -257,7 +323,7 @@ mod tests {
                 node_now: None,
             };
             let mut done = Copied::default();
-            copy_pages(&exec, "node-a", 0, &mut src, &mut done)
+            copy_pages(&exec, "node-a", 0, &mut src, &mut done, &|| true)
                 .await
                 .unwrap();
             assert_eq!(done.rows, 3);
@@ -278,10 +344,13 @@ mod tests {
                     node_now: Some(hostile),
                 };
                 let mut done = Copied::default();
-                let err = copy_pages(&exec, "node-a", 0, &mut src, &mut done)
+                let err = copy_pages(&exec, "node-a", 0, &mut src, &mut done, &|| true)
                     .await
                     .unwrap_err();
-                assert!(matches!(err, dn_sync::SyncError::Refused(_)), "{hostile}");
+                assert!(
+                    matches!(err, Fail::Sync(dn_sync::SyncError::Refused(_))),
+                    "{hostile}"
+                );
                 assert_eq!(done.rows, 0);
             }
             // An older minor-9 Node sends no clock (0): the check is skipped, rows copy.
@@ -291,10 +360,83 @@ mod tests {
                 node_now: Some(0),
             };
             let mut done = Copied::default();
-            copy_pages(&exec, "node-a", 0, &mut src, &mut done)
+            copy_pages(&exec, "node-a", 0, &mut src, &mut done, &|| true)
                 .await
                 .unwrap();
             assert_eq!(done.rows, 3);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A run that finds the Node unpaired stores nothing: not before the first page, and not
+    /// before a later one.
+    #[test]
+    fn a_stopped_run_stores_no_further_page() {
+        let dir = std::env::temp_dir().join(format!("dn-app-node-live-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (_st, exec) = state_executor(&dir);
+            let fresh = || Fake {
+                asked: Vec::new(),
+                node_now_offset_ms: 0,
+                node_now: None,
+            };
+            let mut done = Copied::default();
+            let err = copy_pages(&exec, "node-a", 0, &mut fresh(), &mut done, &|| false)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Fail::Stopped));
+            assert_eq!(exec.node_activity_state("node-a").unwrap().0, 0);
+            // Allowed for the first page, stopped before the second.
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            let live = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let mut done = Copied::default();
+            let err = copy_pages(&exec, "node-a", 0, &mut fresh(), &mut done, &live)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Fail::Stopped));
+            assert_eq!(done.rows, 2, "only the first page was stored");
+            assert_eq!(exec.node_activity_state("node-a").unwrap().0, 2);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    struct Boom;
+
+    impl Pages for Boom {
+        async fn page(
+            &mut self,
+            _after: i64,
+        ) -> Result<(Vec<NodeActivityRow>, bool, i64), dn_sync::SyncError> {
+            let mut r = wire_row(1);
+            r.title = "boom".into();
+            Ok((vec![r], false, dn_store::now_ms()))
+        }
+    }
+
+    /// This computer's own database refusing is not the Node's refusal: it has its own code
+    /// and words, not the raw error.
+    #[test]
+    fn a_database_error_is_reported_as_activity_not_as_a_refusal() {
+        let dir = std::env::temp_dir().join(format!("dn-app-node-db-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (_st, exec) = state_executor(&dir);
+            exec.with_activity_connection(|c| {
+                c.execute_batch(
+                    "CREATE TRIGGER stop BEFORE INSERT ON tool_activity WHEN NEW.title = 'boom' \
+                     BEGIN SELECT RAISE(ABORT, 'secret sqlite words'); END;",
+                )
+                .unwrap();
+            });
+            let mut done = Copied::default();
+            let err = copy_pages(&exec, "node-a", 0, &mut Boom, &mut done, &|| true)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Fail::Local(_)), "{err:?}");
+            let shown = into_ipc(err, |_| panic!("not a Node answer"));
+            assert_eq!(shown.code, "activity");
+            assert!(!shown.message.contains("sqlite"), "{}", shown.message);
         });
         let _ = std::fs::remove_dir_all(dir);
     }
