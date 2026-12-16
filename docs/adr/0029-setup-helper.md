@@ -27,7 +27,7 @@ Three facts about small models shape the design:
 1. **Plain code does the check and the recommending.** A `SetupReport` (memory, chip, graphics, free disk, operating system, and whether the computer is too small for local models) is computed by the existing `dn-models` code plus a free-disk reading. The recommendation is `Catalog::recommended_for` plus the fit result, shown as a short list. The helper model never decides, never produces a hardware fact, and never names a model that is not in the report.
 2. **The helper model explains.** It answers setup questions ("why this model?", "what does it need?", "how do I use my own key, or a Node?") from two inputs only: the `SetupReport` and a small set of reviewed **answer cards** (§4). It has no tools, no memory and no search. It cannot download, change a setting or choose. The person clicks.
 3. **The person chooses, the app downloads, and normal chat uses the chosen model.** The helper is not the default chat model once any other model exists. It stays available as "Setup helper" and can be removed.
-4. **The choice is offered where the platform allows, with the same words and default.** The owner asked for an installer step, so on Windows the installer offers the helper (options a and b in §5, an owner decision). On every other platform, and wherever the installer step is skipped (a passive update, a silent install, a damaged choice file), the first-launch screen offers it. The installer only records an answer; the download is always made by the app's own verified downloader, from Hugging Face, with visible progress. **The tick in the installer is the person's click** for the rule that nothing downloads without one: the first launch then starts the download, shows its progress and a Cancel, and does not ask again.
+4. **The choice is offered where the platform allows, with the same words and default.** The owner asked for an installer step, so on Windows the installer asks with a Yes/No question in the NSIS post-install hook, Yes preselected, with a short explanation of what the helper is and why (§5; decided by the owner on 2026-12-16). On every other platform, and wherever the installer step is skipped (a passive update, a silent install, a damaged choice file), the first-launch screen offers it. The installer only records an answer; the download is always made by the app's own verified downloader, from Hugging Face, with visible progress. **The tick in the installer is the person's click** for the rule that nothing downloads without one: the first launch then starts the download, shows its progress and a Cancel, and does not ask again.
 5. **Download, don't bundle.** The installer stays about the size it is. The helper is fetched from Hugging Face, pinned and checksum-verified, after the person says yes. Until it is there, and if it never is, the hardware check and the recommendations still work, because they are plain code (§5, §10).
 6. **The model is chosen by measured gates** on a new `dn eval` set (§6). Candidates are all Apache-2.0 and from Hugging Face. We do not pick by reputation.
 7. **Nothing leaves the computer.** The helper runs locally, its conversation is not saved, and Delete all local data removes the model and its state (§8).
@@ -72,14 +72,16 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 
 | Platform | What is possible | Proposal |
 |---|---|---|
-| **Windows (NSIS)** | The app ships an NSIS `-setup.exe` (`--bundles nsis` in the release-preview workflow, tested with `/S`). Tauri documents hooks that run at fixed points: `NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_POSTINSTALL`, `NSIS_HOOK_PREUNINSTALL`, `NSIS_HOOK_POSTUNINSTALL`, and (listed in the config reference only, not on the installer page) `NSIS_HOOK_PREFINISHPAGE`. The docs do not describe adding a wizard page with hooks; a custom page needs a custom `template`, which replaces the whole installer script, and whether templates stay compatible across Tauri releases is not documented. A message box from a hook is supported with no template. | Three options for the owner, below. All three only record an answer; **no download happens inside the installer.** |
+| **Windows (NSIS)** | The app ships an NSIS `-setup.exe` (`--bundles nsis` in the release-preview workflow, tested with `/S`). Tauri documents hooks that run at fixed points: `NSIS_HOOK_PREINSTALL`, `NSIS_HOOK_POSTINSTALL`, `NSIS_HOOK_PREUNINSTALL`, `NSIS_HOOK_POSTUNINSTALL`, and (listed in the config reference only, not on the installer page) `NSIS_HOOK_PREFINISHPAGE`. The docs do not describe adding a wizard page with hooks; a custom page needs a custom `template`, which replaces the whole installer script, and whether templates stay compatible across Tauri releases is not documented. A message box from a hook is supported with no template. | **Decided: a Yes/No question from the post-install hook**, below. It only records an answer; **no download happens inside the installer.** |
 | **Windows (MSI/WiX)** | Not shipped today. WiX supports an optional `Feature` through `fragmentPaths` and `featureRefs`, but the docs do not say a feature can be default-off or shown as a checkbox. | Not proposed. If an MSI is ever shipped for managed installs, it sets the answer with a public property (`SETUP_HELPER=1`). |
 | **Windows (MSIX)** | Built unsigned for now (`msix.yml`). A Store package has no custom install pages. | First launch only. |
 | **macOS (DMG)** | A drag-to-Applications window. No steps, no scripts. | First launch only, same wording and default. |
 | **Linux (deb, rpm, AppImage, Flatpak)** | AppImage and Flatpak have no install step. rpm documents pre/post-install scripts, deb was not confirmed, and either way a root script is the wrong place to ask a person anything or to download. | First launch only. |
 | **Silent or managed install** | NSIS `/S` shows nothing. | **Default is off:** nothing is downloaded without a person saying yes. The answer is unrecorded, so the first launch asks. A managed setting to force it on or off is an owner question (§12). |
 
-#### The Windows installer step: three options for the owner
+#### The Windows installer step: decided, option (b)
+
+**Decision (owner, 2026-12-16):** the installer asks with a Yes/No question in the NSIS post-install hook (`NSIS_HOOK_POSTINSTALL`), Yes preselected, with a short explanation of what the helper is and why. Options (a) and (c) are kept in Options considered.
 
 | | (a) Custom NSIS template with a ticked checkbox page | (b) A message box from `NSIS_HOOK_POSTINSTALL` (or `PREFINISHPAGE`) | (c) First launch only |
 |---|---|---|---|
@@ -89,9 +91,9 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 | Cost | A template to keep in step with Tauri's, and its own installer tests | A `.nsh` file of a few lines | None |
 | Silent (`/S`) and passive installs | Must skip the page (to check) | Must skip the box (to check) | n/a |
 
-**Recommendation: (b) first, (a) if the owner wants the full wording in the installer.** (b) needs no template, so it can't drift from Tauri; its box carries a shorter text and points to the first-launch screen for the full explanation. (c) is the fallback and does not meet the owner's request.
+(b) needs no template, so it can't drift from Tauri; its box carries a shorter text and points to the first-launch screen for the full explanation.
 
-**A time-boxed spike (one day) before building either:** the updater runs the installer with `installMode: passive`. Confirm on a Windows machine, with an installed older build and a newer one, that a passive update and `/S` do not show the page or box (and so never ask again), that a normal interactive install does, and that Cancel at the page ends the install as it does today. The installer page's language and the cards' language are separate (see §11).
+**A time-boxed spike (one day) before building:** the updater runs the installer with `installMode: passive`. Confirm on a Windows machine, with an installed older build and a newer one, that a passive update and `/S` do not show the page or box (and so never ask again), that a normal interactive install does, and that Cancel at the page ends the install as it does today. The installer page's language and the cards' language are separate (see §11).
 
 **Offline.** A first launch with no internet can't download the helper. The screen says so, still shows the hardware check and recommendations (plain code), and keeps **Get the helper** and **Not now** available; the download starts when the person presses it again with a connection.
 
@@ -191,12 +193,12 @@ The helper is one entry in `catalog.json`, like every other model: repo, pinned 
 
 ## 9. Screens and copy (for review)
 
-### Installer step (Windows, only if the owner accepts the custom template)
+### Installer step (Windows, a Yes/No question from the post-install hook)
 
 > **Setup helper**
 > A small assistant that helps you set up Almend. It checks your computer, recommends AI models that fit, and answers questions about getting started.
 >
-> ☑ Download the setup helper from Hugging Face the first time Almend starts (about 240 to 490 MB)
+> Download the setup helper from Hugging Face the first time Almend starts (about 240 to 490 MB)? **Yes** (preselected) / No
 >
 > It runs on this computer. Nothing you type is sent anywhere. You can remove it at any time in Settings → Models. If you skip it, you can still add models yourself.
 
@@ -253,6 +255,16 @@ Every control is reachable and operable by keyboard, with visible focus, and the
 
 ## Options considered
 
+**Windows installer step (decided: b).**
+
+| Option | What the person sees | Verdict |
+|---|---|---|
+| (a) Custom NSIS template with a ticked checkbox page | A wizard page with the full explanation and a checkbox | Not chosen: a template replaces the whole installer script and must be kept in step with Tauri |
+| **(b) Yes/No message box from the post-install hook, Yes preselected** | A short question and explanation | **Chosen** |
+| (c) First launch only | The first-launch screen only | Not chosen: does not meet the owner's request for an installer step; it stays the path on every other platform and for silent installs |
+
+**The setup helper itself.**
+
 | Option | Offline use on first run | Size cost | Risk of wrong facts | Verdict |
 |---|---|---|---|---|
 | **Plain-code check, small model explains, download on yes** | Check works; explanations after a download | None for people who decline | Low (facts come from code) | **Chosen** |
@@ -266,7 +278,7 @@ Every control is reachable and operable by keyboard, with visible focus, and the
 
 - A **download-first helper** means the first screen has no explanations until the person agrees. The facts and the list are there from the start, so the first screen is still useful.
 - A **plain-code core** means the recommendations are only as good as the catalogue and its measurements; the helper can't improve them. That is the point.
-- The **installer step on Windows** costs a short hook file (option b) or a custom NSIS template to maintain and test (option a); the first-launch screen gives the same choice for everyone else and wherever the installer step is skipped.
+- The **installer step on Windows** costs a short hook file (option b); the first-launch screen gives the same choice for everyone else and wherever the installer step is skipped.
 - A helper that **won't chat in general** may feel limited. It is a setup assistant, labelled so, and the picker keeps it from becoming the default.
 
 ## Consequences
@@ -287,13 +299,13 @@ Every control is reachable and operable by keyboard, with visible focus, and the
 
 ## Owner questions
 
-1. **Windows installer step:** (a) a custom NSIS template with a checkbox page, (b) a Yes/No message box from a hook, defaulting to Yes, or (c) first launch only? Recommended: (b), or (a) if the full wording should be in the installer; after the one-day passive-update spike in §5.
-2. **Offline installer** (installer plus the helper file) as an extra release asset for managed or air-gapped computers: wanted?
-3. **Managed or silent installs:** should an administrator be able to force the helper on or off by a setting (for example a file or an environment variable)? Default stays off.
-4. **Languages:** which languages must the helper answer well? This sets the language cases and gates in §6.
-5. **Gates:** are the numbers in §6 right? They are fixed before any model is run.
-6. **LFM2 and other non-OSI licences:** keep excluding them? Recommended: yes.
-7. **If no model passes the gates:** ship plain-code setup help without a helper model? Recommended: yes.
+1. **Windows installer step:** decided (option b, see §5). Still to do: the one-day passive-update spike.
+2. **Open: offline installer** (installer plus the helper file) as an extra release asset for managed or air-gapped computers: wanted?
+3. **Open: managed or silent installs:** should an administrator be able to force the helper on or off by a setting (for example a file or an environment variable)? Default stays off.
+4. **Open: languages:** which languages must the helper answer well? This sets the language cases and gates in §6.
+5. **Open: gates:** are the numbers in §6 right? They are fixed before any model is run.
+6. **Open: LFM2 and other non-OSI licences:** keep excluding them? Recommended: yes.
+7. **Open: if no model passes the gates:** ship plain-code setup help without a helper model? Recommended: yes.
 
 ## Action items
 
