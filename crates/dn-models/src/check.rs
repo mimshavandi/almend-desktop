@@ -1029,11 +1029,25 @@ pub fn rehash_hf_blob(
         _ => true,
     };
     let linked = std::fs::symlink_metadata(path)?.file_type().is_symlink();
-    if linked && !(in_blobs && same_repo) {
+    // The store shared by the cache's repos (#950): the blob is `<cache>/blobs/<xx>/<xet hash>`,
+    // named by a hash that isn't the SHA-256. The name to compare with is the repo blob the
+    // file links to first, as for a blob of the repo itself.
+    let in_store = crate::cache::shared_store(&cache)
+        .is_some_and(|s| crate::cache::in_shared_store(&target, &s));
+    if linked && !((in_blobs && same_repo) || in_store) {
         return Ok(Rehash::Outside { target });
     }
-    let expected = target
-        .file_name()
+    let named = if in_store {
+        let repo_blobs = match rel.as_deref() {
+            Some([repo, ..]) => std::fs::canonicalize(cache.join(repo).join("blobs")).ok(),
+            _ => None,
+        };
+        crate::cache::first_hop_in(path, repo_blobs.as_deref())
+    } else {
+        target.file_name().map(std::path::PathBuf::from)
+    };
+    let expected = named
+        .as_deref()
         .and_then(|n| n.to_str())
         .filter(|n| n.len() == 64 && n.chars().all(|c| c.is_ascii_hexdigit()))
         .map(str::to_ascii_lowercase);
@@ -1092,7 +1106,7 @@ pub fn model_files(first: &Path) -> Result<Vec<PathBuf>, Finding> {
 }
 
 /// The Hugging Face cache a file belongs to, when it resolves to one of its blobs
-/// (`<cache>/models--*/blobs/<64 hex>`).
+/// (`<cache>/models--*/blobs/<64 hex>`, or `<cache>/blobs/<xx>/<hash>`, the shared store).
 fn hf_cache_of_blob(path: &Path) -> Option<PathBuf> {
     let target = std::fs::canonicalize(path).ok()?;
     let name = target.file_name()?.to_str()?;
@@ -1105,7 +1119,13 @@ fn hf_cache_of_blob(path: &Path) -> Option<PathBuf> {
         .file_name()
         .and_then(|n| n.to_str())
         .is_some_and(|n| n.starts_with("models--"));
-    (blobs.file_name()? == "blobs" && is_repo).then(|| repo.parent().map(Path::to_path_buf))?
+    if blobs.file_name()? == "blobs" && is_repo {
+        return repo.parent().map(Path::to_path_buf);
+    }
+    // `<cache>/blobs/<xx>/<hash>` in the shared store (#950).
+    let cache = repo.parent()?;
+    let store = crate::cache::shared_store(cache)?;
+    crate::cache::in_shared_store(&target, &store).then(|| cache.to_path_buf())
 }
 
 /// What identifies a file's content for the stored result: a changed file has a different
@@ -3209,6 +3229,59 @@ mod tests {
         let r = rehash_hf_blob(&snap.join("copy.gguf"), &dir, |_| {}).unwrap();
         assert!(matches!(r, Rehash::NoName { .. }));
         assert_eq!(r.finding().unwrap().code, "rehash.unverified");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The cache's shared blob store (#950): the blob is `blobs/<xx>/<xet hash>`, the repo's
+    /// `blobs/<sha256>` links to it, the snapshot links to that. The name compared with the
+    /// content is the repo blob's.
+    #[test]
+    #[cfg(unix)]
+    fn a_blob_in_the_shared_store_is_compared_with_the_repo_blobs_name() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("dn-check-shared-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let repo = dir.join("models--org--m");
+        let (blobs, snap) = (repo.join("blobs"), repo.join("snapshots").join("abc"));
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::create_dir_all(dir.join("blobs/7c")).unwrap();
+        std::fs::write(dir.join("blobs/.huggingface-shared-blobs"), "1\n").unwrap();
+        let data = b"model bytes";
+        let good = sha256_file_bytes(data);
+        let xet = format!("7c{}", "e".repeat(62));
+        std::fs::write(dir.join("blobs/7c").join(&xet), data).unwrap();
+        symlink(format!("../../blobs/7c/{xet}"), blobs.join(&good)).unwrap();
+        let link = snap.join("m.gguf");
+        symlink(format!("../../blobs/{good}"), &link).unwrap();
+        assert_eq!(
+            hf_cache_of_blob(&link),
+            Some(std::fs::canonicalize(&dir).unwrap())
+        );
+        assert_eq!(
+            rehash_hf_blob(&link, &dir, |_| {}).unwrap(),
+            Rehash::Matches {
+                sha256: good.clone()
+            }
+        );
+        // The repo blob's name isn't the content's hash: the blob was changed.
+        let wrong = "0".repeat(64);
+        symlink(format!("../../blobs/7c/{xet}"), blobs.join(&wrong)).unwrap();
+        let link2 = snap.join("m2.gguf");
+        symlink(format!("../../blobs/{wrong}"), &link2).unwrap();
+        let r = rehash_hf_blob(&link2, &dir, |_| {}).unwrap();
+        assert!(matches!(r, Rehash::Mismatch { .. }), "{r:?}");
+        // Linked straight to the store, there's no SHA-256 name to compare with.
+        let link3 = snap.join("m3.gguf");
+        symlink(dir.join("blobs/7c").join(&xet), &link3).unwrap();
+        let r = rehash_hf_blob(&link3, &dir, |_| {}).unwrap();
+        assert!(matches!(r, Rehash::NoName { .. }), "{r:?}");
+        assert_eq!(r.finding().unwrap().code, "rehash.unverified");
+        // A link into the store of a cache that doesn't mark it is outside.
+        std::fs::remove_file(dir.join("blobs/.huggingface-shared-blobs")).unwrap();
+        let r = rehash_hf_blob(&link, &dir, |_| {}).unwrap();
+        assert!(matches!(r, Rehash::Outside { .. }), "{r:?}");
+        assert_eq!(hf_cache_of_blob(&link), None);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
