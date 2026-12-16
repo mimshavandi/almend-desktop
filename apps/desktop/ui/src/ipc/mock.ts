@@ -1904,6 +1904,20 @@ export function createMockApi(): Api {
       );
       return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
     },
+    nodeActivityStatus: async () => ({
+      paired: false,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    retryNodeActivity: async () => ({
+      paired: false,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
     deleteActivity: async () => {
       activityRows.length = 0;
       return null;

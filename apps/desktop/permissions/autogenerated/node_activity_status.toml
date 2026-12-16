@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-node-activity-status"
+description = "Enables the node_activity_status command without any pre-configured scope."
+commands.allow = ["node_activity_status"]
+
+[[permission]]
+identifier = "deny-node-activity-status"
+description = "Denies the node_activity_status command without any pre-configured scope."
+commands.deny = ["node_activity_status"]

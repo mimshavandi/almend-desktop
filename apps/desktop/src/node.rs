@@ -74,6 +74,8 @@ pub struct NodeState {
     cancels: std::sync::atomic::AtomicU64,
     /// Sync with the paired Node (crate::node_sync).
     pub sync: crate::node_sync::SyncControl,
+    /// Copying the Node's activity rows (crate::node_activity_run).
+    pub activity: crate::node_activity_run::Control,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -770,6 +772,7 @@ pub async fn forget(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
+        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
         link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
         Ok(all_keys)
     })
@@ -802,6 +805,7 @@ pub async fn unpair(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
+        crate::node_activity_run::forget(&st).map_err(|e| IpcError::new("activity", e))?;
         link::forget(&*st.db()?).map_err(|e| IpcError::new("node", e.to_string()))?;
         Ok(all_keys)
     })
@@ -912,6 +916,51 @@ mod tests {
             5,
         )
         .unwrap();
+    }
+
+    /// Forgetting the Node takes what was copied from it (its rows and its cursor) and stops
+    /// the schedule; this computer's own rows stay.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forgetting_the_node_removes_the_activity_copied_from_it() {
+        let dir = std::env::temp_dir().join(format!("dn-app-node-forget-{}", dn_core::Id::new()));
+        let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        pair_with(&st, "Home desktop");
+        let exec = st.executor.clone().unwrap();
+        let now = dn_store::now_ms();
+        let row = |id: i64, who: &str| dn_tools::activity::Row {
+            id,
+            at_ms: now - 5,
+            capability_id: "mcp.s.t".into(),
+            title: "t".into(),
+            server_id: "s".into(),
+            risk: "Read".into(),
+            who_kind: "addon".into(),
+            who_id: Some(who.into()),
+            who_name: Some("Brief".into()),
+            job_name: None,
+            approval: None,
+            via_device: None,
+            result: "done".into(),
+            reason: None,
+            arguments: None,
+            fingerprint: None,
+            origins: None,
+        };
+        assert_eq!(
+            exec.import_node_activity("node-a", &[row(1, "a")]).unwrap(),
+            1
+        );
+        assert_eq!(exec.node_activity_state("node-a").unwrap().0, 1);
+        forget(&st).await.unwrap();
+        let left = exec
+            .activity_list(&dn_tools::activity::Filter::default(), 10)
+            .unwrap();
+        assert!(left.is_empty(), "the Node's copies went");
+        assert_eq!(
+            exec.node_activity_state("node-a").unwrap().0,
+            0,
+            "and its cursor"
+        );
     }
 
     /// A stale record (its Node's device entry is gone) or a forged one (a made-up id) is

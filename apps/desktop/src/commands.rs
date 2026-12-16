@@ -753,7 +753,8 @@ pub async fn list_activity(
     .await
 }
 
-/// "Delete activity": every row and the fingerprint key.
+/// "Delete activity": every row and the fingerprint key. A paired Node is told to drop its
+/// rows too, as soon as it can be reached.
 #[tauri::command]
 pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
     blocking(&state, |s| {
@@ -762,7 +763,26 @@ pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
             .map(|_| ())
             .map_err(activity_error)
     })
-    .await
+    .await?;
+    crate::node_activity_run::nudge(state.inner());
+    Ok(())
+}
+
+/// What the screen shows about the paired Node's rows: reachable, unreachable (with the
+/// reason), a Delete the Node hasn't heard yet.
+#[tauri::command]
+pub async fn node_activity_status(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(state.node.activity.status())
+}
+
+/// "Retry": a try now; the status after it.
+#[tauri::command]
+pub async fn retry_node_activity(
+    state: AppStateRef<'_>,
+) -> IpcResult<crate::node_activity_run::Status> {
+    Ok(crate::node_activity_run::run_once(state.inner()).await)
 }
 
 #[tauri::command]
