@@ -66,6 +66,20 @@ impl ConnectTools {
         })
     }
 
+    /// Starts recording the calls this Node's executor makes in the activity table, on a
+    /// connection of its own to the Node's database (the writer, redaction and delete rules
+    /// are the desktop's), and drops what is past its 90 days. Without it every call is
+    /// counted as not recorded.
+    pub(super) fn record_activity(&self, conn: Connection) -> Result<(), String> {
+        self.exec
+            .set_activity_connection(conn)
+            .map_err(|e| e.developer_message)?;
+        self.exec
+            .sweep_activity()
+            .map_err(|e| e.developer_message)?;
+        Ok(())
+    }
+
     /// The jobs' declared tiers, read again at run time (a held call may only run at or
     /// under its job's tier as it is now).
     pub(super) fn set_job_tiers(
