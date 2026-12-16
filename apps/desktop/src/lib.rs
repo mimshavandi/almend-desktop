@@ -260,7 +260,9 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             if let Some(r) = artifact_child::model_request(ctx.app_handle(), label, &request) {
                 let app = ctx.app_handle().clone();
                 tauri::async_runtime::spawn(async move {
-                    responder.respond(no_microphone(artifact_child::model_reply(app, r).await));
+                    responder.respond(no_microphone(
+                        artifact_child::answered(artifact_child::model_reply(app, r)).await,
+                    ));
                 });
                 return;
             }

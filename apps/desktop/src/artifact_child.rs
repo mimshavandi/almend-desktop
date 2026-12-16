@@ -36,6 +36,7 @@ pub const LABEL: &str = "artifact";
 const ORIGIN: &str = "http://artifact.localhost";
 
 const HOST_HTML: &str = include_str!(concat!(env!("OUT_DIR"), "/artifact-host.html"));
+const MODEL_METHOD: &str = "model.complete";
 const HOST_JS: &str = include_str!(concat!(env!("OUT_DIR"), "/artifact-host.js"));
 
 /// CSP of the host page: its own script, the artifact frame, and the two `/host/` routes.
@@ -433,10 +434,27 @@ fn token_ok(req: &Request<Vec<u8>>, state: &ChildState) -> bool {
         .headers()
         .get(TOKEN_HEADER)
         .and_then(|v| v.to_str().ok());
-    match (sent, state.lock().token.as_deref()) {
+    token_matches(sent, state.lock().token.as_deref())
+}
+
+/// The sent header token against the page's token: both must exist and be equal.
+fn token_matches(sent: Option<&str>, expected: Option<&str>) -> bool {
+    match (sent, expected) {
         (Some(a), Some(b)) => crate::artifact_bridge::same(a, b),
         _ => false,
     }
+}
+
+/// A request that says its body is JSON (the host page always does; a form post cannot).
+fn is_json(req: &Request<Vec<u8>>) -> bool {
+    req.headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| {
+            v.trim()
+                .to_ascii_lowercase()
+                .starts_with("application/json")
+        })
 }
 
 /// What the host page reported, if it is well formed.
@@ -500,7 +518,11 @@ fn model_call(
         || req.method() != tauri::http::Method::POST
         || !host_request_allowed(windows, webview_label, req.uri())
         || !token_ok
+        || !is_json(req)
         || req.body().len() > crate::artifact_bridge::MAX_PARAMS_BYTES + 1024
+        // Only a body that names the method is parsed here; any other request is parsed once,
+        // by `bridge_response`.
+        || !req.body().windows(MODEL_METHOD.len()).any(|w| w == MODEL_METHOD.as_bytes())
     {
         return None;
     }
@@ -544,6 +566,23 @@ pub async fn model_reply<R: tauri::Runtime>(
         }
     };
     json_reply(&reply)
+}
+
+/// What the page gets when the model call's task died before it answered.
+pub fn failed_reply() -> Response<Vec<u8>> {
+    let error = crate::artifact_bridge::BridgeError::new("failed", "The request failed");
+    json_reply(&serde_json::json!({ "ok": false, "error": error }))
+}
+
+/// Runs `answer` on its own task, so that if it panics the page still gets a reply instead of
+/// waiting forever.
+pub async fn answered<F>(answer: F) -> Response<Vec<u8>>
+where
+    F: std::future::Future<Output = Response<Vec<u8>>> + Send + 'static,
+{
+    tauri::async_runtime::spawn(answer)
+        .await
+        .unwrap_or_else(|_| failed_reply())
 }
 
 fn json_reply(reply: &serde_json::Value) -> Response<Vec<u8>> {
@@ -645,7 +684,9 @@ pub fn host_response<R: tauri::Runtime>(
         },
         // The frame's bridge requests (ADR-0024 §4), checked in Rust as for the main window's,
         // with this webview's label: a ticket made for the main window doesn't work here.
-        "/host/bridge" if post && token_ok(req, &state) => bridge_response(app, req.body()),
+        "/host/bridge" if post && token_ok(req, &state) && is_json(req) => {
+            bridge_response(app, req.body())
+        }
         #[cfg(fake_model)]
         "/host/probe-report" if post => probe::record(req),
         _ => empty(StatusCode::NOT_FOUND),
@@ -810,6 +851,7 @@ mod tests {
             Request::builder()
                 .method(method)
                 .uri(uri)
+                .header("content-type", "application/json")
                 .body(body.as_bytes().to_vec())
                 .unwrap()
         };
@@ -835,6 +877,14 @@ mod tests {
             &req(post.clone(), "http://artifact.localhost/host/event", body),
             true
         ));
+        // Not declared as JSON.
+        let plain = Request::builder()
+            .method(post.clone())
+            .uri(url)
+            .header("content-type", "text/plain")
+            .body(body.as_bytes().to_vec())
+            .unwrap();
+        assert!(!ok(true, LABEL, &plain, true));
         let files = body.replace("model.complete", "files.save");
         assert!(!ok(true, LABEL, &req(post.clone(), url, &files), true));
         assert!(!ok(true, LABEL, &req(post.clone(), url, "not json"), true));
@@ -845,6 +895,39 @@ mod tests {
             &req(post, url, &format!("{body}{big}")),
             true
         ));
+    }
+
+    #[test]
+    fn the_header_token_must_be_present_and_equal() {
+        assert!(token_matches(Some("abc123"), Some("abc123")));
+        assert!(!token_matches(Some("abc124"), Some("abc123")), "wrong");
+        assert!(!token_matches(Some("abc"), Some("abc123")), "short");
+        assert!(
+            !token_matches(Some("abc123456"), Some("abc123")),
+            "longer, same prefix"
+        );
+        assert!(!token_matches(Some("abc12"), Some("abc123")), "prefix");
+        assert!(!token_matches(Some(""), Some("abc123")), "empty");
+        assert!(!token_matches(None, Some("abc123")), "none sent");
+        assert!(!token_matches(Some("abc123"), None), "none expected");
+    }
+
+    #[test]
+    fn a_panicking_model_task_still_gets_a_reply() {
+        let r = tauri::async_runtime::block_on(answered(async {
+            if true {
+                panic!("boom");
+            }
+            empty(StatusCode::OK)
+        }));
+        assert_eq!(r.status(), StatusCode::OK);
+        let v: serde_json::Value = serde_json::from_slice(r.body()).unwrap();
+        assert_eq!(
+            (v["ok"].as_bool(), v["error"]["code"].as_str()),
+            (Some(false), Some("failed"))
+        );
+        let ok = tauri::async_runtime::block_on(answered(async { empty(StatusCode::NO_CONTENT) }));
+        assert_eq!(ok.status(), StatusCode::NO_CONTENT);
     }
 
     #[test]
