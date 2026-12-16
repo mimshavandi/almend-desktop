@@ -541,16 +541,14 @@ pub fn protect_legacy(conn: &Connection, args_key: &str) -> Result<usize, Ledger
         )?;
     }
     tx.commit()?;
-    if !rows.is_empty() {
-        // The old text was rewritten; the log's copy of the raw pages goes with a checkpoint.
-        let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
-        if busy != 0 {
-            return Err(LedgerError::Corrupt(
-                "the old rows were rewritten, but the log couldn't be cleared yet".into(),
-            ));
-        }
-    }
     Ok(rows.len())
+}
+
+/// Empties the write-ahead log, where the pages from before a rewrite still sit. `false`
+/// when a reader kept it from finishing (the rows themselves are already rewritten).
+pub fn clear_log(conn: &Connection) -> Result<bool, LedgerError> {
+    let busy: i64 = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| r.get(0))?;
+    Ok(busy == 0)
 }
 
 /// Rows waiting for the user to resolve, oldest first.

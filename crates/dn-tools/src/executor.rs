@@ -2115,6 +2115,13 @@ impl Executor {
     /// Deletes the whole ledger ("Delete all local data").
     pub fn forget_all(&self) -> Result<usize, CoreError> {
         self.tokens.clear();
+        // The cache is held from here to the key's removal: no write can claim a row under
+        // the old key (or re-read it) between the ledger delete and the key delete.
+        let mut cached = self
+            .ledger_key_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *cached = None;
         // The key goes first, then the epoch moves on: a call that read the old key started
         // before the epoch changed, so its row is dropped; a later one reads a new key.
         let key_removed = self.remove_activity_key();
@@ -2126,15 +2133,8 @@ impl Executor {
             activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         });
         // The key that hashed the arguments goes with the ledger, whatever the deletes did.
-        // The cache is held across the removal: no call can re-read the old key in between.
-        let ledger_key_removed = {
-            let mut cached = self
-                .ledger_key_cache
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            *cached = None;
-            self.delete_keychain_key(LEDGER_KEY_ID)
-        };
+        let ledger_key_removed = self.delete_keychain_key(LEDGER_KEY_ID);
+        drop(cached);
         let n = n?;
         rows?;
         key_removed?;
@@ -2226,6 +2226,14 @@ impl Executor {
     pub fn protect_ledger(&self) -> Result<usize, ToolError> {
         let key = self.ledger_key("ledger")?;
         let n = self.with_ledger("ledger", |c| ledger::protect_legacy(c, &key))?;
+        if n > 0 && !self.with_ledger("ledger", ledger::clear_log)? {
+            // The rows are rewritten; only the log still holds the old pages. Say so.
+            self.record_diagnostic(&ToolError::new(
+                "ledger",
+                ToolErrorKind::Ledger,
+                "old tool-history rows were protected, but the log still holds their old pages until a reader lets go",
+            ));
+        }
         self.ledger_protected
             .store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(n)

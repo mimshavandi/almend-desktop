@@ -132,3 +132,47 @@ async fn the_same_tokenised_write_replays_and_the_redacted_form_of_it_is_refused
         "{refused}"
     );
 }
+
+#[tokio::test]
+async fn a_keychain_that_returns_no_key_for_a_ledger_with_hashes_is_not_given_a_new_one() {
+    let (ex, rx, db) = executor_with_ledger();
+    let mut rx = rx;
+    tokio::spawn(async move {
+        while let Some(req) = rx.recv().await {
+            req.respond(ApprovalDecision::Approve);
+        }
+    });
+    ex.add_server(McpClient::new(trusted_fixture(), Arc::new(MemorySecretStore::new())).unwrap())
+        .await
+        .unwrap();
+    ex.execute(&ctx_in("c", dn_core::Id::new()), &write(1, "one"))
+        .await
+        .unwrap();
+    // Same database, a keychain that returns nothing (as if it failed to answer).
+    let (gate, mut asked) = dn_tools::ApprovalGate::new(4);
+    let ex2 = Arc::new(Executor::new(Arc::new(gate), db.clone()));
+    let empty = Arc::new(MemorySecretStore::new());
+    ex2.set_activity_key_store(empty.clone());
+    ex2.add_server(McpClient::new(trusted_fixture(), Arc::new(MemorySecretStore::new())).unwrap())
+        .await
+        .unwrap();
+    // Bounded: with a new key made, the call would wait for an approval nobody gives.
+    let err = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        ex2.execute(&ctx_in("c", dn_core::Id::new()), &write(2, "two")),
+    )
+    .await
+    .expect("the call was refused, not left waiting")
+    .unwrap_err();
+    assert!(
+        format!("{err:?}").contains("the key protecting tool history is missing"),
+        "{err:?}"
+    );
+    assert!(asked.try_recv().is_err(), "nobody was asked");
+    assert!(
+        dn_tools::SecretStore::get(&*empty, "ledger.arguments_key")
+            .unwrap()
+            .is_none(),
+        "no new key was made"
+    );
+}
