@@ -702,6 +702,20 @@ function fakeApi() {
     listUnknownOutcomes: async () => [...unknowns],
     listActivity: async () => ({ entries: [], more: false, keep_full_text: false, unrecorded: 0 }),
     deleteActivity: async () => null,
+    nodeActivityStatus: async () => ({
+      paired: false,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    retryNodeActivity: async () => ({
+      paired: false,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
     setActivityFullText: async () => null,
     resolveUnknownOutcome: async (key, happened) => {
       resolved.push([key, happened]);
