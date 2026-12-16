@@ -542,6 +542,12 @@ pub async fn add_chat_files(
                 .map_err(Into::into)
         })
         .await?;
+    } else if let Some(m) = model.clone() {
+        // Checked again when the chat is created; here so no one picks files for an error.
+        crate::commands::blocking(&state, move |s| {
+            crate::chat::check_new_chat_model(s, &m).map(|_| ())
+        })
+        .await?;
     }
     let (tx, rx) = tokio::sync::oneshot::channel();
     app.dialog()
@@ -814,6 +820,32 @@ mod tests {
             .map(|d| d.count())
             .unwrap_or(0);
         assert_eq!(left, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn files_picked_for_a_new_chat_with_a_model_that_cant_answer_create_nothing() {
+        let (st, dir) = state();
+        let e = add_to(
+            &st,
+            None,
+            None,
+            Some("local:removed"),
+            &[src(&dir, "a.csv", b"x\n1\n")],
+            &|_| {},
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        let db = st.db().unwrap();
+        assert!(dn_store::chat::list_conversations(&db).unwrap().is_empty());
+        let files: i64 = db
+            .query_row("SELECT COUNT(*) FROM app_chat_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(files, 0);
+        let copies = std::fs::read_dir(st.chat_files_root().unwrap())
+            .map(|d| d.count())
+            .unwrap_or(0);
+        assert_eq!(copies, 0);
         let _ = std::fs::remove_dir_all(dir);
     }
 
