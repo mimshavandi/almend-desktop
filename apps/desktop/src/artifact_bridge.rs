@@ -597,6 +597,16 @@ mod tests {
             let (secret, conv) = artifact(st, true, &[ArtifactCapability::FilesSave]);
             let t = r.open("main", secret, 1, conv, 0);
             assert_eq!(code(&t, "files.save"), "incognito");
+            // Allowed, then a model-written version pauses saving: refused, not run.
+            let (saver, conv) = artifact(st, false, &[ArtifactCapability::FilesSave]);
+            ArtifactData::new(&st.db().unwrap())
+                .set_grant(saver, ArtifactCapability::FilesSave, true)
+                .unwrap();
+            ArtifactStore::new(&st.db().unwrap())
+                .update(conv, saver, None, "x", "y", &OpContext::model(None))
+                .unwrap();
+            let t = r.open("main", saver, 2, conv, 0);
+            assert_eq!(code(&t, "files.save"), "not_allowed", "paused");
         });
     }
 

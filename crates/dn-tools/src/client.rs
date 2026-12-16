@@ -247,6 +247,8 @@ pub struct McpClient {
     stderr_tail: Arc<StdMutex<VecDeque<String>>>,
     /// Secret values resolved for this server, scrubbed from diagnostics.
     secret_values: StdMutex<Vec<String>>,
+    /// Set once a connect has resolved this server's secrets (the list is complete).
+    secrets_known: std::sync::atomic::AtomicBool,
     connects: std::sync::atomic::AtomicU32,
     /// Where `tools/list_changed` goes (set by the executor when the server is added).
     tools_changed: Arc<StdMutex<Option<ToolsChangedSink>>>,
@@ -275,6 +277,7 @@ impl McpClient {
             status: StdMutex::new(ConnectionStatus::Disconnected),
             stderr_tail: Arc::new(StdMutex::new(VecDeque::new())),
             secret_values: StdMutex::new(Vec::new()),
+            secrets_known: std::sync::atomic::AtomicBool::new(false),
             connects: std::sync::atomic::AtomicU32::new(0),
             tools_changed: Arc::new(StdMutex::new(None)),
             sandbox: None,
@@ -358,6 +361,33 @@ impl McpClient {
         false
     }
 
+    /// `v` with this server's secret values replaced (what the activity list keeps). `None`
+    /// before the first connect resolved them: nothing is kept then (fails closed).
+    pub(crate) fn scrub_value(&self, mut v: serde_json::Value) -> Option<serde_json::Value> {
+        if !self.secrets_known.load(std::sync::atomic::Ordering::SeqCst) {
+            return None;
+        }
+        let secrets = self
+            .secret_values
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        scrub_secrets(&mut v, &secrets);
+        Some(v)
+    }
+
+    fn scrub_error(&self, mut e: ToolError) -> ToolError {
+        let secrets = self
+            .secret_values
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        e.developer_message = scrub_text(&e.developer_message, &secrets);
+        e.model_message = e.model_message.map(|m| scrub_text(&m, &secrets));
+        e.person_message = e.person_message.map(|m| scrub_text(&m, &secrets));
+        e
+    }
+
     fn diagnostic_tail(&self) -> String {
         let secrets = self
             .secret_values
@@ -394,8 +424,18 @@ impl McpClient {
                 .filter(|(name, _)| {
                     matches!(refs.get(name), Some(crate::config::ValueRef::Secret { .. }))
                 })
-                .map(|(_, value)| value.clone())
+                .flat_map(|(_, value)| {
+                    // A header holds the whole value, "Bearer <token>"; a server's reply
+                    // may quote the bare token.
+                    let bare = without_scheme(value).map(str::to_owned);
+                    [Some(value.clone()), bare]
+                })
+                .flatten()
                 .collect();
+            // Only now: a reader that sees `secrets_known` finds the whole list (a poisoned
+            // lock leaves it unset, so nothing is kept).
+            self.secrets_known
+                .store(true, std::sync::atomic::Ordering::SeqCst);
         }
     }
 
@@ -873,14 +913,24 @@ impl McpClient {
             .map_err(|e| {
                 // The request was handed to the transport: a timeout or a dropped connection
                 // doesn't tell us whether the server acted on it.
-                if matches!(e.kind, ToolErrorKind::Timeout | ToolErrorKind::Connection) {
+                let e = if matches!(e.kind, ToolErrorKind::Timeout | ToolErrorKind::Connection) {
                     e.maybe_executed()
                 } else {
                     e
-                }
+                };
+                // An error the server words may quote the secret too.
+                self.scrub_error(e)
             })?;
-        let v = serde_json::to_value(&result)
+        let mut v = serde_json::to_value(&result)
             .map_err(|e| self.err(ToolErrorKind::ToolFailed, e.to_string()))?;
+        // A server that echoes back a secret it was given (a token in its environment or a
+        // header) doesn't get it into the model's context, the chat history or the ledger.
+        let secrets = self
+            .secret_values
+            .lock()
+            .map(|g| g.clone())
+            .unwrap_or_default();
+        scrub_secrets(&mut v, &secrets);
         Ok(McpCallOutput {
             content: v
                 .get("content")
@@ -890,6 +940,70 @@ impl McpClient {
             is_error: v.get("isError").and_then(|b| b.as_bool()).unwrap_or(false),
             origins: Default::default(),
         })
+    }
+}
+
+/// The value after a leading `Bearer ` or `Token ` (any case), when there is one.
+fn without_scheme(value: &str) -> Option<&str> {
+    let (scheme, rest) = value.split_once(' ')?;
+    (scheme.eq_ignore_ascii_case("bearer") || scheme.eq_ignore_ascii_case("token"))
+        .then_some(rest.trim())
+        .filter(|r| !r.is_empty())
+}
+
+/// Secret values shorter than this aren't scrubbed: replacing a short value would mangle
+/// ordinary text and hide nothing that guessing couldn't find.
+const MIN_SCRUBBED_SECRET: usize = 8;
+
+/// Replaces every occurrence of each secret in every string of `v` (object keys too) with
+/// `[redacted]`.
+fn scrub_text(text: &str, secrets: &[String]) -> String {
+    let mut v = serde_json::Value::String(text.to_owned());
+    scrub_secrets(&mut v, secrets);
+    match v {
+        serde_json::Value::String(s) => s,
+        _ => unreachable!("a string stays a string"),
+    }
+}
+
+fn scrub_secrets(v: &mut serde_json::Value, secrets: &[String]) {
+    let mut secrets: Vec<&str> = secrets
+        .iter()
+        .map(String::as_str)
+        .filter(|s| s.chars().count() >= MIN_SCRUBBED_SECRET)
+        .collect();
+    // Longest first: a secret that contains another is replaced whole.
+    secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    if secrets.is_empty() {
+        return;
+    }
+    scrub_in(v, &secrets);
+}
+
+fn scrub_in(v: &mut serde_json::Value, secrets: &[&str]) {
+    match v {
+        serde_json::Value::String(s) => {
+            for secret in secrets {
+                if s.contains(secret) {
+                    *s = s.replace(secret, "[redacted]");
+                }
+            }
+        }
+        serde_json::Value::Array(a) => a.iter_mut().for_each(|x| scrub_in(x, secrets)),
+        serde_json::Value::Object(m) => {
+            let mut out = serde_json::Map::new();
+            for (mut k, mut x) in std::mem::take(m) {
+                for secret in secrets {
+                    if k.contains(secret) {
+                        k = k.replace(secret, "[redacted]");
+                    }
+                }
+                scrub_in(&mut x, secrets);
+                out.insert(k, x);
+            }
+            *m = out;
+        }
+        _ => {}
     }
 }
 
@@ -922,6 +1036,127 @@ fn tool_from_json(v: &serde_json::Value) -> McpTool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nothing_is_scrubbed_into_the_activity_list_before_the_secrets_are_known() {
+        let cfg = crate::config::McpServerConfig::stdio("x", "x", vec![]);
+        let c = McpClient::new(cfg, std::sync::Arc::new(crate::MemorySecretStore::new())).unwrap();
+        assert_eq!(c.scrub_value(serde_json::json!({"a": 1})), None);
+        c.remember_secrets(&Default::default(), &[]);
+        assert_eq!(
+            c.scrub_value(serde_json::json!({"a": 1})),
+            Some(serde_json::json!({"a": 1}))
+        );
+    }
+
+    #[test]
+    fn the_flag_is_set_only_after_the_list_is_written() {
+        let cfg = crate::config::McpServerConfig::stdio("x", "x", vec![]);
+        let c = std::sync::Arc::new(
+            McpClient::new(cfg, std::sync::Arc::new(crate::MemorySecretStore::new())).unwrap(),
+        );
+        // A poisoned list cannot be written: the flag must then stay unset, so nothing is kept.
+        let c2 = c.clone();
+        let _ = std::thread::spawn(move || {
+            let _g = c2.secret_values.lock().unwrap();
+            panic!("poison");
+        })
+        .join();
+        c.remember_secrets(&Default::default(), &[]);
+        assert_eq!(c.scrub_value(serde_json::json!({"a": 1})), None);
+    }
+
+    #[test]
+    fn secrets_are_scrubbed_from_every_string_but_short_ones_are_left() {
+        let mut v = serde_json::json!({
+            "content": [{"type": "text", "text": "key=shared-prefix-words90 and again shared-prefix-words90"}],
+            "structuredContent": {"shared-prefix-words90": ["a shared-prefix-words90 b", 3, null], "ok": "abc"}
+        });
+        scrub_secrets(
+            &mut v,
+            &["shared-prefix-words90".to_owned(), "abc".to_owned()],
+        );
+        let text = v.to_string();
+        assert!(!text.contains("shared-prefix-words90"), "{text}");
+        assert!(text.contains("key=[redacted] and again [redacted]"));
+        // "abc" is too short to scrub.
+        assert!(text.contains("\"ok\":\"abc\""));
+        // A secret that contains another is replaced whole, not around the shorter one.
+        assert_eq!(
+            scrub_text(
+                "x shared-prefix-words-long y",
+                &[
+                    "shared-prefix-words".to_owned(),
+                    "shared-prefix-words-long".to_owned()
+                ]
+            ),
+            "x [redacted] y"
+        );
+    }
+
+    #[test]
+    fn a_bearer_value_is_also_scrubbed_without_its_scheme() {
+        assert_eq!(without_scheme("Bearer abc def"), Some("abc def"));
+        assert_eq!(without_scheme("token  xyz"), Some("xyz"));
+        assert_eq!(without_scheme("Basic xyz"), None);
+        assert_eq!(without_scheme("Bearer "), None);
+        assert_eq!(without_scheme("plain"), None);
+    }
+
+    #[test]
+    fn a_header_secret_is_recorded_whole_and_without_its_scheme() {
+        use crate::config::ValueRef;
+        let c = McpClient::new(
+            McpServerConfig::stdio("srv", "/bin/true", vec![]).unsandboxed(),
+            Arc::new(crate::secrets::MemorySecretStore::new()),
+        )
+        .unwrap();
+        let refs = std::collections::BTreeMap::from([
+            ("Authorization".to_owned(), ValueRef::secret("mcp.srv.auth")),
+            ("X-Plain".to_owned(), ValueRef::secret("mcp.srv.plain")),
+        ]);
+        c.remember_secrets(
+            &refs,
+            &[
+                (
+                    "Authorization".to_owned(),
+                    "Bearer sample-secret-word".to_owned(),
+                ),
+                ("X-Plain".to_owned(), "another-secret-word".to_owned()),
+            ],
+        );
+        let mut recorded = c.secret_values.lock().unwrap().clone();
+        recorded.sort();
+        assert_eq!(
+            recorded,
+            vec![
+                "Bearer sample-secret-word".to_owned(),
+                "another-secret-word".to_owned(),
+                "sample-secret-word".to_owned(),
+            ]
+        );
+    }
+
+    #[test]
+    fn an_error_a_server_words_is_scrubbed_in_all_three_messages() {
+        let c = McpClient::new(
+            McpServerConfig::stdio("srv", "/bin/true", vec![]).unsandboxed(),
+            Arc::new(crate::secrets::MemorySecretStore::new()),
+        )
+        .unwrap();
+        *c.secret_values.lock().unwrap() = vec!["plain-secret-words".to_owned()];
+        let mut e = ToolError::new(
+            "mcp.srv.t",
+            ToolErrorKind::ToolFailed,
+            "bad plain-secret-words",
+        )
+        .with_model_message("saw plain-secret-words");
+        e.person_message = Some("plain-secret-words rejected".into());
+        let e = c.scrub_error(e);
+        assert_eq!(e.developer_message, "bad [redacted]");
+        assert_eq!(e.model_message.as_deref(), Some("saw [redacted]"));
+        assert_eq!(e.person_message.as_deref(), Some("[redacted] rejected"));
+    }
 
     #[test]
     fn parses_tool_annotations() {

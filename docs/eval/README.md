@@ -425,3 +425,34 @@ These are tracked as issues:
 - embeddings in LongMemEval's retrieval mode (keyword search only for now);
 - the app's own system prompt in `dn eval parity` (it moves into the shared runtime in R1);
 - a speed case for a restart with restored slots (with the Node's saved slots, R2).
+
+## Artifacts: whether a model makes a page that works
+
+```bash
+dn eval artifacts <model> [--cases cases.json] [--skills skills/library] [--out report.json]
+```
+
+Measures whether a model makes a free-form artifact that works (ADR-0024 Amendment C.6). Each
+case is a one-sentence brief ("Lisbon trip packing list.") run through the agent loop with the
+real artifact tools, the real store and the real `artifact_guide`, so the model reads the
+`artifact-*` guides the way chat does (a model that runs on this computer gets their shorter
+`SKILL.local.md` text). One case so far.
+
+Each check is yes or no, read from the page's source:
+
+| Check | Yes when |
+|---|---|
+| `made_an_artifact` | an artifact exists at the end |
+| `first_write_accepted` | the first `artifact_create` was accepted |
+| `read_design_guide`, `read_kind_guide` | it called `artifact_guide` for `artifact-design` and the kind's guide |
+| `asked_for_storage` | it asked for the `storage` capability |
+| `storage_is_used` | it asked for `storage` and calls `window.almend.storage` |
+| `has_checkboxes` | the page has `type="checkbox"` inputs |
+| `no_raw_html` | no `dangerouslySetInnerHTML` or `innerHTML` |
+| `no_form_submit` | no `onSubmit` (the sandbox blocks form submission) |
+
+A case passes when every check is yes. This suite does **not** render the page: whether a tick
+survives a reload, keyboard use, the empty state and the layout need the sandbox's renderer and
+are a later step. The report keeps the page's source (`page`) for it, the guides the model read
+and the names it asked for. The model is a local GGUF or the endpoint you name; nothing else is
+sent anywhere. A model that is not in the published table gets no claim from this suite.

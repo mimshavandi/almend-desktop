@@ -139,6 +139,13 @@ describe("ArtifactPermissions", () => {
     const { noticeSlot } = setup(api, { asks: ["model"], newest: false });
     await waitFor(() => expect(within(noticeSlot).queryByRole("region", { name: "This artifact changed" })).toBeNull());
     expect(within(noticeSlot).queryByRole("button", { name: "Keep" })).toBeNull();
+    // It says where to do it instead, and the dialog's row says the same.
+    const note = await within(noticeSlot).findByRole("region", { name: "Permissions are paused" });
+    expect(within(note).getByText("Permissions are paused. Open the newest version to keep or turn them off.")).toBeTruthy();
+    expect(within(note).queryByRole("button")).toBeNull();
+    fireEvent.click(await screen.findByTestId("artifact-permissions-open"));
+    expect(await screen.findByText("Paused. Open the newest version to keep or turn them off.")).toBeTruthy();
+    expect(screen.queryByText("Paused until you keep its permissions.")).toBeNull();
   });
 
   it("Turn them off turns the paused ones off", async () => {

@@ -16,7 +16,7 @@ pub mod origin;
 pub mod run;
 pub mod untrusted;
 
-pub use error::{CoreError, RecoveryAction};
+pub use error::{CoreError, LimitKind, LimitWindow, RecoveryAction};
 
 /// Reverse-DNS application id (almend.ai). Used for the Tauri bundle identifier, the
 /// OS app-data directory (`dn-store`) and the keychain service name (`dn-secrets`).

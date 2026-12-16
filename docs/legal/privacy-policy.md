@@ -98,7 +98,7 @@ No build available today checks for updates. Preview builds and builds from sour
 
 Tool servers let the model use tools. You add them in **Settings → Models → Tool servers**. There are two kinds:
 
-- **Local servers** are programs on your computer that the app starts for you. Before a program starts for the first time, and again whenever its command changes, the app asks you in a system dialog that shows the exact command. A local server runs with your permissions: it can read and change your files and reach the internet on its own, according to what the program does. Only add servers you trust.
+- **Local servers** are programs on your computer that the app starts for you. Before a program starts for the first time, and again whenever its command changes, the app asks you in a system dialog that shows the exact command. A new local server is sandboxed by default: it can read only the folders you list, write only in its own folder and reach only the hosts you list. The sandbox works on macOS and on Linux with kernel 6.2 or later with Landlock switched on; on Windows a sandboxed server doesn't start yet. If you choose **Run without sandbox** for a server, it runs with your full access: it can read and change your files and reach the internet on its own, according to what the program does. Only add servers you trust.
 - **Remote servers** are online services. The app connects to them over HTTPS. If a server needs you to sign in, **Sign in** opens its sign-in page in your browser, and the server sees the app as the client "Almend Desktop". **Sign out** deletes the stored sign-in.
 
 When the model calls a tool, the server receives the **arguments of that call**. These can contain parts of your conversation. The tool's answer comes back into the conversation, so it is also sent to your AI provider if you use one.
@@ -171,7 +171,7 @@ The [contact form](https://almend.ai/contact/) sends your name, your email addre
 
 **Downloads:** the installers are served by GitHub, not by almend.ai. When you download one, your browser connects to `github.com`, which sends it on to `release-assets.githubusercontent.com`. GitHub sees your IP address, the file you ask for, and standard request headers, under [GitHub's privacy statement](https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement). No GitHub account is needed.
 
-The only scripts are on two pages. The one on the [download page](https://almend.ai/download/) reads which system your browser reports, to suggest the right installer, and sends nothing anywhere. The page lists every installer without it. The one on the [contact page](https://almend.ai/contact/) records when the page was opened, so that forms sent within 3 seconds, which only bots do, can be ignored. It sends nothing and stores nothing, and the form works without it.
+The only scripts are on two pages. The one on the [download page](https://almend.ai/download/) reads which system your browser reports, to suggest the right installer, and sends nothing anywhere. The page lists every installer without it. The one on the [contact page](https://almend.ai/contact/) records when the page was opened, so that forms sent within 3 seconds, which only bots do, can be ignored. It sends nothing and stores nothing, and the form works without it. Other pages carry a small block of data for search engines (structured data). It never runs and sends nothing.
 
 We don't sell personal data, use it for advertising or make automated decisions about you, including profiling.
 

@@ -222,6 +222,23 @@ fn with_state(f: impl AsyncFnOnce(Arc<AppState>)) {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// No fsync per commit, on the app's connections to the test database. The lock-order tests
+/// below make thousands of committed writes and prove nothing about durability, so a slow
+/// disk (a Windows runner syncing every commit, with Defender scanning the temp folder) can't
+/// stretch them toward their 60 s limit.
+fn without_fsync(st: &AppState) {
+    st.db()
+        .unwrap()
+        .pragma_update(None, "synchronous", "OFF")
+        .unwrap();
+    if let Some(jobs) = &st.jobs_db {
+        jobs.lock()
+            .unwrap()
+            .pragma_update(None, "synchronous", "OFF")
+            .unwrap();
+    }
+}
+
 fn summary_of(st: &AppState, id: &str) -> AddonSummary {
     st.addons
         .list(st)
@@ -2290,22 +2307,52 @@ fn after_delete_all_no_add_on_db_is_made_again() {
 /// Runs `jobs` each on its own thread, released together by a barrier, and panics if they
 /// don't all finish in time: a deadlock fails the test instead of hanging it (the threads
 /// are left behind; nothing waits for them). The panic says what `report` found (which
-/// locks are held, how far each thread got) instead of only that it hung.
+/// locks are held, how far each thread got) instead of only that it hung. A thread that
+/// panics is reported as that, with its message: it used to send nothing, so the test
+/// waited out the 60 s and called it a hang (and `report` then said "stuck", a deadlock).
 fn all_finish_with(what: &str, jobs: Vec<Box<dyn FnOnce() + Send>>, report: &dyn Fn() -> String) {
     let start = Arc::new(std::sync::Barrier::new(jobs.len()));
-    let (tx, rx) = std::sync::mpsc::channel();
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let n = jobs.len();
     for job in jobs {
         let (start, tx) = (Arc::clone(&start), tx.clone());
         std::thread::spawn(move || {
             start.wait();
-            job();
-            let _ = tx.send(());
+            let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(job)).map_err(|p| {
+                p.downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| p.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+                    .unwrap_or_else(|| "(no message)".into())
+            });
+            let _ = tx.send(done);
         });
     }
     for _ in 0..n {
-        rx.recv_timeout(std::time::Duration::from_secs(60))
-            .unwrap_or_else(|_| panic!("{what}: a thread hung\n{}", report()));
+        match rx.recv_timeout(std::time::Duration::from_secs(60)) {
+            Ok(Ok(())) => {}
+            Ok(Err(message)) => panic!("{what}: a thread panicked: {message}"),
+            Err(_) => panic!("{what}: a thread hung\n{}", report()),
+        }
+    }
+}
+
+/// A thread that panics is reported as a panic with its message, at once, and not as a hang
+/// after the timeout.
+#[test]
+#[should_panic(expected = "x: a thread panicked: boom 7")]
+fn a_panicking_thread_is_reported_as_a_panic_not_a_hang() {
+    let started = std::time::Instant::now();
+    let jobs: Vec<Box<dyn FnOnce() + Send>> =
+        vec![Box::new(|| {}), Box::new(|| panic!("boom {}", 7))];
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        all_finish_with("x", jobs, &|| "no report".into())
+    }));
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(20),
+        "it waited for the timeout"
+    );
+    if let Err(p) = result {
+        std::panic::resume_unwind(p);
     }
 }
 
@@ -2372,6 +2419,7 @@ fn a_tagged_write_during_the_sweep_and_delete_all_does_not_hang() {
 #[test]
 fn opening_an_add_ons_page_while_it_is_switched_does_not_hang() {
     with_state(async |st| {
+        without_fsync(&st);
         let a = TestAddon::new(
             "notes",
             vec![PermissionRequest::Jobs],
@@ -2518,6 +2566,7 @@ fn a_hang_report_says_stuck_or_slow_and_how_far_each_thread_got() {
 #[test]
 fn listing_add_ons_while_one_is_switched_does_not_hang() {
     with_state(async |st| {
+        without_fsync(&st);
         let a = TestAddon::new("brief", vec![PermissionRequest::ChatsRead], Does::Nothing);
         Addons::install(&st, vec![Arc::new(a)]);
         let mut jobs: Vec<Box<dyn FnOnce() + Send>> = Vec::new();

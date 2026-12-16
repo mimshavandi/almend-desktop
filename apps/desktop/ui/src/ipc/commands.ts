@@ -3,6 +3,10 @@
 
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
+  ActivityFilter,
+  ActivityView,
+  FreePlanPreset,
+  Region,
   VoiceSettings,
   VoiceStatus,
   AddonViewSummary,
@@ -87,16 +91,24 @@ import type {
   AddonSummary,
   NodeAddons,
   NodeShown,
+  NodeConnect,
+  NodeConnectDone,
   AddonDetail,
   CloudConsentBegun,
   AddonConsentRequest,
   AddonConsentAnswer,
   AddonPermission,
   MissedRunRule,
+  ModelSwitched,
 } from "./types";
 
 interface Commands {
   node_addons: { args: Record<string, never>; ret: NodeAddons };
+  node_connect_servers: { args: Record<string, never>; ret: NodeConnect };
+  node_connect_add: { args: { entryId: string }; ret: NodeConnectDone };
+  node_connect_remove: { args: { server: string }; ret: NodeConnectDone };
+  node_connect_signin: { args: { server: string }; ret: null };
+  node_connect_cancel_signin: { args: { server: string }; ret: null };
   node_addons_set_paused: { args: { paused: boolean }; ret: boolean };
   node_addon_consent: { args: { id: string; shown: NodeShown; answer: AddonConsentAnswer }; ret: null };
   addons_list: { args: Record<string, never>; ret: AddonSummary[] };
@@ -128,6 +140,9 @@ interface Commands {
   install_update: { args: { version: string; onProgress: Channel<UpdateProgress> }; ret: null };
   launch_update_check: { args: Record<string, never>; ret: UpdateCheck | null };
   delete_all_local_data: { args: Record<string, never>; ret: null };
+  list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
+  delete_activity: { args: Record<string, never>; ret: null };
+  set_activity_full_text: { args: { on: boolean }; ret: null };
   local_data_summary: { args: Record<string, never>; ret: LocalDataSummary };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
   open_link: { args: { url: string }; ret: boolean };
@@ -236,6 +251,7 @@ interface Commands {
   open_skills_folder: { args: Record<string, never>; ret: null };
   get_chat_skill: { args: { conversationId: Id }; ret: string | null };
   set_chat_skill: { args: { conversationId: Id; skill: string | null }; ret: null };
+  set_chat_model: { args: { conversationId: Id; model: string }; ret: ModelSwitched };
   list_messages: { args: { conversationId: Id }; ret: StoredMessage[] };
   get_chat_summary: { args: { conversationId: Id }; ret: ChatSummary | null };
   send_message: {
@@ -265,6 +281,10 @@ interface Commands {
     args: { name: string; baseUrl: string; apiKey: string | null; forwards: boolean | null };
     ret: ModelCatalog;
   };
+  free_plan_presets: { args: Record<string, never>; ret: FreePlanPreset[] };
+  add_free_plan_server: { args: { presetId: string; apiKey: string }; ret: ModelCatalog };
+  set_gemini_region: { args: { region: Region }; ret: ModelCatalog };
+  check_provider_key: { args: { providerId: string }; ret: number };
   server_address: { args: { baseUrl: string }; ret: ServerAddress };
   set_remote_server_forwards: { args: { serverId: string; forwards: boolean }; ret: ModelCatalog };
   refresh_remote_server: { args: { serverId: string }; ret: ModelCatalog };
@@ -376,6 +396,10 @@ export const api = {
   /** Deletes chats, settings, tool history, models, keychain entries and window storage. */
   deleteAllLocalData: () => call("delete_all_local_data", {}),
   localDataSummary: () => call("local_data_summary", {}),
+  listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
+  /** "Delete activity": every row, and the fingerprint key. */
+  deleteActivity: () => call("delete_activity", {}),
+  setActivityFullText: (on: boolean) => call("set_activity_full_text", { on }),
   listMcpServers: () => call("list_mcp_servers", {}),
   /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
   sandboxPermissionStatus: () => call("sandbox_permission_status", {}),
@@ -550,6 +574,9 @@ export const api = {
   /** Applies from the chat's next answer on; `null` = no skill. */
   setChatSkill: (conversationId: Id, skill: string | null) =>
     call("set_chat_skill", { conversationId, skill }),
+  /** Gives this chat another model (#878); the Chat slot stays the default for new chats. */
+  setChatModel: (conversationId: Id, model: string) =>
+    call("set_chat_model", { conversationId, model }),
   sendMessage: (conversationId: Id, text: string, onEvent: (ev: ChatEvent) => void) =>
     call("send_message", { conversationId, text, onEvent: channel(onEvent) }),
   regenerate: (conversationId: Id, onEvent: (ev: ChatEvent) => void) =>
@@ -583,6 +610,10 @@ export const api = {
   restoreProviderKey: (providerId: string) => call("restore_provider_key", { providerId }),
   addRemoteServer: (name: string, baseUrl: string, apiKey: string | null, forwards: boolean | null) =>
     call("add_remote_server", { name, baseUrl, apiKey, forwards }),
+  freePlanPresets: () => call("free_plan_presets", {}),
+  addFreePlanServer: (presetId: string, apiKey: string) => call("add_free_plan_server", { presetId, apiKey }),
+  setGeminiRegion: (region: Region) => call("set_gemini_region", { region }),
+  checkProviderKey: (providerId: string) => call("check_provider_key", { providerId }),
   serverAddress: (baseUrl: string) => call("server_address", { baseUrl }),
   setRemoteServerForwards: (serverId: string, forwards: boolean) =>
     call("set_remote_server_forwards", { serverId, forwards }),
@@ -643,6 +674,15 @@ export const api = {
   /** The add-ons built into this copy (empty in the regular build: no Add-ons page). */
   /** What the paired Node reports. `node_addons_unavailable` when this version can't ask yet. */
   nodeAddons: () => call("node_addons", {}),
+  /** The paired Node's Connect services. `node_not_paired` when there is none; `node_unreachable` when it is offline. */
+  nodeConnectServers: () => call("node_connect_servers", {}),
+  /** Signs a reviewed service in to the Node's list, here with this computer's key. */
+  nodeConnectAdd: (entryId: string) => call("node_connect_add", { entryId }),
+  /** Removes it from the Node: its sign-in is ended there and its tokens deleted, always. */
+  nodeConnectRemove: (server: string) => call("node_connect_remove", { server }),
+  /** Signs the Node in to a service, through this computer's browser. */
+  nodeConnectSignin: (server: string) => call("node_connect_signin", { server }),
+  nodeConnectCancelSignin: (server: string) => call("node_connect_cancel_signin", { server }),
   /** Resolves with the state the Node now holds. */
   nodeAddonsSetPaused: (paused: boolean) => call("node_addons_set_paused", { paused }),
   /** Signs the person's choice here and sends it to the Node. `node_unreachable` or `node_refused` when it didn't apply. */

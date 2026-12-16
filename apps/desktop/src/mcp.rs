@@ -973,6 +973,13 @@ impl AppState {
         Ok(())
     }
 
+    /// Whether any removed server holds a chat grant of `scope` (`conv:<id>`) for an Undo.
+    pub(crate) fn holds_grants_for(&self, scope: &str) -> bool {
+        crate::state::lock(&self.removed_mcp)
+            .values()
+            .any(|r| r.grants.iter().any(|g| g.scope() == scope))
+    }
+
     /// Forgets "allow in this chat" grants for every tool of a server.
     pub fn clear_mcp_grants(&self, id: &str) {
         if let Some(exec) = &self.executor {
@@ -1152,7 +1159,7 @@ pub struct RemovedMcpServer {
     data_rule: Option<String>,
     overrides: Vec<(String, dn_tools::CapabilityOverride)>,
     launches: Vec<String>,
-    grants: Vec<(String, String)>,
+    grants: Vec<dn_tools::HeldGrant>,
     at: std::time::Instant,
 }
 
@@ -1571,6 +1578,7 @@ mod tests {
             Arc::new(gate),
             Arc::new(std::sync::Mutex::new(ledger)),
         ));
+        exec.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
         st.executor = Some(Arc::clone(&exec));
         (Arc::new(st), exec, keys, rx)
     }
@@ -1604,6 +1612,7 @@ mod tests {
             conv,
             cap,
             dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+            dn_core::capability::RiskTier::LowWrite,
         )
     }
 
@@ -1686,6 +1695,92 @@ mod tests {
         assert!(!has(&keys, "mcp.work.oauth"));
         assert!(!granted(&exec, "conv:a", "mcp.work.write"));
         responder.abort();
+    }
+
+    /// Removing a remote model server ends the grants of every chat that used it, so a server
+    /// added again under the same name (the same id) at another address starts without them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn removing_a_remote_model_server_ends_the_grants_of_its_chats() {
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let (on_home, on_other) = {
+            let db = st.db().unwrap();
+            let a = dn_store::chat::create_conversation(&db, "a").unwrap().id;
+            let b = dn_store::chat::create_conversation(&db, "b").unwrap().id;
+            // `home2` starts with `home` but is another server.
+            dn_store::chat::set_conversation_model(&db, a, "remote:home:llama").unwrap();
+            dn_store::chat::set_conversation_model(&db, b, "remote:home2:llama").unwrap();
+            (a, b)
+        };
+        for c in [on_home, on_other] {
+            let prompt = dn_tools::ApprovalPrompt {
+                request_id: dn_core::Id::new(),
+                scope: format!("conv:{c}"),
+                capability_id: "mcp.fs.write_file".into(),
+                title: "write_file".into(),
+                description: String::new(),
+                risk: dn_core::capability::RiskTier::LowWrite,
+                policy: dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+                arguments: serde_json::json!({}),
+                requester: Default::default(),
+                approval_required: false,
+            };
+            tokio::join!(exec.gate().check(prompt), async {
+                rx.recv()
+                    .await
+                    .unwrap()
+                    .respond(dn_tools::ApprovalDecision::ApproveForConversation);
+            });
+            assert!(granted(&exec, &format!("conv:{c}"), "mcp.fs.write_file"));
+        }
+        crate::remote::forget_grants_of_chats_using(&st, "remote:home:");
+        assert!(!granted(
+            &exec,
+            &format!("conv:{on_home}"),
+            "mcp.fs.write_file"
+        ));
+        assert!(granted(
+            &exec,
+            &format!("conv:{on_other}"),
+            "mcp.fs.write_file"
+        ));
+    }
+
+    /// If the chats can't be listed, every chat's grants go: losing grants is safe, keeping them
+    /// for a server added again at another address is not.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn when_the_chats_cant_be_listed_every_grant_goes() {
+        let (st, exec, _keys, mut rx) = app_with_exec();
+        let conv = dn_core::Id::new();
+        let scope = format!("conv:{conv}");
+        let prompt = dn_tools::ApprovalPrompt {
+            request_id: dn_core::Id::new(),
+            scope: scope.clone(),
+            capability_id: "mcp.fs.write_file".into(),
+            title: "write_file".into(),
+            description: String::new(),
+            risk: dn_core::capability::RiskTier::LowWrite,
+            policy: dn_core::capability::ApprovalPolicy::AskOncePerConversation,
+            arguments: serde_json::json!({}),
+            requester: Default::default(),
+            approval_required: false,
+        };
+        tokio::join!(exec.gate().check(prompt), async {
+            rx.recv()
+                .await
+                .unwrap()
+                .respond(dn_tools::ApprovalDecision::ApproveForConversation);
+        });
+        assert!(granted(&exec, &scope, "mcp.fs.write_file"));
+        // The database lock is poisoned: the chats can't be read.
+        let s2 = Arc::clone(&st);
+        let _ = std::thread::spawn(move || {
+            let _db = s2.db().unwrap();
+            panic!("poison the database lock");
+        })
+        .join();
+        assert!(st.db().is_err());
+        crate::remote::forget_grants_of_chats_using(&st, "remote:home:");
+        assert!(!granted(&exec, &scope, "mcp.fs.write_file"));
     }
 
     #[tokio::test(flavor = "multi_thread")]

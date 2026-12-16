@@ -64,6 +64,7 @@ async fn a_tagged_servers_output_keeps_gmails_label_ids_through_the_ledger() {
         Arc::new(gate),
         Arc::new(std::sync::Mutex::new(ledger)),
     ));
+    ex.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
     ex.add_server(
         McpClient::new(
             McpServerConfig::stdio("gmail", fixture_server_path().to_string_lossy(), vec![])
@@ -122,6 +123,7 @@ async fn a_result_returned_after_its_origin_was_revoked_is_refused() {
     ));
     let (gate, _rx) = dn_tools::ApprovalGate::new(4);
     let ex = Arc::new(dn_tools::Executor::new(Arc::new(gate), Arc::clone(&db)));
+    ex.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
     ex.add_server(
         McpClient::new(
             common::trusted_fixture(),
@@ -179,6 +181,7 @@ async fn a_write_calls_ledger_row_carries_the_calling_runs_origins() {
     ));
     let (gate, _rx) = dn_tools::ApprovalGate::new(4);
     let ex = Arc::new(dn_tools::Executor::new(Arc::new(gate), Arc::clone(&db)));
+    ex.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
     ex.add_server(
         McpClient::new(
             McpServerConfig::stdio("notes", fixture_server_path().to_string_lossy(), vec![])

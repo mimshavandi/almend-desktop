@@ -316,3 +316,98 @@ pub fn check_callback(
 fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |d, (x, y)| d | (x ^ y)) == 0
 }
+
+/// The authorization address the Node answers a sign-in start with, signed by the Node: the
+/// desktop opens its browser only on an address that came from its own Node, for the sign-in
+/// it started, and only when the address is https on the entry's authorization server.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AuthUrl {
+    pub node: DeviceId,
+    pub signin_id: [u8; 16],
+    pub server: String,
+    pub url: String,
+}
+
+const AUTH_URL_LABEL: &str = "dn-connect-authurl v1\n";
+/// The most an authorization address may be.
+pub const MAX_AUTH_URL: usize = 4096;
+
+impl AuthUrl {
+    fn message(&self) -> Vec<u8> {
+        let body = json!({
+            "node": self.node.to_hex(),
+            "signin_id": hex(&self.signin_id),
+            "server": self.server,
+            "url": self.url,
+        });
+        let mut m = AUTH_URL_LABEL.as_bytes().to_vec();
+        m.extend_from_slice(body.to_string().as_bytes());
+        m
+    }
+
+    /// Signed with the Node's own key.
+    pub fn sign(&self, node: &DeviceKeys) -> (Vec<u8>, [u8; 64]) {
+        let m = self.message();
+        let sig = node.sign(&m);
+        (m, sig)
+    }
+}
+
+/// Reads an address the Node signed. `node` is the Node's public key as the desktop paired
+/// it; `want_server` and `want_signin` are what the desktop asked for.
+pub fn verify_auth_url(
+    node: &PublicIdentity,
+    message: &[u8],
+    signature: &[u8],
+    want_server: &str,
+    want_signin: &[u8; 16],
+) -> Result<AuthUrl, Refusal> {
+    let bad = |m: &str| Refusal::Invalid(format!("the sign-in address: {m}"));
+    if message.len() > MAX_AUTH_URL + 512 {
+        return Err(bad("too long"));
+    }
+    node.verify_strict(message, signature)
+        .map_err(|_| Refusal::Envelope(signed::Refusal::BadSignature))?;
+    let body = message
+        .strip_prefix(AUTH_URL_LABEL.as_bytes())
+        .ok_or_else(|| bad("not an address message"))?;
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Fields {
+        node: String,
+        signin_id: String,
+        server: String,
+        url: String,
+    }
+    let f: Fields = serde_json::from_slice(body).map_err(|e| bad(&e.to_string()))?;
+    let signin_id = lower_hex::<16>(&f.signin_id, "signin_id").map_err(Refusal::Invalid)?;
+    if f.node != node.id().to_hex() || f.server != want_server || &signin_id != want_signin {
+        return Err(Refusal::WrongSignin);
+    }
+    if f.url.len() > MAX_AUTH_URL {
+        return Err(bad("too long"));
+    }
+    Ok(AuthUrl {
+        node: node.id(),
+        signin_id,
+        server: f.server,
+        url: f.url,
+    })
+}
+
+/// Whether `url` is https on `host`, with no userinfo or other port: the only address a
+/// desktop opens for a sign-in.
+pub fn url_is_on_host(url: &str, host: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else {
+        return false;
+    };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    authority.eq_ignore_ascii_case(host)
+}
+
+/// A new sign-in id: 16 random bytes (made as a group id is).
+pub fn new_signin_id() -> Result<[u8; 16], String> {
+    dn_sync::change::GroupId::random()
+        .map(|g| g.0)
+        .map_err(|e| e.to_string())
+}
