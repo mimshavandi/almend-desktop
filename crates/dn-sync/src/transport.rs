@@ -372,6 +372,9 @@ pub enum Message {
     Activity {
         rows: Vec<NodeActivityRow>,
         more: bool,
+        /// The Node's clock, so a desktop can tell when it is far off (0: not sent).
+        #[serde(default)]
+        now_ms: i64,
     },
     /// A current member asks the Node to delete its activity rows up to the Delete, which
     /// was `age_ms` ago by the desktop's clock (minor 9): Delete activity on a desktop. The
@@ -1044,18 +1047,19 @@ fn activity_supported<S>(channel: &Channel<S>) -> Result<()> {
 }
 
 /// A device asks the Node on `channel` for activity rows with an id above `after`. A Node
-/// below [`ACTIVITY_MINOR`] is never asked: [`SyncError::NodeTooOld`].
+/// below [`ACTIVITY_MINOR`] is never asked: [`SyncError::NodeTooOld`]. The rows, whether more
+/// remain, and the Node's clock (0: not sent).
 pub async fn request_activity<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
     after: i64,
     limit: u32,
-) -> Result<(Vec<NodeActivityRow>, bool)> {
+) -> Result<(Vec<NodeActivityRow>, bool, i64)> {
     activity_supported(channel)?;
     channel
         .send(&Message::ActivityRequest { after, limit })
         .await?;
     match channel.recv().await? {
-        Message::Activity { rows, more } => Ok((rows, more)),
+        Message::Activity { rows, more, now_ms } => Ok((rows, more, now_ms)),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol("expected the Node's activity rows")),
     }
@@ -1943,6 +1947,17 @@ mod tests {
         assert_eq!(
             serde_json::to_string(&Message::ActivityDrop { age_ms: 9 }).unwrap(),
             r#"{"type":"activity_drop","age_ms":9}"#
+        );
+        // An older minor-9 Node's reply has no clock: it reads as 0, which the desktop skips.
+        let old: Message =
+            serde_json::from_str(r#"{"type":"activity","rows":[],"more":false}"#).unwrap();
+        assert_eq!(
+            old,
+            Message::Activity {
+                rows: Vec::new(),
+                more: false,
+                now_ms: 0
+            }
         );
         // A row from a Node that doesn't know `via_device` or `origins` still reads.
         let row: NodeActivityRow = serde_json::from_str(
