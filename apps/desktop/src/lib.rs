@@ -574,6 +574,10 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
                     .try_state::<std::sync::Arc<state::AppState>>()
                     .and_then(|s| s.executor.clone());
                 if let Some(executor) = executor {
+                    // Activity rows still being written get one retry budget, then quit goes on.
+                    if !executor.flush_activity_on_quit() {
+                        tracing::warn!("some activity rows were still being written at quit");
+                    }
                     // Concurrent, each server bounded on its own (one stuck server can't
                     // keep the others alive or hang quit).
                     let stuck = tauri::async_runtime::block_on(

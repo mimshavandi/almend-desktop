@@ -306,8 +306,29 @@ pub fn record_redacted(
     now_ms: i64,
     key: Option<&str>,
 ) -> Result<(), ActivityError> {
+    record_if(conn, e, redacted, now_ms, key, &|| true).map(drop)
+}
+
+/// [`record_redacted`] that asks `keep` once it holds the write lock, and writes nothing when
+/// it says no (`Ok(false)`): a delete that ran first can't be followed by a row it meant to
+/// remove.
+pub fn record_if(
+    conn: &Connection,
+    e: &NewEntry,
+    redacted: Option<&serde_json::Value>,
+    now_ms: i64,
+    key: Option<&str>,
+    keep: &dyn Fn() -> bool,
+) -> Result<bool, ActivityError> {
     // The fingerprint is of what was given; the text kept has secrets removed first (and is
     // cut after, so a cut can't leave half a token), and none is kept if that couldn't be done.
+    // One write lock for the row and the sweep, so a busy failure leaves neither half done and
+    // the whole thing can be tried again. Taken first: the "full text" choice and `keep` are
+    // read under it, so a change made or a delete run before it is seen, and one after waits.
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    if !keep() {
+        return Ok(false);
+    }
     let args_text = e.arguments.to_string();
     let sensitive = e.risk == Some(RiskTier::Sensitive);
     let print = key
@@ -315,7 +336,7 @@ pub fn record_redacted(
         .map(|k| fingerprint(k, &args_text));
     let keep_text = match e.risk {
         None => false,
-        Some(RiskTier::Sensitive) => keep_full_text(conn)?,
+        Some(RiskTier::Sensitive) => keep_full_text(&tx)?,
         Some(_) => true,
     } && !e.arguments.is_null();
     let arguments = if keep_text {
@@ -325,9 +346,6 @@ pub fn record_redacted(
     };
     let (kind, who_id, who_name, job) = who_columns(&e.who);
     let origins = (!e.origins.is_empty()).then(|| e.origins.to_json());
-    // One write lock for the row and the sweep, so a busy failure leaves neither half done and
-    // the whole thing can be tried again.
-    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     tx.execute(
         "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
              who_id, who_name, job_name, approval, result, reason, arguments, fingerprint, origins)
@@ -353,7 +371,7 @@ pub fn record_redacted(
     )?;
     sweep(&tx, now_ms)?;
     tx.commit()?;
-    Ok(())
+    Ok(true)
 }
 
 fn truncate(text: &str) -> String {
