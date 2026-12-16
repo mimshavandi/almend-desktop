@@ -1,0 +1,212 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797442329,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "qwen3",
+    "file": "Qwen3-8B-Q4_K_M.gguf",
+    "file_size": 5027783488,
+    "moe": false,
+    "n_ctx": 832,
+    "n_layer": 36,
+    "n_params": 8190735360,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "aarch64",
+    "cpu": "Apple M3 Ultra",
+    "cpu_threads": 32,
+    "devices": [
+      {
+        "backend": "MTL",
+        "description": "Apple M3 Ultra",
+        "kind": "gpu",
+        "memory_free": 239143043072,
+        "memory_total": 239143780352,
+        "name": "MTL0"
+      },
+      {
+        "backend": "CPU",
+        "description": "Apple M3 Ultra",
+        "kind": "cpu",
+        "memory_free": 274877906944,
+        "memory_total": 274877906944,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": true,
+    "memory": {
+      "memory": {
+        "gpu_budget": 239143780352,
+        "kind": "unified"
+      },
+      "total_ram": 274877906944
+    },
+    "os": "macos"
+  },
+  "options": {
+    "n_ctx": 832,
+    "gpu_layers": null,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": null,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 2147483648
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "57f1fd00f0013a2be96aa79b857391f27e23df5b5f847072b524c897e24d0361"
+    }
+  },
+  "gpu_offload": true,
+  "load_ms": 1657.953833,
+  "n_prompt": 512,
+  "n_gen": 128,
+  "runs": [
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 338.077291,
+      "gen_ms": 1243.8919580000002,
+      "prompt_tokens_per_s": 1514.4465884873646,
+      "gen_tokens_per_s": 102.90282783547025
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 335.517375,
+      "gen_ms": 1223.697917,
+      "prompt_tokens_per_s": 1526.0014477640689,
+      "gen_tokens_per_s": 104.60097890319446
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 335.831125,
+      "gen_ms": 1236.053167,
+      "prompt_tokens_per_s": 1524.575781949931,
+      "gen_tokens_per_s": 103.55541607539928
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 1521.6746060671214,
+    "stddev": 5.1440133069654665
+  },
+  "gen_tokens_per_s": {
+    "mean": 103.686407604688,
+    "stddev": 0.6994275505784556
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 398.393125,
+        "gen_tokens_per_s": 99.7588179758952
+      },
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 405.377083,
+        "gen_tokens_per_s": 100.92301848430911
+      },
+      {
+        "prompt_tokens": 582,
+        "gen_tokens": 128,
+        "ttft_ms": 405.986875,
+        "gen_tokens_per_s": 100.48318963709745
+      }
+    ],
+    "ttft_ms": {
+      "mean": 403.252361,
+      "stddev": 3.4450053167436536
+    },
+    "gen_tokens_per_s": {
+      "mean": 100.38834203243391,
+      "stddev": 0.4799914978626258
+    }
+  },
+  "quality": {
+    "passed": 13,
+    "total": 14,
+    "items": [
+      {
+        "id": "arith-mul",
+        "pass": true,
+        "answer": "391"
+      },
+      {
+        "id": "arith-word",
+        "pass": true,
+        "answer": "To find the cost of 12 pens, we first determine the price per pen.\n\n- 3 pens cost 2 euros.\n- So, 1 pen costs $ \\frac{2}{3} $ euros.\n\nNow, for 12 pens:\n\n$$\n12 \\times \\frac{2}{3} = \\frac{24}{3} = 8\n$$\n\n"
+      },
+      {
+        "id": "sequence",
+        "pass": true,
+        "answer": "To find the next number in the sequence:  \n**2, 6, 12, 20, 30, …**\n\nLet's examine the pattern by looking at the **differences** between consecutive terms:\n\n- 6 - 2 = **4**  \n- 12 - 6 = **6**  \n- 20 - "
+      },
+      {
+        "id": "minutes",
+        "pass": true,
+        "answer": "210"
+      },
+      {
+        "id": "apples",
+        "pass": true,
+        "answer": "Let's break it down step by step:\n\n1. You start with **5 apples**.\n2. You eat **2 apples**, so you have **5 - 2 = 3 apples left**.\n3. Then you **buy twice as many as you have left**, which is **2 × 3 "
+      },
+      {
+        "id": "py-len",
+        "pass": true,
+        "answer": "11"
+      },
+      {
+        "id": "weekday",
+        "pass": false,
+        "answer": "Thursday"
+      },
+      {
+        "id": "gold",
+        "pass": true,
+        "answer": "Au"
+      },
+      {
+        "id": "capital",
+        "pass": true,
+        "answer": "Ottawa"
+      },
+      {
+        "id": "shortest",
+        "pass": true,
+        "answer": "Lee is the shortest."
+      },
+      {
+        "id": "reverse",
+        "pass": true,
+        "answer": "ananab"
+      },
+      {
+        "id": "german",
+        "pass": true,
+        "answer": "Danke"
+      },
+      {
+        "id": "json-object",
+        "pass": true,
+        "answer": "{\"name\": \"Ada\", \"age\": 36}"
+      },
+      {
+        "id": "json-primes",
+        "pass": true,
+        "answer": "{\"primes\": [2, 3, 5, 7]}"
+      }
+    ]
+  },
+  "peak_rss_bytes": 5620973568
+}
