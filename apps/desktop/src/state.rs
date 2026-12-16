@@ -479,6 +479,16 @@ impl AppState {
             Arc::new(gate),
             Arc::new(Mutex::new(ledger)),
         ));
+        // Activity rows are written on a connection of their own, off the call path.
+        // Without it, rows are counted as not recorded and the list says so.
+        match dn_store::open_connection(path) {
+            Ok(c) => {
+                if let Err(e) = executor.set_activity_connection(c) {
+                    tracing::warn!("activity won't be recorded: {}", e.developer_message);
+                }
+            }
+            Err(e) => tracing::warn!("activity won't be recorded: {e}"),
+        }
         // The activity list's fingerprint key lives in the keychain, never in the database.
         executor.set_activity_key_store(Arc::new(dn_tools::DnSecrets(Arc::clone(&keys.store))));
         // Activity past its 90 days goes at start (and every hour after, with the other
@@ -2478,37 +2488,21 @@ mod tests {
                 .unwrap()
                 .execute_batch("CREATE TABLE race_probe (n INTEGER)")
                 .unwrap();
-            // One write per main transaction, started together: the write and the transaction
-            // wait for each other whichever gets the lock first, and neither can starve the
-            // other the way two loops running flat out could past SQLite's busy wait.
-            let (go, go_rx) = std::sync::mpsc::channel::<()>();
-            let (done_tx, done) = std::sync::mpsc::channel::<()>();
-            let writer = {
-                let exec = exec.clone();
-                std::thread::spawn(move || {
-                    for () in go_rx {
-                        exec.write_activity_for_test(new_activity_entry(Id::new()));
-                        done_tx.send(()).unwrap();
-                    }
-                })
-            };
+            // One queued write per main transaction: the writer and the transactions wait
+            // for each other, and neither can starve the other.
             // The main connection reads, then writes, as the chat and memory code does.
             for i in 0..CALLS {
-                go.send(()).unwrap();
-                {
-                    let mut c = st.db().unwrap();
-                    let tx = c.transaction().unwrap();
-                    let _: i64 = tx
-                        .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
-                        .unwrap();
-                    tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
-                        .unwrap();
-                    tx.commit().unwrap();
-                }
-                done.recv().unwrap();
+                exec.write_activity_for_test(new_activity_entry(Id::new()));
+                let mut c = st.db().unwrap();
+                let tx = c.transaction().unwrap();
+                let _: i64 = tx
+                    .query_row("SELECT COUNT(*) FROM race_probe", [], |r| r.get(0))
+                    .unwrap();
+                tx.execute("INSERT INTO race_probe (n) VALUES (?1)", [i as i64])
+                    .unwrap();
+                tx.commit().unwrap();
             }
-            drop(go);
-            writer.join().unwrap();
+            assert!(exec.flush_activity(std::time::Duration::from_secs(10)));
             let written = exec.with_activity_connection(activity_count);
             // Every call is on the list or counted as one that couldn't be.
             assert_eq!(written as u64 + exec.activity_unrecorded(), CALLS as u64);
@@ -2519,9 +2513,7 @@ mod tests {
     /// The script of [`count_busy`]: after `at` failed attempts on the activity connection,
     /// tell the main thread (which holds the write lock) to let go, and wait until it has.
     struct Burst {
-        /// How many different writers must have failed once before the lock is let go.
-        at: usize,
-        writers: std::collections::HashSet<std::thread::ThreadId>,
+        at: u32,
         /// Failed attempts in all, and whether the main transaction's end was seen in time:
         /// what the test says when it fails.
         calls: u32,
@@ -2536,8 +2528,7 @@ mod tests {
         let mut b = BURST.lock().unwrap();
         let b = b.as_mut().expect("a script");
         b.calls += 1;
-        // Each write runs on a thread of its own, so a thread is a write.
-        if b.writers.insert(std::thread::current().id()) && b.writers.len() == b.at {
+        if b.calls == b.at {
             b.release.send(()).unwrap();
             // Bounded: a regression that never gets here fails the test, it doesn't hang CI.
             let ok = b
@@ -2567,31 +2558,25 @@ mod tests {
             let (release, release_rx) = std::sync::mpsc::channel();
             let (released_tx, released) = std::sync::mpsc::channel();
             *BURST.lock().unwrap() = Some(Burst {
-                at: CALLS,
-                writers: Default::default(),
+                at: 3,
                 calls: 0,
                 ended_in_time: None,
                 release,
                 released,
             });
             exec.set_activity_busy_handler_for_test(count_busy);
-            // The main connection holds the write lock while the burst starts.
+            // The main connection holds the write lock while the burst is queued.
             let mut c = st.db().unwrap();
             c.execute_batch("BEGIN IMMEDIATE").unwrap();
-            let writers: Vec<_> = (0..CALLS)
-                .map(|_| {
-                    let exec = exec.clone();
-                    std::thread::spawn(move || {
-                        exec.write_activity_for_test(new_activity_entry(Id::new()));
-                    })
-                })
-                .collect();
-            // Every write has failed once on the held lock (the handler counts them): now the
+            for _ in 0..CALLS {
+                exec.write_activity_for_test(new_activity_entry(Id::new()));
+            }
+            // The writer has failed to get in a few times (the handler counts them): now the
             // main transaction ends, and the writes retry beside the main transactions that
             // follow.
             release_rx
                 .recv_timeout(std::time::Duration::from_secs(10))
-                .expect("every write failed once on the held lock");
+                .expect("the writer failed on the held lock");
             c.execute_batch("COMMIT").unwrap();
             released_tx.send(()).unwrap();
             let started = std::time::Instant::now();
@@ -2603,9 +2588,7 @@ mod tests {
             }
             let main_took = started.elapsed();
             drop(c);
-            for w in writers {
-                w.join().unwrap();
-            }
+            let flushed = exec.flush_activity(std::time::Duration::from_secs(10));
             let all_took = started.elapsed();
             let written = exec.with_activity_connection(activity_count);
             // The retry gets every one in: none is only counted.
@@ -2613,12 +2596,11 @@ mod tests {
                 let b = BURST.lock().unwrap();
                 let b = b.as_ref().unwrap();
                 format!(
-                    "main's {AFTER} transactions took {main_took:?}, the writes were all done {all_took:?} after the release; {} failed attempts for {} writers; the end of the main transaction was seen in time: {:?}",
-                    b.calls,
-                    b.writers.len(),
-                    b.ended_in_time
+                    "main's {AFTER} transactions took {main_took:?}, the writes were all done {all_took:?} after the release (flushed: {flushed}); {} failed attempts; the end of the main transaction was seen in time: {:?}",
+                    b.calls, b.ended_in_time
                 )
             };
+            assert!(flushed, "{report}");
             assert_eq!(exec.activity_unrecorded(), 0, "{report}");
             assert_eq!(written, CALLS as i64, "{report}");
         });
