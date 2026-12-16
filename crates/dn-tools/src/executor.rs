@@ -2607,23 +2607,84 @@ mod busy_retry_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// What the busy handler of the executor's ledger connection does in the test below.
+    struct BusyScript {
+        calls: u32,
+        /// Told once, on the first busy attempt.
+        first: std::sync::mpsc::Sender<()>,
+        /// Told on the `release_at`th busy attempt: let the other connection commit.
+        release: std::sync::mpsc::Sender<()>,
+        /// Answered when it has committed.
+        released: std::sync::mpsc::Receiver<()>,
+        release_at: u32,
+    }
+
+    static BUSY_SCRIPT: Mutex<Option<BusyScript>> = Mutex::new(None);
+
+    /// Counts the failed lock attempts (one per try, as the connection waits no time of its
+    /// own) and, on the scripted one, has the lock let go and waits until it is.
+    fn scripted_busy(_: i32) -> bool {
+        let mut s = BUSY_SCRIPT.lock().unwrap();
+        let s = s.as_mut().expect("a script");
+        s.calls += 1;
+        if s.calls == 1 {
+            s.first.send(()).unwrap();
+        }
+        if s.calls == s.release_at {
+            s.release.send(()).unwrap();
+            s.released.recv().unwrap();
+        }
+        false
+    }
+
     #[tokio::test]
     async fn a_result_write_that_stays_busy_marks_the_row_unknown_even_when_the_call_is_dropped() {
+        use std::sync::mpsc::channel;
         let (exec, other, dir) = setup();
         let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
         claim_row(&reader).unwrap();
+        // Busy for every try of the result write (LEDGER_BUSY_TRIES), and free for the
+        // fallback's second try: the lock is let go on the attempt after the write's last.
+        let (first, first_rx) = channel();
+        let (release, release_rx) = channel();
+        let (released_tx, released) = channel();
+        *BUSY_SCRIPT.lock().unwrap() = Some(BusyScript {
+            calls: 0,
+            first,
+            release,
+            released,
+            release_at: LEDGER_BUSY_TRIES + 1,
+        });
+        exec.ledger
+            .lock()
+            .unwrap()
+            .busy_handler(Some(scripted_busy))
+            .unwrap();
+        other.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let holder = std::thread::spawn(move || {
+            release_rx.recv().unwrap();
+            other.execute_batch("COMMIT").unwrap();
+            released_tx.send(()).unwrap();
+        });
         let exec = Arc::new(exec);
-        // Busy for every try of the write (about 0.5 s), free before the fallback's last try.
-        let release = hold_busy(other, Duration::from_millis(800));
         let e2 = exec.clone();
         let call = tokio::spawn(async move {
             e2.record_result_blocking("cap", "k", ResultWrite::Failed("boom".into()))
                 .await
         });
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        // The write is on its first busy try; the call goes away now.
+        tokio::task::spawn_blocking(move || first_rx.recv().unwrap())
+            .await
+            .unwrap();
         call.abort();
-        release.join().unwrap();
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        holder.join().unwrap();
+        // The blocking task finishes by itself; wait for its end (not for a set time).
+        for _ in 0..1000 {
+            if status_of(&reader) != Some(ledger::RunStatus::Running) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         let _ = std::fs::remove_dir_all(dir);
     }

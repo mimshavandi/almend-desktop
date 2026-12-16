@@ -2478,17 +2478,23 @@ mod tests {
                 .unwrap()
                 .execute_batch("CREATE TABLE race_probe (n INTEGER)")
                 .unwrap();
+            // One write per main transaction, started together: the write and the transaction
+            // wait for each other whichever gets the lock first, and neither can starve the
+            // other the way two loops running flat out could past SQLite's busy wait.
+            let (go, go_rx) = std::sync::mpsc::channel::<()>();
+            let (done_tx, done) = std::sync::mpsc::channel::<()>();
             let writer = {
                 let exec = exec.clone();
                 std::thread::spawn(move || {
-                    for _ in 0..CALLS {
+                    for () in go_rx {
                         exec.write_activity_for_test(new_activity_entry(Id::new()));
+                        done_tx.send(()).unwrap();
                     }
                 })
             };
-            // The main connection reads, then writes, as the chat and memory code does, with a
-            // little other work between transactions.
+            // The main connection reads, then writes, as the chat and memory code does.
             for i in 0..CALLS {
+                go.send(()).unwrap();
                 {
                     let mut c = st.db().unwrap();
                     let tx = c.transaction().unwrap();
@@ -2499,8 +2505,9 @@ mod tests {
                         .unwrap();
                     tx.commit().unwrap();
                 }
-                std::thread::sleep(std::time::Duration::from_millis(1));
+                done.recv().unwrap();
             }
+            drop(go);
             writer.join().unwrap();
             let written = exec.with_activity_connection(activity_count);
             // Every call is on the list or counted as one that couldn't be.
