@@ -252,6 +252,18 @@ pub fn set_model(
     Ok(ModelSwitched { grants_reset })
 }
 
+/// The model picked for a chat that doesn't exist yet, if it can answer: an error otherwise.
+pub fn check_new_chat_model(state: &AppState, model: &str) -> IpcResult<ModelRef> {
+    let model: ModelRef = model
+        .parse()
+        .map_err(|_| IpcError::invalid(format!("Unknown model: {model}")))?;
+    let keys = crate::models::provider_keys(&state.keys);
+    let settings = state.settings()?;
+    state
+        .agent
+        .resolve_for_chat(&settings, &state.models, &keys, Some(model))
+}
+
 /// A new chat, with `model` as its own when one was picked before the chat existed. The
 /// model is checked first, so a pick that can't answer creates nothing (#944).
 pub fn create_chat(
@@ -263,14 +275,7 @@ pub fn create_chat(
     let Some(model) = model else {
         return state.create_conversation_with(project_id, incognito);
     };
-    let model: ModelRef = model
-        .parse()
-        .map_err(|_| IpcError::invalid(format!("Unknown model: {model}")))?;
-    let keys = crate::models::provider_keys(&state.keys);
-    let settings = state.settings()?;
-    let model = state
-        .agent
-        .resolve_for_chat(&settings, &state.models, &keys, Some(model))?;
+    let model = check_new_chat_model(state, model)?;
     // A new chat has no content yet, so no consent is needed for the model (ADR-0022).
     let mut conv = state.create_conversation_with(project_id, incognito)?;
     let db = state.db()?;
