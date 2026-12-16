@@ -108,8 +108,11 @@ pub fn bytes_per_token(fp: &ModelFootprint, kv: KvType) -> Result<u64, NoEstimat
         if fp.expert_count == 0 || fp.expert_used == 0 || fp.expert_used > fp.expert_count {
             return Err(NoEstimate::UnknownExperts);
         }
-        fp.weight_bytes - fp.expert_bytes
-            + (fp.expert_bytes as f64 * fp.expert_used as f64 / fp.expert_count as f64) as u64
+        let shared = fp
+            .weight_bytes
+            .checked_sub(fp.expert_bytes)
+            .ok_or(NoEstimate::UnknownExperts)?;
+        shared + (fp.expert_bytes as f64 * fp.expert_used as f64 / fp.expert_count as f64) as u64
     };
     Ok(active + fp.kv_bytes(READ_CTX, kv))
 }
@@ -225,6 +228,51 @@ mod tests {
             bytes_per_token(&fp, KvType::F16).unwrap(),
             3_000_000_000 + kv
         );
+    }
+
+    #[test]
+    fn experts_larger_than_the_weights_have_no_estimate() {
+        let fp = ModelFootprint {
+            expert_bytes: 11_000_000_000,
+            ..moe()
+        };
+        assert_eq!(
+            bytes_per_token(&fp, KvType::F16),
+            Err(NoEstimate::UnknownExperts)
+        );
+    }
+
+    /// Pins the fitted constants: changing `METAL_EFFICIENCY` or `METAL_TOKEN_OVERHEAD_MS`
+    /// fails this. The two models are real GGUFs (their footprints from `dn fit --json`),
+    /// and 186.0 and 44.4 tok/s were measured on the M3 Ultra (docs/benchmarks/speed-estimate.md).
+    #[test]
+    fn golden_values_pin_the_calibration() {
+        let llama3b = ModelFootprint {
+            weight_bytes: 2_011_539_712,
+            n_params: 3_212_749_888,
+            n_layer: 28,
+            n_embd: 3072,
+            kv_elems_per_token: 57_344,
+            ..dense()
+        };
+        let mistral24b = ModelFootprint {
+            weight_bytes: 14_326_026_240,
+            n_params: 23_572_403_200,
+            n_layer: 40,
+            n_ctx_train: 32_768,
+            n_vocab: 131_072,
+            n_embd: 5120,
+            kv_elems_per_token: 81_920,
+            ..dense()
+        };
+        for (fp, want) in [(llama3b, 161.0), (mistral24b, 44.4)] {
+            let mut e = est(&fp);
+            e.kv = KvType::F16;
+            let got = decode_speed(&fp, &e, &metal("Apple M3 Ultra"))
+                .unwrap()
+                .tok_per_s;
+            assert!((got / want - 1.0).abs() < 0.01, "{got} vs {want}");
+        }
     }
 
     #[test]
