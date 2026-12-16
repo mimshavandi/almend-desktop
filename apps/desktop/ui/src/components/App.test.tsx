@@ -1442,6 +1442,32 @@ describe("App", () => {
     await waitFor(async () => expect((await api.getSettings()).slots["chat"]).toBe("byok:openai:gpt-5"));
   });
 
+  it("a provider's model, with Chat and Background both open, has one Set as default menu", async () => {
+    const f = fakeApi();
+    const { api } = f;
+    await api.updateSettings({ slots: {}, telemetry_enabled: false, ai_notice_seen: true });
+    const list = api.listModels;
+    api.listModels = async () => {
+      const c = await list();
+      const claude = { model_ref: "byok:openai:gpt-5", label: "OpenAI · gpt-5", source: "byok" as const, capabilities: ["chat" as const], available: true, note: null };
+      const fast = { slot_id: "fast", label: "Background", description: "Background jobs", capability: "chat" as const };
+      return { ...c, slots: [...c.slots, fast], models: [...c.models, claude], providers: [{ id: "openai", name: "OpenAI", key: "saved" as const }] };
+    };
+    render(<App api={api} />);
+    await openSettings("Models");
+    fireEvent.click(await screen.findByRole("tab", { name: "Providers" }));
+    const trigger = await screen.findByRole("button", { name: "Set as default (gpt-5)" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    expect(items.map((i) => i.textContent)).toEqual(["Chat", "Background"]);
+    fireEvent.click(items[1]!);
+    await waitFor(async () => expect((await api.getSettings()).slots["fast"]).toBe("byok:openai:gpt-5"));
+    // Chat is still open: the row now has a button that names it.
+    expect(await screen.findByRole("button", { name: "Use for Chat (gpt-5)" })).toBeTruthy();
+    expect(screen.getByText("Default for Background")).toBeTruthy();
+  });
+
   it("shows models and settings with telemetry off", async () => {
     const { api } = fakeApi();
     render(<App api={api} />);
