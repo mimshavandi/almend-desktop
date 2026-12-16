@@ -796,8 +796,13 @@ pub fn cut_for(node_now_ms: i64, age_ms: i64) -> i64 {
 /// and the highest id of its own rows among them (0: none).
 pub fn delete_before(conn: &Connection, cut_ms: i64) -> Result<(usize, i64), ActivityError> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    // Not past a row that stays: after a backwards clock step a newer row can carry an earlier
+    // time, so a lower id may survive the cut and must still be copied.
     let top: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(id), 0) FROM tool_activity WHERE source = 'local' AND at_ms <= ?1",
+        "SELECT MIN(
+             COALESCE((SELECT MAX(id) FROM tool_activity WHERE source = 'local' AND at_ms <= ?1), 0),
+             COALESCE((SELECT MIN(id) FROM tool_activity WHERE source = 'local' AND at_ms > ?1) - 1,
+                      9223372036854775807))",
         [cut_ms],
         |r| r.get(0),
     )?;
@@ -1007,6 +1012,21 @@ mod tests {
         for skew in [0, 3_600_000, -3_600_000, 86_400_000, -86_400_000] {
             delete_across_clocks(skew);
         }
+    }
+
+    #[test]
+    fn a_clock_step_back_doesnt_let_the_cursor_pass_a_row_that_stays() {
+        let node = db();
+        record(&node, &node_entry(1), 1_000).unwrap();
+        // The clock stepped back: a newer row (id 2) carries an earlier time than row 1... and
+        // row 3 is stamped before the cut again.
+        record(&node, &node_entry(2), 9_000).unwrap();
+        record(&node, &node_entry(3), 1_500).unwrap();
+        let (removed, up_to) = delete_before(&node, 2_000).unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(up_to, 1, "row 2 stays, so the cursor stops before it");
+        let (rest, _) = export_after(&node, up_to, 10, 1 << 20).unwrap();
+        assert_eq!(rest.len(), 1, "row 2 is still offered");
     }
 
     #[test]
