@@ -430,54 +430,6 @@ pub fn record_if(
 /// Where `truncate` says it cut.
 const CUT_MARKER: &str = "… (cut)";
 
-/// The start of the keys and tokens the rules know. A token cut part-way no longer matches
-/// its whole shape, so text that ends in the cut marker has its last word hidden when it
-/// starts like one.
-const TOKEN_PREFIXES: &[&str] = &[
-    "ghp_",
-    "gho_",
-    "ghu_",
-    "ghs_",
-    "ghr_",
-    "github_pat_",
-    "glpat-",
-    "sk-",
-    "sk_live_",
-    "sk_test_",
-    "rk_live_",
-    "pk_live_",
-    "xoxb-",
-    "xoxp-",
-    "xoxa-",
-    "xoxs-",
-    "AKIA",
-    "ASIA",
-    "AIza",
-    "npm_",
-    "hf_",
-    "SG.",
-    "shpat_",
-    "dop_v1_",
-    "ya29.",
-];
-
-fn mask_cut_token(text: &str) -> String {
-    let Some(body) = text.strip_suffix(CUT_MARKER) else {
-        return text.to_owned();
-    };
-    let start = body
-        .rfind(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.')))
-        .map_or(0, |i| {
-            i + body[i..].chars().next().map_or(1, char::len_utf8)
-        });
-    let last = &body[start..];
-    if TOKEN_PREFIXES.iter().any(|p| last.starts_with(p)) {
-        format!("{}[removed]{CUT_MARKER}", &body[..start])
-    } else {
-        text.to_owned()
-    }
-}
-
 fn truncate(text: &str) -> String {
     if text.chars().count() <= MAX_ARGUMENT_CHARS {
         return text.to_owned();
@@ -766,7 +718,10 @@ pub fn import_node_rows(
                             Err(_) => crate::redact::redact_tokens(serde_json::Value::String(
                                 a.to_owned(),
                             ))
-                            .and_then(|v| v.as_str().map(|t| truncate(&mask_cut_token(t)))),
+                            .and_then(|v| {
+                                v.as_str()
+                                    .map(|t| truncate(&crate::redact::mask_cut(t, CUT_MARKER)))
+                            }),
                         }
                     })
                 },
@@ -1129,13 +1084,6 @@ mod tests {
         let token = format!("ghp_{}", "a1B2".repeat(9));
         let half = &token[..24];
         let text = format!("{{\"note\":\"call with {half}… (cut)");
-        let masked = mask_cut_token(&text);
-        assert!(!masked.contains(half), "{masked}");
-        assert!(masked.ends_with("[removed]… (cut)") && masked.contains("call with "));
-        // Text that doesn't end in a token is left alone, and so is text that isn't cut.
-        let plain = "{\"note\":\"a plain sentence… (cut)";
-        assert_eq!(mask_cut_token(plain), plain);
-        assert_eq!(mask_cut_token(half), half);
         // Through the import, with a Node that didn't redact before cutting.
         let c = db();
         let now = dn_store::now_ms();

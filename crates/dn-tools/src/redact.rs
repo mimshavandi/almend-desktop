@@ -225,6 +225,166 @@ pub fn redact_tokens(mut v: Value) -> Option<Value> {
     Some(v)
 }
 
+// ---- text a Node already cut
+
+/// What a cut token starts with, by the rule that would have caught it whole: `(rule id,
+/// prefixes matched as written, prefixes matched in any case)`. A rule with no entry here
+/// fails a test, so a rule added to the file can't be missed. An empty entry says the rule's
+/// match isn't a token's shape (it has no fixed start): what it would catch is caught by the
+/// quoted-value and private-key checks below, or isn't cut text.
+const CUT_PREFIXES: &[(&str, &[&str], &[&str])] = &[
+    (
+        "aws-access-token",
+        &["AKIA", "ASIA", "ABIA", "ACCA", "A3T"],
+        &[],
+    ),
+    ("github-pat", &["ghp_"], &[]),
+    ("github-fine-grained-pat", &["github_pat_"], &[]),
+    ("github-oauth", &["gho_"], &[]),
+    ("github-app-token", &["ghu_", "ghs_"], &[]),
+    ("github-refresh-token", &["ghr_"], &[]),
+    ("gitlab-pat", &["glpat-"], &[]),
+    ("slack-bot-token", &["xoxb-"], &[]),
+    ("slack-user-token", &["xoxp-", "xoxe-"], &[]),
+    ("slack-app-token", &[], &["xapp-"]),
+    (
+        "slack-webhook-url",
+        &[
+            "https://hooks.slack.com/",
+            "http://hooks.slack.com/",
+            "hooks.slack.com/",
+        ],
+        &[],
+    ),
+    (
+        "stripe-access-token",
+        &[
+            "sk_test_", "sk_live_", "sk_prod_", "rk_test_", "rk_live_", "rk_prod_",
+        ],
+        &[],
+    ),
+    (
+        "openai-api-key",
+        &["sk-proj-", "sk-svcacct-", "sk-admin-", "sk-"],
+        &[],
+    ),
+    ("anthropic-api-key", &["sk-ant-"], &[]),
+    ("anthropic-admin-api-key", &["sk-ant-"], &[]),
+    ("gcp-api-key", &["AIza"], &[]),
+    // A block: see `mask_cut` (everything after the header goes).
+    ("private-key", &[], &[]),
+    ("jwt", &["eyJ"], &[]),
+    ("npm-access-token", &[], &["npm_"]),
+    ("sendgrid-api-token", &["SG."], &[]),
+    ("twilio-api-key", &["SK"], &[]),
+    ("huggingface-access-token", &["hf_"], &[]),
+    ("digitalocean-pat", &["dop_v1_"], &[]),
+    ("shopify-access-token", &["shpat_"], &[]),
+    // Starts with 14 characters and `.atlasv1.`: see `mask_cut`.
+    ("hashicorp-tf-api-token", &[], &[]),
+    ("pypi-upload-token", &["pypi-"], &[]),
+    ("linear-api-key", &["lin_api_"], &[]),
+    ("notion-api-token", &["ntn_"], &[]),
+    // Headers of a curl command and a keyword with its value: no fixed start.
+    ("curl-auth-header", &[], &[]),
+    ("curl-auth-user", &[], &[]),
+    ("slack-legacy-bot-token", &["xoxb-"], &[]),
+    ("slack-legacy-token", &["xoxo-", "xoxs-"], &[]),
+    ("slack-legacy-workspace-token", &["xoxa-", "xoxr-"], &[]),
+    ("slack-config-access-token", &[], &["xoxe."]),
+    ("slack-config-refresh-token", &[], &["xoxe-"]),
+    // Digits, a colon and `A`: see `mask_cut`.
+    ("telegram-bot-api-token", &[], &[]),
+    ("url-password", &[], &[]),
+    ("authorization-value", &[], &[]),
+    ("bearer-token", &[], &[]),
+    ("named-secret-value", &[], &[]),
+];
+
+/// A word needs this many characters before a short prefix (`SK`, `A3T`) is believed.
+const MIN_CUT_WORD: usize = 6;
+
+fn starts_like_a_token(word: &str) -> bool {
+    if word.len() < MIN_CUT_WORD {
+        return false;
+    }
+    let lower = word.to_ascii_lowercase();
+    if CUT_PREFIXES.iter().any(|(_, exact, any_case)| {
+        exact.iter().any(|p| word.starts_with(p))
+            || any_case
+                .iter()
+                .any(|p| lower.starts_with(&p.to_ascii_lowercase()))
+    }) {
+        return true;
+    }
+    // `123456789:AAH...` (a Telegram bot token) and `<14 chars>.atlasv1.` (Terraform).
+    let digits = word.bytes().take_while(u8::is_ascii_digit).count();
+    (5..=16).contains(&digits) && word[digits..].starts_with(":A") || lower.contains(".atlasv1.")
+}
+
+/// `text`, which ends in `marker` where something cut it, with what a cut may have left of a
+/// secret hidden: a private-key block after its header, a quoted value under a secret name
+/// that the cut left open, and a last word that starts like a known token. The marker stays,
+/// and text that isn't cut is returned as it is. Every hidden part is replaced by `[removed]`.
+pub fn mask_cut(text: &str, marker: &str) -> String {
+    let Some(body) = text.strip_suffix(marker) else {
+        return text.to_owned();
+    };
+    let removed = "[removed]";
+    // A private-key block: its header names it, and whatever follows is the key.
+    let upper = body.to_ascii_uppercase();
+    if let Some((begin, rel)) = upper
+        .find("-----BEGIN")
+        .and_then(|b| upper[b..].find("PRIVATE KEY").map(|r| (b, r)))
+    {
+        let after = begin + rel + "PRIVATE KEY".len();
+        let end = upper[after..]
+            .find("-----")
+            .map_or(body.len(), |e| after + e + 5);
+        return format!("{}{removed}{marker}", &body[..end]);
+    }
+    // A quoted value the cut left open, under a name that says it is a secret.
+    if let Some(open) = open_quoted_value(body) {
+        let (key, value_start) = open;
+        if is_secret_name(key) {
+            return format!("{}{removed}{marker}", &body[..value_start]);
+        }
+    }
+    // The last word.
+    let start = body
+        .rfind(|c: char| c.is_whitespace() || matches!(c, '"' | '\'' | '`' | '=' | ',' | '(' | '{'))
+        .map_or(0, |i| {
+            i + body[i..].chars().next().map_or(1, char::len_utf8)
+        });
+    if starts_like_a_token(&body[start..]) {
+        return format!("{}{removed}{marker}", &body[..start]);
+    }
+    text.to_owned()
+}
+
+/// The key and where the value starts, when `body` ends inside a quoted JSON-ish value
+/// (`"key":"value so far`).
+fn open_quoted_value(body: &str) -> Option<(&str, usize)> {
+    // The last `":` that is followed (after spaces) by a quote opening a value.
+    let colon = body.rfind("\":")?;
+    let rest = &body[colon + 2..];
+    let trimmed = rest.trim_start();
+    let quote = trimmed.strip_prefix('"')?;
+    // The value is still open: no closing quote after it.
+    let mut escaped = false;
+    for c in quote.chars() {
+        match c {
+            '\\' if !escaped => escaped = true,
+            '"' if !escaped => return None,
+            _ => escaped = false,
+        }
+    }
+    let value_start = body.len() - quote.len();
+    let key_end = colon;
+    let key_start = body[..key_end].rfind('"')? + 1;
+    Some((&body[key_start..key_end], value_start))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -462,5 +622,78 @@ mod tests {
     fn ordinary_text_is_left_alone() {
         let v = json!({"text": "Meet at 10, bring the sk-notes and ghp docs", "n": [1, 2]});
         assert_eq!(redact(v.clone()), Some(v));
+    }
+
+    #[test]
+    fn every_rule_has_an_entry_in_the_cut_table_and_no_entry_names_a_missing_rule() {
+        let ids: std::collections::BTreeSet<&str> = patterns().map(|(id, _)| id).collect();
+        let table: std::collections::BTreeSet<&str> =
+            CUT_PREFIXES.iter().map(|(id, _, _)| *id).collect();
+        let missing: Vec<_> = ids.difference(&table).collect();
+        assert!(
+            missing.is_empty(),
+            "rules with no cut-prefix entry: {missing:?}"
+        );
+        let extra: Vec<_> = table.difference(&ids).collect();
+        assert!(
+            extra.is_empty(),
+            "entries for rules that don't exist: {extra:?}"
+        );
+    }
+
+    /// Each prefix, followed by enough characters to read as a word, is hidden when cut.
+    #[test]
+    fn a_word_that_starts_like_any_listed_token_is_hidden_when_cut() {
+        for (id, exact, any_case) in CUT_PREFIXES {
+            for p in exact.iter().chain(any_case.iter()) {
+                let word = format!("{p}Ab12Cd34Ef56");
+                let text = format!("use {word}… (cut)");
+                let masked = mask_cut(&text, "… (cut)");
+                assert!(!masked.contains(&word), "{id} {p}: {masked}");
+                assert!(masked.starts_with("use [removed]"), "{id} {p}: {masked}");
+            }
+            for p in any_case.iter() {
+                let word = format!("{}Ab12Cd34Ef56", p.to_ascii_uppercase());
+                let masked = mask_cut(&format!("x {word}… (cut)"), "… (cut)");
+                assert!(!masked.contains(&word), "{id} {p} in capitals: {masked}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_cut_private_key_loses_everything_after_its_header_and_a_cut_value_under_a_secret_name_is_hidden()
+     {
+        let m = "… (cut)";
+        let key = format!(
+            "{{\"k\":\"-----BEGIN RSA PRIVATE KEY-----\\nMIIEowIBAAKCAQEA{}{m}",
+            "x".repeat(60)
+        );
+        let out = mask_cut(&key, m);
+        assert!(out.contains("PRIVATE KEY-----"), "{out}");
+        assert!(!out.contains("MIIEow"), "{out}");
+        assert!(out.ends_with("[removed]… (cut)"));
+        let pw = r#"{"user":"ann","password":"hunter2 and the rest… (cut)"#;
+        let out = mask_cut(pw, m);
+        assert!(!out.contains("hunter2"), "{out}");
+        assert!(out.contains(r#""user":"ann""#));
+        // Not under a secret name: kept, whole.
+        let note = r#"{"note":"a plain sentence that was cut… (cut)"#;
+        assert_eq!(mask_cut(note, m), note);
+        // A closed value, uncut text, and a short or ordinary last word are left alone.
+        let closed = r#"{"password":"x","note":"hello… (cut)"#;
+        assert_eq!(mask_cut(closed, m), closed);
+        assert_eq!(mask_cut("plain text", m), "plain text");
+        assert_eq!(
+            mask_cut("we will skip ahead… (cut)", m),
+            "we will skip ahead… (cut)"
+        );
+        // npm and xapp rules ignore case, so a cut one in capitals is hidden too.
+        assert!(mask_cut("x NPM_Ab12Cd34Ef56… (cut)", m).starts_with("x [removed]"));
+        assert!(mask_cut("x XAPP-1-A0B1C2D3… (cut)", m).starts_with("x [removed]"));
+        // A Telegram bot token and a Terraform token cut part-way.
+        let tg = "bot 123456789:AAHdqTcvCH1vGWJxfSeofSAs0K5PALD… (cut)";
+        assert!(mask_cut(tg, m).starts_with("bot [removed]"));
+        let tf = "t abcdefghijklmn.atlasv1.abcdefgh… (cut)";
+        assert!(mask_cut(tf, m).starts_with("t [removed]"));
     }
 }
