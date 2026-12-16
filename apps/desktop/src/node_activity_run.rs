@@ -7,6 +7,7 @@ use crate::error::IpcResult;
 use crate::node_activity::{Copied, copy_node_activity};
 use crate::state::AppState;
 use dn_sync::link;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -49,12 +50,46 @@ pub struct Problem {
     pub message: String,
 }
 
+/// Codes after which waiting won't help (the Node's clock, its version, a database that
+/// refuses): the schedule goes straight to its longest wait. A manual Retry still tries.
+fn lasting(code: &str) -> bool {
+    matches!(code, "node_refused" | "node_version" | "activity")
+}
+
+/// How long the schedule waits after what `status` says.
+pub(crate) fn wait_for(status: &Status) -> Duration {
+    match &status.problem {
+        Some(p) if lasting(&p.code) => LONGEST,
+        _ => wait_after(status.failures),
+    }
+}
+
 /// The background task and what it last saw.
-#[derive(Default)]
 pub struct Control {
     status: Mutex<Status>,
     wake: tokio::sync::Notify,
     task: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    /// One run at a time: the schedule's and a Retry's never share the Node (a second
+    /// channel would import the same page twice and read as a refusal).
+    run: tokio::sync::Mutex<()>,
+    /// Set when the Node is unpaired, cleared when one is paired: a run that finds it set
+    /// writes nothing.
+    stopped: AtomicBool,
+    /// Held by the schedule's task while it exists (a test sees that it ended).
+    alive: Arc<()>,
+}
+
+impl Default for Control {
+    fn default() -> Self {
+        Self {
+            status: Mutex::default(),
+            wake: tokio::sync::Notify::new(),
+            task: Mutex::default(),
+            run: tokio::sync::Mutex::new(()),
+            stopped: AtomicBool::new(false),
+            alive: Arc::new(()),
+        }
+    }
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -86,14 +121,6 @@ impl Control {
     pub fn status(&self) -> Status {
         lock(&self.status).clone()
     }
-
-    /// Stops the schedule and forgets what it saw (the Node was unpaired).
-    pub(crate) fn stop(&self) {
-        if let Some(t) = lock(&self.task).take() {
-            t.abort();
-        }
-        *lock(&self.status) = Status::default();
-    }
 }
 
 fn paired_node(state: &AppState) -> Option<String> {
@@ -103,10 +130,20 @@ fn paired_node(state: &AppState) -> Option<String> {
         .map(|l| l.node.id.to_hex())
 }
 
-/// One try now, its result in the status. A Delete still to be told is read after, so the
-/// status shows what the Node has heard.
+/// One try now, its result in the status; it waits for a run in progress first. A Delete
+/// still to be told is read after, so the status shows what the Node has heard. After the
+/// Node was unpaired it does nothing and returns the empty status.
 pub async fn run_once(state: &Arc<AppState>) -> Status {
-    let result = copy_node_activity(state).await;
+    let control = &state.node.activity;
+    let _one_at_a_time = control.run.lock().await;
+    let live = || !control.stopped.load(Ordering::SeqCst);
+    if !live() {
+        return Status::default();
+    }
+    let result = copy_node_activity(state, &live).await;
+    if matches!(&result, Err(e) if e.code == "activity_stopped") {
+        return Status::default();
+    }
     let pending = match (&state.executor, paired_node(state)) {
         (Some(exec), Some(node)) => exec
             .node_activity_state(&node)
@@ -114,7 +151,10 @@ pub async fn run_once(state: &Arc<AppState>) -> Status {
             .unwrap_or(false),
         _ => false,
     };
-    let mut status = lock(&state.node.activity.status);
+    let mut status = lock(&control.status);
+    if !live() {
+        return Status::default();
+    }
     record(&mut status, &result, dn_store::now_ms());
     status.delete_pending = status.paired && pending;
     status.clone()
@@ -122,15 +162,18 @@ pub async fn run_once(state: &Arc<AppState>) -> Status {
 
 /// Starts the schedule if it isn't running: a try at once, then every few minutes, and after
 /// a failure again after a growing wait. A Delete or Retry wakes it early. With no Node
-/// paired it waits to be woken.
+/// paired it waits to be woken. Also what a new pairing calls: it lifts a stop.
 pub fn start(state: &Arc<AppState>) {
     let control = &state.node.activity;
+    control.stopped.store(false, Ordering::SeqCst);
     let mut task = lock(&control.task);
     if task.is_some() {
         return;
     }
     let st = state.clone();
+    let alive = control.alive.clone();
     *task = Some(tauri::async_runtime::spawn(async move {
+        let _alive = alive;
         loop {
             let status = run_once(&st).await;
             if !status.paired {
@@ -138,7 +181,7 @@ pub fn start(state: &Arc<AppState>) {
                 continue;
             }
             tokio::select! {
-                () = tokio::time::sleep(wait_after(status.failures)) => {}
+                () = tokio::time::sleep(wait_for(&status)) => {}
                 () = st.node.activity.wake.notified() => {}
             }
         }
@@ -149,17 +192,32 @@ pub fn start(state: &Arc<AppState>) {
 /// it isn't running.
 pub fn nudge(state: &Arc<AppState>) {
     let running = lock(&state.node.activity.task).is_some();
-    if running {
+    if running && !state.node.activity.stopped.load(Ordering::SeqCst) {
         state.node.activity.wake.notify_one();
     } else {
         start(state);
     }
 }
 
-/// A Node was unpaired or forgotten: the schedule stops, and what was copied from it (its
-/// rows and its cursor) goes. A Delete it hadn't heard can't reach it any more.
+/// The Node is being unpaired or forgotten: the schedule ends, a run in progress finishes
+/// (or is cut between two awaits), and no run after this writes anything until a Node is
+/// paired again. Call it before [`forget`].
+pub async fn stop_and_wait(state: &AppState) {
+    let control = &state.node.activity;
+    control.stopped.store(true, Ordering::SeqCst);
+    let task = lock(&control.task).take();
+    if let Some(t) = task {
+        t.abort();
+        let _ = t.await;
+    }
+    // A run that was already going (the schedule's or a Retry's) ends here.
+    let _gone = control.run.lock().await;
+    *lock(&control.status) = Status::default();
+}
+
+/// What was copied from the Node (its rows and its cursor) goes. A Delete it hadn't heard
+/// can't reach it any more. After [`stop_and_wait`].
 pub fn forget(state: &AppState) -> Result<(), String> {
-    state.node.activity.stop();
     if let Some(exec) = &state.executor {
         exec.forget_node_activity()
             .map_err(|e| e.developer_message)?;
@@ -215,27 +273,48 @@ mod tests {
         assert_eq!(s, Status::default());
     }
 
-    /// A Node that can't be reached: the status says so with the reason, a Delete it hasn't
-    /// heard stays pending, and the schedule's wait grows.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn an_unreachable_node_leaves_a_delete_pending_and_says_why() {
-        let dir = std::env::temp_dir().join(format!("dn-app-node-run-{}", dn_core::Id::new()));
+    fn open(tag: &str) -> (Arc<AppState>, std::path::PathBuf) {
+        let dir =
+            std::env::temp_dir().join(format!("dn-app-node-run-{tag}-{}", dn_core::Id::new()));
+        std::fs::create_dir_all(&dir).unwrap();
         let st = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
-        let before = run_once(&st).await;
-        assert_eq!(before, Status::default(), "no Node paired: nothing to show");
+        (st, dir)
+    }
+
+    /// Pairs a Node nothing listens for.
+    fn pair_unreachable(st: &AppState) {
         let node = dn_sync::DeviceKeys::generate().unwrap().public();
         link::save(
             &st.db().unwrap(),
             &node,
             "Home desktop",
             link::Reach {
-                // Nothing listens here.
                 address: Some("127.0.0.1:9"),
                 relay_url: None,
             },
             5,
         )
         .unwrap();
+    }
+
+    /// Waits (up to 10 s, only as a ceiling: well under the 30 s retry wait) until `f` holds.
+    async fn until(f: impl Fn() -> bool) -> bool {
+        for _ in 0..200 {
+            if f() {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        false
+    }
+
+    /// A Node that can't be reached: the status says so with the reason, a Delete it hasn't
+    /// heard stays pending, and the schedule's wait grows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_unreachable_node_leaves_a_delete_pending_and_says_why() {
+        let (st, dir) = open("down");
+        assert_eq!(run_once(&st).await, Status::default(), "no Node paired");
+        pair_unreachable(&st);
         st.executor.as_ref().unwrap().delete_activity().unwrap();
         let after = run_once(&st).await;
         assert!(after.paired && after.delete_pending, "{after:?}");
@@ -243,5 +322,107 @@ mod tests {
         assert!(after.problem.is_some_and(|p| !p.message.is_empty()));
         assert_eq!(st.node.activity.status().failures, 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Delete not yet told is still pending after the app restarts.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_pending_delete_survives_a_restart() {
+        let (st, dir) = open("restart");
+        pair_unreachable(&st);
+        st.executor.as_ref().unwrap().delete_activity().unwrap();
+        drop(st);
+        let again = AppState::open_for_tests(&dir.join("db.sqlite3")).unwrap();
+        let status = run_once(&again).await;
+        assert!(status.delete_pending, "{status:?}");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// The schedule tries at once (not after its first wait), and a Delete wakes it before
+    /// its retry wait is over.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_schedule_tries_at_once_and_a_delete_wakes_it() {
+        let (st, dir) = open("sched");
+        pair_unreachable(&st);
+        start(&st);
+        assert!(
+            until(|| st.node.activity.status().failures == 1).await,
+            "no first try"
+        );
+        // Now it sleeps for its 30 s retry wait; a Delete runs it again.
+        crate::commands::delete_activity_and_tell_the_node(&st)
+            .await
+            .unwrap();
+        assert!(
+            until(|| st.node.activity.status().failures == 2).await,
+            "a Delete didn't wake the schedule"
+        );
+        stop_and_wait(&st).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A try waits for the one in progress; they never run side by side.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_retry_waits_for_the_run_in_progress() {
+        let (st, dir) = open("single");
+        pair_unreachable(&st);
+        let busy = st.node.activity.run.lock().await;
+        let st2 = st.clone();
+        let retry = tokio::spawn(async move { run_once(&st2).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!retry.is_finished(), "ran beside another run");
+        assert_eq!(st.node.activity.status().failures, 0);
+        drop(busy);
+        assert_eq!(retry.await.unwrap().failures, 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Unpairing waits for a run in progress, ends the schedule, and after it nothing runs
+    /// or writes until a Node is paired again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stopping_waits_for_a_run_and_nothing_runs_after() {
+        let (st, dir) = open("stop");
+        pair_unreachable(&st);
+        start(&st);
+        assert!(until(|| st.node.activity.status().failures == 1).await);
+        let busy = st.node.activity.run.lock().await;
+        let st2 = st.clone();
+        let stopping = tokio::spawn(async move { stop_and_wait(&st2).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(!stopping.is_finished(), "didn't wait for the run");
+        drop(busy);
+        stopping.await.unwrap();
+        assert!(
+            lock(&st.node.activity.task).is_none(),
+            "the schedule still exists"
+        );
+        // The schedule's task, which holds a clone of the state, is gone.
+        assert_eq!(
+            Arc::strong_count(&st.node.activity.alive),
+            1,
+            "the schedule's task is still alive"
+        );
+        assert_eq!(st.node.activity.status(), Status::default());
+        // A late Retry changes nothing.
+        assert_eq!(run_once(&st).await, Status::default());
+        assert_eq!(st.node.activity.status(), Status::default());
+        // Pairing again starts it afresh.
+        nudge(&st);
+        assert!(
+            until(|| st.node.activity.status().failures == 1).await,
+            "not restarted"
+        );
+        stop_and_wait(&st).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_refusal_that_waiting_cannot_fix_goes_straight_to_the_longest_wait() {
+        let mut s = Status::default();
+        let refused = Err(IpcError::new("node_refused", "clock"));
+        record(&mut s, &refused, 1);
+        assert_eq!(wait_for(&s), LONGEST);
+        let mut s = Status::default();
+        record(&mut s, &Err(IpcError::new("node_unreachable", "down")), 1);
+        assert_eq!(wait_for(&s), Duration::from_secs(30));
     }
 }

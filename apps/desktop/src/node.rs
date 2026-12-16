@@ -628,6 +628,7 @@ pub async fn join_wait(
         // Paired: sync starts (the first round seeds what's already here). Started while
         // `active` is still held, so a Delete all waiting on it finds the task and stops it.
         crate::node_sync::start(state);
+        crate::node_activity_run::nudge(state);
     }
     *active = None;
     drop(active);
@@ -769,6 +770,7 @@ fn with_keys_note(mut view: NodeOverview, all_keys: bool) -> NodeOverview {
 pub async fn forget(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview> {
     join_cancel(&state.node).await;
     crate::node_sync::stop_and_wait(state).await;
+    crate::node_activity_run::stop_and_wait(state).await;
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
@@ -802,6 +804,7 @@ pub async fn unpair(state: &std::sync::Arc<AppState>) -> IpcResult<NodeOverview>
         }
     }
     crate::node_sync::stop_and_wait(state).await;
+    crate::node_activity_run::stop_and_wait(state).await;
     let st = state.clone();
     let all_keys = tauri::async_runtime::spawn_blocking(move || -> IpcResult<bool> {
         let all_keys = crate::node_sync::leave(&st).map_err(|e| IpcError::new("node_sync", e))?;
@@ -918,8 +921,8 @@ mod tests {
         .unwrap();
     }
 
-    /// Forgetting the Node takes what was copied from it (its rows and its cursor) and stops
-    /// the schedule; this computer's own rows stay.
+    /// Forgetting the Node stops the schedule and takes what was copied from it (its rows and
+    /// its cursor); this computer's own rows stay.
     #[tokio::test(flavor = "multi_thread")]
     async fn forgetting_the_node_removes_the_activity_copied_from_it() {
         let dir = std::env::temp_dir().join(format!("dn-app-node-forget-{}", dn_core::Id::new()));
@@ -927,7 +930,7 @@ mod tests {
         pair_with(&st, "Home desktop");
         let exec = st.executor.clone().unwrap();
         let now = dn_store::now_ms();
-        let row = |id: i64, who: &str| dn_tools::activity::Row {
+        let row = |id: i64| dn_tools::activity::Row {
             id,
             at_ms: now - 5,
             capability_id: "mcp.s.t".into(),
@@ -935,7 +938,7 @@ mod tests {
             server_id: "s".into(),
             risk: "Read".into(),
             who_kind: "addon".into(),
-            who_id: Some(who.into()),
+            who_id: Some("a".into()),
             who_name: Some("Brief".into()),
             job_name: None,
             approval: None,
@@ -946,21 +949,45 @@ mod tests {
             fingerprint: None,
             origins: None,
         };
-        assert_eq!(
-            exec.import_node_activity("node-a", &[row(1, "a")]).unwrap(),
-            1
-        );
-        assert_eq!(exec.node_activity_state("node-a").unwrap().0, 1);
-        forget(&st).await.unwrap();
-        let left = exec
-            .activity_list(&dn_tools::activity::Filter::default(), 10)
+        assert_eq!(exec.import_node_activity("node-a", &[row(1)]).unwrap(), 1);
+        // This computer's own row.
+        exec.with_activity_connection(|c| {
+            dn_tools::activity::record(
+                c,
+                &dn_tools::activity::NewEntry {
+                    capability_id: "mcp.s.local".into(),
+                    title: "Local".into(),
+                    server_id: "s".into(),
+                    risk: Some(dn_core::capability::RiskTier::Read),
+                    who: dn_tools::activity::Who::Chat { id: None },
+                    approval: None,
+                    outcome: dn_tools::activity::Outcome::Done,
+                    reason: None,
+                    arguments: serde_json::json!({}),
+                    origins: Default::default(),
+                    via_device: None,
+                },
+                now,
+                None,
+            )
             .unwrap();
-        assert!(left.is_empty(), "the Node's copies went");
+        });
+        let count = |exec: &dn_tools::Executor| {
+            exec.activity_list(&dn_tools::activity::Filter::default(), 10)
+                .unwrap()
+        };
+        assert_eq!(count(&exec).len(), 2);
+        forget(&st).await.unwrap();
+        let left = count(&exec);
+        assert_eq!(left.len(), 1, "only this computer's row stays");
+        assert_eq!(left[0].title, "Local");
         assert_eq!(
             exec.node_activity_state("node-a").unwrap().0,
             0,
             "and its cursor"
         );
+        assert!(link::get(&st.db().unwrap()).unwrap().is_none());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A stale record (its Node's device entry is gone) or a forged one (a made-up id) is

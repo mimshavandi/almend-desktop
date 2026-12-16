@@ -757,14 +757,20 @@ pub async fn list_activity(
 /// rows too, as soon as it can be reached.
 #[tauri::command]
 pub async fn delete_activity(state: AppStateRef<'_>) -> IpcResult<()> {
-    blocking(&state, |s| {
-        tools_executor(s)?
+    delete_activity_and_tell_the_node(state.inner()).await
+}
+
+pub(crate) async fn delete_activity_and_tell_the_node(state: &Arc<AppState>) -> IpcResult<()> {
+    let st = Arc::clone(state);
+    tauri::async_runtime::spawn_blocking(move || {
+        tools_executor(&st)?
             .delete_activity()
             .map(|_| ())
             .map_err(activity_error)
     })
-    .await?;
-    crate::node_activity_run::nudge(state.inner());
+    .await
+    .map_err(|e| IpcError::new("activity", e.to_string()))??;
+    crate::node_activity_run::nudge(state);
     Ok(())
 }
 
