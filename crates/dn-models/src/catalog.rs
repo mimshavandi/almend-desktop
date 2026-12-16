@@ -261,6 +261,8 @@ mod tests {
         let fp = crate::ModelFootprint {
             weight_bytes: m.size,
             expert_bytes: 0,
+            expert_count: 0,
+            expert_used: 0,
             n_params: (m.params_b * 1e9) as u64,
             n_layer: 12,
             n_ctx_train: 2048,
