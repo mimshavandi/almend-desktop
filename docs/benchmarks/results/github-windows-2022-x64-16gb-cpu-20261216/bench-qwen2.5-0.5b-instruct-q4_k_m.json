@@ -1,0 +1,203 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797283694,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "qwen2",
+    "file": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    "file_size": 491400032,
+    "moe": false,
+    "n_ctx": 832,
+    "n_layer": 24,
+    "n_params": 630167424,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "x86_64",
+    "cpu": "AMD EPYC 7763 64-Core Processor                ",
+    "cpu_threads": 4,
+    "devices": [
+      {
+        "backend": "CPU",
+        "description": "AMD EPYC 7763 64-Core Processor                ",
+        "kind": "cpu",
+        "memory_free": 14506663936,
+        "memory_total": 17174360064,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": false,
+    "memory": {
+      "memory": {
+        "kind": "cpu_only"
+      },
+      "total_ram": 17174360064
+    },
+    "os": "windows"
+  },
+  "options": {
+    "n_ctx": 832,
+    "gpu_layers": null,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": null,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 858718003
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "d5495a1e5db0611132a97e46a65dbb64a642a499421228b9c8b93229097fa9a4"
+    }
+  },
+  "gpu_offload": false,
+  "load_ms": 432.24879999999996,
+  "n_prompt": 512,
+  "n_gen": 128,
+  "runs": [
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 3376.2071,
+      "gen_ms": 2957.7578,
+      "prompt_tokens_per_s": 151.6494648684318,
+      "gen_tokens_per_s": 43.27602483205352
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 3580.0583,
+      "gen_ms": 2947.2033,
+      "prompt_tokens_per_s": 143.0144307985152,
+      "gen_tokens_per_s": 43.43100457304727
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 3558.3558000000003,
+      "gen_ms": 2945.4199,
+      "prompt_tokens_per_s": 143.88667934780437,
+      "gen_tokens_per_s": 43.45730128325676
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 146.18352500491713,
+    "stddev": 3.8813724657311104
+  },
+  "gen_tokens_per_s": {
+    "mean": 43.388110229452515,
+    "stddev": 0.07998012867593404
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 599,
+        "gen_tokens": 128,
+        "ttft_ms": 3965.1335,
+        "gen_tokens_per_s": 42.89640295759553
+      },
+      {
+        "prompt_tokens": 599,
+        "gen_tokens": 128,
+        "ttft_ms": 4326.3243999999995,
+        "gen_tokens_per_s": 44.002698924594824
+      },
+      {
+        "prompt_tokens": 599,
+        "gen_tokens": 128,
+        "ttft_ms": 3959.2029,
+        "gen_tokens_per_s": 44.89757131714061
+      }
+    ],
+    "ttft_ms": {
+      "mean": 4083.5535999999997,
+      "stddev": 171.681952077225
+    },
+    "gen_tokens_per_s": {
+      "mean": 43.93222439977699,
+      "stddev": 0.818491985217251
+    }
+  },
+  "quality": {
+    "passed": 8,
+    "total": 14,
+    "items": [
+      {
+        "id": "arith-mul",
+        "pass": true,
+        "answer": "391"
+      },
+      {
+        "id": "arith-word",
+        "pass": false,
+        "answer": "12 euros"
+      },
+      {
+        "id": "sequence",
+        "pass": false,
+        "answer": "36"
+      },
+      {
+        "id": "minutes",
+        "pass": true,
+        "answer": "3.5 hours is equal to 210 minutes."
+      },
+      {
+        "id": "apples",
+        "pass": false,
+        "answer": "7"
+      },
+      {
+        "id": "py-len",
+        "pass": false,
+        "answer": "6"
+      },
+      {
+        "id": "weekday",
+        "pass": false,
+        "answer": "Friday"
+      },
+      {
+        "id": "gold",
+        "pass": true,
+        "answer": "Au"
+      },
+      {
+        "id": "capital",
+        "pass": true,
+        "answer": "Ottawa"
+      },
+      {
+        "id": "shortest",
+        "pass": true,
+        "answer": "Based on the information provided:\n\n1. Tom is taller than Sara.\n2. Sara is taller than Lee.\n\nTherefore, Tom is the shortest among the three."
+      },
+      {
+        "id": "reverse",
+        "pass": false,
+        "answer": "banaan"
+      },
+      {
+        "id": "german",
+        "pass": true,
+        "answer": "\"Thank you\" in German is \"Danke\"."
+      },
+      {
+        "id": "json-object",
+        "pass": true,
+        "answer": "```json\n{\n  \"name\": \"Ada\",\n  \"age\": 36\n}\n```"
+      },
+      {
+        "id": "json-primes",
+        "pass": true,
+        "answer": "```json\n{\n  \"primes\": [2, 3, 5, 7]\n}\n```"
+      }
+    ]
+  },
+  "peak_rss_bytes": 574390272
+}

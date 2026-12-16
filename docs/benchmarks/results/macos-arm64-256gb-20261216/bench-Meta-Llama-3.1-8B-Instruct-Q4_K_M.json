@@ -1,0 +1,212 @@
+{
+  "schema": "dn.bench.v2",
+  "dn_version": "0.1.0",
+  "unix_time": 1797442310,
+  "backend": "llamacpp",
+  "model": {
+    "arch": "llama",
+    "file": "Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
+    "file_size": 4920739232,
+    "moe": false,
+    "n_ctx": 832,
+    "n_layer": 32,
+    "n_params": 8030261312,
+    "quant": "Q4_K_M"
+  },
+  "machine": {
+    "arch": "aarch64",
+    "cpu": "Apple M3 Ultra",
+    "cpu_threads": 32,
+    "devices": [
+      {
+        "backend": "MTL",
+        "description": "Apple M3 Ultra",
+        "kind": "gpu",
+        "memory_free": 239143043072,
+        "memory_total": 239143780352,
+        "name": "MTL0"
+      },
+      {
+        "backend": "CPU",
+        "description": "Apple M3 Ultra",
+        "kind": "cpu",
+        "memory_free": 274877906944,
+        "memory_total": 274877906944,
+        "name": "CPU"
+      }
+    ],
+    "gpu_offload": true,
+    "memory": {
+      "memory": {
+        "gpu_budget": 239143780352,
+        "kind": "unified"
+      },
+      "total_ram": 274877906944
+    },
+    "os": "macos"
+  },
+  "options": {
+    "n_ctx": 832,
+    "gpu_layers": null,
+    "moe_offload": {
+      "mode": "none"
+    },
+    "kv_cache": "f16",
+    "threads": null,
+    "n_batch": 512,
+    "mmap": true,
+    "prompt_cache": {
+      "enabled": true,
+      "ram_bytes": 2147483648
+    },
+    "draft": null,
+    "checked_template": {
+      "sha256": "e10ca381b1ccc5cf9db52e371f3b6651576caee0a630b452e2816b2d404d4b65"
+    }
+  },
+  "gpu_offload": true,
+  "load_ms": 1607.08225,
+  "n_prompt": 512,
+  "n_gen": 128,
+  "runs": [
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 335.672916,
+      "gen_ms": 1195.190167,
+      "prompt_tokens_per_s": 1525.2943433780044,
+      "gen_tokens_per_s": 107.09592794031077
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 334.38104200000004,
+      "gen_ms": 1165.389125,
+      "prompt_tokens_per_s": 1531.1872854322883,
+      "gen_tokens_per_s": 109.83455847848246
+    },
+    {
+      "n_prompt": 512,
+      "n_gen": 128,
+      "prompt_ms": 333.035208,
+      "gen_ms": 1197.045167,
+      "prompt_tokens_per_s": 1537.3749912952146,
+      "gen_tokens_per_s": 106.92996682889577
+    }
+  ],
+  "prompt_tokens_per_s": {
+    "mean": 1531.285540035169,
+    "stddev": 4.932393198717979
+  },
+  "gen_tokens_per_s": {
+    "mean": 107.95348441589634,
+    "stddev": 1.3318447092475996
+  },
+  "chat": {
+    "runs": [
+      {
+        "prompt_tokens": 580,
+        "gen_tokens": 128,
+        "ttft_ms": 394.236084,
+        "gen_tokens_per_s": 105.92139152351554
+      },
+      {
+        "prompt_tokens": 580,
+        "gen_tokens": 128,
+        "ttft_ms": 400.201625,
+        "gen_tokens_per_s": 106.2884694167483
+      },
+      {
+        "prompt_tokens": 580,
+        "gen_tokens": 128,
+        "ttft_ms": 400.35025,
+        "gen_tokens_per_s": 105.85544168339324
+      }
+    ],
+    "ttft_ms": {
+      "mean": 398.262653,
+      "stddev": 2.8478606919905065
+    },
+    "gen_tokens_per_s": {
+      "mean": 106.02176754121903,
+      "stddev": 0.19049892941285088
+    }
+  },
+  "quality": {
+    "passed": 10,
+    "total": 14,
+    "items": [
+      {
+        "id": "arith-mul",
+        "pass": true,
+        "answer": "391"
+      },
+      {
+        "id": "arith-word",
+        "pass": false,
+        "answer": "6"
+      },
+      {
+        "id": "sequence",
+        "pass": true,
+        "answer": "42"
+      },
+      {
+        "id": "minutes",
+        "pass": true,
+        "answer": "210"
+      },
+      {
+        "id": "apples",
+        "pass": false,
+        "answer": "7"
+      },
+      {
+        "id": "py-len",
+        "pass": true,
+        "answer": "11"
+      },
+      {
+        "id": "weekday",
+        "pass": true,
+        "answer": "Saturday."
+      },
+      {
+        "id": "gold",
+        "pass": true,
+        "answer": "Au"
+      },
+      {
+        "id": "capital",
+        "pass": true,
+        "answer": "Ottawa."
+      },
+      {
+        "id": "shortest",
+        "pass": true,
+        "answer": "Lee."
+      },
+      {
+        "id": "reverse",
+        "pass": false,
+        "answer": "anabna"
+      },
+      {
+        "id": "german",
+        "pass": true,
+        "answer": "Danke"
+      },
+      {
+        "id": "json-object",
+        "pass": true,
+        "answer": "```json\n{\n  \"name\": \"Ada\",\n  \"age\": 36\n}\n```"
+      },
+      {
+        "id": "json-primes",
+        "pass": false,
+        "answer": "```json\n{\n  \"primes\": [2, 3, 5, 7]\n}\n```\n\nAlternatively, if you want to generate the first four prime numbers programmatically, you can use a programming language like Python:\n\n```python\nimport json\n\n"
+      }
+    ]
+  },
+  "peak_rss_bytes": 5474451456
+}
