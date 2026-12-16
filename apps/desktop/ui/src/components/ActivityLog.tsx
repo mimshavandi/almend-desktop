@@ -422,8 +422,6 @@ export function ActivityLog({ api, now = () => new Date() }: { api: Api; now?: (
               are dropped the next time it is.
             </p>
             <p>If you unpair the Node before then, it keeps its entries until you delete them on it.</p>
-            {/* TODO(owner): this sentence is PROPOSED, not approved (Design System › ActivityLog). Keep it only once
-                the owner confirms; if they change or refuse it, change or remove it here and in the test. */}
             <p>A Node you pair later is also asked to drop its entries from before this Delete.</p>
           </>
         )}
