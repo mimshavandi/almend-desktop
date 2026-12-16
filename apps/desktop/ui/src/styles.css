@@ -438,12 +438,28 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 /* ---------- local models (download rows, §4) ---------- */
 .local-row { align-items: flex-start; }
 .local-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
-.local-license { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1); }
-.local-license code { font-size: var(--dn-text-xs); }
-.local-actions { flex-direction: column; align-items: flex-end; padding-top: 0; }
+/* The model-card line stays on one line: the address shrinks with an ellipsis (its full text is
+   the tooltip) and the copy button keeps its place after it. */
+.local-license { display: flex; align-items: center; gap: var(--dn-space-1); min-width: 0; }
+.local-license-text { flex: none; max-width: 100%; }
+.local-license code { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--dn-text-xs); }
+.local-license .dn-iconbtn { flex: none; }
+.local-actions { flex-wrap: wrap; justify-content: flex-end; align-items: center; padding-top: 0; }
+.local-actions:empty { display: none; }
 .local-blocked { display: inline-flex; align-items: center; gap: var(--dn-space-1); }
+/* The in-progress line (design-system §4): bar, size and time, then the icon-only controls, on
+   one line across the whole row, so its right edge is the right edge of the action column. */
+.dl-strip { container-type: inline-size; flex: 0 0 100%; display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-1) var(--dn-space-2); min-width: 0; }
+.dl-strip .dl-text { flex: none; white-space: nowrap; }
+.dl-strip .dl-text-fill { flex: 1 1 auto; white-space: normal; }
+/* Too narrow for one line (200 % zoom): the bar and the controls keep line one, the size and time go below. */
+@container (max-width: 28rem) {
+  .dl-strip .dl-text:not(.dl-text-fill) { order: 1; flex: 0 0 100%; white-space: normal; }
+}
 .dl-progress { display: grid; gap: var(--dn-space-1); margin-top: var(--dn-space-1); }
+.dl-controls { display: inline-flex; flex: none; gap: var(--dn-space-1); margin-left: auto; }
 .dl-bar {
+  flex: 1 1 calc(var(--dn-space-16) * 2); min-width: var(--dn-space-16);
   height: var(--dn-space-2); border-radius: var(--dn-radius-full);
   background: var(--dn-color-surface-sunken); overflow: hidden;
 }

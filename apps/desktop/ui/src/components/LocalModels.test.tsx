@@ -54,6 +54,14 @@ function fake(initial: LocalModelRow) {
       send({ ...current, removing: false });
       return null;
     },
+    pauseDownload: async (id: string) => {
+      calls.push(`pause ${id}`);
+      return null;
+    },
+    downloadModel: async (id: string) => {
+      calls.push(`download ${id}`);
+      return null;
+    },
     cancelDownload: async (id: string) => {
       calls.push(`cancel ${id}`);
       send({ ...current, state: { state: "not_downloaded" } });
@@ -138,3 +146,119 @@ describe("On this device: Remove and Cancel download (#176)", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Download model" })).toBeTruthy());
   });
 });
+
+describe("On this device: the download controls are icon buttons on the progress line", () => {
+  const downloading = { state: "downloading", done: 1e9, total: 5e9, bytes_per_sec: 1e7 } as const;
+  const paused = { state: "paused", done: 1e9, total: 5e9 } as const;
+
+  it("Pause and Cancel are icon-only, named, and on one line with the bar and the size", async () => {
+    const r = row(downloading as DownloadState);
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const pause = await screen.findByRole("button", { name: "Pause download of Qwen3 8B" });
+    const cancel = screen.getByRole("button", { name: "Cancel download of Qwen3 8B" });
+    // No text on either button; no stacked text buttons left in the action column.
+    expect(pause.textContent).toBe("");
+    expect(cancel.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: "Pause" })).toBeNull();
+    // Same line: the bar, the size and time, then Pause, then Cancel, in this order.
+    const strip = pause.closest("[data-testid=dl-strip]") as HTMLElement;
+    expect(strip).toBe(cancel.closest("[data-testid=dl-strip]"));
+    expect(strip.contains(screen.getByRole("progressbar"))).toBe(true);
+    expect(strip.textContent).toContain("1.0 GB of 5.0 GB");
+    const order = [...strip.querySelectorAll("[role=progressbar], .dl-text, button")].map((e) => e.getAttribute("role") ?? e.tagName);
+    expect(order).toEqual(["progressbar", "SPAN", "BUTTON", "BUTTON"]);
+    // The target is the 28 px small icon button, above WCAG 2.2's 24 px minimum.
+    expect(pause.className).toContain("dn-iconbtn-sm");
+    fireEvent.click(pause);
+    await waitFor(() => expect(calls).toEqual(["pause qwen3-8b"]));
+  });
+
+  it("a paused row shows Resume in place of Pause, and Resume continues the download", async () => {
+    const r = row(paused as DownloadState);
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const resume = await screen.findByRole("button", { name: "Resume download of Qwen3 8B" });
+    expect(resume.textContent).toBe("");
+    expect(screen.queryByRole("button", { name: /^Pause download/ })).toBeNull();
+    expect(resume.closest("[data-testid=dl-strip]")?.textContent).toContain("Paused at 1.0 GB of 5.0 GB");
+    fireEvent.click(resume);
+    await waitFor(() => expect(calls).toEqual(["download qwen3-8b"]));
+  });
+
+  it("a queued row has Pause and Cancel on its line too", async () => {
+    const r = row({ state: "queued", resuming: false });
+    const { api } = fake(r);
+    ui(api, r);
+    const pause = await screen.findByRole("button", { name: "Pause download of Qwen3 8B" });
+    expect(pause.closest("[data-testid=dl-strip]")?.textContent).toContain("Starting…");
+    expect(screen.getByRole("button", { name: "Cancel download of Qwen3 8B" })).toBeTruthy();
+  });
+
+  it.each([
+    ["Pause download of Qwen3 8B", "Pause download", downloading],
+    ["Cancel download of Qwen3 8B", "Cancel download", downloading],
+    ["Resume download of Qwen3 8B", "Resume download", paused],
+  ] as const)("%s shows its tooltip on keyboard focus and Esc closes it", async (name, tip, state) => {
+    const r = row(state as DownloadState);
+    const { api } = fake(r);
+    ui(api, r);
+    const btn = await screen.findByRole("button", { name });
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn.getAttribute("tabindex")).not.toBe("-1");
+    expect(screen.queryByRole("tooltip")).toBeNull();
+    act(() => btn.focus());
+    expect(document.activeElement).toBe(btn);
+    const t = await screen.findByRole("tooltip");
+    expect(t.textContent).toContain(tip);
+    fireEvent.keyDown(btn, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("tooltip")).toBeNull());
+  });
+
+  it("the tooltip also opens on hover", async () => {
+    const r = row(downloading as DownloadState);
+    const { api } = fake(r);
+    ui(api, r);
+    const btn = await screen.findByRole("button", { name: "Pause download of Qwen3 8B" });
+    fireEvent.pointerMove(btn, { pointerType: "mouse" });
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Pause download");
+  });
+
+  it("Download model stays the one text button of an idle row", async () => {
+    const r = row({ state: "not_downloaded" });
+    const { api } = fake(r);
+    ui(api, r);
+    const dl = await screen.findByRole("button", { name: "Download model" });
+    expect(dl.textContent).toContain("Download model");
+    expect(screen.queryByTestId("dl-strip")).toBeNull();
+  });
+
+  it("the model card address keeps the copy button after it, with the full address as its tooltip", async () => {
+    const r = row({ state: "not_downloaded" });
+    const { api } = fake(r);
+    ui(api, r);
+    const copy = await screen.findByRole("button", { name: "Copy model card link" });
+    const line = copy.closest(".local-license") as HTMLElement;
+    const code = line.querySelector("code") as HTMLElement;
+    expect(code.getAttribute("title")).toBe("https://huggingface.co/Qwen/Qwen3-8B-GGUF");
+    expect(code.nextElementSibling).toBe(copy);
+  });
+
+  it("an installed row: Remove is an icon button with a tooltip, and the actions share one line", async () => {
+    const r = row({ state: "ready" });
+    const { api, calls } = fake(r);
+    ui(api, r);
+    const rm = await screen.findByRole("button", { name: "Remove Qwen3 8B (5.0 GB)" });
+    expect(rm.textContent).toBe("");
+    expect(rm.className).toContain("dn-iconbtn-sm");
+    act(() => rm.focus());
+    expect((await screen.findByRole("tooltip")).textContent).toContain("Remove model");
+    fireEvent.keyDown(rm, { key: "Escape" });
+    // Its place is the action column, on one line with the default control (a row, not a stack).
+    expect(rm.closest(".local-actions")).toBeTruthy();
+    expect(screen.getByText("On this device", { selector: ".dn-badge" }).closest(".local-meta")).toBeTruthy();
+    fireEvent.click(rm);
+    await waitFor(() => expect(calls).toEqual(["remove qwen3-8b"]));
+  });
+});
+
