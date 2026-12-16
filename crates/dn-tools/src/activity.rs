@@ -976,8 +976,10 @@ mod tests {
         delete_all(&desktop).unwrap();
         let (_, to_tell) = node_state(&desktop, "n").unwrap();
         let deleted = to_tell.expect("to be told");
-        // After the Delete, the Node writes another row.
-        record(&node, &node_entry(3), on_node(1000)).unwrap();
+        // After the Delete, the Node writes another row: a second after it, by the clock the
+        // Delete was stamped with (`delete_all` reads the wall clock, which on a slow runner is
+        // later than `d_now`).
+        record(&node, &node_entry(3), deleted + 1000 + skew_ms).unwrap();
         // The Node is told half a second after the Delete, by this computer's clock; its own
         // clock then reads `on_node(500)`.
         let age = 500;
@@ -990,7 +992,7 @@ mod tests {
         let (page, _) = export_after(&node, 2, 10, 1 << 20).unwrap();
         assert_eq!(page.len(), 1);
         assert_eq!(
-            import_node_rows(&desktop, "n", &page, d_now + 2000).unwrap(),
+            import_node_rows(&desktop, "n", &page, deleted + 2000).unwrap(),
             1
         );
         let shown = list(&desktop, &Filter::default(), 10).unwrap();
