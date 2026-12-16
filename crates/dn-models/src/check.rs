@@ -983,12 +983,13 @@ impl Rehash {
                 "The file points outside the Hugging Face cache.",
                 target.display().to_string(),
             )),
-            // A plain copy has nothing to compare with here; the later check against the
-            // Hub's listing decides.
+            // A plain copy, or a link straight into the cache's shared store, has no
+            // SHA-256 name to compare with here; the later check against the Hub's listing
+            // decides.
             Self::NoName { .. } => Some(Finding::warning(
                 "rehash.unverified",
                 "The file couldn't be checked against its download.",
-                "the cache holds a plain copy, not a link to a hashed blob",
+                "the cache holds a plain copy, or a link straight into the shared blob store with no repo blob (named by its SHA-256) in between",
             )),
             Self::Matches { .. } => None,
         }

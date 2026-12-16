@@ -602,6 +602,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A cache whose `blobs` is a link to a folder outside it, with a real marker there, is
+    /// not a shared store: nothing is listed through it, and the re-hash calls it outside.
+    #[test]
+    #[cfg(unix)]
+    fn a_blobs_folder_that_links_out_of_the_cache_is_not_the_store() {
+        let outer = tmp("shared-linked-out");
+        let root = outer.join("cache");
+        let far = outer.join("far");
+        std::fs::create_dir_all(&root).unwrap();
+        let (sha, snap) = shared_cache(&root);
+        // Move the store out and leave a link to it where `blobs` was.
+        std::fs::rename(root.join("blobs"), &far).unwrap();
+        link(&far, &root.join("blobs"));
+        assert!(far.join(".huggingface-shared-blobs").is_file());
+        assert_eq!(shared_store(&root), None);
+        assert!(discover(&root).is_empty());
+        let r = crate::check::rehash_hf_blob(&snap.join("m-Q4_K_M.gguf"), &root, |_| {}).unwrap();
+        assert!(matches!(r, crate::check::Rehash::Outside { .. }), "{r:?}");
+        let _ = sha;
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_marker_that_is_a_link_does_not_make_a_shared_store() {
+        let root = tmp("shared-marker-link");
+        shared_cache(&root);
+        let marker = root.join("blobs/.huggingface-shared-blobs");
+        let real = root.join("marker-elsewhere");
+        std::fs::rename(&marker, &real).unwrap();
+        link(&real, &marker);
+        assert_eq!(shared_store(&root), None);
+        assert!(discover(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_a_two_character_hex_folder_is_a_store_folder() {
+        let root = tmp("shared-folder-names");
+        let (_, snap) = shared_cache(&root);
+        for (i, dir) in ["zz", "abc", "a"].into_iter().enumerate() {
+            let d = root.join("blobs").join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            let f = d.join(format!("{i}{}", "a".repeat(62)));
+            std::fs::write(&f, b"x").unwrap();
+            link(&f, &snap.join(format!("odd{i}-Q4_K_M.gguf")));
+        }
+        let names: Vec<_> = discover(&root)
+            .into_iter()
+            .map(|m| m.variant.name)
+            .collect();
+        assert_eq!(names, ["m-Q4_K_M"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[test]
     fn missing_cache_is_empty() {
         assert!(discover(Path::new("/nonexistent/dn-cache")).is_empty());
