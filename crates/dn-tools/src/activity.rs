@@ -427,12 +427,15 @@ pub fn record_if(
     Ok(true)
 }
 
+/// Where `truncate` says it cut.
+const CUT_MARKER: &str = "… (cut)";
+
 fn truncate(text: &str) -> String {
     if text.chars().count() <= MAX_ARGUMENT_CHARS {
         return text.to_owned();
     }
     let mut cut: String = text.chars().take(MAX_ARGUMENT_CHARS).collect();
-    cut.push_str("… (cut)");
+    cut.push_str(CUT_MARKER);
     cut
 }
 
@@ -715,7 +718,10 @@ pub fn import_node_rows(
                             Err(_) => crate::redact::redact_tokens(serde_json::Value::String(
                                 a.to_owned(),
                             ))
-                            .and_then(|v| v.as_str().map(truncate)),
+                            .and_then(|v| {
+                                v.as_str()
+                                    .map(|t| truncate(&crate::redact::mask_cut(t, CUT_MARKER)))
+                            }),
                         }
                     })
                 },
@@ -1103,6 +1109,22 @@ mod tests {
         let old = [node_row(1, now - 1000, "x", "Read")];
         assert!(import_node_rows(&c, "n", &old, now + 1).is_err());
         assert!(list(&c, &Filter::default(), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_token_cut_part_way_is_hidden_and_other_cut_text_is_kept() {
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let half = &token[..24];
+        let text = format!("{{\"note\":\"call with {half}… (cut)");
+        // Through the import, with a Node that didn't redact before cutting.
+        let c = db();
+        let now = dn_store::now_ms();
+        let mut row = node_row(1, now - 5, "cut", "Read");
+        row.arguments = Some(text);
+        import_node_rows(&c, "n", &[row], now).unwrap();
+        let shown = list(&c, &Filter::default(), 10).unwrap();
+        let args = shown[0].arguments.clone().unwrap();
+        assert!(!args.contains(half) && args.contains("(cut)"), "{args}");
     }
 
     #[test]
