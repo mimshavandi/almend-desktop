@@ -1,0 +1,11 @@
+{
+  "schema": "dn.eval-artifacts.v1",
+  "system": "You are a helpful assistant. You can make artifacts with the artifact tools; follow what the tool descriptions say.",
+  "cases": [
+    {
+      "id": "lisbon-packing-list",
+      "kind": "checklist",
+      "ask": "Lisbon trip packing list."
+    }
+  ]
+}

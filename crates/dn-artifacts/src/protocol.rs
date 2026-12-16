@@ -4,7 +4,9 @@
 use crate::error::{ArtifactError, Result};
 use crate::store::{Applied, ArtifactStore, OpContext, check_content, check_title};
 use dn_core::Id;
-use dn_core::artifact::{ArtifactCapability, ArtifactFile, ArtifactOp, ArtifactType, FileBody};
+use dn_core::artifact::{
+    ArtifactCapability, ArtifactFile, ArtifactOp, ArtifactType, ArtifactVersion, FileBody,
+};
 use dn_core::chat::{ToolCall, ToolSpec};
 use serde_json::{Value, json};
 
@@ -430,9 +432,42 @@ pub fn execute_tool_call(
     store.apply(conversation_id, &op, ctx)
 }
 
-/// JSON to send back to the model as the tool result.
+/// The capabilities `version` asks for and never uses: its text (the content, or the text
+/// files) has no call to the matching `window.almend` method (ADR-0024 Amendment C.5, the
+/// static check). A page that asks for `storage` and never calls it is the "list that doesn't
+/// remember" case. Returns the capability names, in the order the version lists them.
+///
+/// This is a substring match on the text, not a parse: a comment or a string that holds
+/// `almend.storage` counts as a call and suppresses the note. It is a nudge for the model, not a
+/// guarantee.
+pub fn unused_capabilities(version: &ArtifactVersion) -> Vec<&'static str> {
+    let uses = |needle: &str| {
+        version.content.contains(needle)
+            || version
+                .files
+                .iter()
+                .any(|f| matches!(&f.body, FileBody::Text(t) if t.contains(needle)))
+    };
+    version
+        .capabilities
+        .iter()
+        .filter_map(|c| {
+            let (name, needle) = match c {
+                ArtifactCapability::Storage => ("storage", "almend.storage"),
+                ArtifactCapability::Model => ("model", "almend.model"),
+                ArtifactCapability::FilesOpen => ("files.open", "almend.files.open"),
+                ArtifactCapability::FilesSave => ("files.save", "almend.files.save"),
+            };
+            (!uses(needle)).then_some(name)
+        })
+        .collect()
+}
+
+/// JSON to send back to the model as the tool result. A version that asks for a capability and
+/// never uses it carries a `notes` list: fixed text and capability names only, never anything
+/// from the page.
 pub fn tool_result(result: &Result<Applied>) -> Value {
-    match result {
+    let mut out = match result {
         Ok(a) if a.version.files.is_empty() => json!({
             "ok": true,
             "id": a.artifact_id.to_string(),
@@ -446,8 +481,24 @@ pub fn tool_result(result: &Result<Applied>) -> Value {
             "version": a.version.n,
             "files": a.version.files.iter().map(|f| f.path.as_str()).collect::<Vec<_>>(),
         }),
-        Err(e) => json!({ "ok": false, "error": e.to_string() }),
+        Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+    };
+    if let Ok(a) = result {
+        let notes: Vec<String> = unused_capabilities(&a.version)
+            .into_iter()
+            .map(|c| {
+                format!(
+                    "This page asks for `{c}` but never calls `window.almend.{c}`, so it \
+                     does nothing with it. Use it for what the person changes, or rewrite \
+                     the page without asking for `{c}`."
+                )
+            })
+            .collect();
+        if !notes.is_empty() {
+            out["notes"] = json!(notes);
+        }
     }
+    out
 }
 
 #[cfg(test)]
@@ -934,5 +985,82 @@ mod rule_tests {
         ] {
             assert!(spec.description.contains(part), "{part}");
         }
+    }
+}
+
+#[cfg(test)]
+mod unused_capability_tests {
+    use super::*;
+    use dn_core::artifact::Author;
+
+    fn version(content: &str, caps: Vec<ArtifactCapability>) -> ArtifactVersion {
+        ArtifactVersion {
+            n: 1,
+            content: content.into(),
+            files: vec![],
+            capabilities: caps,
+            author: Author::Model,
+            parent_n: None,
+            message_id: None,
+            created_at: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_page_that_asks_for_storage_and_never_calls_it_is_noted() {
+        use ArtifactCapability::*;
+        let v = version("export default () => <ul/>", vec![Storage]);
+        assert_eq!(unused_capabilities(&v), ["storage"]);
+        let v = version("window.almend.storage.get('k')", vec![Storage]);
+        assert!(unused_capabilities(&v).is_empty());
+        // Several: only the unused ones, in order.
+        let v = version(
+            "window.almend.storage.set('k','v')",
+            vec![Storage, Model, FilesSave],
+        );
+        assert_eq!(unused_capabilities(&v), ["model", "files.save"]);
+        // A page that asks for nothing is never noted.
+        assert!(unused_capabilities(&version("x", vec![])).is_empty());
+    }
+
+    #[test]
+    fn a_call_in_any_text_file_counts() {
+        let mut v = version("", vec![ArtifactCapability::Storage]);
+        v.files = vec![
+            ArtifactFile {
+                path: "index.tsx".into(),
+                body: FileBody::Text("import './save'".into()),
+            },
+            ArtifactFile {
+                path: "save.ts".into(),
+                body: FileBody::Text("window.almend.storage.set(k, v)".into()),
+            },
+        ];
+        assert!(unused_capabilities(&v).is_empty());
+        v.files.pop();
+        assert_eq!(unused_capabilities(&v), ["storage"]);
+    }
+
+    #[test]
+    fn the_tool_result_carries_the_note_without_any_page_text() {
+        let applied = Applied {
+            artifact_id: dn_core::id::Id::new(),
+            title: "Lisbon <script>x</script>".into(),
+            version: version("SECRET-PAGE-TEXT", vec![ArtifactCapability::Storage]),
+        };
+        let r = tool_result(&Ok(applied));
+        let notes = r["notes"].as_array().unwrap();
+        assert_eq!(notes.len(), 1);
+        let text = notes[0].as_str().unwrap();
+        assert!(text.contains("`storage`") && !text.contains("SECRET-PAGE-TEXT"));
+        let ok = Applied {
+            artifact_id: dn_core::id::Id::new(),
+            title: "t".into(),
+            version: version(
+                "window.almend.storage.get('k')",
+                vec![ArtifactCapability::Storage],
+            ),
+        };
+        assert!(tool_result(&Ok(ok)).get("notes").is_none());
     }
 }
