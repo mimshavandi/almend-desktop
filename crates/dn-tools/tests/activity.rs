@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 type Db = Arc<std::sync::Mutex<rusqlite::Connection>>;
 
-fn rows(db: &Db) -> Vec<activity::Entry> {
+/// The rows once the calls so far have been written (rows are written after a call returns).
+fn rows(ex: &dn_tools::Executor, db: &Db) -> Vec<activity::Entry> {
+    assert!(ex.flush_activity(std::time::Duration::from_secs(10)));
     activity::list(&db.lock().unwrap(), &Filter::default(), 100).unwrap()
 }
 
@@ -48,7 +50,7 @@ async fn a_read_is_recorded_as_not_asked() {
     )
     .await
     .unwrap();
-    let r = rows(&db);
+    let r = rows(&ex, &db);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].capability_id, "mcp.fixture.echo");
     assert_eq!(
@@ -79,7 +81,7 @@ async fn a_write_records_who_answered_how_and_a_refusal_says_why() {
     let task = tokio::spawn(async move { ex2.execute(&ctx_in("conv-2", run), &note(3)).await });
     rx.recv().await.unwrap().respond(ApprovalDecision::Deny);
     assert!(task.await.unwrap().is_err());
-    let r = rows(&db);
+    let r = rows(&ex, &db);
     assert_eq!(r.len(), 3);
     // Newest first.
     assert_eq!((r[0].outcome, r[0].approval), (Outcome::Refused, None));
@@ -109,7 +111,7 @@ async fn an_add_ons_call_is_recorded_under_its_name() {
     .await
     .unwrap();
     assert_eq!(
-        rows(&db)[0].who,
+        rows(&ex, &db)[0].who,
         Who::Addon {
             id: "digest".into(),
             name: "Digest".into(),
@@ -141,7 +143,7 @@ async fn a_servers_secret_in_the_arguments_is_redacted() {
     )
     .await
     .unwrap();
-    let r = rows(&db);
+    let r = rows(&ex, &db);
     let args = r[0].arguments.clone().unwrap();
     assert!(!args.contains("echo-me-secret-value"), "{args}");
     assert!(args.contains("[redacted]"), "{args}");
@@ -175,7 +177,7 @@ async fn a_sensitive_tools_arguments_are_a_fingerprint_unless_full_text_is_on() 
     let task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &note(1)).await });
     rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
     task.await.unwrap().unwrap();
-    let r = rows(&db);
+    let r = rows(&ex, &db);
     assert_eq!(r[0].risk, "Sensitive");
     assert_eq!(r[0].arguments, None);
     assert!(r[0].fingerprint.is_some());
@@ -185,7 +187,7 @@ async fn a_sensitive_tools_arguments_are_a_fingerprint_unless_full_text_is_on() 
     rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
     task.await.unwrap().unwrap();
     assert!(
-        rows(&db)[0]
+        rows(&ex, &db)[0]
             .arguments
             .as_deref()
             .unwrap()
@@ -214,7 +216,10 @@ async fn the_fingerprint_key_is_in_the_key_store_and_delete_activity_and_delete_
     let task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &note(1)).await });
     rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
     task.await.unwrap().unwrap();
-    assert_eq!(rows(&db)[0].fingerprint.as_ref().map(String::len), Some(16));
+    assert_eq!(
+        rows(&ex, &db)[0].fingerprint.as_ref().map(String::len),
+        Some(16)
+    );
     assert!(
         dn_tools::SecretStore::get(&*keys, "activity.fingerprint_key")
             .unwrap()
@@ -235,7 +240,7 @@ async fn the_fingerprint_key_is_in_the_key_store_and_delete_activity_and_delete_
         "the key is not in the database: {dump}"
     );
     ex.delete_activity().unwrap();
-    assert!(rows(&db).is_empty());
+    assert!(rows(&ex, &db).is_empty());
     assert!(
         dn_tools::SecretStore::get(&*keys, "activity.fingerprint_key")
             .unwrap()
@@ -253,7 +258,7 @@ async fn the_fingerprint_key_is_in_the_key_store_and_delete_activity_and_delete_
             .is_some()
     );
     ex.forget_all().unwrap();
-    assert!(rows(&db).is_empty());
+    assert!(rows(&ex, &db).is_empty());
     assert!(!activity::keep_full_text(&db.lock().unwrap()).unwrap());
     assert!(
         dn_tools::SecretStore::get(&*keys, "activity.fingerprint_key")
@@ -275,7 +280,7 @@ async fn a_deleted_chat_takes_its_activity_rows() {
         .unwrap();
     }
     ex.forget_conversation("conv-1").unwrap();
-    let r = rows(&db);
+    let r = rows(&ex, &db);
     assert_eq!(r.len(), 1);
     assert_eq!(
         r[0].who,
@@ -300,7 +305,7 @@ async fn a_chat_loses_its_activity_rows_even_when_the_ledger_delete_fails() {
         .unwrap();
     let err = ex.forget_conversation("conv-1").unwrap_err();
     assert!(err.to_string().to_lowercase().contains("ledger"), "{err}");
-    assert!(rows(&db).is_empty());
+    assert!(rows(&ex, &db).is_empty());
 }
 
 #[tokio::test]
@@ -313,7 +318,7 @@ async fn a_call_to_an_unknown_tool_is_listed_with_no_arguments() {
         )
         .await;
     assert!(r.is_err());
-    let r = rows(&db);
+    let r = rows(&ex, &db);
     assert_eq!(r.len(), 1);
     assert_eq!(r[0].outcome, Outcome::Failed);
     assert_eq!(r[0].arguments, None);
@@ -334,6 +339,7 @@ async fn a_write_that_fails_is_counted_and_the_call_still_runs() {
     )
     .await
     .unwrap();
+    assert!(ex.flush_activity(std::time::Duration::from_secs(10)));
     assert_eq!(ex.activity_unrecorded(), 1);
 }
 
@@ -345,7 +351,7 @@ async fn a_tool_that_becomes_sensitive_loses_the_arguments_kept_before() {
     let task = tokio::spawn(async move { ex2.execute(&ctx_in("c", run), &note(1)).await });
     rx.recv().await.unwrap().respond(ApprovalDecision::Approve);
     task.await.unwrap().unwrap();
-    assert!(rows(&db)[0].arguments.is_some());
+    assert!(rows(&ex, &db)[0].arguments.is_some());
     sensitive_note(&ex);
-    assert_eq!(rows(&db)[0].arguments, None);
+    assert_eq!(rows(&ex, &db)[0].arguments, None);
 }

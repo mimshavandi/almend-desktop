@@ -15,6 +15,7 @@
 //! `docs/security/mcp-tools.md`.
 
 pub mod activity;
+mod activity_writer;
 pub mod agent;
 pub mod approval;
 pub mod capability;
