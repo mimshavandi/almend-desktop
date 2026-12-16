@@ -297,12 +297,12 @@ describe("Add a model dialog (#174)", () => {
     expect(row.textContent).toContain("Tiny-GGUF Q4_K_M");
     act(() => f.progress(250e6, 1e9));
     await waitFor(() => expect(within(row).getByRole("progressbar").getAttribute("aria-valuenow")).toBe("250000000"));
-    fireEvent.click(within(row).getByRole("button", { name: "Pause" }));
+    fireEvent.click(within(row).getByRole("button", { name: /^Pause download of / }));
     expect(f.calls).toContainEqual(["cancel", "org/Tiny-GGUF", "c".repeat(40), "Tiny-Q4_K_M"]);
     act(() => f.fail({ code: "cancelled", message: "Paused. Resume to continue where it stopped." }));
     expect(await within(row).findByText(/Paused at 250 MB of 1.0 GB/)).toBeTruthy();
     expect(within(row).queryByRole("alert")).toBeNull();
-    fireEvent.click(within(row).getByRole("button", { name: "Resume" }));
+    fireEvent.click(within(row).getByRole("button", { name: /^Resume download of / }));
     await waitFor(() => expect(f.calls.filter((c) => c[0] === "pull").length).toBe(2));
     act(() => f.finish("local:hf/org/Tiny-GGUF/Tiny-Q4_K_M"));
     await waitFor(() => expect(screen.queryByTestId("hub-download")).toBeNull());
