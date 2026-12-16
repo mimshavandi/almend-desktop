@@ -376,11 +376,12 @@ pub(crate) async fn resolve_values_async(
     let secrets = secrets.clone();
     tokio::task::spawn_blocking(move || resolve_values(&prefix, &values, secrets.as_ref()))
         .await
-        .map_err(|e| {
+        // A fixed text: the join error's own can carry the panic's message.
+        .map_err(|_| {
             ToolError::new(
                 capability_prefix,
                 ToolErrorKind::Config,
-                format!("keychain task failed: {e}"),
+                "keychain task failed",
             )
         })?
 }
