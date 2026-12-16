@@ -251,11 +251,13 @@ pub struct Executor {
     /// Held while the fingerprint key is read, made or removed: one key at a time.
     activity_key_lock: Mutex<()>,
     /// Calls whose activity row couldn't be written, since the list was last deleted.
-    activity_unrecorded: std::sync::atomic::AtomicU64,
+    activity_unrecorded: Arc<std::sync::atomic::AtomicU64>,
+    /// Writes the activity rows, off the call path, on a connection of its own.
+    activity: Arc<crate::activity_writer::Shared>,
     /// Whether rows from before arguments were hashed have been protected ([`Self::protect_ledger`]).
     ledger_protected: AtomicBool,
     retry: RetryPolicy,
-    diagnostics: Mutex<std::collections::VecDeque<ToolDiagnostic>>,
+    diagnostics: Arc<Mutex<std::collections::VecDeque<ToolDiagnostic>>>,
     /// Set for good when a lock is found poisoned (#145): the maps behind it, and with them
     /// the user's per-tool choices, can't be trusted, so every tool is refused until
     /// restart. Never read as "no overrides" or "no tools" and carry on.
@@ -366,10 +368,10 @@ fn activity_write(
     entry: activity::NewEntry,
     tag: Option<dn_core::origin::OriginId>,
     key: Option<String>,
-) -> impl FnMut(&rusqlite::Connection) -> Result<(), ledger::LedgerError> + Send + 'static {
+) -> crate::activity_writer::Write {
     // Once, not on each try.
     let redacted = crate::redact::redact(entry.arguments.clone());
-    move |c| {
+    Box::new(move |c, keep| {
         let mut entry = entry.clone();
         if let Some(o) = &tag {
             let stamp = dn_store::retention::stamp(c, o)
@@ -378,18 +380,19 @@ fn activity_write(
                 .origins
                 .union(&dn_core::origin::Origins::one(o.clone(), stamp));
         }
-        activity::record_redacted(
+        activity::record_if(
             c,
             &entry,
             redacted.as_ref(),
             dn_store::now_ms(),
             key.as_deref(),
+            keep,
         )
         .map_err(|e| match e {
             activity::ActivityError::Sql(e) => ledger::LedgerError::Sqlite(e),
             other => ledger::LedgerError::Corrupt(other.to_string()),
         })
-    }
+    })
 }
 
 fn run_ledger<T>(
@@ -433,6 +436,22 @@ fn run_ledger_retry<T>(
     unreachable!("the loop returns")
 }
 
+pub(crate) fn push_diagnostic(
+    diagnostics: &Mutex<std::collections::VecDeque<ToolDiagnostic>>,
+    e: &ToolError,
+) {
+    if let Ok(mut d) = diagnostics.lock() {
+        if d.len() == DIAGNOSTICS_KEPT {
+            d.pop_front();
+        }
+        d.push_back(ToolDiagnostic {
+            capability_id: e.capability_id.clone(),
+            kind: format!("{:?}", e.kind),
+            developer_message: e.developer_message.chars().take(DIAGNOSTIC_CHARS).collect(),
+        });
+    }
+}
+
 fn join_ledger<T>(
     cap_id: &str,
     r: Result<Result<T, ToolError>, tokio::task::JoinError>,
@@ -446,7 +465,7 @@ fn join_ledger<T>(
     })?
 }
 
-fn ledger_is_busy(e: &ledger::LedgerError) -> bool {
+pub(crate) fn ledger_is_busy(e: &ledger::LedgerError) -> bool {
     matches!(
         e,
         ledger::LedgerError::Sqlite(rusqlite::Error::SqliteFailure(f, _))
@@ -556,6 +575,8 @@ impl Executor {
     /// `ledger` is a dedicated connection to the app database (WAL mode) with
     /// [`ledger::migrations`] applied. Don't share the chat connection.
     pub fn new(gate: Arc<ApprovalGate>, ledger: Arc<Mutex<rusqlite::Connection>>) -> Self {
+        let activity_unrecorded = Arc::<std::sync::atomic::AtomicU64>::default();
+        let diagnostics = Arc::<Mutex<std::collections::VecDeque<ToolDiagnostic>>>::default();
         Self {
             clients: RwLock::default(),
             capabilities: RwLock::default(),
@@ -568,10 +589,11 @@ impl Executor {
             ledger,
             activity_keys: Mutex::new(None),
             activity_key_lock: Mutex::new(()),
-            activity_unrecorded: std::sync::atomic::AtomicU64::new(0),
+            activity_unrecorded: activity_unrecorded.clone(),
+            activity: crate::activity_writer::Shared::new(activity_unrecorded, diagnostics.clone()),
             ledger_protected: AtomicBool::new(false),
             retry: RetryPolicy::default(),
-            diagnostics: Mutex::default(),
+            diagnostics,
             unavailable: AtomicBool::new(false),
             changes: Arc::default(),
             generations: Arc::default(),
@@ -1405,20 +1427,6 @@ impl Executor {
         )
     }
 
-    /// The same retrying write on the blocking pool (its pauses sleep a thread).
-    async fn ledger_retry_blocking<T: Send + 'static>(
-        &self,
-        cap_id: &str,
-        f: impl FnMut(&rusqlite::Connection) -> Result<T, ledger::LedgerError> + Send + 'static,
-    ) -> Result<T, ToolError> {
-        let ledger = self.ledger.clone();
-        let id = cap_id.to_owned();
-        join_ledger(
-            cap_id,
-            tokio::task::spawn_blocking(move || run_ledger_retry(&ledger, &id, f)).await,
-        )
-    }
-
     /// Run a tool call end to end: preflight → (ledger replay) → approval → claim → call
     /// (+ retry when retry-safe) → record.
     pub async fn execute(
@@ -1451,11 +1459,14 @@ impl Executor {
     ) -> Result<ToolOutcome, ToolError> {
         let cancel = std::pin::pin!(cancel);
         let mut trace = Trace::default();
+        // A row belongs to the epoch the call started in: a delete since then drops it.
+        let epoch = self.activity.epoch();
         let result = self.execute_inner(ctx, call, cancel, &mut trace).await;
         if let Err(e) = &result {
             self.record_diagnostic(e);
         }
-        self.record_activity(ctx, call, &trace, &result).await;
+        self.record_activity(ctx, call, &trace, &result, epoch)
+            .await;
         result
     }
 
@@ -1470,6 +1481,7 @@ impl Executor {
         call: &ToolCall,
         trace: &Trace,
         result: &Result<ToolOutcome, ToolError>,
+        epoch: u64,
     ) {
         let (id, title, server_id, risk) = match &trace.cap {
             Some(c) => (
@@ -1530,26 +1542,29 @@ impl Executor {
         } else {
             None
         };
-        let write = activity_write(entry, tag, key);
-        let r = self.ledger_retry_blocking(&id, write).await;
-        self.note_activity_write(&id, r);
+        let conversation = ctx.conversation_id.clone();
+        self.activity
+            .queue(&id, conversation, epoch, activity_write(entry, tag, key));
     }
 
-    /// Counts an activity row that couldn't be written (the list says some activity wasn't
-    /// recorded) and keeps the reason in the diagnostics. Best effort: the call goes on.
-    fn note_activity_write(&self, id: &str, r: Result<(), ToolError>) {
-        if let Err(e) = r {
-            self.activity_unrecorded
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            self.record_diagnostic(&ToolError::new(
-                id,
+    /// Where activity rows are written: a connection of its own, which never waits inside
+    /// SQLite (its busy waits are the writer's retries, not the call path's or the ledger's).
+    /// Without one, rows are counted unrecorded. Once.
+    pub fn set_activity_connection(&self, conn: rusqlite::Connection) -> Result<(), ToolError> {
+        conn.busy_timeout(std::time::Duration::ZERO).map_err(|e| {
+            ToolError::new(
+                "activity",
                 ToolErrorKind::Ledger,
-                format!(
-                    "couldn't add the call to the activity list: {}",
-                    e.developer_message
-                ),
-            ));
-        }
+                format!("busy timeout: {e}"),
+            )
+        })?;
+        self.activity.start(conn)
+    }
+
+    /// Waits until the activity rows queued so far are written, dropped or counted, for at
+    /// most `budget`. Whether they all are. Deleting never waits; this is for quit and tests.
+    pub fn flush_activity(&self, budget: std::time::Duration) -> bool {
+        self.activity.flush(budget)
     }
 
     /// Writes an activity row as a finished call would (for the app's tests of writes beside
@@ -1557,21 +1572,31 @@ impl Executor {
     #[cfg(any(test, feature = "test-seams"))]
     pub fn write_activity_for_test(&self, entry: activity::NewEntry) {
         let id = entry.capability_id.clone();
-        let r = run_ledger_retry(&self.ledger, &id, activity_write(entry, None, None));
-        self.note_activity_write(&id, r);
+        self.activity.queue(
+            &id,
+            None,
+            self.activity.epoch(),
+            activity_write(entry, None, None),
+        );
+    }
+
+    /// Has the activity connection call `handler` on each failed lock attempt (the app's
+    /// tests of a burst of writes behind a held lock). Returns once it is installed.
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn set_activity_busy_handler_for_test(&self, handler: fn(i32) -> bool) {
+        self.activity
+            .setup(move |c| c.busy_handler(Some(handler)).unwrap());
+        assert!(self.activity.flush(std::time::Duration::from_secs(10)));
+    }
+
+    /// How long a queued row is retried (tests make it short).
+    #[cfg(any(test, feature = "test-seams"))]
+    pub fn set_activity_budget_for_test(&self, budget: std::time::Duration) {
+        self.activity.set_budget(budget);
     }
 
     fn record_diagnostic(&self, e: &ToolError) {
-        if let Ok(mut d) = self.diagnostics.lock() {
-            if d.len() == DIAGNOSTICS_KEPT {
-                d.pop_front();
-            }
-            d.push_back(ToolDiagnostic {
-                capability_id: e.capability_id.clone(),
-                kind: format!("{:?}", e.kind),
-                developer_message: e.developer_message.chars().take(DIAGNOSTIC_CHARS).collect(),
-            });
-        }
+        push_diagnostic(&self.diagnostics, e);
     }
 
     /// Developer detail of recent failures, newest last (for a local diagnostics view/log).
@@ -2032,6 +2057,8 @@ impl Executor {
     /// Drops the finished ledger rows of a purged conversation; unknown ones stay until
     /// resolved (T-STORE-11).
     pub fn forget_conversation(&self, conversation_id: &str) -> Result<usize, CoreError> {
+        // From now no row naming this chat is written, even by a call still running.
+        self.activity.forget_conversation(conversation_id);
         let scope = format!("conv:{conversation_id}");
         let n = self.with_ledger("ledger", |c| ledger::delete_scope(c, &scope));
         // The chat's activity rows go with it, even when the ledger delete failed.
@@ -2061,13 +2088,22 @@ impl Executor {
     /// Deletes the whole ledger ("Delete all local data").
     pub fn forget_all(&self) -> Result<usize, CoreError> {
         self.tokens.clear();
-        let n = self.with_ledger("ledger", ledger::delete_all)?;
-        self.with_ledger("activity", |c| {
+        // The key goes first, then the epoch moves on: a call that read the old key started
+        // before the epoch changed, so its row is dropped; a later one reads a new key.
+        let key_removed = self.remove_activity_key();
+        self.activity.invalidate_all();
+        // Each delete runs whatever the others did: "delete all" leaves nothing behind that
+        // it could remove, and the first failure is the one reported.
+        let n = self.with_ledger("ledger", ledger::delete_all);
+        let rows = self.with_ledger("activity", |c| {
             activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
-        })?;
-        self.remove_activity_key()?;
+        });
+        let n = n?;
+        rows?;
         // The ledger is gone, so the key that hashed its arguments goes too.
-        self.delete_keychain_key(LEDGER_KEY_ID)?;
+        let ledger_key_removed = self.delete_keychain_key(LEDGER_KEY_ID);
+        key_removed?;
+        ledger_key_removed?;
         self.activity_unrecorded
             .store(0, std::sync::atomic::Ordering::SeqCst);
         Ok(n)
@@ -2147,13 +2183,23 @@ impl Executor {
     /// "Delete activity": every row goes and the fingerprint key is replaced on next use, so
     /// no earlier fingerprint can be matched again. The "full text" choice stays.
     pub fn delete_activity(&self) -> Result<usize, ToolError> {
+        // The key goes first, then the epoch moves on: a call that read the old key started
+        // before the epoch changed, so its row is dropped; a later one reads a new key.
+        let key_removed = self.remove_activity_key();
+        self.activity.invalidate_all();
         let n = self.with_ledger("activity", |c| {
             activity::delete_all(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })?;
-        self.remove_activity_key()?;
+        key_removed?;
         self.activity_unrecorded
             .store(0, std::sync::atomic::Ordering::SeqCst);
         Ok(n)
+    }
+
+    /// Quit: waits for queued activity rows, no longer than one row's retry budget, so
+    /// quitting never hangs on a busy database. Whether they all landed.
+    pub fn flush_activity_on_quit(&self) -> bool {
+        self.flush_activity(crate::activity_writer::BUDGET)
     }
 
     /// Drops activity older than 90 days. Run at start and on a timer.
@@ -2571,34 +2617,6 @@ mod busy_retry_tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_busy_write_on_the_call_path_leaves_the_runtime_free() {
-        let (exec, other, dir) = setup();
-        other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        let release = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(200));
-            other.execute_batch("COMMIT").unwrap();
-            other
-        });
-        // The one runtime thread keeps ticking while the write waits out its retries.
-        let ticks = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let t = ticks.clone();
-        let ticker = tokio::spawn(async move {
-            loop {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-                t.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-        });
-        exec.ledger_retry_blocking("x", write).await.unwrap();
-        ticker.abort();
-        assert!(
-            ticks.load(std::sync::atomic::Ordering::SeqCst) >= 5,
-            "the runtime was blocked while the write waited"
-        );
-        let _ = release.join().unwrap();
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
     fn claim_row(c: &rusqlite::Connection) -> Result<ledger::Claim, ledger::LedgerError> {
         ledger::claim_tagged(
             c,
@@ -2615,40 +2633,170 @@ mod busy_retry_tests {
         ledger::get(c, "k").unwrap().map(|r| r.status)
     }
 
-    /// Holds the ledger busy from another connection for `hold`, then lets go.
-    fn hold_busy(other: rusqlite::Connection, hold: Duration) -> std::thread::JoinHandle<()> {
-        other.execute_batch("BEGIN IMMEDIATE").unwrap();
-        std::thread::spawn(move || {
-            std::thread::sleep(hold);
-            other.execute_batch("COMMIT").unwrap();
+    /// What the busy handler of the executor's ledger connection does (see [`script_busy`]).
+    struct BusyScript {
+        calls: u32,
+        /// Told once, on the first busy attempt.
+        first: std::sync::mpsc::Sender<()>,
+        /// Told on the `release_at`th busy attempt: let the other connection commit.
+        release: std::sync::mpsc::Sender<()>,
+        /// Answered when it has committed.
+        released: std::sync::mpsc::Receiver<()>,
+        release_at: u32,
+    }
+
+    /// The handler is a plain fn, so its script is global: the tests that use it take turns.
+    static BUSY_SCRIPT: Mutex<Option<BusyScript>> = Mutex::new(None);
+    /// The longest any wait in the script takes before the test fails.
+    const SCRIPT_WAIT: Duration = Duration::from_secs(10);
+
+    static ONE_SCRIPT_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    /// Counts the failed lock attempts (one per try, as the connection waits no time of its
+    /// own) and, on the scripted one, has the lock let go and waits until it is.
+    fn scripted_busy(_: i32) -> bool {
+        let mut s = BUSY_SCRIPT.lock().unwrap();
+        let s = s.as_mut().expect("a script");
+        s.calls += 1;
+        if s.calls == 1 {
+            s.first.send(()).unwrap();
+        }
+        if s.calls == s.release_at {
+            s.release.send(()).unwrap();
+            // Bounded: a regression that never gets here fails the test, it doesn't hang CI.
+            s.released
+                .recv_timeout(SCRIPT_WAIT)
+                .expect("the lock was let go");
+        }
+        false
+    }
+
+    /// Holds the ledger busy from `other`, and lets go on the `release_at`th failed attempt
+    /// (that attempt still fails, the next one gets in). Returns what tells that the first
+    /// attempt failed, and the holder's thread (true when it was told to let go).
+    fn script_busy(
+        exec: &Executor,
+        other: rusqlite::Connection,
+        release_at: u32,
+    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<bool>) {
+        let armed = arm(other, release_at);
+        exec.ledger
+            .lock()
+            .unwrap()
+            .busy_handler(Some(scripted_busy))
+            .unwrap();
+        armed.hold()
+    }
+
+    /// The same for the activity writer's connection (which waits no time of its own either).
+    fn script_activity(
+        exec: &Executor,
+        dir: &std::path::Path,
+        other: rusqlite::Connection,
+        release_at: u32,
+    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<bool>) {
+        let armed = arm(other, release_at);
+        let conn = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        exec.set_activity_connection(conn).unwrap();
+        exec.set_activity_busy_handler_for_test(scripted_busy);
+        armed.hold()
+    }
+
+    struct Armed {
+        other: rusqlite::Connection,
+        first_rx: std::sync::mpsc::Receiver<()>,
+        release_rx: std::sync::mpsc::Receiver<()>,
+        released_tx: std::sync::mpsc::Sender<()>,
+    }
+
+    fn arm(other: rusqlite::Connection, release_at: u32) -> Armed {
+        use std::sync::mpsc::channel;
+        let (first, first_rx) = channel();
+        let (release, release_rx) = channel();
+        let (released_tx, released) = channel();
+        *BUSY_SCRIPT.lock().unwrap() = Some(BusyScript {
+            calls: 0,
+            first,
+            release,
+            released,
+            release_at,
+        });
+        Armed {
+            other,
+            first_rx,
+            release_rx,
+            released_tx,
+        }
+    }
+
+    impl Armed {
+        fn hold(self) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<bool>) {
+            let Armed {
+                other,
+                first_rx,
+                release_rx,
+                released_tx,
+            } = self;
+            other.execute_batch("BEGIN IMMEDIATE").unwrap();
+            let holder = std::thread::spawn(move || {
+                // Whether the release came; the lock is let go either way.
+                let released = release_rx.recv_timeout(SCRIPT_WAIT).is_ok();
+                other.execute_batch("COMMIT").unwrap();
+                let _ = released_tx.send(());
+                released
+            });
+            (first_rx, holder)
+        }
+    }
+
+    /// Waits for the first failed attempt, on the blocking pool.
+    async fn first_busy(first: std::sync::mpsc::Receiver<()>) {
+        tokio::task::spawn_blocking(move || {
+            first.recv_timeout(SCRIPT_WAIT).expect("a busy attempt")
         })
+        .await
+        .unwrap();
+    }
+
+    /// Waits until the row is `want`; the blocking task ends by itself, so this only gives
+    /// it the time, and a wrong end shows as the wrong status.
+    async fn until_status(c: &rusqlite::Connection, want: ledger::RunStatus) {
+        for _ in 0..1000 {
+            if status_of(c) == Some(want) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
     }
 
     #[tokio::test]
     async fn a_call_dropped_while_its_claim_waits_leaves_the_row_unknown_not_running() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
         let (exec, other, dir) = setup();
         let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        // The claim fails once, then gets in.
+        let (first, holder) = script_busy(&exec, other, 1);
         let exec = Arc::new(exec);
-        let release = hold_busy(other, Duration::from_millis(150));
         let e2 = exec.clone();
         let call =
             tokio::spawn(async move { e2.claim_blocking("cap", "k", claim_row).await.map(|_| ()) });
         // The claim task is waiting out its first pause; the call goes away now.
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        first_busy(first).await;
         call.abort();
-        release.join().unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(holder.join().unwrap(), "the lock was never let go");
+        until_status(&reader, ledger::RunStatus::Unknown).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_call_dropped_while_its_result_is_written_still_finishes_the_row() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
         let (exec, other, dir) = setup();
         let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
         claim_row(&reader).unwrap();
+        let (first, holder) = script_busy(&exec, other, 1);
         let exec = Arc::new(exec);
-        let release = hold_busy(other, Duration::from_millis(150));
         let e2 = exec.clone();
         let call = tokio::spawn(async move {
             e2.record_result_blocking(
@@ -2658,31 +2806,33 @@ mod busy_retry_tests {
             )
             .await
         });
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        first_busy(first).await;
         call.abort();
-        release.join().unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert!(holder.join().unwrap(), "the lock was never let go");
+        until_status(&reader, ledger::RunStatus::Succeeded).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Succeeded));
         let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
     async fn a_result_write_that_stays_busy_marks_the_row_unknown_even_when_the_call_is_dropped() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
         let (exec, other, dir) = setup();
         let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
         claim_row(&reader).unwrap();
+        // Busy for every try of the result write (LEDGER_BUSY_TRIES), and free for the
+        // fallback's second try: the lock is let go on the attempt after the write's last.
+        let (first, holder) = script_busy(&exec, other, LEDGER_BUSY_TRIES + 1);
         let exec = Arc::new(exec);
-        // Busy for every try of the write (about 0.5 s), free before the fallback's last try.
-        let release = hold_busy(other, Duration::from_millis(800));
         let e2 = exec.clone();
         let call = tokio::spawn(async move {
             e2.record_result_blocking("cap", "k", ResultWrite::Failed("boom".into()))
                 .await
         });
-        tokio::time::sleep(Duration::from_millis(60)).await;
+        first_busy(first).await;
         call.abort();
-        release.join().unwrap();
-        tokio::time::sleep(Duration::from_millis(900)).await;
+        assert!(holder.join().unwrap(), "the lock was never let go");
+        until_status(&reader, ledger::RunStatus::Unknown).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -2736,6 +2886,191 @@ mod busy_retry_tests {
         assert!(r.is_err());
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         assert!(exec.recent_diagnostics().is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn activity_entry(id: &str) -> activity::NewEntry {
+        activity::NewEntry {
+            capability_id: id.into(),
+            title: id.into(),
+            server_id: String::new(),
+            risk: None,
+            who: activity::Who::Chat { id: None },
+            approval: None,
+            outcome: activity::Outcome::Done,
+            reason: None,
+            arguments: serde_json::Value::Null,
+            origins: dn_core::origin::Origins::new(),
+        }
+    }
+
+    fn activity_rows(c: &rusqlite::Connection) -> Vec<String> {
+        let mut stmt = c
+            .prepare("SELECT capability_id FROM tool_activity ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    }
+
+    /// An executor whose activity writer has a plain connection of its own.
+    fn setup_with_writer() -> (Executor, rusqlite::Connection, std::path::PathBuf) {
+        let (exec, other, dir) = setup();
+        let conn = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        exec.set_activity_connection(conn).unwrap();
+        (exec, other, dir)
+    }
+
+    /// Queues a write that stalls the writer until the returned sender is used (or dropped).
+    fn stall_writer(exec: &Executor) -> std::sync::mpsc::Sender<()> {
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        exec.activity.queue(
+            "stall",
+            None,
+            exec.activity.epoch(),
+            Box::new(move |_, _| {
+                let _ = started_tx.send(());
+                let _ = wait.recv_timeout(SCRIPT_WAIT);
+                Ok(false)
+            }),
+        );
+        started
+            .recv_timeout(SCRIPT_WAIT)
+            .expect("the writer started");
+        go
+    }
+
+    #[tokio::test]
+    async fn an_activity_row_behind_a_lock_held_past_the_old_retry_still_lands() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        // Busy for three times the tries a claim gets; the next attempt gets in.
+        let (_first, holder) = script_activity(&exec, &dir, other, LEDGER_BUSY_TRIES * 3);
+        exec.write_activity_for_test(activity_entry("late"));
+        assert!(exec.flush_activity(SCRIPT_WAIT), "the row never finished");
+        assert!(holder.join().unwrap(), "the lock was never let go");
+        assert_eq!(exec.activity_unrecorded(), 0);
+        assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn an_activity_row_behind_a_lock_that_outlasts_its_budget_is_counted() {
+        let _turn = ONE_SCRIPT_AT_A_TIME.lock().await;
+        let (exec, other, dir) = setup();
+        let reader = dn_store::open_connection(&dir.join("db.sqlite3")).unwrap();
+        let (_first, holder) = script_activity(&exec, &dir, other, u32::MAX);
+        exec.set_activity_budget_for_test(Duration::from_millis(300));
+        exec.write_activity_for_test(activity_entry("never"));
+        // Counted once its budget is spent; the flush returns by itself, well inside its bound.
+        assert!(exec.flush_activity(SCRIPT_WAIT), "the flush never returned");
+        assert_eq!(exec.activity_unrecorded(), 1);
+        assert!(
+            exec.recent_diagnostics()
+                .iter()
+                .any(|d| d.capability_id == "never")
+        );
+        // Let the holder go.
+        *BUSY_SCRIPT.lock().unwrap() = None;
+        assert!(!holder.join().unwrap());
+        assert!(activity_rows(&reader).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_chat_forgotten_while_its_row_waits_leaves_no_row_and_a_later_one_is_dropped() {
+        let (exec, other, dir) = setup_with_writer();
+        let go = stall_writer(&exec);
+        let write = |id: &str| activity_write(activity_entry(id), None, None);
+        let epoch = exec.activity.epoch();
+        exec.activity
+            .queue("chat-row", Some("c".into()), epoch, write("chat-row"));
+        exec.activity
+            .queue("other-row", Some("d".into()), epoch, write("other-row"));
+        // The delete doesn't wait for the queue.
+        exec.forget_conversation("c").unwrap();
+        // Queued after the forget, for the same chat (a call that finished late).
+        exec.activity
+            .queue("late-row", Some("c".into()), epoch, write("late-row"));
+        go.send(()).unwrap();
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        assert_eq!(activity_rows(&other), ["other-row"]);
+        assert_eq!(exec.activity_unrecorded(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn deleting_activity_drops_rows_of_earlier_calls_keeps_later_ones_and_never_waits() {
+        let (exec, other, dir) = setup_with_writer();
+        let go = stall_writer(&exec);
+        let epoch = exec.activity.epoch();
+        exec.activity.queue(
+            "before",
+            None,
+            epoch,
+            activity_write(activity_entry("before"), None, None),
+        );
+        // The writer is stalled, so a delete that waited for it would not return.
+        exec.delete_activity().unwrap();
+        assert!(
+            !exec.flush_activity(Duration::ZERO),
+            "the queue should still be waiting"
+        );
+        exec.write_activity_for_test(activity_entry("after"));
+        go.send(()).unwrap();
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        assert_eq!(activity_rows(&other), ["after"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rows_beyond_the_queue_are_counted_not_waited_for() {
+        let (exec, _other, dir) = setup_with_writer();
+        let go = stall_writer(&exec);
+        for n in 0..300 {
+            exec.write_activity_for_test(activity_entry(&format!("r{n}")));
+        }
+        // 256 fit behind the stalled one; the rest are counted at once.
+        assert_eq!(exec.activity_unrecorded(), 300 - 256);
+        go.send(()).unwrap();
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_row_that_panics_is_counted_and_the_rows_behind_it_still_land() {
+        let (exec, other, dir) = setup_with_writer();
+        exec.activity.queue(
+            "boom",
+            None,
+            exec.activity.epoch(),
+            Box::new(|_, _| panic!("a row that panics")),
+        );
+        exec.write_activity_for_test(activity_entry("after"));
+        // The flush doesn't wait out its bound for the row that panicked.
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        assert_eq!(exec.activity_unrecorded(), 1);
+        assert!(
+            exec.recent_diagnostics()
+                .iter()
+                .any(|d| d.capability_id == "boom")
+        );
+        assert_eq!(activity_rows(&other), ["after"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn forget_all_deletes_the_activity_rows_even_when_the_ledger_delete_fails() {
+        let (exec, other, dir) = setup_with_writer();
+        exec.write_activity_for_test(activity_entry("kept?"));
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        assert_eq!(activity_rows(&other).len(), 1);
+        other.execute_batch("DROP TABLE tool_ledger_runs").unwrap();
+        assert!(exec.forget_all().is_err());
+        assert!(activity_rows(&other).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
