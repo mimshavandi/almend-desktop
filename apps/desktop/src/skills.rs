@@ -612,6 +612,28 @@ mod tests {
         assert!(n > 0);
     }
 
+    /// The app ships the artifact design guide and the checklist guide (ADR-0024 Amendment C),
+    /// each with a shorter text for a model that runs on this computer.
+    #[test]
+    fn the_app_ships_the_design_and_checklist_guides_with_short_forms() {
+        let bundled = crate::agent::skills_dir(None).expect("repo skills/");
+        let lib = Library::load(Some(&bundled), None);
+        assert!(
+            lib.overview().problems.is_empty(),
+            "{:?}",
+            lib.overview().problems
+        );
+        let names: Vec<String> = lib.guides().into_iter().map(|g| g.0).collect();
+        for want in ["artifact-design", "artifact-checklist"] {
+            assert!(names.iter().any(|n| n == want), "{names:?}");
+            let full = lib.guide(want, false).unwrap();
+            let short = lib.guide(want, true).unwrap();
+            assert!(short.len() < full.len(), "{want}");
+        }
+        let checklist = lib.guide("artifact-checklist", true).unwrap();
+        assert!(checklist.contains("type=\"checkbox\"") && checklist.contains("storage"));
+    }
+
     #[test]
     fn a_users_skill_the_scanner_blocks_does_not_load_and_says_why() {
         let user = Folder::new();
