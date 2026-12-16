@@ -361,6 +361,8 @@ fn activity_write(
     tag: Option<dn_core::origin::OriginId>,
     key: Option<String>,
 ) -> impl FnMut(&rusqlite::Connection) -> Result<(), ledger::LedgerError> + Send + 'static {
+    // Once, not on each try.
+    let redacted = crate::redact::redact(entry.arguments.clone());
     move |c| {
         let mut entry = entry.clone();
         if let Some(o) = &tag {
@@ -370,7 +372,14 @@ fn activity_write(
                 .origins
                 .union(&dn_core::origin::Origins::one(o.clone(), stamp));
         }
-        activity::record(c, &entry, dn_store::now_ms(), key.as_deref()).map_err(|e| match e {
+        activity::record_redacted(
+            c,
+            &entry,
+            redacted.as_ref(),
+            dn_store::now_ms(),
+            key.as_deref(),
+        )
+        .map_err(|e| match e {
             activity::ActivityError::Sql(e) => ledger::LedgerError::Sqlite(e),
             other => ledger::LedgerError::Corrupt(other.to_string()),
         })
