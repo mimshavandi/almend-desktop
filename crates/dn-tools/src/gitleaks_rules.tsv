@@ -1,0 +1,40 @@
+# Gitleaks rules (MIT, see ../NOTICE): `id<TAB>regex`, copied unchanged by id from
+# config/gitleaks.toml at commit 09242ce9c8a60d9b051fc2d166f9e849b88c7ac0 (222 rules there).
+# None of these rules sets a secretGroup, so the secret is the first group that matched, or
+# the whole match, as in Gitleaks. Only `pypi-upload-token` is changed in redact.rs.
+aws-access-token	\b((?:A3T[A-Z0-9]|AKIA|ASIA|ABIA|ACCA)[A-Z2-7]{16})\b
+github-pat	ghp_[0-9a-zA-Z]{36}
+github-fine-grained-pat	github_pat_\w{82}
+github-oauth	gho_[0-9a-zA-Z]{36}
+github-app-token	(?:ghu|ghs)_[0-9a-zA-Z]{36}
+github-refresh-token	ghr_[0-9a-zA-Z]{36}
+gitlab-pat	glpat-[\w-]{20}
+slack-bot-token	xoxb-[0-9]{10,13}-[0-9]{10,13}[a-zA-Z0-9-]*
+slack-user-token	xox[pe](?:-[0-9]{10,13}){3}-[a-zA-Z0-9-]{28,34}
+slack-app-token	(?i)xapp-\d-[A-Z0-9]+-\d+-[a-z0-9]+
+slack-webhook-url	(?:https?://)?hooks.slack.com/(?:services|workflows|triggers)/[A-Za-z0-9+/]{43,56}
+stripe-access-token	\b((?:sk|rk)_(?:test|live|prod)_[a-zA-Z0-9]{10,99})(?:[\x60'"\s;]|\\[nr]|$)
+openai-api-key	\b(sk-(?:proj|svcacct|admin)-(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})T3BlbkFJ(?:[A-Za-z0-9_-]{74}|[A-Za-z0-9_-]{58})\b|sk-[a-zA-Z0-9]{20}T3BlbkFJ[a-zA-Z0-9]{20})(?:[\x60'"\s;]|\\[nr]|$)
+anthropic-api-key	\b(sk-ant-api03-[a-zA-Z0-9_\-]{93}AA)(?:[\x60'"\s;]|\\[nr]|$)
+anthropic-admin-api-key	\b(sk-ant-admin01-[a-zA-Z0-9_\-]{93}AA)(?:[\x60'"\s;]|\\[nr]|$)
+gcp-api-key	\b(AIza[\w-]{35})(?:[\x60'"\s;]|\\[nr]|$)
+private-key	(?i)-----BEGIN[ A-Z0-9_-]{0,100}PRIVATE KEY(?: BLOCK)?-----[\s\S-]{64,}?KEY(?: BLOCK)?-----
+jwt	\b(ey[a-zA-Z0-9]{17,}\.ey[a-zA-Z0-9\/\\_-]{17,}\.(?:[a-zA-Z0-9\/\\_-]{10,}={0,2})?)(?:[\x60'"\s;]|\\[nr]|$)
+npm-access-token	(?i)\b(npm_[a-z0-9]{36})(?:[\x60'"\s;]|\\[nr]|$)
+sendgrid-api-token	\b(SG\.(?i)[a-z0-9=_\-\.]{66})(?:[\x60'"\s;]|\\[nr]|$)
+twilio-api-key	SK[0-9a-fA-F]{32}
+huggingface-access-token	\b(hf_(?i:[a-z]{34}))(?:[\x60'"\s;]|\\[nr]|$)
+digitalocean-pat	\b(dop_v1_[a-f0-9]{64})(?:[\x60'"\s;]|\\[nr]|$)
+shopify-access-token	shpat_[a-fA-F0-9]{32}
+hashicorp-tf-api-token	(?i)[a-z0-9]{14}\.(?-i:atlasv1)\.[a-z0-9\-_=]{60,70}
+pypi-upload-token	pypi-AgEIcHlwaS5vcmc[\w-]{50,1000}
+linear-api-key	lin_api_(?i)[a-z0-9]{40}
+notion-api-token	\b(ntn_[0-9]{11}[A-Za-z0-9]{32}[A-Za-z0-9]{3})(?:[\x60'"\s;]|\\[nr]|$)
+curl-auth-header	\bcurl\b(?:.*?|.*?(?:[\r\n]{1,2}.*?){1,5})[ \t\n\r](?:-H|--header)(?:=|[ \t]{0,5})(?:"(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))"|'(?i)(?:Authorization:[ \t]{0,5}(?:Basic[ \t]([a-z0-9+/]{8,}={0,3})|(?:Bearer|(?:Api-)?Token)[ \t]([\w=~@.+/-]{8,})|([\w=~@.+/-]{8,}))|(?:(?:X-(?:[a-z]+-)?)?(?:Api-?)?(?:Key|Token)):[ \t]{0,5}([\w=~@.+/-]{8,}))')(?:\B|\s|\z)
+curl-auth-user	\bcurl\b(?:.*|.*(?:[\r\n]{1,2}.*){1,5})[ \t\n\r](?:-u|--user)(?:=|[ \t]{0,5})("(:[^"]{3,}|[^:"]{3,}:|[^:"]{3,}:[^"]{3,})"|'([^:']{3,}:[^']{3,})'|((?:"[^"]{3,}"|'[^']{3,}'|[\w$@.-]+):(?:"[^"]{3,}"|'[^']{3,}'|[\w${}@.-]+)))(?:\s|\z)
+slack-legacy-bot-token	xoxb-[0-9]{8,14}-[a-zA-Z0-9]{18,26}
+slack-legacy-token	xox[os]-\d+-\d+-\d+-[a-fA-F\d]+
+slack-legacy-workspace-token	xox[ar]-(?:\d-)?[0-9a-zA-Z]{8,48}
+slack-config-access-token	(?i)xoxe.xox[bp]-\d-[A-Z0-9]{163,166}
+slack-config-refresh-token	(?i)xoxe-\d-[A-Z0-9]{146}
+telegram-bot-api-token	(?i)[\w.-]{0,50}?(?:telegr)(?:[ \t\w.-]{0,20})[\s'"]{0,3}(?:=|>|:{1,3}=|\|\||:|=>|\?=|,)[\x60'"\s=]{0,5}([0-9]{5,16}:(?-i:A)[a-z0-9_\-]{34})(?:[\x60'"\s;]|\\[nr]|$)

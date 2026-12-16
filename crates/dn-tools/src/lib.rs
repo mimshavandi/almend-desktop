@@ -30,6 +30,7 @@ pub mod injection;
 pub mod ledger;
 pub mod narrow;
 pub mod oauth;
+pub mod redact;
 pub mod results;
 pub mod secrets;
 pub mod server_text;

@@ -7,7 +7,9 @@
 //!
 //! What is never stored:
 //! - Secret values: the arguments are redacted by the caller with the server's own secrets
-//!   before they reach [`record`].
+//!   before they reach [`record`], and [`record`] removes anything shaped like a known key
+//!   or token and the value of an argument named like a secret ([`crate::redact`]), for every
+//!   tool. If that can't be done, the row keeps no arguments.
 //! - A result's text. Only whether it worked, and a fixed one-line reason (never a server's
 //!   words, which can quote content or a secret).
 //! - The arguments of a [`dn_core::capability::RiskTier::Sensitive`] tool, unless
@@ -290,6 +292,22 @@ pub fn record(
     now_ms: i64,
     key: Option<&str>,
 ) -> Result<(), ActivityError> {
+    let redacted = crate::redact::redact(e.arguments.clone());
+    record_redacted(conn, e, redacted.as_ref(), now_ms, key)
+}
+
+/// [`record`] with the arguments already redacted ([`crate::redact::redact`] of
+/// `e.arguments`; `None` when that couldn't be done: no text is kept). For a write that is
+/// tried again, so the redaction is done once.
+pub fn record_redacted(
+    conn: &Connection,
+    e: &NewEntry,
+    redacted: Option<&serde_json::Value>,
+    now_ms: i64,
+    key: Option<&str>,
+) -> Result<(), ActivityError> {
+    // The fingerprint is of what was given; the text kept has secrets removed first (and is
+    // cut after, so a cut can't leave half a token), and none is kept if that couldn't be done.
     let args_text = e.arguments.to_string();
     let sensitive = e.risk == Some(RiskTier::Sensitive);
     let print = key
@@ -300,7 +318,11 @@ pub fn record(
         Some(RiskTier::Sensitive) => keep_full_text(conn)?,
         Some(_) => true,
     } && !e.arguments.is_null();
-    let arguments = keep_text.then(|| truncate(&args_text));
+    let arguments = if keep_text {
+        redacted.map(|v| truncate(&v.to_string()))
+    } else {
+        None
+    };
     let (kind, who_id, who_name, job) = who_columns(&e.who);
     let origins = (!e.origins.is_empty()).then(|| e.origins.to_json());
     // One write lock for the row and the sweep, so a busy failure leaves neither half done and
@@ -520,6 +542,46 @@ mod tests {
         assert_eq!(rows[0].outcome, Outcome::Done);
         assert_eq!(rows[0].arguments.as_deref(), Some(r#"{"text":"hello"}"#));
         assert_eq!(rows[0].fingerprint, None, "only a sensitive tool has one");
+    }
+
+    #[test]
+    fn a_token_the_model_pasted_is_not_kept_but_the_rest_of_the_call_is() {
+        let c = db();
+        let token = format!("{}{}", "ghp_", "a1B2".repeat(9));
+        let mut e = entry(
+            RiskTier::LowWrite,
+            serde_json::json!({"note": format!("deploy with {token}"), "password": "hunter2", "n": 1}),
+        );
+        e.server_id = "inproc".into();
+        record(&c, &e, 1).unwrap();
+        let rows = list(&c, &Filter::default(), 10).unwrap();
+        let kept = rows[0].arguments.as_deref().unwrap();
+        assert!(
+            !kept.contains(&token) && !kept.contains("hunter2"),
+            "{kept}"
+        );
+        assert!(
+            kept.contains("deploy with [redacted]") && kept.contains("\"n\":1"),
+            "{kept}"
+        );
+    }
+
+    #[test]
+    fn a_token_cut_by_the_length_limit_is_redacted_first() {
+        let c = db();
+        let token = format!("{}{}", "ghp_", "a1B2".repeat(9));
+        let pad = "x ".repeat(MAX_ARGUMENT_CHARS / 2 - 10);
+        record(
+            &c,
+            &entry(
+                RiskTier::Read,
+                serde_json::json!({"t": format!("{pad}{token}")}),
+            ),
+            1,
+        )
+        .unwrap();
+        let rows = list(&c, &Filter::default(), 10).unwrap();
+        assert!(!rows[0].arguments.as_deref().unwrap().contains("ghp_"));
     }
 
     #[test]
