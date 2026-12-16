@@ -32,4 +32,4 @@ Format: Context → Decision → Options (table) → Trade-offs → Consequences
 | [0026](0026-voice.md) | Voice: local speech by default, push-to-talk first, the Node as the voice engine for the phone and the gadget | Accepted |
 | [0027](0027-storage-housekeeping-and-retention-limits.md) | Storage housekeeping and retention limits: what grows, what trims it, and what must never be trimmed | Accepted |
 | [0028](0028-browser-control.md) | Browser control: Almend drives a browser of its own, with page text treated as data and irreversible steps always asked | Accepted |
-| [0029](0029-setup-helper.md) | Setup helper: a small built-in model and a hardware check on first run | Proposed |
+| [0029](0029-setup-helper.md) | Setup helper: a small built-in model and a hardware check on first run | Accepted |

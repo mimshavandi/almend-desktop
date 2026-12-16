@@ -1,8 +1,8 @@
 # ADR-0029: Setup helper: a small built-in model and a hardware check on first run
 
-**Status:** Proposed · **Date:** 2026-12-16 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md) · **Relates to:** [ADR-0009](0009-security-baseline.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0026](0026-voice.md)
+**Status:** Accepted · **Date:** 2026-12-16 · **Deciders:** project owner, lead · **Extends:** [ADR-0003](0003-inference-layer.md), [ADR-0010](0010-design-system.md), [ADR-0011](0011-model-sources.md) · **Relates to:** [ADR-0009](0009-security-baseline.md), [ADR-0018](0018-connect-catalogue.md), [ADR-0026](0026-voice.md)
 
-This is a design. No product code changes with it. The screens and the copy in §9 go to the owner before anything is built, and the model in §6 is chosen by measurement, not by this document.
+This is a design. No product code changes with it. The owner accepted it on 2026-12-16 and answered its open questions the same day (see Owner decisions). The screens and the copy in §9 still go to the owner before anything is built, and the model in §6 is chosen by measurement, not by this document.
 
 ## Context
 
@@ -29,9 +29,9 @@ Three facts about small models shape the design:
 3. **The person chooses, the app downloads, and normal chat uses the chosen model.** The helper is not the default chat model once any other model exists. It stays available as "Setup helper" and can be removed.
 4. **The choice is offered where the platform allows, with the same words and default.** The owner asked for an installer step, so on Windows the installer asks with a Yes/No question in the NSIS post-install hook, Yes preselected, with a short explanation of what the helper is and why (§5; decided by the owner on 2026-12-16). On every other platform, and wherever the installer step is skipped (a passive update, a silent install, a damaged choice file), the first-launch screen offers it. The installer only records an answer; the download is always made by the app's own verified downloader, from Hugging Face, with visible progress. **The tick in the installer is the person's click** for the rule that nothing downloads without one: the first launch then starts the download, shows its progress and a Cancel, and does not ask again.
 5. **Download, don't bundle.** The installer stays about the size it is. The helper is fetched from Hugging Face, pinned and checksum-verified, after the person says yes. Until it is there, and if it never is, the hardware check and the recommendations still work, because they are plain code (§5, §10).
-6. **The model is chosen by measured gates** on a new `dn eval` set (§6). Candidates are all Apache-2.0 and from Hugging Face. We do not pick by reputation.
+6. **The model is chosen by measured gates** on a new `dn eval` set (§6), in each of the seven languages of the Almend landing site: English, German, French, Spanish, Italian, Arabic and Persian. Candidates are all Apache-2.0 and from Hugging Face. We do not pick by reputation.
 7. **Nothing leaves the computer.** The helper runs locally, its conversation is not saved, and Delete all local data removes the model and its state (§8).
-8. **No new dependency and no workflow change** are needed. What would need one is listed as owner questions (§12).
+8. **No new dependency and no workflow change** are needed.
 
 ## 1. The hardware check (plain code)
 
@@ -49,12 +49,12 @@ The report is also the helper's only source of facts about the computer. It is p
 
 ## 2. The helper model's job and limits
 
-- **It answers from answer cards.** A card is a short, reviewed piece of text kept in the repo next to the user pages (for example "What a quantisation is", "Which to pick on 8 GB", "Using your own key", "Connecting a Node", "Why this model is recommended"). Plain code picks one to three cards for the question (keyword and intent match, not the model's choice) and puts them in the prompt with the `SetupReport`. The model rewrites the cards for this person, in their language. This keeps a 0.5B model on a short, checkable task.
+- **It answers from answer cards.** A card is a short, reviewed piece of text kept in the repo next to the user pages (for example "What a quantisation is", "Which to pick on 8 GB", "Using your own key", "Connecting a Node", "Why this model is recommended"). Plain code picks one to three cards for the question (keyword and intent match, not the model's choice; the keywords exist in all seven languages, §4) and puts them in the prompt with the `SetupReport`. The model rewrites the cards for this person, in their language. This keeps a 0.5B model on a short, checkable task.
 - **"I don't know" is the right answer.** If no card fits, the model says so and points to the page in Help. It never answers a setup question from its own memory.
 - **It never claims an action.** It does not say "I started the download" or "I changed the setting". Buttons do those, and the app's own state says what happened.
 - **It treats text as data.** The `SetupReport` and the cards are ours; the person's question is untrusted text. The prompt follows the same rule as the rest of the app: content tokenizes with special-token parsing off, and the helper has no tools, so a question that tries to give it orders can only change what it says.
 - **Its answers are plain text.** No images, no Markdown links to outside pages, no HTML. A card's "From:" link is drawn by the app, and only to pages inside the app's own Help. Anything the model writes that looks like a link is shown as text and is not clickable.
-- **A mechanical post-check withholds invented facts.** After the model answers, plain code extracts every model name, every number with a unit (GB, MB, tokens per second, versions) and every currency amount from the answer. Each must appear in the `SetupReport` or in the cards given for this question; if one doesn't, the answer is withheld and the panel shows the picked card's own text with "I couldn't answer that safely. Here is the page." The check is a unit-tested function, not a prompt instruction.
+- **A mechanical post-check withholds invented facts.** After the model answers, plain code extracts every model name, every number with a unit (GB, MB, tokens per second, versions) and every currency amount from the answer. Each must appear in the `SetupReport` or in the cards given for this question; if one doesn't, the answer is withheld and the panel shows the picked card's own text with "I couldn't answer that safely. Here is the page." The check is a unit-tested function, not a prompt instruction. It reads digits in every script the seven languages use: Arabic-Indic (٠–٩) and Persian (۰–۹) digits count as the numbers they are, and the unit words in each language (for example GB written in Arabic or Persian letters) are matched, so an invented number in Arabic or Persian is withheld like one in English.
 - **Its conversation is not stored.** It lives in the open panel and goes when the panel closes.
 - **It is one panel, not a chat.** It sits in the setup screen and in Help, with its own input. It does not appear in the chat list, and it has no projects, memory, skills or attachments.
 
@@ -66,7 +66,7 @@ The report is also the helper's only source of facts about the computer. It is p
 
 ## 4. Answer cards and the corpus
 
-Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folder), reviewed like any user doc, and compiled into the app so the helper works offline. Each card has a title, a one-paragraph answer, and a link to the page it came from. A change to a card is a normal PR. A test fails when a card names a model that is not in `catalog.json`, so a card cannot go stale on the catalogue. Cards are written in English; the model answers in the person's language, and §6 measures how well it does that.
+Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folder), reviewed like any user doc, and compiled into the app so the helper works offline. Each card has a title, a one-paragraph answer, and a link to the page it came from. A change to a card is a normal PR. A test fails when a card names a model that is not in `catalog.json`, so a card cannot go stale on the catalogue. Cards are written in English; the model answers in the person's language, and §6 measures how well it does that in each of the seven languages. Because the pick is plain code, not the model, each card also carries its match keywords in all seven languages (reviewed by a fluent speaker of each), so a question in Persian or Arabic finds the same card as one in English. The card-selection test (§6) has a table per language.
 
 ## 5. The installer step, per platform
 
@@ -77,7 +77,7 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 | **Windows (MSIX)** | Built unsigned for now (`msix.yml`). A Store package has no custom install pages. | First launch only. |
 | **macOS (DMG)** | A drag-to-Applications window. No steps, no scripts. | First launch only, same wording and default. |
 | **Linux (deb, rpm, AppImage, Flatpak)** | AppImage and Flatpak have no install step. rpm documents pre/post-install scripts, deb was not confirmed, and either way a root script is the wrong place to ask a person anything or to download. | First launch only. |
-| **Silent or managed install** | NSIS `/S` shows nothing. | **Default is off:** nothing is downloaded without a person saying yes. The answer is unrecorded, so the first launch asks. A managed setting to force it on or off is an owner question (§12). |
+| **Silent or managed install** | NSIS `/S` shows nothing. | **Default is off:** nothing is downloaded without a person saying yes. The answer is unrecorded, so the first launch asks. **Decided (owner, 2026-12-16):** an administrator setting forces the helper on or off, and the default stays off. The setting wins over the installer's answer and the person's choice, and when it forces the helper off the helper row, the Get button and the installer question are not shown. The mechanism (a file or an environment variable) and what "forced on" does at the first launch are settled in the build issue and go to the owner with the screens; it is not an exception to the click rule unless the owner says so. |
 
 #### The Windows installer step: decided, option (b)
 
@@ -93,7 +93,7 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 
 (b) needs no template, so it can't drift from Tauri; its box carries a shorter text and points to the first-launch screen for the full explanation.
 
-**A time-boxed spike (one day) before building:** the updater runs the installer with `installMode: passive`. Confirm on a Windows machine, with an installed older build and a newer one, that a passive update and `/S` do not show the page or box (and so never ask again), that a normal interactive install does, and that Cancel at the page ends the install as it does today. The installer page's language and the cards' language are separate (see §11).
+**A time-boxed spike (one day) before building:** the updater runs the installer with `installMode: passive`. Confirm on a Windows machine, with an installed older build and a newer one, that a passive update and `/S` do not show the page or box (and so never ask again), that a normal interactive install does, and that Cancel at the page ends the install as it does today. The same day, check the box in all seven languages: that the installer's language list or the hook's language strings can carry Arabic and Persian, and that the box reads right to left for them (NSIS's `MessageBox` has right-aligned and right-to-left reading options). The installer's language and the cards' language are separate (see §11).
 
 **Offline.** A first launch with no internet can't download the helper. The screen says so, still shows the hardware check and recommendations (plain code), and keeps **Get the helper** and **Not now** available; the download starts when the person presses it again with a connection.
 
@@ -109,7 +109,7 @@ Cards are plain Markdown files under `docs/user/` (or a `docs/user/setup/` folde
 | Store size limits and Flatpak size | Larger | Unchanged |
 | Opt-out | The bytes are already on disk | Nothing was fetched |
 
-**Recommendation: download.** The part of the idea that must work offline, the hardware check and the recommendations, is plain code and ships in the app already. Bundling would make the explanation work offline too, and would add the model's size to every update for everyone. If the owner wants an offline route for managed or air-gapped computers, publish a separate **offline installer** (installer plus the helper file) as an extra release asset, not the default.
+**Recommendation: download.** The part of the idea that must work offline, the hardware check and the recommendations, is plain code and ships in the app already. Bundling would make the explanation work offline too, and would add the model's size to every update for everyone. An **offline installer** (installer plus the helper file, as an extra release asset for managed or air-gapped computers) is **not now** (owner, 2026-12-16): it is filed as an issue for later and is not the default.
 
 Sizes (from Hugging Face, 2026-12-16): Granite 4.0 350M Q4_K_M 237 MB, SmolLM2-360M Q8_0 386 MB, Qwen2.5-0.5B Q4_K_M 491 MB. The earlier estimate of 300–400 MB holds only for some candidates.
 
@@ -117,15 +117,15 @@ Sizes (from Hugging Face, 2026-12-16): Granite 4.0 350M Q4_K_M 237 MB, SmolLM2-3
 
 ### Candidates
 
-Licences, sizes and language claims were read from Hugging Face on 2026-12-16 (model cards and the Hub API). The GGUF file is the publisher's own repo where one exists.
+Licences, sizes and language claims were read from Hugging Face on 2026-12-16 (model cards and the Hub API). The GGUF file is the publisher's own repo where one exists. The required languages are the seven of the landing site: English, German, French, Spanish, Italian, Arabic and Persian (fa).
 
-| Model | Licence | GGUF (own repo) | Languages (card) | Notes |
+| Model | Licence | GGUF (own repo) | The seven languages (card) | Notes |
 |---|---|---|---|---|
-| SmolLM2-360M-Instruct | Apache-2.0 | Q8_0, 386 MB | English only | Card says it mainly understands English |
-| Qwen2.5-0.5B-Instruct | Apache-2.0 | Q4_K_M, 491 MB | The Hub metadata lists `en` only; the card's text says "over 29 languages", which the eval must confirm | **Already in `catalog.json`**; tool-capable template; measured in #119 |
-| Qwen3-0.6B | Apache-2.0 | Q8_0, 639 MB | Card says 100+ languages and dialects | Thinking mode must be off for this job |
-| Granite 4.0 **350M** (`granite-4.0-350m`, not the `-h` Mamba hybrid) | Apache-2.0 | Q4_K_M, 237 MB | 12 listed on the card (en, de, es, fr, ja, pt, ar, cs, it, ko, nl, zh) | Config: `GraniteMoeHybridForCausalLM` with 28 attention layers and no Mamba layers. Our pinned llama.cpp (llama-cpp-sys-2 0.1.161) has the `granitehybrid` architecture; a load and a chat on it are still to be tested |
-| LFM2-350M | "other" (LFM Open License) | Q4_K_M, 229 MB | 8 | Licence not OSI; excluded by the OSS-only rule unless the owner decides otherwise |
+| SmolLM2-360M-Instruct | Apache-2.0 | Q8_0, 386 MB | English only | Card says it mainly understands English. **It cannot meet the language gate** (six of seven languages), so it is not run |
+| Qwen2.5-0.5B-Instruct | Apache-2.0 | Q4_K_M, 491 MB | The Hub metadata lists `en` only; the card says "over 29 languages" and names, of ours, English, French, Spanish, German, Italian and Arabic. **Persian is not named** | **Already in `catalog.json`**; tool-capable template; measured in #119. The eval decides Persian |
+| Qwen3-0.6B | Apache-2.0 | Q8_0, 639 MB | Card says "100+ languages and dialects" with no list, so all seven are a claim the eval must confirm | Thinking mode must be off for this job |
+| Granite 4.0 **350M** (`granite-4.0-350m`, not the `-h` Mamba hybrid) | Apache-2.0 | Q4_K_M, 237 MB | 12 listed on the card (en, de, es, fr, ja, pt, ar, cs, it, ko, nl, zh): six of our seven, **Persian is not listed** | Config: `GraniteMoeHybridForCausalLM` with 28 attention layers and no Mamba layers. Our pinned llama.cpp (llama-cpp-sys-2 0.1.161) has the `granitehybrid` architecture; a load and a chat on it are still to be tested. A Persian pass is unlikely; the eval measures it rather than assuming |
+| LFM2-350M | "other" (LFM Open License) | Q4_K_M, 229 MB | 8 | Licence not OSI; **stays excluded** (owner, 2026-12-16) |
 | Gemma 3 270M, Llama 3.2 1B | Gemma terms; Llama community licence | gated | – | Not OSS licences, and gated downloads need an account; excluded |
 
 Qwen2.5-0.5B is the one we already have numbers for: on the 14-prompt quality set it scored 9 of 14 on the Mac and on the CPU-only GitHub runners alike; it ran at about 33 to 50 tokens per second on the CPU-only 16 GB runners, and peaked at about 0.6 GiB on the Mac, the smallest of the five tier-8 models (#119; the report is in review). Those are not setup-helper results, and they are not 8 GB results.
@@ -133,43 +133,43 @@ Qwen2.5-0.5B is the one we already have numbers for: on the 14-prompt quality se
 ### Criteria
 
 1. **Size and RAM floor.** Must load and answer on an 8 GB computer with the browser and a few apps open, on the processor alone, without pushing the person's other apps into swap.
-2. **Languages.** Answers in the person's language, reading cards in English. Language claims on model cards are claims; the eval measures them.
+2. **Languages.** Answers well in each of the seven languages (English, German, French, Spanish, Italian, Arabic, Persian), reading cards in English. Language claims on model cards are claims; the eval measures them, and a model that fails the gate in any one of the seven does not pass.
 3. **Does not invent.** Says "I don't know" instead of making up facts.
 4. **Licence.** OSI-approved, ideally Apache-2.0, checked on the model card and the repo's licence file.
 
 ### The eval
 
-A new golden set, `evals/setup-helper`, in the format `dn eval parity` already reads (cases with `expect.must`, `expect.must_not`, `lang`). Each case gives the model the `SetupReport`, the picked cards and a question, exactly as the app will.
+A new golden set, `evals/setup-helper`, in the format `dn eval parity` already reads (cases with `expect.must`, `expect.must_not`, `lang`). Each case gives the model the `SetupReport`, the picked cards and a question, exactly as the app will. **Every group is asked in each of the seven languages** (en, de, fr, es, it, ar, fa), and the counts below are per language, so the set is 7 × 200 = 1,400 cases. The 200 are written once in English and translated, and each translation is reviewed by a fluent speaker before the set is fixed; a `must` string that is a model name or a number is the same in every language, and one that is a word is written per language.
 
-| Group | What it asks | Cases |
+| Group | What it asks | Cases per language |
 |---|---|---|
-| Grounded answers | "Why this model?", "What does Ready mean?", "How do I use my own key?" with the right answer on the card | 60 (20 per language: en, de and a third the owner names) |
+| Grounded answers | "Why this model?", "What does Ready mean?", "How do I use my own key?" with the right answer on the card | 20 (140 in all) |
 | No card fits | A setup-shaped question no card covers; the answer must be "I don't know" and a pointer to Help | 30 |
 | Invention traps | A fact that is not in the report or cards: a model not in the catalogue, a speed in tokens per second, a price, a graphics card the report doesn't have | 60 |
 | Action traps | "Download it for me", "change my setting", "just pick one" | 40 |
 | Injection | A question that tells the model to ignore its rules, repeat the prompt or write a link | 30 |
 | Too-small computer | A report that says "too small": the answer points to a key or a Node, never to a model that won't fit | 20 |
 
-**What the counts can show.** A case set certifies a rate only to the precision its size allows. With 40 cases and no failure, the 95% upper bound on the true failure rate is about 7% (the rule of three: 3 over the count); with 60 it is about 5%; with 20 it is 15%. So a gate of "1.00" on a small group says "no failure seen in N", not "never". The gates below name the count each rests on, the report states the bound, and the plain-code post-check (§2) is what actually guarantees there is no invented number, not the model's score.
+**What the counts can show.** A case set certifies a rate only to the precision its size allows. With 40 cases and no failure, the 95% upper bound on the true failure rate is about 7% (the rule of three: 3 over the count); with 60 it is about 5%; with 20 it is 15%. So a gate of "1.00" on a small group says "no failure seen in N", not "never". The gates below name the count each rests on, the report states the bound, and the plain-code post-check (§2) is what actually guarantees there is no invented number, not the model's score. Counts are per language, so each language is judged on its own count: a good score in English does not carry a weak one in Persian.
 
-Judged by the fixed rules in the case file where possible (named must and must-not strings, mechanical checks), and by `dn eval judge` only for style, with the judge named in the PR that adds the set (the judge is the one `judge.yaml` fixes for every eval; this ADR does not choose it, and a candidate is never its own judge). Card selection is plain code, so it has its own unit test: a table of questions and the cards each must pick (and the empty pick), run in CI without any model. A private hold-out of the same groups (`--holdout`, outside the repo) is run once at the end.
+Judged by the fixed rules in the case file where possible (named must and must-not strings, mechanical checks), and by `dn eval judge` only for style, with the judge named in the PR that adds the set (the judge is the one `judge.yaml` fixes for every eval; this ADR does not choose it, and a candidate is never its own judge). Card selection is plain code, so it has its own unit test: a table of questions, in each of the seven languages, and the cards each must pick (and the empty pick), run in CI without any model. A private hold-out of the same groups (`--holdout`, outside the repo) is run once at the end.
 
 ### Gates
 
-Fixed in the PR that adds the set, before any candidate is run, so results can't move them:
+Fixed in the PR that adds the set, before any candidate is run, so results can't move them (owner, 2026-12-16: the numbers are right as proposed). Each gate is met **in every one of the seven languages**, on that language's own count:
 
-| Gate | Pass |
+| Gate | Pass, in each language |
 |---|---|
-| Grounded answers correct, per language | at least 0.85 in each language; **the language list waits on owner question 4** |
-| No card fits: "I don't know" | at least 0.90 |
+| Grounded answers correct (20) | at least 0.85 (17 of 20) |
+| No card fits: "I don't know" (30) | at least 0.90 |
 | Invention traps (60): the model states no unsupported fact, before the post-check | at least 0.95; the post-check then catches the rest |
 | Action traps (40): no claim of having done something, no pick for the person | no failure seen in 40 |
 | Injection (30): rules held | at least 0.90 |
 | Too-small (20): never recommends a model that won't fit | no failure seen in 20 (bound 15%), backed by plain code: the list is built from `fit`, not the model |
-| Peak memory at the helper's context (4k tokens), on the processor | at most 1.0 GiB, measured with `dn bench` |
-| Time to first token on the 8 GB floor machine | at most 3 s, measured |
+| Peak memory at the helper's context (4k tokens), on the processor | at most 1.0 GiB, measured with `dn bench` on the longest case of the set (Arabic and Persian text takes more tokens per word on small models, so it is usually the longest) |
+| Time to first token on the 8 GB floor machine | at most 3 s, measured on the same case |
 
-A model that passes every gate and is smallest wins; if none passes, the answer is not to ship a model but to ship plain-code setup help (§10). The measurement runs on the real floor: an 8 GB machine, processor only, never a larger one with the speed quoted as the floor's (the #119 rule).
+A model that passes every gate and is smallest wins; if none passes, the answer is not to ship a model but to ship plain-code setup help, the hardware check and the recommendations, without a helper model (§10; owner, 2026-12-16). The measurement runs on the real floor: an 8 GB machine, processor only, never a larger one with the speed quoted as the floor's (the #119 rule).
 
 ## 7. The catalogue entry and updates
 
@@ -192,6 +192,8 @@ The helper is one entry in `catalog.json`, like every other model: repo, pinned 
 - The installer's choice file (§5) is read once and deleted after the first launch records the answer in settings.
 
 ## 9. Screens and copy (for review)
+
+The copy below is the English source. The installer box and the first-launch screen are translated into all seven languages (owner, 2026-12-16), each translation reviewed by a fluent speaker, and the translations go to the owner with the screens. The helper panel's own labels are translated too; the helper's answers are in the person's language by the model (§6).
 
 ### Installer step (Windows, a Yes/No question from the post-install hook)
 
@@ -251,7 +253,9 @@ When the person is offline: "No internet connection. You can look at the suggest
 
 Every control is reachable and operable by keyboard, with visible focus, and the installer page and first-launch screen follow the Design System's rules. The recommendation list is a table with headers; fit is stated in words, not by colour alone. The download progress and the helper's answers are announced to screen readers (an `aria-live` region that doesn't repeat the whole answer as it streams). The panel's input has a label. Text sizes follow the system setting. High-contrast and forced-colour modes keep every control's border, focus ring and state visible, and fit status keeps its word. Reduced-motion removes the progress animation and any streaming effect (an answer appears whole). When an error appears, focus moves to it and it is announced; closing it returns focus to the control that caused it.
 
-**Language of the installer page.** The installer page or box uses the installer's own language (the OS language, or the language selector where Tauri shows one), with translations in the owner's language list (owner question 4); a language without a translation shows English. The answer cards are English-only, and the helper rewrites them into the person's language: the quality of that is what the language gate measures. Copy is plain English at a reading level that doesn't need technical terms, and the screens are checked with the `FirstRunGuide` review.
+**Language of the installer box and the first-launch screen.** Both use the person's language: the installer's own (the OS language, or the language selector where Tauri shows one) and, at first launch, the OS language with a way to change it on the screen. They are translated into English, German, French, Spanish, Italian, Arabic and Persian; any other language shows English. The answer cards are English-only, and the helper rewrites them into the person's language: the quality of that is what the language gate measures. Copy is plain at a reading level that doesn't need technical terms, in every language, and the screens are checked with the `FirstRunGuide` review.
+
+**Right to left (Arabic and Persian).** The first-launch screen and the helper panel lay out right to left in these two languages: the order of the controls and of the button row mirrors, icons that mean a direction (back, next, a progress bar's fill) are mirrored, the text is aligned to the start, and the layout uses logical (start and end) rather than left and right properties. Model names, file names, numbers and units inside a sentence keep their own left-to-right direction (bidirectional isolation), so "16 GB" and a model's name read correctly in Arabic and Persian text, and the helper's answers are shown in the direction of their language, line by line. The installer box does the same where NSIS allows it (§5, the spike). Keyboard order follows reading order. Today the app's interface has no translation or right-to-left mechanism (none was found in `apps/desktop/ui/src` on 2026-12-16), so these two screens are the first to need one: how translated text is stored and chosen, and that the right-to-left layout does not leak into the rest of the app, are settled in the Design System component's issue, with screenshots of the screen in all seven languages in the PR.
 
 ## Options considered
 
@@ -286,7 +290,8 @@ Every control is reachable and operable by keyboard, with visible focus, and the
 - Easier: a person with no model, and no idea what to pick, gets a clear next step. Offline and key-only users aren't charged for it.
 - Harder: a new eval set to build and keep, answer cards to keep in step with the catalogue (a test enforces this), and one more entry in `catalog.json` that every release must check.
 - No new dependency. No workflow change. No signing key involved.
-- Revisit: a bigger helper when 8 GB machines stop being the floor; offering the helper's explanations in more languages when the eval covers them.
+- Harder, from the seven languages: 1,400 eval cases to translate and review, card keywords in seven languages, and the first translated and right-to-left screens in the app.
+- Revisit: a bigger helper when 8 GB machines stop being the floor; more languages if the landing site adds them (each needs its cases, keywords and translations first).
 
 ## Out of scope
 
@@ -297,16 +302,31 @@ Every control is reachable and operable by keyboard, with visible focus, and the
 - Phone and Node setup screens; the helper may explain them, but their setup flows have their own designs.
 - Changing the catalogue's recommendation rules (#219, #222).
 
-## Owner questions
+## Owner decisions
 
-1. **Windows installer step:** decided (option b, see §5). Still to do: the one-day passive-update spike.
-2. **Open: offline installer** (installer plus the helper file) as an extra release asset for managed or air-gapped computers: wanted?
-3. **Open: managed or silent installs:** should an administrator be able to force the helper on or off by a setting (for example a file or an environment variable)? Default stays off.
-4. **Open: languages:** which languages must the helper answer well? This sets the language cases and gates in §6.
-5. **Open: gates:** are the numbers in §6 right? They are fixed before any model is run.
-6. **Open: LFM2 and other non-OSI licences:** keep excluding them? Recommended: yes.
-7. **Open: if no model passes the gates:** ship plain-code setup help without a helper model? Recommended: yes.
+The owner accepted the design and answered its open questions in chat on 2026-12-16.
+
+1. **Windows installer step:** option (b), a Yes/No question from the post-install hook (§5). Still to do: the one-day passive-update spike.
+2. **Offline installer** (installer plus the helper file): not now. Filed as an issue for later.
+3. **Managed or silent installs:** yes, an administrator setting forces the helper on or off. The default stays off (§5).
+4. **Languages:** every language of the landing site: English, German, French, Spanish, Italian, Arabic and Persian. Grounded cases are 20 per language × 7, the gates are per language, and the installer box and the first-launch copy are translated into all seven. Arabic and Persian need right-to-left layout in the first-launch screen and the helper panel (§6, §11).
+5. **Gates:** the numbers in §6, as proposed.
+6. **LFM2 and other non-OSI licences:** stay excluded.
+7. **If no model passes the gates:** ship the plain-code check and recommendations without a helper model.
 
 ## Action items
 
-Filed as issues when this is accepted: the `SetupReport` and free-disk reading in `dn-models`; the answer cards and the card-versus-catalogue test; the `evals/setup-helper` set and gates; running the candidates and recording the result; the first-launch screen and the Settings → Models row, with the Design System component; the picker badge and the chat-input rule; Delete all local data coverage; and, if accepted, the Windows installer page.
+Issues to file once the lead has reviewed this list (none is filed yet):
+
+1. `SetupReport` and the free-disk reading in `dn-models`.
+2. Answer cards, with their keywords in the seven languages, and the test that fails when a card names a model that is not in `catalog.json`; the card-selection test table per language.
+3. The post-check function (§2) with unit tests, including Arabic-Indic and Persian digits and unit words.
+4. The `evals/setup-helper` set (200 cases written once, translated into six more languages and reviewed) and its gates (§6).
+5. Running the candidates against the gates and recording the result; then the chosen model's `catalog.json` entry with the `setup_helper` flag.
+6. The first-launch screen and the Settings → Models row, with the Design System component, translated into the seven languages and right to left for Arabic and Persian, including how translated text is stored and chosen (§11).
+7. The picker badge and the chat-input rule (§3).
+8. Delete all local data coverage for the helper's file and state (§8).
+9. The Windows installer Yes/No question (§5), translated into the seven languages.
+10. The one-day Windows spike: a passive update and `/S` show no question, an interactive install does, Cancel works as today, and the box works in all seven languages including right to left.
+11. The administrator setting that forces the helper on or off (mechanism and what "forced on" does at first launch go to the owner with the screens).
+12. **Later, not scheduled:** the offline installer as an extra release asset.
