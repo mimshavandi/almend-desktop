@@ -3217,25 +3217,35 @@ mod tests {
         );
     }
 
-    /// A stop writes the rows still queued first. The insert is made slow (a trigger that
-    /// counts for a moment), so the row can't be there unless `serve` waited for it.
+    /// Told by the writer's busy handler that it is waiting on the database lock.
+    static WRITER_WAITING: std::sync::Mutex<Option<std::sync::mpsc::Sender<()>>> =
+        std::sync::Mutex::new(None);
+
+    fn writer_is_waiting(_tries: i32) -> bool {
+        if let Some(tx) = WRITER_WAITING.lock().unwrap().as_ref() {
+            let _ = tx.send(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        true
+    }
+
+    /// A stop writes the rows still queued first. Another connection holds the database's
+    /// write lock until the test lets go, so the row can only be there once the stop has
+    /// waited for it: no timing involved.
     #[tokio::test]
     async fn stopping_the_node_writes_the_activity_still_queued() {
         let dir = TempDir::new("nodeflush");
         init(&dir.0, SecretsConfig::InsecurePlaintext);
         let node = started(&dir.0).await;
-        dn_store::open_connection(&dir.0.join(config::DATABASE_FILE))
-            .unwrap()
-            .execute_batch(
-                "CREATE TRIGGER slow BEFORE INSERT ON tool_activity BEGIN
-                   SELECT CASE WHEN (SELECT count(*) FROM (WITH RECURSIVE c(x) AS
-                     (SELECT 1 UNION ALL SELECT x + 1 FROM c WHERE x < 12000000) SELECT x FROM c))
-                     < 0 THEN RAISE(ABORT, 'never') END;
-                 END;",
-            )
-            .unwrap();
         let tools = node.tools.clone();
         let db = Arc::clone(&node.db);
+        let (tx, waiting) = std::sync::mpsc::channel();
+        *WRITER_WAITING.lock().unwrap() = Some(tx);
+        tools
+            .executor()
+            .set_activity_busy_handler_for_test(writer_is_waiting);
+        let blocker = dn_store::open_connection(&dir.0.join(config::DATABASE_FILE)).unwrap();
+        blocker.execute_batch("BEGIN IMMEDIATE").unwrap();
         tools
             .executor()
             .write_activity_for_test(dn_tools::activity::NewEntry {
@@ -3250,11 +3260,24 @@ mod tests {
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
             });
-        // What `serve` does once it stops accepting: the insert is still running (it is
-        // slow), and this waits for it.
-        assert!(flush_activity_at_stop(&tools).await);
+        // The writer has the row and is stuck behind the lock.
+        waiting
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the writer never reached the lock");
+        let stopping = tokio::spawn({
+            let tools = tools.clone();
+            async move { flush_activity_at_stop(&tools).await }
+        });
+        // Let go once the stop is under way; the writer then finishes the row.
+        let release = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            blocker.execute_batch("COMMIT").unwrap();
+        });
+        assert!(stopping.await.unwrap());
+        release.join().unwrap();
         let rows = dn_tools::activity::list(&lock(&db), &dn_tools::activity::Filter::default(), 10)
             .unwrap();
+        *WRITER_WAITING.lock().unwrap() = None;
         assert_eq!(
             rows.len(),
             1,
