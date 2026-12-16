@@ -2080,10 +2080,14 @@ impl Executor {
         // before the epoch changed, so its row is dropped; a later one reads a new key.
         let key_removed = self.remove_activity_key();
         self.activity.invalidate_all();
-        let n = self.with_ledger("ledger", ledger::delete_all)?;
-        self.with_ledger("activity", |c| {
+        // Each delete runs whatever the others did: "delete all" leaves nothing behind that
+        // it could remove, and the first failure is the one reported.
+        let n = self.with_ledger("ledger", ledger::delete_all);
+        let rows = self.with_ledger("activity", |c| {
             activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
-        })?;
+        });
+        let n = n?;
+        rows?;
         key_removed?;
         self.activity_unrecorded
             .store(0, std::sync::atomic::Ordering::SeqCst);
@@ -2986,6 +2990,40 @@ mod busy_retry_tests {
         assert_eq!(exec.activity_unrecorded(), 300 - 256);
         go.send(()).unwrap();
         assert!(exec.flush_activity(SCRIPT_WAIT));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_row_that_panics_is_counted_and_the_rows_behind_it_still_land() {
+        let (exec, other, dir) = setup_with_writer();
+        exec.activity.queue(
+            "boom",
+            None,
+            exec.activity.epoch(),
+            Box::new(|_, _| panic!("a row that panics")),
+        );
+        exec.write_activity_for_test(activity_entry("after"));
+        // The flush doesn't wait out its bound for the row that panicked.
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        assert_eq!(exec.activity_unrecorded(), 1);
+        assert!(
+            exec.recent_diagnostics()
+                .iter()
+                .any(|d| d.capability_id == "boom")
+        );
+        assert_eq!(activity_rows(&other), ["after"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn forget_all_deletes_the_activity_rows_even_when_the_ledger_delete_fails() {
+        let (exec, other, dir) = setup_with_writer();
+        exec.write_activity_for_test(activity_entry("kept?"));
+        assert!(exec.flush_activity(SCRIPT_WAIT));
+        assert_eq!(activity_rows(&other).len(), 1);
+        other.execute_batch("DROP TABLE tool_ledger_runs").unwrap();
+        assert!(exec.forget_all().is_err());
+        assert!(activity_rows(&other).is_empty());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

@@ -206,7 +206,15 @@ impl Shared {
             .name("activity-writer".into())
             .spawn(move || {
                 for job in rx {
-                    shared.run(&mut conn, job);
+                    let id = job.id.clone();
+                    // A row that panics is counted and the rest go on: the thread must
+                    // outlive it, or every row still queued would vanish uncounted.
+                    let ran = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        shared.run(&mut conn, job);
+                    }));
+                    if ran.is_err() {
+                        shared.count_unrecorded(&id, "the write panicked");
+                    }
                     shared.finished();
                 }
             })

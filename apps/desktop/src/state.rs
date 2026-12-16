@@ -2558,7 +2558,8 @@ mod tests {
             let (release, release_rx) = std::sync::mpsc::channel();
             let (released_tx, released) = std::sync::mpsc::channel();
             *BURST.lock().unwrap() = Some(Burst {
-                at: 3,
+                // More failed attempts than a claim's tries: only the elapsed retry gets in.
+                at: 6,
                 calls: 0,
                 ended_in_time: None,
                 release,
