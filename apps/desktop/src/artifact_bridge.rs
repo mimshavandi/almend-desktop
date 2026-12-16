@@ -93,7 +93,7 @@ fn random_token() -> String {
 }
 
 /// Equal without stopping at the first difference.
-fn same(a: &str, b: &str) -> bool {
+pub(crate) fn same(a: &str, b: &str) -> bool {
     a.len() == b.len()
         && a.bytes()
             .zip(b.bytes())
