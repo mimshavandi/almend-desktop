@@ -2371,6 +2371,7 @@ mod tests {
             reason: None,
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
+            via_device: None,
         };
         dn_tools::activity::record(c, &e, at_ms, None).unwrap();
     }
@@ -2479,6 +2480,7 @@ mod tests {
             reason: None,
             arguments: serde_json::json!({"text": "hello"}),
             origins: Default::default(),
+            via_device: None,
         }
     }
 

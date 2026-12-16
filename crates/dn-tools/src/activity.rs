@@ -64,6 +64,15 @@ CREATE TABLE IF NOT EXISTS tool_activity_settings (
 );
 "#;
 
+/// What the desktop keeps about each paired Node's activity (#940).
+pub(crate) const NODE_MIGRATION: &str = r#"
+CREATE TABLE IF NOT EXISTS tool_activity_node (
+    node_id      TEXT PRIMARY KEY NOT NULL,
+    after_id     INTEGER NOT NULL DEFAULT 0,
+    drop_pending INTEGER NOT NULL DEFAULT 0
+);
+"#;
+
 #[derive(Debug, thiserror::Error)]
 pub enum ActivityError {
     #[error("activity store: {0}")]
@@ -170,6 +179,8 @@ pub struct NewEntry {
     pub arguments: serde_json::Value,
     /// Set for a connected service with a data rule: the row is its content.
     pub origins: Origins,
+    /// The device that answered a held call, by the name it had then.
+    pub via_device: Option<String>,
 }
 
 /// A stored row, as the list shows it.
@@ -191,6 +202,7 @@ pub struct Entry {
     /// the fingerprint is kept) or after a data-rule removal.
     pub arguments: Option<String>,
     pub fingerprint: Option<String>,
+    pub via_device: Option<String>,
 }
 
 /// A new per-install fingerprint key: 32 random bytes, hex.
@@ -272,6 +284,7 @@ pub fn delete_for_conversation(
 pub fn delete_everything(conn: &Connection) -> Result<(), ActivityError> {
     conn.execute("DELETE FROM tool_activity", [])?;
     conn.execute("DELETE FROM tool_activity_settings", [])?;
+    conn.execute("DELETE FROM tool_activity_node", [])?;
     Ok(())
 }
 
@@ -348,8 +361,9 @@ pub fn record_if(
     let origins = (!e.origins.is_empty()).then(|| e.origins.to_json());
     tx.execute(
         "INSERT INTO tool_activity (at_ms, capability_id, title, server_id, risk, who_kind,
-             who_id, who_name, job_name, approval, result, reason, arguments, fingerprint, origins)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+             who_id, who_name, job_name, approval, result, reason, arguments, fingerprint, origins,
+             via_device)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
         params![
             now_ms,
             e.capability_id,
@@ -367,6 +381,7 @@ pub fn record_if(
             arguments,
             print,
             origins,
+            e.via_device,
         ],
     )?;
     sweep(&tx, now_ms)?;
@@ -413,7 +428,7 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
     let chat_ids = serde_json::to_string(&f.chat_ids).unwrap_or_else(|_| "[]".into());
     let mut stmt = conn.prepare(
         "SELECT id, at_ms, source, capability_id, title, server_id, risk, who_kind, who_id,
-                who_name, job_name, approval, result, reason, arguments, fingerprint
+                who_name, job_name, approval, result, reason, arguments, fingerprint, via_device
          FROM tool_activity
          WHERE (?1 IS NULL OR who_kind = ?1)
            AND (?2 IS NULL OR result = ?2)
@@ -460,15 +475,255 @@ pub fn list(conn: &Connection, f: &Filter, limit: usize) -> Result<Vec<Entry>, A
                 reason: r.get(13)?,
                 arguments: r.get(14)?,
                 fingerprint: r.get(15)?,
+                via_device: r.get(16)?,
             })
         },
     )?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// "Delete activity": every row goes. Returns how many.
+/// A row as it travels between a Node and a desktop (#940): the stored columns, already
+/// redacted when they were written.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Row {
+    /// The id on the Node it came from.
+    pub id: i64,
+    pub at_ms: i64,
+    pub capability_id: String,
+    pub title: String,
+    pub server_id: String,
+    pub risk: String,
+    pub who_kind: String,
+    pub who_id: Option<String>,
+    pub who_name: Option<String>,
+    pub job_name: Option<String>,
+    pub approval: Option<String>,
+    pub via_device: Option<String>,
+    pub result: String,
+    pub reason: Option<String>,
+    pub arguments: Option<String>,
+    pub fingerprint: Option<String>,
+    pub origins: Option<String>,
+}
+
+/// This device's own rows with an id above `after`, oldest first, at most `limit` rows and
+/// about `max_bytes` of text (always at least one row). Whether more remain. Copies of
+/// another device's rows are never sent on.
+pub fn export_after(
+    conn: &Connection,
+    after: i64,
+    limit: usize,
+    max_bytes: usize,
+) -> Result<(Vec<Row>, bool), ActivityError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, at_ms, capability_id, title, server_id, risk, who_kind, who_id, who_name,
+                job_name, approval, via_device, result, reason, arguments, fingerprint, origins
+         FROM tool_activity WHERE id > ?1 AND source = 'local' ORDER BY id LIMIT ?2",
+    )?;
+    let all = stmt
+        .query_map(params![after, limit as i64 + 1], |r| {
+            Ok(Row {
+                id: r.get(0)?,
+                at_ms: r.get(1)?,
+                capability_id: r.get(2)?,
+                title: r.get(3)?,
+                server_id: r.get(4)?,
+                risk: r.get(5)?,
+                who_kind: r.get(6)?,
+                who_id: r.get(7)?,
+                who_name: r.get(8)?,
+                job_name: r.get(9)?,
+                approval: r.get(10)?,
+                via_device: r.get(11)?,
+                result: r.get(12)?,
+                reason: r.get(13)?,
+                arguments: r.get(14)?,
+                fingerprint: r.get(15)?,
+                origins: r.get(16)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut rows = Vec::new();
+    let mut bytes = 0;
+    let mut more = false;
+    for (i, mut row) in all.into_iter().enumerate() {
+        // A Sensitive tool's text stays on this device, whatever the setting here.
+        if row.risk == "Sensitive" {
+            row.arguments = None;
+        }
+        let size = row.arguments.as_ref().map_or(0, String::len)
+            + row.origins.as_ref().map_or(0, String::len)
+            + row.title.len()
+            + row.capability_id.len()
+            + 512;
+        if i >= limit || (i > 0 && bytes + size > max_bytes) {
+            more = true;
+            break;
+        }
+        bytes += size;
+        rows.push(row);
+    }
+    Ok((rows, more))
+}
+
+/// What the desktop has of a paired Node's rows: the last Node row id copied and whether the
+/// Node still has to be told to drop its rows. A Node never copied from is still to be told
+/// when activity was deleted before.
+pub fn node_state(conn: &Connection, node_id: &str) -> Result<(i64, bool), ActivityError> {
+    let row: Option<(i64, i64)> = conn
+        .query_row(
+            "SELECT after_id, drop_pending FROM tool_activity_node WHERE node_id = ?1",
+            [node_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    if let Some((after, pending)) = row {
+        return Ok((after, pending != 0));
+    }
+    let deleted: bool = conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM tool_activity_settings WHERE key = 'deleted_all')",
+        [],
+        |r| r.get(0),
+    )?;
+    Ok((0, deleted))
+}
+
+/// The most rows a page may carry and the longest text a copied field keeps.
+const MAX_PAGE_ROWS: usize = 25;
+const MAX_FIELD_CHARS: usize = 300;
+
+fn cap(s: &str) -> String {
+    s.chars().take(MAX_FIELD_CHARS).collect()
+}
+
+/// Copies a page of a Node's rows in, as `source = node_id`, and moves the cursor past them in
+/// the same transaction (so a failure copies nothing and a retry can't copy twice). Rows past
+/// the retention window are skipped; a row of a Sensitive tool never carries text here (the
+/// Node already dropped it, and it is dropped again). Returns how many were copied.
+pub fn import_node_rows(
+    conn: &Connection,
+    node_id: &str,
+    rows: &[Row],
+    now_ms: i64,
+) -> Result<usize, ActivityError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let oldest = now_ms - RETENTION_DAYS * DAY_MS;
+    let (after, drop_pending) = node_state(&tx, node_id)?;
+    // A "Delete activity" since this page was asked for: the page is the Node's old rows.
+    if drop_pending {
+        return Ok(0);
+    }
+    // A page is at most MAX_PAGE_ROWS rows with ids above the cursor, in order.
+    let mut prev = after;
+    for r in rows {
+        if r.id <= prev {
+            return Err(ActivityError::Other(
+                "the Node sent a row at or before the one it was asked after".into(),
+            ));
+        }
+        prev = r.id;
+    }
+    if rows.len() > MAX_PAGE_ROWS {
+        return Err(ActivityError::Other("the Node sent too many rows".into()));
+    }
+    let mut copied = 0;
+    let mut last = after;
+    for r in rows {
+        last = last.max(r.id);
+        // `origins` is read later by removal: text that isn't a valid origin map is refused.
+        let origins_ok = r
+            .origins
+            .as_deref()
+            .is_none_or(|o| Origins::from_json(Some(o)).is_ok());
+        if r.at_ms < oldest || !matches!(r.who_kind.as_str(), "chat" | "addon") || !origins_ok {
+            continue;
+        }
+        if !matches!(r.result.as_str(), "done" | "refused" | "failed") {
+            continue;
+        }
+        let sensitive = r.risk == "Sensitive";
+        tx.execute(
+            "INSERT INTO tool_activity (at_ms, source, capability_id, title, server_id, risk,
+                 who_kind, who_id, who_name, job_name, approval, result, reason, arguments,
+                 fingerprint, origins, via_device)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+            params![
+                r.at_ms,
+                node_id,
+                cap(&r.capability_id),
+                cap(&r.title),
+                cap(&r.server_id),
+                cap(&r.risk),
+                r.who_kind,
+                r.who_id.as_deref().map(cap),
+                r.who_name.as_deref().map(cap),
+                r.job_name.as_deref().map(cap),
+                r.approval.as_deref().map(cap),
+                r.result,
+                r.reason.as_deref().map(cap),
+                if sensitive {
+                    None
+                } else {
+                    r.arguments.as_deref().map(truncate)
+                },
+                r.fingerprint.as_deref().map(cap),
+                r.origins,
+                r.via_device.as_deref().map(cap),
+            ],
+        )?;
+        copied += 1;
+    }
+    tx.execute(
+        "INSERT INTO tool_activity_node (node_id, after_id) VALUES (?1, ?2)
+         ON CONFLICT(node_id) DO UPDATE SET after_id = MAX(after_id, excluded.after_id)",
+        params![node_id, last],
+    )?;
+    tx.commit()?;
+    Ok(copied)
+}
+
+/// The Nodes that still have to be told to drop their rows.
+pub fn nodes_to_drop(conn: &Connection) -> Result<Vec<String>, ActivityError> {
+    let mut stmt = conn.prepare("SELECT node_id FROM tool_activity_node WHERE drop_pending = 1")?;
+    Ok(stmt
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
+}
+
+/// The Node has dropped its rows.
+pub fn node_dropped(conn: &Connection, node_id: &str) -> Result<(), ActivityError> {
+    conn.execute(
+        "INSERT INTO tool_activity_node (node_id, after_id, drop_pending) VALUES (?1, 0, 0)
+         ON CONFLICT(node_id) DO UPDATE SET drop_pending = 0",
+        [node_id],
+    )?;
+    Ok(())
+}
+
+/// A Node was forgotten: its copies and its cursor go.
+pub fn forget_node(conn: &Connection, node_id: &str) -> Result<usize, ActivityError> {
+    let n = conn.execute("DELETE FROM tool_activity WHERE source = ?1", [node_id])?;
+    conn.execute(
+        "DELETE FROM tool_activity_node WHERE node_id = ?1",
+        [node_id],
+    )?;
+    Ok(n)
+}
+
+/// "Delete activity": every row goes (copies of a Node's rows too), each paired Node is marked
+/// as still to be told to drop its rows, and the cursors stay (so what the Node still has
+/// isn't copied back). Returns how many rows went.
 pub fn delete_all(conn: &Connection) -> Result<usize, ActivityError> {
-    Ok(conn.execute("DELETE FROM tool_activity", [])?)
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let n = tx.execute("DELETE FROM tool_activity", [])?;
+    tx.execute("UPDATE tool_activity_node SET drop_pending = 1", [])?;
+    // A Node not copied from yet has no row to mark: this says some activity was deleted.
+    tx.execute(
+        "INSERT OR REPLACE INTO tool_activity_settings (key, value) VALUES ('deleted_all', '1')",
+        [],
+    )?;
+    tx.commit()?;
+    Ok(n)
 }
 
 /// Removes the content of `removal`'s origin (ADR-0022): the arguments and the fingerprint go
@@ -517,8 +772,199 @@ mod tests {
 
     fn db() -> Connection {
         let c = Connection::open_in_memory().unwrap();
-        c.execute_batch(MIGRATION).unwrap();
+        for m in crate::migrations() {
+            c.execute_batch(m).unwrap();
+        }
         c
+    }
+
+    fn node_row(id: i64, at_ms: i64, title: &str, risk: &str) -> Row {
+        Row {
+            id,
+            at_ms,
+            capability_id: format!("mcp.s.{title}"),
+            title: title.into(),
+            server_id: "s".into(),
+            risk: risk.into(),
+            who_kind: "addon".into(),
+            who_id: Some("brief".into()),
+            who_name: Some("Brief".into()),
+            job_name: Some("morning".into()),
+            approval: Some("held".into()),
+            via_device: Some("Work laptop".into()),
+            result: "done".into(),
+            reason: None,
+            arguments: Some("{\"q\":1}".into()),
+            fingerprint: None,
+            origins: None,
+        }
+    }
+
+    #[test]
+    fn a_nodes_rows_are_copied_once_with_their_source_and_the_cursor_moves_with_them() {
+        let c = db();
+        let now = 100 * DAY_MS;
+        let rows = [
+            node_row(1, now - 1000, "one", "Read"),
+            node_row(2, now - 500, "two", "Sensitive"),
+            // Past the 90 days: not copied, but the cursor passes it.
+            node_row(3, now - 91 * DAY_MS, "old", "Read"),
+        ];
+        assert_eq!(import_node_rows(&c, "node-a", &rows, now).unwrap(), 2);
+        assert_eq!(node_state(&c, "node-a").unwrap(), (3, false));
+        let shown = list(&c, &Filter::default(), 10).unwrap();
+        assert_eq!(shown.len(), 2);
+        assert!(shown.iter().all(|e| e.source == "node-a"));
+        let two = shown.iter().find(|e| e.title == "two").unwrap();
+        assert_eq!(two.arguments, None, "a Sensitive call's text isn't kept");
+        assert_eq!(two.via_device.as_deref(), Some("Work laptop"));
+        // Another page after the cursor adds to it.
+        assert_eq!(
+            import_node_rows(&c, "node-a", &[node_row(4, now, "four", "Read")], now).unwrap(),
+            1
+        );
+        assert_eq!(node_state(&c, "node-a").unwrap().0, 4);
+        // A Node's own export never includes copies.
+        let (mine, _) = export_after(&c, 0, 10, 1 << 20).unwrap();
+        assert!(mine.is_empty());
+    }
+
+    #[test]
+    fn a_bad_row_copies_nothing_and_moves_no_cursor() {
+        let c = db();
+        let mut bad = node_row(2, 10, "bad", "Read");
+        bad.who_kind = "chat".into();
+        // A CHECK the table enforces: an unknown result is skipped before it gets there.
+        let mut odd = node_row(3, 10, "odd", "Read");
+        odd.result = "weird".into();
+        assert_eq!(
+            import_node_rows(&c, "n", &[node_row(1, 10, "ok", "Read"), bad, odd], 20).unwrap(),
+            2
+        );
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2);
+        // A failure part-way rolls the page back with its cursor.
+        c.execute_batch("CREATE TRIGGER stop BEFORE INSERT ON tool_activity WHEN NEW.title = 'boom' BEGIN SELECT RAISE(ABORT, 'no'); END;").unwrap();
+        let before = node_state(&c, "n").unwrap();
+        assert!(
+            import_node_rows(
+                &c,
+                "n",
+                &[
+                    node_row(10, 10, "fine", "Read"),
+                    node_row(11, 10, "boom", "Read")
+                ],
+                20
+            )
+            .is_err()
+        );
+        assert_eq!(node_state(&c, "n").unwrap(), before);
+        let n: i64 = c
+            .query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 2, "nothing of the failed page stayed");
+    }
+
+    #[test]
+    fn delete_activity_marks_each_node_to_be_told_and_keeps_the_cursor() {
+        let c = db();
+        import_node_rows(&c, "n", &[node_row(5, 10, "a", "Read")], 20).unwrap();
+        assert_eq!(delete_all(&c).unwrap(), 1);
+        assert_eq!(node_state(&c, "n").unwrap(), (5, true));
+        assert_eq!(nodes_to_drop(&c).unwrap(), vec!["n".to_owned()]);
+        // What the Node still has isn't copied back: the cursor is where it was.
+        node_dropped(&c, "n").unwrap();
+        assert_eq!(node_state(&c, "n").unwrap(), (5, false));
+        // Forgetting a Node removes its copies and its cursor.
+        import_node_rows(&c, "n", &[node_row(6, 10, "b", "Read")], 20).unwrap();
+        assert_eq!(forget_node(&c, "n").unwrap(), 1);
+        // No cursor now; activity was deleted before, so a Node paired again is told first.
+        assert_eq!(node_state(&c, "n").unwrap(), (0, true));
+    }
+
+    #[test]
+    fn a_page_the_desktop_cant_trust_is_refused_or_trimmed() {
+        let c = db();
+        // Text that isn't an origin map would break removal later: that row isn't copied.
+        let mut bad = node_row(1, 10, "bad", "Read");
+        bad.origins = Some("x".into());
+        let mut ok = node_row(2, 10, "ok", "Read");
+        ok.origins = Origins::one(
+            OriginId::new("mcp:gmail").unwrap(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 5,
+            },
+        )
+        .to_json();
+        let mut long = node_row(3, 10, "long", "Read");
+        long.title = "t".repeat(5000);
+        assert_eq!(import_node_rows(&c, "n", &[bad, ok, long], 20).unwrap(), 2);
+        assert!(
+            list(&c, &Filter::default(), 10)
+                .unwrap()
+                .iter()
+                .all(|e| e.title.chars().count() <= 300)
+        );
+        // Rows must go up from the cursor, and a page is at most 25 rows.
+        let again = [node_row(3, 10, "dup", "Read")];
+        assert!(import_node_rows(&c, "n", &again, 20).is_err());
+        let two = [node_row(9, 10, "a", "Read"), node_row(8, 10, "b", "Read")];
+        assert!(import_node_rows(&c, "n", &two, 20).is_err());
+        let many: Vec<Row> = (10..40).map(|i| node_row(i, 10, "m", "Read")).collect();
+        assert!(import_node_rows(&c, "n", &many, 20).is_err());
+        assert_eq!(node_state(&c, "n").unwrap().0, 3);
+    }
+
+    #[test]
+    fn a_page_asked_for_before_delete_activity_is_not_kept_and_a_new_node_is_told_too() {
+        let c = db();
+        import_node_rows(&c, "n", &[node_row(1, 10, "a", "Read")], 20).unwrap();
+        delete_all(&c).unwrap();
+        // The page was in flight: it is dropped, and the cursor stays.
+        assert_eq!(
+            import_node_rows(&c, "n", &[node_row(2, 10, "b", "Read")], 20).unwrap(),
+            0
+        );
+        assert_eq!(node_state(&c, "n").unwrap(), (1, true));
+        // A Node never copied from has no row, and is still told after a delete.
+        assert_eq!(node_state(&c, "fresh").unwrap(), (0, true));
+        node_dropped(&c, "fresh").unwrap();
+        assert_eq!(node_state(&c, "fresh").unwrap(), (0, false));
+    }
+
+    #[test]
+    fn an_export_is_paged_by_rows_and_size_and_drops_a_sensitive_calls_text() {
+        let c = db();
+        for i in 0..5 {
+            record(
+                &c,
+                &entry(RiskTier::Read, serde_json::json!({"n": i})),
+                10 + i,
+            )
+            .unwrap();
+        }
+        record(
+            &c,
+            &entry(RiskTier::Sensitive, serde_json::json!({"s": 1})),
+            20,
+        )
+        .unwrap();
+        c.execute(
+            "UPDATE tool_activity SET arguments = 'kept' WHERE risk = 'Sensitive'",
+            [],
+        )
+        .unwrap();
+        let (page, more) = export_after(&c, 0, 3, 1 << 20).unwrap();
+        assert_eq!((page.len(), more), (3, true));
+        let (rest, more) = export_after(&c, page[2].id, 10, 1 << 20).unwrap();
+        assert_eq!((rest.len(), more), (3, false));
+        assert!(rest.last().unwrap().arguments.is_none());
+        // A byte budget still sends at least one row.
+        let (one, more) = export_after(&c, 0, 10, 1).unwrap();
+        assert_eq!((one.len(), more), (1, true));
     }
 
     fn record(c: &Connection, e: &NewEntry, now: i64) -> Result<(), ActivityError> {
@@ -539,6 +985,7 @@ mod tests {
             reason: None,
             arguments: args,
             origins: Origins::new(),
+            via_device: None,
         }
     }
 

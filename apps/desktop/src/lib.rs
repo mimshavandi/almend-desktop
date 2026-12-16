@@ -35,6 +35,7 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_activity;
 pub mod node_connect;
 pub mod node_role;
 pub mod node_sync;

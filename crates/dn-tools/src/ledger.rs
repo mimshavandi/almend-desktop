@@ -45,6 +45,11 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         // A keyed hash of the raw arguments (#968): `arguments_json` holds the redacted copy,
         // and the check that a key isn't reused with other arguments compares hashes.
         "ALTER TABLE tool_ledger_runs ADD COLUMN arguments_hash TEXT;",
+        // The device that answered a held call, as named when it answered (#940).
+        "ALTER TABLE tool_activity ADD COLUMN via_device TEXT;",
+        // Per paired Node: the last of its activity rows copied here, and whether it still
+        // has to be told to drop its rows (#940).
+        crate::activity::NODE_MIGRATION,
     ]
 }
 

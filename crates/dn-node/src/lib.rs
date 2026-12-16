@@ -18,6 +18,7 @@
 //! Pairing from the Node (`dn node pair`, #254) comes next. Until then, only devices
 //! already in the list are accepted.
 
+mod activity_messages;
 mod addon_messages;
 pub mod addons;
 pub mod config;
@@ -425,6 +426,20 @@ impl Node {
                     .map_err(|e| format!("couldn't open the activity record: {e}"))?,
             )
             .map_err(|e| format!("couldn't start the activity record: {e}"))?;
+        // Rows past their 90 days go every hour while the Node runs, as on a desktop.
+        {
+            let tools = tools.clone();
+            tokio::spawn(async move {
+                let mut every = tokio::time::interval(std::time::Duration::from_secs(60 * 60));
+                every.tick().await;
+                loop {
+                    every.tick().await;
+                    if let Err(e) = tools.sweep_activity() {
+                        eprintln!("dn node: couldn't sweep the activity list: {e}");
+                    }
+                }
+            });
+        }
         tools.set_addons(addon_grants.clone());
         backend.set_tools(tools.clone());
         let (job_host, jobs) = addons::NodeJobHost::new(backend, &loaded);
@@ -1201,6 +1216,10 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             Message::AddonConsent { message, signature } => {
                 addon_messages::apply(shared, &device, &message, &signature)
             }
+            Message::ActivityRequest { after, limit } => {
+                activity_messages::page(shared, after, limit)
+            }
+            Message::ActivityDrop => activity_messages::drop_all(shared, &device),
             Message::ConnectServersRequest => connect_messages::list(shared),
             Message::ConnectServer { message, signature } => {
                 connect_messages::add(shared, &device, &message, &signature)
@@ -1704,6 +1723,129 @@ mod tests {
                 .await
                 .is_err()
         );
+        stop.notify_waiters();
+        serving.await.unwrap().unwrap();
+    }
+
+    /// #940: a paired device reads the Node's own activity rows page by page (never a
+    /// Sensitive call's text, never a copy of another device's row), and can have them
+    /// dropped; a stranger can't.
+    #[tokio::test]
+    async fn a_paired_device_reads_and_drops_the_nodes_activity() {
+        use dn_tools::activity::{Approval, NewEntry, Outcome, Who};
+        let dir = TempDir::new("activity");
+        init(&dir.0, SecretsConfig::InsecurePlaintext);
+        let entry = |title: &str, risk| NewEntry {
+            capability_id: format!("mcp.s.{title}"),
+            title: title.into(),
+            server_id: "s".into(),
+            risk: Some(risk),
+            who: Who::Addon {
+                id: "brief".into(),
+                name: "Brief".into(),
+                job: Some("morning".into()),
+            },
+            approval: Some(Approval::Held),
+            outcome: Outcome::Done,
+            reason: None,
+            arguments: serde_json::json!({"q": title}),
+            origins: Default::default(),
+            via_device: Some("Work laptop".into()),
+        };
+        let node_key = {
+            let node = started(&dir.0).await;
+            let conn = lock(&node.db);
+            let now = dn_store::now_ms();
+            // `keep_full_text` on: the Node keeps a Sensitive call's text, and still never sends it.
+            dn_tools::activity::set_keep_full_text(&conn, true).unwrap();
+            for (i, (t, risk)) in [
+                ("one", dn_core::capability::RiskTier::Read),
+                ("two", dn_core::capability::RiskTier::Sensitive),
+                ("three", dn_core::capability::RiskTier::LowWrite),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                dn_tools::activity::record(&conn, &entry(t, risk), now + i as i64, Some("k"))
+                    .unwrap();
+            }
+            // A copy of another device's row, which the Node doesn't send on.
+            conn.execute(
+                "UPDATE tool_activity SET source = 'other' WHERE title = 'three'",
+                [],
+            )
+            .unwrap();
+            DeviceList::members(&conn).unwrap()[0].keys.ed25519
+        };
+        let phone = DeviceKeys::generate().unwrap();
+        add_device(&dir.0, &phone.public(), "Work phone");
+        let node = started(&dir.0).await;
+        let addr = node.local_addr().unwrap();
+        let stop = Arc::new(Notify::new());
+        let serving = tokio::spawn(node.serve(stop.clone()));
+
+        let ask = |after: i64, limit: u32| Message::ActivityRequest { after, limit };
+        let replies = request(addr, &phone, &node_key, &[ask(0, 1), ask(0, 100)])
+            .await
+            .unwrap();
+        let Message::Activity { rows, more } = &replies[0] else {
+            panic!("expected activity, got {replies:?}");
+        };
+        assert_eq!(
+            (rows.len(), *more),
+            (1, true),
+            "a page of one, more waiting"
+        );
+        assert_eq!(rows[0].title, "one");
+        assert_eq!(rows[0].via_device.as_deref(), Some("Work laptop"));
+        let Message::Activity { rows, more } = &replies[1] else {
+            panic!("expected activity, got {replies:?}");
+        };
+        assert_eq!(
+            rows.iter().map(|r| r.title.as_str()).collect::<Vec<_>>(),
+            ["one", "two"]
+        );
+        assert!(!more);
+        assert!(rows[0].arguments.is_some());
+        assert!(
+            rows[1].arguments.is_none(),
+            "a Sensitive call's text isn't sent"
+        );
+        assert!(rows[1].fingerprint.is_some());
+        let next = rows[0].id;
+        let replies = request(addr, &phone, &node_key, &[ask(next, 100)])
+            .await
+            .unwrap();
+        let Message::Activity { rows, .. } = &replies[0] else {
+            panic!("expected activity, got {replies:?}");
+        };
+        assert_eq!(rows.len(), 1, "only what is after the cursor");
+
+        let stranger = DeviceKeys::generate().unwrap();
+        assert!(
+            request(addr, &stranger, &node_key, &[ask(0, 10)])
+                .await
+                .is_err()
+        );
+        assert!(
+            request(addr, &stranger, &node_key, &[Message::ActivityDrop])
+                .await
+                .is_err()
+        );
+
+        let replies = request(
+            addr,
+            &phone,
+            &node_key,
+            &[Message::ActivityDrop, ask(0, 10)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(replies[0], Message::ActivityDropped { removed: 3 });
+        let Message::Activity { rows, more } = &replies[1] else {
+            panic!("expected activity, got {replies:?}");
+        };
+        assert!(rows.is_empty() && !more);
         stop.notify_waiters();
         serving.await.unwrap().unwrap();
     }
@@ -3153,6 +3295,7 @@ mod tests {
                 reason: None,
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
+                via_device: None,
             });
         assert!(
             tools
@@ -3198,6 +3341,7 @@ mod tests {
                 reason: None,
                 arguments: serde_json::json!({}),
                 origins: Default::default(),
+                via_device: None,
             });
         assert_eq!(tools.executor().activity_unrecorded(), 1);
     }
