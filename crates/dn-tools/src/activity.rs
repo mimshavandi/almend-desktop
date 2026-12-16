@@ -765,6 +765,16 @@ pub fn forget_node(conn: &Connection, node_id: &str) -> Result<usize, ActivityEr
     Ok(n)
 }
 
+/// The Node was unpaired or forgotten (a computer pairs with one): every copy of a Node's rows
+/// goes with its cursors. Returns how many rows.
+pub fn forget_all_nodes(conn: &Connection) -> Result<usize, ActivityError> {
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    let n = tx.execute("DELETE FROM tool_activity WHERE source <> 'local'", [])?;
+    tx.execute("DELETE FROM tool_activity_node", [])?;
+    tx.commit()?;
+    Ok(n)
+}
+
 /// "Delete activity": every row goes (copies of a Node's rows too) and the time is kept: each
 /// paired Node is told to drop what it holds up to then, and rows from before it are never
 /// copied back. Returns how many rows went.

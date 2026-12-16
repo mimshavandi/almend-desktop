@@ -5,6 +5,7 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import type {
   ActivityFilter,
   ActivityView,
+  NodeActivityStatus,
   FreePlanPreset,
   Region,
   VoiceSettings,
@@ -142,6 +143,8 @@ interface Commands {
   delete_all_local_data: { args: Record<string, never>; ret: null };
   list_activity: { args: { filter: ActivityFilter }; ret: ActivityView };
   delete_activity: { args: Record<string, never>; ret: null };
+  node_activity_status: { args: Record<string, never>; ret: NodeActivityStatus };
+  retry_node_activity: { args: Record<string, never>; ret: NodeActivityStatus };
   set_activity_full_text: { args: { on: boolean }; ret: null };
   local_data_summary: { args: Record<string, never>; ret: LocalDataSummary };
   report_problem: { args: { kind: ReportKind; messageId: Id | null }; ret: null };
@@ -399,6 +402,10 @@ export const api = {
   listActivity: (filter: ActivityFilter) => call("list_activity", { filter }),
   /** "Delete activity": every row, and the fingerprint key. */
   deleteActivity: () => call("delete_activity", {}),
+  /** What is known about the paired Node's activity rows (no screen uses it yet). */
+  nodeActivityStatus: () => call("node_activity_status", {}),
+  /** A try now; the status after it. */
+  retryNodeActivity: () => call("retry_node_activity", {}),
   setActivityFullText: (on: boolean) => call("set_activity_full_text", { on }),
   listMcpServers: () => call("list_mcp_servers", {}),
   /** Linux: whether the sandbox may give tool servers their own network (ADR-0021 B). */
