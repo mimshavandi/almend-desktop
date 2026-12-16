@@ -1318,15 +1318,24 @@ impl Executor {
     ///   by that token.
     /// - Otherwise `(capability, run_id, tool-call id)`: re-executing the same model call in
     ///   the same run replays; a new run never does.
-    pub fn idempotency_key(cap: &McpCapability, ctx: &CallContext, call: &ToolCall) -> String {
+    pub fn idempotency_key(
+        cap: &McpCapability,
+        ctx: &CallContext,
+        call: &ToolCall,
+        args_key: &str,
+    ) -> String {
         if let Some(field) = &cap.spec.idempotency_key_field
             && let Some(v) = call.arguments.get(field)
         {
+            // A string as it is; anything else in its canonical text, so key order and the
+            // number 5 against the string "5" can't give two keys for one value.
             let v = v
                 .as_str()
                 .map(str::to_owned)
-                .unwrap_or_else(|| v.to_string());
-            return format!("{}|{}|field:{field}={v}", cap.spec.id, ctx.scope());
+                .unwrap_or_else(|| ledger::canonical_text(v));
+            // The value may be a secret: the key holds its keyed hash (#972).
+            let h = ledger::idempotency_value_hash(args_key, &v);
+            return format!("{}|{}|field:{field}=h:{h}", cap.spec.id, ctx.scope());
         }
         format!("{}|run:{}|call:{}", cap.spec.id, ctx.run_id, call.id)
     }
@@ -1746,19 +1755,21 @@ impl Executor {
         }
 
         let is_write = cap.spec.risk != RiskTier::Read;
-        let key = is_write.then(|| Self::idempotency_key(&cap, ctx, call));
-        // A write's arguments are compared by hash, so its key comes first, and rows from
-        // before hashing are protected before anything is compared.
-        let args_key = match &key {
-            Some(_) => {
-                let k = self.ledger_key(&id)?;
-                if !self.ledger_protected.load(Ordering::SeqCst) {
-                    self.protect_ledger()?;
-                }
-                Some(k)
+        // A write's key holds a keyed hash of its idempotency value and its arguments are
+        // compared by hash, so the key comes first, and rows from before hashing are
+        // protected before anything is looked up.
+        let args_key = if is_write {
+            let k = self.ledger_key(&id)?;
+            if !self.ledger_protected.load(Ordering::SeqCst) {
+                self.protect_ledger()?;
             }
-            None => None,
+            Some(k)
+        } else {
+            None
         };
+        let key = args_key
+            .as_deref()
+            .map(|k| Self::idempotency_key(&cap, ctx, call, k));
 
         // A succeeded write replays without asking again: no new side effect happens.
         if let Some(key) = &key
@@ -1935,10 +1946,15 @@ impl Executor {
         let tag = self
             .rd(&self.tagged)
             .and_then(|t| t.get(&cap.server_id).cloned());
+        // Read again, not reused from before the approval wait: a delete-all since then has
+        // replaced the key, and the ledger key holds a hash under it.
+        let mut key = key;
+        if key.is_some() {
+            let k = self.ledger_key(&id)?;
+            key = Some(Self::idempotency_key(&cap, ctx, call, &k));
+        }
         let attempt_base = match &key {
             Some(key) => {
-                // Read again, not reused from before the approval wait: a delete-all since
-                // then has replaced the key.
                 let args_key = self.ledger_key(&id)?;
                 let (claim_key, claim_id, claim_scope) = (key.clone(), id.clone(), scope.clone());
                 let (claim_args, claim_tag, run_origins) =
