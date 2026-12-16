@@ -34,6 +34,10 @@ impl<T: SecretStore + ?Sized> SecretStore for Arc<T> {
 /// worker. Async code uses this instead of calling the store directly: a keychain call can wait
 /// for a long time (a gnome-keyring unlock prompt waits for the person), and on a runtime thread
 /// that stalls every task on it (#949).
+///
+/// If the caller is dropped while the call waits (a cancelled sign-in, say), the call is not
+/// stopped: it stays on its blocking thread until the keychain answers, and its result is
+/// discarded.
 pub async fn blocking<T: Send + 'static>(
     store: &Arc<dyn SecretStore>,
     f: impl FnOnce(&dyn SecretStore) -> Result<T, SecretError> + Send + 'static,
@@ -41,7 +45,8 @@ pub async fn blocking<T: Send + 'static>(
     let store = store.clone();
     tokio::task::spawn_blocking(move || f(&*store))
         .await
-        .map_err(|e| SecretError(format!("keychain task failed: {e}")))?
+        // A fixed text: the join error's own can carry the panic's message.
+        .map_err(|_| SecretError("keychain task failed".into()))?
 }
 
 /// [`SecretStore`] over `dn-secrets` (OS keychain). dn-tools ids (`mcp.github.token`,
@@ -194,6 +199,15 @@ mod tests {
         let got = blocking(&store, |s| s.get("mcp.x")).await;
         releaser.await.unwrap();
         assert_eq!(got.unwrap(), None);
+    }
+
+    /// A keychain call that panics comes back as a fixed message, not the panic's text.
+    #[tokio::test]
+    async fn a_panicking_keychain_call_gives_a_fixed_message() {
+        let store: Arc<dyn SecretStore> = Arc::new(MemorySecretStore::new());
+        let got: Result<(), SecretError> =
+            blocking(&store, |_| panic!("the value was hunter2")).await;
+        assert_eq!(got.unwrap_err(), SecretError("keychain task failed".into()));
     }
 
     #[tokio::test(flavor = "current_thread")]
