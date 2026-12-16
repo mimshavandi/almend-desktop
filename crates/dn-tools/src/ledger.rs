@@ -45,6 +45,9 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         // A keyed hash of the raw arguments (#968): `arguments_json` holds the redacted copy,
         // and the check that a key isn't reused with other arguments compares hashes.
         "ALTER TABLE tool_ledger_runs ADD COLUMN arguments_hash TEXT;",
+        // Set by a build that keys a field-derived call by a hash of its value (#972): a row
+        // without it (an older build wrote it) still holds the raw value in its key.
+        "ALTER TABLE tool_ledger_runs ADD COLUMN key_hashed INTEGER;",
     ]
 }
 
@@ -112,6 +115,33 @@ fn arguments_hash(args_key: &str, arguments: &serde_json::Value) -> Result<Strin
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect())
+}
+
+/// The keyed hash of a tool's idempotency value (HMAC-SHA256 under `args_key`, hex): what a
+/// key holds in place of the value, which may be a secret. A separate domain from
+/// [`arguments_hash`], so the two never match each other.
+pub fn idempotency_value_hash(args_key: &str, value: &str) -> String {
+    let k = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, args_key.as_bytes());
+    let mut text = b"idempotency-value\0".to_vec();
+    text.extend_from_slice(value.as_bytes());
+    aws_lc_rs::hmac::sign(&k, &text)
+        .as_ref()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// `v` as canonical JSON text (see [`arguments_hash`]).
+pub fn canonical_text(v: &serde_json::Value) -> String {
+    canonical(v)
+}
+
+/// Splits a field-derived key `<cap>|<scope>|field:<name>=<value>` into what comes before
+/// the value and the value; `None` for a call-id key.
+fn split_field_key(key: &str) -> Option<(&str, &str)> {
+    let at = key.find("|field:")?;
+    let eq = at + key[at..].find('=')?;
+    Some((&key[..=eq], &key[eq + 1..]))
 }
 
 /// `v` as JSON text with every object's keys in order, so the same value always hashes the
@@ -309,8 +339,8 @@ pub fn claim_tagged(
             tx.execute(
                 "INSERT INTO tool_ledger_runs
                    (idempotency_key, capability_id, conversation_id, arguments_json, status,
-                    attempts, created_at_ms, updated_at_ms, origins, arguments_hash)
-                 VALUES (?1, ?2, ?3, ?4, 'running', 1, ?5, ?5, ?6, ?7)",
+                    attempts, created_at_ms, updated_at_ms, origins, arguments_hash, key_hashed)
+                 VALUES (?1, ?2, ?3, ?4, 'running', 1, ?5, ?5, ?6, ?7, 1)",
                 params![
                     key,
                     capability_id,
@@ -540,8 +570,44 @@ pub fn protect_legacy(conn: &Connection, args_key: &str) -> Result<usize, Ledger
             params![key, args, hash, out, error.as_deref().map(redacted_error)],
         )?;
     }
+    // Keys made from a field's raw value (#972): the value is replaced by its keyed hash.
+    // Rows an older build wrote have no `key_hashed`, including ones written after a
+    // downgrade, so each run finds them again.
+    let field_keys: Vec<(String, String)> = tx
+        .prepare(
+            "SELECT idempotency_key, capability_id FROM tool_ledger_runs
+             WHERE key_hashed IS NULL AND idempotency_key LIKE '%|field:%'",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_, _>>()?;
+    let mut rekeyed = 0;
+    for (key, cap) in field_keys {
+        let Some((head, value)) = split_field_key(&key) else {
+            continue;
+        };
+        let new = format!("{head}h:{}", idempotency_value_hash(args_key, value));
+        let taken: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM tool_ledger_runs WHERE idempotency_key = ?1)",
+            [&new],
+            |r| r.get(0),
+        )?;
+        // The hashed row of the same call already exists (an older build wrote this one after
+        // a downgrade): this one moves to a key nothing asks for, keeping its status, so an
+        // unknown outcome still blocks. Never replaces the other.
+        let new = if taken {
+            format!("{cap}|removed:{}", dn_core::Id::new())
+        } else {
+            new
+        };
+        tx.execute(
+            "UPDATE tool_ledger_runs SET idempotency_key = ?2, key_hashed = 1
+             WHERE idempotency_key = ?1",
+            params![key, new],
+        )?;
+        rekeyed += 1;
+    }
     tx.commit()?;
-    Ok(rows.len())
+    Ok(rows.len() + rekeyed)
 }
 
 /// Empties the write-ahead log, where the pages from before a rewrite still sit. `false`
@@ -1076,6 +1142,121 @@ mod tests {
         ));
         // Nothing left to do the second time.
         assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 0);
+    }
+
+    /// A row as an older build stored it: raw value in the key, hashed arguments, no
+    /// `key_hashed`.
+    fn old_field_row(db: &Connection, key: &str, status: &str, args: &serde_json::Value) {
+        db.execute(
+            "INSERT INTO tool_ledger_runs (idempotency_key, capability_id, conversation_id,
+                arguments_json, arguments_hash, status, output_json, attempts, created_at_ms,
+                updated_at_ms)
+             VALUES (?1, 'cap', 'c', ?2, ?3, ?4, '\"done\"', 1, 1, 1)",
+            params![
+                key,
+                redacted_arguments(args).unwrap().to_string(),
+                arguments_hash(TEST_KEY, args).unwrap(),
+                status
+            ],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn a_key_made_from_a_raw_idempotency_value_is_rewritten_once_to_its_hash() {
+        let db = test_db();
+        let t = token();
+        let old = format!("cap|c|field:request_id={t}");
+        let args = json!({"request_id": t});
+        old_field_row(&db, &old, "succeeded", &args);
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 1);
+        let new = format!(
+            "cap|c|field:request_id=h:{}",
+            idempotency_value_hash(TEST_KEY, &t)
+        );
+        assert!(get(&db, &old).unwrap().is_none());
+        assert_eq!(get(&db, &new).unwrap().unwrap().output, Some(json!("done")));
+        let all: String = db
+            .query_row(
+                "SELECT group_concat(idempotency_key || arguments_json) FROM tool_ledger_runs",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(!all.contains(&t));
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 0);
+        // A value that merely looks like a hash is still rewritten: the marker decides, not
+        // the key's shape.
+        let shaped = format!("h:{}", "a".repeat(64));
+        let looks = format!("cap|c|field:request_id={shaped}");
+        old_field_row(&db, &looks, "succeeded", &json!({"request_id": shaped}));
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 1);
+        assert!(get(&db, &looks).unwrap().is_none());
+        // A hashed row a new build wrote, with `=` in the field name, is left alone.
+        let odd = format!(
+            "cap|c|field:a=b=h:{}",
+            idempotency_value_hash(TEST_KEY, "v")
+        );
+        claim(&db, TEST_KEY, &odd, "cap", "c", &json!({})).unwrap();
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 0);
+        assert!(get(&db, &odd).unwrap().is_some());
+    }
+
+    /// New build wrote the hashed row, an older one (after a downgrade) wrote the raw-key row
+    /// of the same call, then the new build starts again: the old row moves aside, nothing
+    /// fails, and the hashed row is the one that replays.
+    #[test]
+    fn a_raw_key_row_whose_hashed_twin_exists_moves_aside_and_the_ledger_keeps_working() {
+        let db = test_db();
+        let t = token();
+        let args = json!({"request_id": t});
+        let new = format!(
+            "cap|c|field:request_id=h:{}",
+            idempotency_value_hash(TEST_KEY, &t)
+        );
+        claim(&db, TEST_KEY, &new, "cap", "c", &args).unwrap();
+        succeed(&db, &new, &json!("first")).unwrap();
+        let old = format!("cap|c|field:request_id={t}");
+        old_field_row(&db, &old, "unknown", &args);
+        // Another, plain legacy row in the same pass still gets its protection.
+        db.execute(
+            "INSERT INTO tool_ledger_runs (idempotency_key, capability_id, conversation_id,
+                arguments_json, status, attempts, created_at_ms, updated_at_ms)
+             VALUES ('plain', 'cap', 'c', ?1, 'failed', 1, 1, 1)",
+            [json!({"body": t}).to_string()],
+        )
+        .unwrap();
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 2);
+        assert!(get(&db, &old).unwrap().is_none(), "the raw key is gone");
+        assert_eq!(
+            get(&db, &new).unwrap().unwrap().output,
+            Some(json!("first"))
+        );
+        let (a, _, h) = stored(&db, "plain");
+        assert!(!a.contains(&t) && h.is_some());
+        let moved: (String, String) = db
+            .query_row(
+                "SELECT idempotency_key, status FROM tool_ledger_runs
+                 WHERE idempotency_key LIKE 'cap|removed:%'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .unwrap();
+        assert_eq!(moved.1, "unknown", "its status is kept, so it still blocks");
+        assert!(!moved.0.contains(&t));
+        assert_eq!(protect_legacy(&db, TEST_KEY).unwrap(), 0);
+    }
+
+    #[test]
+    fn the_value_hash_is_not_the_arguments_hash_of_the_same_text() {
+        // A value whose text is exactly the canonical text of some arguments.
+        let obj = json!({"a": 1});
+        let text = canonical_text(&obj);
+        assert_eq!(text, r#"{"a":1}"#);
+        assert_ne!(
+            idempotency_value_hash(TEST_KEY, &text),
+            arguments_hash(TEST_KEY, &obj).unwrap()
+        );
     }
 
     #[test]
