@@ -1578,6 +1578,7 @@ mod tests {
             Arc::new(gate),
             Arc::new(std::sync::Mutex::new(ledger)),
         ));
+        exec.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
         st.executor = Some(Arc::clone(&exec));
         (Arc::new(st), exec, keys, rx)
     }

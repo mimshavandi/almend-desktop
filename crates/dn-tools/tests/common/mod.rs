@@ -49,7 +49,9 @@ pub fn executor_with_ledger() -> (
 ) {
     let (gate, rx) = ApprovalGate::new(8);
     let db = ledger_db();
-    (Arc::new(Executor::new(Arc::new(gate), db.clone())), rx, db)
+    let exec = Executor::new(Arc::new(gate), db.clone());
+    exec.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
+    (Arc::new(exec), rx, db)
 }
 
 /// Context for conversation `conv` in a fixed run (one run per test unless a test says so).

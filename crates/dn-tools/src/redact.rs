@@ -184,12 +184,12 @@ fn within_budget(text: &str, budget: &mut usize) -> String {
     }
 }
 
-fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize) -> Option<()> {
+fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize, names: bool) -> Option<()> {
     match v {
         Value::String(s) => *s = redact_text(&within_budget(s, budget), rules)?,
         Value::Array(a) => {
             for x in a {
-                walk(x, rules, budget)?;
+                walk(x, rules, budget, names)?;
             }
         }
         Value::Object(m) => {
@@ -197,10 +197,10 @@ fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize) -> Option<()> {
             for (k, mut x) in std::mem::take(m) {
                 // A name that says it holds a secret blanks everything under it; a token
                 // used as a name is replaced too.
-                if is_secret_name(&k) {
+                if names && is_secret_name(&k) {
                     blank(&mut x, is_numeric_secret_name(&k));
                 } else {
-                    walk(&mut x, rules, budget)?;
+                    walk(&mut x, rules, budget, names)?;
                 }
                 out.insert(redact_text(&within_budget(&k, budget), rules)?, x);
             }
@@ -214,7 +214,14 @@ fn walk(v: &mut Value, rules: &[Regex], budget: &mut usize) -> Option<()> {
 /// `v` with secrets removed (see the module), or `None` when that couldn't be done: keep
 /// nothing then.
 pub fn redact(mut v: Value) -> Option<Value> {
-    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone())?;
+    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone(), true)?;
+    Some(v)
+}
+
+/// `v` with only known token shapes replaced; names are not looked at, so a field called
+/// `next_page_token` keeps its value. For output that is stored to be replayed.
+pub fn redact_tokens(mut v: Value) -> Option<Value> {
+    walk(&mut v, rules()?, &mut SCAN_BUDGET.clone(), false)?;
     Some(v)
 }
 
