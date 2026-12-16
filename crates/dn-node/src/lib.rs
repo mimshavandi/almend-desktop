@@ -3108,6 +3108,26 @@ mod tests {
         assert_eq!(*entry.extras.lock().unwrap(), SignedExtras::default());
     }
 
+    /// The executor's ledger hashes a write's arguments under a key in the Node's keystore: with
+    /// no key store every idempotent write would fail.
+    #[test]
+    fn the_connect_executor_has_a_key_store_for_the_ledger() {
+        let conn = dn_store::open_in_memory(&[]).unwrap();
+        let ledger = dn_store::open_in_memory(&[dn_store::MigrationSet::new(
+            "tool_ledger",
+            dn_tools::migrations(),
+        )])
+        .unwrap();
+        let tools = connect_tools::ConnectTools::new(
+            Arc::new(Mutex::new(conn)),
+            ledger,
+            Arc::new(dn_secrets::MemoryStore::default()),
+            DeviceKeys::generate().unwrap().id(),
+        );
+        // Makes the key (there is no row yet) and finds no old row to protect.
+        assert_eq!(tools.executor().protect_ledger().unwrap(), 0);
+    }
+
     /// An add-on may use a Connect server's tools only while its consent in force holds the
     /// origin `mcp:<server>`: not without it, not for another server, not after it is taken
     /// away.

@@ -84,6 +84,10 @@ pub struct JobCall {
 
 /// Keychain id of the activity list's fingerprint key.
 const ACTIVITY_KEY_ID: &str = "activity.fingerprint_key";
+/// The keychain entry of the key that hashes a write's arguments for the ledger (#968). Not
+/// the activity key: "Delete activity" replaces that one, and the ledger's hashes must keep
+/// matching until the ledger itself is deleted.
+const LEDGER_KEY_ID: &str = "ledger.arguments_key";
 
 /// What a call learned about itself on the way, for the activity list.
 #[derive(Default)]
@@ -250,6 +254,10 @@ pub struct Executor {
     activity_unrecorded: Arc<std::sync::atomic::AtomicU64>,
     /// Writes the activity rows, off the call path, on a connection of its own.
     activity: Arc<crate::activity_writer::Shared>,
+    /// Whether rows from before arguments were hashed have been protected ([`Self::protect_ledger`]).
+    ledger_protected: AtomicBool,
+    /// The ledger's arguments key, once read from the keychain.
+    ledger_key_cache: Mutex<Option<String>>,
     retry: RetryPolicy,
     diagnostics: Arc<Mutex<std::collections::VecDeque<ToolDiagnostic>>>,
     /// Set for good when a lock is found poisoned (#145): the maps behind it, and with them
@@ -585,6 +593,8 @@ impl Executor {
             activity_key_lock: Mutex::new(()),
             activity_unrecorded: activity_unrecorded.clone(),
             activity: crate::activity_writer::Shared::new(activity_unrecorded, diagnostics.clone()),
+            ledger_protected: AtomicBool::new(false),
+            ledger_key_cache: Mutex::new(None),
             retry: RetryPolicy::default(),
             diagnostics,
             unavailable: AtomicBool::new(false),
@@ -1726,6 +1736,18 @@ impl Executor {
 
         let is_write = cap.spec.risk != RiskTier::Read;
         let key = is_write.then(|| Self::idempotency_key(&cap, ctx, call));
+        // A write's arguments are compared by hash, so its key comes first, and rows from
+        // before hashing are protected before anything is compared.
+        let args_key = match &key {
+            Some(_) => {
+                let k = self.ledger_key(&id)?;
+                if !self.ledger_protected.load(Ordering::SeqCst) {
+                    self.protect_ledger()?;
+                }
+                Some(k)
+            }
+            None => None,
+        };
 
         // A succeeded write replays without asking again: no new side effect happens.
         if let Some(key) = &key
@@ -1735,7 +1757,20 @@ impl Executor {
                     .await?
             }
         {
-            if e.arguments != call.arguments
+            let differs = {
+                let (key, args_key, arguments) =
+                    (key.clone(), args_key.clone(), call.arguments.clone());
+                self.ledger_blocking(&id, move |c| {
+                    ledger::arguments_differ(
+                        c,
+                        args_key.as_deref().unwrap_or_default(),
+                        &key,
+                        &arguments,
+                    )
+                })
+                .await?
+            };
+            if differs
                 && matches!(
                     e.status,
                     ledger::RunStatus::Succeeded | ledger::RunStatus::Unknown
@@ -1891,6 +1926,9 @@ impl Executor {
             .and_then(|t| t.get(&cap.server_id).cloned());
         let attempt_base = match &key {
             Some(key) => {
+                // Read again, not reused from before the approval wait: a delete-all since
+                // then has replaced the key.
+                let args_key = self.ledger_key(&id)?;
                 let (claim_key, claim_id, claim_scope) = (key.clone(), id.clone(), scope.clone());
                 let (claim_args, claim_tag, run_origins) =
                     (call.arguments.clone(), tag.clone(), ctx.origins.clone());
@@ -1908,6 +1946,7 @@ impl Executor {
                         .union(&run_origins);
                         ledger::claim_tagged(
                             c,
+                            &args_key,
                             &claim_key,
                             &claim_id,
                             &claim_scope,
@@ -2076,6 +2115,13 @@ impl Executor {
     /// Deletes the whole ledger ("Delete all local data").
     pub fn forget_all(&self) -> Result<usize, CoreError> {
         self.tokens.clear();
+        // The cache is held from here to the key's removal: no write can claim a row under
+        // the old key (or re-read it) between the ledger delete and the key delete.
+        let mut cached = self
+            .ledger_key_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        *cached = None;
         // The key goes first, then the epoch moves on: a call that read the old key started
         // before the epoch changed, so its row is dropped; a later one reads a new key.
         let key_removed = self.remove_activity_key();
@@ -2086,9 +2132,13 @@ impl Executor {
         let rows = self.with_ledger("activity", |c| {
             activity::delete_everything(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         });
+        // The key that hashed the arguments goes with the ledger, whatever the deletes did.
+        let ledger_key_removed = self.delete_keychain_key(LEDGER_KEY_ID);
+        drop(cached);
         let n = n?;
         rows?;
         key_removed?;
+        ledger_key_removed?;
         self.activity_unrecorded
             .store(0, std::sync::atomic::Ordering::SeqCst);
         Ok(n)
@@ -2104,20 +2154,96 @@ impl Executor {
     /// The fingerprint key; made on first use when `create`. `None` without a store or when
     /// the keychain fails: a Sensitive row then has no fingerprint (never a weaker one).
     fn activity_key(&self, create: bool) -> Option<String> {
+        self.keychain_key(ACTIVITY_KEY_ID, create)
+    }
+
+    fn keychain_key(&self, id: &str, create: bool) -> Option<String> {
         let store = self.activity_keys.lock().ok()?.clone()?;
         let _one_at_a_time = self.activity_key_lock.lock().ok()?;
-        match store.get(ACTIVITY_KEY_ID) {
+        match store.get(id) {
             Ok(Some(k)) => Some(k),
             Ok(None) if create => {
                 let k = activity::new_fingerprint_key().ok()?;
-                store.set(ACTIVITY_KEY_ID, &k).ok()?;
+                store.set(id, &k).ok()?;
                 Some(k)
             }
             _ => None,
         }
     }
 
+    /// The key that hashes a write's arguments, kept in memory once read. Without it (no key
+    /// store, or the keychain fails) the write is refused: nothing is stored unhashed. A key
+    /// is made only when no row has a hash yet: a keychain that merely failed to return the
+    /// key must not be answered with a new one, which no old row would match.
+    fn ledger_key(&self, cap_id: &str) -> Result<String, ToolError> {
+        let refuse = |why: &str| {
+            ToolError::new(cap_id, ToolErrorKind::Ledger, why).with_model_message(
+                "This write didn't run: the app can't record it safely right now.",
+            )
+        };
+        let mut cached = self
+            .ledger_key_cache
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        if let Some(k) = cached.as_ref() {
+            return Ok(k.clone());
+        }
+        let store = self
+            .activity_keys
+            .lock()
+            .ok()
+            .and_then(|s| s.clone())
+            .ok_or_else(|| refuse("no key to protect this call's arguments (no key store)"))?;
+        let _one_at_a_time = self
+            .activity_key_lock
+            .lock()
+            .map_err(|_| refuse("key lock poisoned"))?;
+        let key = match store.get(LEDGER_KEY_ID) {
+            Ok(Some(k)) => k,
+            Ok(None) => {
+                if self.with_ledger(cap_id, ledger::has_hashed_rows)? {
+                    return Err(refuse("the key protecting tool history is missing"));
+                }
+                let k = activity::new_fingerprint_key()
+                    .map_err(|e| refuse(&format!("no new key: {e}")))?;
+                store
+                    .set(LEDGER_KEY_ID, &k)
+                    .map_err(|e| refuse(&format!("the keychain didn't keep the key: {e}")))?;
+                // What the keychain holds is what is used.
+                match store.get(LEDGER_KEY_ID) {
+                    Ok(Some(back)) if back == k => k,
+                    _ => return Err(refuse("the keychain didn't return the key it was given")),
+                }
+            }
+            Err(e) => return Err(refuse(&format!("the keychain couldn't be read: {e}"))),
+        };
+        *cached = Some(key.clone());
+        Ok(key)
+    }
+
+    /// Redacts and hashes the ledger rows stored before arguments were hashed (#968), once
+    /// the key is there. Run at start; a write that finds it undone runs it first.
+    pub fn protect_ledger(&self) -> Result<usize, ToolError> {
+        let key = self.ledger_key("ledger")?;
+        let n = self.with_ledger("ledger", |c| ledger::protect_legacy(c, &key))?;
+        if n > 0 && !self.with_ledger("ledger", ledger::clear_log)? {
+            // The rows are rewritten; only the log still holds the old pages. Say so.
+            self.record_diagnostic(&ToolError::new(
+                "ledger",
+                ToolErrorKind::Ledger,
+                "old tool-history rows were protected, but the log still holds their old pages until a reader lets go",
+            ));
+        }
+        self.ledger_protected
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(n)
+    }
+
     fn remove_activity_key(&self) -> Result<(), ToolError> {
+        self.delete_keychain_key(ACTIVITY_KEY_ID)
+    }
+
+    fn delete_keychain_key(&self, id: &str) -> Result<(), ToolError> {
         let Some(store) = self.activity_keys.lock().ok().and_then(|s| s.clone()) else {
             return Ok(());
         };
@@ -2125,7 +2251,7 @@ impl Executor {
             .activity_key_lock
             .lock()
             .unwrap_or_else(|p| p.into_inner());
-        store.delete(ACTIVITY_KEY_ID).map_err(|e| {
+        store.delete(id).map_err(|e| {
             ToolError::new(
                 "activity",
                 ToolErrorKind::Ledger,
@@ -2574,6 +2700,7 @@ mod busy_retry_tests {
     fn claim_row(c: &rusqlite::Connection) -> Result<ledger::Claim, ledger::LedgerError> {
         ledger::claim_tagged(
             c,
+            "test-key",
             "k",
             "cap",
             "scope",

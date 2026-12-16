@@ -496,6 +496,10 @@ impl AppState {
         if let Err(e) = executor.sweep_activity() {
             tracing::warn!("could not sweep the activity list: {}", e.developer_message);
         }
+        // Ledger rows from before arguments were hashed: redacted once, now the key is there.
+        if let Err(e) = executor.protect_ledger() {
+            tracing::warn!("could not protect the ledger rows: {}", e.developer_message);
+        }
         // Incognito chats left from an earlier session (a crash, or quitting): gone with their
         // artifacts and files, before sync, the knowledge index or memory start (#346). Their
         // rows leave no tombstone, so they're forgotten here rather than below.
@@ -1988,7 +1992,8 @@ mod tests {
             let l = dn_store::open_connection(&path).unwrap();
             let args = serde_json::json!({});
             for (key, conv) in [("done", gone.id), ("unk", gone.id), ("live", kept.id)] {
-                dn_tools::ledger::claim(&l, key, "cap", &format!("conv:{conv}"), &args).unwrap();
+                dn_tools::ledger::claim(&l, "test-key", key, "cap", &format!("conv:{conv}"), &args)
+                    .unwrap();
             }
             dn_tools::ledger::succeed(&l, "done", &serde_json::json!("ok")).unwrap();
             dn_tools::ledger::mark_unknown(&l, "unk", "cancelled").unwrap();
@@ -2000,7 +2005,8 @@ mod tests {
                 [old.to_string()],
             )
             .unwrap();
-            dn_tools::ledger::claim(&l, "old", "cap", &format!("conv:{old}"), &args).unwrap();
+            dn_tools::ledger::claim(&l, "test-key", "old", "cap", &format!("conv:{old}"), &args)
+                .unwrap();
             dn_tools::ledger::succeed(&l, "old", &serde_json::json!("ok")).unwrap();
             (gone, kept)
         };
@@ -2617,6 +2623,7 @@ mod tests {
             let exec = st.executor.clone().unwrap();
             let keys = dn_tools::DnSecrets(Arc::clone(&st.keys.store));
             dn_tools::SecretStore::set(&keys, "activity.fingerprint_key", "k").unwrap();
+            dn_tools::SecretStore::set(&keys, "ledger.arguments_key", "k").unwrap();
             exec.with_activity_connection(|c| {
                 seed_activity(c, Id::new(), dn_store::now_ms());
                 dn_tools::activity::set_keep_full_text(c, true).unwrap();
@@ -2628,6 +2635,11 @@ mod tests {
             });
             assert!(
                 dn_tools::SecretStore::get(&keys, "activity.fingerprint_key")
+                    .unwrap()
+                    .is_none()
+            );
+            assert!(
+                dn_tools::SecretStore::get(&keys, "ledger.arguments_key")
                     .unwrap()
                     .is_none()
             );
