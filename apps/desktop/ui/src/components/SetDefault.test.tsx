@@ -9,9 +9,13 @@ afterEach(cleanup);
 const slot = (slot_id: string, label: string, capability: "chat" | "embedding"): SlotInfo =>
   ({ slot_id, label, description: "", capability }) as SlotInfo;
 
-function catalog(slots: Record<string, string>, caps: ("chat" | "embedding")[] = ["chat"]): ModelCatalog {
+function catalog(
+  slots: Record<string, string>,
+  caps: ("chat" | "embedding")[] = ["chat"],
+  source: "local" | "byok" = "local",
+): ModelCatalog {
   return {
-    models: [{ model_ref: "local:m", label: "M", source: "local", capabilities: caps, available: true, note: null }],
+    models: [{ model_ref: "local:m", label: "M", source, capabilities: caps, available: true, note: null }],
     slots: [slot("chat", "Chat", "chat"), slot("fast", "Background", "chat"), slot("embed", "Project search", "embedding")],
     settings: { slots },
     providers: [],
@@ -62,4 +66,50 @@ describe("SetDefault", () => {
     expect(screen.queryAllByRole("button")).toHaveLength(0);
     expect(screen.getByText("Default for Background")).toBeTruthy();
   });
+
+  it("the menu works from the keyboard: arrows move, Esc closes it, focus returns to the trigger", async () => {
+    const chosen: string[] = [];
+    ui(catalog({}), chosen);
+    const trigger = screen.getByRole("button", { name: "Set as default (Qwen3 8B)" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+    fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
+    await waitFor(() => expect(document.activeElement).toBe(items[1]));
+    fireEvent.keyDown(items[1]!, { key: "ArrowUp" });
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+    fireEvent.keyDown(items[0]!, { key: "Escape" });
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    expect(chosen).toEqual([]);
+  });
+
+  it("Enter on the highlighted item chooses it", async () => {
+    const chosen: string[] = [];
+    ui(catalog({}), chosen);
+    const trigger = screen.getByRole("button", { name: "Set as default (Qwen3 8B)" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    const items = await screen.findAllByRole("menuitem");
+    fireEvent.keyDown(items[0]!, { key: "ArrowDown" });
+    await waitFor(() => expect(document.activeElement).toBe(items[1]));
+    fireEvent.keyDown(items[1]!, { key: "Enter" });
+    expect(chosen).toEqual(["fast local:m"]);
+  });
+
+  it("a chat model is offered Chat and Background, never Project search", async () => {
+    ui(catalog({}, ["chat"]), []);
+    const trigger = screen.getByRole("button", { name: "Set as default (Qwen3 8B)" });
+    trigger.focus();
+    fireEvent.keyDown(trigger, { key: "Enter" });
+    expect((await screen.findAllByRole("menuitem")).map((i) => i.textContent)).toEqual(["Chat", "Background"]);
+    expect(screen.queryByRole("menuitem", { name: "Project search" })).toBeNull();
+  });
+
+  it("Project search is for models on this device: an embedding model from a provider gets no control", () => {
+    ui(catalog({}, ["embedding"], "byok"), []);
+    expect(screen.queryAllByRole("button")).toHaveLength(0);
+  });
 });
+
