@@ -64,7 +64,9 @@ pub const PROTOCOL_MAJOR: u16 = 1;
 ///   Node" §3a), and `HeldItem.origins`.
 /// - 8: a redaction of a message the peer already holds is applied by the Node and by
 ///   devices (ADR-0022); an older peer skips it.
-pub const PROTOCOL_MINOR: u16 = 8;
+/// - 9: the Node's activity rows (`ActivityRequest`, `Activity`, `ActivityDrop`,
+///   `ActivityDropped`; #940).
+pub const PROTOCOL_MINOR: u16 = 9;
 /// The first minor that applies a removal sent after the message: a device sends its earlier
 /// removals again once the Node it talks to is at this minor or later.
 pub const REMOVAL_MINOR: u16 = 8;
@@ -82,6 +84,13 @@ pub const CONNECT_MINOR: u16 = 6;
 /// The first minor with the Node's sign-in messages ([`send_connect_signin`],
 /// [`send_connect_callback`]).
 pub const CONNECT_SIGNIN_MINOR: u16 = 7;
+/// The first minor with the activity messages ([`request_activity`],
+/// [`send_activity_drop`]).
+pub const ACTIVITY_MINOR: u16 = 9;
+/// Most rows one `Activity` page carries, and the most bytes of them (a frame is
+/// [`MAX_FRAME`] until sync is allowed).
+pub const ACTIVITY_PAGE_ROWS: usize = 25;
+pub const ACTIVITY_PAGE_BYTES: usize = 48 * 1024;
 /// What [`Channel::recv`] reports for a frame that isn't a message this side knows.
 pub const UNREADABLE: &str = "unreadable message";
 /// Largest frame accepted, in bytes.
@@ -351,6 +360,35 @@ pub enum Message {
     /// The held calls waiting, oldest first.
     Held {
         items: Vec<HeldItem>,
+    },
+    /// A current member asks for the Node's activity rows with an id above `after`, oldest
+    /// first (minor 9). Read-only.
+    ActivityRequest {
+        after: i64,
+        limit: u32,
+    },
+    /// A page of the Node's activity rows, as stored (already redacted: no secret, and a
+    /// Sensitive call's fingerprint only). `more` is true when rows past the page remain.
+    Activity {
+        rows: Vec<NodeActivityRow>,
+        more: bool,
+        /// The Node's clock, so a desktop can tell when it is far off (0: not sent).
+        #[serde(default)]
+        now_ms: i64,
+    },
+    /// A current member asks the Node to delete its activity rows up to the Delete, which
+    /// was `age_ms` ago by the desktop's clock (minor 9): Delete activity on a desktop. The
+    /// Node cuts at its own now minus that age, so the clocks needn't agree; rows it wrote
+    /// after stay.
+    ActivityDrop {
+        age_ms: i64,
+    },
+    /// The rows were deleted.
+    ActivityDropped {
+        removed: u64,
+        /// The highest id among the Node's own rows it dropped (0: none): the desktop
+        /// passes them by id.
+        up_to_id: i64,
     },
     /// A current member asks for the Node's Connect servers (minor 6). Read-only.
     ConnectServersRequest,
@@ -810,6 +848,34 @@ pub fn unreadable_refusal() -> Message {
     }
 }
 
+/// One of the Node's activity rows on the wire (#940). `id` is the Node's row id: the cursor
+/// a desktop asks the next page with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeActivityRow {
+    pub id: i64,
+    /// Unix milliseconds, the Node's clock.
+    pub at_ms: i64,
+    pub capability_id: String,
+    pub title: String,
+    pub server_id: String,
+    pub risk: String,
+    pub who_kind: String,
+    pub who_id: Option<String>,
+    pub who_name: Option<String>,
+    pub job_name: Option<String>,
+    pub approval: Option<String>,
+    /// The device that answered a held call (its name when it answered).
+    #[serde(default)]
+    pub via_device: Option<String>,
+    pub result: String,
+    pub reason: Option<String>,
+    pub arguments: Option<String>,
+    pub fingerprint: Option<String>,
+    /// The origins of a service with a data rule, as stored.
+    #[serde(default)]
+    pub origins: Option<String>,
+}
+
 /// A Connect server on the Node, as a device shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeConnectServer {
@@ -967,6 +1033,52 @@ pub async fn request_connect_servers<S: AsyncRead + AsyncWrite + Unpin>(
         Message::ConnectServers { servers } => Ok(servers),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
         _ => Err(SyncError::Protocol("expected the Node's Connect servers")),
+    }
+}
+
+fn activity_supported<S>(channel: &Channel<S>) -> Result<()> {
+    if channel.peer_minor < ACTIVITY_MINOR {
+        return Err(SyncError::NodeTooOld {
+            major: PROTOCOL_MAJOR,
+            minor: channel.peer_minor,
+        });
+    }
+    Ok(())
+}
+
+/// A device asks the Node on `channel` for activity rows with an id above `after`. A Node
+/// below [`ACTIVITY_MINOR`] is never asked: [`SyncError::NodeTooOld`]. The rows, whether more
+/// remain, and the Node's clock (0: not sent).
+pub async fn request_activity<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    after: i64,
+    limit: u32,
+) -> Result<(Vec<NodeActivityRow>, bool, i64)> {
+    activity_supported(channel)?;
+    channel
+        .send(&Message::ActivityRequest { after, limit })
+        .await?;
+    match channel.recv().await? {
+        Message::Activity { rows, more, now_ms } => Ok((rows, more, now_ms)),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol("expected the Node's activity rows")),
+    }
+}
+
+/// A device asks the Node to delete its activity rows up to a Delete made `age_ms` ago. How
+/// many it deleted, and the highest row id among them.
+pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
+    channel: &mut Channel<S>,
+    age_ms: i64,
+) -> Result<(u64, i64)> {
+    activity_supported(channel)?;
+    channel.send(&Message::ActivityDrop { age_ms }).await?;
+    match channel.recv().await? {
+        Message::ActivityDropped { removed, up_to_id } => Ok((removed, up_to_id)),
+        Message::Refused { reason } => Err(SyncError::Refused(reason)),
+        _ => Err(SyncError::Protocol(
+            "expected the Node's answer to an activity drop",
+        )),
     }
 }
 
@@ -1810,6 +1922,84 @@ mod tests {
                 e.to_string(),
                 "the Node runs an older version (protocol 1.1). Update it to manage its add-ons"
             );
+        }
+        assert!(next.is_err(), "nothing was sent: {next:?}");
+    }
+
+    #[test]
+    fn the_activity_messages_keep_their_wire_shape() {
+        let req = Message::ActivityRequest {
+            after: 7,
+            limit: 25,
+        };
+        let text = serde_json::to_string(&req).unwrap();
+        assert_eq!(text, r#"{"type":"activity_request","after":7,"limit":25}"#);
+        assert_eq!(serde_json::from_str::<Message>(&text).unwrap(), req);
+        let dropped = Message::ActivityDropped {
+            removed: 3,
+            up_to_id: 8,
+        };
+        let text = serde_json::to_string(&dropped).unwrap();
+        assert_eq!(
+            text,
+            r#"{"type":"activity_dropped","removed":3,"up_to_id":8}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&Message::ActivityDrop { age_ms: 9 }).unwrap(),
+            r#"{"type":"activity_drop","age_ms":9}"#
+        );
+        // An older minor-9 Node's reply has no clock: it reads as 0, which the desktop skips.
+        let old: Message =
+            serde_json::from_str(r#"{"type":"activity","rows":[],"more":false}"#).unwrap();
+        assert_eq!(
+            old,
+            Message::Activity {
+                rows: Vec::new(),
+                more: false,
+                now_ms: 0
+            }
+        );
+        // A row from a Node that doesn't know `via_device` or `origins` still reads.
+        let row: NodeActivityRow = serde_json::from_str(
+            r#"{"id":1,"at_ms":2,"capability_id":"c","title":"t","server_id":"s","risk":"Read","who_kind":"chat","who_id":null,"who_name":null,"job_name":null,"approval":null,"result":"done","reason":null,"arguments":null,"fingerprint":null}"#,
+        )
+        .unwrap();
+        assert_eq!((row.via_device, row.origins), (None, None));
+    }
+
+    /// A Node below minor 9 is never asked for activity (nothing is sent).
+    #[tokio::test]
+    async fn a_node_without_the_activity_messages_is_not_asked() {
+        let node = DeviceKeys::generate().unwrap();
+        let node_key = node.public().ed25519;
+        let laptop = DeviceKeys::generate().unwrap();
+        let (a, b) = pipe();
+        let old_node = async {
+            let tls = TlsAcceptor::from(Arc::new(server_config(&node).unwrap()))
+                .accept(b)
+                .await
+                .unwrap();
+            let mut ch = Channel::open(TlsStream::Server(tls)).unwrap();
+            ch.recv().await.unwrap();
+            ch.send(&Message::Hello {
+                protocol: PROTOCOL.into(),
+                major: PROTOCOL_MAJOR,
+                minor: ACTIVITY_MINOR - 1,
+            })
+            .await
+            .unwrap();
+            ch.recv().await
+        };
+        let device = async {
+            let mut ch = connect(a, &laptop, &node_key).await.unwrap();
+            let asked = request_activity(&mut ch, 0, 10).await.unwrap_err();
+            let dropped = send_activity_drop(&mut ch, 1).await.unwrap_err();
+            ch.close().await.unwrap();
+            (asked, dropped)
+        };
+        let (next, (asked, dropped)) = tokio::join!(old_node, device);
+        for e in [asked, dropped] {
+            assert!(matches!(e, SyncError::NodeTooOld { .. }), "{e}");
         }
         assert!(next.is_err(), "nothing was sent: {next:?}");
     }

@@ -148,6 +148,8 @@ const COMMANDS: &[&str] = &[
     "list_unknown_outcomes",
     "list_activity",
     "delete_activity",
+    "node_activity_status",
+    "retry_node_activity",
     "set_activity_full_text",
     "resolve_unknown_outcome",
     "list_artifacts",

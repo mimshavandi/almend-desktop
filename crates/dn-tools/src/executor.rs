@@ -45,6 +45,8 @@ pub struct CallContext {
     /// What the calling run has read from connected services (ADR-0022 Amendment A): an
     /// add-on tool called from it starts with that, so it can't drop the tag.
     pub origins: dn_core::origin::Origins,
+    /// For a held call a device answered: that device's name when it answered (#940).
+    pub via_device: Option<String>,
 }
 
 /// Who a call comes from.
@@ -140,6 +142,7 @@ impl CallContext {
             allowed_tools: Vec::new(),
             approval: None,
             origins: Default::default(),
+            via_device: None,
         }
     }
 
@@ -153,7 +156,14 @@ impl CallContext {
             allowed_tools: inherited,
             approval: None,
             origins: Default::default(),
+            via_device: None,
         }
+    }
+
+    /// The device that answered the held call this runs, by its name then.
+    pub fn with_via_device(mut self, name: String) -> Self {
+        self.via_device = Some(name);
+        self
     }
 
     /// The calling run's origins (ADR-0022 Amendment A).
@@ -1548,6 +1558,7 @@ impl Executor {
             reason,
             arguments,
             origins: ctx.origins.clone(),
+            via_device: ctx.via_device.clone(),
         };
         let key = if risk == Some(RiskTier::Sensitive) {
             self.activity_key(true)
@@ -2292,6 +2303,17 @@ impl Executor {
         Ok(n)
     }
 
+    /// A desktop's "Delete activity" reaching this Node, `age_ms` after it was pressed: the
+    /// rows up to then (by this Node's clock) go. A row still being written is stamped when it
+    /// is written, so it is after the cut and stays. The fingerprint key is not rotated: only
+    /// a delete of everything does that. Returns how many went and the highest row id.
+    pub fn delete_activity_before(&self, age_ms: i64) -> Result<(usize, i64), ToolError> {
+        let cut = activity::cut_for(dn_store::now_ms(), age_ms);
+        self.with_ledger("activity", |c| {
+            activity::delete_before(c, cut).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
     /// Quit: waits for queued activity rows, no longer than one row's retry budget, so
     /// quitting never hangs on a busy database. Whether they all landed.
     pub fn flush_activity_on_quit(&self) -> bool {
@@ -2315,6 +2337,47 @@ impl Executor {
         self.with_ledger("activity", |c| {
             activity::list(c, filter, limit)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// Copies a page of a paired Node's activity rows (#940): see
+    /// [`activity::import_node_rows`]. How many were copied.
+    pub fn import_node_activity(
+        &self,
+        node_id: &str,
+        rows: &[activity::Row],
+    ) -> Result<usize, ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::import_node_rows(c, node_id, rows, dn_store::now_ms())
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// The last Node row copied, and whether the Node is still to be told to drop its rows.
+    pub fn node_activity_state(&self, node_id: &str) -> Result<(i64, Option<i64>), ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::node_state(c, node_id)
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// The Node has dropped its rows after a "Delete activity".
+    pub fn node_activity_dropped(
+        &self,
+        node_id: &str,
+        before_ms: i64,
+        up_to_id: i64,
+    ) -> Result<(), ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::node_dropped(c, node_id, before_ms, up_to_id)
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
+    /// The Node was unpaired or forgotten: its copied rows and cursors go.
+    pub fn forget_node_activity(&self) -> Result<usize, ToolError> {
+        self.with_ledger("activity", |c| {
+            activity::forget_all_nodes(c).map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })
     }
 
@@ -2997,6 +3060,7 @@ mod busy_retry_tests {
             reason: None,
             arguments: serde_json::Value::Null,
             origins: dn_core::origin::Origins::new(),
+            via_device: None,
         }
     }
 
@@ -3050,6 +3114,19 @@ mod busy_retry_tests {
         assert!(holder.join().unwrap(), "the lock was never let go");
         assert_eq!(exec.activity_unrecorded(), 0);
         assert_eq!(activity_rows(&reader), ["late"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A partial drop (a Node told of a desktop's Delete) doesn't move the epoch: a call still
+    /// being written is after the cut and its row is a real one.
+    #[test]
+    fn a_drop_up_to_a_time_keeps_the_rows_still_being_written() {
+        let (exec, _other, dir) = setup();
+        let epoch = exec.activity.epoch();
+        exec.delete_activity_before(0).unwrap();
+        assert_eq!(exec.activity.epoch(), epoch);
+        exec.delete_activity().unwrap();
+        assert_ne!(exec.activity.epoch(), epoch, "a delete of everything does");
         let _ = std::fs::remove_dir_all(dir);
     }
 

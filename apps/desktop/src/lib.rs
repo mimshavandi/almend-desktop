@@ -35,6 +35,8 @@ pub mod memory;
 pub mod memory_map;
 pub mod models;
 pub mod node;
+pub mod node_activity;
+pub mod node_activity_run;
 pub mod node_connect;
 pub mod node_role;
 pub mod node_sync;
@@ -325,6 +327,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             install_add_links(app.handle(), &state);
             knowledge::start(&state);
             node_sync::start(&state);
+            node_activity_run::start(&state);
             addons::Addons::install(&state, addons);
             // The page's first commands need these, so they come before the window.
             app.manage(state.clone());
@@ -525,6 +528,8 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             commands::list_unknown_outcomes,
             commands::list_activity,
             commands::delete_activity,
+            commands::node_activity_status,
+            commands::retry_node_activity,
             commands::set_activity_full_text,
             commands::resolve_unknown_outcome,
             commands::list_artifacts,

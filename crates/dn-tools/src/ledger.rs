@@ -48,6 +48,11 @@ CREATE INDEX IF NOT EXISTS tool_ledger_runs_unknown
         // Set by a build that keys a field-derived call by a hash of its value (#972): a row
         // without it (an older build wrote it) still holds the raw value in its key.
         "ALTER TABLE tool_ledger_runs ADD COLUMN key_hashed INTEGER;",
+        // The device that answered a held call, as named when it answered (#940).
+        "ALTER TABLE tool_activity ADD COLUMN via_device TEXT;",
+        // Per paired Node: the last of its activity rows copied here, and up to when it was
+        // told to drop its rows (#940).
+        crate::activity::NODE_MIGRATION,
     ]
 }
 

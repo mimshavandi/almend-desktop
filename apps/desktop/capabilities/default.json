@@ -147,6 +147,8 @@
     "allow-list-unknown-outcomes",
     "allow-list-activity",
     "allow-delete-activity",
+    "allow-node-activity-status",
+    "allow-retry-node-activity",
     "allow-set-activity-full-text",
     "allow-resolve-unknown-outcome",
     "allow-list-artifacts",

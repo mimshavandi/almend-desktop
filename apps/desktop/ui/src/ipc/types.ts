@@ -1691,6 +1691,18 @@ export interface ActivityFilter {
   before_id: number | null;
 }
 
+/** What is known about the paired Node's activity rows (#999). */
+export interface NodeActivityStatus {
+  paired: boolean;
+  /** When rows last came across (ms), if they ever have. */
+  last_copied_ms: number | null;
+  /** Why the last try failed, until one works. */
+  problem: { code: string; message: string } | null;
+  /** A "Delete activity" the Node hasn't heard yet. */
+  delete_pending: boolean;
+  failures: number;
+}
+
 export interface ActivityView {
   entries: ActivityRow[];
   more: boolean;
