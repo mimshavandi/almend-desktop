@@ -1,5 +1,8 @@
 [package]
-name = "almend-whisper"
+# The package name differs from the program's: tauri-build copies sidecars into Cargo's
+# build-dir package folders (target/release/build/<package>/), and a package named like the
+# sidecar makes that copy fail.
+name = "almend-whisper-helper"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +18,9 @@ path = "src/main.rs"
 [dependencies]
 dn-whisper = { path = "../dn-whisper", version = "0.1.0" }
 whisper-rs = "0.16.0"
+
+[dev-dependencies]
+dn-sandbox = { path = "../dn-sandbox", version = "0.1.0" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 whisper-rs = { version = "0.16.0", features = ["metal"] }

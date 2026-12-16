@@ -28,6 +28,7 @@ import { Sources } from "./Sources";
 import { NoSearchSuggestions, SearchSuggestions } from "./SearchSuggestions";
 import { WebSources } from "./WebSources";
 import { Markdown } from "./Markdown";
+import { RateLimitedMessage, type RateLimit } from "./RateLimited";
 import { ModelBadge } from "./ModelBadge";
 import { Badge, Button, ICON, IconButton, InlineMessage, Select, Skeleton } from "./primitives";
 import { ApprovalCard, ToolCallCard, UnknownOutcomeCard } from "./ToolCards";
@@ -56,6 +57,8 @@ interface Props {
   onRegenerate: () => void;
   /** Failed answers whose model has no known context size: message id → model ref. */
   contextNeeded?: Record<Id, string>;
+  /** Answers stopped by a provider's limit (#854), with when the error arrived. */
+  rateLimited?: Record<Id, { limit: RateLimit; at: number }>;
   /** Models whose context size was saved since (their failed answer offers Retry). */
   contextSaved?: string[];
   /** Opens Settings › Models at the model's context size field. */
@@ -65,6 +68,10 @@ interface Props {
   /** Starts a new chat (the person's message stays in this one). */
   onNewChat?: () => void;
   onConnect: () => void;
+  /** Opens the chat's model picker (#878): from a provider's limit message. */
+  onChooseModel?: () => void;
+  /** The error is that the chat's model can't answer: it offers the picker. */
+  modelGone?: boolean;
   /** Settings › Models › Providers, where the keychain problem is explained (#200). */
   onKeychain: () => void;
   /** Approval requests of this conversation (shown inline, never auto-allowed). */
@@ -322,8 +329,9 @@ export function ChatView(p: Props) {
           {!p.loading &&
             p.state.messages
               .filter((m) => m.role !== "tool" && m.role !== "system")
-              .map((m) => (
+              .map((m, i, shown) => (
                 <Fragment key={m.id}>
+                {switchedBefore(shown, i) && <SwitchLine model={m.model} catalog={p.catalog} />}
                 {p.state.summary?.first_verbatim === m.id && <SummaryMarker text={p.state.summary.text} />}
                 <Message
                   m={m}
@@ -344,9 +352,13 @@ export function ChatView(p: Props) {
                   onOpenArtifact={p.onOpenArtifact}
                   summarising={p.state.summarising === m.id}
                   newChat={p.newChatFor?.includes(m.id) ? p.onNewChat : undefined}
+                  rateLimited={p.rateLimited?.[m.id]}
+                  onChooseModel={p.onChooseModel}
+                  switched={m.model != null && p.model !== null && m.model !== p.model}
                 />
                 </Fragment>
               ))}
+          {!p.loading && switchedSince(p.state.messages, p.model) && <SwitchLine model={p.model} catalog={p.catalog} />}
           {p.approvals.map((a) => (
             <ApprovalCard
               key={a.request_id}
@@ -362,7 +374,16 @@ export function ChatView(p: Props) {
             />
           ))}
           {p.error !== null && (
-            <InlineMessage tone="error">
+            <InlineMessage
+              tone="error"
+              action={
+                p.modelGone === true && p.onChooseModel !== undefined ? (
+                  <Button size="sm" onClick={p.onChooseModel}>
+                    Choose another model
+                  </Button>
+                ) : undefined
+              }
+            >
               {p.error}
               {p.consent != null && (
                 <span className="consent-actions">
@@ -588,6 +609,9 @@ function Message({
   artifacts,
   onOpenArtifact,
   skill,
+  rateLimited,
+  onChooseModel,
+  switched = false,
 }: {
   /** Label of the skill this answer was written with. */
   skill?: string | undefined;
@@ -601,6 +625,10 @@ function Message({
   summarising: boolean;
   /** Offered with the error when the chat is too long: start a new chat. */
   newChat: (() => void) | undefined;
+  rateLimited?: { limit: RateLimit; at: number } | undefined;
+  onChooseModel?: (() => void) | undefined;
+  /** The chat has another model than this answer's (#878). */
+  switched?: boolean;
   /** This failed answer's model has no known context size (design ContextSize). */
   needsSize?: string | undefined;
   sizeSaved: string[];
@@ -708,7 +736,18 @@ function Message({
           onSet={onSetContextSize}
         />
       )}
-      {m.status === "error" && needsSize === undefined && (
+      {m.status === "error" && needsSize === undefined && rateLimited !== undefined && (
+        <RateLimitedMessage
+          message={m.error ?? "The provider is limiting requests."}
+          limit={rateLimited.limit}
+          receivedAt={rateLimited.at}
+          canRetry={retry}
+          onRetry={onRetry}
+          onChooseModel={onChooseModel}
+          switched={switched}
+        />
+      )}
+      {m.status === "error" && needsSize === undefined && rateLimited === undefined && (
         <InlineMessage
           tone="error"
           action={
@@ -857,4 +896,23 @@ function SummaryMarker({ text }: { text: string }) {
       )}
     </div>
   );
+}
+
+/** An answer written with another model than the answer before it: the chat was switched there (#878). */
+function switchedBefore(shown: StoredMessage[], i: number): boolean {
+  const m = shown[i];
+  if (m === undefined || m.role !== "assistant" || m.model == null) return false;
+  const prev = shown.slice(0, i).reverse().find((x) => x.role === "assistant");
+  return prev?.model != null && prev.model !== m.model;
+}
+
+/** The chat's model differs from its last answer's: switched since, nothing answered yet. */
+function switchedSince(messages: StoredMessage[], model: string | null): boolean {
+  const last = [...messages].reverse().find((x) => x.role === "assistant");
+  return model !== null && last?.model != null && last.model !== model;
+}
+
+function SwitchLine({ model, catalog }: { model: string | null; catalog: ModelCatalog | null }) {
+  const name = describeModel(model, catalog)?.text ?? model ?? "";
+  return <p className="model-switch">Switched this chat to {name}.</p>;
 }

@@ -46,6 +46,11 @@ pub enum ArtifactError {
     #[error("title is {actual} characters; use a short title (at most {max})")]
     TitleTooLong { max: usize, actual: usize },
 
+    /// A Document breaks a rule (ADR-0024 Amendment A), phrased for the model: finding paths
+    /// and fixed rule texts, never the document's own text.
+    #[error("{0}")]
+    InvalidDoc(String),
+
     /// A multi-file artifact's files break a rule (ADR-0024 §2), phrased for the model.
     #[error("{0}")]
     InvalidFiles(String),

@@ -92,7 +92,7 @@ Set these in **Settings › Environments › release**, or with `gh secret set <
 |---|---|---|
 | macOS (Developer ID + notarization) | `APPLE_CERTIFICATE` (base64 `.p12`), `APPLE_CERTIFICATE_PASSWORD`, `APPLE_API_KEY_P8` (contents of the App Store Connect `.p8`), `APPLE_API_KEY` (its Key ID), `APPLE_API_ISSUER` | `APPLE_SIGNING_IDENTITY` (`Developer ID Application: … (TEAMID)`), `APPLE_TEAM_ID` |
 | Windows (Azure Artifact Signing) | `AZURE_CLIENT_ID`, `AZURE_TENANT_ID`, `AZURE_CLIENT_SECRET` | `AZURE_SIGNING_ENDPOINT` (`https://<region>.codesigning.azure.net`), `AZURE_SIGNING_ACCOUNT`, `AZURE_SIGNING_PROFILE` |
-| Updater (all platforms) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `DEMIOS_UPDATER_PUBKEY` |
+| Updater (all platforms) | `TAURI_SIGNING_PRIVATE_KEY`, `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` | `ALMEND_UPDATER_PUBKEY` |
 
 The updater secrets can also stay at repository level; the release jobs read them either way. See [Signed updates](store/updates.md) for how to make the updater key.
 
@@ -121,4 +121,4 @@ Dictation turns speech into text in `almend-whisper`, a separate program shipped
 
 The microphone permission comes from `Info.plist` (`NSMicrophoneUsageDescription`, merged by Tauri) and `Entitlements.plist` (`com.apple.security.device.audio-input`, which the hardened runtime needs). Flatpak and MSIX don't carry the helper yet (#829).
 
-Development builds find the one `cargo build -p almend-whisper` puts in the same `target` folder.
+Development builds find the one `cargo build -p almend-whisper-helper` puts in the same `target` folder.

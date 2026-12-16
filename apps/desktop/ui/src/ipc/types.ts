@@ -300,12 +300,20 @@ export interface ChatSummary {
   text: string;
 }
 
+/** A chat got another model (#878). */
+export interface ModelSwitched {
+  /** "Allow for this chat" answers ended: the UI says so. */
+  grants_reset: boolean;
+}
+
 export interface TurnStarted {
   user_message: StoredMessage | null;
   assistant_message: StoredMessage;
   title: string | null;
   /** Label of the skill this answer is written with, if any. */
   skill: string | null;
+  /** "Allow for this chat" answers were dropped: this turn uses another model or provider. */
+  grants_reset: boolean;
 }
 
 /** An answer written with a skill (skills.rs `AnswerSkill`). */
@@ -389,6 +397,33 @@ export interface Settings {
   mcp_servers?: unknown[];
   /** Managed by the server commands; passed through untouched. */
   remote_servers?: unknown[];
+  /** Where the person said they are, for Gemini's free-tier terms (#854); never guessed. */
+  gemini_region?: Region;
+}
+
+/** Where the person said they are: the EEA, Switzerland or the UK, or elsewhere. */
+export type Region = "eea_ch_uk" | "elsewhere";
+
+export interface DataUse {
+  tone: "success" | "neutral" | "warning";
+  label: string;
+  detail: string;
+}
+
+/** A provider with a free API plan (#854), from Almend's own list. */
+export interface FreePlanPreset {
+  id: string;
+  name: string;
+  summary: string;
+  target:
+    | { kind: "server"; base_url: string; model_suffix: string | null }
+    | { kind: "provider"; provider_id: string };
+  key_url: string;
+  limits: string;
+  limits_source: string;
+  data_use: { by: "fixed"; data_use: DataUse } | { by: "region"; eea_ch_uk: DataUse; elsewhere: DataUse };
+  data_use_source: string;
+  checked: string;
 }
 
 /** Where the first-run tour stands (design: FirstRunGuide). Saved on this computer only. */
@@ -605,6 +640,8 @@ export interface RemoteModelView {
   ollama_cloud: boolean;
   /** An Ollama model it couldn't check: counted as cloud too. */
   ollama_unchecked: boolean;
+  /** The hosts OpenRouter names for it (free-plan preset); null or missing: not known. */
+  hosts?: string[] | null;
 }
 
 /** Where a model server's address is (ADR-0022 §4a); `named`: a local address given by a name. */
@@ -630,6 +667,8 @@ export interface RemoteServerView {
   forwards: boolean | null;
   /** Chats on it can reach a cloud (not a local server that answers by itself). */
   cloud?: boolean;
+  /** The free-plan preset it was added from (#854). */
+  preset?: string | null;
   models: RemoteModelView[];
 }
 
@@ -788,6 +827,19 @@ export interface ConnectEntryView {
   own_app_ready: boolean;
   /** The tool server it is added as, if it is. */
   server_id: string | null;
+  /** A Node can take it: it signs in in the browser and has no data rules. */
+  node_ok: boolean;
+}
+
+/** The services the paired Node has, and whether it is signed in to each (asked now). */
+export interface NodeConnect {
+  node: string;
+  servers: { server: string; signed_in: boolean }[];
+}
+
+/** A change on the Node that applied. `warning` when the service couldn't cancel the sign-in. */
+export interface NodeConnectDone {
+  warning: string | null;
 }
 
 /** The person's own app, pasted in the guided setup (#478). The secret goes to the keychain. */
@@ -1136,6 +1188,7 @@ export interface NodeShown {
   manifest_sha256: string;
   version: string;
   requests: { permission: AddonPermission; request_sha256: string; kept_scope?: unknown }[];
+  origins?: { origin: string; request_sha256: string | null }[];
 }
 
 /** A permission already in force on the Node, allowed from another computer: the dialog
@@ -1174,6 +1227,8 @@ export interface NodeAddons {
   /** Whether the Node has background jobs paused, as it reports. */
   jobs_paused: boolean;
   addons: NodeAddonRow[];
+  /** Set when the Node's services couldn't be read; only the ones in use are listed. */
+  services_unavailable?: string | null;
 }
 
 /** The daily token budget for every add-on's background jobs, and today's use of it. */
@@ -1331,6 +1386,10 @@ export interface AddonOrigin {
   /** The service's name for the person: "Gmail". */
   service: string;
   granted: boolean;
+  /** "Removed from ‹Node›." and the like. */
+  note?: string | null;
+  /** False for a grant nothing asks for any more: shown, and can't be kept. */
+  keepable?: boolean;
 }
 
 export interface AddonConsentAnswer {
@@ -1338,6 +1397,8 @@ export interface AddonConsentAnswer {
   chats_all: boolean;
   chats_projects: Id[];
   knowledge_projects: Id[];
+  /** A Node's dialog: the services (`mcp:<server>`) whose results it may read there. */
+  origins?: string[];
 }
 
 // ---- Settings › Memory (MemorySettings)
@@ -1606,4 +1667,45 @@ export interface VoiceStatus {
   problem: string | null;
   languages: string[];
   max_seconds_choices: number[];
+}
+
+// ---- Activity (#897)
+
+export type ActivityWho =
+  | { kind: "chat"; id: string | null }
+  | { kind: "addon"; id: string; name: string; job: string | null };
+export type ActivityApproval = "read" | "always" | "this_call" | "chat_grant" | "held";
+export type ActivityResult = "done" | "refused" | "failed";
+
+export interface ActivityRow {
+  id: number;
+  at_ms: number;
+  source: string;
+  capability_id: string;
+  title: string;
+  server_id: string;
+  risk: string;
+  who: ActivityWho;
+  approval: ActivityApproval | null;
+  outcome: ActivityResult;
+  reason: string | null;
+  /** Null for a Sensitive tool's call unless full text is on, and for a removed one. */
+  arguments: string | null;
+  fingerprint: string | null;
+  chat_title: string | null;
+}
+
+export interface ActivityFilter {
+  who_kind: "chat" | "addon" | null;
+  outcome: ActivityResult | null;
+  text: string | null;
+  before_id: number | null;
+}
+
+export interface ActivityView {
+  entries: ActivityRow[];
+  more: boolean;
+  keep_full_text: boolean;
+  /** Calls since Almend started that couldn't be listed. */
+  unrecorded: number;
 }

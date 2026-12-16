@@ -6,7 +6,7 @@
 
 A preview build of Almend Desktop 0.1.0 is available for macOS (Apple silicon and Intel), Windows 10 and 11, and Linux (AppImage, `.deb` and `.rpm`). Download it from [almend.ai/download](https://almend.ai/download/) or from the [GitHub release](https://github.com/mimshavandi/almend-desktop/releases/tag/v0.1.0-preview.8cd482c). The release notes say which file is for your system.
 
-The preview isn't signed, so your system warns you the first time you open it:
+The preview isn't signed, so your system warns you the first time you open it. The current preview, 0.1.0-preview, is still called Demios Desktop: that is the name on its download files and in your system's warning. The next preview is called Almend Desktop.
 
 - **macOS:** open the `.dmg` and drag **Demios Desktop** to Applications. Open the app once and close the warning. Then go to **System Settings → Privacy & Security**, find "Demios Desktop was blocked" and select **Open Anyway**.
 - **Windows:** run the `-setup.exe`. It installs for you only and doesn't need an administrator. If SmartScreen says "Windows protected your PC", select **More info**, then **Run anyway**.
@@ -30,7 +30,7 @@ The preview isn't signed, so your system warns you the first time you open it:
 
 ```sh
 git clone https://github.com/mimshavandi/almend-desktop.git
-cd demios-desktop/apps/desktop
+cd almend-desktop/apps/desktop
 npm ci
 npm run tauri dev
 ```

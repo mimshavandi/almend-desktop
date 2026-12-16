@@ -44,3 +44,17 @@ llama.cpp is C++, not Rust — accepted: it is the de-facto engine, MIT, and the
 
 ## Action items
 T-INF-01 trait + types, T-INF-02 llama.cpp backend with streaming + tool calls, T-INF-03 fit estimator port, T-INF-04 benchmark harness (llama.cpp vs mistral.rs on 8/16/32 GB machines), T-INF-05 model catalogue + downloads, T-INF-06 openai_compat backend.
+
+## Amendment A (2026-12-14): a provider's limit is its own recovery action
+
+Accepted by the lead under the owner's delegation (#854).
+
+- An HTTP 429 from a remote provider becomes `RecoveryAction::RateLimited` in `dn-core`. It does not become `Retry`. `Retry` keeps its meaning: a passing fault (5xx, a timeout) that can be tried again.
+- A limit means the person should wait, or choose another model. Nothing retries on its own, nothing switches provider or model, and nothing rotates keys.
+- The fields are closed values parsed from the provider's headers:
+  - `kind` is `requests`, `tokens` or `unknown`;
+  - `window` is `minute` or `day`, when known;
+  - `used` and `of` are whole numbers;
+  - `resets_in_seconds` is capped at 7 days.
+- The headers read are `retry-after` (seconds or an HTTP date) and `x-ratelimit-*`.
+- A value that doesn't parse strictly is left out. No header text reaches the UI or the logs, and logs stay kind-only.

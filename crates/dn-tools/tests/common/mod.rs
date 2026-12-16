@@ -48,8 +48,24 @@ pub fn executor_with_ledger() -> (
     Arc<Mutex<rusqlite::Connection>>,
 ) {
     let (gate, rx) = ApprovalGate::new(8);
-    let db = ledger_db();
-    (Arc::new(Executor::new(Arc::new(gate), db.clone())), rx, db)
+    // A file, so the activity writer can have a connection of its own beside the ledger's.
+    let path = std::env::temp_dir()
+        .join(format!("dn-tools-test-{}", dn_core::Id::new()))
+        .join("db.sqlite3");
+    let conn = dn_store::open(
+        &path,
+        &[dn_store::MigrationSet::new(
+            "tool_ledger",
+            ledger::migrations(),
+        )],
+    )
+    .unwrap();
+    let db = Arc::new(Mutex::new(conn));
+    let ex = Executor::new(Arc::new(gate), db.clone());
+    ex.set_activity_key_store(Arc::new(dn_tools::MemorySecretStore::new()));
+    ex.set_activity_connection(dn_store::open_connection(&path).unwrap())
+        .unwrap();
+    (Arc::new(ex), rx, db)
 }
 
 /// Context for conversation `conv` in a fixed run (one run per test unless a test says so).

@@ -21,8 +21,8 @@ If a proxy or port forwarder runs on the Node's own machine, such as a reverse p
 The Node is part of the `dn` command-line tool (see [The dn command-line tool](dn-cli.md)). On the Node's machine:
 
 ```sh
-dn node init --data-dir /var/lib/demios --name "Home server" --secrets systemd-credential:demios-node
-dn node run --data-dir /var/lib/demios
+dn node init --data-dir /var/lib/almend --name "Home server" --secrets systemd-credential:almend-node
+dn node run --data-dir /var/lib/almend
 ```
 
 - `dn node init` creates the data folder, readable by your user only. `dn node run` refuses to start if other users can read it.
@@ -34,16 +34,16 @@ dn node run --data-dir /var/lib/demios
 
 ## Your licence
 
-The Node is part of Demios Pro. The desktop app needs no licence, and neither does a Relay.
+The Node needs a licence. The desktop app needs no licence, and neither does a Relay.
 
 - **Add your licence file** on the Node's machine, as the user that runs the Node:
 
   ```sh
-  dn node licence add --data-dir /var/lib/demios ~/demios-licence.json
+  dn node licence add --data-dir /var/lib/almend ~/almend-licence.json
   ```
 
   It checks the file, then keeps it in the Node's secret store. It says what it added, for example "Licence added: Pro for Jo Rivera until 31 Dec 2027." If the Node is running, it uses the licence at once.
-- **The check is offline.** The Node checks the file's signature itself, when it starts and at least once a day. It never sends anything to Demios to check a licence.
+- **The check is offline.** The Node checks the file's signature itself, when it starts and at least once a day. It never sends anything to Almend to check a licence.
 - **Without a licence,** or with a file that can't be used, `dn node run` doesn't start and `dn node pair` refuses. Each says what's missing and how to fix it. Nothing on the Node is changed.
 - **When a licence ends,** the Node stops syncing, running jobs and pairing, and still answers your devices, so **Settings → Node** shows **Licence ended** and says why. Your data stays on the Node and on every device, nothing is deleted, and `dn node delete-all` still works. Add a new licence to go on.
 - **Your computer's clock matters.** The Node remembers the latest time it has seen. If the clock goes back by more than a day, it asks you to check your computer's date and time instead of accepting the licence.
@@ -72,7 +72,7 @@ You need the Node running, and a terminal on the Node's machine as the same user
 1. On the Node, run:
 
    ```sh
-   dn node pair --data-dir /var/lib/demios --address 192.168.1.20:7443
+   dn node pair --data-dir /var/lib/almend --address 192.168.1.20:7443
    ```
 
    `--address` is the address your devices use to reach the Node. You can leave it out if `--listen` names one address. `dn node pair` shows a link that starts with `almend://pair`. It works once, for 10 minutes.
@@ -122,7 +122,7 @@ The Node keeps its own copy of your synced projects, chats and messages, so a ne
 To replace the records key, run this on the Node while it's running, as the same user:
 
 ```sh
-dn node rotate-records-key --data-dir /var/lib/demios
+dn node rotate-records-key --data-dir /var/lib/almend
 ```
 
 It makes a new key and uses it for new changes straight away. It re-encrypts the stored records in batches while devices keep syncing, then deletes the old key. If it stops partway, run it again to carry on. A backup of the database made before the rotation still opens with the old key, if you kept a copy of the secret store from then.
@@ -151,8 +151,8 @@ In **Devices**, open a device's **More** menu (the … button) and choose **Remo
 You can also remove one on the Node, for example a device that's lost or one that has forgotten the Node. While the Node runs, as the same user:
 
 ```sh
-dn node devices --data-dir /var/lib/demios
-dn node remove-device --data-dir /var/lib/demios <id>
+dn node devices --data-dir /var/lib/almend
+dn node remove-device --data-dir /var/lib/almend <id>
 ```
 
 `dn node devices` lists the paired devices with their ids. `dn node remove-device` removes the one you name.
@@ -178,7 +178,7 @@ To pair again after any of these, start over with `dn node pair`.
 Stop the Node, then run this on its machine:
 
 ```sh
-dn node delete-all --data-dir /var/lib/demios
+dn node delete-all --data-dir /var/lib/almend
 ```
 
 - **Before it deletes anything,** it lists what it will delete and asks you to type the Node's name. You can pass `--confirm "<name>"` instead.

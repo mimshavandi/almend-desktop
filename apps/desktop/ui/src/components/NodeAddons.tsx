@@ -122,6 +122,9 @@ export function NodeAddonsCard({ api, onFound }: { api: Api; onFound?: (found: b
       )}
       {load.kind === "ready" && (
         <>
+          {load.value.services_unavailable && (
+            <InlineMessage tone="warning">{load.value.services_unavailable}</InlineMessage>
+          )}
           {(load.value.jobs_paused || load.value.addons.some((a) => a.has_jobs)) && (
             <Switch
               label="Pause all background jobs"

@@ -5,7 +5,7 @@
 // custom licences (any licence is allowed).
 
 import { Copy, Cpu, Download, Pause, Play, Plus, RotateCcw, ThumbsUp, Trash2, TriangleAlert, Undo2, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddModelLink, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
@@ -195,52 +195,64 @@ export function LocalModelsCard({
               {h.d.label}
             </span>
             <span className="dn-help local-origin">From Hugging Face</span>
-            {h.kind !== "failed" && (
-              <div className="dl-progress">
-                <div
-                  className="dl-bar"
-                  role="progressbar"
-                  aria-labelledby={`hubdl-${key}`}
-                  aria-valuemin={0}
-                  aria-valuemax={h.total}
-                  aria-valuenow={h.done}
-                  aria-valuetext={`${formatBytes(h.done)} of ${formatBytes(h.total)}`}
-                >
-                  <span style={{ width: `${h.total > 0 ? Math.min(100, (h.done / h.total) * 100) : 0}%` }} />
-                </div>
-                <span className="dn-help">
-                  {h.kind === "paused" ? "Paused at " : ""}
-                  {formatBytes(h.done)} of {formatBytes(h.total)}
-                </span>
-              </div>
-            )}
             {h.kind === "failed" && <InlineMessage tone="error">{h.error}</InlineMessage>}
           </div>
-          <div className="row-actions local-actions">
-            {h.kind === "running" ? (
+          {h.kind === "failed" && (
+            <div className="row-actions local-actions">
               <Button
                 size="sm"
-                icon={<Pause {...ICON} aria-hidden="true" />}
+                icon={<RotateCcw {...ICON} aria-hidden="true" />}
                 aria-describedby={`hubdl-${key}`}
-                onClick={() =>
-                  void pauseHubDownload(api, h.d).catch((e: unknown) =>
-                    toast({ tone: "error", title: `Couldn't pause the download. ${errorMessage(e)}` }),
-                  )
-                }
+                onClick={() => runHub(h.d, 0)}
               >
-                Pause
+                Retry
               </Button>
-            ) : (
-              <Button
-                size="sm"
-                icon={(h.kind === "paused" ? <Play {...ICON} aria-hidden="true" /> : <RotateCcw {...ICON} aria-hidden="true" />)}
-                aria-describedby={`hubdl-${key}`}
-                onClick={() => runHub(h.d, h.kind === "paused" ? h.done : 0)}
+            </div>
+          )}
+          {h.kind !== "failed" && (
+            <div className="dl-strip">
+              <div
+                className="dl-bar"
+                role="progressbar"
+                aria-labelledby={`hubdl-${key}`}
+                aria-valuemin={0}
+                aria-valuemax={h.total}
+                aria-valuenow={h.done}
+                aria-valuetext={`${formatBytes(h.done)} of ${formatBytes(h.total)}`}
               >
-                {h.kind === "paused" ? "Resume" : "Retry"}
-              </Button>
-            )}
-          </div>
+                <span style={{ width: `${h.total > 0 ? Math.min(100, (h.done / h.total) * 100) : 0}%` }} />
+              </div>
+              <span className="dn-help dl-text">
+                {h.kind === "paused" ? "Paused at " : ""}
+                {formatBytes(h.done)} of {formatBytes(h.total)}
+              </span>
+              <span className="dl-controls">
+                {h.kind === "running" ? (
+                  <IconButton
+                    size="sm"
+                    label="Pause download"
+                    aria-label={`Pause download of ${h.d.label}`}
+                    onClick={() =>
+                      void pauseHubDownload(api, h.d).catch((e: unknown) =>
+                        toast({ tone: "error", title: `Couldn't pause the download. ${errorMessage(e)}` }),
+                      )
+                    }
+                  >
+                    <Pause {...ICON} aria-hidden="true" />
+                  </IconButton>
+                ) : (
+                  <IconButton
+                    size="sm"
+                    label="Resume download"
+                    aria-label={`Resume download of ${h.d.label}`}
+                    onClick={() => runHub(h.d, h.done)}
+                  >
+                    <Play {...ICON} aria-hidden="true" />
+                  </IconButton>
+                )}
+              </span>
+            </div>
+          )}
         </div>
       ))}
       {watchError !== null && (
@@ -320,8 +332,16 @@ function LocalModelRowView({
   const removing = row.removing === true;
   const blockedId = `local-${row.id}-blocked`;
 
-  const progress = (done: number, total: number, label: string) => (
-    <div className="dl-progress">
+  // The in-progress line (design-system §4): bar, size and time, then the icon-only controls,
+  // all on one line. `children` are the controls.
+  const strip = (body: ReactNode, children: ReactNode) => (
+    <div className="dl-strip" data-testid="dl-strip">
+      {body}
+      <span className="dl-controls">{children}</span>
+    </div>
+  );
+  const bar = (done: number, total: number, label: string) => (
+    <>
       <div
         className="dl-bar"
         role="progressbar"
@@ -333,8 +353,19 @@ function LocalModelRowView({
       >
         <span style={{ width: `${total > 0 ? Math.min(100, (done / total) * 100) : 0}%` }} />
       </div>
-      <span className="dn-help">{label}</span>
-    </div>
+      <span className="dn-help dl-text">{label}</span>
+    </>
+  );
+  const cancelButton = (
+    <IconButton
+      size="sm"
+      label="Cancel download"
+      aria-label={`Cancel download of ${row.name}`}
+      disabled={busy}
+      onClick={() => void cancel()}
+    >
+      <X {...ICON} aria-hidden="true" />
+    </IconButton>
   );
 
   return (
@@ -361,6 +392,11 @@ function LocalModelRowView({
           </span>
         )}
         <span className="local-meta">
+          {s.state === "ready" && !removing && (
+            <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>
+              On this device
+            </Badge>
+          )}
           <Badge
             tone={fit.tone}
             icon={<Cpu {...SMALL} aria-hidden="true" />}
@@ -371,8 +407,10 @@ function LocalModelRowView({
           <span className="dn-help">{row.fit.reason}</span>
         </span>
         <span className="dn-help local-license">
-          Licence: {row.license === "" ? "not stated" : row.license} · Model card:{" "}
-          <code>{row.card_url.replace(/^https:\/\//, "")}</code>
+          <span className="local-license-text">
+            Licence: {row.license === "" ? "not stated" : row.license} · Model card:
+          </span>
+          <code title={row.card_url}>{row.card_url.replace(/^https:\/\//, "")}</code>
           <IconButton
             size="sm"
             label="Copy model card link"
@@ -390,19 +428,7 @@ function LocalModelRowView({
             Check the licence before downloading: it is missing, non-commercial or custom.
           </InlineMessage>
         )}
-        {s.state === "downloading" &&
-          progress(
-            s.done,
-            s.total,
-            [`${formatBytes(s.done)} of ${formatBytes(s.total)}`, formatEta(s.total - s.done, s.bytes_per_sec)]
-              .filter(Boolean)
-              .join(" · "),
-          )}
-        {s.state === "paused" && progress(s.done, s.total, `Paused at ${formatBytes(s.done)} of ${formatBytes(s.total)}`)}
         {s.state === "verifying" && <span className="dn-help">Checking the file…</span>}
-        {s.state === "queued" && (
-          <span className="dn-help">{s.resuming ? "Checking the partial download…" : "Starting…"}</span>
-        )}
         {s.state === "failed" && (
           <InlineMessage tone="error">{s.message}</InlineMessage>
         )}
@@ -428,27 +454,6 @@ function LocalModelRowView({
             Download model
           </Button>
         )}
-        {(s.state === "downloading" || s.state === "queued") && (
-          <Button icon={<Pause {...ICON} aria-hidden="true" />} loading={busy} onClick={() => void pause()}>
-            Pause
-          </Button>
-        )}
-        {s.state === "paused" && (
-          <Button icon={<Play {...ICON} aria-hidden="true" />} loading={busy} onClick={() => void download()}>
-            Resume
-          </Button>
-        )}
-        {(s.state === "downloading" || s.state === "queued" || s.state === "paused") && (
-          <Button
-            size="sm"
-            icon={<X {...ICON} aria-hidden="true" />}
-            disabled={busy}
-            aria-label={`Cancel download of ${row.name}`}
-            onClick={() => void cancel()}
-          >
-            Cancel download
-          </Button>
-        )}
         {s.state === "failed" && (
           <Button icon={<RotateCcw {...ICON} aria-hidden="true" />} loading={busy} onClick={() => void download()}>
             Retry
@@ -461,21 +466,17 @@ function LocalModelRowView({
         )}
         {s.state === "ready" && !removing && (
           <>
-            <Badge tone="local" icon={<Cpu {...SMALL} aria-hidden="true" />}>
-              On this device
-            </Badge>
             <SetDefault modelRef={row.model_ref} name={row.name} />
-            <Button
+            <IconButton
               size="sm"
-              icon={<Trash2 {...ICON} aria-hidden="true" />}
-              loading={busy}
-              disabled={row.remove_blocked !== null}
+              label="Remove model"
               aria-label={`Remove ${row.name} (${formatBytes(row.size)})`}
+              disabled={busy || row.remove_blocked !== null}
               {...(row.remove_blocked !== null ? { "aria-describedby": blockedId } : {})}
               onClick={() => void remove()}
             >
-              Remove
-            </Button>
+              <Trash2 {...ICON} aria-hidden="true" />
+            </IconButton>
           </>
         )}
         {row.fit.status === "memory_blocked" && s.state === "not_downloaded" && (
@@ -484,6 +485,62 @@ function LocalModelRowView({
           </span>
         )}
       </div>
+      {s.state === "downloading" &&
+        strip(
+          bar(
+            s.done,
+            s.total,
+            [`${formatBytes(s.done)} of ${formatBytes(s.total)}`, formatEta(s.total - s.done, s.bytes_per_sec)]
+              .filter(Boolean)
+              .join(" · "),
+          ),
+          <>
+            <IconButton
+              size="sm"
+              label="Pause download"
+              aria-label={`Pause download of ${row.name}`}
+              disabled={busy}
+              onClick={() => void pause()}
+            >
+              <Pause {...ICON} aria-hidden="true" />
+            </IconButton>
+            {cancelButton}
+          </>,
+        )}
+      {s.state === "queued" &&
+        strip(
+          <span className="dn-help dl-text dl-text-fill">
+            {s.resuming ? "Checking the partial download…" : "Starting…"}
+          </span>,
+          <>
+            <IconButton
+              size="sm"
+              label="Pause download"
+              aria-label={`Pause download of ${row.name}`}
+              disabled={busy}
+              onClick={() => void pause()}
+            >
+              <Pause {...ICON} aria-hidden="true" />
+            </IconButton>
+            {cancelButton}
+          </>,
+        )}
+      {s.state === "paused" &&
+        strip(
+          bar(s.done, s.total, `Paused at ${formatBytes(s.done)} of ${formatBytes(s.total)}`),
+          <>
+            <IconButton
+              size="sm"
+              label="Resume download"
+              aria-label={`Resume download of ${row.name}`}
+              disabled={busy}
+              onClick={() => void download()}
+            >
+              <Play {...ICON} aria-hidden="true" />
+            </IconButton>
+            {cancelButton}
+          </>,
+        )}
     </div>
   );
 }

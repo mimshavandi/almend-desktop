@@ -1,10 +1,14 @@
 // "Set as default" on a model row (#219): sets the task's slot to this model. A model shows it
 // for each task it suits (Chat for chat models; Project search for embedding models on this
 // device, the only ones search can use). Once set, the row says "Default for <task>" instead.
+// One task left to set: a button that names it ("Use for Chat"). Several: a single
+// "Set as default" menu that lists them, so the row keeps one text button on one line.
 
+import * as RMenu from "@radix-ui/react-dropdown-menu";
+import { ChevronDown } from "lucide-react";
 import { createContext, useContext } from "react";
 import type { ModelCatalog, SlotInfo } from "../ipc/types";
-import { Badge, Button } from "./primitives";
+import { Badge, Button, ICON } from "./primitives";
 
 export interface Defaults {
   catalog: ModelCatalog;
@@ -26,24 +30,46 @@ export function tasksFor(catalog: ModelCatalog, modelRef: string): SlotInfo[] {
 export function SetDefault({ modelRef, name }: { modelRef: string; name: string }) {
   const d = useContext(DefaultsContext);
   if (d === null) return null;
+  const tasks = tasksFor(d.catalog, modelRef);
+  const isDefault = (slot: SlotInfo) => d.catalog.settings.slots[slot.slot_id] === modelRef;
+  const open = tasks.filter((slot) => !isDefault(slot));
+  // The first-run tour points at the control that sets the Chat task, whichever form it has.
+  const tourMark = open.some((slot) => slot.slot_id === "chat") ? { "data-tour": "choose-model" } : {};
   return (
     <>
-      {tasksFor(d.catalog, modelRef).map((slot) =>
-        d.catalog.settings.slots[slot.slot_id] === modelRef ? (
-          <Badge key={slot.slot_id} tone="accent">
-            Default for {slot.label}
-          </Badge>
-        ) : (
-          <Button
-            key={slot.slot_id}
-            size="sm"
-            aria-label={`Set ${name} as default for ${slot.label}`}
-            onClick={() => d.setDefault(slot, modelRef)}
-            {...(slot.slot_id === "chat" ? { "data-tour": "choose-model" } : {})}
-          >
-            Set as default
-          </Button>
-        ),
+      {tasks.filter(isDefault).map((slot) => (
+        <Badge key={slot.slot_id} tone="accent">
+          Default for {slot.label}
+        </Badge>
+      ))}
+      {open.length === 1 && (
+        <Button
+          size="sm"
+          aria-label={`Use for ${open[0]!.label} (${name})`}
+          onClick={() => d.setDefault(open[0]!, modelRef)}
+          {...tourMark}
+        >
+          Use for {open[0]!.label}
+        </Button>
+      )}
+      {open.length > 1 && (
+        <RMenu.Root modal={false}>
+          <RMenu.Trigger asChild>
+            <Button size="sm" aria-label={`Set as default (${name})`} {...tourMark}>
+              Set as default
+              <ChevronDown {...ICON} aria-hidden="true" />
+            </Button>
+          </RMenu.Trigger>
+          <RMenu.Portal>
+            <RMenu.Content className="dn-menu" align="end" sideOffset={4} aria-label={`Set ${name} as default for`}>
+              {open.map((slot) => (
+                <RMenu.Item key={slot.slot_id} className="dn-menu-item" onSelect={() => d.setDefault(slot, modelRef)}>
+                  <span>{slot.label}</span>
+                </RMenu.Item>
+              ))}
+            </RMenu.Content>
+          </RMenu.Portal>
+        </RMenu.Root>
       )}
     </>
   );

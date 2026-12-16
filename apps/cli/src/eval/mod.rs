@@ -22,6 +22,7 @@
 //! Every answering run writes one JSON report (schema `dn.eval.v1`), never anything else, and
 //! sends nothing anywhere: the model is a local GGUF or the endpoint you name.
 
+mod artifacts;
 mod cache;
 mod calibrate;
 mod compaction;
@@ -83,6 +84,10 @@ enum Suite {
     /// Whether a long chat keeps working once its earlier messages are summarised: facts
     /// kept in the summary and recalled, against the whole chat (#510).
     Compaction(compaction::CompactionArgs),
+    /// Whether a model makes a free-form artifact that works (ADR-0024 Amendment C.6): a
+    /// one-sentence brief through the real artifact tools and guides, checked from the page's
+    /// source.
+    Artifacts(artifacts::ArtifactsArgs),
 }
 
 pub async fn run(a: EvalArgs) -> Result<(), String> {
@@ -97,6 +102,7 @@ pub async fn run(a: EvalArgs) -> Result<(), String> {
         Suite::Cache(a) => cache::run(a).await,
         Suite::Tools(a) => tools::run(a).await,
         Suite::Compaction(a) => compaction::run(a).await,
+        Suite::Artifacts(a) => artifacts::run(a).await,
     }
 }
 
@@ -164,6 +170,11 @@ impl ModelArgs {
     /// The model as given (a GGUF path or catalogue id; with `--endpoint`, the server's name).
     pub fn model_name(&self) -> String {
         self.model.clone()
+    }
+
+    /// Whether the model runs on this computer (a GGUF, not a server).
+    pub fn is_local(&self) -> bool {
+        self.endpoint.is_none()
     }
 
     /// Loads the model. `min_ctx`: context the suite needs at least (in-process only).
