@@ -844,6 +844,16 @@ mod tests {
         let nested = r#"{"body":"{\"password\":\"correct horse said: \\\"hi… (cut)"#;
         let out = mask_cut(nested, m);
         assert!(!out.contains("correct horse"), "{out}");
+        // A colon whose "key" has no closing quote (strip_suffix), and one whose closing quote
+        // has no opening one (rfind): each is passed over, and the password is still found.
+        for tricky in [
+            r#"{"password":"say: \"x… (cut)"#,
+            r#"{"password":"a y\": \"b… (cut)"#,
+        ] {
+            let out = mask_cut(tricky, m);
+            assert!(out.ends_with("[removed]… (cut)"), "{tricky} -> {out}");
+            assert!(!out.contains("say") && !out.contains("a y"), "{out}");
+        }
         // What a cut leaves of a long key is a short stretch: `sk-` + 7 and `hf_` + 7 stay
         // (about a fifth of the token), 8 or more go.
         assert_eq!(mask_cut("x sk-abcdefg… (cut)", m), "x sk-abcdefg… (cut)");
