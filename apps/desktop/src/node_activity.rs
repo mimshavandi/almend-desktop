@@ -93,6 +93,10 @@ pub(crate) trait Pages {
         &mut self,
         after: i64,
     ) -> Result<(Vec<NodeActivityRow>, bool, i64), dn_sync::SyncError>;
+
+    /// Asks the Node to drop its rows up to a Delete made `age_ms` ago: how many went, and the
+    /// highest id among them.
+    async fn drop_rows(&mut self, age_ms: i64) -> Result<(u64, i64), dn_sync::SyncError>;
 }
 
 struct Wire<'a, S>(&'a mut transport::Channel<S>);
@@ -108,6 +112,10 @@ impl<S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin> Pages for Wire<'_,
             ACTIVITY_PAGE_ROWS as u32,
         ))
         .await
+    }
+
+    async fn drop_rows(&mut self, age_ms: i64) -> Result<(u64, i64), dn_sync::SyncError> {
+        bounded(transport::send_activity_drop(self.0, age_ms)).await
     }
 }
 
@@ -151,6 +159,36 @@ pub(crate) async fn copy_pages(
     Ok(())
 }
 
+/// Tells the Node of a Delete it hasn't heard, then copies its new rows. `live` is asked before
+/// the Node is told, after it has answered and before each page is stored.
+async fn tell_and_copy(
+    exec: &dn_tools::Executor,
+    node: &str,
+    source: &mut impl Pages,
+    done: &mut Copied,
+    live: &(dyn Fn() -> bool + Sync),
+) -> Result<(), Fail> {
+    if !live() {
+        return Err(Fail::Stopped);
+    }
+    let (mut after, to_tell) = exec.node_activity_state(node).map_err(local)?;
+    // Told up to the time read before sending: a Delete pressed meanwhile has a later time and
+    // is still to be told.
+    if let Some(before_ms) = to_tell {
+        // How long ago, by this computer's clock: the Node cuts by its own.
+        let age_ms = (dn_store::now_ms() - before_ms).max(0);
+        let (_, up_to_id) = source.drop_rows(age_ms).await?;
+        if !live() {
+            return Err(Fail::Stopped);
+        }
+        after = after.max(up_to_id);
+        exec.node_activity_dropped(node, before_ms, up_to_id)
+            .map_err(local)?;
+        done.dropped = true;
+    }
+    copy_pages(exec, node, after, source, done, live).await
+}
+
 /// What the app shows for a run that ended early; `sync` words what the Node's own answers
 /// mean.
 fn into_ipc(e: Fail, sync: impl FnOnce(&dn_sync::SyncError) -> IpcError) -> IpcError {
@@ -186,28 +224,7 @@ pub async fn copy_node_activity(
     let (_, link, mut ch) = crate::node::member_channel(state).await?;
     let node = link.node.id.to_hex();
     let mut done = Copied::default();
-    let result: Result<(), Fail> = async {
-        if !live() {
-            return Err(Fail::Stopped);
-        }
-        let (mut after, to_tell) = exec.node_activity_state(&node).map_err(local)?;
-        // Told up to the time read before sending: a Delete pressed meanwhile has a later
-        // time and is still to be told.
-        if let Some(before_ms) = to_tell {
-            // How long ago, by this computer's clock: the Node cuts by its own.
-            let age_ms = (dn_store::now_ms() - before_ms).max(0);
-            let (_, up_to_id) = bounded(transport::send_activity_drop(&mut ch, age_ms)).await?;
-            if !live() {
-                return Err(Fail::Stopped);
-            }
-            after = after.max(up_to_id);
-            exec.node_activity_dropped(&node, before_ms, up_to_id)
-                .map_err(local)?;
-            done.dropped = true;
-        }
-        copy_pages(&exec, &node, after, &mut Wire(&mut ch), &mut done, live).await
-    }
-    .await;
+    let result = tell_and_copy(&exec, &node, &mut Wire(&mut ch), &mut done, live).await;
     let _ = ch.close().await;
     result.map_err(|e| into_ipc(e, |e| crate::node::channel_problem(&link, e)))?;
     Ok(done)
@@ -262,6 +279,20 @@ mod tests {
                 2 => (vec![wire_row(3)], false, now),
                 other => panic!("asked for {other}: the cursor didn't move to the last row"),
             })
+        }
+
+        async fn drop_rows(&mut self, _age_ms: i64) -> Result<(u64, i64), dn_sync::SyncError> {
+            Ok((0, 0))
+        }
+    }
+
+    impl Fake {
+        fn new() -> Self {
+            Fake {
+                asked: Vec::new(),
+                node_now_offset_ms: 0,
+                node_now: None,
+            }
         }
     }
 
@@ -412,6 +443,10 @@ mod tests {
             r.title = "boom".into();
             Ok((vec![r], false, dn_store::now_ms()))
         }
+
+        async fn drop_rows(&mut self, _age_ms: i64) -> Result<(u64, i64), dn_sync::SyncError> {
+            Ok((0, 0))
+        }
     }
 
     /// This computer's own database refusing is not the Node's refusal: it has its own code
@@ -437,6 +472,46 @@ mod tests {
             let shown = into_ipc(err, |_| panic!("not a Node answer"));
             assert_eq!(shown.code, "activity");
             assert!(!shown.message.contains("sqlite"), "{}", shown.message);
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Node that goes quiet is given up on after the reply time (paused clock: no waiting).
+    #[tokio::test(start_paused = true)]
+    async fn a_node_that_never_answers_is_given_up_on_after_the_reply_time() {
+        let timed_out = |e: dn_sync::SyncError| matches!(&e, dn_sync::SyncError::Io(io) if io.kind() == std::io::ErrorKind::TimedOut);
+        let waited = tokio::time::Instant::now();
+        let err = bounded::<()>(std::future::pending()).await.unwrap_err();
+        assert!(timed_out(err));
+        let took = waited.elapsed();
+        assert!(
+            took >= std::time::Duration::from_secs(60) && took < std::time::Duration::from_secs(61),
+            "{took:?}"
+        );
+        // A reply in time passes.
+        assert_eq!(bounded(async { Ok(7) }).await.unwrap(), 7);
+    }
+
+    /// A Delete the Node was told of is recorded only if the Node is still paired when its
+    /// answer comes back.
+    #[test]
+    fn a_stop_while_the_node_answers_a_drop_records_nothing() {
+        let dir = std::env::temp_dir().join(format!("dn-app-node-drop-{}", Id::new()));
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        rt.block_on(async {
+            let (_st, exec) = state_executor(&dir);
+            exec.delete_activity().unwrap();
+            let calls = std::sync::atomic::AtomicUsize::new(0);
+            // Live when asked first, stopped when asked after the drop.
+            let live = || calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0;
+            let mut done = Copied::default();
+            let err = tell_and_copy(&exec, "node-a", &mut Fake::new(), &mut done, &live)
+                .await
+                .unwrap_err();
+            assert!(matches!(err, Fail::Stopped), "{err:?}");
+            assert!(!done.dropped);
+            let (_, to_tell) = exec.node_activity_state("node-a").unwrap();
+            assert!(to_tell.is_some(), "the Delete is still to be told");
         });
         let _ = std::fs::remove_dir_all(dir);
     }
