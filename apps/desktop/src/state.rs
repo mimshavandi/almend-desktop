@@ -2519,8 +2519,9 @@ mod tests {
     /// The script of [`count_busy`]: after `at` failed attempts on the activity connection,
     /// tell the main thread (which holds the write lock) to let go, and wait until it has.
     struct Burst {
-        at: u32,
-        calls: u32,
+        /// How many different writers must have failed once before the lock is let go.
+        at: usize,
+        writers: std::collections::HashSet<std::thread::ThreadId>,
         release: std::sync::mpsc::Sender<()>,
         released: std::sync::mpsc::Receiver<()>,
     }
@@ -2530,10 +2531,13 @@ mod tests {
     fn count_busy(_: i32) -> bool {
         let mut b = BURST.lock().unwrap();
         let b = b.as_mut().expect("a script");
-        b.calls += 1;
-        if b.calls == b.at {
+        // Each write runs on a thread of its own, so a thread is a write.
+        if b.writers.insert(std::thread::current().id()) && b.writers.len() == b.at {
             b.release.send(()).unwrap();
-            b.released.recv().unwrap();
+            // Bounded: a regression that never gets here fails the test, it doesn't hang CI.
+            b.released
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("the main transaction ended");
         }
         false
     }
@@ -2541,7 +2545,7 @@ mod tests {
     #[test]
     fn a_burst_of_activity_writes_queued_behind_a_main_transaction_is_written_or_counted_and_fails_none()
      {
-        const CALLS: u32 = 40;
+        const CALLS: usize = 40;
         const AFTER: usize = 100;
         let dir = std::env::temp_dir().join(format!("dn-app-activity-burst-{}", Id::new()));
         let rt = tokio::runtime::Runtime::new().unwrap();
@@ -2556,7 +2560,7 @@ mod tests {
             let (released_tx, released) = std::sync::mpsc::channel();
             *BURST.lock().unwrap() = Some(Burst {
                 at: CALLS,
-                calls: 0,
+                writers: Default::default(),
                 release,
                 released,
             });
@@ -2575,7 +2579,9 @@ mod tests {
             // Every write has failed once on the held lock (the handler counts them): now the
             // main transaction ends, and the writes retry beside the main transactions that
             // follow.
-            release_rx.recv().unwrap();
+            release_rx
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("every write failed once on the held lock");
             c.execute_batch("COMMIT").unwrap();
             released_tx.send(()).unwrap();
             for i in 0..AFTER {
@@ -2589,7 +2595,9 @@ mod tests {
                 w.join().unwrap();
             }
             let written = exec.with_activity_connection(activity_count);
-            assert_eq!(written as u64 + exec.activity_unrecorded(), CALLS as u64);
+            // The retry gets every one in: none is only counted.
+            assert_eq!(exec.activity_unrecorded(), 0);
+            assert_eq!(written, CALLS as i64);
         });
         let _ = std::fs::remove_dir_all(dir);
     }

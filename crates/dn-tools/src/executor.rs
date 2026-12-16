@@ -2581,6 +2581,9 @@ mod busy_retry_tests {
 
     /// The handler is a plain fn, so its script is global: the tests that use it take turns.
     static BUSY_SCRIPT: Mutex<Option<BusyScript>> = Mutex::new(None);
+    /// The longest any wait in the script takes before the test fails.
+    const SCRIPT_WAIT: Duration = Duration::from_secs(10);
+
     static ONE_SCRIPT_AT_A_TIME: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
     /// Counts the failed lock attempts (one per try, as the connection waits no time of its
@@ -2594,19 +2597,22 @@ mod busy_retry_tests {
         }
         if s.calls == s.release_at {
             s.release.send(()).unwrap();
-            s.released.recv().unwrap();
+            // Bounded: a regression that never gets here fails the test, it doesn't hang CI.
+            s.released
+                .recv_timeout(SCRIPT_WAIT)
+                .expect("the lock was let go");
         }
         false
     }
 
     /// Holds the ledger busy from `other`, and lets go on the `release_at`th failed attempt
     /// (that attempt still fails, the next one gets in). Returns what tells that the first
-    /// attempt failed, and the holder's thread.
+    /// attempt failed, and the holder's thread (true when it was told to let go).
     fn script_busy(
         exec: &Executor,
         other: rusqlite::Connection,
         release_at: u32,
-    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<()>) {
+    ) -> (std::sync::mpsc::Receiver<()>, std::thread::JoinHandle<bool>) {
         use std::sync::mpsc::channel;
         let (first, first_rx) = channel();
         let (release, release_rx) = channel();
@@ -2625,18 +2631,22 @@ mod busy_retry_tests {
             .unwrap();
         other.execute_batch("BEGIN IMMEDIATE").unwrap();
         let holder = std::thread::spawn(move || {
-            release_rx.recv().unwrap();
+            // Whether the release came; the lock is let go either way.
+            let released = release_rx.recv_timeout(SCRIPT_WAIT).is_ok();
             other.execute_batch("COMMIT").unwrap();
-            released_tx.send(()).unwrap();
+            let _ = released_tx.send(());
+            released
         });
         (first_rx, holder)
     }
 
     /// Waits for the first failed attempt, on the blocking pool.
     async fn first_busy(first: std::sync::mpsc::Receiver<()>) {
-        tokio::task::spawn_blocking(move || first.recv().unwrap())
-            .await
-            .unwrap();
+        tokio::task::spawn_blocking(move || {
+            first.recv_timeout(SCRIPT_WAIT).expect("a busy attempt")
+        })
+        .await
+        .unwrap();
     }
 
     /// Waits until the row is `want`; the blocking task ends by itself, so this only gives
@@ -2664,7 +2674,7 @@ mod busy_retry_tests {
         // The claim task is waiting out its first pause; the call goes away now.
         first_busy(first).await;
         call.abort();
-        holder.join().unwrap();
+        assert!(holder.join().unwrap(), "the lock was never let go");
         until_status(&reader, ledger::RunStatus::Unknown).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         let _ = std::fs::remove_dir_all(dir);
@@ -2689,7 +2699,7 @@ mod busy_retry_tests {
         });
         first_busy(first).await;
         call.abort();
-        holder.join().unwrap();
+        assert!(holder.join().unwrap(), "the lock was never let go");
         until_status(&reader, ledger::RunStatus::Succeeded).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Succeeded));
         let _ = std::fs::remove_dir_all(dir);
@@ -2712,7 +2722,7 @@ mod busy_retry_tests {
         });
         first_busy(first).await;
         call.abort();
-        holder.join().unwrap();
+        assert!(holder.join().unwrap(), "the lock was never let go");
         until_status(&reader, ledger::RunStatus::Unknown).await;
         assert_eq!(status_of(&reader), Some(ledger::RunStatus::Unknown));
         let _ = std::fs::remove_dir_all(dir);
