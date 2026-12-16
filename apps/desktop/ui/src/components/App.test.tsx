@@ -327,9 +327,10 @@ function fakeApi() {
       return null;
     },
     listConversations: async () => [...convs],
-    createConversation: async (projectId = null) => {
+    createConversation: async (projectId = null, model = null) => {
       created.push(projectId);
-      const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+      if (model !== null) modelCalls.push([c.id, model]);
       convs.unshift(c);
       msgs.set(c.id, []);
       return c;
@@ -526,14 +527,15 @@ function fakeApi() {
     },
     listChatFiles: async (cid) =>
       chat.files.filter((f) => f.conversation_id === cid && !f.removed).map(({ removed: _r, ...f }) => f),
-    addChatFiles: async (cid, projectId, onProgress) => {
+    addChatFiles: async (cid, projectId, model, onProgress) => {
       chat.addCalls.push([cid, projectId]);
       if (chat.pick.length === 0 && chat.skipped.length === 0) {
         return { cancelled: true, added: [], skipped: [], conversation_id: null };
       }
       let conversationId = cid;
       if (conversationId === null) {
-        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+        const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: n, updated_at: n };
+        if (model !== null) modelCalls.push([c.id, model]);
         convs.unshift(c);
         msgs.set(c.id, []);
         conversationId = c.id;
@@ -1196,6 +1198,31 @@ describe("App", () => {
       fireEvent.keyDown(box, { key: "Enter" });
       fireEvent.click(await screen.findByRole("button", { name: "Choose another model" }));
       expect(await screen.findByRole("menu")).toBeTruthy();
+    });
+
+    it("a picked model that can't answer creates no chat and sends nothing (#944)", async () => {
+      const { api, modelCalls } = fakeApi();
+      withModels(api);
+      const create = api.createConversation;
+      api.createConversation = async (projectId = null, model = null) => {
+        if (model !== null) throw { code: "model_unavailable", message: "Other isn't available.", recovery: [] };
+        return create(projectId, model);
+      };
+      let sent = 0;
+      api.sendMessage = async () => {
+        sent += 1;
+        throw new Error("not reached");
+      };
+      render(<App api={api} />);
+      const menu = await openPicker();
+      fireEvent.click(within(menu).getByRole("menuitemradio", { name: /Other/ }));
+      const box = (await screen.findByLabelText("Message")) as HTMLTextAreaElement;
+      fireEvent.change(box, { target: { value: "hi" } });
+      fireEvent.keyDown(box, { key: "Enter" });
+      expect(await screen.findByText(/Other isn't available/)).toBeTruthy();
+      expect(await api.listConversations()).toEqual([]);
+      expect(sent).toBe(0);
+      expect(modelCalls).toEqual([]);
     });
 
     it("a model picked before attaching a file is the new chat's, and its provider is named", async () => {

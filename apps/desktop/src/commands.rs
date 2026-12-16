@@ -189,10 +189,11 @@ pub async fn create_conversation(
     state: AppStateRef<'_>,
     project_id: Option<Id>,
     incognito: Option<bool>,
+    model: Option<String>,
 ) -> IpcResult<Conversation> {
     let incognito = incognito.unwrap_or(false);
     blocking(&state, move |s| {
-        s.create_conversation_with(project_id, incognito)
+        crate::chat::create_chat(s, project_id, incognito, model.as_deref())
     })
     .await
 }
