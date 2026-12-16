@@ -137,10 +137,18 @@ fn run(hwnd: HWND, html: &str, page: Page, out: &Path) -> Result<(), PrintError>
     unsafe {
         let env6: ICoreWebView2Environment6 = env.cast().map_err(engine)?;
         let settings = env6.CreatePrintSettings().map_err(engine)?;
-        settings.SetPageWidth(page.width).map_err(engine)?;
-        settings.SetPageHeight(page.height).map_err(engine)?;
-        // Measured in the spike: a wide page (16:9) printed portrait, width and height swapped.
-        if page.width > page.height {
+        // Measured in the spike: a wide page printed portrait whatever the width and height
+        // said, and landscape alone changed nothing. WebView2 takes the size as a portrait page
+        // and rotates it for landscape, so a wide page is given as tall and rotated.
+        let landscape = page.width > page.height;
+        let (w, h) = if landscape {
+            (page.height, page.width)
+        } else {
+            (page.width, page.height)
+        };
+        settings.SetPageWidth(w).map_err(engine)?;
+        settings.SetPageHeight(h).map_err(engine)?;
+        if landscape {
             settings
                 .SetOrientation(COREWEBVIEW2_PRINT_ORIENTATION_LANDSCAPE)
                 .map_err(engine)?;
