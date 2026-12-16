@@ -190,14 +190,14 @@ where
 /// Starts the schedule if it isn't running (a stop stays: only [`resume`] lifts it): a try
 /// at once, then every few minutes, and after a failure again after a growing wait. A
 /// Delete or Retry wakes it early. With no Node paired it waits to be woken.
-pub fn start(state: &Arc<AppState>) {
+/// Returns whether it started one.
+pub fn start(state: &Arc<AppState>) -> bool {
     let control = &state.node.activity;
-    if *control.stopped.borrow() {
-        return;
-    }
     let mut task = lock(&control.task);
-    if task.is_some() {
-        return;
+    // Under the lock: a stop that takes the task after this can't be followed by a task it
+    // didn't see.
+    if *control.stopped.borrow() || task.is_some() {
+        return false;
     }
     let st = state.clone();
     let alive = control.alive.clone();
@@ -215,6 +215,7 @@ pub fn start(state: &Arc<AppState>) {
             }
         }
     }));
+    true
 }
 
 /// Something wants a try soon (a Delete): wakes the schedule, starting it if it isn't
@@ -233,7 +234,11 @@ pub fn nudge(state: &Arc<AppState>) {
 /// this lifts a stop.
 pub fn resume(state: &Arc<AppState>) {
     state.node.activity.stopped.send_replace(false);
-    start(state);
+    // A task that was already waiting for a Node (or left from a race) tries now; a new one
+    // tries at once anyway.
+    if !start(state) {
+        state.node.activity.wake.notify_one();
+    }
 }
 
 /// Passes `result` on; when it is an error the pairing is still there, so copying resumes.
@@ -516,6 +521,25 @@ mod tests {
         assert!(
             until(|| st.node.activity.status().failures == 1).await,
             "not resumed"
+        );
+        stop_and_wait(&st).await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A schedule waiting for a Node (nothing paired when it started) tries as soon as pairing
+    /// resumes it, not at the next Delete or restart.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn resuming_wakes_a_schedule_that_was_waiting_for_a_node() {
+        let (st, dir) = open("waiting");
+        start(&st);
+        // Nothing paired: its first try finds no Node and it waits to be woken.
+        assert!(until(|| st.node.activity.scheduled()).await);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        pair_unreachable(&st);
+        resume(&st);
+        assert!(
+            until(|| st.node.activity.status().failures == 1).await,
+            "pairing didn't wake the waiting schedule"
         );
         stop_and_wait(&st).await;
         let _ = std::fs::remove_dir_all(dir);
