@@ -2303,6 +2303,16 @@ impl Executor {
         Ok(n)
     }
 
+    /// A desktop's "Delete activity" reaching this Node: the rows up to `before_ms` go, and a
+    /// call still being written can't add one after (the epoch moves on).
+    pub fn delete_activity_before(&self, before_ms: i64) -> Result<usize, ToolError> {
+        self.activity.invalidate_all();
+        self.with_ledger("activity", |c| {
+            activity::delete_before(c, before_ms)
+                .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
+        })
+    }
+
     /// Quit: waits for queued activity rows, no longer than one row's retry budget, so
     /// quitting never hangs on a busy database. Whether they all landed.
     pub fn flush_activity_on_quit(&self) -> bool {
@@ -2343,7 +2353,7 @@ impl Executor {
     }
 
     /// The last Node row copied, and whether the Node is still to be told to drop its rows.
-    pub fn node_activity_state(&self, node_id: &str) -> Result<(i64, bool), ToolError> {
+    pub fn node_activity_state(&self, node_id: &str) -> Result<(i64, Option<i64>), ToolError> {
         self.with_ledger("activity", |c| {
             activity::node_state(c, node_id)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
@@ -2351,9 +2361,9 @@ impl Executor {
     }
 
     /// The Node has dropped its rows after a "Delete activity".
-    pub fn node_activity_dropped(&self, node_id: &str) -> Result<(), ToolError> {
+    pub fn node_activity_dropped(&self, node_id: &str, before_ms: i64) -> Result<(), ToolError> {
         self.with_ledger("activity", |c| {
-            activity::node_dropped(c, node_id)
+            activity::node_dropped(c, node_id, before_ms)
                 .map_err(|e| ledger::LedgerError::Corrupt(e.to_string()))
         })
     }

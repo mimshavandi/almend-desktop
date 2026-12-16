@@ -373,9 +373,12 @@ pub enum Message {
         rows: Vec<NodeActivityRow>,
         more: bool,
     },
-    /// A current member asks the Node to delete all its activity rows (minor 9): Delete
-    /// activity on a desktop.
-    ActivityDrop,
+    /// A current member asks the Node to delete its activity rows up to `before_ms`, the
+    /// desktop's time of the Delete (minor 9): Delete activity on a desktop. Rows the Node
+    /// wrote after it stay.
+    ActivityDrop {
+        before_ms: i64,
+    },
     /// The rows were deleted.
     ActivityDropped {
         removed: u64,
@@ -1054,12 +1057,14 @@ pub async fn request_activity<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
-/// A device asks the Node to delete its activity rows. How many it deleted.
+/// A device asks the Node to delete its activity rows up to `before_ms`. How many it
+/// deleted.
 pub async fn send_activity_drop<S: AsyncRead + AsyncWrite + Unpin>(
     channel: &mut Channel<S>,
+    before_ms: i64,
 ) -> Result<u64> {
     activity_supported(channel)?;
-    channel.send(&Message::ActivityDrop).await?;
+    channel.send(&Message::ActivityDrop { before_ms }).await?;
     match channel.recv().await? {
         Message::ActivityDropped { removed } => Ok(removed),
         Message::Refused { reason } => Err(SyncError::Refused(reason)),
@@ -1926,8 +1931,8 @@ mod tests {
         let text = serde_json::to_string(&dropped).unwrap();
         assert_eq!(text, r#"{"type":"activity_dropped","removed":3}"#);
         assert_eq!(
-            serde_json::to_string(&Message::ActivityDrop).unwrap(),
-            r#"{"type":"activity_drop"}"#
+            serde_json::to_string(&Message::ActivityDrop { before_ms: 9 }).unwrap(),
+            r#"{"type":"activity_drop","before_ms":9}"#
         );
         // A row from a Node that doesn't know `via_device` or `origins` still reads.
         let row: NodeActivityRow = serde_json::from_str(
@@ -1963,7 +1968,7 @@ mod tests {
         let device = async {
             let mut ch = connect(a, &laptop, &node_key).await.unwrap();
             let asked = request_activity(&mut ch, 0, 10).await.unwrap_err();
-            let dropped = send_activity_drop(&mut ch).await.unwrap_err();
+            let dropped = send_activity_drop(&mut ch, 1).await.unwrap_err();
             ch.close().await.unwrap();
             (asked, dropped)
         };

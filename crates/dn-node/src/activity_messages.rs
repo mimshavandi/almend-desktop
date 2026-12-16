@@ -25,9 +25,11 @@ pub(super) fn page(shared: &Shared, after: i64, limit: u32) -> Message {
     }
 }
 
-/// `ActivityDrop`: every row goes, and a call still being written can't add one after.
-pub(super) fn drop_all(shared: &Shared, from: &dn_sync::Device) -> Message {
-    match shared.tools.executor().delete_activity() {
+/// `ActivityDrop`: the rows up to the desktop's time of the Delete go (what the Node wrote
+/// after it stays), and a call still being written can't add one before it. The two clocks may
+/// differ a little; a row within that difference is the one that may be missed.
+pub(super) fn drop_before(shared: &Shared, from: &dn_sync::Device, before_ms: i64) -> Message {
+    match shared.tools.executor().delete_activity_before(before_ms) {
         Ok(n) => {
             eprintln!(
                 "dn node: {} ({}) deleted the Node's activity ({n} rows)",

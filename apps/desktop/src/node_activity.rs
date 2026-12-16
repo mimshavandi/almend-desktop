@@ -58,12 +58,14 @@ pub async fn copy_node_activity(state: &Arc<AppState>) -> IpcResult<Copied> {
     let node = link.node.id.to_hex();
     let mut done = Copied::default();
     let result: Result<(), dn_sync::SyncError> = async {
-        let (mut after, drop_pending) = exec
+        let (mut after, to_tell) = exec
             .node_activity_state(&node)
             .map_err(|e| dn_sync::SyncError::Refused(e.developer_message))?;
-        if drop_pending {
-            transport::send_activity_drop(&mut ch).await?;
-            exec.node_activity_dropped(&node)
+        // Told up to the time read before sending: a Delete pressed meanwhile has a later
+        // time and is still to be told.
+        if let Some(before_ms) = to_tell {
+            transport::send_activity_drop(&mut ch, before_ms).await?;
+            exec.node_activity_dropped(&node, before_ms)
                 .map_err(|e| dn_sync::SyncError::Refused(e.developer_message))?;
             done.dropped = true;
         }

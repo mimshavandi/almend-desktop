@@ -1234,7 +1234,9 @@ async fn handle(stream: TcpStream, peer: SocketAddr, shared: &Shared) {
             Message::ActivityRequest { after, limit } => {
                 activity_messages::page(shared, after, limit)
             }
-            Message::ActivityDrop => activity_messages::drop_all(shared, &device),
+            Message::ActivityDrop { before_ms } => {
+                activity_messages::drop_before(shared, &device, before_ms)
+            }
             Message::ConnectServersRequest => connect_messages::list(shared),
             Message::ConnectServer { message, signature } => {
                 connect_messages::add(shared, &device, &message, &signature)
@@ -1843,16 +1845,42 @@ mod tests {
                 .is_err()
         );
         assert!(
-            request(addr, &stranger, &node_key, &[Message::ActivityDrop])
-                .await
-                .is_err()
+            request(
+                addr,
+                &stranger,
+                &node_key,
+                &[Message::ActivityDrop {
+                    before_ms: i64::MAX
+                }]
+            )
+            .await
+            .is_err()
         );
 
+        // Told a time before every row: nothing goes (rows after the Delete stay).
         let replies = request(
             addr,
             &phone,
             &node_key,
-            &[Message::ActivityDrop, ask(0, 10)],
+            &[Message::ActivityDrop { before_ms: 0 }, ask(0, 10)],
+        )
+        .await
+        .unwrap();
+        assert_eq!(replies[0], Message::ActivityDropped { removed: 0 });
+        let Message::Activity { rows, .. } = &replies[1] else {
+            panic!("expected activity, got {replies:?}");
+        };
+        assert_eq!(rows.len(), 2);
+        let replies = request(
+            addr,
+            &phone,
+            &node_key,
+            &[
+                Message::ActivityDrop {
+                    before_ms: i64::MAX,
+                },
+                ask(0, 10),
+            ],
         )
         .await
         .unwrap();

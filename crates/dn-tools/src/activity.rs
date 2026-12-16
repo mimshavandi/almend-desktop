@@ -64,14 +64,23 @@ CREATE TABLE IF NOT EXISTS tool_activity_settings (
 );
 "#;
 
-/// What the desktop keeps about each paired Node's activity (#940).
+/// What the desktop keeps about each paired Node's activity (#940): how far its rows were
+/// copied, and up to when the Node has been told to drop its rows (a Delete is a time: see
+/// `deleted_at_ms` in the settings).
 pub(crate) const NODE_MIGRATION: &str = r#"
 CREATE TABLE IF NOT EXISTS tool_activity_node (
-    node_id      TEXT PRIMARY KEY NOT NULL,
-    after_id     INTEGER NOT NULL DEFAULT 0,
-    drop_pending INTEGER NOT NULL DEFAULT 0
+    node_id       TEXT PRIMARY KEY NOT NULL,
+    after_id      INTEGER NOT NULL DEFAULT 0,
+    dropped_to_ms INTEGER NOT NULL DEFAULT 0
 );
 "#;
+
+/// The settings row holding the time of the last "Delete activity" (kept by "delete all local
+/// data" too: a Node still holds rows from before it).
+const DELETED_AT: &str = "deleted_at_ms";
+
+/// How far past now a copied row's time may be before it is held to now.
+const FUTURE_ALLOWANCE_MS: i64 = 5 * 60 * 1000;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ActivityError {
@@ -281,11 +290,40 @@ pub fn delete_for_conversation(
 }
 
 /// "Delete all local data": the rows and the settings.
+/// The time of the last delete stays: a paired Node is told to drop what it holds from before
+/// it, and rows from before it are never copied back.
 pub fn delete_everything(conn: &Connection) -> Result<(), ActivityError> {
-    conn.execute("DELETE FROM tool_activity", [])?;
-    conn.execute("DELETE FROM tool_activity_settings", [])?;
-    conn.execute("DELETE FROM tool_activity_node", [])?;
+    let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
+    tx.execute("DELETE FROM tool_activity", [])?;
+    tx.execute(
+        "DELETE FROM tool_activity_settings WHERE key <> ?1",
+        [DELETED_AT],
+    )?;
+    tx.execute("DELETE FROM tool_activity_node", [])?;
+    mark_deleted(&tx, dn_store::now_ms())?;
+    tx.commit()?;
     Ok(())
+}
+
+fn mark_deleted(conn: &Connection, at_ms: i64) -> Result<(), ActivityError> {
+    conn.execute(
+        "INSERT INTO tool_activity_settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = MAX(CAST(value AS INTEGER), CAST(excluded.value AS INTEGER))",
+        params![DELETED_AT, at_ms.to_string()],
+    )?;
+    Ok(())
+}
+
+/// The time of the last delete (0: none).
+fn deleted_at(conn: &Connection) -> Result<i64, ActivityError> {
+    Ok(conn
+        .query_row(
+            "SELECT CAST(value AS INTEGER) FROM tool_activity_settings WHERE key = ?1",
+            [DELETED_AT],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
 }
 
 fn who_columns(who: &Who) -> (&'static str, Option<&str>, Option<&str>, Option<&str>) {
@@ -566,26 +604,20 @@ pub fn export_after(
     Ok((rows, more))
 }
 
-/// What the desktop has of a paired Node's rows: the last Node row id copied and whether the
-/// Node still has to be told to drop its rows. A Node never copied from is still to be told
-/// when activity was deleted before.
-pub fn node_state(conn: &Connection, node_id: &str) -> Result<(i64, bool), ActivityError> {
-    let row: Option<(i64, i64)> = conn
+/// What the desktop has of a paired Node's rows: the last Node row id copied, and, when the
+/// Node hasn't yet been told to drop what it holds from before the last "Delete activity",
+/// the time to tell it. A Node never copied from is told too (it may hold rows from before).
+pub fn node_state(conn: &Connection, node_id: &str) -> Result<(i64, Option<i64>), ActivityError> {
+    let (after, dropped_to): (i64, i64) = conn
         .query_row(
-            "SELECT after_id, drop_pending FROM tool_activity_node WHERE node_id = ?1",
+            "SELECT after_id, dropped_to_ms FROM tool_activity_node WHERE node_id = ?1",
             [node_id],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .optional()?;
-    if let Some((after, pending)) = row {
-        return Ok((after, pending != 0));
-    }
-    let deleted: bool = conn.query_row(
-        "SELECT EXISTS (SELECT 1 FROM tool_activity_settings WHERE key = 'deleted_all')",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok((0, deleted))
+        .optional()?
+        .unwrap_or((0, 0));
+    let deleted = deleted_at(conn)?;
+    Ok((after, (deleted > dropped_to).then_some(deleted)))
 }
 
 /// The most rows a page may carry and the longest text a copied field keeps.
@@ -608,11 +640,13 @@ pub fn import_node_rows(
 ) -> Result<usize, ActivityError> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let oldest = now_ms - RETENTION_DAYS * DAY_MS;
-    let (after, drop_pending) = node_state(&tx, node_id)?;
-    // A "Delete activity" since this page was asked for: the page is the Node's old rows.
-    if drop_pending {
+    let (after, to_tell) = node_state(&tx, node_id)?;
+    // A "Delete activity" the Node hasn't heard yet (one since this page was asked for): the
+    // page is its old rows.
+    if to_tell.is_some() {
         return Ok(0);
     }
+    let deleted = deleted_at(&tx)?;
     // A page is at most MAX_PAGE_ROWS rows with ids above the cursor, in order.
     let mut prev = after;
     for r in rows {
@@ -635,7 +669,14 @@ pub fn import_node_rows(
             .origins
             .as_deref()
             .is_none_or(|o| Origins::from_json(Some(o)).is_ok());
-        if r.at_ms < oldest || !matches!(r.who_kind.as_str(), "chat" | "addon") || !origins_ok {
+        // A Node has no chats: only its add-ons' rows are taken, so none can sit under, or be
+        // deleted with, a chat here. A row from before the last Delete is never copied back.
+        if r.at_ms < oldest || r.at_ms <= deleted || r.who_kind != "addon" || !origins_ok {
+            continue;
+        }
+        // What a removed or revoked connection's origin forbids is not written.
+        let origins = Origins::from_json(r.origins.as_deref()).unwrap_or_default();
+        if dn_store::retention::check_writable(&tx, &origins).is_err() {
             continue;
         }
         if !matches!(r.result.as_str(), "done" | "refused" | "failed") {
@@ -648,7 +689,7 @@ pub fn import_node_rows(
                  fingerprint, origins, via_device)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
             params![
-                r.at_ms,
+                r.at_ms.min(now_ms + FUTURE_ALLOWANCE_MS),
                 node_id,
                 cap(&r.capability_id),
                 cap(&r.title),
@@ -664,7 +705,13 @@ pub fn import_node_rows(
                 if sensitive {
                     None
                 } else {
-                    r.arguments.as_deref().map(truncate)
+                    // Redacted again here: the Node's word that it did so isn't relied on.
+                    r.arguments.as_deref().and_then(|a| {
+                        serde_json::from_str(a)
+                            .ok()
+                            .and_then(crate::redact::redact)
+                            .map(|v: serde_json::Value| truncate(&v.to_string()))
+                    })
                 },
                 r.fingerprint.as_deref().map(cap),
                 r.origins,
@@ -682,20 +729,13 @@ pub fn import_node_rows(
     Ok(copied)
 }
 
-/// The Nodes that still have to be told to drop their rows.
-pub fn nodes_to_drop(conn: &Connection) -> Result<Vec<String>, ActivityError> {
-    let mut stmt = conn.prepare("SELECT node_id FROM tool_activity_node WHERE drop_pending = 1")?;
-    Ok(stmt
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?)
-}
-
-/// The Node has dropped its rows.
-pub fn node_dropped(conn: &Connection, node_id: &str) -> Result<(), ActivityError> {
+/// The Node has dropped what it held up to `before_ms` (what it was told). A later Delete
+/// has a later time, so it stays to be told.
+pub fn node_dropped(conn: &Connection, node_id: &str, before_ms: i64) -> Result<(), ActivityError> {
     conn.execute(
-        "INSERT INTO tool_activity_node (node_id, after_id, drop_pending) VALUES (?1, 0, 0)
-         ON CONFLICT(node_id) DO UPDATE SET drop_pending = 0",
-        [node_id],
+        "INSERT INTO tool_activity_node (node_id, after_id, dropped_to_ms) VALUES (?1, 0, ?2)
+         ON CONFLICT(node_id) DO UPDATE SET dropped_to_ms = MAX(dropped_to_ms, excluded.dropped_to_ms)",
+        params![node_id, before_ms],
     )?;
     Ok(())
 }
@@ -710,20 +750,20 @@ pub fn forget_node(conn: &Connection, node_id: &str) -> Result<usize, ActivityEr
     Ok(n)
 }
 
-/// "Delete activity": every row goes (copies of a Node's rows too), each paired Node is marked
-/// as still to be told to drop its rows, and the cursors stay (so what the Node still has
-/// isn't copied back). Returns how many rows went.
+/// "Delete activity": every row goes (copies of a Node's rows too) and the time is kept: each
+/// paired Node is told to drop what it holds up to then, and rows from before it are never
+/// copied back. Returns how many rows went.
 pub fn delete_all(conn: &Connection) -> Result<usize, ActivityError> {
     let tx = rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)?;
     let n = tx.execute("DELETE FROM tool_activity", [])?;
-    tx.execute("UPDATE tool_activity_node SET drop_pending = 1", [])?;
-    // A Node not copied from yet has no row to mark: this says some activity was deleted.
-    tx.execute(
-        "INSERT OR REPLACE INTO tool_activity_settings (key, value) VALUES ('deleted_all', '1')",
-        [],
-    )?;
+    mark_deleted(&tx, dn_store::now_ms())?;
     tx.commit()?;
     Ok(n)
+}
+
+/// A Node was told to drop its rows up to `before_ms`: they go.
+pub fn delete_before(conn: &Connection, before_ms: i64) -> Result<usize, ActivityError> {
+    Ok(conn.execute("DELETE FROM tool_activity WHERE at_ms <= ?1", [before_ms])?)
 }
 
 /// Removes the content of `removal`'s origin (ADR-0022): the arguments and the fingerprint go
@@ -775,6 +815,13 @@ mod tests {
         for m in crate::migrations() {
             c.execute_batch(m).unwrap();
         }
+        // The app's database has this (dn-store); an origin's revocation is read from it.
+        c.execute_batch(
+            "CREATE TABLE store_origin_generations (origin TEXT PRIMARY KEY NOT NULL,
+                generation INTEGER NOT NULL, revoked_up_to INTEGER NOT NULL DEFAULT 0,
+                updated_at INTEGER NOT NULL);",
+        )
+        .unwrap();
         c
     }
 
@@ -811,7 +858,7 @@ mod tests {
             node_row(3, now - 91 * DAY_MS, "old", "Read"),
         ];
         assert_eq!(import_node_rows(&c, "node-a", &rows, now).unwrap(), 2);
-        assert_eq!(node_state(&c, "node-a").unwrap(), (3, false));
+        assert_eq!(node_state(&c, "node-a").unwrap(), (3, None));
         let shown = list(&c, &Filter::default(), 10).unwrap();
         assert_eq!(shown.len(), 2);
         assert!(shown.iter().all(|e| e.source == "node-a"));
@@ -839,12 +886,12 @@ mod tests {
         odd.result = "weird".into();
         assert_eq!(
             import_node_rows(&c, "n", &[node_row(1, 10, "ok", "Read"), bad, odd], 20).unwrap(),
-            2
+            1
         );
         let n: i64 = c
             .query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 2);
+        assert_eq!(n, 1);
         // A failure part-way rolls the page back with its cursor.
         c.execute_batch("CREATE TRIGGER stop BEFORE INSERT ON tool_activity WHEN NEW.title = 'boom' BEGIN SELECT RAISE(ABORT, 'no'); END;").unwrap();
         let before = node_state(&c, "n").unwrap();
@@ -864,24 +911,136 @@ mod tests {
         let n: i64 = c
             .query_row("SELECT COUNT(*) FROM tool_activity", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(n, 2, "nothing of the failed page stayed");
+        assert_eq!(n, 1, "nothing of the failed page stayed");
     }
 
     #[test]
-    fn delete_activity_marks_each_node_to_be_told_and_keeps_the_cursor() {
+    fn delete_activity_tells_each_node_up_to_its_time_and_later_rows_still_come() {
         let c = db();
-        import_node_rows(&c, "n", &[node_row(5, 10, "a", "Read")], 20).unwrap();
+        let now = dn_store::now_ms();
+        import_node_rows(&c, "n", &[node_row(5, now - 10, "a", "Read")], now).unwrap();
         assert_eq!(delete_all(&c).unwrap(), 1);
-        assert_eq!(node_state(&c, "n").unwrap(), (5, true));
-        assert_eq!(nodes_to_drop(&c).unwrap(), vec!["n".to_owned()]);
-        // What the Node still has isn't copied back: the cursor is where it was.
-        node_dropped(&c, "n").unwrap();
-        assert_eq!(node_state(&c, "n").unwrap(), (5, false));
+        let (after, to_tell) = node_state(&c, "n").unwrap();
+        let t = to_tell.expect("to be told");
+        assert_eq!(after, 5);
+        // A page asked for before the Delete (in flight) is not kept, whatever its rows say.
+        assert_eq!(
+            import_node_rows(&c, "n", &[node_row(6, now + 50, "b", "Read")], now + 60).unwrap(),
+            0
+        );
+        node_dropped(&c, "n", t).unwrap();
+        assert_eq!(node_state(&c, "n").unwrap(), (5, None));
+        // A row the Node had before the Delete is never copied back; one after it is.
+        let page = [
+            node_row(6, t - 1, "old", "Read"),
+            node_row(7, t + 100, "new", "Read"),
+        ];
+        assert_eq!(import_node_rows(&c, "n", &page, t + 200).unwrap(), 1);
+        let shown = list(&c, &Filter::default(), 10).unwrap();
+        assert_eq!(shown.len(), 1);
+        assert_eq!(shown[0].title, "new");
         // Forgetting a Node removes its copies and its cursor.
-        import_node_rows(&c, "n", &[node_row(6, 10, "b", "Read")], 20).unwrap();
         assert_eq!(forget_node(&c, "n").unwrap(), 1);
-        // No cursor now; activity was deleted before, so a Node paired again is told first.
-        assert_eq!(node_state(&c, "n").unwrap(), (0, true));
+        assert_eq!(node_state(&c, "n").unwrap().0, 0);
+    }
+
+    #[test]
+    fn a_delete_pressed_while_a_node_is_being_told_is_still_to_be_told() {
+        let c = db();
+        let now = dn_store::now_ms();
+        // The Node has a cursor row already.
+        import_node_rows(&c, "n", &[node_row(1, now - 10, "a", "Read")], now).unwrap();
+        delete_all(&c).unwrap();
+        let t1 = node_state(&c, "n").unwrap().1.unwrap();
+        // The Node is being told up to t1; the person deletes again meanwhile.
+        std::thread::sleep(std::time::Duration::from_millis(3));
+        delete_all(&c).unwrap();
+        node_dropped(&c, "n", t1).unwrap();
+        let still = node_state(&c, "n").unwrap().1;
+        assert!(still.is_some_and(|t2| t2 > t1), "the later Delete stays");
+    }
+
+    #[test]
+    fn delete_all_local_data_still_tells_the_node_and_nothing_old_comes_back() {
+        let c = db();
+        let now = dn_store::now_ms();
+        import_node_rows(&c, "n", &[node_row(5, now - 10, "a", "Read")], now).unwrap();
+        delete_everything(&c).unwrap();
+        let (after, to_tell) = node_state(&c, "n").unwrap();
+        let t = to_tell.expect("the Node is still to be told");
+        assert_eq!(after, 0, "the cursor starts again");
+        node_dropped(&c, "n", t).unwrap();
+        // The Node still offers its old rows from the start: none are copied back.
+        let old = [
+            node_row(1, now - 1000, "x", "Read"),
+            node_row(5, now - 10, "a", "Read"),
+        ];
+        assert_eq!(import_node_rows(&c, "n", &old, now + 1).unwrap(), 0);
+        assert!(list(&c, &Filter::default(), 10).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_node_paired_later_is_told_only_up_to_the_delete() {
+        let c = db();
+        assert_eq!(node_state(&c, "fresh").unwrap(), (0, None));
+        delete_all(&c).unwrap();
+        let t = node_state(&c, "fresh").unwrap().1.unwrap();
+        node_dropped(&c, "fresh", t).unwrap();
+        assert_eq!(node_state(&c, "fresh").unwrap(), (0, None));
+        // Another Node, paired a long time later, is told the same time: no more.
+        assert_eq!(node_state(&c, "later").unwrap().1, Some(t));
+    }
+
+    #[test]
+    fn a_node_row_is_held_to_what_this_computer_would_accept() {
+        let c = db();
+        let now = dn_store::now_ms();
+        // A Node's chat rows can't sit under, or go with, a chat here.
+        let mut chat = node_row(1, now - 5, "chat", "Read");
+        chat.who_kind = "chat".into();
+        chat.who_id = Some("c1".into());
+        // A time in the future is held to now (plus a small allowance), so the sweep gets it.
+        let future = node_row(2, now + 400 * DAY_MS, "future", "Read");
+        // Arguments are redacted here again, whatever the Node says.
+        let token = format!("ghp_{}", "a1B2".repeat(9));
+        let mut leaky = node_row(3, now - 4, "leaky", "Read");
+        leaky.arguments = Some(format!(r#"{{"note":"{token}","n":1}}"#));
+        // A revoked connection's rows aren't written.
+        let gmail = OriginId::new("mcp:gmail").unwrap();
+        c.execute(
+            "INSERT INTO store_origin_generations (origin, generation, revoked_up_to, updated_at)
+             VALUES ('mcp:gmail', 2, 1, 0)",
+            [],
+        )
+        .unwrap();
+        let mut revoked = node_row(4, now - 3, "revoked", "Read");
+        revoked.origins = Origins::one(
+            gmail.clone(),
+            Stamp {
+                generation: 1,
+                first_at_ms: 5,
+            },
+        )
+        .to_json();
+        let mut fresh = node_row(5, now - 2, "after", "Read");
+        fresh.origins = Origins::one(
+            gmail,
+            Stamp {
+                generation: 2,
+                first_at_ms: 5,
+            },
+        )
+        .to_json();
+        let page = [chat, future, leaky, revoked, fresh];
+        assert_eq!(import_node_rows(&c, "n", &page, now).unwrap(), 3);
+        let shown = list(&c, &Filter::default(), 10).unwrap();
+        let titles: Vec<&str> = shown.iter().map(|e| e.title.as_str()).collect();
+        assert!(!titles.contains(&"chat") && !titles.contains(&"revoked"));
+        let future = shown.iter().find(|e| e.title == "future").unwrap();
+        assert!(future.at_ms <= now + FUTURE_ALLOWANCE_MS);
+        let leaky = shown.iter().find(|e| e.title == "leaky").unwrap();
+        assert!(!format!("{leaky:?}").contains(&token));
+        assert!(leaky.arguments.is_some(), "the rest of the arguments stays");
     }
 
     #[test]
@@ -916,23 +1075,6 @@ mod tests {
         let many: Vec<Row> = (10..40).map(|i| node_row(i, 10, "m", "Read")).collect();
         assert!(import_node_rows(&c, "n", &many, 20).is_err());
         assert_eq!(node_state(&c, "n").unwrap().0, 3);
-    }
-
-    #[test]
-    fn a_page_asked_for_before_delete_activity_is_not_kept_and_a_new_node_is_told_too() {
-        let c = db();
-        import_node_rows(&c, "n", &[node_row(1, 10, "a", "Read")], 20).unwrap();
-        delete_all(&c).unwrap();
-        // The page was in flight: it is dropped, and the cursor stays.
-        assert_eq!(
-            import_node_rows(&c, "n", &[node_row(2, 10, "b", "Read")], 20).unwrap(),
-            0
-        );
-        assert_eq!(node_state(&c, "n").unwrap(), (1, true));
-        // A Node never copied from has no row, and is still told after a delete.
-        assert_eq!(node_state(&c, "fresh").unwrap(), (0, true));
-        node_dropped(&c, "fresh").unwrap();
-        assert_eq!(node_state(&c, "fresh").unwrap(), (0, false));
     }
 
     #[test]
