@@ -36,6 +36,10 @@ pub struct SetupEvalArgs {
     /// Only the first N cases of each language and group; for a smoke test.
     #[arg(long)]
     per_group: Option<usize>,
+    /// Allow a partial run (`--lang`, `--per-group`). Without it a run that skips cases exits
+    /// non-zero, so a skipped run is never mistaken for a result.
+    #[arg(long)]
+    partial: bool,
     /// The most tokens an answer may have.
     #[arg(long, default_value_t = 400)]
     max_tokens: u32,
@@ -248,5 +252,12 @@ pub async fn run(a: SetupEvalArgs) -> Result<(), String> {
         summary.longest_input_tokens,
         summary.longest_case
     );
+    if !complete && !a.partial {
+        return Err(format!(
+            "only {} of {} cases were run; add --partial if that is intended",
+            summary.cases_run,
+            set.cases.len()
+        ));
+    }
     Ok(())
 }

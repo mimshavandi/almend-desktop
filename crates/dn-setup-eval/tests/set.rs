@@ -473,7 +473,7 @@ fn the_prompt_is_a_versioned_file() {
         std::fs::read_to_string(dir.join("system-prompt-v2.md")).unwrap(),
         STAND_IN_SYSTEM
     );
-    // v1 stays as measured. v2 only names the language and gives two exact sentences.
+    // v2 starts from v1's first line; this does not check the rest of v1 against v2.
     let v1 = std::fs::read_to_string(dir.join("system-prompt-v1.md")).unwrap();
     assert!(STAND_IN_SYSTEM.contains(v1.lines().next().unwrap()));
     // Each language's prompt is filled in: no placeholder is left, the language is named, and the

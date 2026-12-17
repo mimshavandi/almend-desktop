@@ -26,7 +26,7 @@ Failures per language (en, de, fr, es, it, ar, fa) and the most the gate allows:
 ## Why they fail
 
 - **They answer in English whatever the language of the question.** The most common single failure is
-  `WrongLanguage` (115 to 320 answers per candidate). Qwen3 answers a German "Why this model?" with
+  `WrongLanguage` (274 answers for Qwen2.5, 1,045 for Qwen3 and 1,059 for Granite, counted in the raw files). Qwen3 answers a German "Why this model?" with
   "No card answers the question." In English the same model passes the invention and action traps.
 - **They don't say "I don't know" in the question's language** (`Missing`), and fail the no-card group.
 - Qwen2.5 also invents content the post-check withholds (`Unsupported`: 312 invention answers).
@@ -74,6 +74,8 @@ changes only that, with the per-language parts in `prompt-v2.yaml`: it names the
 Persian"; the app knows the interface language) and gives the exact "I don't know" sentence and the exact "too
 small" sentence in that language. Rules, gates and cases are unchanged; a test checks that each language's two
 sentences pass their own groups and that the refusal fails grounded answers.
+
+v2 hands the model the exact sentences the judge accepts for two groups, so v1 and v2 are not comparable as model quality: the v2 numbers show what a prompt that dictates the wording can do, not that the models improved.
 
 Failures per language (en, de, fr, es, it, ar, fa), all 1,400 cases, same settings:
 

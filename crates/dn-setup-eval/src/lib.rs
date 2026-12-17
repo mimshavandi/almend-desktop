@@ -287,9 +287,11 @@ struct PromptParts {
 /// names it ("Answer in Persian") and gives the exact sentences for the two cases the model
 /// would otherwise word freely.
 pub fn system_prompt(lang: Lang) -> String {
-    let parts: BTreeMap<String, PromptParts> =
+    static PARTS: std::sync::OnceLock<BTreeMap<String, PromptParts>> = std::sync::OnceLock::new();
+    let parts = PARTS.get_or_init(|| {
         serde_yaml_ng::from_str(include_str!("../../../evals/setup-helper/prompt-v2.yaml"))
-            .expect("prompt-v2.yaml is valid");
+            .expect("prompt-v2.yaml is valid")
+    });
     let p = &parts[lang.code()];
     STAND_IN_SYSTEM
         .replace("{language}", &p.language)
