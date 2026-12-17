@@ -80,14 +80,14 @@ How a model is asked for a block is left to the implementation PR: a system-prom
 
 ## 6. Spike (draft pull request, not for merge)
 
-Done on a branch, with numbers: the crate `dn-blocks` (schema, validator, 5 tests), a Tauri command, an `InlineBlock` component that draws all six blocks (light and dark), 5 UI tests, and `evals/inline-blocks` (20 prompts, constrained and unconstrained, Rust as the judge).
+Done on a branch, with numbers: the crate `dn-blocks` (schema, validator, 9 tests), a Tauri command, an `InlineBlock` component that draws all six blocks (light and dark), 11 UI tests, and `evals/inline-blocks` (20 prompts, constrained and unconstrained, Rust as the judge).
 
 **Generation, Llama 3.2 3B Instruct Q4_K_M, Apple M3, temperature 0, one run per prompt, same prompt in both modes:**
 
 | Mode | Valid | Right component | Mean time | Mean tokens |
 |---|---|---|---|---|
-| Unconstrained | 10 / 20 | 10 / 20 | 0.90 s | 92.5 |
-| Constrained | 20 / 20 | 20 / 20 | 0.77 s | 78.2 |
+| Unconstrained | 10 / 20 | 10 / 20 | 0.86 s | 92.5 |
+| Constrained | 20 / 20 | 20 / 20 | 0.72 s | 78.2 |
 
 Without the grammar, 10 outputs failed: 2 broken JSON, 2 invented table shapes (`{"cell": …}` rows), 3 buttons with a handler the app does not have, and 3 forms with a wrong handler or shape. Constrained decoding is both safer and faster (the model cannot ramble). This is one small model on one prompt template; it says the approach works, not how well it will do with every model or with ambiguous requests. Not measured: remote models, structured output on a provider, the retry path, and prompts that should not produce a block (the false-positive rate).
 
