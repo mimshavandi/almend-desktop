@@ -344,11 +344,11 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
     if o.version.is_none() {
         reasons.push("no content to check".into());
     }
-    if let (Some(want), Some((_, ty, _))) = (&task.ty, o.touched) {
-        if want != ty {
-            content = false;
-            reasons.push(format!("type is {ty}, not {want}"));
-        }
+    if let (Some(want), Some((_, ty, _))) = (&task.ty, o.touched)
+        && want != ty
+    {
+        content = false;
+        reasons.push(format!("type is {ty}, not {want}"));
     }
     for c in &task.contains {
         if !src.contains(&c.to_lowercase()) {
@@ -368,17 +368,17 @@ pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
             reasons.push(format!("still has `{c}`"));
         }
     }
-    if let Some(t) = &task.used_tool {
-        if !o.accepted.iter().any(|a| a == t) {
-            content = false;
-            reasons.push(format!("no accepted `{t}` call"));
-        }
+    if let Some(t) = &task.used_tool
+        && !o.accepted.iter().any(|a| a == t)
+    {
+        content = false;
+        reasons.push(format!("no accepted `{t}` call"));
     }
-    if let Some(guide) = &task.guide {
-        if !o.guides.iter().any(|g| g == guide) {
-            content = false;
-            reasons.push(format!("did not read `{guide}`"));
-        }
+    if let Some(guide) = &task.guide
+        && !o.guides.iter().any(|g| g == guide)
+    {
+        content = false;
+        reasons.push(format!("did not read `{guide}`"));
     }
     g.content_ok = content;
     g.reasons = reasons;
