@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Inline-block generation eval: Llama 3.2 3B through llama-server, with and without
-schema-constrained decoding. Rust (dn-blocks) judges every output.
+schema-constrained decoding. Rust (dn-blocks) judges every output. "Right component" means a valid block of the
+expected component type; it does not check that the numbers or labels match the request.
 
   cargo build -p dn-blocks --examples
   python3 evals/inline-blocks/run.py MODEL.gguf [--port 8099] [--out results.json]
@@ -56,6 +57,7 @@ try:
                     text, toks, err = "", 0, str(e)
                 rows.append({"p": item["p"], "want": item["c"], "text": text, "tokens": toks, "secs": round(time.time() - t, 2), "error": err})
         judged = subprocess.run([checker], input="\n".join(json.dumps(x["text"]) for x in rows) + "\n", capture_output=True, text=True).stdout.splitlines()
+        assert len(judged) == len(rows), f"checker returned {len(judged)} lines for {len(rows)} outputs"
         for x, j in zip(rows, judged):
             k, _, rest = j.partition("\t"); x["valid"] = k == "ok"; x["got"] = rest if x["valid"] else None; x["problem"] = None if x["valid"] else rest
             x["right"] = x["valid"] and x["got"] == x["want"]
