@@ -11,4 +11,4 @@ keywords-it: quantizzazione | quantizzato | quantizzata | q4 | versione di quali
 keywords-ar: تكميم | التكميم | مكمم | q4 | نسخة الجودة
 keywords-fa: کوانتیزاسیون | کوانتیزه | کوانتایز | q4 | نسخه کیفیت
 ---
-A quantisation is a version of the same model saved at a different size and quality. A smaller version needs less memory and downloads faster, and a larger one stays closer to the original. Each model row shows its quantisation, such as Q4_K_M, next to its download size.
+A quantisation is a version of the same model saved at a different size and quality. A smaller version needs less memory and downloads faster, and a larger version stays closer to the original. Each model row shows its quantisation, such as Q4_K_M, next to its download size.
