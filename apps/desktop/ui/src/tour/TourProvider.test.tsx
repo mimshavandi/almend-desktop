@@ -78,18 +78,25 @@ describe("the tour over the app", () => {
     const ready: TourState = { ...started, done: ["get-model"] };
     const hasModel = { ...none, hasModel: true };
 
-    it("Chat is the only task left: it says to select Use for Chat", async () => {
+    const description = () => document.querySelector(".driver-popover-description");
+    const bold = () => Array.from(description()?.querySelectorAll("strong") ?? []).map((e) => e.textContent);
+
+    it("Chat is the only task left: it says to select Use for Chat, in bold", async () => {
       setup(ready, hasModel, false, "button");
       await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
-      expect(popover()?.textContent).toContain("select Use for Chat to answer chats with it");
-      expect(popover()?.textContent).not.toContain("Set as default");
+      expect(description()?.textContent).toBe(
+        "Your model is ready. Almend never picks one for you, so select Use for Chat to answer chats with it.",
+      );
+      expect(bold()).toEqual(["Use for Chat"]);
     });
 
-    it("Chat and another task are left: it says to open Set as default and choose Chat", async () => {
+    it("Chat and another task are left: it says to open Set as default and choose Chat, in bold", async () => {
       setup(ready, hasModel, false, "menu");
       await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
-      expect(popover()?.textContent).toContain("open Set as default and choose Chat to answer chats with it");
-      expect(popover()?.textContent).not.toContain("Use for Chat");
+      expect(description()?.textContent).toBe(
+        "Your model is ready. Almend never picks one for you, so open Set as default and choose Chat to answer chats with it.",
+      );
+      expect(bold()).toEqual(["Set as default", "Chat"]);
     });
 
     it("Chat is already set: the step is done and there is no coachmark for it", async () => {
@@ -101,8 +108,10 @@ describe("the tour over the app", () => {
     it("the control is not on screen: the centred coachmark names no control", async () => {
       setup(ready, hasModel, false, undefined);
       await waitFor(() => expect(popover()?.textContent).toContain("Choose it for chat"));
-      expect(popover()?.textContent).not.toContain("Use for Chat");
-      expect(popover()?.textContent).not.toContain("select Set as default");
+      expect(description()?.textContent).toBe(
+        "Your model is ready. Almend never picks one for you, so set it as the default for Chat to answer chats with it.",
+      );
+      expect(bold()).toEqual([]);
     });
   });
 
