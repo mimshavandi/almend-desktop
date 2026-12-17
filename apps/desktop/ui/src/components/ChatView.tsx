@@ -155,7 +155,11 @@ export function orderCards<C extends { name: string; status: string; summary: st
         id = undefined;
       }
       const a = artifacts.find((x) => x.id === id);
-      if (a !== undefined && !placed.has(a.id)) {
+      if (a === undefined) {
+        // The artifact hasn't arrived yet (streaming): keep this call's place with its tool card;
+        // the artifact's card takes the same place when it arrives.
+        out.push({ kind: "call", call: c });
+      } else if (!placed.has(a.id)) {
         placed.add(a.id);
         out.push({ kind: "artifact", artifact: a });
       }
@@ -622,7 +626,7 @@ function SkillPicker({
   );
 }
 
-function Message({
+export function Message({
   m,
   catalog,
   streaming,
@@ -698,9 +702,6 @@ function Message({
     );
   }
   const retry = isLast && canRetry;
-  // A step that only made artifact calls whose cards sit on another message has nothing to show:
-  // no empty gap in the chat.
-  if (text === "" && cards.length === 0 && !streaming && m.status === "complete" && !isLast) return null;
   return (
     <article
       className="msg msg-assistant"
