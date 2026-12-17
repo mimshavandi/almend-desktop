@@ -145,7 +145,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
     let mut tools: Vec<Value> = req
         .tools
         .iter()
-        .map(|t| json!({"name": t.name, "description": t.description, "input_schema": t.input_schema}))
+        .map(|t| json!({"name": t.name, "description": t.description, "input_schema": crate::util::flat_schema(&t.input_schema)}))
         .collect();
     // Anthropic's own web search, run on Anthropic's side (#369).
     if let Some(w) = &req.native_web_search {

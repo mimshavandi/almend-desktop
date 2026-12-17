@@ -120,7 +120,7 @@ pub(crate) fn body(inner: &Inner, model: &str, req: &ChatRequest) -> Value {
         let decls: Vec<Value> = req
             .tools
             .iter()
-            .map(|t| json!({"name": t.name, "description": t.description, "parametersJsonSchema": t.input_schema}))
+            .map(|t| json!({"name": t.name, "description": t.description, "parametersJsonSchema": crate::util::flat_schema(&t.input_schema)}))
             .collect();
         tools.push(json!({"functionDeclarations": decls}));
     }

@@ -103,6 +103,8 @@ struct Trace {
     guides_asked: Vec<String>,
     /// Whether each artifact create/rewrite call was accepted, in order.
     writes: Vec<bool>,
+    /// Every artifact create, rewrite and update call, with whether the host accepted it.
+    artifact_calls: Vec<ArtifactCall>,
     conversation: Option<Id>,
     artifact: Option<Id>,
 }
@@ -179,6 +181,10 @@ impl ToolExecutor for &Exec<'_> {
             ) {
                 trace.writes.push(result.is_ok());
             }
+            trace.artifact_calls.push(ArtifactCall {
+                tool: call.name.clone(),
+                accepted: result.is_ok(),
+            });
             if let Ok(a) = &result {
                 trace.artifact = Some(a.artifact_id);
             }
@@ -193,6 +199,13 @@ impl ToolExecutor for &Exec<'_> {
         drop(trace);
         Box::pin(std::future::ready(Ok(out)))
     }
+}
+
+/// One artifact tool call and whether the host accepted it (a call with no content is refused).
+#[derive(Clone, Debug, Serialize, PartialEq)]
+pub struct ArtifactCall {
+    pub tool: String,
+    pub accepted: bool,
 }
 
 /// The checks, each one yes or no, read from the page's source.
@@ -272,6 +285,7 @@ struct Item {
     id: String,
     ask: String,
     calls: Vec<String>,
+    artifact_calls: Vec<ArtifactCall>,
     guides_read: Vec<String>,
     guides_asked: Vec<String>,
     checks: Checks,
@@ -331,6 +345,7 @@ async fn run_case(
         id: case.id.clone(),
         ask: case.ask.clone(),
         calls: trace.calls.clone(),
+        artifact_calls: trace.artifact_calls.clone(),
         guides_read: trace.guides.clone(),
         guides_asked: trace.guides_asked.clone(),
         pass: checks.all(),
@@ -349,6 +364,7 @@ fn failed(case: &Case, error: String) -> Item {
         id: case.id.clone(),
         ask: case.ask.clone(),
         calls: vec![],
+        artifact_calls: vec![],
         guides_read: vec![],
         guides_asked: vec![],
         checks: Checks::default(),
