@@ -1692,7 +1692,7 @@ describe("App", () => {
     const card = await screen.findByTestId("approval-card");
     expect(card.textContent).toContain('"path": "notes/todo.md"');
     expect(screen.getByText("Changes local data")).toBeTruthy();
-    expect(screen.getByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeTruthy();
+    expect(screen.getByRole("button", { name: /Allow 8 hours/ })).toBeTruthy();
     expect(f.responses).toEqual([]);
     // Keys in the first 500 ms after the card appears are ignored.
     fireEvent.keyDown(card, { key: "Enter", metaKey: true, ctrlKey: true });
@@ -1706,7 +1706,7 @@ describe("App", () => {
     // Destructive: no "always allow"; Esc denies.
     act(() => f.approve({ type: "requested", prompt: prompt("destructive") }));
     const card2 = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
     await act(() => new Promise((r) => setTimeout(r, 550)));
     fireEvent.keyDown(card2, { key: "Escape" });
     await waitFor(() => expect(f.responses[1]).toEqual(["r-destructive", "deny"]));
@@ -1735,7 +1735,7 @@ describe("App", () => {
       }),
     );
     const card = await screen.findByTestId("approval-card");
-    expect(screen.queryByRole("button", { name: /Allow for this chat \(8 hours\)/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Allow 8 hours/ })).toBeNull();
     expect(screen.getByRole("button", { name: /Allow once/ })).toBeTruthy();
     expect(screen.getByRole("button", { name: /Deny/ })).toBeTruthy();
     const why = screen.getByTestId("approval-why");
