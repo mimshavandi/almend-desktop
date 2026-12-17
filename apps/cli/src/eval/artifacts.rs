@@ -15,7 +15,8 @@ use clap::Args;
 use dn_agent::{BoxFuture, ToolContext, ToolExecutor, ToolOutput};
 use dn_artifacts::{ArtifactStore, OpContext};
 use dn_core::CoreError;
-use dn_core::chat::{ChatMessage, Role, ToolCall, ToolSpec};
+use dn_core::chat::{ChatMessage, ContentPart, Role, ToolCall, ToolSpec};
+use dn_core::run::StopReason;
 use dn_core::{Id, artifact::ArtifactVersion};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -40,6 +41,22 @@ pub struct ArtifactsArgs {
     /// Report path (default: eval-artifacts-<time>.json).
     #[arg(long, short)]
     out: Option<PathBuf>,
+    /// Run every case this many times (default 1). Runs go round by round, so a stopped run
+    /// still has the same number of runs of each case, give or take one round.
+    #[arg(long, default_value_t = 1)]
+    repeats: u32,
+    /// Sampling temperature. Without it the suite is greedy (0), so repeats would be identical;
+    /// set it (the app's default is 0.7) to measure how often a model fails, not whether it can.
+    #[arg(long)]
+    temperature: Option<f32>,
+    /// Only these cases (comma-separated ids).
+    #[arg(long, value_delimiter = ',')]
+    only: Vec<String>,
+    /// Write every run as one trajectory line (the generic JSONL AutoFA reads), each line as
+    /// soon as the run ends, to `<dir>/trajectories.jsonl`, with `<dir>/eval_metadata.json`
+    /// naming the model and benchmark. Every tool call, argument, error and result is in it.
+    #[arg(long)]
+    trajectories: Option<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -57,6 +74,52 @@ pub struct Case {
     /// The guide the model should read for this kind (`checklist` is `artifact-checklist`).
     pub kind: String,
     pub ask: String,
+    /// An artifact already in the chat when `ask` arrives (an edit or a rewrite).
+    #[serde(default)]
+    pub seed: Option<Seed>,
+    /// The objective grade of a pilot case. A case without one is graded by the checklist
+    /// checks below (`Checks`).
+    #[serde(default)]
+    pub task: Option<Task>,
+}
+
+/// An artifact made earlier in the chat, as the model would have made it: the history holds
+/// the request, the `artifact_create` call, its result and a closing word.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Seed {
+    pub ask: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+    pub title: String,
+    pub content: String,
+}
+
+/// What a run must have done. Plain string checks on the page's source, lower-cased, no model.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Task {
+    /// The run changed the seeded artifact (a new version of it), rather than making another.
+    #[serde(default)]
+    pub edit: bool,
+    /// The artifact's type, such as `markdown`.
+    #[serde(default, rename = "type")]
+    pub ty: Option<String>,
+    /// All of these are in the source.
+    #[serde(default)]
+    pub contains: Vec<String>,
+    /// From each group, at least one is in the source.
+    #[serde(default)]
+    pub any_of: Vec<Vec<String>>,
+    /// None of these is in the source.
+    #[serde(default)]
+    pub absent: Vec<String>,
+    /// A tool call of this name was accepted.
+    #[serde(default)]
+    pub used_tool: Option<String>,
+    /// The model read this guide first.
+    #[serde(default)]
+    pub guide: Option<String>,
 }
 
 pub fn parse(json: &str) -> Result<CaseFile, String> {
@@ -105,6 +168,20 @@ struct Trace {
     writes: Vec<bool>,
     conversation: Option<Id>,
     artifact: Option<Id>,
+    /// Every call, in order, with what came back.
+    log: Vec<CallLog>,
+    /// Tool names whose call was accepted.
+    accepted: Vec<String>,
+}
+
+/// One tool call as the run saw it.
+#[derive(Clone, Debug, Serialize)]
+pub struct CallLog {
+    pub name: String,
+    pub arguments: serde_json::Value,
+    pub ok: bool,
+    /// What went back to the model.
+    pub output: String,
 }
 
 struct Exec<'a> {
@@ -190,9 +267,122 @@ impl ToolExecutor for &Exec<'_> {
             }
         };
         trace.conversation = Some(self.conversation);
+        trace.log.push(CallLog {
+            name: call.name.clone(),
+            arguments: call.arguments.clone(),
+            ok: !out.is_error,
+            output: text_of(&out),
+        });
+        if !out.is_error {
+            trace.accepted.push(call.name.clone());
+        }
         drop(trace);
         Box::pin(std::future::ready(Ok(out)))
     }
+}
+
+fn text_of(out: &ToolOutput) -> String {
+    out.content
+        .iter()
+        .filter_map(|p| match p {
+            ContentPart::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The grade of a pilot case: each check yes or no, and why not in words.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+pub struct TaskGrade {
+    /// An artifact was made, or (for an edit) the seeded one got a new version.
+    pub changed: bool,
+    /// The content passes the case's string checks.
+    pub content_ok: bool,
+    /// The run ended by itself: not on the repeated-call, tool-error or time stop.
+    pub clean_stop: bool,
+    pub reasons: Vec<String>,
+}
+
+impl TaskGrade {
+    pub fn pass(&self) -> bool {
+        self.changed && self.content_ok && self.clean_stop
+    }
+}
+
+/// What the grader needs from a run.
+pub struct Outcome<'a> {
+    pub stop: StopReason,
+    pub guides: &'a [String],
+    pub accepted: &'a [String],
+    /// The artifact the run last touched, its type name, and its version number.
+    pub touched: Option<(Id, &'a str, u32)>,
+    pub seed: Option<(Id, u32)>,
+    pub version: Option<&'a ArtifactVersion>,
+}
+
+pub fn grade_task(task: &Task, o: &Outcome<'_>) -> TaskGrade {
+    let mut g = TaskGrade::default();
+    let mut reasons = Vec::new();
+    g.clean_stop = o.stop == StopReason::Completed;
+    if !g.clean_stop {
+        reasons.push(format!("the run ended on {:?}", o.stop));
+    }
+    match (task.edit, o.touched, o.seed) {
+        (true, Some((id, _, n)), Some((sid, sn))) => {
+            g.changed = id == sid && n > sn;
+            if !g.changed {
+                reasons.push("did not change the existing artifact".into());
+            }
+        }
+        (true, _, _) => reasons.push("did not change the existing artifact".into()),
+        (false, Some(_), _) => g.changed = true,
+        (false, None, _) => reasons.push("made no artifact".into()),
+    }
+    let src = o.version.map(source).unwrap_or_default().to_lowercase();
+    let mut content = o.version.is_some();
+    if o.version.is_none() {
+        reasons.push("no content to check".into());
+    }
+    if let (Some(want), Some((_, ty, _))) = (&task.ty, o.touched) {
+        if want != ty {
+            content = false;
+            reasons.push(format!("type is {ty}, not {want}"));
+        }
+    }
+    for c in &task.contains {
+        if !src.contains(&c.to_lowercase()) {
+            content = false;
+            reasons.push(format!("missing `{c}`"));
+        }
+    }
+    for group in &task.any_of {
+        if !group.iter().any(|c| src.contains(&c.to_lowercase())) {
+            content = false;
+            reasons.push(format!("none of {group:?}"));
+        }
+    }
+    for c in &task.absent {
+        if src.contains(&c.to_lowercase()) {
+            content = false;
+            reasons.push(format!("still has `{c}`"));
+        }
+    }
+    if let Some(t) = &task.used_tool {
+        if !o.accepted.iter().any(|a| a == t) {
+            content = false;
+            reasons.push(format!("no accepted `{t}` call"));
+        }
+    }
+    if let Some(guide) = &task.guide {
+        if !o.guides.iter().any(|g| g == guide) {
+            content = false;
+            reasons.push(format!("did not read `{guide}`"));
+        }
+    }
+    g.content_ok = content;
+    g.reasons = reasons;
+    g
 }
 
 /// The checks, each one yes or no, read from the page's source.
@@ -268,7 +458,7 @@ pub fn check(
 }
 
 #[derive(Clone, Debug, Serialize)]
-struct Item {
+pub struct Item {
     id: String,
     ask: String,
     calls: Vec<String>,
@@ -283,6 +473,14 @@ struct Item {
     error: Option<String>,
     /// The page's source, for the render step (reload, keyboard, empty state, layout).
     page: Option<String>,
+    /// Which round of repeats this run belongs to.
+    run_idx: u32,
+    /// How the run ended.
+    stop: StopReason,
+    /// Every tool call with its arguments and what came back.
+    log: Vec<CallLog>,
+    /// The objective grade, for a pilot case.
+    task_grade: Option<TaskGrade>,
 }
 
 async fn run_case(
@@ -292,14 +490,14 @@ async fn run_case(
     guides: &Guides,
     local: bool,
     case: &Case,
-) -> Item {
+) -> (Item, Vec<ChatMessage>) {
     let sets = [dn_store::MigrationSet::new(
         "artifact",
         dn_artifacts::migrations(),
     )];
     let conn = match dn_store::open_in_memory(&sets) {
         Ok(c) => c,
-        Err(e) => return failed(case, format!("store: {e}")),
+        Err(e) => return (failed(case, format!("store: {e}")), vec![]),
     };
     let exec = Exec {
         conn: Mutex::new(conn),
@@ -308,18 +506,34 @@ async fn run_case(
         conversation: Id::new(),
         trace: Mutex::new(Trace::default()),
     };
-    let history = vec![
-        ChatMessage::text(Role::System, &file.system),
-        ChatMessage::text(Role::User, &case.ask),
-    ];
+    let mut history = vec![ChatMessage::text(Role::System, &file.system)];
+    let mut seeded: Option<(Id, u32)> = None;
+    if let Some(seed) = &case.seed {
+        match seed_history(&exec, seed) {
+            Ok((msgs, id)) => {
+                history.extend(msgs);
+                seeded = Some((id, 1));
+            }
+            Err(e) => return (failed(case, format!("seed: {e}")), vec![]),
+        }
+    }
+    history.push(ChatMessage::text(Role::User, &case.ask));
     let t = Instant::now();
-    let (turn, _) = turn_with_messages(model, &&exec, cfg, history).await;
+    let (turn, messages) = turn_with_messages(model, &&exec, cfg, history).await;
     let wall_ms = t.elapsed().as_secs_f64() * 1e3;
     let trace = exec.trace.lock().unwrap_or_else(|p| p.into_inner());
-    let version = trace.artifact.and_then(|id| {
-        let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
-        ArtifactStore::new(&conn).latest(id).ok()
-    });
+    let (version, ty) = match trace.artifact {
+        Some(id) => {
+            let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+            let store = ArtifactStore::new(&conn);
+            let ty = store
+                .get(id)
+                .ok()
+                .map(|a| dn_artifacts::store::type_name(&a.artifact_type));
+            (store.latest(id).ok(), ty)
+        }
+        None => (None, None),
+    };
     let kind_guide = format!("{GUIDE_PREFIX}{}", case.kind);
     let checks = check(
         &kind_guide,
@@ -327,13 +541,34 @@ async fn run_case(
         trace.writes.first().copied(),
         version.as_ref(),
     );
-    Item {
+    let task_grade = case.task.as_ref().map(|task| {
+        let touched = match (trace.artifact, ty, version.as_ref()) {
+            (Some(id), Some(ty), Some(v)) => Some((id, ty, v.n)),
+            _ => None,
+        };
+        grade_task(
+            task,
+            &Outcome {
+                stop: turn.result.stop,
+                guides: &trace.guides,
+                accepted: &trace.accepted,
+                touched,
+                seed: seeded,
+                version: version.as_ref(),
+            },
+        )
+    });
+    let pass = match &task_grade {
+        Some(g) => g.pass(),
+        None => checks.all(),
+    };
+    let item = Item {
         id: case.id.clone(),
         ask: case.ask.clone(),
         calls: trace.calls.clone(),
         guides_read: trace.guides.clone(),
         guides_asked: trace.guides_asked.clone(),
-        pass: checks.all(),
+        pass,
         checks,
         steps: turn.result.steps,
         input_tokens: u64::from(turn.result.usage.input_tokens),
@@ -341,7 +576,46 @@ async fn run_case(
         wall_ms,
         error: turn.error,
         page: version.as_ref().map(source),
-    }
+        run_idx: 0,
+        stop: turn.result.stop,
+        log: trace.log.clone(),
+        task_grade,
+    };
+    (item, messages)
+}
+
+/// The history of an artifact made earlier in the chat: asked for, created through the real
+/// tool and store, answered. Returns the messages and the artifact's id.
+fn seed_history(exec: &Exec<'_>, seed: &Seed) -> Result<(Vec<ChatMessage>, Id), String> {
+    let call = ToolCall {
+        id: "seed-1".into(),
+        name: dn_artifacts::protocol::TOOL_CREATE.into(),
+        arguments: serde_json::json!({
+            "type": seed.ty, "title": seed.title, "content": seed.content,
+        }),
+    };
+    let conn = exec.conn.lock().unwrap_or_else(|p| p.into_inner());
+    let result = dn_artifacts::execute_tool_call(
+        &ArtifactStore::new(&conn),
+        exec.conversation,
+        &call,
+        &OpContext::model(None),
+    );
+    let applied = result.as_ref().map_err(|e| e.to_string())?;
+    let mut assistant = ChatMessage::text(Role::Assistant, "");
+    assistant.content.clear();
+    assistant.tool_calls = vec![call];
+    let mut tool = ChatMessage::text(Role::Tool, dn_artifacts::tool_result(&result).to_string());
+    tool.tool_call_id = Some("seed-1".into());
+    Ok((
+        vec![
+            ChatMessage::text(Role::User, &seed.ask),
+            assistant,
+            tool,
+            ChatMessage::text(Role::Assistant, "Made it."),
+        ],
+        applied.artifact_id,
+    ))
 }
 
 fn failed(case: &Case, error: String) -> Item {
@@ -359,42 +633,151 @@ fn failed(case: &Case, error: String) -> Item {
         wall_ms: 0.0,
         error: Some(error),
         page: None,
+        run_idx: 0,
+        stop: StopReason::Failed,
+        log: vec![],
+        task_grade: None,
     }
 }
 
+/// One run as a trajectory line: the generic JSONL AutoFA reads (`question`, `steps`, a reward
+/// of 1 or 0). The run's own record rides along under `almend`.
+pub fn trajectory(item: &Item, messages: &[ChatMessage], model: &str) -> serde_json::Value {
+    let mut steps = Vec::new();
+    let mut id = 0u32;
+    let text = |m: &ChatMessage| {
+        m.content
+            .iter()
+            .filter_map(|p| match p {
+                ContentPart::Text { text } => Some(text.as_str()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for m in messages {
+        id += 1;
+        match m.role {
+            Role::Assistant => {
+                let calls: Vec<_> = m
+                    .tool_calls
+                    .iter()
+                    .map(|c| serde_json::json!({"id": c.id, "name": c.name, "arguments": c.arguments}))
+                    .collect();
+                let mut step =
+                    serde_json::json!({"step_id": id, "source": "agent", "message": text(m)});
+                if !calls.is_empty() {
+                    step["tool_calls"] = calls.into();
+                }
+                steps.push(step);
+            }
+            Role::Tool => steps.push(serde_json::json!({
+                "step_id": id, "source": "tool", "message": text(m),
+                "tool_call_id": m.tool_call_id,
+            })),
+            _ => {}
+        }
+    }
+    if !matches!(item.stop, StopReason::Completed) {
+        id += 1;
+        steps.push(serde_json::json!({
+            "step_id": id, "source": "environment",
+            "message": format!("The run was stopped: {:?}.", item.stop),
+        }));
+    }
+    serde_json::json!({
+        "task_id": item.id,
+        "problem_id": item.id,
+        "run_idx": item.run_idx,
+        "model": model,
+        "question": item.ask,
+        "reward": if item.pass { 1.0 } else { 0.0 },
+        "steps": steps,
+        "almend": {
+            "pass": item.pass,
+            "stop": item.stop,
+            "steps": item.steps,
+            "error": item.error,
+            "grade": item.task_grade,
+            "log": item.log,
+        },
+    })
+}
+
 pub async fn run(a: ArtifactsArgs) -> Result<(), String> {
-    let file = match &a.cases {
+    let mut file = match &a.cases {
         Some(p) => {
             parse(&std::fs::read_to_string(p).map_err(|e| format!("{}: {e}", p.display()))?)?
         }
         None => parse(BUILTIN)?,
     };
+    if !a.only.is_empty() {
+        file.cases.retain(|c| a.only.contains(&c.id));
+        if file.cases.is_empty() {
+            return Err("--only matches no case".into());
+        }
+    }
     let dir = a.skills.clone().unwrap_or_else(|| {
         PathBuf::from(concat!(env!("CARGO_MANIFEST_DIR"), "/../../skills/library"))
     });
     let guides = load_guides(&dir)?;
     let local = a.model.is_local();
+    let model_name = a.model.name();
     let m = a.model.load(Some(16384)).await?;
     // Read the guides, write the page, read the result, and one repair of its own accord.
     let mut cfg = eval_config("eval.artifacts", &m.model_ref, Some(6000));
     cfg.max_steps = 8;
+    if let Some(t) = a.temperature {
+        cfg.temperature = Some(t);
+    }
+    let mut sink = match &a.trajectories {
+        Some(d) => {
+            std::fs::create_dir_all(d).map_err(|e| format!("{}: {e}", d.display()))?;
+            let meta =
+                serde_json::json!({"model": model_name, "benchmark": "almend-artifact-pilot"});
+            std::fs::write(d.join("eval_metadata.json"), meta.to_string() + "\n")
+                .map_err(|e| e.to_string())?;
+            let f =
+                std::fs::File::create(d.join("trajectories.jsonl")).map_err(|e| e.to_string())?;
+            Some(std::io::BufWriter::new(f))
+        }
+        None => None,
+    };
     let mut items = Vec::new();
-    for c in &file.cases {
-        let item = run_case(&m.chat, &cfg, &file, &guides, local, c).await;
-        println!(
-            "{} {} guides {:?} checks {:?}",
-            item.id,
-            if item.pass { "pass" } else { "FAIL" },
-            item.guides_read,
-            item.checks
-        );
-        items.push(item);
+    for round in 0..a.repeats.max(1) {
+        for c in &file.cases {
+            let (mut item, messages) = run_case(&m.chat, &cfg, &file, &guides, local, c).await;
+            item.run_idx = round;
+            println!(
+                "{} #{} {} stop {:?} calls {:?}{}",
+                item.id,
+                round,
+                if item.pass { "pass" } else { "FAIL" },
+                item.stop,
+                item.calls,
+                item.task_grade
+                    .as_ref()
+                    .filter(|g| !g.pass())
+                    .map(|g| format!(" because {:?}", g.reasons))
+                    .unwrap_or_default()
+            );
+            if let Some(w) = sink.as_mut() {
+                use std::io::Write;
+                let line = trajectory(&item, &messages, &model_name).to_string();
+                writeln!(w, "{line}")
+                    .and_then(|()| w.flush())
+                    .map_err(|e| format!("trajectories: {e}"))?;
+            }
+            items.push(item);
+        }
     }
     let n = items.len();
     let passed = items.iter().filter(|i| i.pass).count();
     let summary = serde_json::json!({
         "cases": n,
         "passed": passed,
+        "repeats": a.repeats.max(1),
+        "temperature": cfg.temperature,
         "local_guides": local,
         "note": "read from the page's source; reload, keyboard, empty state and layout need the renderer",
     });
@@ -573,13 +956,15 @@ mod tests {
             id: "t".into(),
             kind: "list".into(),
             ask: "A list.".into(),
+            seed: None,
+            task: None,
         };
         let model_ref = dn_core::model::ModelRef::Local {
             model_id: "scripted".into(),
         };
         let mut cfg = eval_config("eval.artifacts", &model_ref, Some(64));
         cfg.max_steps = 8;
-        let item = run_case(&Scripted(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
+        let (item, _) = run_case(&Scripted(Mutex::new(0)), &cfg, &file, &guides, true, &case).await;
         assert_eq!(item.error, None);
         assert_eq!(
             item.calls,
@@ -589,6 +974,242 @@ mod tests {
         assert!(item.checks.all(), "{:?}", item.checks);
         assert!(item.pass && item.page.as_deref().is_some_and(|p| p.contains("checkbox")));
         assert_eq!(item.steps, 4);
+    }
+
+    fn pilot() -> CaseFile {
+        parse(include_str!("../../eval/artifacts.pilot.json")).unwrap()
+    }
+
+    fn task(id: &str) -> Task {
+        pilot()
+            .cases
+            .into_iter()
+            .find(|c| c.id == id)
+            .and_then(|c| c.task)
+            .unwrap()
+    }
+
+    fn outcome<'a>(
+        stop: StopReason,
+        v: Option<&'a ArtifactVersion>,
+        touched: Option<(Id, &'a str, u32)>,
+        seed: Option<(Id, u32)>,
+        accepted: &'a [String],
+        guides: &'a [String],
+    ) -> Outcome<'a> {
+        Outcome {
+            stop,
+            guides,
+            accepted,
+            touched,
+            seed,
+            version: v,
+        }
+    }
+
+    #[test]
+    fn the_pilot_has_ten_cases_each_with_an_objective_grade() {
+        let f = pilot();
+        assert_eq!(f.cases.len(), 10);
+        assert!(f.cases.iter().all(|c| c.task.is_some()));
+        // The two edits start from an artifact already in the chat.
+        assert_eq!(f.cases.iter().filter(|c| c.seed.is_some()).count(), 2);
+    }
+
+    #[test]
+    fn a_made_page_that_has_the_parts_passes_and_a_stuck_stop_fails_it() {
+        let t = task("tip-calculator");
+        let v = version("<input id=bill> Tip % <p>Total</p>", vec![]);
+        let id = Id::new();
+        let ok = grade_task(
+            &t,
+            &outcome(
+                StopReason::Completed,
+                Some(&v),
+                Some((id, "html", 1)),
+                None,
+                &[],
+                &[],
+            ),
+        );
+        assert!(ok.pass(), "{:?}", ok.reasons);
+        let stuck = grade_task(
+            &t,
+            &outcome(
+                StopReason::ToolErrors,
+                Some(&v),
+                Some((id, "html", 1)),
+                None,
+                &[],
+                &[],
+            ),
+        );
+        assert!(stuck.changed && stuck.content_ok && !stuck.clean_stop && !stuck.pass());
+    }
+
+    #[test]
+    fn nothing_made_fails_every_check_it_can() {
+        let g = grade_task(
+            &task("quiz"),
+            &outcome(StopReason::ToolErrors, None, None, None, &[], &[]),
+        );
+        assert!(!g.changed && !g.content_ok && !g.clean_stop);
+        assert!(g.reasons.iter().any(|r| r == "made no artifact"));
+    }
+
+    #[test]
+    fn an_edit_must_be_a_new_version_of_the_seeded_artifact() {
+        let t = task("edit-existing");
+        let seed = Id::new();
+        let good = version("<h1>Hello, Alex</h1><p>Welcome back.</p>", vec![]);
+        let g = grade_task(
+            &t,
+            &outcome(
+                StopReason::Completed,
+                Some(&good),
+                Some((seed, "html", 2)),
+                Some((seed, 1)),
+                &[],
+                &[],
+            ),
+        );
+        assert!(g.pass(), "{:?}", g.reasons);
+        // Another artifact with the right words is not an edit.
+        let g = grade_task(
+            &t,
+            &outcome(
+                StopReason::Completed,
+                Some(&good),
+                Some((Id::new(), "html", 1)),
+                Some((seed, 1)),
+                &[],
+                &[],
+            ),
+        );
+        assert!(!g.changed);
+        // The old name left in is not changed.
+        let left = version(
+            "<h1>Hello, Alex</h1><p>Welcome back. Hello, Sam</p>",
+            vec![],
+        );
+        let g = grade_task(
+            &t,
+            &outcome(
+                StopReason::Completed,
+                Some(&left),
+                Some((seed, "html", 2)),
+                Some((seed, 1)),
+                &[],
+                &[],
+            ),
+        );
+        assert!(g.changed && !g.content_ok);
+    }
+
+    #[test]
+    fn a_rewrite_needs_the_rewrite_call_and_a_doc_needs_its_guide() {
+        let seed = Id::new();
+        let v = version("dark #111 background, 2 tasks left", vec![]);
+        let t = task("rewrite");
+        let touched = Some((seed, "html", 2));
+        let via_update = [dn_artifacts::protocol::TOOL_UPDATE.to_string()];
+        let g = grade_task(
+            &t,
+            &outcome(
+                StopReason::Completed,
+                Some(&v),
+                touched,
+                Some((seed, 1)),
+                &via_update,
+                &[],
+            ),
+        );
+        assert!(!g.content_ok, "an update is not a rewrite");
+        let via_rewrite = [dn_artifacts::protocol::TOOL_REWRITE.to_string()];
+        let g = grade_task(
+            &t,
+            &outcome(
+                StopReason::Completed,
+                Some(&v),
+                touched,
+                Some((seed, 1)),
+                &via_rewrite,
+                &[],
+            ),
+        );
+        assert!(g.pass(), "{:?}", g.reasons);
+
+        let t = task("needs-the-guide");
+        let doc = version("{\"title\":\"Quarterly sales\"}", vec![]);
+        let at = Some((Id::new(), "doc", 1));
+        let g = grade_task(
+            &t,
+            &outcome(StopReason::Completed, Some(&doc), at, None, &[], &[]),
+        );
+        assert!(!g.content_ok);
+        let read = ["artifact-doc".to_string()];
+        let g = grade_task(
+            &t,
+            &outcome(StopReason::Completed, Some(&doc), at, None, &[], &read),
+        );
+        assert!(g.pass(), "{:?}", g.reasons);
+        // A markdown note must be markdown.
+        let g = grade_task(
+            &task("markdown-note"),
+            &outcome(
+                StopReason::Completed,
+                Some(&version("# Notes\n- done", vec![])),
+                Some((Id::new(), "html", 1)),
+                None,
+                &[],
+                &[],
+            ),
+        );
+        assert!(!g.content_ok);
+    }
+
+    #[test]
+    fn a_run_becomes_a_trajectory_with_its_calls_results_and_reward() {
+        let mut assistant = ChatMessage::text(Role::Assistant, "");
+        assistant.tool_calls = vec![ToolCall {
+            id: "c1".into(),
+            name: "artifact_guide".into(),
+            arguments: serde_json::json!({"name": "artifact_create"}),
+        }];
+        let mut tool = ChatMessage::text(Role::Tool, "There is no guide called `artifact_create`.");
+        tool.tool_call_id = Some("c1".into());
+        let item = Item {
+            id: "quiz".into(),
+            ask: "A quiz.".into(),
+            calls: vec![],
+            guides_read: vec![],
+            guides_asked: vec![],
+            checks: Checks::default(),
+            pass: false,
+            steps: 1,
+            input_tokens: 0,
+            output_tokens: 0,
+            wall_ms: 0.0,
+            error: None,
+            page: None,
+            run_idx: 3,
+            stop: StopReason::ToolErrors,
+            log: vec![],
+            task_grade: None,
+        };
+        let t = trajectory(&item, &[assistant, tool], "m");
+        assert_eq!(t["reward"], 0.0);
+        assert_eq!(t["run_idx"], 3);
+        assert_eq!(t["question"], "A quiz.");
+        let steps = t["steps"].as_array().unwrap();
+        assert_eq!(
+            steps[0]["tool_calls"][0]["arguments"]["name"],
+            "artifact_create"
+        );
+        assert_eq!(steps[1]["source"], "tool");
+        assert!(steps[1]["message"].as_str().unwrap().contains("no guide"));
+        // The stop is part of the trace, so a retry loop ends where the app ended it.
+        assert_eq!(steps[2]["source"], "environment");
     }
 
     #[test]
