@@ -21,7 +21,20 @@
 //!    invisible character between or next to digits or inside a word, digits that touch across
 //!    an apostrophe or underscore, a word of two scripts (a look-alike letter).
 //!
+//! Also withheld: a "/" between digits unless the grounds hold the same text (Persian writes
+//! a decimal point as "/", so "۱۲۰/۱۶" reads as 120.16); a "-" or "+" glued to a number the
+//! grounds don't write with it; a number with a leading zero ("016"); and any character
+//! reference ("&half;", "&#8203;"). In a token of digits and letters the number it starts with
+//! is read one way, so "0,5B" and "0.5b" are the same size.
+//!
 //! Digits of ASCII, Arabic-Indic, Persian and fullwidth form are the same number.
+//!
+//! # Rendering
+//!
+//! The check reads text, not what a Markdown or HTML renderer would draw from it. The panel
+//! must show an answer as plain text (ADR-0029 §2: no Markdown, no HTML); an answer that is
+//! shown through the chat's Markdown component could draw "16&half; GB" as 16½ even though
+//! the check withholds it only as an unreadable character reference.
 //!
 //! # The grounds contract
 //!
@@ -83,6 +96,29 @@ pub enum Verdict {
     Withheld(Vec<Unsupported>),
 }
 
+/// The number a token of digits and letters starts with, and the rest ("0,5b" is "0,5" and "b").
+fn split_lead(text: &str) -> (&str, &str) {
+    let end = text
+        .find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ',')))
+        .unwrap_or(text.len());
+    let lead = text[..end].trim_end_matches(['.', ',']);
+    (lead, &text[lead.len()..])
+}
+
+/// A token of digits and letters as it is compared: the number it starts with is read one way
+/// ("0,5b" and "0.5b" are the same size), the rest as written. `None` when that number is
+/// ambiguous ("1,024gb").
+fn canonical_mixed(text: &str) -> Option<String> {
+    let (lead, rest) = split_lead(text);
+    if lead.is_empty() {
+        return Some(text.to_string());
+    }
+    match parse_number(lead) {
+        Num::Value(v) => Some(format!("{v}{rest}")),
+        Num::Ambiguous => None,
+    }
+}
+
 /// What the grounds say, as sets to look things up in.
 #[derive(Default)]
 struct Given {
@@ -103,30 +139,22 @@ impl Given {
                     if let Some(next) = toks.get(k + 1)
                         && next.shape == Shape::Word
                         && cs[t.end..next.start].iter().all(|c| c.is_whitespace())
+                        && let Some(c) = canonical_mixed(&format!("{}{}", t.text, next.text))
                     {
-                        self.mixed.insert(format!("{}{}", t.text, next.text));
+                        self.mixed.insert(c);
                     }
                 }
                 Shape::Mixed => {
                     self.mixed.insert(t.text.clone());
                     // "16gb" gives the number 16, "0.5b" gives 0.5.
-                    let lead: String = {
-                        let mut s = String::new();
-                        let mut chars = t.text.chars().peekable();
-                        while let Some(&c) = chars.peek() {
-                            if c.is_ascii_digit() || matches!(c, '.' | ',') {
-                                s.push(c);
-                                chars.next();
-                            } else {
-                                break;
-                            }
-                        }
-                        s.trim_end_matches(['.', ',']).to_string()
-                    };
+                    let (lead, _) = split_lead(&t.text);
                     if !lead.is_empty()
-                        && let Num::Value(v) = parse_number(&lead)
+                        && let Num::Value(v) = parse_number(lead)
                     {
                         self.numbers.insert(v);
+                    }
+                    if let Some(c) = canonical_mixed(&t.text) {
+                        self.mixed.insert(c);
                     }
                 }
                 Shape::Word => {
@@ -169,6 +197,22 @@ pub fn check(answer: &str, grounds: &[&str], catalogue: &[&str]) -> Verdict {
     for at in scan::unreadable(&a, &a_toks) {
         push(Kind::Unreadable, at);
     }
+    // "120/16" reads as 120.16 in Persian: only as the grounds write it. "-16" is not 16.
+    for (at, text) in scan::fractions(&a)
+        .into_iter()
+        .chain(scan::signed(&a, &a_toks))
+    {
+        if !g.iter().any(|cs| scan::contains_whole(cs, &text)) {
+            push(
+                if text[0].is_ascii_digit() {
+                    Kind::Unreadable
+                } else {
+                    Kind::Number
+                },
+                at,
+            );
+        }
+    }
     for t in &a_toks {
         match t.shape {
             Shape::Number => {
@@ -179,7 +223,7 @@ pub fn check(answer: &str, grounds: &[&str], catalogue: &[&str]) -> Verdict {
                 }
             }
             Shape::Mixed => {
-                if !given.mixed.contains(&t.text) {
+                if !canonical_mixed(&t.text).is_some_and(|c| given.mixed.contains(&c)) {
                     let number = t.text.starts_with(|c: char| c.is_ascii_digit());
                     push(if number { Kind::Number } else { Kind::Name }, t.start);
                 }

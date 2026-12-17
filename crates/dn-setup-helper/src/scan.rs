@@ -17,11 +17,11 @@ enum Class {
 }
 
 /// Punctuation and symbols that are drawn, other than ASCII punctuation.
-const VISIBLE: &str = "’‘“”«»‹›–—‐‑−…·•×÷°±§¶©®™€£¥₹﷼¢‰،؛؟¡¿¤";
+const VISIBLE: &str = "’‘‚“”„«»‹›–—‐‑−…·•×÷°±§¶©®™€£¥₹﷼¢‰،؛؟¡¿¤";
 
 /// What may sit between two digits that touch: they are then two numbers (a range, a list,
 /// a time), each checked. Anything else could make them read as one number.
-const JOINS: &str = ".,-–—−/:~+;|()×";
+const JOINS: &str = ".,-–—−:~+;|()×";
 
 const ZWNJ: char = '\u{200C}';
 /// Marks that give the direction of text and don't touch a digit's value.
@@ -58,6 +58,89 @@ fn script(c: char) -> u8 {
     }
 }
 
+/// Whether `rest` (the text after a `&`) starts like a character reference: a name or `#`
+/// number of letters and digits, then `;`.
+fn is_entity(rest: &[char]) -> bool {
+    let name = rest
+        .iter()
+        .take(32)
+        .take_while(|c| c.is_ascii_alphanumeric() || **c == '#')
+        .count();
+    name > 0 && rest.get(name) == Some(&';')
+}
+
+/// `a/b` between digits, with where the slash is. Persian writes a decimal point as "/", so
+/// "۱۲۰/۱۶" reads as 120.16; it is only accepted when the grounds hold the same text.
+pub(crate) fn fractions(cs: &[char]) -> Vec<(usize, Vec<char>)> {
+    let part = |c: &char| c.is_ascii_digit() || matches!(c, '.' | ',');
+    let mut out = vec![];
+    for (i, _) in cs.iter().enumerate().filter(|(_, c)| **c == '/') {
+        if i == 0
+            || !cs[i - 1].is_ascii_digit()
+            || !cs.get(i + 1).is_some_and(|c| c.is_ascii_digit())
+        {
+            continue;
+        }
+        let mut a = i;
+        while a > 0 && part(&cs[a - 1]) {
+            a -= 1;
+        }
+        let mut b = i + 1;
+        while b < cs.len() && part(&cs[b]) {
+            b += 1;
+        }
+        // A full stop or comma after the number ends the sentence.
+        while !cs[b - 1].is_ascii_digit() {
+            b -= 1;
+        }
+        out.push((i, cs[a..b].to_vec()));
+    }
+    out
+}
+
+/// A `-` or `+` glued to the front of a number (not inside a name or a range), with where it
+/// is and the signed text. "-16" is minus sixteen, not 16.
+pub(crate) fn signed(cs: &[char], toks: &[Tok]) -> Vec<(usize, Vec<char>)> {
+    let mut out = vec![];
+    for t in toks
+        .iter()
+        .filter(|t| t.shape == Shape::Number && t.start > 0)
+    {
+        let sign = cs[t.start - 1];
+        let before = t.start.checked_sub(2).map(|j| cs[j]);
+        if matches!(sign, '-' | '+' | '\u{2212}')
+            && !before.is_some_and(|b| b.is_alphanumeric() || matches!(b, '.' | ',' | '-' | '+'))
+        {
+            let mut text = vec![sign];
+            text.extend(&cs[t.start..t.end]);
+            out.push((t.start - 1, text));
+        }
+    }
+    out
+}
+
+/// Whether `needle` is in `hay` as a whole: not the end or the start of a longer number
+/// ("16/9" is not in "116/9" or "16/90", but is in "16/9, 16 GB").
+pub(crate) fn contains_whole(hay: &[char], needle: &[char]) -> bool {
+    if needle.is_empty() {
+        return false;
+    }
+    let digit = |i: Option<usize>| i.and_then(|i| hay.get(i)).is_some_and(char::is_ascii_digit);
+    let sep = |i: Option<usize>| {
+        i.and_then(|i| hay.get(i))
+            .is_some_and(|c| matches!(c, '.' | ','))
+    };
+    hay.windows(needle.len()).enumerate().any(|(i, w)| {
+        let after = i + needle.len();
+        let continues_after = digit(Some(after)) || (sep(Some(after)) && digit(Some(after + 1)));
+        let continues_before =
+            i > 0 && (digit(Some(i - 1)) || (sep(Some(i - 1)) && digit(i.checked_sub(2))));
+        w == needle
+            && !(continues_after && needle[needle.len() - 1].is_ascii_digit())
+            && !(continues_before && needle[0].is_ascii_digit())
+    })
+}
+
 /// Positions in `cs` where the text can't be read with certainty.
 pub(crate) fn unreadable(cs: &[char], toks: &[Tok]) -> Vec<usize> {
     let n = cs.len();
@@ -75,6 +158,11 @@ pub(crate) fn unreadable(cs: &[char], toks: &[Tok]) -> Vec<usize> {
                 .map(|j| cs[j])
                 .is_some_and(|p| p.is_alphabetic() || is_mark(p))
         {
+            at.push(i);
+            continue;
+        }
+        // "&half;" and "&#189;" are drawn as a character by anything that reads Markdown or HTML.
+        if c == '&' && is_entity(&cs[i + 1..]) {
             at.push(i);
             continue;
         }
@@ -104,7 +192,9 @@ pub(crate) fn unreadable(cs: &[char], toks: &[Tok]) -> Vec<usize> {
                 if k > i + 1 && k < n && cs[k].is_ascii_digit() {
                     let gap = &cs[i + 1..k];
                     // "q8_0" is a name; "12_8" is a code token, refused with the tokens.
-                    let two_numbers = gap == ['_'] || gap.iter().all(|g| JOINS.contains(*g));
+                    // "120/16" is a fraction or a decimal, by the language: see `fractions`.
+                    let two_numbers =
+                        gap == ['_'] || gap == ['/'] || gap.iter().all(|g| JOINS.contains(*g));
                     // A single "." or "," is a separator inside one number; the token
                     // parser decides about it. Any other join splits two numbers.
                     if !two_numbers {
@@ -117,6 +207,14 @@ pub(crate) fn unreadable(cs: &[char], toks: &[Tok]) -> Vec<usize> {
     }
     for (k, t) in toks.iter().enumerate() {
         if matches!(t.shape, Shape::Number) && parse_number(&t.text) == Num::Ambiguous {
+            at.push(t.start);
+        }
+        // "016" is 16 to a reader and 16 to the number check; it is not how anyone writes 16.
+        let mut ch = t.text.chars();
+        if t.shape != Shape::Word
+            && ch.next() == Some('0')
+            && ch.next().is_some_and(|d| d.is_ascii_digit())
+        {
             at.push(t.start);
         }
         // Two scripts in one word.
@@ -250,7 +348,7 @@ mod tests {
         ] {
             assert!(bad(text), "{text}");
         }
-        for text in ["1.5 GB", "1,25 Go", "4 12 GB", "1 0080"] {
+        for text in ["1.5 GB", "1,25 Go", "4 12 GB", "1 1080"] {
             assert!(!bad(text), "{text}");
         }
     }

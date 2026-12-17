@@ -52,7 +52,6 @@ fn facts_are_compared_by_value_not_spelling() {
         "It is 491 megabytes.",
         "It is 491.0 MB.",
         "Il fait 491 Mo.",
-        "Download 0491 MB.",
         "About 33 tok/s.",
         "It costs 20 USD.",
         "It costs 20 $ a month.",
