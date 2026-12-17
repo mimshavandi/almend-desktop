@@ -135,6 +135,12 @@ export interface ArtifactCardInfo {
   version: number;
 }
 
+/**
+ * How the stored error starts when the model's own calls to the app's tools kept failing. Same
+ * text as `MODEL_FAILED_PREFIX` in dn-agent (a Rust test reads this file to keep them equal).
+ */
+export const MODEL_FAILED_PREFIX = "This model couldn't finish after ";
+
 interface ToolResult {
   text: string;
   isError: boolean;
@@ -590,7 +596,7 @@ function SkillPicker({
   );
 }
 
-function Message({
+export function Message({
   m,
   catalog,
   streaming,
@@ -747,7 +753,34 @@ function Message({
           switched={switched}
         />
       )}
-      {m.status === "error" && needsSize === undefined && rateLimited === undefined && (
+      {m.status === "error" &&
+        needsSize === undefined &&
+        rateLimited === undefined &&
+        (m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
+          <InlineMessage
+            tone="info"
+            action={
+              <>
+                {onChooseModel !== undefined && (
+                  <Button size="sm" onClick={onChooseModel}>
+                    Choose model
+                  </Button>
+                )}
+                {retry && (
+                  <Button size="sm" icon={<RotateCcw {...ICON} aria-hidden="true" />} onClick={onRetry}>
+                    Try again
+                  </Button>
+                )}
+              </>
+            }
+          >
+            {m.error}
+          </InlineMessage>
+        )}
+      {m.status === "error" &&
+        needsSize === undefined &&
+        rateLimited === undefined &&
+        !(m.error ?? "").startsWith(MODEL_FAILED_PREFIX) && (
         <InlineMessage
           tone="error"
           action={
