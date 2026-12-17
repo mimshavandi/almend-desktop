@@ -990,5 +990,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .model-picker-name { font-size: var(--dn-text-sm); font-weight: 600; }
 .model-picker-use { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 .model-picker-item { align-items: flex-start; }
+/* A long file name has no spaces to break at: let it wrap inside the row, and let the row grow (#1049). */
+.model-picker-item { padding-block: var(--dn-space-1); }
+.model-picker-label { min-width: 0; overflow-wrap: anywhere; }
 .model-picker-off { color: var(--dn-color-text-muted); }
 .model-switch { text-align: center; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); margin: var(--dn-space-2) 0; }
