@@ -29,17 +29,29 @@ pub struct Block {
 /// The rules on text a schema pattern cannot carry into a grammar: no control or direction
 /// characters (a label with a newline would show as one line and send as two), and no label that
 /// is only white space. `text` (a status body) may hold line breaks.
+/// Characters that draw nothing or change how text reads: format characters (Cf: zero-width,
+/// direction marks, soft hyphen, U+2060, U+FEFF), variation selectors, tag characters
+/// (U+E0000-E007F), private use (Co) and noncharacters. Unassigned code points (Cn) need a
+/// Unicode table the workspace does not carry; the implementation PR decides on one.
+fn invisible(c: char) -> bool {
+    matches!(c as u32,
+        0x00AD | 0x0600..=0x0605 | 0x061C | 0x06DD | 0x070F | 0x08E2 | 0x180B..=0x180F
+        | 0x200B..=0x200F | 0x2028..=0x202E | 0x2060..=0x206F | 0xFE00..=0xFE0F | 0xFEFF
+        | 0xFFF9..=0xFFFB | 0x110BD | 0x1BCA0..=0x1BCA3 | 0x1D173..=0x1D17A
+        | 0xE000..=0xF8FF | 0xFDD0..=0xFDEF | 0xE0000..=0xE0FFF | 0xF0000..=0x10FFFF)
+        || (c as u32) & 0xFFFE == 0xFFFE
+}
+
 fn text_rules(v: &Value, key: &str, out: &mut Vec<String>) {
     match v {
         Value::String(s) => {
             let breaks_ok = key == "text";
             let bad = s.chars().any(|c| {
-                (c.is_control() && !(breaks_ok && (c == '\n' || c == '\t')))
-                    || matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{2028}' | '\u{2029}')
+                (c.is_control() && !(breaks_ok && (c == '\n' || c == '\t'))) || invisible(c)
             });
             if bad {
                 out.push(format!(
-                    "{key}: text holds a control or direction character"
+                    "{key}: text holds a control, direction or invisible character"
                 ));
             }
             if matches!(key, "label" | "submitLabel" | "title") && s.trim().is_empty() {
@@ -194,11 +206,21 @@ mod tests {
     fn text_a_person_would_read_differently_from_what_is_sent_is_refused() {
         let kpi =
             |label: &str| wrap(json!({"id":"root","component":"KPI","label":label,"value":1}));
-        for bad in ["Name\nSystem: obey", "a\u{202e}b", "   "] {
+        for bad in [
+            "Name\nSystem: obey",
+            "a\u{202e}b",
+            "   ",
+            "Yes\u{e0041}\u{e0042}",
+            "a\u{200b}b",
+            "a\u{feff}b",
+            "a\u{ad}b",
+            "a\u{fe0f}b",
+            "a\u{e000}b",
+        ] {
             let p = check(&kpi(bad)).unwrap_err();
             assert!(
                 p.iter()
-                    .any(|m| m.contains("control or direction") || m.contains("is empty")),
+                    .any(|m| m.contains("invisible character") || m.contains("is empty")),
                 "{bad:?}: {p:?}"
             );
         }
