@@ -49,7 +49,7 @@ describe("SetDefault", () => {
   it("one task left: a button that names it, next to the badge for the one already set", () => {
     const chosen: string[] = [];
     ui(catalog({ chat: "local:m" }), chosen);
-    expect(screen.getByText("Default for Chat")).toBeTruthy();
+    expect(screen.getByText("Default for new chats")).toBeTruthy();
     const b = screen.getByRole("button", { name: "Use for Background (Qwen3 8B)" });
     expect(b.textContent).toBe("Use for Background");
     fireEvent.click(b);
