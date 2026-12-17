@@ -21,8 +21,8 @@ A home computer has limited memory: often only one large model fits, and loading
 - **Behind the existing traits.** The queue wraps `ChatModel` and `InferenceBackend`, so `dn-agent` and other callers don't change.
 - **No external broker.** No Redis, RabbitMQ or similar: nothing to install, secure or keep running.
 - **Persisted in the local store.** Long jobs, their segments and their state live in `dn-queue`'s own tables (prefixed `queue_`), run by `dn-store`'s migrations. Short requests live in memory only; if the process ends, they fail and the caller is told.
-- **Built on what exists:** `dn-jobs`' cancel tokens, pause-all and quiet hours; `dn-models`' fit estimator for memory. `dn-inference` has no registry of loaded models yet; it gains one (Consequences).
-- **Pause-all and quiet hours** (ADR-0013 §2: nothing starts) stop tiers 3 and 4. Tiers 1 and 2 are a person waiting, and still run.
+- **Built on what exists:** `dn-plugin-api`'s cancel tokens, `dn-jobs`' pause-all and quiet hours; `dn-models`' fit estimator for memory. `dn-inference` has no registry of loaded models yet; it gains one (Consequences).
+- **Pause-all** (ADR-0013 §2: nothing starts) stops tiers 3 and 4. **Quiet hours** stop tier 3, and stop tier 4 too unless the long-job window (O2) covers them. Tiers 1 and 2 are a person waiting, and still run.
 
 ### 2. Work items
 
@@ -54,7 +54,7 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 - **Prefer the loaded model.** Within a tier, items for a model that is already loaded go first, so models are not swapped back and forth. A swap happens when the waiting items for another model are older than a limit (for example 30 seconds in tier 2) or more urgent.
 - **One after another on a loaded model.** Items for the same model run back to back without unloading between them. Today's llama.cpp backend has one live context plus a cache of saved states, not parallel decoding; real batching is a later change to `dn-inference`.
 - **Caches are per owner.** Saved states and KV-cache reuse are keyed by owner (the person, an add-on, or an app's grant), as LoRA sequences already are by adapter, so one owner's prompts can't be inferred from another's response times (OML §6.7). A test checks that one grant never reuses another's state.
-- **Never start what won't fit.** An item whose model can't be loaded now, even after unloading idle models, waits, with the wait included in its estimate. If the estimated wait is longer than an app's `OML-Max-Wait`, the app gets `queue_busy` at once, with position and estimate (OML §5.1). An item that can't run at all on this machine fails with `model_unavailable`.
+- **Never start what won't fit.** An item whose model can't be loaded now, even after unloading idle models, waits, with the wait included in its estimate. If the estimated wait is longer than an app's `OML-Max-Wait`, the app gets `queue_busy` at once, with position and estimate (OML §5.1). `model_unavailable` is used only while bound models can't run for now (memory, host paused); a model that can never run here is never offered or bound (OML §3.5).
 - **Unload idle models** after a time the person can set, so memory comes back to the rest of the computer.
 
 ### 5. Fair turns and per-app limits
@@ -73,7 +73,7 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 ### 7. Honest wait estimates, cancel, and battery
 
 - **Estimates** come from measured times on this machine: per model, tokens per second or real-time factor, plus load time when a swap is needed, summed over the items ahead in the order the scheduler will actually run them. Until a model has been measured, the estimate is marked `rough`; when there is no reasonable basis, there is no estimate (`null`), not a made-up one.
-- **Positions and estimates are shown to each owner for its own work only**: the person sees everything; an app sees its own items (OML §5.3). Estimates shown to apps are rounded to 10 seconds (to 1 minute above 10 minutes), so they say less about when the person is busy (OML §6.7).
+- **Positions and estimates are shown to each owner for its own work only**: the person sees everything; an app sees its own items (OML §5.3). Estimates shown to apps are rounded to 10 seconds (to 1 minute above 10 minutes), so they say less about when the person is busy (OML §6.7). Positions and `host_state` are left exact: an app needs them to show its own place in line, and they reveal no more than the rounded estimate.
 - **Cancel** is always available: closing a request cancels it; jobs have a Cancel button and an API call.
 - **On battery,** tier-4 work pauses (`paused: on_battery`) unless the person allowed it for that job or app. When power returns, it resumes on its own. On a desktop without a battery, this never applies.
 - **Reasons map to OML's `paused_reason`:** battery → `on_battery`, outside the window → `scheduled`, the person → `user`, memory or tier-1 work → `host_busy`.
