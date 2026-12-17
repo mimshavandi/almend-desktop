@@ -32,19 +32,21 @@ An audio artifact is a new typed document beside Docs, Sheets, Slides and Board 
 | **Speakers** | Named roles (Narrator, Host, Guest, a character). Each segment belongs to one speaker. |
 | **Voices** | Which voice each speaker uses: a system or catalogue voice, or a cloned voice (§5). Per speaker: engine, voice, language, speed and style settings. |
 | **Sound** | Pauses, and later music beds and effects, as their own segments. |
-| **Render settings** | Output format and loudness target (for example −16 LUFS for podcasts, −18 to −20 LUFS for audiobooks), chapter markers. |
+| **Render settings** | Output format, loudness target (for example −16 LUFS for podcasts; for audiobooks, the store's own specification, such as ACX's RMS −23 to −18 dB with peaks below −3 dB), chapter markers. |
 
 The **audio is derived** from the source. Each rendered segment is stored under a key made from everything that affects its sound: the segment text, speaker settings, engine and model version, and voice. So:
 
 - **Editing one segment re-renders only that segment.** Changing a speaker's voice re-renders only that speaker's segments. Nothing else is touched.
-- **Exports join the stored segments** (with crossfades and pauses) into one file per chapter or one for the whole work: WAV, FLAC, Opus or M4B with chapter markers for audiobooks, MP3 or Opus for podcasts.
-- **Rendered audio is a cache.** Storage housekeeping (ADR-0027) may clear it, and the artifact still opens and can render again. The source is never trimmed.
-- Audio files do not sync between devices by default; the source does (ADR-0014 §3). A device that wants the audio renders it or fetches the export.
+- **Exports join the stored segments** (with crossfades and pauses) into one file per chapter or one for the whole work: WAV, FLAC or Opus; MP3 and M4B (AAC) only where an encoder with a permissive licence is available, which is checked before they are offered. Following ADR-0024 A.9, assembly may run on the Node, and saving to a file happens on the desktop.
+- **Rendered audio is a cache,** kept outside the artifact's append-only version store and outside the per-artifact asset cap (ADR-0024 A.2). Storage housekeeping (ADR-0027) may clear it, and the artifact still opens and can render again; ADR-0027 §3's table gains a row for it. The source is never trimmed. Results of an OML app's jobs are not a cache: they are kept for the stated retention ([ADR-0030](0030-open-model-link-host.md) §3).
+- Audio files do not sync between devices; the source does (ADR-0014 §3). A device that wants the audio renders it, or fetches it from the Node over a direct path only (the Relay's 1 MiB messages are not for audio, ADR-0014 §4a).
+- **Cloned voices do not sync by default.** A source that names a cloned voice opens on another device with that speaker marked "voice not on this device". **Decision for the owner (O5).**
 
 ### 3. Long renders run as Node jobs
 
-- A render is a job in the inference queue ([ADR-0032](0032-inference-queue.md)): tier 4 (long jobs, when the computer is idle or at night) by default, or tier 1 when the person presses "Render this chapter now" and waits.
-- **One segment is one unit of work.** Each finished segment is saved before the next starts, so a render can be paused, survives a restart, and resumes where it stopped (ADR-0032 §6).
+- A render is a job in the inference queue ([ADR-0032](0032-inference-queue.md)): tier 4 (long jobs, in the window ADR-0032 O2 decides) by default, or tier 1 when the person presses "Render this chapter now" and waits.
+- **One segment is one unit of work.** Between segments of a tier-1 render, tier-2 requests from paired apps may run, so an app with someone waiting is not held for a whole chapter.
+- **Segments are saved one by one.** Each finished segment is saved before the next starts, so a render can be paused, survives a restart, and resumes where it stopped (ADR-0032 §6).
 - **On the Node** when there is one, so the render continues while the desktop app is closed. On a desktop without the Node role, the render runs while Almend is open.
 - **Pauses on battery** unless the person allows it for that render.
 - **Progress** shows in the artifact (segments done, estimated time left, or "unknown" when there is no basis for one) and in the Activity panel (ADR-0032 §8).
@@ -59,7 +61,7 @@ All licences below were read on 2026-12-17 from each project's own licence file 
 | Engine | Code | Weights | What it adds | Notes to check before building |
 |---|---|---|---|---|
 | **Kokoro-82M** | Apache-2.0 (`hexgrad/kokoro`) | Apache-2.0 (`hexgrad/Kokoro-82M`) | Small, fast narrator voices; already chosen in ADR-0026 §2.2 | Only without espeak-ng (GPL-3.0), as ADR-0026 §2.2 says; so only for languages misaki covers alone. No cloning. |
-| **Chatterbox** (Multilingual) | MIT (`resemble-ai/chatterbox`) | MIT (`ResembleAI/chatterbox`) | Voice cloning from a short sample; 23+ languages; emotion control | Its README says it is now kept as an archive, with no updates or support: we would own fixes. Ships the Perth watermarker (MIT, `resemble-ai/Perth`). |
+| **Chatterbox** (Multilingual) | MIT (`resemble-ai/chatterbox`) | MIT (`ResembleAI/chatterbox`) | Voice cloning from a short sample; 23+ languages; emotion control | Its README says it is retired and no longer maintained: we would own fixes. Its watermarker, Perth (MIT, `resemble-ai/Perth`), is Python and needs its own port (§4.2). Its Japanese text frontend uses pykakasi, which is GPL-3.0 and can't come along (ADR-0017), so Japanese is left out unless another frontend is found. |
 | **Qwen3-TTS** (0.6B and 1.7B) | Apache-2.0 (`QwenLM/Qwen3-TTS`) | Apache-2.0 (`Qwen/Qwen3-TTS-12Hz-1.7B-Base` checked; each variant's card to be read before it is listed) | Voice cloning from about 3 seconds; voice design from a description; 10 languages | Larger; fit on 8 GB machines unknown. |
 
 #### 4.2 How they run
@@ -76,9 +78,9 @@ Weights are accepted only in formats that can't run code (safetensors, GGUF, ONN
 
 | Engine | Code | Weights | Notes |
 |---|---|---|---|
-| **ACE-Step** v1 (3.5B) | Apache-2.0 (`ace-step/ACE-Step`) | Apache-2.0 (`ACE-Step/ACE-Step-v1-3.5B`) | Songs with lyrics and vocals. |
-| **ACE-Step 1.5** | MIT (`ace-step/ACE-Step-1.5`) | MIT (`ACE-Step/Ace-Step1.5`) | Newer generation; variants' cards to be read one by one. |
-| **YuE** | Apache-2.0 (`multimodal-art-projection/YuE`) | **Mixed.** The first YuE weights (for example `m-a-p/YuE-s1-7B-anneal-en-cot`) are Apache-2.0. **YuE2 weights are CC BY-NC 4.0** (non-commercial), with a waiver for individual creators stated in the repository's `MODEL_LICENSE`. | YuE2 is not offered as a default; if listed at all, it carries the non-commercial warning (ADR-0011) and the waiver's text. |
+| **ACE-Step** v1 (3.5B) | Apache-2.0 (`ace-step/ACE-Step`) | Apache-2.0 (`ACE-Music/ACE-Step-v1-3.5B`; the old `ACE-Step/…` ids redirect) | Songs with lyrics and vocals. |
+| **ACE-Step 1.5** | MIT (`ace-step/ACE-Step-1.5`) | MIT (`ACE-Music/Ace-Step1.5`) | Newer generation; variants' cards to be read one by one. |
+| **YuE** | Apache-2.0 (`multimodal-art-projection/YuE`) | **Mixed.** The first YuE weights (for example `m-a-p/YuE-s1-7B-anneal-en-cot`) are Apache-2.0. **YuE2 weights are CC BY-NC 4.0** (non-commercial), with a waiver for individual creators stated in the repository's `MODEL_LICENSE`; the waiver does not cover companies' commercial use. | YuE2 is not offered as a default; if listed at all, it carries the non-commercial warning (ADR-0011) and the waiver's text. |
 
 Music is a separate decision when it is built; this table only records what was checked.
 
@@ -86,9 +88,10 @@ Music is a separate decision when it is built; this table only records what was 
 
 Whatever the OML specification ends up requiring (OML Q3), Almend's own rule is:
 
-- **Your own voice:** the person records a short phrase Almend shows, chosen at random, live in the app. The recording must match the phrase (checked with Whisper, ADR-0026 §2.1) and the reference sample's voice. A file upload alone is not enough for "my own voice".
+- **Your own voice:** the person records a short phrase Almend shows, chosen at random, live in the app, and the recording must match the phrase (checked with Whisper, ADR-0026 §2.1). A file upload alone is not enough for "my own voice". Checking that the phrase and the reference sample are the same speaker would need a speaker-verification model, which no ADR names yet; it is not part of the first release.
+- **Voices requested by OML apps** (`POST /oml/v0/voices`): the recording happens on the phone, so the live-phrase rule can't apply there. Until OML Q3 is settled, Almend answers `consent_required` unless the person approves each such voice on the host, seeing its name, the app, and the consent statement.
 - **Someone else's voice:** the person confirms that they have that person's permission, and the voice is labelled "Someone else's voice (consent stated by you)". **Decision for the owner (O2)** below.
-- **Watermark:** every clip made with a cloned voice carries an inaudible watermark where the engine offers one (Perth for Chatterbox), and the artifact records which voice made which segment. **Decision for the owner (O3)** below.
+- **Watermark:** every clip made with a cloned voice carries an inaudible watermark where a watermarker runs in Almend (Perth for Chatterbox, once ported), and the artifact records which voice made which segment. **Decision for the owner (O3)** below.
 - **Where voices live:** cloned voices and their reference audio are stored encrypted with the person's data, are never shared with OML apps other than the one that made them (OML §4.7), and are deleted with one action. Reference audio is not kept once the voice is made, unless the engine needs it to speak.
 - **Never** a voice from a public figure's recordings by name, and no "find this voice" search.
 
@@ -117,7 +120,8 @@ Whatever the OML specification ends up requiring (OML Q3), Almend's own rule is:
 
 ## Consequences
 
-- A new typed document, "Audio", in `dn-artifacts`, with its source model and segment keys.
+- A new typed document, "Audio", in `dn-artifacts`, with its source model and segment keys. It adds a variant to `dn-core`'s `ArtifactType`, a contract change for which this ADR is the reference.
+- ADR-0027 §3 gains a row for rendered segment audio (a cache).
 - A renderer that turns segments into jobs on the inference queue (ADR-0032) and stores results by key.
 - Catalogue entries for the engines in §4.1 once §4.2 is met.
 - Exports: WAV, FLAC, Opus, MP3 where a permissive encoder is available, and M4B with chapters.
@@ -129,10 +133,11 @@ Whatever the OML specification ends up requiring (OML Q3), Almend's own rule is:
 - **O2.** Cloning someone else's voice: allow it with the person's stated consent and a label, or allow only the person's own voice in the first release. Leaning: own voice only at first.
 - **O3.** Watermark every clip made with a cloned voice where the engine supports it, and refuse cloning with engines that can't. Leaning: watermark where supported; don't refuse.
 - **O4.** Which of Chatterbox and Qwen3-TTS to build first. Leaning: decide after measuring both on the 8 and 16 GB reference machines.
+- **O5.** Whether cloned voices sync between the person's devices (§2). Leaning: no; each device that needs a voice makes it there, or renders on the Node.
 
 ## Action items (to be filed as issues after the owner's review)
 
-1. Owner decisions O1 to O4.
+1. Owner decisions O1 to O5.
 2. Design System review of the screens in §6.
 3. The Audio typed document: source model, segment keys, sync of the source only.
 4. Spike: run Chatterbox and Qwen3-TTS through ggml or ONNX on the reference machines; measure speed, memory and quality.

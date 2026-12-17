@@ -17,10 +17,12 @@ A home computer has limited memory: often only one large model fits, and loading
 
 ### 1. In-process, in Rust, on what exists
 
-- **One scheduler in the engine,** in a new module of `dn-jobs` (or a sibling crate if it grows), used by the desktop app and the Node alike.
+- **One scheduler in the engine,** in a new sibling crate, `dn-queue`, used by the desktop app and the Node alike. Not inside `dn-jobs`: `dn-tools` and `dn-addons` depend on `dn-jobs`, and would otherwise pull in `dn-inference` and llama.cpp.
+- **Behind the existing traits.** The queue wraps `ChatModel` and `InferenceBackend`, so `dn-agent` and other callers don't change.
 - **No external broker.** No Redis, RabbitMQ or similar: nothing to install, secure or keep running.
-- **Persisted in the local store.** Long jobs, their segments and their state live in `dn-jobs`' tables (new ones prefixed `jobs_queue_`), run by `dn-store`'s migrations. Short requests live in memory only; if the process ends, they fail and the caller is told.
-- **Built on what exists:** `dn-jobs`' cancel tokens, pause-all and quiet hours; `dn-models`' fit estimator for memory; `dn-inference`'s loaded models.
+- **Persisted in the local store.** Long jobs, their segments and their state live in `dn-queue`'s own tables (prefixed `queue_`), run by `dn-store`'s migrations. Short requests live in memory only; if the process ends, they fail and the caller is told.
+- **Built on what exists:** `dn-jobs`' cancel tokens, pause-all and quiet hours; `dn-models`' fit estimator for memory. `dn-inference` has no registry of loaded models yet; it gains one (Consequences).
+- **Pause-all and quiet hours** (ADR-0013 §2: nothing starts) stop tiers 3 and 4. Tiers 1 and 2 are a person waiting, and still run.
 
 ### 2. Work items
 
@@ -38,9 +40,11 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 | **1** | The person using Almend itself | A chat turn, dictation, read aloud, "Render this chapter now" |
 | **2** | A paired app with someone waiting | A phone app's chat or speech request marked `interactive` (OML §5.1), within its limits |
 | **3** | Short background work | An add-on's scheduled job, an app's `background` request, embeddings for the knowledge index |
-| **4** | Long jobs | Book and podcast renders, an app's long-render job; by default only when the computer is idle or in the night window |
+| **4** | Long jobs | Book and podcast renders, an app's long-render job; by default only in the long-job window (O2) |
 
-- **A higher tier goes first** when both are ready. Work already running is not interrupted for a higher tier, except a tier-4 segment, which may be stopped and re-queued (it loses at most one segment's work).
+- **A higher tier goes first** when both are ready. Between segments of a tier-1 long render, tier-2 items may run, so an app with someone waiting is not held for a whole chapter.
+- **Remote models** (a cloud provider an app or the person uses) skip the memory checks of §4 but keep tiers, fair turns and limits.
+- **Preemption:** Work already running is not interrupted for a higher tier, except a tier-4 segment, which may be stopped and re-queued (it loses at most one segment's work).
 - **An app's `interactive` hint is checked.** An app that marks most of its work interactive while no response is read promptly is moved to tier 3 for a while, and the Activity panel says so.
 - **Decision for the owner (O1):** whether a paired app with someone waiting (tier 2) can ever come before the person's own background work, and whether the person can raise one app above the others. Leaning: tiers as above; per-app raising later if asked for.
 
@@ -48,14 +52,15 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 
 - **Know what fits.** Before starting an item, the scheduler checks that its model is loaded, or that loading it fits in free memory (from the fit estimator and the loaded models), counting models that must stay loaded for tier-1 use (for example the chat model the person has open).
 - **Prefer the loaded model.** Within a tier, items for a model that is already loaded go first, so models are not swapped back and forth. A swap happens when the waiting items for another model are older than a limit (for example 30 seconds in tier 2) or more urgent.
-- **Batch where the engine can.** Items for the same model may run together where the backend supports batching (for example llama.cpp's parallel slots); otherwise one after another, without unloading between them.
-- **Never start what won't fit.** An item whose model can't be loaded now, even after unloading idle models, waits with the reason `model_unavailable` and an estimate, or fails at once if the caller asked not to wait (OML `OML-Max-Wait`).
+- **One after another on a loaded model.** Items for the same model run back to back without unloading between them. Today's llama.cpp backend has one live context plus a cache of saved states, not parallel decoding; real batching is a later change to `dn-inference`.
+- **Caches are per owner.** Saved states and KV-cache reuse are keyed by owner (the person, an add-on, or an app's grant), as LoRA sequences already are by adapter, so one owner's prompts can't be inferred from another's response times (OML §6.7). A test checks that one grant never reuses another's state.
+- **Never start what won't fit.** An item whose model can't be loaded now, even after unloading idle models, waits, with the wait included in its estimate. If the estimated wait is longer than an app's `OML-Max-Wait`, the app gets `queue_busy` at once, with position and estimate (OML §5.1). An item that can't run at all on this machine fails with `model_unavailable`.
 - **Unload idle models** after a time the person can set, so memory comes back to the rest of the computer.
 
 ### 5. Fair turns and per-app limits
 
 - **Within a tier, apps take turns** (round robin across owners; within an owner, first come first served). One app with a thousand segments queued does not stop another app's single request.
-- **Per-app limits** come from the grant (OML §5.4), with these defaults on the approval screen: 30 requests a minute, 2 at once, 3 queued jobs, 2,000 segments and 12 hours per job, long jobs when idle only, not on battery. The person can change them per app.
+- **Per-app limits** come from the grant (OML §5.4), with these defaults on the approval screen: 30 requests a minute, 2 at once, 3 queued jobs, 2,000 segments and 12 hours per job, long jobs in the default window (O2), not on battery. The person can change them per app.
 - **Over a limit,** the request is refused at once with `rate_limited` or `queue_full` and a time to retry. Nothing is queued silently beyond the limit.
 
 ### 6. Long jobs: saved segments, pause and resume
@@ -68,9 +73,10 @@ Every use of a model becomes a **work item**: a chat turn, a transcription, a sp
 ### 7. Honest wait estimates, cancel, and battery
 
 - **Estimates** come from measured times on this machine: per model, tokens per second or real-time factor, plus load time when a swap is needed, summed over the items ahead in the order the scheduler will actually run them. Until a model has been measured, the estimate is marked `rough`; when there is no reasonable basis, there is no estimate (`null`), not a made-up one.
-- **Positions and estimates are shown to each owner for its own work only**: the person sees everything; an app sees its own items (OML §5.3).
+- **Positions and estimates are shown to each owner for its own work only**: the person sees everything; an app sees its own items (OML §5.3). Estimates shown to apps are rounded to 10 seconds (to 1 minute above 10 minutes), so they say less about when the person is busy (OML §6.7).
 - **Cancel** is always available: closing a request cancels it; jobs have a Cancel button and an API call.
 - **On battery,** tier-4 work pauses (`paused: on_battery`) unless the person allowed it for that job or app. When power returns, it resumes on its own. On a desktop without a battery, this never applies.
+- **Reasons map to OML's `paused_reason`:** battery → `on_battery`, outside the window → `scheduled`, the person → `user`, memory or tier-1 work → `host_busy`.
 
 ### 8. Activity panel
 
@@ -82,7 +88,7 @@ One panel, on the desktop and for the Node from any paired desktop, showing:
 - paused work and why (battery, window, person, memory);
 - per app: work done in the last 7 days, and whether it was moved down a tier (§3).
 
-Metadata only: no prompts, audio or results. It reuses `dn-node`'s activity messages to show the Node's queue on a desktop. Its screens go to the Design System for review before any code.
+Metadata only: no prompts, audio or results. The Node's queue reaches a desktop through a new message on the paired channel (a queue snapshot, a protocol minor version); `dn-node`'s existing activity messages carry tool-call rows and are not reused for this. Its screens go to the Design System for review before any code.
 
 ## Options considered
 
@@ -102,25 +108,27 @@ Metadata only: no prompts, audio or results. It reuses `dn-node`'s activity mess
 
 ## Consequences
 
-- `dn-jobs` gains the queue: work items, tiers, round robin per owner, memory checks, persisted long jobs and segments (`jobs_queue_` tables).
-- `dn-inference` reports loaded models, their memory, and measured speeds; supports unload on idle.
+- New crate `dn-queue`: work items, tiers, round robin per owner, memory checks, persisted long jobs and segments (`queue_` tables), behind `ChatModel` and `InferenceBackend`.
+- The paired channel gains a queue-snapshot message for the Activity panel.
+- `dn-inference` gains a registry of loaded models with their memory and measured speeds, unload on idle, and per-owner keys for saved states.
 - `dn-models`' fit estimator is used at run time, not only in the catalogue.
 - The OML host (ADR-0030) and the audio renderer (ADR-0031) submit all their work here.
 - The desktop and the Node gain the Activity panel.
-- A power-source check per platform (macOS IOKit, Windows power status, Linux `/sys/class/power_supply`), without new dependencies where the standard library or existing crates suffice.
+- A power-source check per platform. `unsafe` is not allowed outside the pinned exceptions, so: Linux reads `/sys/class/power_supply`; macOS runs `pmset -g batt`; Windows uses a small maintained crate, proposed as a dependency for approval, or a pinned exception. No FFI is written in Almend's crates for this.
 
 ## Decisions for the owner
 
 - **O1.** Tier order and per-app raising (§3).
-- **O2.** The default long-job window: when idle only, or also a night window (for example 01:00–06:00) even if the computer is in use. Leaning: idle or night, whichever comes first.
+- **O2.** The default long-job window: when idle only, or also a night window (for example the person's quiet hours, or 01:00–06:00) even if the computer is in use. Leaning: idle or night, whichever comes first. Until decided, the default is idle only. OML §5.4's `long_jobs_window` can't express "idle or a time window" yet; that gap is to be raised on the specification (Action items).
 - **O3.** Default per-app limits (§5). Leaning: as listed.
 
 ## Action items (to be filed as issues after the owner's review)
 
 1. Owner decisions O1 to O3.
-2. Work items, tiers and round robin in `dn-jobs`, with tests for starvation and fairness.
+2. Work items, tiers and round robin in `dn-queue`, with tests for starvation and fairness.
 3. Memory-aware admission and grouping by model, using the fit estimator and `dn-inference`'s loaded models.
 4. Persisted long jobs and segments, resume after restart, pause and cancel.
 5. Wait estimates from measured speeds.
 6. Battery and window pausing per platform.
 7. Design System review, then the Activity panel.
+8. Propose to the OML specification a `long_jobs_window` that can say "idle or a time window".
