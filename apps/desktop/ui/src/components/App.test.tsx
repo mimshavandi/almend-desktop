@@ -265,6 +265,7 @@ function fakeApi() {
     artifactChildClose: async () => null,
     messageSources: async () => null,
     knowledgeStatus: async () => ({ offer: "ask", model: null, embedding: null }),
+    titlebarDoubleClick: async () => null,
     knowledgeOffer: async () => null,
     appInfo: async () => ({ version: "0.1.0", dev_fake_model: true, data_dir: "/tmp", models_dir: "/tmp/models", updates: launch.mode }),
     checkForUpdate: async () => ({ status: "up_to_date", current: "0.1.0" }) as const,
@@ -1484,7 +1485,7 @@ describe("App", () => {
     fireEvent.click(use);
     expect(await screen.findByText("Now used for Chat")).toBeTruthy();
     expect((await api.getSettings()).slots["chat"]).toBe("local:m1");
-    expect(await screen.findByText("Default for Chat")).toBeTruthy();
+    expect(await screen.findByText("Default for new chats")).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Use for Chat (Tiny Model)" })).toBeNull();
     // A provider's models, once its key is saved, have it too.
     fireEvent.click(screen.getByRole("tab", { name: "Providers" }));

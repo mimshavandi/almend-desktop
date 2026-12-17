@@ -279,6 +279,8 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   border-radius: var(--dn-radius-lg); white-space: pre-wrap; overflow-wrap: anywhere;
 }
 .msg-assistant { display: grid; gap: var(--dn-space-2); }
+/* A step with nothing to show (its artifact cards sit on another step) leaves no gap. */
+.msg-assistant:empty { display: none; }
 .msg-body { overflow-wrap: anywhere; }
 /* Sources under an answer in a project chat (Sources.tsx, #116). */
 .sources { margin-top: var(--dn-space-2); font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); color: var(--dn-color-text-muted); }
@@ -712,10 +714,20 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 @media (max-width: 1279px) {
   .app.artifacts-open:not(.sidebar-collapsed) { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr) minmax(var(--dn-artifact-min-width), 0.6fr); }
 }
+/* The back button exists only where the pane is an overlay (below). */
+.artifacts-back { display: none; }
+
+/* Under 1024 the artifact pane is a full-width overlay with a back button, so the grid has no
+   third column. These selectors must be as specific as the 1279 rule above (which has a :not()),
+   or its three columns stay and the title bar spans only the first two of them. */
 @media (max-width: 1023px) {
-  .app.artifacts-open, .app.artifacts-open.sidebar-collapsed { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }
+  .app.artifacts-open:not(.sidebar-collapsed) { grid-template-columns: var(--dn-sidebar-width) minmax(0, 1fr); grid-template-areas: "title title" "side main"; }
   .app.artifacts-open.sidebar-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "main"; }
-  .artifacts { position: fixed; inset: var(--dn-titlebar-height) 0 0 0; z-index: var(--dn-z-sticky); }
+  .artifacts {
+    position: fixed; inset: var(--dn-titlebar-height) 0 0 0; z-index: var(--dn-z-sticky);
+    padding-top: calc(var(--dn-hit-target) + var(--dn-space-4));
+  }
+  .artifacts-back { display: inline-flex; position: absolute; top: var(--dn-space-2); left: var(--dn-space-3); }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -980,5 +992,8 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .model-picker-name { font-size: var(--dn-text-sm); font-weight: 600; }
 .model-picker-use { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 .model-picker-item { align-items: flex-start; }
+/* A long file name has no spaces to break at: let it wrap inside the row, and let the row grow (#1049). */
+.model-picker-item { padding-block: var(--dn-space-1); }
+.model-picker-label { min-width: 0; overflow-wrap: anywhere; }
 .model-picker-off { color: var(--dn-color-text-muted); }
 .model-switch { text-align: center; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); margin: var(--dn-space-2) 0; }
