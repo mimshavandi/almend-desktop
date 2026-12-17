@@ -455,3 +455,41 @@ fn a_value_with_braces_is_text_and_not_another_placeholder() {
         );
     }
 }
+
+/// `check` reads digits; a number written as a word would pass it, so a card may not hold one.
+#[test]
+fn a_card_writes_no_number_as_a_word() {
+    let catalog = Catalog::builtin();
+    for body in [
+        "Most need eight gigabytes.",
+        "Most need Eight GB less.",
+        "It takes twenty-one minutes.",
+        "About a dozen models fit.",
+        "Hundreds of models exist.",
+        "It needs half the memory.",
+        "Pick one.",
+        "A thousand tokens.",
+        "Zero cost.",
+    ] {
+        let r = card_with(body, "").validate(&catalog);
+        assert!(
+            matches!(r, Err(CardError::NumberWord { .. })),
+            "{body}: {r:?}"
+        );
+    }
+    // Words that only hold a number word, and ordinals, are not number words.
+    for body in [
+        "Someone, anyone and everyone may pick a model.",
+        "The first launch and the second try.",
+        "Stone, money and tone are not numbers.",
+        "None of that applies.",
+    ] {
+        assert!(card_with(body, "").validate(&catalog).is_ok(), "{body}");
+    }
+    // A number word inside a placeholder's value is the report's text, not the card's.
+    assert!(
+        card_with("Your {where_models_run}.", "")
+            .validate(&catalog)
+            .is_ok()
+    );
+}
