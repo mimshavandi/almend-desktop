@@ -117,7 +117,7 @@ fn free_space(dir: &Path) -> Option<u64> {
 
 /// Windows `canonicalize` returns verbatim paths (`\\?\C:\…`, `\\?\UNC\srv\share\…`) that
 /// never start with a mount point like `C:\`; turn them back into ordinary paths.
-fn strip_verbatim(p: PathBuf) -> PathBuf {
+pub(crate) fn strip_verbatim(p: PathBuf) -> PathBuf {
     let Some(s) = p.to_str() else { return p };
     if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
         return PathBuf::from(format!(r"\\{rest}"));
