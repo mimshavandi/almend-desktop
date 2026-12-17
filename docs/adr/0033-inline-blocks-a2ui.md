@@ -46,7 +46,7 @@ Limits: text fields are at most 200 characters (a status body 1,000) and every l
 
 - **Where:** the Rust engine, before the UI sees a block. The UI asks the engine to check a block and draws the component it gets back. A block that fails is never handed to the renderer.
 - **Against what:** the pinned JSON Schema (bundled in the binary; no network, no remote `$ref`) through the `jsonschema` crate the workspace already uses for manifests ([docs/dependencies.md](../dependencies.md)), then the rules a schema cannot say (a table row has one cell per column).
-- **Anything the app must not accept goes in the schema.** The spike's first schema left the handler name and the form's choice options to code; a model under constrained decoding then wrote 5 of 20 blocks that the grammar allowed and the app refused. Putting both in the schema (a `const` per handler, two field shapes) fixed all five (see Spike). The constrained decoder can only write what the schema says, so the schema must say everything.
+- **Anything the app must not accept goes in the schema.** The spike's first schema left the handler name and the form's choice options to code; a model under constrained decoding then wrote 5 of 20 blocks that the grammar allowed and the app refused (the first constrained run scored 15 / 20). Putting both in the schema (a `const` per handler, two field shapes) fixed all five (see Spike). The constrained decoder can only write what the schema says, so the schema must say everything.
 - **3a. We publish a real A2UI catalog.** Our schema today is a merged message schema with the components under `$defs`, which is not an A2UI catalog (the spec requires components under a top-level `components`, `anyComponent` and `anyFunction` in `$defs`, and a `protocolVersion`). The implementation PR publishes `catalog.json` for `almend.app:inline-blocks/v1`, checks it against upstream `catalog_definition.json`, and **generates** the validation schema from it, so that a phone or Open Model Link renderer gets the same catalog we validate with. Until then the portability claim in §7 is a goal, not a fact.
 - **`surfaceId`.** Upstream makes it an error to create a surface whose id is still active. Models reuse ids across messages, so each block is its own isolated surface and its `surfaceId` is ignored for conflicts (the block is not updated or deleted by later messages). A later streaming version needs unique ids per chat.
 - **What the person sees on failure:** an error block with the first problems (path and reason), nothing from the block drawn, and the message's other content unchanged. A block still being streamed (an unclosed fence) shows as text until the fence closes; if generation ends with the fence unclosed, the message is marked as an incomplete block, not left as raw JSON.
@@ -86,10 +86,10 @@ Done on a branch, with numbers: the crate `dn-blocks` (schema, validator, 5 test
 
 | Mode | Valid | Right component | Mean time | Mean tokens |
 |---|---|---|---|---|
-| Unconstrained | 10 / 20 | 10 / 20 | 2.17 s | 99.4 |
-| Constrained | 20 / 20 | 20 / 20 | 1.62 s | 79.7 |
+| Unconstrained | 10 / 20 | 10 / 20 | 0.90 s | 92.5 |
+| Constrained | 20 / 20 | 20 / 20 | 0.77 s | 78.2 |
 
-Without the grammar, 5 outputs were broken or cut-off JSON, 3 invented shapes (`{"cell": …}` rows, a `Button` component), 1 used a handler the app does not have, and 1 put options on a text field. Constrained decoding is both safer and faster (the model cannot ramble). This is one small model on one prompt template; it says the approach works, not how well it will do with every model or with ambiguous requests. Not measured: remote models, structured output on a provider, the retry path, and prompts that should not produce a block (the false-positive rate).
+Without the grammar, 10 outputs failed: 2 broken JSON, 2 invented table shapes (`{"cell": …}` rows), 3 buttons with a handler the app does not have, and 3 forms with a wrong handler or shape. Constrained decoding is both safer and faster (the model cannot ramble). This is one small model on one prompt template; it says the approach works, not how well it will do with every model or with ambiguous requests. Not measured: remote models, structured output on a provider, the retry path, and prompts that should not produce a block (the false-positive rate).
 
 **Screenshots** of each block in light and dark are attached to the spike pull request for the Design System review.
 
