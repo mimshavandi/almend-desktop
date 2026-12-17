@@ -1036,7 +1036,7 @@ function GeneralPage({
           </li>
           <li>
             <Button icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={() => void openPage(ACCESSIBILITY_URL)}>
-              Accessibility statement
+              Accessibility
             </Button>
             <span className="dn-help">How accessible Almend is and how to report a barrier, on almend.ai.</span>
           </li>

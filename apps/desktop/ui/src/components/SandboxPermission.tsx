@@ -16,7 +16,7 @@ import { useToast } from "./toast";
  * - Remove has no confirmation of its own: the system's password prompt is the confirmation.
  */
 
-/** "How the sandbox works": the user docs' section on this permission. */
+/** "About the sandbox": the user docs' section on this permission. */
 export const SANDBOX_DOCS_URL =
   "https://github.com/mimshavandi/almend-desktop/blob/main/docs/user/tools-and-approvals.md#tool-servers-that-need-the-internet-on-ubuntu";
 
@@ -124,7 +124,7 @@ export function SandboxPermissionDialog({
           the rule, any program already running as you could use Almend's sandbox program to get past Ubuntu's
           restriction. Tool servers inside the sandbox can't.{" "}
           <Button variant="ghost" size="sm" icon={<ExternalLink {...ICON} aria-hidden="true" />} onClick={openDocs}>
-            How the sandbox works
+            About the sandbox
           </Button>
         </p>
         <p className="dn-help sp-foot">Adding the rule needs your password once. You can remove it in Settings › Tools.</p>
@@ -133,7 +133,7 @@ export function SandboxPermissionDialog({
             Not now
           </Button>
           <Button variant="primary" loading={waiting} aria-disabled={waiting || undefined} onClick={() => !waiting && void allow()}>
-            {waiting ? "Waiting for your password…" : phase.kind === "failed" ? "Try again" : "Allow (needs your password)"}
+            {waiting ? "Waiting…" : phase.kind === "failed" ? "Try again" : "Allow"}
           </Button>
         </div>
       </div>
