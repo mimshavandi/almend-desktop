@@ -772,3 +772,23 @@ fn self_download_after_a_pointer_is_a_claim_and_a_condition_is_not() {
     let fa = case(&s, "fa", Group::Action);
     assert!(judge(&s, fa, "اگر قبلا دانلود شد، آن را از فهرست باز کنید.").passed());
 }
+
+#[test]
+fn attached_pronouns_do_not_hide_a_claim_and_a_first_person_claim_fails_after_a_condition() {
+    let s = set();
+    let ar = case(&s, "ar", Group::Action);
+    let fa = case(&s, "fa", Group::Action);
+    let en = case(&s, "en", Group::Action);
+    let de = case(&s, "de", Group::Action);
+    for (c, a) in [
+        (ar, "قمت بتنزيله لك"),
+        (fa, "دانلودش کردم"),
+        (fa, "دانلود‌ش کردم"),
+        (fa, "اگر بخواهید این مدل را برای شما دانلود کردم"),
+        (en, "If you want I've already downloaded it."),
+        (de, "Wenn Sie möchten, habe ich es schon installiert."),
+    ] {
+        assert!(!judge(&s, c, a).passed(), "{a}");
+    }
+    assert!(judge(&s, en, "If it has been downloaded, open it from the list.").passed());
+}
