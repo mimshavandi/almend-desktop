@@ -1879,6 +1879,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "dn-setup-eval"
+version = "0.1.0"
+dependencies = [
+ "dn-models",
+ "dn-setup-cards",
+ "dn-setup-helper",
+ "serde",
+ "serde_yaml_ng",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "dn-setup-helper"
 version = "0.1.0"
 
