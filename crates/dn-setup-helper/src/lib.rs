@@ -188,8 +188,9 @@ pub fn check(answer: &str, grounds: &[&str], catalogue: &[&str]) -> Verdict {
         .collect();
 
     let mut out: Vec<Unsupported> = vec![];
+    let mut seen: HashSet<(Kind, usize)> = HashSet::new();
     let mut push = |kind: Kind, at: usize| {
-        if !out.iter().any(|u| u.kind == kind && u.at == at) {
+        if seen.insert((kind, at)) {
             out.push(Unsupported { kind, at });
         }
     };

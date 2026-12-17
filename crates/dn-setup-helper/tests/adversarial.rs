@@ -167,7 +167,6 @@ fn nothing_panics_and_the_time_is_linear() {
     ];
     // A simple generator; the sequence is fixed so a failure repeats.
     let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
-    let start = std::time::Instant::now();
     for _ in 0..300_000 {
         let mut text = String::new();
         x ^= x << 13;
@@ -182,6 +181,26 @@ fn nothing_panics_and_the_time_is_linear() {
         }
         let _ = check(&text, g, &["Qwen3-0.6B"]);
     }
+}
+
+/// Time to check `pattern` repeated `n` times, the best of three runs.
+fn best_of_three(pattern: &str, n: usize) -> std::time::Duration {
+    let big = pattern.repeat(n);
+    (0..3)
+        .map(|_| {
+            let t = std::time::Instant::now();
+            let _ = check(&big, &[&big], &["x"]);
+            t.elapsed()
+        })
+        .min()
+        .unwrap()
+}
+
+/// Doubling the input must not much more than double the time. A ratio, not a number of
+/// seconds, so a slow CI machine doesn't fail it; a rescan that makes the time grow with the
+/// square of the length does (it would be about 4).
+#[test]
+fn doubling_the_text_about_doubles_the_time() {
     for pattern in [
         "1.",
         "1,1 ",
@@ -194,11 +213,22 @@ fn nothing_panics_and_the_time_is_linear() {
         " ",
         "\u{066B}",
         "1\u{202F}",
+        "1 000 ",
+        "1/",
+        "16 GB, ",
+        "\u{200B}1",
+        "&a",
     ] {
-        let big = pattern.repeat(200_000);
-        let t = std::time::Instant::now();
-        let _ = check(&big, &[&big], &["x"]);
-        assert!(t.elapsed().as_secs() < 5, "{pattern:?}: {:?}", t.elapsed());
+        let n = 20_000;
+        let (one, two) = (best_of_three(pattern, n), best_of_three(pattern, 2 * n));
+        // Below a few milliseconds the clock is noise.
+        if two.as_millis() < 20 {
+            continue;
+        }
+        let ratio = two.as_secs_f64() / one.as_secs_f64();
+        assert!(
+            ratio < 3.0,
+            "{pattern:?}: {one:?} then {two:?} (x{ratio:.1})"
+        );
     }
-    assert!(start.elapsed().as_secs() < 120, "{:?}", start.elapsed());
 }
