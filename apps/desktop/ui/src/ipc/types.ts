@@ -701,6 +701,31 @@ export type LocalCompute =
   | { mode: "shared_gpu"; name: string; backend: string; description: string }
   | { mode: "cpu"; reason: "no_gpu" | "no_gpu_support"; description: string };
 
+/** One inline block's component as the engine validated it, or why it was refused (ADR-0033). */
+export interface BlockCheck {
+  component: InlineBlockComponent | null;
+  problems: string[];
+}
+
+export type InlineBlockComponent =
+  | { id: "root"; component: "Chart"; kind: "bar" | "line" | "pie"; title?: string; unit?: string; points: { label: string; value: number }[] }
+  | { id: "root"; component: "KPI"; label: string; value: string | number; unit?: string; delta?: string; trend?: "up" | "down" | "flat" }
+  | { id: "root"; component: "Table"; title?: string; columns: string[]; rows: (string | number | boolean | null)[][] }
+  | { id: "root"; component: "Status"; level: "ok" | "warning" | "error" | "info"; title: string; text?: string }
+  | { id: "root"; component: "ActionButton"; label: string; action: BlockEvent }
+  | {
+      id: "root";
+      component: "Form";
+      title?: string;
+      fields: { name: string; label: string; kind: "text" | "email" | "number" | "choice"; required?: boolean; options?: string[] }[];
+      submitLabel: string;
+      action: BlockEvent;
+    };
+
+export interface BlockEvent {
+  event: { name: string };
+}
+
 export interface AppInfo {
   version: string;
   dev_fake_model: boolean;

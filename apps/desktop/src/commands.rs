@@ -35,6 +35,29 @@ pub(crate) async fn blocking<T: Send + 'static>(
         })?
 }
 
+/// What the chat learns about an inline block (ADR-0033): the one component that passed, or
+/// why it did not. The UI draws only a component that came back here.
+#[derive(Debug, Serialize)]
+pub struct BlockCheck {
+    pub component: Option<serde_json::Value>,
+    pub problems: Vec<String>,
+}
+
+/// Checks one inline block against the pinned schema (spike, ADR-0033).
+#[tauri::command]
+pub fn block_check(raw: String) -> BlockCheck {
+    match dn_blocks::check(&raw) {
+        Ok(b) => BlockCheck {
+            component: Some(b.component),
+            problems: vec![],
+        },
+        Err(problems) => BlockCheck {
+            component: None,
+            problems,
+        },
+    }
+}
+
 #[derive(Debug, Serialize)]
 pub struct AppInfo {
     pub version: &'static str,
