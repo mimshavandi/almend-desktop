@@ -150,7 +150,7 @@ pub fn tool_specs() -> Vec<ToolSpec> {
                         "type": "string",
                         "description": "Programming language, required when type is `code` (e.g. `python`)."
                     },
-                    "title": { "type": "string", "description": "Short human-readable title." },
+                    "title": { "type": "string", "description": "A short name for the person to read, such as \"Pomodoro timer\". Never a tool name like artifact_create." },
                     "content": { "type": "string", "description": "Full content of the artifact (one file)." },
                     "doc": {
                         "type": "object",
@@ -310,6 +310,23 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
     if !args.is_object() {
         return Err(bad("arguments must be a JSON object".into()));
     }
+    let missing = missing_fields(tool, args);
+    if !missing.is_empty() {
+        let sent: Vec<String> = args
+            .as_object()
+            .map(|o| o.keys().map(|k| format!("`{k}`")).collect())
+            .unwrap_or_default();
+        return Err(bad(format!(
+            "missing {}. {} You sent: {}.",
+            missing.join(", "),
+            expected_shape(tool),
+            if sent.is_empty() {
+                "no fields".to_owned()
+            } else {
+                sent.join(", ")
+            }
+        )));
+    }
     match tool {
         TOOL_CREATE => {
             let ty = field("type")?;
@@ -323,6 +340,12 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             let title = field("title")?;
             if title.trim().is_empty() {
                 return Err(bad("`title` must not be empty".into()));
+            }
+            if is_tool_name(title.trim()) {
+                return Err(bad(format!(
+                    "`title` is `{}`, which is a tool name. Give a short name for the person to read, such as \"Pomodoro timer\"",
+                    title.trim()
+                )));
             }
             check_title(title.trim())?;
             let (content, files) = match (args.get("content"), args.get("files")) {
@@ -364,6 +387,63 @@ pub fn op_from_tool_call(call: &ToolCall) -> Result<ArtifactOp> {
             capabilities: capabilities()?,
         }),
         other => Err(ArtifactError::UnknownTool(other.to_owned())),
+    }
+}
+
+fn is_tool_name(t: &str) -> bool {
+    [TOOL_CREATE, TOOL_UPDATE, TOOL_REWRITE, TOOL_GUIDE]
+        .iter()
+        .any(|n| n.eq_ignore_ascii_case(t))
+}
+
+/// Every required field the call lacks, named, so a small model can fix them all at once. A
+/// field of the wrong type is left to the field's own check.
+fn missing_fields(tool: &str, args: &Value) -> Vec<String> {
+    let has = |k: &str| args.get(k).is_some_and(|v| !v.is_null());
+    let mut out: Vec<String> = Vec::new();
+    let mut need = |k: &str| {
+        if !has(k) {
+            out.push(format!("`{k}`"));
+        }
+    };
+    match tool {
+        TOOL_CREATE => {
+            need("type");
+            need("title");
+        }
+        TOOL_UPDATE => {
+            need("id");
+            need("old_str");
+            need("new_str");
+        }
+        TOOL_REWRITE => need("id"),
+        _ => {}
+    }
+    let body = |k: &[&str]| k.iter().any(|f| has(f));
+    match tool {
+        TOOL_CREATE if !body(&["content", "files", "doc"]) => {
+            out.push("`content` (or `files`, or `doc` for a document)".into());
+        }
+        TOOL_REWRITE if !body(&["content", "doc"]) => {
+            out.push("`content` (or `doc` for a document)".into());
+        }
+        _ => {}
+    }
+    out
+}
+
+fn expected_shape(tool: &str) -> &'static str {
+    match tool {
+        TOOL_CREATE => {
+            "Expected: {\"type\": \"html\", \"title\": \"Pomodoro timer\", \"content\": \"<the whole page>\"}."
+        }
+        TOOL_UPDATE => {
+            "Expected: {\"id\": \"<id from artifact_create>\", \"old_str\": \"<exact text>\", \"new_str\": \"<replacement>\"}."
+        }
+        TOOL_REWRITE => {
+            "Expected: {\"id\": \"<id from artifact_create>\", \"content\": \"<the whole new page>\"}."
+        }
+        _ => "",
     }
 }
 
@@ -985,6 +1065,89 @@ mod rule_tests {
         ] {
             assert!(spec.description.contains(part), "{part}");
         }
+    }
+}
+
+#[cfg(test)]
+mod missing_field_tests {
+    use super::*;
+
+    fn err(tool: &str, args: Value) -> String {
+        op_from_tool_call(&ToolCall {
+            id: "c".into(),
+            name: tool.into(),
+            arguments: args,
+        })
+        .unwrap_err()
+        .to_string()
+    }
+
+    #[test]
+    fn a_rewrite_with_content_but_no_id_names_the_id_not_the_content() {
+        // The owner's real-model check, case 4.
+        let e = err(TOOL_REWRITE, json!({"content": "<p>x</p>"}));
+        assert!(
+            e.contains("missing `id`") && !e.contains("missing `id`, `content`"),
+            "{e}"
+        );
+        assert!(e.contains("You sent: `content`"), "{e}");
+    }
+
+    #[test]
+    fn every_missing_field_is_named_with_the_expected_shape() {
+        let e = err(TOOL_REWRITE, json!({}));
+        assert!(
+            e.contains("`id`") && e.contains("`content`") && e.contains("Expected:"),
+            "{e}"
+        );
+        assert!(e.contains("no fields"), "{e}");
+        let e = err(TOOL_UPDATE, json!({"id": Id::new().to_string()}));
+        assert!(
+            e.contains("`old_str`") && e.contains("`new_str`") && !e.contains("`id`,"),
+            "{e}"
+        );
+        let e = err(TOOL_CREATE, json!({}));
+        assert!(
+            e.contains("`type`") && e.contains("`title`") && e.contains("`content`"),
+            "{e}"
+        );
+        // Only an id: the content is what is missing.
+        let e = err(
+            TOOL_REWRITE,
+            json!({"id": Id::new().to_string(), "path": "index.html"}),
+        );
+        assert!(
+            e.contains("missing `content`") && e.contains("`path`"),
+            "{e}"
+        );
+    }
+
+    #[test]
+    fn a_doc_needs_no_content_and_a_title_may_not_be_a_tool_name() {
+        let e = err(
+            TOOL_CREATE,
+            json!({"type": "html", "title": "artifact_create", "content": "<p>x</p>"}),
+        );
+        assert!(e.contains("tool name") && e.contains("Pomodoro"), "{e}");
+        let e = err(
+            TOOL_CREATE,
+            json!({"type": "html", "title": "Artifact_Rewrite", "content": "<p>x</p>"}),
+        );
+        assert!(e.contains("tool name"), "{e}");
+        let ok = op_from_tool_call(&ToolCall {
+            id: "c".into(),
+            name: TOOL_CREATE.into(),
+            arguments: json!({"type": "html", "title": "Pomodoro timer", "content": "<p>x</p>"}),
+        });
+        assert!(ok.is_ok());
+        let tools = tool_specs();
+        let create = tools.iter().find(|t| t.name == TOOL_CREATE).unwrap();
+        assert!(
+            create
+                .input_schema
+                .to_string()
+                .contains("Never a tool name")
+        );
     }
 }
 
