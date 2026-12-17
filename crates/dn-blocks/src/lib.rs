@@ -1,5 +1,5 @@
 //! Inline blocks: chart, KPI, table, status, action button and form, written by a model as
-//! A2UI v1.0 data and checked here before the UI draws anything (spike, ADR-0033).
+//! A2UI v1.0 data and checked here before the UI draws anything (spike, ADR-0034).
 //!
 //! The schema in `schema/inline_blocks_v1.json` is a strict subset of the `createSurface`
 //! message of A2UI v1.0 at a2ui-project/a2ui@e2f96e735fae. [`check`] runs the schema, then the

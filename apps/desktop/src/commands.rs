@@ -35,7 +35,7 @@ pub(crate) async fn blocking<T: Send + 'static>(
         })?
 }
 
-/// What the chat learns about an inline block (ADR-0033): the one component that passed, or
+/// What the chat learns about an inline block (ADR-0034): the one component that passed, or
 /// why it did not. The UI draws only a component that came back here.
 #[derive(Debug, Serialize)]
 pub struct BlockCheck {
@@ -43,7 +43,7 @@ pub struct BlockCheck {
     pub problems: Vec<String>,
 }
 
-/// Checks one inline block against the pinned schema (spike, ADR-0033).
+/// Checks one inline block against the pinned schema (spike, ADR-0034).
 #[tauri::command]
 pub fn block_check(raw: String) -> BlockCheck {
     match dn_blocks::check(&raw) {
