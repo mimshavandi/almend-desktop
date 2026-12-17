@@ -286,6 +286,21 @@ describe("On this device: best fit first (#1049)", () => {
     expect(ids(list)).toEqual(["rec-big", "rec-small", "fits-big", "fits-small", "pressure", "tight", "blocked"]);
   });
 
+  it("never puts a recommended model that won't fit first", () => {
+    const list = [m("rec-blocked", 40_000, "memory_blocked", { recommended: true }), m("fits", 2_000, "ready"), m("other-blocked", 50_000, "memory_blocked")];
+    expect(ids(list)).toEqual(["fits", "other-blocked", "rec-blocked"]);
+  });
+
+  it("keeps the order of equal sizes", () => {
+    const list = [m("b", 4_000, "ready"), m("a", 4_000, "ready"), m("c", 4_000, "ready")];
+    expect(ids(list)).toEqual(["b", "a", "c"]);
+  });
+
+  it("ranks an estimated fit like a measured one", () => {
+    const est = (id: string, size: number) => m(id, size, "ready", { fit: { status: "ready", estimated: true, reason: "", suggested_quant: null } });
+    expect(ids([m("measured-small", 1_000, "ready"), est("estimated-big", 9_000)])).toEqual(["estimated-big", "measured-small"]);
+  });
+
   it("leaves Hugging Face cache files last and in their own order", () => {
     const list = [
       m("c2", 9_000, "ready", { origin: "hf_cache" }),

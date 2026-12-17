@@ -55,13 +55,14 @@ const FIT_RANK: Record<FitStatus, number> = { ready: 0, caution: 1, memory_press
 
 /** The list, best fit first (#1049): the models recommended for this computer, then the others
  * that fit, then those that fit with limits, then those that won't fit; the largest first in
- * each step. Files found in the Hugging Face cache come last, in the order they arrived: the
+ * each step; equal sizes keep their order. A model that won't fit is last even when it carries
+ * the Recommended chip. An estimated fit (a model not downloaded yet) ranks like a measured one. Files found in the Hugging Face cache come last, in the order they arrived: the
  * person put them there, so they are not ranked. Plain code over the fit result and the size. */
 export function bestFitFirst(rows: LocalModelRow[]): LocalModelRow[] {
   const key = (r: LocalModelRow): [number, number, number] =>
     r.origin === "hf_cache"
-      ? [2, 0, 0]
-      : [r.recommended === true ? 0 : 1, FIT_RANK[r.fit.status], -r.size];
+      ? [3, 0, 0]
+      : [r.fit.status === "memory_blocked" ? 2 : r.recommended === true ? 0 : 1, FIT_RANK[r.fit.status], -r.size];
   return [...rows].sort((a, b) => {
     const [x, y] = [key(a), key(b)];
     return x[0] - y[0] || x[1] - y[1] || x[2] - y[2];
