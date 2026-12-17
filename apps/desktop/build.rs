@@ -237,6 +237,8 @@ const COMMANDS: &[&str] = &[
     "artifact_child_probe",
     "artifact_child_probe_report",
     "artifact_child_state",
+    // The macOS overlay title bar's double-click (titlebar.rs, #1046).
+    "titlebar_double_click",
 ];
 
 /// Copies the artifact frame shell (`ui/artifact-sandbox/dist/frame/`) into OUT_DIR for

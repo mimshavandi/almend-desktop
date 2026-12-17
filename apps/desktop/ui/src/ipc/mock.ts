@@ -848,6 +848,7 @@ export function createMockApi(): Api {
       const model = { id: "nomic-embed-text-v2-moe-q5_k_m", name: "Nomic Embed Text v2 MoE", size: 370_828_256, license: "apache-2.0", state: k.state };
       return { offer: k.offer, model, embedding };
     },
+    titlebarDoubleClick: async () => null,
     knowledgeOffer: async (accept) => {
       knowledge.offer = accept ? "accepted" : "declined";
       if (accept && knowledge.started === null) knowledge.started = Date.now();

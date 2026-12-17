@@ -343,6 +343,8 @@ interface Commands {
   artifact_child_bounds: { args: { bounds: ChildBounds | null }; ret: null };
   artifact_child_focus: { args: Record<string, never>; ret: null };
   artifact_child_close: { args: Record<string, never>; ret: null };
+  // The macOS overlay title bar's double-click (titlebar.rs, #1046).
+  titlebar_double_click: { args: Record<string, never>; ret: null };
   // Knowledge search (knowledge.rs, #116).
   message_sources: { args: { messageId: Id }; ret: MessageSources | null };
   knowledge_status: { args: Record<string, never>; ret: KnowledgeStatus };
@@ -382,6 +384,8 @@ export const api = {
   artifactChildBounds: (bounds: ChildBounds | null) => call("artifact_child_bounds", { bounds }),
   artifactChildFocus: () => call("artifact_child_focus", {}),
   artifactChildClose: () => call("artifact_child_close", {}),
+  /** Zooms, minimises or does nothing, as System Settings says for a title bar double-click (macOS). */
+  titlebarDoubleClick: () => call("titlebar_double_click", {}),
   /** What an answer in a project chat was given from the project's files (null: not a project chat). */
   messageSources: (messageId: Id) => call("message_sources", { messageId }),
   /** The embedding-model offer and the progress of improving search (#171). */
