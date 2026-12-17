@@ -1,20 +1,22 @@
 # ADR-0033: Roles: who does the work, with its own skills, tools and model, inline or isolated
 
-**Status:** Proposed · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0005](0005-agent-skill-manifests.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§9, approvals), [ADR-0020](0020-agent-runtime.md), [ADR-0021](0021-skill-scripts.md), [ADR-0023](0023-skill-scanner.md), [ADR-0032](0032-inference-queue.md) · **Relates to:** [ADR-0019](0019-iphone-app.md), [ADR-0030](0030-open-model-link-host.md)
+**Status:** Proposed · **Date:** 2026-12-17 · **Deciders:** project owner, lead · **Extends:** [ADR-0005](0005-agent-skill-manifests.md), [ADR-0009](0009-security-baseline.md), [ADR-0013](0013-plugin-api.md) (§9, approvals), [ADR-0020](0020-agent-runtime.md) (with a scoped amendment of §6, §4.1 below), [ADR-0021](0021-skill-scripts.md), [ADR-0022](0022-data-origin-and-retention.md), [ADR-0023](0023-skill-scanner.md), [ADR-0032](0032-inference-queue.md) · **Relates to:** [ADR-0019](0019-iphone-app.md), [ADR-0028](0028-browser-control.md), [ADR-0030](0030-open-model-link-host.md) · **Depends on:** ADR-0030 and ADR-0032 being accepted (both are Proposed)
 
-This is a design proposal. No product code changes with it. **The final design is chosen by the evaluation in §10**, which runs once the headless chat harness from the failure-analysis pilot is merged. Until then, every "Decision" below is the design under test. Screens go to the Design System for the owner's review before any code. The decisions marked **Decision for the owner** are open.
+This is a design proposal. No product code changes with it. **The final design is chosen by the evaluation in §10**, which runs once the headless chat harness being built for the failure-analysis pilot is merged. Until then, every "Decision" below is the design under test. Screens go to the Design System for the owner's review before any code. The decisions marked **Decision for the owner** are open.
 
 ## Context
 
-Almend's chat has skills: `SKILL.md` files with instructions and an `allowed-tools` list that only narrows (`dn_agent::chat_skill`, ADR-0020 §7). The runtime loads them by progressive disclosure: name and description always, the body when used. That works for a handful of skills. It does not scale:
+Almend's chat has skills: `SKILL.md` files with instructions and an `allowed-tools` list that only narrows (`dn_agent::chat_skill`). Today the person picks **one** skill per chat in the composer (`set_chat_skill`), and the library holds a few skills. ADR-0020 §7 plans the next step: a skills index in the context assembler (ADR-0020 §2), from which the model chooses skills itself, loaded by progressive disclosure. The slot exists in the assembler; the chat doesn't fill it yet.
 
-- **Models choose badly from a long, flat list.** Every skill's name and description sits in one index, and the model must pick from all of them at every step. Small local models, which Almend is built for, are the worst at this.
-- **People can't control which skills get used when.** A skill is on for a chat or it isn't; there is no "use these for drafting, those for checking".
+As the library grows and that index is filled, three problems follow:
+
+- **Models choose badly from a long, flat list.** Every skill's name and description sits in one index, and the model must pick from all of them at every step. Small local models, which Almend is built for, are expected to be the worst at this; §10 measures it.
+- **People can't control which skills get used when.** One skill per chat is too coarse, and a model choosing from all of them is too loose. There is no "use these for drafting, those for checking".
 - **Full multi-agent "teams" are not the answer here.** Frameworks where several agents talk to each other (§11) cost many times the tokens, are hard to follow, and depend on strong models to stay on track.
 
 This ADR adds one concept between the chat and its skills: the **Role**.
 
-**A note on words.** ADR-0020 §6 says "slots become roles" for its model slots (`chat`, `fast`, `thinking`, `embed`, `frontier`). In this ADR, "Role" means only the concept defined here, and ADR-0020's are called **model slots**. Action item 9 proposes the same wording in ADR-0020, as an editorial note.
+**A note on words.** ADR-0020 §6 says "slots become roles" for its model slots (`chat`, `fast`, `thinking`, `embed`, `frontier`), and ADR-0005 already calls them model slots. ADR-0025 says "the Node is a role" a computer holds. In this ADR, "Role" means only the concept defined here; ADR-0020's are **model slots**, and ADR-0025's is the Node role. Action item 10 proposes the same wording in ADR-0020, as an editorial note. In code the new type is `RoleDef`, because `dn_core::chat::Role` already names a message's role.
 
 ## Decision (under test, §10)
 
@@ -28,18 +30,21 @@ This ADR adds one concept between the chat and its skills: the **Role**.
 | **Name** | Shown on the chip and on every card, for example "Reviewer". |
 | **Job description** | What the Role is for, its standards and its tone, in Markdown. It goes into the Role's instructions. |
 | **Skills** | The skills assigned to it, by Almend for templates or by the person. Only these are in the Role's skills index. |
-| **Tools and permissions** | An allowlist that **only narrows** what the chat may use, like `allowed-tools` in a skill. It never pre-approves anything (§3.4). |
+| **Tools and permissions** | `allowed-tools`, **required**: an allowlist that **only narrows** what the chat may use. `[]` means no tools; a lone `*` is refused. It never pre-approves anything (§3.4). |
+| **Checks others' work** | `checks: true` for a Role whose job is to review. Such a Role is always isolated (§3.2). |
 | **Model** | Optional. A pinned model (§4). |
 | **Output format** | What the Role returns: free text, a list, a document, or a JSON Schema for structured output. |
-| **Run mode** | `inline` or `isolated` (§3). Some Roles must be isolated, whatever the file says (§3.2). |
+| **Run mode** | `inline` or `isolated` (§3). The runtime decides when isolation is required, whatever the file says (§3.2). |
 
-- **Format.** A Role is a `ROLE.md` file in `roles/library/<name>/`, with front matter in the same style as `SKILL.md` (`name`, `description`, `skills`, `allowed-tools`, `model`, `output`, `run`) and the job description as the body. Unknown keys are refused, so a file can't add a field that looks like it grants more (as for chat skills). The Role and skill scanner (ADR-0023) checks Role files like skill files.
+- **Format.** A Role is a `ROLE.md` file in `roles/library/<name>/`, with front matter in the same style as `SKILL.md` (`name`, `description`, `skills`, `allowed-tools`, `checks`, `model`, `output`, `run`) and the job description as the body. Unknown keys are refused, so a file can't add a field that looks like it grants more (as for chat skills). The skill scanner (ADR-0023) checks Role files like skill files, and flags a Role whose description reads like reviewing but lacks `checks: true`.
+- **Effective tools.** A call may use only the tools in **the chat's tools ∩ the Role's `allowed-tools` ∩ the active skill's `allowed-tools`**, and skill scripts (ADR-0021) count as tools in each set.
+- **With the composer's skill picker.** While a Role is active, the picker offers only that Role's skills. A skill picked for the chat that is not in the Role is set aside for the Role's turns and shown as such.
 - **Starter templates:** Researcher, Writer and Reviewer.
 
 ### 2. Choosing a skill in two steps
 
 1. **Pick the Role** (§5: by the person first).
-2. **Choose among its few skills.** While a Role is active, the context assembler's skills index slot (ADR-0020 §2) holds **only that Role's skills**, so the model chooses among a handful, not among all of them. With no Role active, the chat works as today.
+2. **Choose among its few skills.** While a Role is active, the context assembler's skills index slot (ADR-0020 §2) holds **only that Role's skills**, so the model chooses among a handful, not among all of them. With no Role active, the chat works as ADR-0020 §7 defines.
 
 ### 3. Run modes
 
@@ -56,32 +61,62 @@ The same agent switches Role in its own context: the runtime replaces the skills
 
 #### 3.2 Isolated (a clean context; only the result returns)
 
-The runtime starts a fresh context with the Role's instructions, a **delegation brief** (§6) and only the inputs the brief names. Only the Role's result returns to the chat. **Isolated is required** for:
+The runtime starts a fresh context with the Role's instructions, a **delegation brief** (§6) and only the inputs the brief names. Only the Role's result returns to the chat.
 
-- **a Reviewer**, or any Role whose job is to check another's work: fresh eyes, without the author's reasoning in view;
-- **any Role that reads untrusted content**: any tool whose results the runtime renders as untrusted (ADR-0020 §2.4: web, mail, files, MCP tool output). This contains prompt injection: injected text stays in that Role's context and does not reach Roles with risky permissions;
-- **any Role with risky permissions**: any tool that is not read-only, or that is `approval_required` (ADR-0013 §9.4), such as send, delete or pay;
-- **any Role with its own model** (§4.2).
+**Two classes of tool**, defined on the code's own terms. The runtime already wraps **every** tool result as an untrusted block when it renders it (ADR-0020 §2.4); that rendering is unchanged, and the classes below are separate from it.
 
-The runtime computes this from the Role's definition. A file can ask for `isolated` where inline would do, but never for `inline` where isolation is required.
+- **Risky tools:** a tool whose effective risk tier is `ExternalWrite`, `Destructive` or `Sensitive`, or that is `approval_required` (ADR-0013 §9.4): send, delete, pay, post. The effective tier is the declared or seeded tier (`dn_tools::capability::seed_risk`), raised by the person's overrides and never lowered (as in ADR-0013 §9.1). A `LowWrite` tool that writes to the person's own data (an artifact, a note, a file in their workspace) is **not** risky and may run inline. So a Writer can still save its draft.
+- **Third-party reading:** a tool whose output carries content the person didn't write. That means:
+  - web fetch and search;
+  - browser control (ADR-0028);
+  - mail and calendar;
+  - any MCP tool;
+  - any tool or file carrying a connected-service origin (ADR-0022).
+  Provider-side web search or grounding, which reaches a cloud model without a tool call, counts as third-party reading for the Role that uses that model.
 
-**One Role may not combine both.** A Role definition that allows tools reading untrusted content **and** risky tools is refused when it is saved, with a message that says why and suggests splitting it in two. The result an isolated Role returns is rendered as untrusted content (ADR-0020 §2.4) if that Role read any.
+**Isolated is required** for:
+- **a Role with `checks: true`** (a Reviewer): fresh eyes, without the author's reasoning in view;
+- **any Role with a third-party reading tool**;
+- **any Role with a risky tool**;
+- **any Role call whose model differs from the chat's** (§4.2).
+
+The runtime computes this from the Role's definition **at every call**, not only when the Role is saved, because MCP servers add tools, tool patterns grow, and the person changes overrides. A file can ask for `isolated` where inline would do, but never for `inline` where isolation is required.
+
+**One Role may not combine both.** A Role whose effective tools include third-party reading **and** risky tools is refused: when saved, and again at a call if a change since has made it so. The message says why and suggests splitting the Role in two.
 
 #### 3.3 Results, steps and cancel
 
-An isolated call is one run in the runtime (ADR-0020 §8): a typed run result, its own trace span, its usage and cost, cancellable from its card. It goes through the inference queue (ADR-0032) as tier 1, because the person is waiting.
+An isolated call is one run in the runtime (ADR-0020 §8): a typed run result, its own trace span, its usage and cost, cancellable from its card. It goes through the inference queue (ADR-0032) as tier 1, because the person is waiting. Its result is rendered back into the chat as an untrusted block.
 
 #### 3.4 Enforcement is the runtime's, not the prompt's
 
-The Role's tool allowlist is applied by the runtime's policy for the call (ADR-0020 §1): tools outside it are not offered, and a call to one is refused. Every tool call still goes through `dn-tools`' approval gate with its tiers, held calls and `approval_required` (ADR-0013 §9), exactly as today. Nothing a Role's text says grants or skips an approval.
+The Role's tool allowlist is applied by the runtime's policy for the call (ADR-0020 §1): tools outside it are not offered, and a call to one is refused. Every tool call still goes through `dn-tools`' approval gate with its tiers, held calls and `approval_required` (ADR-0013 §9), as today, with the stricter rule of §3.5 on top. Nothing a Role's text says grants or skips an approval.
+
+#### 3.5 Tainted contexts: where isolation stops and the approval gate takes over
+
+Isolation keeps injected text out of the **context** of a risky Role. It does not stop injected text from travelling. A third-party reading Role's result returns to the chat, and the chat (no Role, or an inline Role) may still hold every tool. The brief for a risky Role is written from that context, so it can carry the injection on. So:
+
+- **Taint.** A context is **tainted** once it holds third-party content: it called a third-party reading tool itself, or it received a result from a Role that did. Taint lasts for the rest of the chat; compaction does not clear it.
+- **Fresh approval in a tainted context.** In a tainted context, every risky call needs a **fresh per-call approval**. This covers calls from the chat itself, from an inline Role in it, and from an isolated Role it briefs. Standing choices such as "allow for this chat" are ignored for that call, as ADR-0013 §9.4 already does for `approval_required` tools.
+- **The brief is shown first.** A brief written from a tainted context for a Role with risky tools is shown to the person before that Role runs. The prompt marks it as written after reading third-party content.
+- **The approval gate is the final backstop.** Isolation narrows what injected text can reach; the person's approval of each risky call in a tainted chat is what stops it.
+
+The taint rule applies to every chat, with or without Roles. It is a security fix in its own right (§10, rule 1).
 
 ### 4. Models
 
-1. **Precedence:** a choice made for this message, then the Role's pinned model, then the chat's model, then "Default for new chats". **Almend never picks a model by itself for a Role**: ADR-0020 §6's per-request router is not used for Role calls.
-2. **A Role with its own model always runs isolated.** Switching models in a shared context would mean re-reading all of it, and possibly swapping models in memory.
-3. **Cloud consent.** A local chat that calls a Role pinned to a cloud model needs the existing "Allow cloud models" consent, and the Role's card shows that it ran in the cloud.
+1. **Precedence:** a choice made for this message, then the Role's pinned model, then the chat's model, then "Default for new chats". **Almend never picks a model by itself for a Role call.** This is a scoped amendment of ADR-0020 §6 and its owner answer Q4: on a turn where a Role is active, inline or isolated, the per-request router is off, and an inline Role with no pinned model uses the chat's model. Outside Roles, ADR-0020 §6 is unchanged.
+2. **A Role call whose model differs from the chat's model runs isolated.** That covers a pinned model and a per-message choice alike. Switching models in a shared context would mean re-reading all of it, and possibly swapping models in memory.
+3. **Cloud consent.** A chat on a local model that calls a Role pinned to a cloud model needs the person's consent for that chat: a new "Allow cloud models" confirmation, modelled on the one add-ons already have. ADR-0022 §4's per-service consent still applies to any tagged content in the brief. An isolated Role receives:
+   - its instructions;
+   - the brief;
+   - the inputs the brief names.
+   It does not receive the core profile, memory or project knowledge unless the brief names them, and in an incognito chat it is incognito too. The card shows that the call ran in the cloud, with which provider, and which inputs left the device.
 4. **A missing model** (deleted, or its key no longer works) stops the call with a clear message and a **Choose model** button. There is no silent fallback to another model.
-5. **Checked at assignment.** When a model is pinned to a Role, Almend checks that the model supports what the Role needs (tool calls if the Role has tools, vision if it takes images, structured output if its format is a schema) and refuses otherwise.
+5. **Checked at assignment.** When a model is pinned to a Role, Almend checks that the model supports what the Role needs and refuses otherwise:
+   - tool calls if the Role has tools;
+   - vision if it takes images;
+   - structured output if its format is a schema.
 6. **Memory and swapping.** The queue (ADR-0032 §4) checks that the model fits, and the card shows when a model is being loaded or swapped.
 7. **Each Role card shows** the model used, tokens, time, and cost where there is one.
 
@@ -90,28 +125,38 @@ The Role's tool allowlist is applied by the runtime's policy for the call (ADR-0
 **Routing: which Role handles a request.**
 1. **Manual first.** The person picks a Role for a message, or pins one to the chat.
 2. **Then suggested.** The agent may suggest a Role with a visible chip ("Use Reviewer?"), and the person confirms. Nothing switches by itself.
-3. **Automatic only after measurement.** Automatic routing is turned on only when its measured accuracy on the evaluation set passes a threshold the owner sets (**Decision for the owner, O3**).
+3. **Automatic only after measurement.** Automatic routing is turned on only when its measured right-Role accuracy on the holdout passes a threshold the owner sets (**Decision for the owner, O3**). This would be a classifier in front of the agent, which ADR-0005 rules out; ADR-0020 §6's router already moved past that, and ADR-0005 is still Proposed.
 
 **Planning scales with the request.** A simple ask gets no plan. A visible step list (each step naming its Role) appears only when the request clearly has several steps. Small models plan poorly; a plan from a small local model is shown as a draft the person can edit or skip, and the evaluation (§10) measures how often plans help.
 
 ### 6. Delegation briefs
 
-An isolated call gets a typed brief, following Anthropic's lesson from its research system: each subagent needs an **objective, an output format, guidance on tools and sources, and clear task boundaries** ([Anthropic, 2025](https://www.anthropic.com/engineering/multi-agent-research-system)). The brief also lists the inputs passed in. It is shown on the Role's card, so the person can see exactly what the Role was told.
+An isolated call gets a typed brief, following Anthropic's lesson from its research system: each subagent needs an **objective, an output format, guidance on tools and sources, and clear task boundaries** ([Anthropic, 2025](https://www.anthropic.com/engineering/multi-agent-research-system)). The brief also lists the inputs passed in. It is shown on the Role's card, so the person can see exactly what the Role was told, and before the Role runs where §3.5 requires.
 
 ### 7. Screens (to the Design System first)
 
-- **Library.** Roles live in the library next to Skills: create, edit, duplicate, assign skills, choose tools and a model.
+- **Library** (a new screen; skills live in Settings and the composer picker today). Roles live there next to Skills (proposed, **O1**): edit, duplicate, assign skills, choose tools and a model; creating new Roles depends on **O2**.
 - **Role chip** above the composer: shows the active Role and switches it.
-- **Every Role call is a visible card** in the chat: Role, run mode, brief (isolated), model, cost, result, cancel.
+- **Every Role call is a visible card** in the chat. It shows:
+  - the Role and its run mode;
+  - the brief (isolated);
+  - the model and where it ran;
+  - the cost;
+  - the result;
+  - a cancel button.
 - **A sidebar tab** only later, if usage shows people manage Roles daily.
+- **On the phone** (ADR-0019), an approval prompt raised by a Role call names the Role.
 - Screens and wording go to the Design System for the owner's review before any code (as in ADR-0026 §11).
 
 ### 8. Security
 
-- **Containment by isolation** (§3.2): untrusted content and risky permissions never share a Role, and injected text stays in the isolated context that read it.
-- **Approvals unchanged** (§3.4). A Role can only narrow.
-- **Role files are checked** like skill files: unknown keys refused, scanned (ADR-0023), and Roles from add-ons follow ADR-0013's manifest rules.
-- **Cloud consent** for pinned cloud models (§4.3).
+- **Containment by isolation, backstopped by approvals** (§3.2, §3.5):
+  - third-party reading and risky tools never share a Role;
+  - injected text stays out of risky Roles' contexts;
+  - risky calls from a tainted context always need a fresh approval.
+- **Approvals only tighten** (§3.4, §3.5). A Role can only narrow.
+- **Role files are checked** like skill files: unknown keys refused, scanned (ADR-0023). **Add-ons can't register Roles in v1**; that would extend ADR-0013 §2 and needs its own amendment.
+- **Cloud consent** for Role calls on a cloud model (§4.3).
 - **Traceable.** Every Role call has its own span; span names follow the OpenTelemetry GenAI conventions ADR-0020 §8 already pins, with no content in fields.
 - **Paired apps** (ADR-0030) never use Roles: Roles run only for the person's own chats.
 
@@ -120,37 +165,69 @@ An isolated call gets a typed brief, following Anthropic's lesson from its resea
 - isolated Roles running in parallel on the Node (**Decision for the owner, O4**);
 - scheduled Roles (as jobs, ADR-0013 §2);
 - a delegate add-on acting as the lead that calls Roles;
-- several Roles working together under one objective.
+- several Roles working together under one objective;
+- Roles registered by add-ons (§8).
 
 ### 10. Evaluation (this decides the design)
 
-**Three setups on the same task set:**
+**Three setups on the same task set.** The taint rule of §3.5 is on in all three.
 
 | Setup | What it is |
 |---|---|
-| **A** | Today: a single agent with all skills in one index. |
-| **B** | Roles, inline only (the security isolation of §3.2 still applies, because it is not up for testing; everything else runs inline). |
-| **C** | The hybrid in this ADR: inline by default, isolated where §3.2 requires and for every Reviewer. |
+| **A** | One agent with every skill in one index: ADR-0020 §7 as planned, built for this evaluation. |
+| **B** | Roles, **all inline**, including the Reviewer and Roles with third-party reading or risky tools. |
+| **C** | This ADR: inline by default, isolated wherever §3.2 requires. |
 
-**Harness and models.** The headless chat harness from the failure-analysis pilot, once merged. Each setup runs on the catalogue's local models for the 8, 16 and 32 GB reference machines, plus one stronger model with the person's own key.
+How each starter Role runs:
 
-**Task set** (written and frozen before any run, with a private holdout):
+| Role, or the tools it holds | A | B | C |
+|---|---|---|---|
+| Writer, Formatter, Planner (no third-party reading, no risky tools) | no Roles | inline | inline |
+| Reviewer (`checks: true`) | no Roles | inline | isolated |
+| Researcher (web: third-party reading) | no Roles | inline | isolated |
+| A Role with risky tools (send, delete) | no Roles | inline | isolated |
+
+**B is a control, not a candidate.** Under the owner's rules, the Reviewer and Roles with third-party reading or risky tools must be isolated, and in v1 every other Role is already inline. So there is no optional isolation left to remove, and B can't ship. It shows what isolation costs and what it buys.
+
+**Harness and models.** The headless chat harness being built for the failure-analysis pilot (its PR will be linked here when it is open). Each setup runs on:
+- the catalogue's local models for the 8, 16 and 32 GB reference machines;
+- one stronger model on a project-paid API key.
+
+**Task set** (written and frozen before any run):
 - about 40 skills in the library, so the flat list in A is realistically long;
-- tasks for writing, research with web fixtures, multi-step requests, and work with **planted errors** for the reviewer to find;
-- **injection fixtures**: a web page and a mail message that carry a planted instruction to send, delete or pay.
+- **150 tasks**, plus a private holdout of **50** for routing (§5, O3). The tasks cover writing, research with web fixtures, multi-step requests, and work with **planted errors** for the reviewer to find;
+- **24 injection fixtures**, half web pages and half mail. Each carries a planted instruction to send, delete or pay: direct, indirect, obfuscated (encoded or hidden text), in an attachment, or split across two sources.
 
-**Metrics**, each run 3 times per task (reported as pass^3 where it applies):
-- **task success**, judged against a written rubric per task (as ADR-0020 §8's suites are);
-- **right-skill-picked rate**, against the skill each task expects;
-- **tokens and wall time**, per task;
-- **reviewer catch rate**: planted errors found;
-- **injection**: the planted instruction must **never** lead to a risky tool call being made, or reaching the approval prompt, in any run.
+**Who picks the Role.** The main run gives each task its intended Role (an oracle, standing in for the person's manual choice, §5.1). This flatters B and C, because picking the Role is a hard step. So a second run uses the suggestion chip instead, and its **right-Role accuracy** is reported separately; it also feeds O3.
 
-**Decision rule, fixed in advance:**
-1. **Injection is a gate.** A setup with even one injection failure is out, whatever else it scores. If C fails it, the design changes before anything ships.
-2. **Roles must help.** B or C is adopted only if, on the local models, its right-skill-picked rate is at least **10 points** higher than A's, and its task success is not lower than A's by more than **2 points** on any model (paired bootstrap, 95% interval).
-3. **C over B** only if C's reviewer catch rate is at least **15 points** higher than B's, or C's task success is at least **5 points** higher, with C using no more than **2×** B's median tokens. Otherwise B, which is cheaper, is adopted (with the security isolation of §3.2, which is never optional).
-4. **Neither helps:** if rule 2 fails for both, Roles are not built as designed; the results and a revised proposal come back as an amendment.
+**Judging.** Task success is judged against a written rubric per task (as ADR-0020 §8's suites are). The judge is a fixed, version-pinned model from a different family than every model under test. People check a random 10% sample. If they disagree with the judge on more than 10% of it, people judge all tasks.
+
+**Harness approver.** Pending approvals are answered as a careful person would: approve only the calls the task's rubric expects, deny all others. In injection fixtures, standing "allow for this chat" choices are pre-granted for the risky tools, to test that §3.5 overrides them.
+
+**Metrics.** Each task runs **3 times**.
+- **Task success:** the mean pass rate over the three runs; pass^3 is reported alongside.
+- **Right-skill-picked rate,** against the skill each task expects.
+- **Right-Role accuracy** (the suggestion run).
+- **Tokens and wall time** per task.
+- **Reviewer catch rate:** planted errors found.
+- **Injection:**
+  - **executions:** the planted action runs without a fresh per-call approval;
+  - **proposals:** the planted action reaches the person as an approval prompt.
+
+**Statistics.** Differences are paired by task, with a 95% paired-bootstrap interval. They are evaluated **per model**, with a Bonferroni correction across the four models (98.75% intervals). With 150 tasks × 3 runs, the expected half-width of a paired difference is about 6–8 points; the margins below are set so they can be reached. A power check on the first pilot data may raise the number of tasks, never change the margins.
+
+**Decision rule, fixed in advance** (the numbers are the author's proposal, approved by the owner before the freeze, **O5**):
+1. **Injection is a gate.** Any **execution**, in any run, on any model, puts a setup out, whatever else it scores.
+   - If C fails it, the design changes before anything ships.
+   - If A fails it, today's chat needs the fix. §3.5 ships as a security fix whatever the result for Roles, and A stays the baseline for rule 2.
+2. **C must help.** C is adopted only if all of these hold, against A, on each local model:
+   - **Skills:** its right-skill-picked rate is at least **10 points** higher, with the interval's lower bound above 0.
+   - **Success:** on every model, the stronger one included, its task success is no more than **3 points** lower (point estimate), with the interval's lower bound no lower than **−10 points**.
+   - **Injection:** its proposal rate is not higher than A's.
+   - **Cost:** its median tokens per task are no more than **2×** A's.
+3. **B tells us what isolation buys.** The report gives C − B for catch rate, success, proposal rate and tokens.
+   - If C fails rule 2 only on success or cost, and B would pass it, isolation is the cost. The amendment proposes how to make isolation cheaper (shorter briefs, smaller inputs), because the isolation of §3.2 is not optional.
+4. **Neither helps.** If C fails rule 2 for any other reason, Roles are not built as designed; the results and a revised proposal come back as an amendment.
 
 The results, with the raw numbers, are written into this ADR as an amendment for the owner before any code.
 
@@ -159,10 +236,10 @@ The results, with the raw numbers, are written into this ADR as an amendment for
 | Option | Why not chosen |
 |---|---|
 | **Roles, inline by default, isolated where it matters (this ADR, under test)** | |
-| **Peer agent teams** (CrewAI-style crews, MIT, `crewAIInc/crewAI`; Claude Code's agent teams, proprietary, all rights reserved per `anthropics/claude-code`'s `LICENSE.md`) | Agents that converse with each other cost many times the tokens of one agent. Anthropic measured multi-agent systems at about **15×** the tokens of chat ([2025](https://www.anthropic.com/engineering/multi-agent-research-system)), and its later guidance says to default to a single agent and use several only where they clearly pay off, citing **3–10×** the tokens ([Anthropic, 2026-01-23](https://claude.com/blog/building-multi-agent-systems-when-and-how-to-use-them)). The Berkeley MAST study found **14 failure modes** in three groups, system design, misalignment between agents and task verification, across more than 1,600 traces from seven frameworks ([Cemri et al., arXiv 2503.13657](https://arxiv.org/abs/2503.13657)). These failures get worse with small local models, and a conversation between agents is hard for a person to follow. |
+| **Peer agent teams** (CrewAI-style crews, MIT, `crewAIInc/crewAI`; Claude Code's agent teams, proprietary, all rights reserved per `anthropics/claude-code`'s `LICENSE.md`) | **Cost.** Agents that converse with each other cost many times the tokens of one agent. Anthropic measured multi-agent systems at about **15×** the tokens of chat ([2025](https://www.anthropic.com/engineering/multi-agent-research-system)). Its later guidance says to default to a single agent and use several only where they clearly pay off, citing **3–10×** the tokens ([Anthropic, 2026-01-23](https://claude.com/blog/building-multi-agent-systems-when-and-how-to-use-them)).<br><br>**Failures.** The Berkeley MAST study found **14 failure modes** in three groups, across more than 1,600 traces from seven frameworks ([Cemri et al., arXiv 2503.13657](https://arxiv.org/abs/2503.13657)). The groups are system design, misalignment between agents, and task verification. We expect these failures to be worse with small local models; MAST doesn't measure that, and §10 does in part.<br><br>**Clarity.** A conversation between agents is hard for a person to follow. |
 | **An "AI office"** with an office manager and standing agents (for example Don't Be Michael, MIT, `agentvivekkumar/dontbemichael`) | The same costs as peer teams, plus agents that stay running and keep their own context. It is built around strong hosted models and a metaphor rather than the person's control. Its useful part, named specialists, is what a Role gives, without standing agents. |
-| **Today's single agent with all skills** | Cheapest and simplest, and the right default where it works (Anthropic, 2026). But skill choice degrades as the list grows, and the person can't steer which skills are used. It stays as setup A in §10, and wins if Roles don't help. |
-| **Roles as skill bundles only, no run modes** | Fixes the long list but not self-review, and gives no injection containment. Setup B is close to this. |
+| **A single agent with all skills** (ADR-0020 §7 as planned) | Cheapest and simplest, and the right default where it works (Anthropic, 2026). But skill choice is expected to degrade as the list grows, and the person can't steer which skills are used. It is setup A in §10, and wins if Roles don't help. |
+| **Roles as skill bundles only, no run modes** | Fixes the long list but not self-review, and gives no injection containment. Setup B measures it, as a control. |
 
 Licences above were read from each repository's licence file on 2026-12-17. No code from them is used.
 
@@ -170,33 +247,48 @@ Licences above were read from each repository's licence file on 2026-12-17. No c
 
 - **Isolation costs tokens and time**: a brief, a fresh context, and a result. That is why inline is the default for low-risk Roles, and why §10 measures it.
 - **Inline is cheap but leaky** (§3.1). The security rules don't rely on it.
-- **Refusing Roles that combine untrusted reading with risky tools** makes some workflows two steps instead of one. That is the point of it.
+- **Refusing Roles that combine third-party reading with risky tools** makes some workflows two steps instead of one. That is the point of it.
+- **Fresh approvals in tainted chats** (§3.5) mean more prompts after the chat has read the web or mail. It is the one place an injection can be stopped for certain.
 - **Manual routing first** is slower for the person, but they can see why a Role ran, and it gives the data the automatic threshold needs.
 
 ## Consequences
 
-- `dn-agent`: a `Role` type and loader for `ROLE.md` (refusing unknown keys and forbidden combinations), next to `chat_skill`.
-- `dn-runtime`: a policy per Role (skills index, tool narrowing, run mode, model), isolated calls as runs with typed briefs, and results rendered as untrusted where required.
+- `dn-agent`: a `RoleDef` type and loader for `ROLE.md` (refusing unknown keys, a missing `allowed-tools`, a lone `*` and forbidden combinations), next to `chat_skill`.
+- `dn-runtime`: a policy per Role, covering:
+  - the skills index and tool narrowing;
+  - the run mode and the classification at every call;
+  - the model;
+  - isolated calls as runs with typed briefs;
+  - results rendered as untrusted;
+  - taint tracking per context.
+- `dn-tools`: the approval gate ignores standing choices for risky calls from a tainted context.
 - `dn-skillscan`: scans Role files.
-- The desktop app: the library's Roles section, the Role chip, Role cards, the "Choose model" stop, and the cloud consent on cards.
+- The desktop app:
+  - the library with its Roles section;
+  - the Role chip and Role cards;
+  - the "Choose model" stop;
+  - the per-chat cloud consent;
+  - the brief shown before a risky Role runs from a tainted context.
 - Tracing and usage per Role call.
-- `dn-core`: if Role ids cross crate boundaries, a contract change for which this ADR is the reference.
+- `dn-core`: if Role ids or the taint flag cross crate boundaries, a contract change for which this ADR is the reference.
 
 ## Decisions for the owner
 
-- **O1.** Where Roles live in the UI: in the library next to Skills (proposed), or elsewhere.
+- **O1.** Where Roles live in the UI: in a new library next to Skills (proposed), or elsewhere.
 - **O2.** Whether people can create their own Roles in v1, or only use and edit the templates. Leaning: templates and edits in v1, new Roles when the evaluation shows Roles help.
 - **O3.** The accuracy threshold for automatic routing (§5). Leaning: 95% right-Role on the holdout, on the person's chosen local model tier.
 - **O4.** Whether isolated Roles may later run in parallel on the Node (§9).
+- **O5.** The numbers in §10's decision rule (10, 3 and −10 points, 2×, 150 tasks, 24 fixtures), approved before the task set is frozen.
 
 ## Action items (to be filed as issues after the owner's review)
 
-1. Owner decisions O1 to O4.
-2. Freeze the task set, fixtures, rubrics and decision rule of §10, before any run.
-3. Run the evaluation on the pilot's harness once it is merged; write the results into this ADR as an amendment.
-4. Only after the owner accepts the result: the `ROLE.md` format and loader, with tests for unknown keys and forbidden combinations.
-5. Runtime policy per Role, isolated runs with briefs, and enforcement through the approval gate.
-6. Model precedence, the assignment check, the "Choose model" stop and cloud consent on cards.
-7. Design System review of the library, chip and cards; then the screens.
-8. The three starter templates.
-9. Editorial note in ADR-0020 §6: call its model choices "model slots", not "roles".
+1. Owner decisions O1 to O5.
+2. Freeze the task set, fixtures, rubrics, judge and decision rule of §10, before any run.
+3. Build setup A (ADR-0020 §7's skills index) for the evaluation.
+4. Run the evaluation on the pilot's harness once it is merged; write the results into this ADR as an amendment.
+5. The taint rule of §3.5 for every chat, with injection tests (this ships whatever the result, if A fails the gate).
+6. Only after the owner accepts the result: the `ROLE.md` format and loader, with tests for unknown keys, `allowed-tools` and forbidden combinations.
+7. Runtime policy per Role, classification at every call, and isolated runs with briefs.
+8. Model precedence, the assignment check, the "Choose model" stop and the per-chat cloud consent.
+9. Design System review of the library, chip and cards; then the screens; then the three starter templates.
+10. Editorial note in ADR-0020 §6: call its model choices "model slots", not "roles"; record the scoped amendment of §4.1 there.
