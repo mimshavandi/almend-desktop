@@ -67,7 +67,7 @@ export function RateLimitedMessage({
               disabled={waiting}
               onClick={onRetry}
             >
-              {switched ? "Send again" : waiting ? `Try again at ${clock(at)}` : "Try again"}
+              {switched ? "Send again" : waiting ? `Retry at ${clock(at)}` : "Try again"}
             </Button>
           )}
           {onChooseModel !== undefined && !switched && (

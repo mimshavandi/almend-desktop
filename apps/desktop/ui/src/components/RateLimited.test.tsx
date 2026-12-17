@@ -39,7 +39,7 @@ describe("RateLimitedMessage", () => {
     vi.useFakeTimers();
     const { onRetry } = show(limit());
     expect(screen.getByText(/Used 50 of 50 requests\./)).toBeTruthy();
-    const button = screen.getByRole("button", { name: /^Try again at / });
+    const button = screen.getByRole("button", { name: /^Retry at / });
     expect((button as HTMLButtonElement).disabled).toBe(true);
     act(() => {
       vi.advanceTimersByTime(61_000);
