@@ -51,6 +51,12 @@ export const FIT: Record<FitStatus, { label: string; tone: "success" | "warning"
   memory_blocked: { label: "Won't fit", tone: "danger" },
 };
 
+/** Why a model fits or not. The "Fits" badge already says it fits, so that sentence is read to a
+ * screen reader only; every other status shows its sentence (#1049). */
+export function FitReason({ status, reason }: { status: FitStatus; reason: string }) {
+  return <span className={status === "ready" ? "dn-sr-only" : "dn-help"}>{reason}</span>;
+}
+
 export function LocalModelsCard({
   api,
   initial,
@@ -404,7 +410,7 @@ function LocalModelRowView({
             {fit.label}
             {row.fit.estimated ? " (estimate)" : ""}
           </Badge>
-          <span className="dn-help">{row.fit.reason}</span>
+          <FitReason status={row.fit.status} reason={row.fit.reason} />
         </span>
         <span className="dn-help local-license">
           <span className="local-license-text">
