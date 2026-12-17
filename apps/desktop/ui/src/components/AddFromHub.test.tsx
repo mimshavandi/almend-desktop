@@ -253,10 +253,11 @@ describe("LocalModelsCard with Hub and cache models", () => {
       remove_blocked: null,
     };
     act(() => sink?.({ type: "changed", row }));
-    expect(await screen.findByText(/From your Hugging Face cache, used where it is/)).toBeTruthy();
+    expect(await screen.findByText(/From org on Hugging Face, used where it is/)).toBeTruthy();
     expect(screen.getByText(row.location!)).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Found on this computer" })).toBeTruthy();
     act(() => sink?.({ type: "removed", id: row.id }));
-    await waitFor(() => expect(screen.queryByText(/From your Hugging Face cache/)).toBeNull());
+    await waitFor(() => expect(screen.queryByText(/From org on Hugging Face/)).toBeNull());
   });
 });
 

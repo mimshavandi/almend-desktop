@@ -437,6 +437,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 
 /* ---------- local models (download rows, §4) ---------- */
 .local-row { align-items: flex-start; }
+.local-found { margin: var(--dn-space-4) 0 var(--dn-space-1); font-size: var(--dn-text-sm); font-weight: 600; color: var(--dn-color-text-muted); }
 .local-meta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 /* The model-card line stays on one line: the address shrinks with an ellipsis (its full text is
    the tooltip) and the copy button keeps its place after it. */
@@ -981,4 +982,5 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .model-picker-use { display: flex; flex-wrap: wrap; align-items: center; gap: var(--dn-space-2); }
 .model-picker-item { align-items: flex-start; }
 .model-picker-off { color: var(--dn-color-text-muted); }
+.model-picker-source { display: block; }
 .model-switch { text-align: center; font-size: var(--dn-text-sm); color: var(--dn-color-text-muted); margin: var(--dn-space-2) 0; }

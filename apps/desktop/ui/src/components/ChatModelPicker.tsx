@@ -6,7 +6,7 @@ import * as RMenu from "@radix-ui/react-dropdown-menu";
 import * as RTooltip from "@radix-ui/react-tooltip";
 import { Check, ChevronDown } from "lucide-react";
 import type { DataUse, FreePlanPreset, ModelCatalog } from "../ipc/types";
-import { describeModel } from "../models";
+import { cachedName, describeModel, uploadLine } from "../models";
 import { DataUseBadge, OPENROUTER_MODEL_USE, dataUseFor, hostsLine } from "./FreePlans";
 import { ModelBadge } from "./ModelBadge";
 import { ICON } from "./primitives";
@@ -25,6 +25,8 @@ export interface PickerOption {
   /** Per model, where a provider's models differ (OpenRouter free models). */
   use: DataUse | null;
   note: string | null;
+  /** Files found on this computer: whose upload it is ("From Qwen on Hugging Face"). */
+  source: string | null;
 }
 
 /** The chat models set up, grouped by where they run: this device, then each provider or server. */
@@ -38,7 +40,16 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
     let use: DataUse | null = null;
     let modelUse: DataUse | null = null;
     let note: string | null = null;
-    if (scheme === "byok") {
+    let source: string | null = null;
+    let label = describeModel(m.model_ref, catalog)?.text.split(" · ").slice(1).join(" · ") ?? m.label;
+    const found = catalog.local_models.find((r) => r.origin === "hf_cache" && r.model_ref === m.model_ref);
+    if (found !== undefined) {
+      // A file from the Hugging Face cache: named like the catalog's models, with whose upload it is (#1049).
+      key = "found";
+      name = "Found on this computer";
+      label = found.quant === "" ? cachedName(found.repo) : `${cachedName(found.repo)} · ${found.quant}`;
+      source = uploadLine(found.repo);
+    } else if (scheme === "byok") {
       key = `byok:${a}`;
       name = catalog.providers.find((p) => p.id === a)?.name ?? a;
       if (a === "gemini") {
@@ -57,12 +68,12 @@ export function pickerGroups(catalog: ModelCatalog, presets: FreePlanPreset[] | 
       }
     }
     const g = groups.get(key) ?? { key, name, use, options: [] };
-    const label = describeModel(m.model_ref, catalog)?.text.split(" · ").slice(1).join(" · ") ?? m.label;
-    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note });
+    g.options.push({ ref: m.model_ref, label: label || m.label, available: m.available, use: modelUse, note, source });
     groups.set(key, g);
   }
   const all = [...groups.values()];
-  return [...all.filter((g) => g.key === "local"), ...all.filter((g) => g.key !== "local")];
+  const rest = all.filter((g) => g.key !== "local" && g.key !== "found");
+  return [...all.filter((g) => g.key === "local"), ...all.filter((g) => g.key === "found"), ...rest];
 }
 
 export function ChatModelPicker({
@@ -151,6 +162,7 @@ export function ChatModelPicker({
                       <span>
                         {o.label}
                         {o.ref === defaultModel && <span className="dn-menu-hint"> · Default for new chats</span>}
+                        {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
                         {o.use !== null && (
                           <span className="model-picker-use">
                             <DataUseBadge use={o.use} />
@@ -167,7 +179,10 @@ export function ChatModelPicker({
                       aria-label={`${o.label}, not set up. Set up opens Settings › Models.`}
                       onSelect={onSetUp}
                     >
-                      <span className="model-picker-off">{o.label}</span>
+                      <span className="model-picker-off">
+                        {o.label}
+                        {o.source !== null && <span className="dn-help model-picker-source">{o.source}</span>}
+                      </span>
                       <span className="dn-menu-hint">Set up</span>
                     </RMenu.Item>
                   );

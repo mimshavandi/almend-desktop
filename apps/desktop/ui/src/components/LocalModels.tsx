@@ -8,6 +8,7 @@ import { Copy, Cpu, Download, Pause, Play, Plus, RotateCcw, ThumbsUp, Trash2, Tr
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import type { Api } from "../ipc/commands";
 import { errorMessage, type AddModelLink, type FitStatus, type LocalCompute, type LocalModelRow } from "../ipc/types";
+import { cachedName, uploadLine } from "../models";
 import { Badge, Button, ICON, IconButton, InlineMessage } from "./primitives";
 import { SetDefault } from "./SetDefault";
 import { useToast } from "./toast";
@@ -268,9 +269,21 @@ export function LocalModelsCard({
         </InlineMessage>
       )}
       {watchError === null && rows.length === 0 && <p className="dn-help">No models in the catalogue.</p>}
-      {rows.map((r) => (
-        <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
-      ))}
+      {rows
+        .filter((r) => r.origin !== "hf_cache")
+        .map((r) => (
+          <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+        ))}
+      {rows.some((r) => r.origin === "hf_cache") && (
+        <>
+          <h3 className="local-found">Found on this computer</h3>
+          {rows
+            .filter((r) => r.origin === "hf_cache")
+            .map((r) => (
+              <LocalModelRowView key={r.id} api={api} row={r} onChanged={onReady} />
+            ))}
+        </>
+      )}
       <div className="dn-visually-hidden" role="status" aria-live="polite">
         {announce}
       </div>
@@ -372,7 +385,7 @@ function LocalModelRowView({
     <div className="row local-row" data-testid="local-model-row" data-state={s.state}>
       <div className="row-main">
         <span className="row-title" id={nameId}>
-          {row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
+          {row.origin === "hf_cache" ? cachedName(row.repo) : row.name} <span className="dn-help">{row.quant} · {formatBytes(row.size)}</span>
           {row.recommended && (
             <>
               {" "}
@@ -382,7 +395,7 @@ function LocalModelRowView({
         </span>
         {row.origin !== "catalog" && (
           <span className="dn-help local-origin">
-            {row.origin === "hub" ? "From Hugging Face" : "From your Hugging Face cache, used where it is"}
+            {row.origin === "hub" ? "From Hugging Face" : `${uploadLine(row.repo)}, used where it is`}
             {row.location !== null ? (
               <>
                 {" · "}
