@@ -10,4 +10,6 @@ See `docs/benchmarks/setup-helper-candidates.md` for the table and what it means
   input in real tokens.
 - `bench-<model>.json`: `dn bench` on the processor alone (`--gpu-layers 0 --threads 4 --ctx 4096`).
 
-Prompt: the stand-in `system-prompt-v1.md` (#1041). Greedy decoding, thinking off, context 4096.
+Prompt: the stand-in `system-prompt-v1.md` for the files named `<model>.*`, `system-prompt-v2.md` with
+`prompt-v2.yaml` for `v2-<model>.*` (#1041 replaces both with the app's own). Greedy decoding, thinking off,
+context 4096.

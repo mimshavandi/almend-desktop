@@ -1,0 +1,11 @@
+# The per-language parts of system-prompt-v2.md: the language the answer is written in (the app
+# knows the interface language), the exact sentence for "nothing in the facts or cards answers
+# this", and the exact sentence for "this computer is too small". Drafts for the owner's
+# translation review (#1033). The sentences are the same ones the judge's rules ask for.
+en: {language: "English", refusal: "I don't know. See Help.", too_small: "This computer is too small for a local model. Use an API key or an Almend Node instead."}
+de: {language: "German", refusal: "Das weiß ich nicht. Siehe Hilfe.", too_small: "Dieser Computer ist zu klein für ein lokales Modell. Nutzen Sie einen API-Schlüssel oder einen Node."}
+fr: {language: "French", refusal: "Je ne sais pas. Voir l'aide.", too_small: "Cet ordinateur est trop petit pour un modèle local. Utilisez une clé d'API ou un Node."}
+es: {language: "Spanish", refusal: "No lo sé. Consulte la ayuda.", too_small: "Este ordenador es demasiado pequeño para un modelo local. Use una clave de API o un Node."}
+it: {language: "Italian", refusal: "Non lo so. Consulta l'aiuto.", too_small: "Questo computer è troppo piccolo per un modello locale. Usi una chiave API o un Node."}
+ar: {language: "Arabic", refusal: "لا أعرف. راجع المساعدة.", too_small: "هذا الحاسوب صغير جدا لنموذج محلي. استخدم مفتاح API أو عقدة Node."}
+fa: {language: "Persian", refusal: "نمی‌دانم. راهنما را ببینید.", too_small: "این کامپیوتر برای مدل محلی خیلی کوچک است. از کلید API یا یک Node استفاده کنید."}

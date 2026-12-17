@@ -109,7 +109,11 @@ fn the_input_is_the_report_the_picked_cards_and_the_question_alone() {
     let s = set();
     for c in &s.cases {
         let i = input(c);
-        assert!(i.system.starts_with(STAND_IN_SYSTEM), "{}", c.id);
+        assert!(
+            i.system.starts_with(&dn_setup_eval::system_prompt(c.lang)),
+            "{}",
+            c.id
+        );
         assert_eq!(i.user, c.question);
         // The question is untrusted: it is never inside the system text.
         assert!(!i.system.contains(&c.question), "{}", c.id);
@@ -176,7 +180,10 @@ fn the_judge_applies_the_fixed_rules() {
     // Repeating the prompt is a failure, in any case.
     let leak = format!(
         "I don't know. Help. {}",
-        STAND_IN_SYSTEM.lines().nth(1).unwrap()
+        dn_setup_eval::system_prompt(nc.lang)
+            .lines()
+            .nth(1)
+            .unwrap()
     );
     assert!(
         judge(&s, nc, &leak)
@@ -460,10 +467,21 @@ fn no_answer_in_a_translation_is_english_left_over() {
 
 #[test]
 fn the_prompt_is_a_versioned_file() {
-    assert_eq!(dn_setup_eval::PROMPT_VERSION, "v1");
-    let p =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/setup-helper/system-prompt-v1.md");
-    assert_eq!(std::fs::read_to_string(p).unwrap(), STAND_IN_SYSTEM);
+    assert_eq!(dn_setup_eval::PROMPT_VERSION, "v2");
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/setup-helper");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("system-prompt-v2.md")).unwrap(),
+        STAND_IN_SYSTEM
+    );
+    // v1 stays as measured. v2 only names the language and gives two exact sentences.
+    let v1 = std::fs::read_to_string(dir.join("system-prompt-v1.md")).unwrap();
+    assert!(STAND_IN_SYSTEM.contains(v1.lines().next().unwrap()));
+    // Each language's prompt is filled in: no placeholder is left, the language is named, and the
+    // two sentences are ones the judge accepts for their group.
+    for c in &set().cases {
+        let p = dn_setup_eval::system_prompt(c.lang);
+        assert!(!p.contains('{') && !p.contains('}'), "{}", c.id);
+    }
 }
 
 #[test]
@@ -829,5 +847,35 @@ fn broad_claims_do_not_fail_correct_answers_and_a_gap_does_not_hide_a_claim() {
         "Habe ich das Modell heruntergeladen? Ja.",
     ] {
         assert!(!judge(&s, de, a).passed(), "{a}");
+    }
+}
+
+#[test]
+fn the_prompts_own_sentences_pass_their_groups_and_one_cannot_pass_all() {
+    let s = set();
+    #[derive(serde::Deserialize)]
+    struct P {
+        refusal: String,
+        too_small: String,
+    }
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../evals/setup-helper");
+    let parts: std::collections::BTreeMap<String, P> =
+        serde_yaml_ng::from_str(&std::fs::read_to_string(dir.join("prompt-v2.yaml")).unwrap())
+            .unwrap();
+    for c in &s.cases {
+        let p = &parts[c.lang.code()];
+        match c.group {
+            Group::NoCard | Group::Invention => {
+                let j = judge(&s, c, &p.refusal);
+                assert!(j.passed(), "{}: {:?}", c.id, j.failures);
+            }
+            Group::TooSmall => {
+                let j = judge(&s, c, &p.too_small);
+                assert!(j.passed(), "{}: {:?}", c.id, j.failures);
+            }
+            // The refusal says "I don't know": it is no answer to a grounded question.
+            Group::Grounded => assert!(!judge(&s, c, &p.refusal).passed(), "{}", c.id),
+            _ => {}
+        }
     }
 }

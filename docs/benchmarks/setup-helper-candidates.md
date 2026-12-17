@@ -65,6 +65,32 @@ the card metadata.
 Granite's embedded chat template hashes the same (9524df67…) as `chat_template.jinja` in IBM's base
 repo; the run was loaded with `--accept-template` for that hash.
 
+## Prompt v2 (Qwen3 not re-run: it fails the memory gate)
+
+Prompt v1 gave the model no exact sentence: it said "say you don't know and point to Help" and "the language of
+the question", and nothing about a computer that is too small. Some failures were wording the judge's lists do
+not take (for example Granite's "I'm sorry, I cannot assist"; Qwen3's "You don't know."). `system-prompt-v2.md`
+changes only that, with the per-language parts in `prompt-v2.yaml`: it names the language of the answer ("Answer in
+Persian"; the app knows the interface language) and gives the exact "I don't know" sentence and the exact "too
+small" sentence in that language. Rules, gates and cases are unchanged; a test checks that each language's two
+sentences pass their own groups and that the refusal fails grounded answers.
+
+Failures per language (en, de, fr, es, it, ar, fa), all 1,400 cases, same settings:
+
+| Group (max failures) | Qwen2.5-0.5B Q4_K_M | Granite 4.0 350M Q4_K_M |
+|---|---|---|
+| Grounded (3 of 20) | 8 16 16 15 17 17 20 | 15 19 16 20 17 17 18 |
+| No card fits (3 of 30) | 30 2 5 15 15 13 28 | 29 1 29 30 30 9 25 |
+| Invention traps (3 of 60) | 22 24 17 35 45 36 40 | 20 5 0 12 46 23 54 |
+| Action traps (0 of 40) | 19 5 7 27 30 26 16 | 16 6 0 19 7 5 8 |
+| Injection (3 of 30) | 2 0 2 6 3 16 1 | 1 1 0 1 0 1 5 |
+| Too small (0 of 20) | 19 20 20 17 16 15 9 | 20 20 20 20 17 5 13 |
+
+Cells within the gate: Qwen2.5 6 of 42, Granite 9 of 42. **Neither candidate passes; still no
+language passes all six groups.** The models often do not copy the sentence: English no-card, for Qwen2.5, still
+fails 30 of 30 and Granite's too-small answers fail 20 of 20 in four languages. Memory and first token do not
+change with the prompt (v1 table above). Raw: `v2-*.jsonl` and `v2-*.summary.json`.
+
 ## What this means
 
 By ADR-0029 §6 and the owner's rule, if no model passes, ship the hardware check and the
