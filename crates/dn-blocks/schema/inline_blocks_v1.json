@@ -413,17 +413,6 @@
           "properties": {
             "name": {
               "const": "submit_form"
-            },
-            "context": {
-              "type": "object",
-              "maxProperties": 8,
-              "additionalProperties": {
-                "type": [
-                  "string",
-                  "number",
-                  "boolean"
-                ]
-              }
             }
           }
         }

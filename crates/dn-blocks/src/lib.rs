@@ -126,6 +126,12 @@ mod tests {
     }
 
     #[test]
+    fn a_form_cannot_carry_hidden_context() {
+        let c = json!({"id":"root","component":"Form","fields":[{"name":"a","label":"A","kind":"text"}],"submitLabel":"Ok","action":{"event":{"name":"submit_form","context":{"x":"y"}}}});
+        assert!(check(&wrap(c)).is_err());
+    }
+
+    #[test]
     fn options_belong_to_choice_fields_only() {
         let form = |f: Value| {
             wrap(
