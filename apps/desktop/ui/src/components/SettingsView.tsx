@@ -50,6 +50,7 @@ import { NativeSearch } from "./NativeSearch";
 import { DefaultsContext, SetDefault, type Defaults } from "./SetDefault";
 import { DATA_FILES_SENT, NODE_TEXT, NODE_TITLE, PROJECT_INSTRUCTIONS_SENT, WEB_SEARCH_SENT } from "./privacyText";
 import { useToast } from "./toast";
+import { useTourText } from "../tour/text";
 import { useTour } from "../tour/TourProvider";
 
 export type SettingsSection = "general" | "models" | "voice" | "tools" | "skills" | "memory" | "node" | "addons";
@@ -872,6 +873,7 @@ function GeneralPage({
 }) {
   const toast = useToast();
   const tour = useTour();
+  const tourText = useTourText();
   const [confirming, setConfirming] = useState(false);
   const [summary, setSummary] = useState<LocalDataSummary | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -1010,12 +1012,11 @@ function GeneralPage({
         <ul className="link-list">
           {tour !== null && tour.tour !== null && (
             <li>
-              <Button onClick={tour.replay} data-testid="tour-replay">
-                {tour.tour.status === "new" ? "Take the tour" : "Replay the tour"}
+              <Button onClick={tour.replay} data-testid="tour-replay" lang={tourText.lang} dir={tourText.dir}>
+                {tour.tour.status === "new" ? tourText.t.settings.take : tourText.t.settings.replay}
               </Button>
-              <span className="dn-help">
-                A short walk through the real app: get a model, send a message, open an artifact. It doesn't change
-                anything for you. Almend remembers how far you got, on this computer only.
+              <span className="dn-help" lang={tourText.lang} dir={tourText.dir}>
+                {tourText.t.settings.about}
               </span>
             </li>
           )}

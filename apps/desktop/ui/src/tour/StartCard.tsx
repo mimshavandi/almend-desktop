@@ -2,21 +2,22 @@
 // count as having read it. Nothing starts until the person chooses.
 
 import { Button, InlineMessage } from "../components/primitives";
-import { START_TEXT } from "./steps";
+import { useTourText } from "./text";
 
 export function StartCard({ onTour, onSkip }: { onTour: () => void; onSkip: () => void }) {
+  const { t, lang, dir } = useTourText();
   return (
-    <section className="tour-start" aria-labelledby="tour-start-h" data-testid="tour-start">
-      <h2 id="tour-start-h">{START_TEXT.title}</h2>
-      <p>{START_TEXT.body}</p>
-      <p>{START_TEXT.tour}</p>
-      <InlineMessage tone="info">{START_TEXT.help}</InlineMessage>
+    <section className="tour-start" aria-labelledby="tour-start-h" data-testid="tour-start" lang={lang} dir={dir}>
+      <h2 id="tour-start-h">{t.start.title}</h2>
+      <p>{t.start.body}</p>
+      <p>{t.start.tour}</p>
+      <InlineMessage tone="info">{t.start.help}</InlineMessage>
       <div className="tour-start-actions">
         <Button variant="primary" onClick={onTour} data-testid="tour-start-yes">
-          Take the tour
+          {t.start.take}
         </Button>
         <Button onClick={onSkip} data-testid="tour-start-no">
-          Not now
+          {t.start.notNow}
         </Button>
       </div>
     </section>

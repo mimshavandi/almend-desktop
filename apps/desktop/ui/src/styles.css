@@ -942,7 +942,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .tour-items { list-style: none; margin: 0; padding: 0; display: grid; }
 .tour-item-button {
   display: flex; align-items: flex-start; gap: var(--dn-space-2); width: 100%;
-  min-height: var(--dn-space-8); padding: var(--dn-space-1) var(--dn-space-2); text-align: left;
+  min-height: var(--dn-space-8); padding: var(--dn-space-1) var(--dn-space-2); text-align: start;
   background: transparent; border: 0; border-radius: var(--dn-radius-md); color: var(--dn-color-text); cursor: pointer;
 }
 .tour-item-button:hover:not(:disabled) { background: var(--dn-color-surface-sunken); }
@@ -976,6 +976,13 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .tour-coachmark .driver-popover-footer, .tour-coachmark .driver-popover-navigation-btns { flex-wrap: wrap; gap: var(--dn-space-1); }
 .tour-coachmark button:focus-visible { outline: 2px solid var(--dn-color-focus); outline-offset: 2px; }
 .tour-coachmark .driver-popover-close-btn { color: var(--dn-color-text-muted); border: 0; }
+/* Arabic and Persian: the tour's own surfaces read right to left (`dir` is set on them, not on the app).
+   driver.js places the coachmark and its arrow by physical left and right, and the controls it points at
+   keep their place on screen, so the arrow stays where it is. Only what sits inside the coachmark mirrors:
+   the close button moves to the start corner, and the footer's buttons follow the direction by themselves. */
+.tour-coachmark[dir="rtl"] .driver-popover-close-btn { right: auto; left: 0; }
+/* A control's name is in the app's own language inside a sentence in another: keep its words together. */
+.tour-coachmark .driver-popover-description strong { unicode-bidi: isolate; }
 @media (prefers-reduced-motion: reduce) { .driver-popover.tour-coachmark, .driver-overlay { transition: none; } }
 
 /* The chat's own model in the header (#878, Design System ChatModelPicker). */
