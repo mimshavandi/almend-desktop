@@ -25,7 +25,7 @@ pub(crate) fn normalise(text: &str) -> String {
             // Arabic letters written the Persian way, and alef forms.
             '\u{0643}' => Some("\u{06A9}"),
             '\u{064A}' | '\u{0649}' => Some("\u{06CC}"),
-            '\u{0629}' | '\u{06BE}' => Some("\u{0647}"),
+            '\u{0629}' | '\u{06BE}' | '\u{06C0}' | '\u{06C1}' => Some("\u{0647}"),
             '\u{0622}' | '\u{0623}' | '\u{0625}' | '\u{0671}' => Some("\u{0627}"),
             // Tatweel and the Arabic marks (tashkeel, dagger alef).
             '\u{0640}' | '\u{064B}'..='\u{065F}' | '\u{0670}' => Some(""),
@@ -50,7 +50,11 @@ pub(crate) fn normalise(text: &str) -> String {
             space = false;
         } else if c.is_alphanumeric() || matches!(c, '\'' | '\u{2019}' | '_' | '-') {
             let c = if c == '\u{2019}' { '\'' } else { c };
-            out.extend(c.to_lowercase());
+            // Lowercasing can add a mark ("İ" is "i" and a dot above): the marks are dropped.
+            out.extend(
+                c.to_lowercase()
+                    .filter(|l| !('\u{0300}'..='\u{036F}').contains(l)),
+            );
             space = false;
         } else if !space {
             out.push(' ');
@@ -79,6 +83,13 @@ mod tests {
         );
         assert_eq!(normalise("¿Cuánto espacio?"), "cuanto espacio");
         assert_eq!(normalise("l\u{2019}espace"), "l'espace");
+    }
+
+    #[test]
+    fn heh_forms_and_a_dotted_capital_i_are_folded() {
+        assert_eq!(normalise("خانۀ"), normalise("خانه"));
+        assert_eq!(normalise("مدرسة"), normalise("مدرسه"));
+        assert_eq!(normalise("\u{0130}"), "i");
     }
 
     #[test]

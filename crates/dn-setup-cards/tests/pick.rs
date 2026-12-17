@@ -199,3 +199,21 @@ fn a_huge_or_odd_question_is_read_in_bounded_time() {
         let _ = pick(odd);
     }
 }
+
+#[test]
+fn heh_forms_and_the_half_space_are_one_spelling() {
+    // ۀ and ة for ه; "میشود", "می‌شود" and "می شود" are one keyword.
+    assert_eq!(pick("مناسب نيست")[0].id, "fit-statuses");
+    assert_eq!(pick("جا نميشود")[0].id, "fit-statuses");
+    assert_eq!(pick("جا نمی\u{200C}شود")[0].id, "fit-statuses");
+    assert_eq!(pick("جا نمی شود")[0].id, "fit-statuses");
+    assert_eq!(pick("كارت گرافیك")[0].id, "where-models-run");
+}
+
+#[test]
+fn a_dotted_capital_i_is_an_i() {
+    // Turkish "İ" lowercases to "i" and a dot above (U+0307).
+    assert_eq!(pick("WHICH MODEL")[0].id, "which-to-pick");
+    assert_eq!(pick("which model \u{0130}")[0].id, "which-to-pick");
+    assert_eq!(pick("QUANT\u{0130}SAT\u{0130}ON")[0].id, "quantisation");
+}

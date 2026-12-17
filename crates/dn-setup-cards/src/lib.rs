@@ -7,9 +7,11 @@
 //! [`SetupReport`](dn_models::setup::SetupReport), so a card never states a fact about this
 //! computer that the report doesn't.
 //!
-//! The grounds the post-check reads ([`grounds`]) are the report as text ([`report_text`]) and
-//! the picked cards as rendered. The tests run every card, for every kind of computer, through
-//! `dn_setup_helper::check`.
+//! The grounds the post-check reads ([`grounds`]) are the report as text ([`report_text`]) **and
+//! the whole text of each picked card as rendered**, so a card's own words are facts the helper
+//! may repeat. That is why [`Card::validate`], which runs when the cards load, lets a card hold
+//! no fact of its own: no number, no model or family name, no term but a quantisation label.
+//! The tests run every card, for every kind of computer, through `dn_setup_helper::check`.
 //!
 //! **Draft.** Every card and every keyword list is marked `review: draft` until the owner has
 //! reviewed it (#1033). The cards are in English (ADR-0029 §4); the keywords are in English,
@@ -51,30 +53,45 @@ pub const FILES: &[(&str, &str)] = card_files![
     "node",
 ];
 
-/// Every card. The files are compiled in and tested, so a card that doesn't parse is a bug of
-/// this crate, not of the person's computer.
+/// Every card, parsed and validated. The files are compiled in and tested, so a card that
+/// doesn't pass is a bug of this crate, not of the person's computer.
 pub fn cards() -> &'static [Card] {
     static CARDS: OnceLock<Vec<Card>> = OnceLock::new();
     CARDS.get_or_init(|| {
+        let catalog = dn_models::catalog::Catalog::builtin();
         FILES
             .iter()
-            .map(|(id, text)| Card::parse(id, text).unwrap_or_else(|e| panic!("{e}")))
+            .map(|(id, text)| {
+                let card = Card::parse(id, text).unwrap_or_else(|e| panic!("{e}"));
+                card.validate(&catalog).unwrap_or_else(|e| panic!("{e}"));
+                card
+            })
             .collect()
     })
 }
 
 /// Whether `keyword` (already normalised) is in `question` (too). A Latin keyword starts a
-/// word. An Arabic-script keyword of four letters or more may be anywhere, because the
-/// language attaches prefixes ("ال", "و") to words; a shorter one is a whole word.
+/// word. An Arabic-script keyword may be anywhere, because the language attaches prefixes
+/// ("ال", "و") to words, and a space, a half-space or nothing are the same inside it ("می شود",
+/// "می‌شود", "میشود"); one of fewer than four letters must be a whole word.
 fn found(question: &str, keyword: &str) -> bool {
     let latin = keyword.starts_with(|c: char| c.is_ascii_alphanumeric());
-    let whole = !latin && keyword.chars().count() < 4;
-    let q = question.as_bytes();
-    question.match_indices(keyword).any(|(i, _)| {
-        let start = i == 0 || q[i - 1] == b' ';
-        let end = i + keyword.len() == q.len() || q[i + keyword.len()] == b' ';
-        (!latin && !whole || start) && (!whole || end)
-    })
+    if latin {
+        let q = question.as_bytes();
+        return question
+            .match_indices(keyword)
+            .any(|(i, _)| i == 0 || q[i - 1] == b' ');
+    }
+    let squeezed: String = keyword.chars().filter(|c| *c != ' ').collect();
+    if squeezed.chars().count() < 4 {
+        let q = question.as_bytes();
+        return question.match_indices(keyword).any(|(i, _)| {
+            (i == 0 || q[i - 1] == b' ')
+                && (i + keyword.len() == q.len() || q[i + keyword.len()] == b' ')
+        });
+    }
+    let q: String = question.chars().filter(|c| *c != ' ').collect();
+    q.contains(&squeezed)
 }
 
 /// One to three cards for `question`, the ones with the most keywords in it, ties in the

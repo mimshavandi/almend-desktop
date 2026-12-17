@@ -57,6 +57,14 @@ pub enum CardError {
     Missing { id: String, key: &'static str },
     #[error("card {id}: review must be `draft` or `reviewed`, not {value:?}")]
     Review { id: String, value: String },
+    #[error("card {id}: `from` must be a page of the user guide, not {from:?}")]
+    From { id: String, from: String },
+    #[error("card {id}: term {term:?} is not a quantisation label such as Q4_K_M")]
+    Term { id: String, term: String },
+    #[error(
+        "card {id}: the body states a number, a model or a name of its own; facts come from the report"
+    )]
+    OwnFact { id: String },
     #[error("card {id}: it names {model:?}, which is not in the catalogue")]
     UnknownModel { id: String, model: String },
     #[error("card {id}: the body must be one paragraph on one line")]
@@ -81,7 +89,8 @@ pub struct Card {
     /// optional `#heading`. The app draws the link, and only to its own Help (ADR-0029 §2).
     pub from: String,
     pub review: Review,
-    /// Words the card may use that are not facts about this computer ("Q4_K_M").
+    /// Words the body may use that are not facts about this computer. Only quantisation labels
+    /// such as `Q4_K_M` are allowed ([`Card::validate`]).
     pub terms: Vec<String>,
     /// Catalogue ids of the models the card names; each must be in `catalog.json`.
     pub models: Vec<String>,
@@ -208,15 +217,57 @@ impl Card {
         Ok(card)
     }
 
-    /// Fails when the card names a model that is not in the catalogue.
+    /// What a card must satisfy beyond its shape. The card's own text is one of the grounds the
+    /// post-check reads (`grounds`), so anything a card says is something the helper may repeat:
+    ///
+    /// - `from` is a page of the user guide: no `..`, no `:`, no `\\`, no leading `/`;
+    /// - every `models` id is in the catalogue;
+    /// - every term is a quantisation label (`Q4_K_M`), a closed shape, never a number with a
+    ///   unit or a name;
+    /// - the body, with its placeholders and terms taken out, passes the post-check with no
+    ///   grounds at all: no number, no model or family name, no catalogue model, nothing
+    ///   unreadable. Facts about this computer come only through the placeholders.
     pub fn validate(&self, catalog: &dn_models::catalog::Catalog) -> Result<(), CardError> {
-        match self.models.iter().find(|m| catalog.get(m).is_none()) {
-            Some(model) => Err(CardError::UnknownModel {
+        if self.from.is_empty()
+            || self.from.contains("..")
+            || self.from.contains(':')
+            || self.from.contains('\\')
+            || self.from.starts_with('/')
+        {
+            return Err(CardError::From {
+                id: self.id.clone(),
+                from: self.from.clone(),
+            });
+        }
+        if let Some(model) = self.models.iter().find(|m| catalog.get(m).is_none()) {
+            return Err(CardError::UnknownModel {
                 id: self.id.clone(),
                 model: model.clone(),
-            }),
-            None => Ok(()),
+            });
         }
+        if let Some(term) = self.terms.iter().find(|t| !is_quant_label(t)) {
+            return Err(CardError::Term {
+                id: self.id.clone(),
+                term: term.clone(),
+            });
+        }
+        let mut own = self.body.clone();
+        for p in PLACEHOLDERS {
+            own = own.replace(&format!("{{{p}}}"), " ");
+        }
+        for t in &self.terms {
+            own = own.replace(t.as_str(), " ");
+        }
+        let names: Vec<&str> = catalog.models.iter().map(|m| m.name.as_str()).collect();
+        if !matches!(
+            dn_setup_helper::check(&own, &[], &names),
+            dn_setup_helper::Verdict::Supported
+        ) {
+            return Err(CardError::OwnFact {
+                id: self.id.clone(),
+            });
+        }
+        Ok(())
     }
 
     fn check_placeholders(&self) -> Result<(), CardError> {
@@ -239,6 +290,16 @@ impl Card {
         }
         Ok(())
     }
+}
+
+/// `Q4_K_M`, `Q5_K_S`: the one shape of term a card may use.
+fn is_quant_label(t: &str) -> bool {
+    let b = t.as_bytes();
+    b.len() == 6
+        && b[0] == b'Q'
+        && b[1].is_ascii_digit()
+        && &b[2..5] == b"_K_"
+        && matches!(b[5], b'M' | b'S' | b'L')
 }
 
 fn missing_keywords(id: &str, lang: Lang) -> CardError {

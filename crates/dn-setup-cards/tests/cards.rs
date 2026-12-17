@@ -295,10 +295,7 @@ fn the_report_is_written_the_way_the_check_reads_it() {
     );
     assert!(!t.contains(','), "no thousands separator or decimals: {t}");
     let (_, small) = reports().remove(4);
-    assert!(
-        report_text(&small).contains("less than 1 GB of free disk")
-            || report_text(&small).contains("less than 1 GB")
-    );
+    assert!(report_text(&small).contains("You have less than 1 GB of free disk space"));
     let (_, unread) = reports().remove(3);
     assert!(report_text(&unread).contains("We couldn't check your free disk space."));
 }
@@ -312,4 +309,149 @@ fn the_grounds_are_the_report_then_the_picked_cards_as_rendered() {
     assert_eq!(g[0], report_text(&r));
     assert_eq!(g[1], render(picked[0], &r));
     assert_eq!(g[2], render(picked[1], &r));
+}
+
+fn card_with(body: &str, extra: &str) -> Card {
+    let text = format!(
+        "---\ntitle: T\nfrom: models.md\nreview: draft\n{extra}keywords-en: aaa\nkeywords-de: aaa\n\
+        keywords-fr: aaa\nkeywords-es: aaa\nkeywords-it: aaa\nkeywords-ar: aaa\nkeywords-fa: aaa\n---\n{body}"
+    );
+    Card::parse("t", &text).unwrap()
+}
+
+/// The card's own text is one of the grounds, so a card that holds a fact of its own, or a
+/// term that lets one through, is refused when it loads.
+#[test]
+fn a_card_holds_no_fact_of_its_own_and_no_term_but_a_quantisation_label() {
+    let catalog = Catalog::builtin();
+    assert!(
+        card_with(
+            "A quantisation such as Q4_K_M is a version.",
+            "terms: Q4_K_M\n"
+        )
+        .validate(&catalog)
+        .is_ok()
+    );
+    assert!(matches!(
+        card_with("Most need 8 GB.", "terms: 8 GB\n").validate(&catalog),
+        Err(CardError::Term { .. })
+    ));
+    assert!(matches!(
+        card_with("Most need 8 GB.", "terms: Q4_K_M\n").validate(&catalog),
+        Err(CardError::OwnFact { .. })
+    ));
+    for body in [
+        "Most need eight or 8 GB.",
+        "It runs at 30 tokens per second.",
+        "Try Llama for this.",
+        "Try Qwen3 4B for this.",
+        "Version 4.1 is current.",
+        "It costs $5.",
+        "Use q8_0 for this.",
+        "Use Gemini for this.",
+        "It has 1\u{200B}6 GB.",
+    ] {
+        let r = card_with(body, "").validate(&catalog);
+        assert!(matches!(r, Err(CardError::OwnFact { .. })), "{body}: {r:?}");
+    }
+    for term in ["8 GB", "Q4_K_X", "Q44_K_M", "gemini", "Llama", "4.1"] {
+        let r = card_with("Body.", &format!("terms: {term}\n")).validate(&catalog);
+        assert!(matches!(r, Err(CardError::Term { .. })), "{term}: {r:?}");
+    }
+    // A placeholder is a fact of the report, not of the card.
+    assert!(
+        card_with("Your {where_models_run} {ram}.", "")
+            .validate(&catalog)
+            .is_ok()
+    );
+    // No card of ours has a term other than a quantisation label.
+    for c in cards() {
+        assert!(c.terms.iter().all(|t| t.starts_with('Q')), "{}", c.id);
+    }
+}
+
+#[test]
+fn from_is_a_page_of_the_guide_and_nothing_else() {
+    let catalog = Catalog::builtin();
+    for from in [
+        "../adr/x.md",
+        "a/../b.md",
+        "http://x.io",
+        "https://x.io/a",
+        "javascript:alert",
+        "/etc/passwd",
+        "a\\b.md",
+        "",
+    ] {
+        let mut c = card_with("Body.", "");
+        c.from = from.to_string();
+        assert!(
+            matches!(c.validate(&catalog), Err(CardError::From { .. })),
+            "{from:?}"
+        );
+    }
+    for c in cards() {
+        assert!(
+            !c.from.contains("..") && !c.from.contains("://") && !c.from.starts_with('/'),
+            "{}",
+            c.id
+        );
+    }
+}
+
+#[test]
+fn disk_rounds_down_and_memory_rounds_to_the_tier() {
+    let cpu = || Compute::Cpu {
+        reason: CpuReason::NoGpu,
+    };
+    let disk = |bytes| {
+        report_text(&report(
+            Machine::cpu_only(16 * GIB),
+            cpu(),
+            Disk::Free { bytes },
+        ))
+    };
+    assert!(
+        disk(GIB / 2).contains("You have less than 1 GB of free"),
+        "0.5 GiB"
+    );
+    assert!(
+        disk(GIB * 3 / 4).contains("You have less than 1 GB of free"),
+        "0.75 GiB"
+    );
+    assert!(
+        disk(GIB * 3 / 2).contains("You have 1 GB of free"),
+        "1.5 GiB"
+    );
+    assert!(disk(120 * GIB - 1).contains("You have 119 GB of free"));
+    // 15.6 GiB is what a "16 GB" computer reports; the recommendations are for the 16 GB tier.
+    let ram = |bytes| report_text(&report(Machine::cpu_only(bytes), cpu(), Disk::Unreadable));
+    assert!(ram(GIB * 156 / 10).contains("has 16 GB of memory"));
+    assert!(ram(GIB * 154 / 10).contains("has 15 GB of memory"));
+}
+
+#[test]
+fn a_value_with_braces_is_text_and_not_another_placeholder() {
+    let nasty = "{disk_sentence} {ram} {small_note} }{";
+    let r = report(
+        Machine::unified(16 * GIB),
+        Compute::SharedGpu {
+            name: nasty.into(),
+            backend: "metal".into(),
+        },
+        Disk::Free { bytes: 120 * GIB },
+    );
+    for c in cards() {
+        let out = render(c, &r);
+        let named = c.body.contains("{where_models_run}");
+        assert_eq!(out.contains(nasty), named, "{}", c.id);
+        // The disk sentence appears once, where the card asks for it, not again from the name.
+        let n = out.matches("of free disk space").count();
+        assert_eq!(
+            n,
+            usize::from(c.body.contains("{disk_sentence}")),
+            "{}: {out}",
+            c.id
+        );
+    }
 }
