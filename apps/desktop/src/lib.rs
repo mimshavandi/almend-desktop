@@ -53,6 +53,7 @@ pub mod settings;
 pub mod skills;
 pub mod state;
 pub mod support;
+pub mod titlebar;
 pub mod tool_probe;
 pub mod tool_review;
 pub mod updates;
@@ -563,6 +564,7 @@ pub fn run_with_addons(addons: Vec<std::sync::Arc<dyn dn_plugin_api::Plugin>>) {
             artifact_child::artifact_child_probe,
             artifact_child::artifact_child_probe_report,
             artifact_child::artifact_child_state,
+            titlebar::titlebar_double_click,
             commands::pause_download,
             commands::remove_local_model,
             commands::undo_remove_local_model,
