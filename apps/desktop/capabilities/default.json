@@ -225,6 +225,7 @@
     "allow-artifact-child-probe",
     "allow-artifact-child-probe-report",
     "allow-artifact-child-state",
+    "allow-titlebar-double-click",
     "core:window:allow-start-dragging"
   ]
 }

@@ -47,6 +47,7 @@ import { SettingsView, lastSettingsRoute, useKeychainAnswer, type SettingsRoute 
 import { Sidebar, type ListState } from "./Sidebar";
 import { ToastProvider, useToast } from "./toast";
 import { useChatFiles } from "./useChatFiles";
+import { useTitlebarDoubleClick } from "../titlebar";
 import { downloadFacts, hasAnswer, hasChatModel } from "../tour/facts";
 import type { Facts, ItemId } from "../tour/model";
 import { TourProvider } from "../tour/TourProvider";
@@ -221,6 +222,11 @@ function Shell({ api }: { api: Api }) {
     },
     [api, toast],
   );
+
+  // Double-click on the overlay title bar (macOS): what System Settings says, not only zoom (#1046).
+  const titlebarDoubleClick = useTitlebarDoubleClick(isMac, () => {
+    api.titlebarDoubleClick().catch((e) => toast({ tone: "error", title: errorMessage(e) }));
+  });
 
   // The opt-in launch check (#95): a newer version shows a notice; nothing downloads.
   const [launchUpdate, setLaunchUpdate] = useState<UpdateCheck | null>(null);
@@ -1075,7 +1081,7 @@ function Shell({ api }: { api: Api }) {
     <div
       className={`app${sidebarOpen ? "" : " sidebar-collapsed"}${showArtifacts ? " artifacts-open" : ""}${isMac ? " os-mac" : ""}`}
     >
-      <header className="titlebar" data-tauri-drag-region>
+      <header className="titlebar" data-tauri-drag-region {...titlebarDoubleClick}>
         <IconButton
           label={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
           shortcut={`${mod}\\`}
