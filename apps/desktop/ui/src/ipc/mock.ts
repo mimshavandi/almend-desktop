@@ -63,7 +63,7 @@ const REPLY = (q: string, turn: number) =>
   "- Pick a real model in **Models** once local inference or a provider key is available.\n" +
   "- *Stop* and *Retry* work on this reply too.";
 
-// "inline blocks": a reply with the six blocks of ADR-0033 (browser preview only).
+// "inline blocks": a reply with the six blocks of ADR-0034 (browser preview only).
 const block = (c: object) =>
   "```a2ui\n" +
   JSON.stringify({ version: "1.0", createSurface: { surfaceId: "b", catalogId: "almend.app:inline-blocks/v1", components: [{ id: "root", ...c }] } }) +

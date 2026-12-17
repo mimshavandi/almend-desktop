@@ -2,7 +2,7 @@
 
 `run.py` asks a model (through `llama-server`) for 20 inline blocks, once with the schema as a
 constrained-decoding grammar and once without, and has Rust (`dn-blocks`) judge every output.
-Spec: ADR-0033. Schema: `crates/dn-blocks/schema/inline_blocks_v1.json`.
+Spec: ADR-0034. Schema: `crates/dn-blocks/schema/inline_blocks_v1.json`.
 
 Result on Llama 3.2 3B Instruct Q4_K_M, Apple M3, temperature 0, one run per prompt, the same
 prompt in both modes (`results-llama-3.2-3b-q4km.json`):

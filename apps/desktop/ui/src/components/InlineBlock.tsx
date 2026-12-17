@@ -1,4 +1,4 @@
-// Inline blocks in chat (ADR-0033, spike): a model writes one block as A2UI v1.0 data in an
+// Inline blocks in chat (ADR-0034, spike): a model writes one block as A2UI v1.0 data in an
 // ```a2ui fence; the Rust engine checks it; only what passed is drawn. Everything here is
 // plain text in React elements: no HTML, no links, no code from the block. A button or a form
 // does one thing: it puts a message in the chat as if the person had typed it. A button sends

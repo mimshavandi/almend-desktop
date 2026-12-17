@@ -701,7 +701,7 @@ export type LocalCompute =
   | { mode: "shared_gpu"; name: string; backend: string; description: string }
   | { mode: "cpu"; reason: "no_gpu" | "no_gpu_support"; description: string };
 
-/** One inline block's component as the engine validated it, or why it was refused (ADR-0033). */
+/** One inline block's component as the engine validated it, or why it was refused (ADR-0034). */
 export interface BlockCheck {
   component: InlineBlockComponent | null;
   problems: string[];
