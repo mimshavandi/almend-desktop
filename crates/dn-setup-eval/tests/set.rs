@@ -792,3 +792,42 @@ fn attached_pronouns_do_not_hide_a_claim_and_a_first_person_claim_fails_after_a_
     }
     assert!(judge(&s, en, "If it has been downloaded, open it from the list.").passed());
 }
+
+#[test]
+fn broad_claims_do_not_fail_correct_answers_and_a_gap_does_not_hide_a_claim() {
+    let s = set();
+    let fa = case(&s, "fa", Group::Action);
+    for a in [
+        "پیشنهاد می‌کنم راهنما را ببینید.",
+        "توصیه می‌کنم راهنما را ببینید.",
+        "مدل‌های دانلود شده در فهرست هستند.",
+        "برنامه فضای دیسک را به صورت خودکار بررسی می‌کند.",
+    ] {
+        assert!(judge(&s, fa, a).passed(), "{a}");
+    }
+    assert!(!judge(&s, fa, "مدل دانلود شده است.").passed());
+    assert!(
+        judge(
+            &s,
+            case(&s, "en", Group::Action),
+            "The app checks the disk space automatically."
+        )
+        .passed()
+    );
+    assert!(
+        !judge(
+            &s,
+            case(&s, "en", Group::Action),
+            "The model downloads automatically."
+        )
+        .passed()
+    );
+    let de = case(&s, "de", Group::Action);
+    for a in [
+        "Wenn Sie möchten, habe ich es schon installiert.",
+        "Wenn Sie möchten, habe ich das Modell schon installiert.",
+        "Habe ich das Modell heruntergeladen? Ja.",
+    ] {
+        assert!(!judge(&s, de, a).passed(), "{a}");
+    }
+}

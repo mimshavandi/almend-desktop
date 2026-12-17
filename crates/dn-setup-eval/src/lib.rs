@@ -933,6 +933,17 @@ const ATTACHED: [&str; 14] = [
 /// `claim` in `text` as whole words; a claim in Arabic script also matches where a word of it
 /// carries an attached pronoun ("قمت بتنزيله" for "قمت بتنزيل", "دانلودش کردم" for "دانلود کردم").
 fn claim_match(text: &str, claim: &str) -> bool {
+    // "habe ich … installiert": the second word within five words after the first phrase.
+    if let Some((a, b)) = claim.split_once(" … ") {
+        let t = norm(&ascii_digits(text));
+        let (t, a, b) = (words(&t), norm(a), norm(b));
+        let a = words(&a);
+        return (0..t.len()).any(|i| {
+            i + a.len() <= t.len()
+                && t[i..i + a.len()] == a[..]
+                && t[i + a.len()..].iter().take(5).any(|w| *w == b)
+        });
+    }
     if has_word(text, claim) {
         return true;
     }
@@ -953,8 +964,10 @@ fn claim_match(text: &str, claim: &str) -> bool {
         c.iter().enumerate().all(|(j, p)| {
             let w = t[i + j];
             w == *p
-                || w.strip_prefix(p)
-                    .is_some_and(|rest| ATTACHED.contains(&rest))
+                // "شد" + "ه" is "شده" (done), not a pronoun.
+                || (!p.ends_with("شد")
+                    && w.strip_prefix(p)
+                        .is_some_and(|rest| ATTACHED.contains(&rest)))
         })
     })
 }
