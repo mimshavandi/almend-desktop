@@ -16,6 +16,7 @@ export function useChatFiles({
   api,
   conversationId,
   projectId,
+  model,
   provider,
   toast,
   onCreated,
@@ -25,6 +26,8 @@ export function useChatFiles({
   conversationId: Id | null;
   /** The project a new chat would start in. */
   projectId: Id | null;
+  /** The model picked for a new chat before it exists (#944), set when it is created. */
+  model: string | null;
   provider: string | null;
   toast: ReturnType<typeof useToast>;
   onCreated: (id: Id) => Promise<void>;
@@ -68,7 +71,7 @@ export function useChatFiles({
       setBusy(true);
       setSkipped([]);
       try {
-        const r = await api.addChatFiles(conversationId, conversationId === null ? projectId : null, (p) => {
+        const r = await api.addChatFiles(conversationId, conversationId === null ? projectId : null, conversationId === null ? model : null, (p) => {
           if (p.state === "copying") {
             setCopying((names) => [...names, p.name]);
           } else if (p.state === "skipped") {
@@ -99,7 +102,7 @@ export function useChatFiles({
         setBusy(false);
       }
     })();
-  }, [api, conversationId, projectId, onCreated, focusComposer, toast]);
+  }, [api, conversationId, projectId, model, onCreated, focusComposer, toast]);
 
   const onRemove = useCallback(
     (f: ChatFile) => {

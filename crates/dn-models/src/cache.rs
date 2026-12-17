@@ -10,6 +10,11 @@
 //! each file normally a symlink to `../../blobs/<hash>`, where `<hash>` is the file's SHA-256
 //! for LFS files. Where symlinks aren't available (some Windows setups) the snapshot holds
 //! plain copies and the hash is unknown.
+//!
+//! Current `huggingface_hub` releases also keep a store shared by all repos of the cache
+//! (#950): the file is `<cache>/blobs/<xx>/<hash>` (named by its Xet hash, in a folder of its
+//! first two characters), marked by `<cache>/blobs/.huggingface-shared-blobs`, and the repo's
+//! `blobs/<sha256>` is a link to it. Snapshot links may end there as well.
 
 use crate::hub::{GgufVariant, RepoFile, SourceManifest, gguf_variants, validate_repo_id};
 use serde::{Deserialize, Serialize};
@@ -73,6 +78,7 @@ pub fn discover(cache_dir: &Path) -> Vec<CachedModel> {
     let Ok(entries) = std::fs::read_dir(cache_dir) else {
         return out;
     };
+    let shared = shared_store(cache_dir);
     for e in entries.flatten().take(MAX_REPOS) {
         // A name that isn't UTF-8 can't be named the same way by the model check: skipped.
         let Ok(name) = e.file_name().into_string() else {
@@ -95,10 +101,15 @@ pub fn discover(cache_dir: &Path) -> Vec<CachedModel> {
         }
         let dir = e.path();
         let refs = read_refs(&dir.join("refs"));
-        // Snapshot links may only point into this repo's own blob store.
-        let Ok(blobs) = std::fs::canonicalize(dir.join("blobs")) else {
-            continue;
+        // Snapshot links may only point into this repo's own blob store, or the cache's
+        // shared one. A repo with neither has nothing a link could be checked against.
+        let blobs = BlobStores {
+            repo: std::fs::canonicalize(dir.join("blobs")).ok(),
+            shared: shared.clone(),
         };
+        if blobs.repo.is_none() && blobs.shared.is_none() {
+            continue;
+        }
         let Ok(snaps) = std::fs::read_dir(dir.join("snapshots")) else {
             continue;
         };
@@ -214,10 +225,40 @@ fn read_refs(dir: &Path) -> Vec<(String, String)> {
     out
 }
 
+/// The places a snapshot link may end, canonical.
+struct BlobStores {
+    /// The repo's own `blobs`.
+    repo: Option<PathBuf>,
+    /// The cache's shared store, `<cache>/blobs`, when the cache marks it as one.
+    shared: Option<PathBuf>,
+}
+
+/// `<cache>/blobs` if `huggingface_hub` made it as the shared store: it holds the marker
+/// file, and it is really inside the cache (not a link out of it).
+pub(crate) fn shared_store(cache_dir: &Path) -> Option<PathBuf> {
+    let cache = std::fs::canonicalize(cache_dir).ok()?;
+    let store = std::fs::canonicalize(cache_dir.join("blobs")).ok()?;
+    if store.parent() != Some(cache.as_path()) {
+        return None;
+    }
+    let marker = std::fs::symlink_metadata(store.join(".huggingface-shared-blobs")).ok()?;
+    marker.is_file().then_some(store)
+}
+
+/// Whether the canonical path `target` is `<store>/<xx>/<hash>`: a file of the shared store.
+pub(crate) fn in_shared_store(target: &Path, store: &Path) -> bool {
+    target.parent().is_some_and(|d| {
+        d.parent() == Some(store)
+            && d.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.len() == 2 && n.chars().all(|c| c.is_ascii_hexdigit()))
+    })
+}
+
 /// GGUF files under a snapshot, as repo-relative paths. Dangling links (download still
-/// running or blob removed) and links resolving outside `blobs` (the repo's canonical blob
-/// directory) are skipped.
-fn snapshot_files(snap: &Path, blobs: &Path) -> Vec<RepoFile> {
+/// running or blob removed) and links that end anywhere but in the repo's own blob directory
+/// or the cache's shared store (`<store>/<xx>/<hash>`) are skipped.
+fn snapshot_files(snap: &Path, blobs: &BlobStores) -> Vec<RepoFile> {
     let mut out = vec![];
     let mut stack = vec![(snap.to_path_buf(), String::new(), 0usize)];
     while let Some((d, prefix, depth)) = stack.pop() {
@@ -256,15 +297,30 @@ fn snapshot_files(snap: &Path, blobs: &Path) -> Vec<RepoFile> {
                 continue;
             }
             let sha256 = if lm.file_type().is_symlink() {
-                // Resolve the whole chain; it must end directly in this repo's blobs.
+                // Resolve the whole chain; it must end in this repo's blobs or the store.
                 let Ok(target) = std::fs::canonicalize(&p) else {
                     continue;
                 };
-                if target.parent() != Some(blobs) {
+                let in_repo = blobs
+                    .repo
+                    .as_deref()
+                    .is_some_and(|b| target.parent() == Some(b));
+                let in_store = blobs
+                    .shared
+                    .as_deref()
+                    .is_some_and(|s| in_shared_store(&target, s));
+                if !in_repo && !in_store {
                     continue;
                 }
-                target
-                    .file_name()
+                // In the repo's blobs the name is the file's SHA-256. In the store it is the
+                // Xet hash, which isn't: the SHA-256 is the name of the repo blob the
+                // snapshot links to first, if it does (else none is shown).
+                let named = if in_repo {
+                    target.file_name().map(PathBuf::from)
+                } else {
+                    first_hop_in(&p, blobs.repo.as_deref())
+                };
+                named
                     .map(|n| n.to_string_lossy().to_ascii_lowercase())
                     .filter(|h| h.len() == 64 && h.chars().all(|c| c.is_ascii_hexdigit()))
             } else {
@@ -278,6 +334,14 @@ fn snapshot_files(snap: &Path, blobs: &Path) -> Vec<RepoFile> {
         }
     }
     out
+}
+
+/// The file name `link` points at, when that is a file of `repo_blobs` (the first hop of a
+/// chain of links).
+pub(crate) fn first_hop_in(link: &Path, repo_blobs: Option<&Path>) -> Option<PathBuf> {
+    let hop = link.parent()?.join(std::fs::read_link(link).ok()?);
+    let dir = std::fs::canonicalize(hop.parent()?).ok()?;
+    (Some(dir.as_path()) == repo_blobs).then(|| hop.file_name().map(PathBuf::from))?
 }
 
 fn join_repo_path(base: &Path, rel: &str) -> PathBuf {
@@ -414,6 +478,183 @@ mod tests {
         );
         // Read-only: nothing created, changed or removed.
         assert_eq!(walk(&root), before);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The layout the current `hf` writes (#950): the file is stored once at the top of the
+    /// cache, `blobs/<xx>/<xet hash>`, the repo's `blobs/<sha256>` links to it, and the
+    /// snapshot links to the repo's blob.
+    #[cfg(unix)]
+    fn shared_cache(root: &Path) -> (String, PathBuf) {
+        let repo = root.join("models--ggml-org--test-model");
+        let snap = repo.join("snapshots").join(REV);
+        std::fs::create_dir_all(&snap).unwrap();
+        std::fs::create_dir_all(repo.join("blobs")).unwrap();
+        std::fs::create_dir_all(repo.join("refs")).unwrap();
+        std::fs::write(repo.join("refs/main"), REV).unwrap();
+        std::fs::create_dir_all(root.join("blobs/7c")).unwrap();
+        std::fs::write(root.join("blobs/.huggingface-shared-blobs"), "1\n").unwrap();
+        let xet = format!("7c{}", "f".repeat(62));
+        std::fs::write(root.join("blobs/7c").join(&xet), vec![0u8; 100]).unwrap();
+        let sha = "2".repeat(64);
+        link(
+            Path::new(&format!("../../blobs/7c/{xet}")),
+            &repo.join("blobs").join(&sha),
+        );
+        link(
+            Path::new(&format!("../../blobs/{sha}")),
+            &snap.join("m-Q4_K_M.gguf"),
+        );
+        (sha, snap)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn finds_a_model_in_the_shared_blob_layout() {
+        let root = tmp("shared");
+        let (sha, snap) = shared_cache(&root);
+        let before = walk(&root);
+        let found = discover(&root);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert_eq!(found[0].repo, "ggml-org/test-model");
+        assert_eq!(found[0].refs, ["main"]);
+        assert_eq!(found[0].path, snap.join("m-Q4_K_M.gguf"));
+        assert_eq!(found[0].variant.total_size, 100);
+        // The name shown is the repo blob's (the file's SHA-256), not the store's hash.
+        assert_eq!(
+            found[0].variant.files[0].sha256.as_deref(),
+            Some(sha.as_str())
+        );
+        assert_eq!(walk(&root), before, "read-only");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_link_straight_into_the_store_has_no_sha256_to_show() {
+        let root = tmp("shared-direct");
+        let (_, snap) = shared_cache(&root);
+        let xet = format!("7c{}", "f".repeat(62));
+        link(
+            &root.join("blobs/7c").join(&xet),
+            &snap.join("direct-Q4_K_M.gguf"),
+        );
+        let found = discover(&root);
+        let direct = found
+            .iter()
+            .find(|m| m.variant.name == "direct-Q4_K_M")
+            .expect("listed");
+        assert_eq!(direct.variant.files[0].sha256, None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_shared_store_is_used_only_when_the_cache_marks_it() {
+        let root = tmp("shared-nomark");
+        shared_cache(&root);
+        std::fs::remove_file(root.join("blobs/.huggingface-shared-blobs")).unwrap();
+        assert!(discover(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn links_out_of_the_shared_store_are_still_refused() {
+        let root = tmp("shared-escape");
+        let (_, snap) = shared_cache(&root);
+        // Two levels below a `blobs` folder, but not the cache's own.
+        let other = root.join("elsewhere/blobs/7c");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("x"), b"x").unwrap();
+        link(&other.join("x"), &snap.join("outside-Q4_K_M.gguf"));
+        // A store file one level too deep or a plain file in `blobs/` itself.
+        std::fs::create_dir_all(root.join("blobs/7c/deep")).unwrap();
+        std::fs::write(root.join("blobs/7c/deep/y"), b"y").unwrap();
+        link(
+            &root.join("blobs/7c/deep/y"),
+            &snap.join("deep-Q4_K_M.gguf"),
+        );
+        std::fs::write(root.join("blobs/top"), b"z").unwrap();
+        link(&root.join("blobs/top"), &snap.join("top-Q4_K_M.gguf"));
+        let names: Vec<_> = discover(&root)
+            .into_iter()
+            .map(|m| m.variant.name)
+            .collect();
+        assert_eq!(names, ["m-Q4_K_M"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_repo_cant_link_into_another_repos_blobs_through_the_shared_layout() {
+        let root = tmp("shared-other-repo");
+        let (_, snap) = shared_cache(&root);
+        let other = root.join("models--evil--x/blobs");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("3".repeat(64)), b"x").unwrap();
+        link(&other.join("3".repeat(64)), &snap.join("other-Q4_K_M.gguf"));
+        let names: Vec<_> = discover(&root)
+            .into_iter()
+            .map(|m| m.variant.name)
+            .collect();
+        assert_eq!(names, ["m-Q4_K_M"]);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A cache whose `blobs` is a link to a folder outside it, with a real marker there, is
+    /// not a shared store: nothing is listed through it, and the re-hash calls it outside.
+    #[test]
+    #[cfg(unix)]
+    fn a_blobs_folder_that_links_out_of_the_cache_is_not_the_store() {
+        let outer = tmp("shared-linked-out");
+        let root = outer.join("cache");
+        let far = outer.join("far");
+        std::fs::create_dir_all(&root).unwrap();
+        let (sha, snap) = shared_cache(&root);
+        // Move the store out and leave a link to it where `blobs` was.
+        std::fs::rename(root.join("blobs"), &far).unwrap();
+        link(&far, &root.join("blobs"));
+        assert!(far.join(".huggingface-shared-blobs").is_file());
+        assert_eq!(shared_store(&root), None);
+        assert!(discover(&root).is_empty());
+        let r = crate::check::rehash_hf_blob(&snap.join("m-Q4_K_M.gguf"), &root, |_| {}).unwrap();
+        assert!(matches!(r, crate::check::Rehash::Outside { .. }), "{r:?}");
+        let _ = sha;
+        let _ = std::fs::remove_dir_all(&outer);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn a_marker_that_is_a_link_does_not_make_a_shared_store() {
+        let root = tmp("shared-marker-link");
+        shared_cache(&root);
+        let marker = root.join("blobs/.huggingface-shared-blobs");
+        let real = root.join("marker-elsewhere");
+        std::fs::rename(&marker, &real).unwrap();
+        link(&real, &marker);
+        assert_eq!(shared_store(&root), None);
+        assert!(discover(&root).is_empty());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn only_a_two_character_hex_folder_is_a_store_folder() {
+        let root = tmp("shared-folder-names");
+        let (_, snap) = shared_cache(&root);
+        for (i, dir) in ["zz", "abc", "a"].into_iter().enumerate() {
+            let d = root.join("blobs").join(dir);
+            std::fs::create_dir_all(&d).unwrap();
+            let f = d.join(format!("{i}{}", "a".repeat(62)));
+            std::fs::write(&f, b"x").unwrap();
+            link(&f, &snap.join(format!("odd{i}-Q4_K_M.gguf")));
+        }
+        let names: Vec<_> = discover(&root)
+            .into_iter()
+            .map(|m| m.variant.name)
+            .collect();
+        assert_eq!(names, ["m-Q4_K_M"]);
         let _ = std::fs::remove_dir_all(&root);
     }
 

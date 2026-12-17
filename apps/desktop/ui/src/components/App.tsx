@@ -673,10 +673,11 @@ function Shell({ api }: { api: Api }) {
       try {
         let id = chat.conversationId;
         if (id === null) {
-          const c = await api.createConversation(newChatProject);
+          // The picked model is set when the chat is created, so one that can't answer
+          // creates nothing (#944).
+          const c = await api.createConversation(newChatProject, pendingModel);
           id = c.id;
           if (skill !== null) await api.setChatSkill(id, skill);
-          if (pendingModel !== null) await api.setChatModel(id, pendingModel);
           dispatch({ kind: "open", conversationId: id, messages: [] });
           dispatch({ kind: "sending" });
         }
@@ -1013,10 +1014,8 @@ function Shell({ api }: { api: Api }) {
   const adoptAttachedChat = useCallback(
     async (id: Id) => {
       if (skill !== null) await api.setChatSkill(id, skill);
-      if (pendingModel !== null) {
-        await api.setChatModel(id, pendingModel);
-        setPendingModel(null);
-      }
+      // Set when add_chat_files created the chat (#944).
+      setPendingModel(null);
       dispatch({ kind: "open", conversationId: id, messages: [] });
       void refreshConversations();
     },
@@ -1026,6 +1025,7 @@ function Shell({ api }: { api: Api }) {
     api,
     conversationId: chat.conversationId,
     projectId: newChatProject,
+    model: pendingModel,
     provider: providerName(chatModelRef, catalog),
     toast,
     onCreated: adoptAttachedChat,

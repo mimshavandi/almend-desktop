@@ -1,0 +1,51 @@
+{
+  "footprint": {
+    "embedding": false,
+    "expert_bytes": 0,
+    "expert_count": 0,
+    "expert_used": 0,
+    "kv_elems_per_token": 73728,
+    "n_ctx_train": 40960,
+    "n_embd": 4096,
+    "n_layer": 36,
+    "n_params": 8190735360,
+    "n_vocab": 151936,
+    "quant": "Q4_K_M",
+    "sliding_window": 0,
+    "swa_kv_elems_per_token": 0,
+    "weight_bytes": 5021827072
+  },
+  "machine": {
+    "memory": {
+      "gpu_budget": null,
+      "kind": "unified"
+    },
+    "total_ram": 8589934592
+  },
+  "model": "Qwen3-8B-Q4_K_M.gguf",
+  "report": {
+    "moe_preset": null,
+    "notes": [
+      "Re-quantised to IQ3_XXS, this model would run comfortably.",
+      "Quantised (q8_0) KV cache keeps the context window usable."
+    ],
+    "recommended": {
+      "budget_bytes": 5726623061,
+      "kv": "q8_0",
+      "kv_bytes": 160432128,
+      "n_ctx": 2048,
+      "need_bytes": 6271048089,
+      "overhead_bytes": 659292160,
+      "placement": {
+        "gpu_layers": null,
+        "moe_cpu_layers": 0
+      },
+      "prompt_cache_bytes": 429496729,
+      "ratio": 1.0950691222734208,
+      "status": "memory_pressure",
+      "weight_bytes": 5021827072
+    },
+    "status": "memory_pressure",
+    "suggested_quant": "IQ3_XXS"
+  }
+}

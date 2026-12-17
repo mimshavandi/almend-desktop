@@ -1544,6 +1544,7 @@ dependencies = [
  "dn-providers",
  "dn-runtime",
  "dn-secrets",
+ "dn-setup-eval",
  "dn-store",
  "dn-tools",
  "futures-core",
@@ -1868,6 +1869,31 @@ dependencies = [
  "tokio",
  "zeroize",
 ]
+
+[[package]]
+name = "dn-setup-cards"
+version = "0.1.0"
+dependencies = [
+ "dn-models",
+ "dn-setup-helper",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dn-setup-eval"
+version = "0.1.0"
+dependencies = [
+ "dn-models",
+ "dn-setup-cards",
+ "dn-setup-helper",
+ "serde",
+ "serde_yaml_ng",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dn-setup-helper"
+version = "0.1.0"
 
 [[package]]
 name = "dn-skillscan"

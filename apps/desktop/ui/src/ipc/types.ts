@@ -1692,14 +1692,30 @@ export interface ActivityRow {
   /** Null for a Sensitive tool's call unless full text is on, and for a removed one. */
   arguments: string | null;
   fingerprint: string | null;
+  /** The device that answered a held call, by the name it had then. */
+  via_device: string | null;
   chat_title: string | null;
 }
 
 export interface ActivityFilter {
-  who_kind: "chat" | "addon" | null;
+  who_kind: "chat" | "addon" | "node" | null;
   outcome: ActivityResult | null;
   text: string | null;
   before_id: number | null;
+}
+
+/** What is known about the paired Node's activity rows (#999). */
+export interface NodeActivityStatus {
+  paired: boolean;
+  /** The paired Node's name. */
+  name: string | null;
+  /** When rows last came across (ms), if they ever have. */
+  last_copied_ms: number | null;
+  /** Why the last try failed, until one works. */
+  problem: { code: string; message: string } | null;
+  /** A "Delete activity" the Node hasn't heard yet. */
+  delete_pending: boolean;
+  failures: number;
 }
 
 export interface ActivityView {

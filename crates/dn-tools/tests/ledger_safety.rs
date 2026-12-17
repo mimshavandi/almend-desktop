@@ -167,6 +167,7 @@ async fn dropped_execute_marks_unknown_and_blocks_until_resolved() {
         &ex.resolve("mcp.fixture.slow_write").unwrap(),
         &ctx,
         &w,
+        "",
     );
     // Let it get approved and claimed (the row is `running`), then drop the future mid-call.
     until_status(&db, &key, RunStatus::Running).await;
@@ -217,7 +218,7 @@ async fn cancel_or_timeout_mid_write_is_unknown_not_failed() {
     let w = call("t1", "mcp.fixture.slow_write", serde_json::json!({}));
     let e = ex.execute(&ctx, &w).await.unwrap_err();
     assert!(matches!(e, CoreError::Capability { .. }));
-    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w);
+    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w, "");
     let entry = ledger::get(&db.lock().unwrap(), &key).unwrap().unwrap();
     assert_eq!(entry.status, RunStatus::Unknown);
 
@@ -237,7 +238,7 @@ async fn cancel_or_timeout_mid_write_is_unknown_not_failed() {
     tokio::time::sleep(Duration::from_millis(100)).await;
     stop_tx.send(()).unwrap();
     assert_eq!(task.await.unwrap().unwrap_err(), CoreError::Cancelled);
-    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w);
+    let key = dn_tools::Executor::idempotency_key(&cap, &ctx, &w, "");
     let entry = ledger::get(&db.lock().unwrap(), &key).unwrap().unwrap();
     assert_eq!(entry.status, RunStatus::Unknown);
 }

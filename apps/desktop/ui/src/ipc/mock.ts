@@ -928,9 +928,9 @@ export function createMockApi(): Api {
     },
     listConversations: async () =>
       convs.filter((c) => !deleted.has(c.id)).sort((x, y) => y.updated_at - x.updated_at),
-    createConversation: async (projectId = null) => {
+    createConversation: async (projectId = null, model = null) => {
       if (projectId !== null) liveProject(projectId);
-      const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+      const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
       convs.push(c);
       msgs.set(c.id, []);
       return c;
@@ -1331,11 +1331,11 @@ export function createMockApi(): Api {
     listChatFiles: async (cid) =>
       chatFiles.filter((f) => f.conversation_id === cid && !f.deleted).map(({ deleted: _d, ...f }) => f),
     // The mock has no file picker: each call "picks" two tables and a PDF.
-    addChatFiles: async (cid, projectId, onProgress) => {
+    addChatFiles: async (cid, projectId, model, onProgress) => {
       let conversationId = cid;
       if (conversationId === null) {
         if (projectId !== null) liveProject(projectId);
-        const c = { id: id(), title: "New chat", model: null, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
+        const c = { id: id(), title: "New chat", model, project_id: projectId, incognito: false, created_at: now(), updated_at: now() };
         convs.push(c);
         msgs.set(c.id, []);
         conversationId = c.id;
@@ -1911,6 +1911,22 @@ export function createMockApi(): Api {
       );
       return { entries: rows.slice(0, 50), more: rows.length > 50, keep_full_text: activityFullText, unrecorded: 0 };
     },
+    nodeActivityStatus: async () => ({
+      paired: false,
+      name: null,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
+    retryNodeActivity: async () => ({
+      paired: false,
+      name: null,
+      last_copied_ms: null,
+      problem: null,
+      delete_pending: false,
+      failures: 0,
+    }),
     deleteActivity: async () => {
       activityRows.length = 0;
       return null;

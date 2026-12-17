@@ -190,12 +190,13 @@ fn root(state: &AppState) -> IpcResult<PathBuf> {
 }
 
 /// [`add`] into `conversation_id`, or into a new chat (in `project_id`, if given) created for
-/// the picked files. The new chat stays even if every file was refused: the person picked
-/// something, and the reasons show in it.
+/// the picked files, with `model` as its own when one was picked (#944). The new chat stays
+/// even if every file was refused: the person picked something, and the reasons show in it.
 pub fn add_to(
-    state: &AppState,
+    state: &std::sync::Arc<AppState>,
     conversation_id: Option<Id>,
     project_id: Option<Id>,
+    model: Option<&str>,
     paths: &[PathBuf],
     on_progress: &dyn Fn(Progress),
 ) -> IpcResult<AddedFiles> {
@@ -203,7 +204,7 @@ pub fn add_to(
     root(state)?;
     let c = match conversation_id {
         Some(c) => c,
-        None => state.create_conversation_in(project_id)?.id,
+        None => crate::chat::create_chat(state, project_id, false, model)?.id,
     };
     add_with(state, c, paths, on_progress)
 }
@@ -528,33 +529,66 @@ pub async fn add_chat_files(
     state: AppStateRef<'_>,
     conversation_id: Option<Id>,
     project_id: Option<Id>,
+    model: Option<String>,
     on_progress: tauri::ipc::Channel<Progress>,
 ) -> IpcResult<AddedFiles> {
     use tauri_plugin_dialog::DialogExt;
-    // A given chat must exist; a new one is only created once something was picked, so a
-    // cancelled picker leaves no empty chat behind.
-    if let Some(c) = conversation_id {
-        crate::commands::blocking(&state, move |s| {
-            dn_store::chat::get_conversation(&*s.db()?, c)
-                .map(|_| ())
-                .map_err(Into::into)
+    let pick = move || {
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.dialog()
+            .file()
+            .set_parent(&window)
+            .add_filter(
+                "Data files",
+                &["csv", "tsv", "txt", "xlsx", "xlsm", "xlsb", "xls", "ods"],
+            )
+            .pick_files(move |picked| {
+                let _ = tx.send(picked);
+            });
+        rx.recv().ok().flatten().map(|picked| {
+            picked
+                .into_iter()
+                .filter_map(|p| p.into_path().ok())
+                .collect()
         })
-        .await?;
-    }
-    let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
-        .file()
-        .set_parent(&window)
-        .add_filter(
-            "Data files",
-            &["csv", "tsv", "txt", "xlsx", "xlsm", "xlsb", "xls", "ods"],
+    };
+    crate::commands::blocking(&state, move |s| {
+        pick_and_add(
+            s,
+            conversation_id,
+            project_id,
+            model.as_deref(),
+            pick,
+            &|a| {
+                let _ = on_progress.send(a);
+            },
         )
-        .pick_files(move |picked| {
-            let _ = tx.send(picked);
-        });
-    let picked = rx.await.ok().flatten();
-    let picked = picked.filter(|p| !p.is_empty());
-    let Some(picked) = picked else {
+    })
+    .await
+}
+
+/// [`add_to`] with the files `pick` returns (`None` or none picked: cancelled). What can be
+/// refused is checked before `pick` runs, so no one picks files only to get an error: a
+/// given chat must exist, and the model picked for a new one must be able to answer (#944).
+/// A new chat is only created once something was picked, so a cancelled picker leaves none.
+fn pick_and_add(
+    state: &std::sync::Arc<AppState>,
+    conversation_id: Option<Id>,
+    project_id: Option<Id>,
+    model: Option<&str>,
+    pick: impl FnOnce() -> Option<Vec<PathBuf>>,
+    on_progress: &dyn Fn(Progress),
+) -> IpcResult<AddedFiles> {
+    match (conversation_id, model) {
+        (Some(c), _) => {
+            dn_store::chat::get_conversation(&*state.db()?, c)?;
+        }
+        (None, Some(m)) => {
+            crate::chat::check_new_chat_model(state, m)?;
+        }
+        (None, None) => {}
+    }
+    let Some(paths) = pick().filter(|p| !p.is_empty()) else {
         return Ok(AddedFiles {
             cancelled: true,
             added: vec![],
@@ -562,16 +596,14 @@ pub async fn add_chat_files(
             conversation_id,
         });
     };
-    let paths: Vec<PathBuf> = picked
-        .into_iter()
-        .filter_map(|p| p.into_path().ok())
-        .collect();
-    crate::commands::blocking(&state, move |s| {
-        add_to(s, conversation_id, project_id, &paths, &|a| {
-            let _ = on_progress.send(a);
-        })
-    })
-    .await
+    add_to(
+        state,
+        conversation_id,
+        project_id,
+        model,
+        &paths,
+        on_progress,
+    )
 }
 
 /// Removes a file (Undo with `restore_chat_file` for [`UNDO_MS`]). The same shape as
@@ -809,6 +841,87 @@ mod tests {
     }
 
     #[test]
+    fn files_picked_for_a_new_chat_with_a_model_that_cant_answer_create_nothing() {
+        let (st, dir) = state();
+        let e = add_to(
+            &st,
+            None,
+            None,
+            Some("local:removed"),
+            &[src(&dir, "a.csv", b"x\n1\n")],
+            &|_| {},
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        let db = st.db().unwrap();
+        assert!(dn_store::chat::list_conversations(&db).unwrap().is_empty());
+        let files: i64 = db
+            .query_row("SELECT COUNT(*) FROM app_chat_files", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(files, 0);
+        let copies = std::fs::read_dir(st.chat_files_root().unwrap())
+            .map(|d| d.count())
+            .unwrap_or(0);
+        assert_eq!(copies, 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn the_picker_does_not_open_for_a_new_chat_whose_model_cant_answer() {
+        let (st, dir) = state();
+        let opened = std::cell::Cell::new(false);
+        let e = pick_and_add(
+            &st,
+            None,
+            None,
+            Some("local:removed"),
+            || {
+                opened.set(true);
+                None
+            },
+            &|_| {},
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "model_unavailable");
+        assert!(!opened.get());
+        // Nor for a chat that isn't there.
+        let e = pick_and_add(
+            &st,
+            Some(Id::new()),
+            None,
+            None,
+            || {
+                opened.set(true);
+                None
+            },
+            &|_| {},
+        )
+        .unwrap_err();
+        assert_eq!(e.code, "not_found");
+        assert!(!opened.get());
+        // Without a model it opens, and a cancel creates nothing.
+        let out = pick_and_add(
+            &st,
+            None,
+            None,
+            None,
+            || {
+                opened.set(true);
+                None
+            },
+            &|_| {},
+        )
+        .unwrap();
+        assert!(opened.get() && out.cancelled);
+        assert!(
+            dn_store::chat::list_conversations(&st.db().unwrap())
+                .unwrap()
+                .is_empty()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn files_picked_in_a_new_chat_create_it_in_its_project() {
         let (st, dir) = state();
         let p = dn_store::project::create_project(&st.db().unwrap(), "Trips").unwrap();
@@ -816,6 +929,7 @@ mod tests {
             &st,
             None,
             Some(p.id),
+            None,
             &[src(&dir, "a.csv", b"x\n1\n")],
             &|_| {},
         )
@@ -833,6 +947,7 @@ mod tests {
                 &st,
                 None,
                 Some(Id::new()),
+                None,
                 &[src(&dir, "c.csv", b"x\n1\n")],
                 &|_| {}
             )
@@ -848,6 +963,7 @@ mod tests {
         let again = add_to(
             &st,
             Some(c),
+            None,
             None,
             &[src(&dir, "b.csv", b"x\n1\n")],
             &|_| {},
@@ -865,6 +981,7 @@ mod tests {
         let out = add_to(
             &st,
             Some(c.id),
+            None,
             None,
             &[
                 src(&dir, "a.csv", b"x\n1\n"),

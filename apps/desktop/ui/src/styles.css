@@ -111,7 +111,7 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
   font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm);
 }
 .dn-inline > svg { flex: none; }
-.dn-inline-body { flex: 1; min-width: 0; }
+.dn-inline-body { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .dn-inline-info { background: var(--dn-color-surface-sunken); color: var(--dn-color-text-muted); }
 .dn-inline-warning { background: var(--dn-color-warning-soft); color: var(--dn-color-warning); }
 .dn-inline-error { background: var(--dn-color-danger-soft); color: var(--dn-color-danger); }
@@ -560,6 +560,7 @@ pre.code .code-copy { position: absolute; top: var(--dn-space-1); right: var(--d
 .row-form { align-items: flex-start; }
 .row-main { flex: 1 1 calc(var(--dn-space-16) * 4); min-width: 0; display: grid; gap: calc(var(--dn-space-1) / 2); }
 .row-title { font-weight: var(--dn-weight-medium); }
+.row-main, .row .dn-help { overflow-wrap: anywhere; }
 .about-brand { display: flex; align-items: center; gap: var(--dn-space-2); color: var(--dn-color-text); }
 .row-actions { display: flex; gap: var(--dn-space-2); padding-top: calc(var(--dn-space-6) - var(--dn-space-1)); }
 .row:not(.row-form) > .row-actions { padding-top: 0; }

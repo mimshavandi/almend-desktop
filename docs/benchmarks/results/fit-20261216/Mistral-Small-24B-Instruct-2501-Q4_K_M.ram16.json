@@ -1,0 +1,51 @@
+{
+  "footprint": {
+    "embedding": false,
+    "expert_bytes": 0,
+    "expert_count": 0,
+    "expert_used": 0,
+    "kv_elems_per_token": 81920,
+    "n_ctx_train": 32768,
+    "n_embd": 5120,
+    "n_layer": 40,
+    "n_params": 23572403200,
+    "n_vocab": 131072,
+    "quant": "Q4_K_M",
+    "sliding_window": 0,
+    "swa_kv_elems_per_token": 0,
+    "weight_bytes": 14326026240
+  },
+  "machine": {
+    "memory": {
+      "gpu_budget": null,
+      "kind": "unified"
+    },
+    "total_ram": 17179869184
+  },
+  "model": "Mistral-Small-24B-Instruct-2501-Q4_K_M.gguf",
+  "report": {
+    "moe_preset": null,
+    "notes": [
+      "Too large for this machine at any common quant; pick a smaller model.",
+      "Quantised (q8_0) KV cache keeps the context window usable."
+    ],
+    "recommended": {
+      "budget_bytes": 11453246122,
+      "kv": "q8_0",
+      "kv_bytes": 178257920,
+      "n_ctx": 2048,
+      "need_bytes": 15988228915,
+      "overhead_bytes": 624951296,
+      "placement": {
+        "gpu_layers": null,
+        "moe_cpu_layers": 0
+      },
+      "prompt_cache_bytes": 858993459,
+      "ratio": 1.3959561110180778,
+      "status": "memory_blocked",
+      "weight_bytes": 14326026240
+    },
+    "status": "memory_blocked",
+    "suggested_quant": null
+  }
+}
