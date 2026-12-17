@@ -74,8 +74,8 @@ describe("SandboxPermission (ADR-0021 Amendment B, with consent)", () => {
     expect(d.getByText(/any program already running as you could use Almend's sandbox program/)).toBeTruthy();
     // Focus starts on Not now: the dialog asks, it doesn't push.
     expect(document.activeElement?.textContent).toBe("Not now");
-    fireEvent.click(d.getByRole("button", { name: "How the sandbox works" }));
-    fireEvent.click(d.getByRole("button", { name: "Allow (needs your password)" }));
+    fireEvent.click(d.getByRole("button", { name: "About the sandbox" }));
+    fireEvent.click(d.getByRole("button", { name: "Allow" }));
     await screen.findByText("The sandbox can now give tool servers their own network.");
     expect(calls).toEqual([`open ${SANDBOX_DOCS_URL}`, "allow"]);
     expect(changed).toBe(1);
@@ -96,9 +96,9 @@ describe("SandboxPermission (ADR-0021 Amendment B, with consent)", () => {
     ui(api);
     fireEvent.click(await screen.findByRole("button", { name: "Allow…" }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Allow (needs your password)" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
     await within(dialog).findByText("Password cancelled. Nothing was changed.");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Allow (needs your password)" }));
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
     await within(dialog).findByText("Couldn't add the rule: AppArmor didn't load it. Nothing was changed.");
     expect(within(dialog).getByRole("button", { name: "Try again" })).toBeTruthy();
   });
@@ -108,8 +108,8 @@ describe("SandboxPermission (ADR-0021 Amendment B, with consent)", () => {
     ui(api);
     fireEvent.click(await screen.findByRole("button", { name: "Allow…" }));
     const dialog = await screen.findByRole("dialog");
-    fireEvent.click(within(dialog).getByRole("button", { name: "Allow (needs your password)" }));
-    await within(dialog).findByRole("button", { name: "Waiting for your password…" });
+    fireEvent.click(within(dialog).getByRole("button", { name: "Allow" }));
+    await within(dialog).findByRole("button", { name: "Waiting…" });
     fireEvent.click(within(dialog).getByRole("button", { name: "Not now" }));
     await waitFor(() => expect(calls).toContain("cancel"));
   });

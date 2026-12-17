@@ -253,7 +253,7 @@ export function OwnAppSetup({
           </p>
           <div className="oa-actions">
             <Button variant="ghost" size="sm" onClick={() => setReuse(false)}>
-              Set up another app
+              Use another app
             </Button>
           </div>
           <ol className="oa-steps">
@@ -304,7 +304,7 @@ export function OwnAppSetup({
           aria-describedby={why !== null ? whyId : undefined}
           onClick={() => void signIn()}
         >
-          {reuse ? `Use the ${who} app you set up` : `Sign in with ${who}`}
+          {reuse ? `Use ${who} app` : `Sign in with ${who}`}
         </Button>
         {why !== null && (
           <span id={whyId} className="dn-help">

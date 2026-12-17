@@ -108,10 +108,10 @@ export function checklist(tour: TourState, f: Facts): Item[] {
       case "open-artifact":
         return {
           id,
-          state: f.hasArtifact ? open() : { kind: "later", reason: "needs an answer with an artifact" },
+          state: f.hasArtifact ? open() : { kind: "later", reason: "needs an artifact" },
         };
       case "approval":
-        return { id, state: { kind: "later", reason: "shows the first time a tool asks" } };
+        return { id, state: { kind: "later", reason: "when a tool asks" } };
       default:
         return { id, state: open() };
     }

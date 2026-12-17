@@ -433,7 +433,7 @@ export function ChatView(p: Props) {
                     Allow for {p.consent.name}
                   </Button>
                   <Button size="sm" variant="ghost" onClick={() => p.onChooseLocal?.()}>
-                    Choose a local model
+                    Choose local model
                   </Button>
                 </span>
               )}
@@ -836,7 +836,7 @@ export function Message({
                 )}
                 {newChat !== undefined && (
                   <Button size="sm" variant="ghost" onClick={newChat}>
-                    Start a new chat
+                    Start new chat
                   </Button>
                 )}
               </>

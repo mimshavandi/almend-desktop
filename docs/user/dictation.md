@@ -5,7 +5,7 @@ Speak instead of typing: the words appear in the message box, and you read and e
 ## Set it up
 
 1. Open **Settings → Voice**.
-2. Select **Download a speech model**. The download starts only when you select it, and the file is checked against a checksum built into Almend before it's used.
+2. Select **Download model**. The download starts only when you select it, and the file is checked against a checksum built into Almend before it's used.
 3. Keep **Dictation** on. It shows the mic button in the message box.
 
 Under **Speech model**, pick the model to use; until you pick one, Almend uses the one recommended for this computer. **Language** can be set, or left on **Detect automatically**.

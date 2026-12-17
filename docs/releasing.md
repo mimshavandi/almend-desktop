@@ -38,7 +38,7 @@ If a pull request misses its line, a maintainer adds it in a follow-up pull requ
 
    **The sandbox permission, in a desktop session** (ADR-0021 Amendment B). This needs a person: the password goes into the system's own prompt, so neither CI nor an assistant can do this step. Use an Ubuntu 24.04 **desktop** session, for example the UTM VM with a display and GNOME, logged in as an administrator, with the release's `.deb` installed. Then:
    - In **Settings → Tools**, **Sandbox on this computer** says "Tool servers that need the internet can't run here until you allow it."
-   - Select **Allow…**. The dialog shows "What changes" and "What to know". Select **Allow (needs your password)**. GNOME's password prompt names the action, with the message "Almend wants to add a rule that lets its sandbox program create a private network for each tool server." Enter the password.
+   - Select **Allow…**. The dialog shows "What changes" and "What to know". Select **Allow**. GNOME's password prompt names the action, with the message "Almend wants to add a rule that lets its sandbox program create a private network for each tool server." Enter the password.
      - The row shows **Allowed** with today's date.
      - `aa-status` lists `dn-sandbox-launch`.
      - A sandboxed tool server with allowed hosts connects.
