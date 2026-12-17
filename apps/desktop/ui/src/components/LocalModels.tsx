@@ -54,7 +54,7 @@ export const FIT: Record<FitStatus, { label: string; tone: "success" | "warning"
 /** Why a model fits or not. The "Fits" badge already says it fits, so that sentence is read to a
  * screen reader only; every other status shows its sentence (#1049). */
 export function FitReason({ status, reason }: { status: FitStatus; reason: string }) {
-  return <span className={status === "ready" ? "dn-sr-only" : "dn-help"}>{reason}</span>;
+  return <span className={status === "ready" ? "dn-visually-hidden" : "dn-help"}>{reason}</span>;
 }
 
 export function LocalModelsCard({

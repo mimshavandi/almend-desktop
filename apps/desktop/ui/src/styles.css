@@ -130,7 +130,6 @@ kbd { font-family: var(--dn-font-sans); font-size: var(--dn-text-xs); color: var
 .dn-empty h2 { font-size: var(--dn-text-base); line-height: var(--dn-leading-base); font-weight: var(--dn-weight-semibold); color: var(--dn-color-text); }
 .dn-empty p { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); max-width: 32ch; }
 .dn-help { font-size: var(--dn-text-sm); line-height: var(--dn-leading-sm); color: var(--dn-color-text-subtle); }
-.dn-sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 /* ---------- form controls ---------- */
 .dn-field { display: grid; gap: var(--dn-space-1); }

@@ -272,7 +272,7 @@ describe("On this device: the fit sentence (#1049)", () => {
     const { api } = fake(r);
     ui(api, r);
     expect(await screen.findByText("Fits")).toBeTruthy();
-    expect(screen.getByText(sentence).className).toBe("dn-sr-only");
+    expect(screen.getByText(sentence).className).toBe("dn-visually-hidden");
   });
 
   it("shows the sentence as visible help when the status is not Fits", async () => {
